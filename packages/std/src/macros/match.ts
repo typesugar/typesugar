@@ -1202,7 +1202,15 @@ export type MatchCoverage =
 export function findMissingCases(
   ctx: MacroContext,
   scrutinee: ts.Expression,
-  patterns: readonly PatternInfo[]
+  patterns: readonly PatternInfo[],
+  /**
+   * Count object patterns below the top level (`Err({ kind: "a" })`,
+   * `{ kind: "slot", value: Some(v) }`, F19). On for TS9226; off when the
+   * answer decides which arm may drop its test (findCoveringArmIndex): those
+   * arms' tests are `&&` chains that don't narrow the scrutinee, so an
+   * untested arm after them wouldn't type-check (strictOutput).
+   */
+  nestedObjects = true
 ): MatchCoverage {
   if (patterns.some(patternCoversAll)) return { kind: "complete" };
   // A product extractor (`@destructure always -> x, y`) whose bindings bind
@@ -1232,7 +1240,7 @@ export function findMissingCases(
         (typeof p.def.test === "object" ||
           (p.def.discriminantField !== undefined && !p.bindings.every(patternCoversAll)))
     ) &&
-    coveredByExtractorTests(ctx, scrutinee, patterns)
+    coveredByExtractorTests(ctx, scrutinee, patterns, nestedObjects)
   ) {
     return { kind: "complete" };
   }
@@ -1287,7 +1295,9 @@ export function findMissingCases(
       // Patterns that test below the discriminant (`{ kind: "slot", value:
       // Some(v) }` + `{ kind: "slot", value: None }`) cover a variant
       // together; judge them member by member, recursively (F19).
-      if (coveredByExtractorTests(ctx, scrutinee, patterns)) return { kind: "complete" };
+      if (nestedObjects && coveredByExtractorTests(ctx, scrutinee, patterns, true)) {
+        return { kind: "complete" };
+      }
       const notes = missing
         .filter((m) => optionalBound.has(m))
         .map((m) => {
@@ -1354,7 +1364,7 @@ function findCoveringArmIndex(
             : p
       )
     );
-    const coverage = findMissingCases(ctx, scrutinee, patterns);
+    const coverage = findMissingCases(ctx, scrutinee, patterns, false);
     if (coverage.kind === "complete" && !coverage.unanalysed) return i;
   }
   return -1;
@@ -1443,10 +1453,11 @@ function variantMembers(ctx: MacroContext, scrutinee: ts.Expression): ts.Type[] 
 function coveredByExtractorTests(
   ctx: MacroContext,
   scrutinee: ts.Expression,
-  patterns: readonly PatternInfo[]
+  patterns: readonly PatternInfo[],
+  objects: boolean
 ): boolean {
   try {
-    return patternsCoverType(ctx, getScrutineeType(ctx, scrutinee), patterns);
+    return patternsCoverType(ctx, getScrutineeType(ctx, scrutinee), patterns, objects);
   } catch (e) {
     ctx.reportWarning(
       scrutinee,
@@ -1478,7 +1489,9 @@ type ExtractorPattern = PatternInfo & { kind: "extractor" };
 function patternsCoverType(
   ctx: MacroContext,
   type: ts.Type | undefined,
-  patterns: readonly PatternInfo[]
+  patterns: readonly PatternInfo[],
+  /** Count object patterns (see findMissingCases' `nestedObjects`). */
+  objects = true
 ): boolean {
   if (patterns.some(patternCoversAll)) return true;
   if (!type || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
@@ -1507,11 +1520,14 @@ function patternsCoverType(
     const lk = getLiteralValueFromType(m);
     if (lk !== undefined && literalKeys.has(lk)) return true;
     for (const group of groups.values()) {
-      if (testHoldsForMember(ctx.typeChecker, group[0].def, m) && payloadsCover(ctx, group, m)) {
+      if (
+        testHoldsForMember(ctx.typeChecker, group[0].def, m) &&
+        payloadsCover(ctx, group, m, objects)
+      ) {
         return true;
       }
     }
-    return objectPatternsCoverMember(ctx, patterns, m);
+    return objects && objectPatternsCoverMember(ctx, patterns, m);
   });
 }
 
@@ -1535,8 +1551,8 @@ function objectPatternsCoverMember(
   patterns: readonly PatternInfo[],
   member: ts.Type
 ): boolean {
-  if (!(member.flags & ts.TypeFlags.Object) && !member.isIntersection()) return false;
   const checker = ctx.typeChecker;
+  if (!alwaysPlainObject(checker, member)) return false;
   const fieldType = (key: string): ts.Type | undefined => {
     const prop = checker.getPropertyOfType(member, key);
     if (!prop || prop.flags & ts.SymbolFlags.Optional) return undefined;
@@ -1565,6 +1581,44 @@ function objectPatternsCoverMember(
   return false;
 }
 
+/** Primitive type flags: a value of any of these fails `typeof v === "object"`. */
+const PRIMITIVE_FLAGS =
+  ts.TypeFlags.StringLike |
+  ts.TypeFlags.NumberLike |
+  ts.TypeFlags.BigIntLike |
+  ts.TypeFlags.BooleanLike |
+  ts.TypeFlags.ESSymbolLike |
+  ts.TypeFlags.Null |
+  ts.TypeFlags.Undefined |
+  ts.TypeFlags.Void;
+
+/**
+ * Does every value of `member` pass the fluent object test (`typeof v ===
+ * "object" && v != null`)? Not when it is callable (a function's `typeof` is
+ * "function", though `getPropertyOfType` finds `name` and `length` on it),
+ * an intersection with a primitive part (a branded `string & { … }`), or a
+ * type some primitive is assignable to (`{}`, `{ length: number }`). Decided
+ * through the checker (review of #121).
+ */
+function alwaysPlainObject(checker: ts.TypeChecker, member: ts.Type): boolean {
+  if (!(member.flags & ts.TypeFlags.Object) && !member.isIntersection()) return false;
+  if (member.isIntersection() && member.types.some((t) => t.flags & PRIMITIVE_FLAGS)) return false;
+  if (
+    checker.getSignaturesOfType(member, ts.SignatureKind.Call).length > 0 ||
+    checker.getSignaturesOfType(member, ts.SignatureKind.Construct).length > 0
+  ) {
+    return false;
+  }
+  const primitives = [
+    checker.getStringType(),
+    checker.getNumberType(),
+    checker.getBooleanType(),
+    checker.getBigIntType(),
+    checker.getESSymbolType(),
+  ];
+  return !primitives.some((p) => checker.isTypeAssignableTo(p, member));
+}
+
 /** Does the extractor's `has k` / `field = value` test hold for every value of `member`? */
 function testHoldsForMember(checker: ts.TypeChecker, def: ExtractorDef, member: ts.Type): boolean {
   if (def.test && typeof def.test === "object") {
@@ -1588,7 +1642,12 @@ function testHoldsForMember(checker: ts.TypeChecker, def: ExtractorDef, member: 
  * OTHER position with a catch-all (a sound under-approximation for several
  * payload positions), its type read from the extractor's payload typing.
  */
-function payloadsCover(ctx: MacroContext, group: readonly ExtractorPattern[], member: ts.Type) {
+function payloadsCover(
+  ctx: MacroContext,
+  group: readonly ExtractorPattern[],
+  member: ts.Type,
+  objects: boolean
+) {
   if (group.some((p) => p.bindings.every(patternCoversAll))) return true;
   const types = group[0].def.payloadTyping?.(member)?.types;
   if (!types) return false;
@@ -1596,7 +1655,7 @@ function payloadsCover(ctx: MacroContext, group: readonly ExtractorPattern[], me
     const subs = group
       .filter((p) => p.bindings.every((b, j) => j === i || patternCoversAll(b)))
       .map((p) => p.bindings[i]);
-    return subs.length > 0 && patternsCoverType(ctx, t, subs);
+    return subs.length > 0 && patternsCoverType(ctx, t, subs, objects);
   });
 }
 
@@ -3572,7 +3631,11 @@ function isGuaranteedObjectType(type: ts.Type | undefined): boolean {
       return false;
     if (t.flags & ts.TypeFlags.Object) return true;
     if (t.isUnion()) return t.types.every(checkSingleType);
-    if (t.isIntersection()) return t.types.some(checkSingleType);
+    // A branded primitive (`string & { __brand }`) is a primitive at run
+    // time: any primitive part makes the intersection one (review of #121).
+    if (t.isIntersection()) {
+      return !t.types.some((p) => p.flags & PRIMITIVE_FLAGS) && t.types.some(checkSingleType);
+    }
     return false;
   };
   return checkSingleType(type);
@@ -3999,7 +4062,9 @@ function treeLevelCovered(
 ): boolean {
   if (!type) return false;
   try {
-    return patternsCoverType(ctx, type, patterns);
+    // Object patterns don't count here: this drops a test, and an object
+    // pattern's test doesn't narrow (see findMissingCases' `nestedObjects`).
+    return patternsCoverType(ctx, type, patterns, false);
   } catch (e) {
     ctx.reportWarning(
       at,

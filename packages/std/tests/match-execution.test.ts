@@ -711,12 +711,56 @@ export const f = (r: R) =>
         expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
       });
 
+      // Review of #121: the fluent object test is `typeof v === "object" &&
+      // v != null`, so a member a function, a branded primitive or a
+      // primitive can inhabit is not covered by an object pattern. Counting
+      // it ran the wrong arm with no error.
+      it("an object pattern doesn't cover a member a function or primitive can inhabit", () => {
+        const r = transformAndRun(`${RESULT}
+type S = { kind: "a"; v: (() => void) | null } | { kind: "b"; q: string };
+export const f = (s: S) =>
+  match(s).case({ kind: "a", v: null }).then("null").case({ kind: "a", v: { name } }).then("a " + name).case({ kind: "b", q }).then("b " + q);
+type Brand = string & { readonly __brand: "B" };
+export const g = (r: Result<number, Brand>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
+export const h = (r: Result<number, { length: number }>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
+export const k = (r: Result<number, {}>) => match(r).case(Ok(v)).then(1).case(Err({})).then(2);`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(4);
+      });
+
+      it("a covering arm after nested object tests keeps its test (strictOutput)", () => {
+        const out = transformCode(
+          `import { match } from "@typesugar/std";
+type S = { kind: "a"; n: { m: number } | null } | { kind: "b"; q: string };
+export const f = (s: S) =>
+  match(s).case({ kind: "a", n: null }).then("an").case({ kind: "a", n: { m } }).then("m " + m).case({ kind: "b", q }).then(q);
+type T = { kind: "a"; n: 1 | 2 } | { kind: "b"; q: string };
+export const g = (t: T) =>
+  match(t).case({ kind: "a", n: 1 }).then("1").case({ kind: "a", n: 2 }).then("2").case({ kind: "b", q }).then(q);`,
+          { fileName: path.resolve(here, "__match_f19_strict.ts"), strictOutput: true }
+        );
+        const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
+        expect(msgs).toEqual([]);
+      });
+
       it("binding an optional field covers nothing (the field may be absent)", () => {
         const r = transformAndRun(`${PE}
 export const f = (r: R) =>
   match(r).case(Ok(v)).then(1).case(Err({ kind: "parse" })).then(2).case(Err({ kind: "range", note })).then(3);`);
         expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
       });
+    });
+
+    // Review of #121 (pre-existing): an intersection with a primitive part
+    // (a branded string) was taken for a guaranteed object, so the object
+    // guard was dropped and `"x" in _s` threw on a string.
+    it("a branded primitive in the scrutinee keeps the object guard", () => {
+      const r = exec(`import { match } from "@typesugar/std";
+type Id = string & { readonly __brand: "Id" };
+export const f = (s: Id | { x: number }) => match(s).case({ x }).then("x " + x).else("other");`);
+      expect(r.errors).toEqual([]);
+      const f = r.exports.f as Fn;
+      expect(f("abc")).toBe("other");
+      expect(f({ x: 1 })).toBe("x 1");
     });
 
     it("missing a nested arm is still non-exhaustive", () => {
