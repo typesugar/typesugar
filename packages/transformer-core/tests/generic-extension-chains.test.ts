@@ -14,13 +14,12 @@
  * Each test transforms a real on-disk program and executes the output.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { standaloneExtensionRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
@@ -139,14 +138,6 @@ const PRELUDE = [
   `  { name: "c", score: 2, group: "x" },`,
   `];`,
 ].join("\n");
-
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("extension chains through generic mapped/conditional return types (remeda F6)", () => {
   it("users.sortBy(f).groupBy(g) rewrites both calls and runs", () => {

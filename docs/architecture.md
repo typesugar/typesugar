@@ -221,7 +221,7 @@ This is the published npm package. It contains the types and registries that ext
 packages/core/src/
 ├── index.ts      # Public exports
 ├── types.ts      # MacroContext, MacroDefinition, DeriveTypeInfo, StandaloneExtensionInfo
-├── registry.ts   # globalRegistry, standaloneExtensionRegistry, definition helpers
+├── registry.ts   # globalRegistry, buildStandaloneExtensionCall, definition helpers
 ├── context.ts    # MacroContextImpl
 ├── safety.ts     # invariant(), unreachable(), debugOnly()
 └── config.ts     # config.get(), defineConfig()
@@ -397,7 +397,7 @@ When the transformer encounters `value.method(args)`, it resolves the method thr
 
 1. **Native property check** — If `method` is a callable property on the type, skip rewriting; no import replaces it. A property that can't be called (a `step: number` field) doesn't block an imported function
 2. **Standalone extensions**:
-   - Pre-registered entries in `standaloneExtensionRegistry` (`findStandaloneExtension()`)
+   - The file's own `@extension` declarations (`findLocalExtensionMatches()`, read from the declarations and checked by symbol identity at the call; there is no registry, PEP-060 D2)
    - Import-scoped resolution via `resolveExtensionFromImports()`. A candidate's first parameter must accept the receiver, and it must take the rewritten call's argument count (the receiver plus the call's arguments; unknown with a spread argument)
 3. **Typeclass instance-method sugar** (`tryResolveTypeclassMethod`, PEP-052 Phase E)
    — gated on activation, same rule as operators below: the using file must have
@@ -501,7 +501,7 @@ function mapArray<A, B>(fa: Array<A>, f: (a: A) => B): Array<B> {
 | Function                              | Purpose                                                                                                                |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `inlineMethod(ctx, method, callArgs)` | Core inlining logic (`macros/src/specialize.ts`)                                                                       |
-| `getInstanceMethods(name)`            | Retrieve registered methods (`macros/src/specialize.ts`)                                                               |
+| `getInstanceMethodsForDeclaration(d)` | Methods cached for an instance declaration, never looked up by name (`macros/src/specialize.ts`)                       |
 | `tryAutoSpecialize(...)`              | Entry point — gates + drives inlining (`transformer-core/src/specialization.ts`, the single shared pipeline — PEP-053) |
 | `tryExtractInstanceFromSource(...)`   | Extracts method bodies from instance source (`macros/src/instance-extraction.ts`)                                      |
 

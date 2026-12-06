@@ -11,17 +11,13 @@
  * Drives the real `transformCode` pipeline over a real on-disk program.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import {
-  standaloneExtensionRegistry,
-  defineExpressionMacro,
-  globalRegistry,
-} from "@typesugar/core";
+import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 
 import { transformCode } from "../src/transform.js";
 
@@ -96,7 +92,6 @@ function transformFile(project: Project, name: string): string {
 
 /** Transform files in the given order; returns output keyed by file name. */
 function transformInOrder(project: Project, order: string[]): Record<string, string> {
-  standaloneExtensionRegistry.length = 0;
   const out: Record<string, string> = {};
   for (const name of order) out[name] = transformFile(project, name);
   return out;
@@ -114,14 +109,6 @@ function execute(code: string): Record<string, unknown> {
   new Function("exports", "require", js)(exports, req);
   return exports;
 }
-
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("injected imports go after the directive prologue (core #25)", () => {
   for (const directive of ["use client", "use strict"]) {
@@ -150,10 +137,17 @@ describe("injected imports go after the directive prologue (core #25)", () => {
   }
 });
 
-describe("standalone-extension registry is keyed by declaring file (core #18 root)", () => {
-  it("a same-named extension from another file does not shadow this file's own", () => {
+describe("same-file @extension is found from its declaration (core #18 root)", () => {
+  it("a marked function is an extension in its own file; an unmarked one is not", () => {
     const project = makeProject({
       "bound.ts": [
+        "/** @extension */",
+        "function clamp(n: number, lo: number, hi: number) { return Math.min(hi, Math.max(lo, n)); }",
+        "const x: number = 5;",
+        "// @ts-ignore",
+        "export const r = x.clamp(0, 1);",
+      ].join("\n"),
+      "plain.ts": [
         "function clamp(n: number, lo: number, hi: number) { return Math.min(hi, Math.max(lo, n)); }",
         "const x: number = 5;",
         "// @ts-ignore",
@@ -161,23 +155,16 @@ describe("standalone-extension registry is keyed by declaring file (core #18 roo
       ].join("\n"),
     });
     try {
-      // Registered earlier by some other file's `@extension` (qualified form,
-      // not bound in bound.ts) ...
-      standaloneExtensionRegistry.push({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: "NumExt",
-        declaringFile: project.file("other.ts"),
-      } as (typeof standaloneExtensionRegistry)[number]);
-      // ... and a plain `clamp` extension (process-wide; the pass for bound.ts
-      // drops bound.ts's own earlier entries, so it is not keyed to it here).
-      standaloneExtensionRegistry.push({ methodName: "clamp", forType: "number" });
-      const out = transformCode(project.program.getSourceFile(project.file("bound.ts"))!.text, {
-        program: project.program,
-        fileName: project.file("bound.ts"),
-      }).code;
+      const run = (f: string) =>
+        transformCode(project.program.getSourceFile(project.file(f))!.text, {
+          program: project.program,
+          fileName: project.file(f),
+        }).code;
+      const out = run("bound.ts");
       expect(out).toContain("clamp(x, 0, 1)");
       expect(execute(out).r).toBe(1);
+      // Transforming bound.ts first leaves nothing behind for plain.ts.
+      expect(run("plain.ts")).toContain("x.clamp(0, 1)");
     } finally {
       project.cleanup();
     }

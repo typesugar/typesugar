@@ -1551,6 +1551,51 @@ export function buildInstanceReference(
 }
 
 /**
+ * {@link buildInstanceReference} for a reference emitted at `at` (a call
+ * site): hygienic against a parameter or local of the same name there. The
+ * instance was resolved to a binding of this file's module scope (a
+ * same-file declaration or an import); the emitted name must mean that
+ * binding at `at`, so when a local shadows it the reference is a protected
+ * alias instead ({@link MacroContext.referenceModuleBinding}): an aliased
+ * re-import for an imported instance, a module-level alias const for a
+ * same-file one. A dictionary bound in scope at `at` ({@link
+ * ResolvedInstance.binding}) is named as is: it was found in that scope.
+ */
+export function buildInstanceReferenceAt(
+  ctx: MacroContext,
+  resolved: ResolvedInstance,
+  at: ts.Node
+): ts.Expression {
+  if (resolved.binding) return buildDottedReference(ctx.factory, resolved.exportName);
+  const moduleName =
+    resolved.source === "explicit-import" && resolved.localName && !resolved.typeOnlyImport
+      ? resolved.localName
+      : resolved.source === "local-scope"
+        ? resolved.exportName
+        : undefined;
+  if (moduleName === undefined) return buildInstanceReference(ctx, resolved);
+  return buildModuleReferenceAt(ctx, moduleName, at);
+}
+
+/**
+ * A reference at `at` to `name` (`"Point.Eq"` for a companion path) bound in
+ * this file's module scope, hygienic as {@link buildInstanceReferenceAt}. A
+ * base the module scope binds no value for (a companion the pass is still
+ * synthesizing) is named as written.
+ */
+export function buildModuleReferenceAt(
+  ctx: MacroContext,
+  name: string,
+  at: ts.Node
+): ts.Expression {
+  const [base, ...rest] = name.split(".");
+  let expr: ts.Expression =
+    ctx.referenceModuleBinding(base, at) ?? ctx.factory.createIdentifier(base);
+  for (const part of rest) expr = ctx.factory.createPropertyAccessExpression(expr, part);
+  return expr;
+}
+
+/**
  * A reference to `exportName` of the module `specifier`, importing it (via
  * `ctx.ensureImport`, aliased if the name is taken). A companion path
  * (`"Point.Eq"`) imports its first segment and reads the rest from it.
