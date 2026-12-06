@@ -1,220 +1,121 @@
 /**
- * Service and Layer Registry Tests
+ * The per-program `@layer` index (service-layer-index.ts): what a program's
+ * `@layer` consts provide and require, derived from their declarations.
  *
- * Note: The actual @service and @layer macro transformations happen at compile time.
- * These tests verify the runtime registry functionality used by the macros.
+ * The end-to-end behaviour (generated code executed against `effect`, several
+ * modules, transform orders) is in service-layer-identity.test.ts and
+ * generated-code.e2e.test.ts; these cover the derivation itself.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
+import * as ts from "typescript";
 import {
-  serviceRegistry,
-  registerService,
-  getService,
-  type ServiceInfo,
-} from "../src/macros/service.js";
-import {
-  layerRegistry,
-  registerLayer,
-  getLayer,
-  getLayersForService,
-  type LayerInfo,
-} from "../src/macros/layer.js";
+  getLayerDeclaration,
+  getProgramLayers,
+  serviceKey,
+} from "../src/macros/service-layer-index.js";
 
-describe("Service Registry", () => {
-  beforeEach(() => {
-    serviceRegistry.clear();
+/** A one-or-more-file in-memory program. */
+function programOf(files: Record<string, string>): ts.Program {
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    noLib: true,
+    types: [],
+  };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (fileName, lang) =>
+    files[fileName] !== undefined
+      ? ts.createSourceFile(fileName, files[fileName], lang, true)
+      : undefined;
+  host.fileExists = (fileName) => files[fileName] !== undefined;
+  host.readFile = (fileName) => files[fileName];
+  return ts.createProgram(Object.keys(files), options, host);
+}
+
+function constNamed(program: ts.Program, file: string, name: string): ts.VariableDeclaration {
+  for (const stmt of program.getSourceFile(file)!.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    const d = stmt.declarationList.declarations[0];
+    if (ts.isIdentifier(d.name) && d.name.text === name) return d;
+  }
+  throw new Error(`no const ${name} in ${file}`);
+}
+
+const SERVICES = `import { service, layer } from "@typesugar/effect";
+@service
+export interface Database { query(sql: string): unknown }
+@service
+export interface UserRepo { find(id: string): unknown }
+@layer(Database)
+export const databaseLive = { query: (sql: string) => sql };
+@layer(UserRepo, { requires: [Database] })
+export const userRepoLive = Effect.gen(function* () {});
+`;
+
+describe("@layer index", () => {
+  it("derives what each @layer const provides and requires", () => {
+    const program = programOf({ "/s.ts": SERVICES });
+    const layers = getProgramLayers(program);
+    expect(
+      layers.map((l) => [l.name, l.provides?.name, l.requires.map((r) => r.symbol?.name)])
+    ).toEqual([
+      ["databaseLive", "Database", []],
+      ["userRepoLive", "UserRepo", ["Database"]],
+    ]);
+    expect(layers.map((l) => l.layerType)).toEqual(["succeed", "effect"]);
+    // The required Database is the same declaration the other layer provides.
+    expect(serviceKey(layers[1].requires[0].symbol!)).toBe(serviceKey(layers[0].provides!));
   });
 
-  afterEach(() => {
-    serviceRegistry.clear();
-  });
-
-  it("should register a service", () => {
-    const info: ServiceInfo = {
-      name: "TestService",
-      tagClassName: "TestServiceTag",
-      methods: [
-        { name: "getData", returnType: "Effect.Effect<string>" },
-        {
-          name: "processData",
-          returnType: "Effect.Effect<void, ProcessError>",
-        },
-      ],
-      sourceFile: "test.ts",
-    };
-
-    registerService(info);
-    expect(serviceRegistry.has("TestService")).toBe(true);
-    expect(getService("TestService")).toEqual(info);
-  });
-
-  it("should return undefined for unregistered service", () => {
-    expect(getService("NonExistent")).toBeUndefined();
-  });
-
-  it("should overwrite existing service on re-registration", () => {
-    const info1: ServiceInfo = {
-      name: "Service",
-      tagClassName: "ServiceTag",
-      methods: [],
-      sourceFile: "file1.ts",
-    };
-    const info2: ServiceInfo = {
-      name: "Service",
-      tagClassName: "ServiceTagV2",
-      methods: [{ name: "newMethod", returnType: "Effect.Effect<number>" }],
-      sourceFile: "file2.ts",
-    };
-
-    registerService(info1);
-    registerService(info2);
-
-    const retrieved = getService("Service");
-    expect(retrieved?.tagClassName).toBe("ServiceTagV2");
-    expect(retrieved?.methods.length).toBe(1);
-  });
-});
-
-describe("Layer Registry", () => {
-  beforeEach(() => {
-    layerRegistry.clear();
-  });
-
-  afterEach(() => {
-    layerRegistry.clear();
-  });
-
-  it("should register a layer", () => {
-    const info: LayerInfo = {
-      name: "databaseLive",
-      provides: "Database",
-      requires: [],
-      sourceFile: "layers.ts",
-      layerType: "succeed",
-    };
-
-    registerLayer(info);
-    expect(layerRegistry.size).toBe(1);
-    expect(getLayer("databaseLive")).toEqual(info);
-  });
-
-  it("should register layer with dependencies", () => {
-    const info: LayerInfo = {
-      name: "userRepoLive",
-      provides: "UserRepo",
-      requires: ["Database", "Logger"],
-      sourceFile: "layers.ts",
-      layerType: "effect",
-    };
-
-    registerLayer(info);
-    const retrieved = getLayer("userRepoLive");
-    expect(retrieved?.requires).toEqual(["Database", "Logger"]);
-  });
-
-  it("should get all layers for a service", () => {
-    const layer1: LayerInfo = {
-      name: "dbLive",
-      provides: "Database",
-      requires: [],
-      sourceFile: "live.ts",
-      layerType: "succeed",
-    };
-    const layer2: LayerInfo = {
-      name: "dbTest",
-      provides: "Database",
-      requires: [],
-      sourceFile: "test.ts",
-      layerType: "succeed",
-    };
-    const layer3: LayerInfo = {
-      name: "loggerLive",
-      provides: "Logger",
-      requires: [],
-      sourceFile: "live.ts",
-      layerType: "succeed",
-    };
-
-    registerLayer(layer1);
-    registerLayer(layer2);
-    registerLayer(layer3);
-
-    const dbLayers = getLayersForService("Database");
-    expect(dbLayers.length).toBe(2);
-    expect(dbLayers.map((l) => l.name).sort()).toEqual(["dbLive", "dbTest"]);
-  });
-
-  it("should return empty array for service with no layers", () => {
-    const layers = getLayersForService("NonExistent");
-    expect(layers).toEqual([]);
-  });
-});
-
-describe("Layer Dependency Graph", () => {
-  beforeEach(() => {
-    layerRegistry.clear();
-  });
-
-  afterEach(() => {
-    layerRegistry.clear();
-  });
-
-  it("should support building dependency chains", () => {
-    // Database has no dependencies
-    registerLayer({
-      name: "databaseLive",
-      provides: "Database",
-      requires: [],
-      sourceFile: "layers.ts",
-      layerType: "succeed",
+  it("resolves a service through a renamed import to its declaration", () => {
+    const program = programOf({
+      "/s.ts": SERVICES,
+      "/other.ts": `import { layer as provide } from "@typesugar/effect";
+import { Database as Db } from "./s.js";
+@provide(Db)
+export const testDb = { query: (sql: string) => "test" };
+`,
     });
+    const testDb = getLayerDeclaration(program, constNamed(program, "/other.ts", "testDb"))!;
+    const live = getLayerDeclaration(program, constNamed(program, "/s.ts", "databaseLive"))!;
+    expect(testDb.providesText).toBe("Db");
+    expect(serviceKey(testDb.provides!)).toBe(serviceKey(live.provides!));
+  });
 
-    // Logger has no dependencies
-    registerLayer({
-      name: "loggerLive",
-      provides: "Logger",
-      requires: [],
-      sourceFile: "layers.ts",
-      layerType: "succeed",
+  it("keeps two same-named services in different modules apart", () => {
+    const program = programOf({
+      "/a.ts": SERVICES,
+      "/b.ts": SERVICES,
     });
+    const a = getLayerDeclaration(program, constNamed(program, "/a.ts", "databaseLive"))!;
+    const b = getLayerDeclaration(program, constNamed(program, "/b.ts", "databaseLive"))!;
+    expect(a.provides!.name).toBe(b.provides!.name);
+    expect(serviceKey(a.provides!)).not.toBe(serviceKey(b.provides!));
+  });
 
-    // UserRepo depends on Database
-    registerLayer({
-      name: "userRepoLive",
-      provides: "UserRepo",
-      requires: ["Database"],
-      sourceFile: "layers.ts",
-      layerType: "effect",
+  it("ignores a decorator named layer that is not this package's", () => {
+    const program = programOf({
+      "/own.ts": `import { service } from "@typesugar/effect";
+function layer(_s: unknown) { return (t: unknown) => t; }
+@service
+export interface Database { query(sql: string): unknown }
+@layer(Database)
+export const notALayer = {};
+`,
+      "/other.ts": `import { layer } from "some-other-package";
+import { Database } from "./own.js";
+@layer(Database)
+export const alsoNot = {};
+`,
     });
+    expect(getProgramLayers(program)).toEqual([]);
+  });
 
-    // EmailService depends on Logger
-    registerLayer({
-      name: "emailServiceLive",
-      provides: "EmailService",
-      requires: ["Logger"],
-      sourceFile: "layers.ts",
-      layerType: "effect",
-    });
-
-    // AppService depends on UserRepo and EmailService
-    registerLayer({
-      name: "appServiceLive",
-      provides: "AppService",
-      requires: ["UserRepo", "EmailService"],
-      sourceFile: "layers.ts",
-      layerType: "effect",
-    });
-
-    // Verify the dependency chain
-    const appService = getLayer("appServiceLive");
-    expect(appService?.requires).toEqual(["UserRepo", "EmailService"]);
-
-    const userRepo = getLayer("userRepoLive");
-    expect(userRepo?.requires).toEqual(["Database"]);
-
-    // Could resolve full chain: AppService -> UserRepo -> Database
-    //                         -> EmailService -> Logger
-    const userRepoDeps = getLayersForService("UserRepo");
-    expect(userRepoDeps.length).toBe(1);
-    expect(userRepoDeps[0].requires).toEqual(["Database"]);
+  it("reads each program afresh: an edited file's old @layer is gone", () => {
+    const before = programOf({ "/s.ts": SERVICES });
+    expect(getProgramLayers(before)).toHaveLength(2);
+    const after = programOf({ "/s.ts": SERVICES.replace("@layer(Database)\n", "") });
+    expect(getProgramLayers(after).map((l) => l.name)).toEqual(["userRepoLive"]);
   });
 });

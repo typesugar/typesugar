@@ -308,8 +308,3 @@ export class CoherenceChecker {
     this.conflicts = [];
   }
 }
-
-/**
- * Global coherence checker instance.
- */
-export const globalCoherenceChecker = new CoherenceChecker();

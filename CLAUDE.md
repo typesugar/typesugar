@@ -125,9 +125,11 @@ pass starts). It replaced a live registry filled while the defining file
 expanded, which a consumer transformed first never saw. Same-file
 `@extension` declarations work this way too (`localExtensionDeclarations` in
 `@typesugar/macros`, cached per SourceFile and checked by symbol identity at
-the call), replacing the process-wide `standaloneExtensionRegistry`. Use it
-only when everything the derivation reads is written by the user, not by a
-macro.
+the call), replacing the process-wide `standaloneExtensionRegistry`.
+`@typesugar/effect`'s `@layer` index (`service-layer-index.ts`) is the same
+shape: `resolveLayer` reads each `@layer` decorator from its declaration and
+matches services by the declaration their names resolve to. Use it only when
+everything the derivation reads is written by the user, not by a macro.
 
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of
 an existing one (see: `findInstanceInScopeByName`, which didn't get the

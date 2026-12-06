@@ -20,14 +20,15 @@
  * })
  * ```
  *
- * Output:
+ * Output (`HttpClient.Tag` is the `@service` namespace's tag; a service that
+ * is itself a `Context.Tag` class or tag value is used as is):
  * ```typescript
- * const httpClientLive = Layer.succeed(HttpClientTag, {
+ * const httpClientLive = Layer.succeed(HttpClient.Tag, {
  *   get: (url) => Effect.tryPromise(() => fetch(url)),
  *   post: (url, body) => Effect.tryPromise(() => fetch(url, { method: "POST", body: JSON.stringify(body) })),
  * })
  *
- * const userRepoLive = Layer.effect(UserRepoTag, Effect.gen(function*() {
+ * const userRepoLive = Layer.effect(UserRepo.Tag, Effect.gen(function*() {
  *   const db = yield* Database
  *   return {
  *     findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id])
@@ -39,14 +40,26 @@
  */
 
 import * as ts from "typescript";
-import { type AttributeMacro, type MacroContext, defineAttributeMacro } from "@typesugar/core";
-import { getService, type ServiceInfo } from "./service.js";
+import {
+  type AttributeMacro,
+  type MacroContext,
+  defineAttributeMacro,
+  isSyntheticNode,
+} from "@typesugar/core";
+import {
+  detectLayerType,
+  parseLayerDecoratorArgs,
+  resolveServiceExpression,
+  serviceTagForm,
+} from "./service-layer-index.js";
 
 /**
- * Layer metadata stored in the registry.
+ * A layer as the dependency-graph code sees it (`layer-graph.ts`). Service
+ * strings are ids allocated per resolution from the services' declarations
+ * (`ServiceIds` in service-layer-index.ts), never looked up by name.
  */
 export interface LayerInfo {
-  /** Variable name of the layer */
+  /** The expression name the composition refers to the layer by */
   name: string;
   /** Service this layer provides */
   provides: string;
@@ -59,185 +72,165 @@ export interface LayerInfo {
 }
 
 /**
- * Registry of `@layer` declarations seen by the transformer.
- *
- * SHAPE (per CLAUDE.md "Resolving things a macro just generated"): this is a
- * LIVE KEYED REGISTRY, written by `@layer` as it expands and read by
- * `resolveLayer<R>()` in the same pass. Within one file that is the safe
- * shape (declare-before-use). ACROSS files it depends on the other file
- * having been transformed earlier in this process — there is no Program-level
- * scan of imported files yet — so `resolveLayer` additionally restricts
- * candidates to the current file's import graph and reports an error (never a
- * silent fallback to every registered layer) when the only providers live in
- * files that are not imported.
- *
- * Keyed by `sourceFile + "\0" + name`, so two files that each declare a
- * `live` layer don't clobber each other, and re-transforming a file (watch
- * mode, language service) replaces its own entries instead of warning.
+ * Does `expr` (an identifier) reach its declaration only through a
+ * type-only import or re-export (`import type { Database }`, `import { type
+ * Database }`, a barrel's `export type { Database }`)? Then the name has no
+ * runtime value in this file, whatever the service's own module exports:
+ * `Database.Tag` written here would be a ReferenceError.
  */
-export const layerRegistry = new Map<string, LayerInfo>();
+function isTypeOnlyReference(checker: ts.TypeChecker, expr: ts.Identifier): boolean {
+  // A type-only alias used as a value does not resolve at the use site
+  // (that is TS1361); the file's scope still has the alias itself.
+  let symbol =
+    checker.getSymbolAtLocation(expr) ??
+    checker.getSymbolsInScope(expr, ts.SymbolFlags.Alias).find((s) => s.name === expr.text);
+  const seen = new Set<ts.Symbol>();
+  while (symbol && symbol.flags & ts.SymbolFlags.Alias && !seen.has(symbol)) {
+    seen.add(symbol);
+    if ((symbol.declarations ?? []).some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) {
+      return true;
+    }
+    symbol = checker.getImmediateAliasedSymbol(symbol);
+  }
+  return false;
+}
 
-function layerKey(info: Pick<LayerInfo, "sourceFile" | "name">): string {
-  return `${info.sourceFile}\0${info.name}`;
+/** The source file a module specifier of this file resolves to, through the checker. */
+function moduleFileOf(
+  checker: ts.TypeChecker,
+  specifier: ts.Expression
+): ts.SourceFile | undefined {
+  const moduleSymbol = checker.getSymbolAtLocation(specifier);
+  const declaration = moduleSymbol?.valueDeclaration;
+  return declaration && ts.isSourceFile(declaration) ? declaration : undefined;
 }
 
 /**
- * Register a layer in the registry (replacing an earlier registration of the
- * same layer from the same file).
- */
-export function registerLayer(info: LayerInfo): void {
-  const key = layerKey(info);
-  layerRegistry.set(key, info);
-  passOwnedLayers.delete(key);
-}
-
-/**
- * Keys of the entries the `@layer` macro wrote during a transform pass — the
- * ones a later pass of the same file replaces ({@link beginLayerPass}).
- * Entries registered through the public {@link registerLayer} API are the
- * caller's to manage and are left alone.
- */
-const passOwnedLayers = new Set<string>();
-
-/**
- * The transform passes already seen (one `MacroContext` per file pass, in both
- * the pipeline and the plain transformer factory). Weak, so a finished pass's
- * context — and the Program it holds — is not kept alive.
- */
-const seenLayerPasses = new WeakSet<MacroContext>();
-
-/**
- * Called first by every macro that reads or writes this registry (`@layer`,
- * `layerMake`, `resolveLayer`): on the first call in a new pass of a file,
- * drop the entries `@layer` wrote for that file in its earlier passes, so a
- * file that is
- * transformed again (watch mode, language service) only has the entries its
- * CURRENT source registers — an `@layer` removed or renamed since then stops
- * matching. There is no start-of-pass hook a macro package can register, so
- * the pass is detected from its context.
+ * The tag VALUE of `service` that this file can reference, for a service
+ * reference that has no runtime value here (a type-only import).
  *
- * Limitation: a file whose new source has none of these macros is never
- * cleared, so its old entries stay visible to OTHER files until it uses one
- * again (or the process restarts).
+ * A service's tag is an export of the module that declares the service:
+ * `${Name}Tag` for an `@service` interface (the class `@service` generates,
+ * or the declared class of an already-transformed one), the service itself
+ * for a `Context.Tag` class or tag const. That module is identified through
+ * the checker (the service's declaration), and this file's imports are
+ * matched to it by what their specifiers resolve to, not by text:
+ *
+ * - A value import of that export from that module (under any name): its
+ *   local name.
+ * - Otherwise, when this file imports the service from that module directly
+ *   (the type-only import), a new import of the tag from the same
+ *   specifier, added through `ctx.ensureImport`.
+ * - Otherwise (the service comes through a barrel, say) undefined: the
+ *   caller reports an error rather than guess a path.
  */
-export function beginLayerPass(ctx: MacroContext): void {
-  if (seenLayerPasses.has(ctx)) return;
-  seenLayerPasses.add(ctx);
-  const file = ctx.sourceFile.fileName;
-  for (const key of passOwnedLayers) {
-    const info = layerRegistry.get(key);
-    // (an entry already removed, e.g. by layerRegistry.clear(), is forgotten too)
-    if (!info || info.sourceFile === file) {
-      layerRegistry.delete(key);
-      passOwnedLayers.delete(key);
+function reachableTagValue(
+  ctx: MacroContext,
+  service: ts.Symbol,
+  form: "value" | "namespace-tag"
+): ts.Expression | undefined {
+  const checker = ctx.typeChecker;
+  const declaringFile = service.declarations?.[0]?.getSourceFile();
+  if (!declaringFile) return undefined;
+  const tagExport = form === "namespace-tag" ? `${service.name}Tag` : service.name;
+
+  let directSpecifier: string | undefined;
+  for (const stmt of ctx.sourceFile.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    if (isSyntheticNode(stmt.moduleSpecifier)) continue;
+    const clause = stmt.importClause;
+    const bindings = clause?.namedBindings;
+    if (!clause || !bindings || !ts.isNamedImports(bindings)) continue;
+    if (moduleFileOf(checker, stmt.moduleSpecifier) !== declaringFile) continue;
+    for (const el of bindings.elements) {
+      const imported = (el.propertyName ?? el.name).text;
+      if (imported === tagExport && !clause.isTypeOnly && !el.isTypeOnly) {
+        return ctx.factory.createIdentifier(el.name.text);
+      }
+      if (imported === service.name) directSpecifier = stmt.moduleSpecifier.text;
     }
   }
+  return directSpecifier !== undefined ? ctx.ensureImport(tagExport, directSpecifier) : undefined;
 }
 
 /**
- * Get layer info by variable name (first match across files), optionally
- * restricted to one source file.
+ * The tag expression a layer for `serviceExpr` is built on.
+ *
+ * - The service is a tag value (a `Context.Tag` class, a `Context.GenericTag`
+ *   const): the reference itself.
+ * - An `@service` interface: `<reference>.Tag`, the namespace `@service`
+ *   generates next to the interface. Written through the reference, so a
+ *   renamed import of the interface still finds it.
+ * - Either, when the reference reaches the service only through a type-only
+ *   import: the tag value this file can reach instead
+ *   ({@link reachableTagValue}), or an error when it can reach none.
+ * - Unknown (the name does not resolve to a service): `<name>Tag`, as
+ *   before, with a warning.
+ *
+ * Undefined after an error has been reported.
  */
-export function getLayer(name: string, sourceFile?: string): LayerInfo | undefined {
-  if (sourceFile !== undefined) return layerRegistry.get(layerKey({ sourceFile, name }));
-  for (const info of layerRegistry.values()) {
-    if (info.name === name) return info;
-  }
-  return undefined;
-}
-
-/**
- * Get all layers that provide a specific service.
- */
-export function getLayersForService(serviceName: string): LayerInfo[] {
-  return Array.from(layerRegistry.values()).filter((layer) => layer.provides === serviceName);
-}
-
-/**
- * Parse @layer decorator arguments.
- * Supports:
- * - @layer(ServiceName)
- * - @layer(ServiceName, { requires: [Dep1, Dep2] })
- */
-function parseLayerArgs(
+function serviceTagExpression(
   ctx: MacroContext,
-  args: readonly ts.Expression[]
-): { serviceName: string; requires: string[] } | undefined {
-  if (args.length === 0) {
+  serviceExpr: ts.Expression
+): ts.Expression | undefined {
+  const factory = ctx.factory;
+  const text = ts.isStringLiteral(serviceExpr)
+    ? serviceExpr.text
+    : ts.isIdentifier(serviceExpr)
+      ? serviceExpr.text
+      : ts.isPropertyAccessExpression(serviceExpr)
+        ? serviceExpr.name.text
+        : "?";
+  const reference = (): ts.Expression =>
+    ts.isStringLiteral(serviceExpr) ? factory.createIdentifier(serviceExpr.text) : serviceExpr;
+
+  let service: ts.Symbol | undefined;
+  let typeOnly = false;
+  try {
+    service = resolveServiceExpression(ctx.typeChecker, serviceExpr);
+    typeOnly =
+      ts.isIdentifier(serviceExpr) &&
+      !isSyntheticNode(serviceExpr) &&
+      isTypeOnlyReference(ctx.typeChecker, serviceExpr);
+  } catch (e) {
+    ctx.reportWarning(
+      serviceExpr,
+      `@layer: the type checker failed resolving '${text}' ` +
+        `(${e instanceof Error ? e.message : String(e)}); assuming an @service interface.`
+    );
+  }
+  const form = service ? serviceTagForm(ctx.typeChecker, service) : "unknown";
+  if (service && form !== "unknown" && typeOnly) {
+    let tag: ts.Expression | undefined;
+    try {
+      tag = reachableTagValue(ctx, service, form);
+    } catch (e) {
+      ctx.reportWarning(
+        serviceExpr,
+        `@layer: the type checker failed resolving this file's imports ` +
+          `(${e instanceof Error ? e.message : String(e)}).`
+      );
+    }
+    if (tag) return tag;
+    const tagName = form === "namespace-tag" ? `${service.name}Tag` : service.name;
+    ctx.reportError(
+      serviceExpr,
+      `@layer(${text}): '${text}' is imported with 'import type', so it has no value here ` +
+        `and the layer's tag cannot be referenced. Import '${tagName}' (a value) from the ` +
+        `module that declares ${service.name}, or import '${text}' without 'type'.`
+    );
     return undefined;
   }
-
-  const firstArg = args[0];
-  let serviceName: string | undefined;
-  let requires: string[] = [];
-
-  // First argument: service identifier
-  if (ts.isIdentifier(firstArg)) {
-    serviceName = firstArg.text;
-  } else if (ts.isStringLiteral(firstArg)) {
-    serviceName = firstArg.text;
-  } else {
-    return undefined;
+  if (form === "value") return reference();
+  if (form === "namespace-tag") {
+    return factory.createPropertyAccessExpression(reference(), factory.createIdentifier("Tag"));
   }
-
-  // Second argument (optional): options object
-  if (args.length > 1 && ts.isObjectLiteralExpression(args[1])) {
-    for (const prop of args[1].properties) {
-      if (
-        ts.isPropertyAssignment(prop) &&
-        ts.isIdentifier(prop.name) &&
-        prop.name.text === "requires"
-      ) {
-        if (ts.isArrayLiteralExpression(prop.initializer)) {
-          for (const elem of prop.initializer.elements) {
-            if (ts.isIdentifier(elem)) {
-              requires.push(elem.text);
-            } else if (ts.isStringLiteral(elem)) {
-              requires.push(elem.text);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  return serviceName ? { serviceName, requires } : undefined;
-}
-
-/**
- * Detect the layer type based on the initializer expression.
- * - Object literal → Layer.succeed (sync)
- * - Effect.gen / Effect.flatMap → Layer.effect (async)
- * - Effect.acquireRelease / bracket → Layer.scoped (resource)
- */
-function detectLayerType(
-  ctx: MacroContext,
-  initializer: ts.Expression
-): "succeed" | "effect" | "scoped" {
-  // If it's an object literal, use Layer.succeed
-  if (ts.isObjectLiteralExpression(initializer)) {
-    return "succeed";
-  }
-
-  // If it's a call expression, check what it calls
-  if (ts.isCallExpression(initializer)) {
-    const callExpr = initializer.expression;
-    if (ts.isPropertyAccessExpression(callExpr)) {
-      const methodName = callExpr.name.text;
-      const objName = ts.isIdentifier(callExpr.expression) ? callExpr.expression.text : "";
-
-      // Effect.acquireRelease, Effect.acquireUseRelease, etc.
-      if (
-        objName === "Effect" &&
-        (methodName.includes("acquire") || methodName === "scoped" || methodName === "bracket")
-      ) {
-        return "scoped";
-      }
-    }
-  }
-
-  // Default to effect for anything else (Effect.gen, Effect.map, etc.)
-  return "effect";
+  ctx.reportWarning(
+    serviceExpr,
+    `Service '${text}' not found. Make sure @service is applied to the interface ` +
+      `(or pass a Context.Tag) and that this file imports it.`
+  );
+  return factory.createIdentifier(`${text}Tag`);
 }
 
 /**
@@ -245,33 +238,29 @@ function detectLayerType(
  */
 function generateLayerWrapper(
   ctx: MacroContext,
-  serviceName: string,
+  tag: ts.Expression,
   initializer: ts.Expression,
   layerType: "succeed" | "effect" | "scoped"
 ): ts.Expression {
   const factory = ctx.factory;
-  const tagIdentifier = factory.createIdentifier(`${serviceName}Tag`);
-
-  const layerMethod =
-    layerType === "succeed" ? "succeed" : layerType === "scoped" ? "scoped" : "effect";
-
   return factory.createCallExpression(
     factory.createPropertyAccessExpression(
       ctx.ensureImport("Layer", "effect"),
-      factory.createIdentifier(layerMethod)
+      factory.createIdentifier(layerType)
     ),
     undefined,
-    [tagIdentifier, initializer]
+    [tag, initializer]
   );
 }
 
 /**
  * @layer attribute macro.
  *
- * Transforms a const declaration into an Effect Layer with:
- * - Automatic Layer.succeed/effect/scoped wrapping
- * - Registration in the layer registry for automatic resolution
- * - Dependency tracking for `resolveLayer<>()`
+ * Transforms a const declaration into an Effect Layer with automatic
+ * Layer.succeed/effect/scoped wrapping. It registers nothing:
+ * `resolveLayer<R>()` and `layerMake<R>()` derive what the const provides
+ * and requires from this decorator on its declaration
+ * (service-layer-index.ts), whichever file is transformed first.
  */
 export const layerAttribute: AttributeMacro = defineAttributeMacro({
   name: "layer",
@@ -287,16 +276,12 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
   ): ts.Node | ts.Node[] {
     const factory = ctx.factory;
 
-    // Handle variable statements (const declarations)
     if (!ts.isVariableDeclaration(target)) {
       ctx.reportError(target, "@layer can only be applied to const declarations");
       return target;
     }
 
-    const varName = ts.isIdentifier(target.name) ? target.name.text : target.name.getText();
-
-    // Parse arguments
-    const parsedArgs = parseLayerArgs(ctx, args);
+    const parsedArgs = parseLayerDecoratorArgs(args);
     if (!parsedArgs) {
       ctx.reportError(
         target,
@@ -305,56 +290,21 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
       return target;
     }
 
-    const { serviceName, requires } = parsedArgs;
-
-    // Verify service exists (warning only, not error)
-    const serviceInfo = getService(serviceName);
-    if (!serviceInfo) {
-      ctx.reportWarning(
-        target,
-        `Service '${serviceName}' not found in registry. Make sure @service decorator is applied to the interface.`
-      );
-    }
-
-    // Get the initializer
     if (!target.initializer) {
       ctx.reportError(target, "@layer requires an initializer (the layer implementation)");
       return target;
     }
 
-    // Detect layer type
-    const layerType = detectLayerType(ctx, target.initializer);
+    const layerType = detectLayerType(target.initializer);
+    const tag = serviceTagExpression(ctx, parsedArgs.service);
+    if (!tag) return target;
 
-    // Register the layer (after dropping this file's entries from an
-    // earlier pass, on the first registry use in this pass).
-    beginLayerPass(ctx);
-    const info: LayerInfo = {
-      name: varName,
-      provides: serviceName,
-      requires,
-      sourceFile: ctx.sourceFile.fileName,
-      layerType,
-    };
-    registerLayer(info);
-    passOwnedLayers.add(layerKey(info));
-
-    // Generate the wrapped layer
-    const wrappedInitializer = generateLayerWrapper(
-      ctx,
-      serviceName,
-      target.initializer,
-      layerType
-    );
-
-    // Create new variable declaration with wrapped initializer
-    const newDeclaration = factory.createVariableDeclaration(
+    return factory.createVariableDeclaration(
       target.name,
       target.exclamationToken,
       target.type,
-      wrappedInitializer
+      generateLayerWrapper(ctx, tag, target.initializer, layerType)
     );
-
-    return newDeclaration;
   },
 });
 

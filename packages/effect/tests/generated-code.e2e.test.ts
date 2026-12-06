@@ -16,7 +16,6 @@ import "../src/macros.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { transformCode } from "../../transformer/dist/pipeline.js";
 import { effectEitherMonadError, flatMapEffect, parCombineEffect } from "../src/index.js";
-import { layerRegistry, registerLayer } from "../src/macros/layer.js";
 import {
   testLayer,
   combineLayers,
@@ -136,57 +135,34 @@ export const prog = Effect.map(B, (b) => b.n);
 });
 
 describe("resolveLayer<R>() (#10, #28)", () => {
+  // Context.Tag classes as services: @layer(C) wraps with the tag itself.
   const src = `
-import { Effect, Context, Layer } from "effect";
-import { resolveLayer } from "@typesugar/effect";
+import { Effect, Context } from "effect";
+import { resolveLayer, layer } from "@typesugar/effect";
 export class C extends Context.Tag("C")<C, { readonly n: number }>() {}
 export class B extends Context.Tag("B")<B, { readonly n: number }>() {}
 export class A extends Context.Tag("A")<A, { readonly n: number }>() {}
-const cLive = Layer.succeed(C, { n: 1 });
-const bLive = Layer.effect(B, Effect.map(C, (c) => ({ n: c.n + 1 })));
-const aLive = Layer.effect(A, Effect.map(B, (b) => ({ n: b.n + 10 })));
+@layer(C)
+const cLive = { n: 1 };
+@layer(B, { requires: [C] })
+const bLive = Effect.map(C, (c) => ({ n: c.n + 1 }));
+@layer(A, { requires: [B] })
+const aLive = Effect.map(B, (b) => ({ n: b.n + 10 }));
 export const app = resolveLayer<A>();
 export const prog = Effect.map(A, (a) => a.n);
 `;
-  const reg = (sourceFile: string) => {
-    layerRegistry.clear();
-    registerLayer({ name: "cLive", provides: "C", requires: [], sourceFile, layerType: "succeed" });
-    registerLayer({
-      name: "bLive",
-      provides: "B",
-      requires: ["C"],
-      sourceFile,
-      layerType: "effect",
-    });
-    registerLayer({
-      name: "aLive",
-      provides: "A",
-      requires: ["B"],
-      sourceFile,
-      layerType: "effect",
-    });
-  };
 
-  it("composes registered in-scope layers transitively", () => {
-    reg(FILE);
-    try {
-      const e = expand(src);
-      expect(e.errors).toEqual([]);
-      const m = run(e.code);
-      expect(Effect.runSync(Effect.provide(m.prog, m.app))).toBe(12);
-    } finally {
-      layerRegistry.clear();
-    }
+  it("composes the file's @layer consts transitively", () => {
+    const e = expand(src);
+    expect(e.errors).toEqual([]);
+    expect(e.code).toMatch(/const cLive = Layer\.succeed\(C, /);
+    const m = run(e.code);
+    expect(Effect.runSync(Effect.provide(m.prog, m.app))).toBe(12);
   });
 
-  it("does not silently fall back to layers from files that aren't imported", () => {
-    reg("/somewhere/else/layers.ts");
-    try {
-      const e = expand(src);
-      expect(e.errors.join("\n")).toMatch(/not imported by this file/);
-    } finally {
-      layerRegistry.clear();
-    }
+  it("does not use a plain const that is not an @layer", () => {
+    const e = expand(src.replace("@layer(C)\n", ""));
+    expect(e.errors.join("\n")).toMatch(/\[EFFECT001\] No layer provides `C`/);
   });
 });
 
@@ -628,92 +604,65 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
 `;
 
   it("recognises what each @layer const provides and wires the dependency", () => {
-    layerRegistry.clear();
-    try {
-      const e = expand(quickStart("layerMake<UserRepo | Database>(userRepoLive, databaseLive)"));
-      expect(e.errors).toEqual([]);
-      expect(e.warnings.join("\n")).not.toMatch(/Could not determine/);
-      expect(e.code).toMatch(/const userRepoLive = Layer\.effect\(UserRepoTag/);
-      expect(e.code).not.toMatch(/appLayer = Layer\.empty/);
-      const m = run(e.code);
-      expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("rows for SELECT 42");
-    } finally {
-      layerRegistry.clear();
-    }
+    const e = expand(quickStart("layerMake<UserRepo | Database>(userRepoLive, databaseLive)"));
+    expect(e.errors).toEqual([]);
+    expect(e.warnings.join("\n")).not.toMatch(/Could not determine/);
+    expect(e.code).toMatch(/const userRepoLive = Layer\.effect\(UserRepo\.Tag/);
+    expect(e.code).not.toMatch(/appLayer = Layer\.empty/);
+    const m = run(e.code);
+    expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("rows for SELECT 42");
   });
 
   it("matches resolveLayer<R>() over the same consts", () => {
-    layerRegistry.clear();
-    try {
-      const e = expand(quickStart("resolveLayer<UserRepo>()"));
-      expect(e.errors).toEqual([]);
-      const m = run(e.code);
-      expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("rows for SELECT 42");
-    } finally {
-      layerRegistry.clear();
-    }
+    const e = expand(quickStart("resolveLayer<UserRepo>()"));
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("rows for SELECT 42");
   });
 
   it("reports EFFECT001 per missing service (layerMake)", () => {
-    layerRegistry.clear();
-    try {
-      const e = expand(quickStart("layerMake<UserRepo>(userRepoLive)"));
-      expect(e.errors).toHaveLength(1);
-      expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Database`/);
-      expect(e.errors[0]).toMatch(/required by userRepoLive/);
-    } finally {
-      layerRegistry.clear();
-    }
+    const e = expand(quickStart("layerMake<UserRepo>(userRepoLive)"));
+    expect(e.errors).toHaveLength(1);
+    expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Database`/);
+    expect(e.errors[0]).toMatch(/required by userRepoLive/);
   });
 
   it("reports EFFECT001 per missing service (resolveLayer)", () => {
-    layerRegistry.clear();
-    try {
-      const e = expand(
-        quickStart("resolveLayer<UserRepo>()").replace(
-          /@layer\(Database\)\nconst databaseLive = \{\n.*\n\};/,
-          ""
-        )
-      );
-      expect(e.errors).toHaveLength(1);
-      expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Database`/);
-      expect(e.errors[0]).toMatch(/@layer\(Database\)/);
-    } finally {
-      layerRegistry.clear();
-    }
+    const e = expand(
+      quickStart("resolveLayer<UserRepo>()").replace(
+        /@layer\(Database\)\nconst databaseLive = \{\n.*\n\};/,
+        ""
+      )
+    );
+    expect(e.errors).toHaveLength(1);
+    expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Database`/);
+    expect(e.errors[0]).toMatch(/@layer\(Database\)/);
   });
 
   it("reports EFFECT020 for a layer cycle", () => {
-    layerRegistry.clear();
-    try {
-      const src = quickStart("resolveLayer<UserRepo>()").replace(
-        "@layer(Database)\n",
-        "@layer(Database, { requires: [UserRepo] })\n"
-      );
-      const e = expand(src);
-      expect(e.errors).toHaveLength(1);
-      expect(e.errors[0]).toMatch(/\[EFFECT020\] Circular layer dependency detected/);
-      expect(e.errors[0]).toMatch(/UserRepo → Database → UserRepo|Database → UserRepo → Database/);
-      const e2 = expand(
-        src.replace("resolveLayer<UserRepo>()", "layerMake<UserRepo>(userRepoLive, databaseLive)")
-      );
-      expect(e2.errors.join("\n")).toMatch(/\[EFFECT020\]/);
-    } finally {
-      layerRegistry.clear();
-    }
+    const src = quickStart("resolveLayer<UserRepo>()").replace(
+      "@layer(Database)\n",
+      "@layer(Database, { requires: [UserRepo] })\n"
+    );
+    const e = expand(src);
+    expect(e.errors).toHaveLength(1);
+    expect(e.errors[0]).toMatch(/\[EFFECT020\] Circular layer dependency detected/);
+    expect(e.errors[0]).toMatch(/UserRepo → Database → UserRepo|Database → UserRepo → Database/);
+    const e2 = expand(
+      src.replace("resolveLayer<UserRepo>()", "layerMake<UserRepo>(userRepoLive, databaseLive)")
+    );
+    expect(e2.errors.join("\n")).toMatch(/\[EFFECT020\]/);
   });
 });
 
 // ============================================================================
-// Pre-merge review: a stale @layer registry entry must not override the
+// Pre-merge review: a stale @layer entry must not override the
 // current declaration (long-lived hosts re-transform the same file)
 // ============================================================================
 
 describe("layerMake<R>() ignores a stale @layer entry for a re-transformed file", () => {
   it("a const that lost its @layer is wired by its real Layer type", () => {
-    layerRegistry.clear();
-    try {
-      const before = expand(`
+    const before = expand(`
 import { Effect } from "effect";
 import { service, layer } from "@typesugar/effect";
 
@@ -725,9 +674,9 @@ interface Database {
 @layer(Database)
 const live = { query: (sql: string) => Effect.succeed(sql) };
 `);
-      expect(before.errors).toEqual([]);
-      // Same file, edited: \`live\` is now a plain Layer of another service.
-      const after = expand(`
+    expect(before.errors).toEqual([]);
+    // Same file, edited: \`live\` is now a plain Layer of another service.
+    const after = expand(`
 import { Context, Effect, Layer } from "effect";
 import { layerMake } from "@typesugar/effect";
 
@@ -743,13 +692,10 @@ const live: Layer.Layer<Cache, never, never> = Layer.succeed(CacheTag, {
 export const appLayer = layerMake<Cache>(live);
 export const prog = Effect.flatMap(CacheTag, (c) => c.get("x"));
 `);
-      expect(after.errors).toEqual([]);
-      expect(after.code).not.toMatch(/appLayer = Layer\.empty/);
-      const m = run(after.code);
-      expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("cached x");
-    } finally {
-      layerRegistry.clear();
-    }
+    expect(after.errors).toEqual([]);
+    expect(after.code).not.toMatch(/appLayer = Layer\.empty/);
+    const m = run(after.code);
+    expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("cached x");
   });
 });
 

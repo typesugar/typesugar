@@ -8,7 +8,7 @@
  * `ctx.parseExpression`, no whole expressions smuggled through
  * `createIdentifier` (CLAUDE.md AST rule; SQL-12). Every runtime name the
  * generated code references (`Get`, `Put`, `Read`, `Write`, `Codec`,
- * `readRegistry`, …) goes through `ctx.ensureImport(name, "@typesugar/sql")`, so
+ * …) goes through `ctx.ensureImport(name, "@typesugar/sql")`, so
  * the output is self-contained even when the user imported nothing but the
  * derive name (SQL-4).
  */
@@ -324,32 +324,6 @@ export function exportConst(
         ),
       ],
       ts.NodeFlags.Const
-    )
-  );
-}
-
-/** `<registry>.set("<T>", <instance>);` */
-export function registerInRegistry(
-  ctx: MacroContext,
-  registry: string,
-  typeName: string,
-  instance: string
-): ts.Statement {
-  const f = ctx.factory;
-  return f.createExpressionStatement(
-    f.createCallExpression(
-      f.createPropertyAccessExpression(runtimeRef(ctx, registry), "set"),
-      undefined,
-      [
-        f.createStringLiteral(typeName),
-        // `as never`: the registries hold `Write<unknown>` etc., and a
-        // `Write<T>` is not assignable to that (contravariant `write`), so
-        // the output would not type-check under strict without the cast.
-        f.createAsExpression(
-          f.createIdentifier(instance),
-          f.createKeywordTypeNode(ts.SyntaxKind.NeverKeyword)
-        ),
-      ]
     )
   );
 }

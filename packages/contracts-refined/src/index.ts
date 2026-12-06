@@ -396,13 +396,22 @@ export function registerValidationBridge(): number {
 // Feature: Cross-function refinement propagation
 // ============================================================================
 
+/** Any function value. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyFunction = (...args: any[]) => unknown;
+
 /**
- * Registry mapping function names to their return refinement brands.
- * When a function's @ensures contract guarantees a refinement, callers
- * can use this to know the return value satisfies the brand without
- * re-checking.
+ * Return refinement brands, keyed by the FUNCTION VALUE. When a function's
+ * @ensures contract guarantees a refinement, callers can use this to know the
+ * return value satisfies the brand without re-checking.
+ *
+ * Keyed by identity, not by name: two modules that each export an `abs` get
+ * separate entries, and a renamed import or alias of a function is the same
+ * function. A `WeakMap` (as type-system's effect annotations), so an entry
+ * never keeps a function alive; it cannot be enumerated, so there is no
+ * "list all" accessor.
  */
-const functionRefinements = new Map<string, string>();
+const functionRefinements = new WeakMap<AnyFunction, string>();
 
 /**
  * Register a function's return type refinement.
@@ -411,58 +420,50 @@ const functionRefinements = new Map<string, string>();
  * (e.g., "result > 0" matching the Positive predicate), register
  * it so callers can propagate the refinement without re-checking.
  *
- * @param fnName - The fully qualified function name
+ * @param fn - The function (the value itself, not its name)
  * @param returnBrand - The refinement brand of the return type
  *
  * @example
  * ```typescript
  * // Register that abs() always returns a Positive
- * propagateRefinement("abs", "Positive");
+ * propagateRefinement(abs, "Positive");
  *
  * // Now callers know the result is Positive
- * const brand = getRefinementFromCall("abs");
+ * const brand = getRefinementFromCall(abs);
  * // brand === "Positive"
  * ```
  */
-export function propagateRefinement(fnName: string, returnBrand: string): void {
-  functionRefinements.set(fnName, returnBrand);
+export function propagateRefinement(fn: AnyFunction, returnBrand: string): void {
+  functionRefinements.set(fn, returnBrand);
 }
 
 /**
- * Retrieve the refinement brand for a function call site.
+ * Retrieve the refinement brand registered for a function.
  *
  * If `propagateRefinement` was previously called for this function,
  * returns the brand — enabling the caller to treat the result as
  * Refined<T, Brand> without a redundant runtime check.
  *
- * @param fnName - The function name to look up
+ * @param fn - The function to look up
  * @returns The refinement brand, or undefined if none registered
  */
-export function getRefinementFromCall(fnName: string): string | undefined {
-  return functionRefinements.get(fnName);
+export function getRefinementFromCall(fn: AnyFunction): string | undefined {
+  return functionRefinements.get(fn);
 }
 
 /**
  * Check whether a function has a registered return refinement.
  */
-export function hasRefinementFromCall(fnName: string): boolean {
-  return functionRefinements.has(fnName);
-}
-
-/**
- * Get all registered function refinement propagations.
- * Returns a readonly array of [fnName, brand] pairs.
- */
-export function getAllPropagatedRefinements(): readonly [string, string][] {
-  return Array.from(functionRefinements.entries());
+export function hasRefinementFromCall(fn: AnyFunction): boolean {
+  return functionRefinements.has(fn);
 }
 
 /**
  * Clear a specific function's refinement propagation.
  * Useful when a function's contract changes.
  */
-export function clearRefinementPropagation(fnName: string): boolean {
-  return functionRefinements.delete(fnName);
+export function clearRefinementPropagation(fn: AnyFunction): boolean {
+  return functionRefinements.delete(fn);
 }
 
 /**
@@ -472,12 +473,12 @@ export function clearRefinementPropagation(fnName: string): boolean {
  * For example, if `abs` returns Positive and we need NonNegative,
  * this returns true because Positive <: NonNegative.
  *
- * @param fnName - The function name
+ * @param fn - The function
  * @param targetBrand - The required brand at the call site
  * @returns true if the function's return refinement satisfies targetBrand
  */
-export function callSatisfiesRefinement(fnName: string, targetBrand: string): boolean {
-  const returnBrand = functionRefinements.get(fnName);
+export function callSatisfiesRefinement(fn: AnyFunction, targetBrand: string): boolean {
+  const returnBrand = functionRefinements.get(fn);
   if (!returnBrand) return false;
   if (returnBrand === targetBrand) return true;
   return canWiden(returnBrand, targetBrand);

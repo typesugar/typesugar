@@ -117,7 +117,6 @@ export {
 
 // Coherence Checking
 export {
-  globalCoherenceChecker,
   CoherenceChecker,
   SOURCE_PRIORITY,
   type InstanceSource,

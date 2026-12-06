@@ -44,7 +44,6 @@ import {
   propagateRefinement,
   getRefinementFromCall,
   hasRefinementFromCall,
-  getAllPropagatedRefinements,
   clearRefinementPropagation,
   callSatisfiesRefinement,
 } from "../src/index.js";
@@ -618,107 +617,185 @@ describe("@validate integration", () => {
 // 9. Cross-Function Refinement Propagation
 // ============================================================================
 
+// Plain functions: entries are keyed by the function value, not its name.
+function abs(): number {
+  return 1;
+}
+function absWidens(): number {
+  return 1;
+}
+function byteProducer(): number {
+  return 1;
+}
+function clearTest(): number {
+  return 1;
+}
+function exactMatch(): number {
+  return 1;
+}
+function fnA(): number {
+  return 1;
+}
+function fnB(): number {
+  return 1;
+}
+function fnC(): number {
+  return 1;
+}
+function hasTest(): number {
+  return 1;
+}
+function myFn(): number {
+  return 1;
+}
+function neverExisted(): number {
+  return 1;
+}
+function neverRegistered(): number {
+  return 1;
+}
+function noSuchFn(): number {
+  return 1;
+}
+function nonNegFn(): number {
+  return 1;
+}
+function numericFn(): number {
+  return 1;
+}
+function portProducer(): number {
+  return 1;
+}
+function unknownFunction(): number {
+  return 1;
+}
+
 describe("cross-function refinement propagation", () => {
   describe("propagateRefinement / getRefinementFromCall", () => {
     it("registers and retrieves a function's return refinement", () => {
-      propagateRefinement("abs", "Positive");
-      expect(getRefinementFromCall("abs")).toBe("Positive");
+      propagateRefinement(abs, "Positive");
+      expect(getRefinementFromCall(abs)).toBe("Positive");
     });
 
     it("returns undefined for unregistered functions", () => {
-      expect(getRefinementFromCall("unknownFunction")).toBeUndefined();
+      expect(getRefinementFromCall(unknownFunction)).toBeUndefined();
     });
 
     it("overwrites previous registration", () => {
-      propagateRefinement("myFn", "Positive");
-      propagateRefinement("myFn", "NonNegative");
-      expect(getRefinementFromCall("myFn")).toBe("NonNegative");
+      propagateRefinement(myFn, "Positive");
+      propagateRefinement(myFn, "NonNegative");
+      expect(getRefinementFromCall(myFn)).toBe("NonNegative");
     });
 
     it("supports multiple different functions", () => {
-      propagateRefinement("fnA", "Positive");
-      propagateRefinement("fnB", "Byte");
-      propagateRefinement("fnC", "NonEmpty");
-      expect(getRefinementFromCall("fnA")).toBe("Positive");
-      expect(getRefinementFromCall("fnB")).toBe("Byte");
-      expect(getRefinementFromCall("fnC")).toBe("NonEmpty");
+      propagateRefinement(fnA, "Positive");
+      propagateRefinement(fnB, "Byte");
+      propagateRefinement(fnC, "NonEmpty");
+      expect(getRefinementFromCall(fnA)).toBe("Positive");
+      expect(getRefinementFromCall(fnB)).toBe("Byte");
+      expect(getRefinementFromCall(fnC)).toBe("NonEmpty");
     });
   });
 
   describe("hasRefinementFromCall", () => {
     it("returns true for registered functions", () => {
-      propagateRefinement("hasTest", "Positive");
-      expect(hasRefinementFromCall("hasTest")).toBe(true);
+      propagateRefinement(hasTest, "Positive");
+      expect(hasRefinementFromCall(hasTest)).toBe(true);
     });
 
     it("returns false for unregistered functions", () => {
-      expect(hasRefinementFromCall("neverRegistered")).toBe(false);
-    });
-  });
-
-  describe("getAllPropagatedRefinements", () => {
-    it("returns an array of [fnName, brand] pairs", () => {
-      propagateRefinement("getAllTest", "Int");
-      const all = getAllPropagatedRefinements();
-      expect(Array.isArray(all)).toBe(true);
-      const entry = all.find(([name]) => name === "getAllTest");
-      expect(entry).toBeDefined();
-      expect(entry![1]).toBe("Int");
+      expect(hasRefinementFromCall(neverRegistered)).toBe(false);
     });
   });
 
   describe("clearRefinementPropagation", () => {
     it("removes a function's refinement", () => {
-      propagateRefinement("clearTest", "Positive");
-      expect(hasRefinementFromCall("clearTest")).toBe(true);
-      const removed = clearRefinementPropagation("clearTest");
+      propagateRefinement(clearTest, "Positive");
+      expect(hasRefinementFromCall(clearTest)).toBe(true);
+      const removed = clearRefinementPropagation(clearTest);
       expect(removed).toBe(true);
-      expect(hasRefinementFromCall("clearTest")).toBe(false);
+      expect(hasRefinementFromCall(clearTest)).toBe(false);
     });
 
     it("returns false when clearing a non-existent entry", () => {
-      expect(clearRefinementPropagation("neverExisted")).toBe(false);
+      expect(clearRefinementPropagation(neverExisted)).toBe(false);
     });
   });
 
   describe("callSatisfiesRefinement", () => {
     it("returns true when function's return brand matches target exactly", () => {
-      propagateRefinement("exactMatch", "Positive");
-      expect(callSatisfiesRefinement("exactMatch", "Positive")).toBe(true);
+      propagateRefinement(exactMatch, "Positive");
+      expect(callSatisfiesRefinement(exactMatch, "Positive")).toBe(true);
     });
 
     it("returns true when function's return brand widens to target", () => {
-      propagateRefinement("absWidens", "Positive");
+      propagateRefinement(absWidens, "Positive");
       // Positive <: NonNegative (registered in built-in subtyping rules)
-      expect(callSatisfiesRefinement("absWidens", "NonNegative")).toBe(true);
+      expect(callSatisfiesRefinement(absWidens, "NonNegative")).toBe(true);
     });
 
     it("returns false when function's return brand cannot widen to target", () => {
-      propagateRefinement("nonNegFn", "NonNegative");
+      propagateRefinement(nonNegFn, "NonNegative");
       // NonNegative cannot widen to Positive
-      expect(callSatisfiesRefinement("nonNegFn", "Positive")).toBe(false);
+      expect(callSatisfiesRefinement(nonNegFn, "Positive")).toBe(false);
     });
 
     it("returns false for unregistered functions", () => {
-      expect(callSatisfiesRefinement("noSuchFn", "Positive")).toBe(false);
+      expect(callSatisfiesRefinement(noSuchFn, "Positive")).toBe(false);
     });
 
     it("handles Byte -> Int widening through propagation", () => {
-      propagateRefinement("byteProducer", "Byte");
-      expect(callSatisfiesRefinement("byteProducer", "Int")).toBe(true);
-      expect(callSatisfiesRefinement("byteProducer", "NonNegative")).toBe(true);
+      propagateRefinement(byteProducer, "Byte");
+      expect(callSatisfiesRefinement(byteProducer, "Int")).toBe(true);
+      expect(callSatisfiesRefinement(byteProducer, "NonNegative")).toBe(true);
     });
 
     it("handles Port -> Positive widening through propagation", () => {
-      propagateRefinement("portProducer", "Port");
-      expect(callSatisfiesRefinement("portProducer", "Positive")).toBe(true);
-      expect(callSatisfiesRefinement("portProducer", "NonNegative")).toBe(true);
+      propagateRefinement(portProducer, "Port");
+      expect(callSatisfiesRefinement(portProducer, "Positive")).toBe(true);
+      expect(callSatisfiesRefinement(portProducer, "NonNegative")).toBe(true);
     });
 
     it("rejects unrelated brand targets", () => {
-      propagateRefinement("numericFn", "Positive");
-      expect(callSatisfiesRefinement("numericFn", "NonEmpty")).toBe(false);
-      expect(callSatisfiesRefinement("numericFn", "Trimmed")).toBe(false);
+      propagateRefinement(numericFn, "Positive");
+      expect(callSatisfiesRefinement(numericFn, "NonEmpty")).toBe(false);
+      expect(callSatisfiesRefinement(numericFn, "Trimmed")).toBe(false);
+    });
+  });
+  describe("keyed by function identity, not name", () => {
+    it("keeps same-named functions from different modules apart", () => {
+      // Two modules that each export an abs: same name, different functions.
+      const moduleA = { abs: (x: number) => Math.abs(x) + 1 };
+      const moduleB = { abs: (x: number) => Math.abs(x) };
+      Object.defineProperty(moduleA.abs, "name", { value: "abs" });
+      Object.defineProperty(moduleB.abs, "name", { value: "abs" });
+      propagateRefinement(moduleA.abs, "Positive");
+      propagateRefinement(moduleB.abs, "NonNegative");
+      expect(getRefinementFromCall(moduleA.abs)).toBe("Positive");
+      expect(getRefinementFromCall(moduleB.abs)).toBe("NonNegative");
+      expect(moduleA.abs(-2)).toBe(3);
+      expect(callSatisfiesRefinement(moduleB.abs, "Positive")).toBe(false);
+    });
+
+    it("finds a function through an alias (a renamed import binds the same value)", () => {
+      const { abs: absoluteValue } = { abs: (x: number) => Math.abs(x) };
+      const alias = absoluteValue;
+      propagateRefinement(absoluteValue, "NonNegative");
+      expect(getRefinementFromCall(alias)).toBe("NonNegative");
+      expect(callSatisfiesRefinement(alias, "NonNegative")).toBe(true);
+    });
+
+    it("does not depend on registration order", () => {
+      const caller = () => 1;
+      const callee = () => 2;
+      propagateRefinement(callee, "Positive");
+      propagateRefinement(caller, "Byte");
+      const first = [getRefinementFromCall(caller), getRefinementFromCall(callee)];
+      clearRefinementPropagation(caller);
+      clearRefinementPropagation(callee);
+      propagateRefinement(caller, "Byte");
+      propagateRefinement(callee, "Positive");
+      expect([getRefinementFromCall(caller), getRefinementFromCall(callee)]).toEqual(first);
     });
   });
 });
