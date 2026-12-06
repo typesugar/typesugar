@@ -177,9 +177,8 @@ Apollo's own `gql` never triggers it.
 
 ## Decisions for Dean
 
-- **What `gql` returns at run time.** A `TypedDocumentNode` literal works with
-  Apollo and urql unchanged; a plain string is smaller. Recommended:
-  `TypedDocumentNode`.
+- **What `gql` returns at run time: decided 2026-12-07, a `TypedDocumentNode`
+  literal**, so Apollo and urql accept it unchanged.
 - **More than one schema per provider.** `inputs` allows a list, but call sites
   need a way to pick one (a named tag per schema, or a schema argument).
 - **The custom scalar mapping format** (`DateTime`, `URI`) in config.
