@@ -84,6 +84,8 @@ const FAKE_REMEDA = [
   "  data: readonly T[],",
   "  fn: (x: T) => K",
   "): BoundedPartial<Record<K, T[]>>;",
+  "type First<T extends IterableContainer> = T extends readonly [] ? undefined : T[number] | undefined;",
+  "export declare function first<T extends IterableContainer>(data: T): First<T>;",
   "export declare function keys<T extends object>(data: T): Array<keyof T & string>;",
   "export declare function add(addend: number): (value: number) => number;",
   "export declare function add(value: number, addend: number): number;",
@@ -108,6 +110,7 @@ const REMEDA_RUNTIME = {
     return out;
   }, 2),
   keys: (data: object) => Object.keys(data),
+  first: (data: unknown[]) => data[0],
   add: purried((value: number, addend: number) => value + addend, 2),
 };
 
@@ -128,7 +131,7 @@ function run(code: string): unknown[] {
 const errors = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.severity === "error");
 
 const PRELUDE = [
-  `import { sortBy, chunk, groupBy, keys, add } from "fakeremeda";`,
+  `import { sortBy, chunk, groupBy, keys, add, first } from "fakeremeda";`,
   `declare function log(v: unknown): void;`,
   `interface User { readonly name: string; readonly score: number; readonly group: string }`,
   `const users: ReadonlyArray<User> = [`,
@@ -209,5 +212,21 @@ describe("extension chains through generic mapped/conditional return types (reme
     const errs = errors(result);
     expect(errs).toHaveLength(1);
     expect(errs[0].message).toContain("'nosuch'");
+  });
+
+  it("no error for a native method when the erased receiver type can't tell (names.first()?.toUpperCase())", () => {
+    // First<T>'s constraint erases to unknown: typesugar can't see the
+    // element type, but at run time the element is a string with
+    // toUpperCase, so the call must not be reported as failing.
+    const result = transform(
+      [
+        PRELUDE,
+        `const names: ReadonlyArray<string> = ["ab", "cd"];`,
+        `log(names.first()?.toUpperCase());`,
+      ].join("\n")
+    );
+    expect(errors(result)).toEqual([]);
+    expect(result.code).toContain("first(names)?.toUpperCase()");
+    expect(run(result.code)).toEqual(["AB"]);
   });
 });

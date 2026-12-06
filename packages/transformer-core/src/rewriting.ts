@@ -424,8 +424,7 @@ export function reportUnrewrittenSugaredReceiverCall(
     return;
   }
   const inferred = inferSugaredExpressionType(ctx, resolveExtensionFromImports, receiver, 0);
-  if (!inferred) return;
-  if (checker.getApparentType(inferred).getProperty(methodName)) return;
+  if (!inferred || !surelyLacksMethod(checker, inferred, methodName)) return;
   ctx.reportError(
     node,
     `'${methodName}' is not a method of '${checker.typeToString(inferred)}', the type typesugar ` +
@@ -433,6 +432,42 @@ export function reportUnrewrittenSugaredReceiverCall(
       `would fail at run time. Call it as a function (${methodName}(receiver, ...)) or give the ` +
       `receiver a type annotation.`
   );
+}
+
+/**
+ * Does every value of `type` lack `methodName`? The inferred type may be an
+ * erased generic return (`eraseGenericReturnType`): remeda's `First<T>`
+ * erases to `unknown`, though at run time it is the element, which may well
+ * have the method (`names.first()?.toUpperCase()`). So `null`/`undefined`
+ * are set aside (optional chaining), and the answer is no when any member of
+ * a union has the method, or is a type that says nothing about its members
+ * (`unknown`, `object`, `{}`, a type parameter or other deferred type).
+ */
+function surelyLacksMethod(checker: ts.TypeChecker, type: ts.Type, methodName: string): boolean {
+  const target = checker.getNonNullableType(type);
+  const parts = target.isUnion() ? target.types : [target];
+  if (parts.length === 0) return false;
+  const unknowable =
+    ts.TypeFlags.Any |
+    ts.TypeFlags.Unknown |
+    ts.TypeFlags.Never |
+    ts.TypeFlags.NonPrimitive |
+    ts.TypeFlags.Instantiable;
+  for (const part of parts) {
+    if (part.flags & unknowable) return false;
+    const apparent = checker.getApparentType(part);
+    if (apparent.getProperty(methodName)) return false;
+    if (
+      apparent.flags & ts.TypeFlags.Object &&
+      apparent.getProperties().length === 0 &&
+      apparent.getCallSignatures().length === 0 &&
+      apparent.getConstructSignatures().length === 0 &&
+      checker.getIndexInfosOfType(apparent).length === 0
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

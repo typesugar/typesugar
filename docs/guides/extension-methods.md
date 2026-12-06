@@ -390,8 +390,9 @@ considered, so a library's data-last overload is not mistaken for the data-first
 
 If the next call in the chain then matches neither a member nor an imported extension (an
 extension that needs `number[]` after a call whose result is known only as an array), the
-transformer reports an error instead of leaving a call that would fail at run time. Call that
-step as a function, or annotate a variable:
+transformer reports an error instead of leaving a call that would fail at run time. A result
+known only as `unknown` or `{}` (remeda's `First<T>`) is not reported: `names.first()?.trim()`
+calls the value's own method. Call that step as a function, or annotate a variable:
 
 ```typescript
 const sorted: number[] = scores.sortBy((s) => s);
