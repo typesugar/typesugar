@@ -25,6 +25,16 @@ clamp(42, 0, 100); // → 42
 
 The transformer detects method calls, looks up matching extension functions from your imports, and rewrites to direct function calls — zero wrapper overhead.
 
+A file gets an extension method only from its own imports (and its own [`@extension`
+declarations](#extension-per-function-control)). What other files or packages declare never
+leaks in. The method name is the name the import binds, so a renamed import renames the method:
+
+```typescript
+import { clamp as clip } from "@typesugar/std";
+
+(42).clip(0, 10); // → clip(42, 0, 10)
+```
+
 ## Creating Extensions
 
 ### The Simple Rule
@@ -105,7 +115,9 @@ erased from the output.
 
 ### "use extension" Directive (Recommended for Libraries)
 
-For libraries and modules where you want to be explicit that all exports are intended as extensions:
+For libraries and modules where you want to say that all exports are intended as extensions.
+The directive documents intent; what enables the method syntax in a consumer is still its
+import:
 
 ```typescript
 // my-extensions.ts
@@ -131,9 +143,10 @@ p1.midpoint(p2); // → midpoint(p1, p2)
 
 ### @extension (Per-Function Control)
 
-For individual functions when you don't want a file-level directive. The decorator form is
-TS1206 under plain `tsc` (decorators aren't allowed on functions); the JSDoc form
-`/** @extension */` does the same and is `tsc`-clean (see
+`@extension` makes a function (or a namespace's exported functions) an extension method in the
+file that declares it, with no import. Other files use it by importing it, like any other
+function. The decorator form is TS1206 under plain `tsc` (decorators aren't allowed on
+functions); the JSDoc form `/** @extension */` does the same and is `tsc`-clean (see
 [JSDoc vs Decorators](./jsdoc-vs-decorators.md)):
 
 ```typescript
@@ -148,7 +161,13 @@ export function volume(box: Box): number {
 export function surface(box: Box): number {
   return 2 * (box.width * box.height + box.height * box.depth + box.width * box.depth);
 }
+
+box.volume(); // → volume(box), in this file
 ```
+
+A same-named local (a parameter called `volume`) hides the declaration, and a function without
+the marker is never an extension in its own file. Whether a receiver can use it is decided by
+the first parameter's type, as for imports.
 
 ## Built-in Extensions
 
@@ -237,7 +256,7 @@ When the transformer encounters `value.method()`:
 1. **Native method**: If `value` has a callable property `method`, use it. No import replaces it: with `import { match } from "ts-pattern"` (or typesugar's `match` macro) in scope, neverthrow's `result.match(onOk, onErr)` is still neverthrow's method. A property that can't be called (a `step: number` field) doesn't block an imported function `step(value, n)`.
 2. **Type rewrite** (PEP-012): If the receiver's type resolves to an `@opaque` declaration, rewrite to that declaration's companion function
 3. **Global augmentation**: If the method is declared via `declare global { interface T { ... } }`, the type checker sees it, and the transformer rewrites via `forceRewrite`
-4. **Extension functions in scope**: Imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), and members of imported `@impl` instances, whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
+4. **Extension functions in scope**: The file's own `@extension` functions and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), and members of imported `@impl` instances, whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
 5. **Typeclass methods**: Rewritten to a call on the instance in scope (an `@impl` or `derived<TC<T>>()` value, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
 
 The type rewrite (step 2) has highest priority for `@opaque` types because the declaration is authoritative. Global augmentation (step 3) handles built-in type extensions from `@typesugar/std`.
@@ -434,7 +453,8 @@ in documentation or teaching.
 
 ## Legacy: registerExtensions() (Deprecated)
 
-The older `registerExtensions()` and `registerExtension()` macros are still supported:
+The older `registerExtensions()` and `registerExtension()` macros still work, in the file that
+calls them only:
 
 ```typescript
 import { registerExtensions, registerExtension } from "typesugar";
@@ -443,9 +463,12 @@ registerExtensions("number", MathExt);
 registerExtension("string", myStringFunction);
 ```
 
-Prefer the `"use extension"` directive for new code. An object registered with
-`registerExtensions()` and used from another file still needs `/** @extension */` on its import
-there ([Extension Objects](#extension-objects)).
+They are typesugar's macros only when imported from typesugar (a renamed import works); another
+library's function of the same name is an ordinary call. The object or function must be declared
+in that file. The type-name string is not used: the
+first parameter's type decides which receivers each function serves. Prefer `@extension` on
+the declaration for new code. Another file that wants `MathExt`'s members as methods imports it
+with `/** @extension */` on the import ([Extension Objects](#extension-objects)).
 
 ## Best Practices
 

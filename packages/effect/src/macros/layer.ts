@@ -113,9 +113,8 @@ const seenLayerPasses = new WeakSet<MacroContext>();
  * file that is
  * transformed again (watch mode, language service) only has the entries its
  * CURRENT source registers — an `@layer` removed or renamed since then stops
- * matching. Same contract as core's `withStandaloneExtensionFile`, which the
- * transformer calls at the start of each file's pass; there is no such hook
- * a macro package can register, so the pass is detected from its context.
+ * matching. There is no start-of-pass hook a macro package can register, so
+ * the pass is detected from its context.
  *
  * Limitation: a file whose new source has none of these macros is never
  * cleared, so its old entries stay visible to OTHER files until it uses one

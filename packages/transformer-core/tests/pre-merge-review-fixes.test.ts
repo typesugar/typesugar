@@ -32,7 +32,6 @@ import * as fs from "fs";
 import * as os from "os";
 
 import {
-  standaloneExtensionRegistry,
   defineAttributeMacro,
   defineExpressionMacro,
   globalRegistry,
@@ -126,14 +125,6 @@ function run(code: string, modules: Record<string, unknown> = {}): unknown[] {
 }
 
 const errors = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.severity === "error");
-
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 // ---------------------------------------------------------------------------
 // 1. isMacroModuleSpecifier's memo

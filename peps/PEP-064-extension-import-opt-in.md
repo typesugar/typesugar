@@ -133,17 +133,17 @@ Unchanged:
 ### Declaration-side markers
 
 `"use extension"` and `@extension` on declarations keep doing what they do today:
-`"use extension"` emits registration calls for the module's functions (PEP-027) and marks
-the module for the standalone extension registry; `@extension` on a function is the
-attribute macro that registers it.
+`"use extension"` documents a module's intent; `@extension` on a function or namespace
+makes it an extension in its own file. _(Updated 2026-12-06, PEP-060 D2: there is no
+longer a process-wide standalone registry or emitted self-registration (PEP-027); a
+same-file `@extension` declaration is read from the declaration and checked by symbol
+identity at the call, `findLocalExtensionMatches`.)_
 
-They do **not** qualify an object as a provider, in-repo or published. Nor does a
-registry entry: an `@extension namespace NumOps` or `registerExtensions("number", NumOps)`
-registers `{ qualifier: "NumOps" }` in the process-wide standalone registry, which the
-rewrite consults before the imports. A qualified registry entry whose qualifier is an
-import binding at the call is skipped, so the import decision covers it
-(`isRegistryExtensionCalleeBound`, shared by the rewrite and the ExtensionMethodCall rule;
-before this, the result also depended on which file was transformed first). Reasons:
+They do **not** qualify an object as a provider, in-repo or published. Nor does
+`registerExtensions("number", NumOps)`: it makes `NumOps` a provider only in its own file,
+for a value declared there. A name that is an import binding at the call is never a
+same-file provider, so the import decision covers it (shared by the rewrite and the
+ExtensionMethodCall rule). Reasons:
 
 1. **One behaviour for source and `.d.ts`.** If an in-repo `"use extension"` module's
    objects qualified, the same import would provide extensions when the package is consumed
