@@ -137,9 +137,11 @@ export const EFFECT003: EffectDiagnosticDescriptor = {
   messageTemplate: "Multiple layers provide `{service}`",
   explanation: `More than one layer provides {service}, and nothing says which one is meant.
 
-resolveLayer<R>() considers every @layer const this file declares or imports. It does not
-pick between candidates: no order between them (where they are declared, program file order)
-reflects a choice you made, so it reports this error and lists the candidates instead.
+resolveLayer<R>() considers every @layer const this file declares or imports. A layer declared
+in this file wins over imported ones, as a local declaration shadows an import. Between imported
+layers (or several declared in this file) it does not pick: no order between them (program file
+order, import order) reflects a choice you made, so it reports this error and lists the
+candidates instead.
 
 To resolve:
 1. Import only the layer you want into this file (keep the others in files this one doesn't import)

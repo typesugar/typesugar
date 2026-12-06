@@ -202,10 +202,12 @@ const runnable = program.pipe(
 
 A layer is a candidate only if this file can name it: it is declared here, or imported (under any
 name; the composition uses the name you imported it as). If the only layer for a required service is
-declared in a file you don't import, that is a compile error naming the layer and its file. When
-several layers in scope provide one service the composition needs (say `prodLive` and `testLive`,
-both `@layer(Database)`), that is an [EFFECT003](../errors/EFFECT003.md) error listing them: import
-only the one you want, or wire them explicitly with `layerMake<R>(prodLive, ...)`.
+declared in a file you don't import, that is a compile error naming the layer and its file. A layer
+declared in this file wins over imported ones for the same service, the way a local declaration
+shadows an import. When several imported layers provide one service the composition needs (say
+`prodLive` and `testLive`, both `@layer(Database)`), that is an [EFFECT003](../errors/EFFECT003.md)
+error listing them: import only the one you want, or wire them explicitly with
+`layerMake<R>(prodLive, ...)`.
 
 #### Layer Dependency Resolution
 

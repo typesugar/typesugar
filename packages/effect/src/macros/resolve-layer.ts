@@ -88,8 +88,9 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
  * composition refers to it by that local name. A layer declared in a file
  * this one does not import is not in scope: referencing it would be a
  * ReferenceError, so it is named in the EFFECT001 note instead. Several
- * in-scope layers for one service the resolution needs is an EFFECT003
- * error listing them: there is no order between them that means anything
+ * in-scope layers for one service: one declared in this file wins (it shadows
+ * the imports, as a local declaration does). Otherwise it is an EFFECT003
+ * error listing them: no order between imported layers means anything
  * (program file order is an accident of the tsconfig and the import graph),
  * so the user picks one, by importing only it or with `layerMake<R>(...)`.
  */
@@ -169,7 +170,13 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
     }
 
     try {
-      const resolution = resolveGraph(requiredServices, (service) => inScope.get(service) ?? []);
+      const resolution = resolveGraph(
+        requiredServices,
+        (service) => inScope.get(service) ?? [],
+        undefined,
+        // A layer declared in this file shadows imported ones for its service.
+        ctx.sourceFile.fileName
+      );
 
       if (resolution.ambiguous.length > 0) {
         for (const { service, candidates } of resolution.ambiguous) {

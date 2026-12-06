@@ -115,6 +115,23 @@ describe("resolveGraph", () => {
     expect(resolution.graph.has("Database")).toBe(false);
   });
 
+  it("prefers the one candidate declared in the given file", () => {
+    const dbLive = makeLayer("dbLive", "Database");
+    dbLive.sourceFile = "prod.ts";
+    const dbTest = makeLayer("dbTest", "Database");
+    dbTest.sourceFile = "app.ts";
+
+    const resolution = resolveGraph(
+      ["Database"],
+      makeLookup([dbLive, dbTest]),
+      undefined,
+      "app.ts"
+    );
+
+    expect(resolution.ambiguous).toEqual([]);
+    expect(resolution.graph.get("Database")?.layer.name).toBe("dbTest");
+  });
+
   it("should resolve simple graph", () => {
     const layers = [
       makeLayer("dbLive", "Database"),

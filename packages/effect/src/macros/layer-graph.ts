@@ -147,14 +147,17 @@ function layersToGraph(layers: LayerInfo[]): Graph {
  * Resolve the full dependency graph for a set of required services.
  *
  * Starting from the required services, walks transitive dependencies and
- * takes the one layer that provides each service. A service with several
- * candidates is recorded in `ambiguous` and not traversed further: the
- * caller reports it, never a silent pick.
+ * takes the one layer that provides each service. Among several candidates,
+ * one declared in `preferFile` (the file being expanded) wins, as a local
+ * declaration shadows an import. Otherwise the service is recorded in
+ * `ambiguous` and not traversed further: the caller reports it, never a
+ * silent pick.
  */
 export function resolveGraph(
   requiredServices: string[],
   findLayersForService: (serviceName: string) => LayerInfo[],
-  allAvailableLayers?: LayerInfo[]
+  allAvailableLayers?: LayerInfo[],
+  preferFile?: string
 ): GraphResolution {
   const selectedLayers = new Map<string, LayerInfo | null>();
   const ambiguous: { service: string; candidates: LayerInfo[] }[] = [];
@@ -171,12 +174,15 @@ export function resolveGraph(
       continue;
     }
 
+    let selected = candidates[0];
     if (candidates.length > 1) {
-      ambiguous.push({ service, candidates: [...candidates] });
-      continue;
+      const local = preferFile ? candidates.filter((l) => l.sourceFile === preferFile) : [];
+      if (local.length !== 1) {
+        ambiguous.push({ service, candidates: local.length > 1 ? local : [...candidates] });
+        continue;
+      }
+      selected = local[0];
     }
-
-    const selected = candidates[0];
     selectedLayers.set(service, selected);
 
     for (const dep of selected.requires) {

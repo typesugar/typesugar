@@ -430,7 +430,7 @@ export const live = resolveLayer<Database>();
     }
   });
 
-  it("a layer declared in the consumer's own file is a candidate like any other", () => {
+  it("a layer declared in the consumer's own file wins over an imported one", () => {
     const files = {
       "src/svc.ts": SERVICE,
       "src/prod.ts": impl("prod"),
@@ -445,9 +445,30 @@ void prodLive;
 `,
     };
     const out = transformInOrder(["src/app.ts"], files)["src/app.ts"];
-    expect(out.errors.join("\n")).toMatch(
-      /\[EFFECT003\][\s\S]*localLive[\s\S]*prodLive|\[EFFECT003\][\s\S]*prodLive[\s\S]*localLive/
-    );
+    expect(out.errors).toEqual([]);
+    const live = out.code.match(/export const live = ([^;]*);/)?.[1] ?? "";
+    expect(live).toMatch(/\blocalLive\b/);
+    expect(live).not.toMatch(/\bprodLive\b/);
+  });
+
+  it("two layers declared in the consumer's own file are still EFFECT003", () => {
+    const files = {
+      "src/svc.ts": SERVICE,
+      "src/app.ts": `import { Effect } from "effect";
+import { layer, resolveLayer } from "@typesugar/effect";
+import { Database } from "./svc.js";
+@layer(Database)
+export const oneLive = { query: (sql: string) => Effect.succeed("one:" + sql) };
+@layer(Database)
+export const twoLive = { query: (sql: string) => Effect.succeed("two:" + sql) };
+export const live = resolveLayer<Database>();
+`,
+    };
+    const out = transformInOrder(["src/app.ts"], files)["src/app.ts"];
+    const errors = out.errors.join("\n");
+    expect(errors).toMatch(/\[EFFECT003\]/);
+    expect(errors).toMatch(/oneLive/);
+    expect(errors).toMatch(/twoLive/);
   });
 
   it("layerMake<R>(oneOfThem) disambiguates; passing both is EFFECT003", () => {
