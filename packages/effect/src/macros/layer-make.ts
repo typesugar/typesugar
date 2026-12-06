@@ -43,7 +43,7 @@ import {
   isSyntheticNode,
 } from "@typesugar/core";
 import type { LayerInfo } from "./layer.js";
-import { EFFECT001, EFFECT020, reportEffectDiagnostic } from "../diagnostics.js";
+import { EFFECT001, EFFECT003, EFFECT020, reportEffectDiagnostic } from "../diagnostics.js";
 import {
   resolveGraph,
   generateLayerComposition,
@@ -238,18 +238,20 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
     const findLayersForService = (service: string): LayerInfo[] =>
       layersByService.get(service) ?? [];
 
-    // Check for ambiguous providers
+    // Two arguments providing one service: nothing says which is meant.
+    let ambiguous = false;
     for (const [service, candidates] of layersByService) {
       if (candidates.length > 1) {
-        const names = candidates.map((c) => c.name).join(", ");
-        ctx.reportError(
-          callExpr,
-          `Multiple layers provide '${service}': ${names}. ` +
-            `Remove duplicates or use resolveLayer<R>() for priority-based resolution.`
-        );
-        return emptyLayer(ctx);
+        ambiguous = true;
+        reportEffectDiagnostic(ctx, EFFECT003)
+          .at(callExpr)
+          .withArgs({ service })
+          .note(`Candidates: ${candidates.map((c) => c.name).join(", ")}`)
+          .help("Pass only one layer for each service.")
+          .emit();
       }
     }
+    if (ambiguous) return emptyLayer(ctx);
 
     // Resolve the dependency graph
     try {

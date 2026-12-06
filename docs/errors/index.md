@@ -137,7 +137,7 @@ compiler.
 | --- | --- | --- |
 | [EFFECT001](./EFFECT001.md) | Error | `` No layer provides `{service}` `` |
 | [EFFECT002](./EFFECT002.md) *(reserved)* | Error | ``Layer `{layer}` provides `{service}` but implementation is incompatible`` |
-| [EFFECT003](./EFFECT003.md) *(reserved)* | Warning | `` Multiple layers provide `{service}` `` |
+| [EFFECT003](./EFFECT003.md) | Error | `` Multiple layers provide `{service}` `` |
 
 ## error-completeness
 

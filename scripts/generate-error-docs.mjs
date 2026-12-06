@@ -113,7 +113,6 @@ const RESERVED_CODES = new Set([
   "TS9802",
   "TS9803",
   "EFFECT002",
-  "EFFECT003",
   "EFFECT010",
   "EFFECT011",
   "EFFECT021",

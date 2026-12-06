@@ -32,7 +32,7 @@ import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
-// Which decorator is this package's macro: decided by the file's imports
+// Which decorator is this package's macro: decided through the checker
 // ---------------------------------------------------------------------------
 
 /** Module specifiers that export this package's `service` / `layer`. */
@@ -46,6 +46,42 @@ function importsEffectMacros(sourceFile: ts.SourceFile): boolean {
       ts.isImportDeclaration(s) &&
       ts.isStringLiteral(s.moduleSpecifier) &&
       isEffectMacroModule(s.moduleSpecifier.text)
+  );
+}
+
+/**
+ * Is `fileName` part of this package (`@typesugar/effect`)? The same mapping
+ * from a declaring file to its package that the transformer uses to resolve a
+ * macro reference (`resolveModuleSpecifier` in transformer-core): the last
+ * `node_modules/<pkg>` segment (pnpm's `.pnpm` store segment skipped), or,
+ * inside this monorepo, the `packages/effect/` directory.
+ */
+function isEffectPackageFile(fileName: string): boolean {
+  const normalized = fileName.replace(/\\/g, "/");
+  const packages = [...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)/g)]
+    .map((m) => m[1])
+    .filter((p) => !p.startsWith("."));
+  if (packages.length > 0) return packages[packages.length - 1] === "@typesugar/effect";
+  return /\/packages\/effect\//.test(normalized);
+}
+
+/**
+ * Is `symbol`, after import aliases and re-exports are followed, this
+ * package's `macroName` export (the `service` / `layer` function it
+ * declares)? Undefined when the checker cannot say: the alias leads nowhere
+ * (the module does not resolve, so there is no declaration to compare).
+ */
+function isEffectMacroSymbol(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  macroName: "service" | "layer"
+): boolean | undefined {
+  const target = aliasTarget(checker, symbol);
+  const declarations = target.declarations ?? [];
+  if (declarations.length === 0) return undefined;
+  return (
+    target.name === macroName &&
+    declarations.some((d) => isEffectPackageFile(d.getSourceFile().fileName))
   );
 }
 
@@ -77,10 +113,21 @@ function importBinding(
 
 /**
  * Is `decorator` this package's `macroName` attribute (`@service`,
- * `@layer(...)`)? The file's imports decide, as they do for the transformer:
- * a name imported from `@typesugar/effect` under its export name (renaming
- * on import is fine), `E.layer` through a namespace import of it, or a bare
- * name the file neither imports nor declares while it imports the package.
+ * `@layer(...)`)?
+ *
+ * Decided as the transformer decides which macro a decorator names: the
+ * decorator's identifier (or `ns.layer`'s member) is resolved through the
+ * checker, aliases and re-exports followed, to the declaration it names, and
+ * that must be this package's `service` / `layer` export. So a renamed import
+ * (`layer as provide`), a local re-export (`export { layer } from
+ * "@typesugar/effect"` in the project's own module) and an `export *` barrel
+ * all count, and a same-named function the user declared does not.
+ *
+ * Only when the checker cannot resolve the name (a synthetic node, no
+ * checker, a bare `@layer` the file does not import, an import from a module
+ * that does not resolve) does the file's import syntax decide, as the
+ * transformer's own fallback does: an import from `@typesugar/effect` under
+ * the export name, or a bare name while the file imports the package.
  */
 export function isEffectAttribute(
   decorator: ts.Decorator,
@@ -91,7 +138,32 @@ export function isEffectAttribute(
   const expr = ts.isCallExpression(decorator.expression)
     ? decorator.expression.expression
     : decorator.expression;
-  if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
+  const nameNode = ts.isPropertyAccessExpression(expr)
+    ? expr.name
+    : ts.isIdentifier(expr)
+      ? expr
+      : undefined;
+  if (!nameNode) return false;
+
+  if (checker && !isSyntheticNode(nameNode)) {
+    let symbol: ts.Symbol | undefined;
+    try {
+      symbol = checker.getSymbolAtLocation(nameNode);
+    } catch (e) {
+      // Degrade to the import syntax below, but leave a visible trace.
+      console.warn(
+        `[typesugar] @${macroName}: resolving '${nameNode.text}' in ${sourceFile.fileName} ` +
+          `failed (${e instanceof Error ? e.message : String(e)}); deciding by the file's imports`
+      );
+    }
+    if (symbol) {
+      const verdict = isEffectMacroSymbol(checker, symbol, macroName);
+      if (verdict !== undefined) return verdict;
+    }
+  }
+
+  if (ts.isPropertyAccessExpression(expr)) {
+    if (!ts.isIdentifier(expr.expression)) return false;
     const ns = importBinding(sourceFile, expr.expression.text);
     return (
       ns !== undefined &&
@@ -103,17 +175,7 @@ export function isEffectAttribute(
   if (!ts.isIdentifier(expr)) return false;
   const binding = importBinding(sourceFile, expr.text);
   if (binding) return isEffectMacroModule(binding.module) && binding.exportName === macroName;
-  if (expr.text !== macroName || !importsEffectMacros(sourceFile)) return false;
-  // A name the file declares itself is the user's own decorator.
-  if (checker && !isSyntheticNode(expr)) {
-    try {
-      const own = checker.getSymbolAtLocation(expr);
-      if (own && !(own.flags & ts.SymbolFlags.Alias)) return false;
-    } catch {
-      // Unresolvable: treat as the bare macro name.
-    }
-  }
-  return true;
+  return expr.text === macroName && importsEffectMacros(sourceFile);
 }
 
 function decoratorsOf(node: ts.Node): readonly ts.Decorator[] {
@@ -449,7 +511,9 @@ export function getProgramLayers(program: ts.Program): readonly LayerDeclaration
     if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) {
       continue;
     }
-    if (!sourceFile.text.includes("layer") || !importsEffectMacros(sourceFile)) continue;
+    // No import-syntax prefilter: the decorator may come through a re-export
+    // or a barrel (isEffectAttribute resolves it through the checker), and
+    // decorated variable statements are rare enough to check them all.
     for (const stmt of sourceFile.statements) {
       if (!ts.isVariableStatement(stmt) || decoratorsOf(stmt).length === 0) continue;
       for (const declaration of stmt.declarationList.declarations) {
@@ -464,20 +528,43 @@ export function getProgramLayers(program: ts.Program): readonly LayerDeclaration
 
 /**
  * The names under which value declarations are in scope at `location`:
- * declaration → local name. A layer from another file is usable here only
- * through such a binding (an import, possibly renamed); its own name in its
- * declaring file means nothing here.
+ * declaration → the access path that reaches it here (`["dbLive"]`,
+ * `["A", "databaseLive"]`). A layer from
+ * another file is usable here only through such a binding: an import,
+ * possibly renamed (`dbLive`), or a member of a namespace import of a
+ * project module (`A.databaseLive`). Its own name in its declaring file
+ * means nothing here.
  */
 export function valueBindingsInScope(
   checker: ts.TypeChecker,
   location: ts.Node
-): Map<ts.Declaration, string> {
-  const out = new Map<ts.Declaration, string>();
+): Map<ts.Declaration, readonly string[]> {
+  const out = new Map<ts.Declaration, readonly string[]>();
   const symbols = checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
+  const namespaces: { local: string; module: ts.Symbol }[] = [];
   for (const local of symbols) {
     const target = aliasTarget(checker, local);
     for (const d of target.declarations ?? []) {
-      if (!out.has(d)) out.set(d, local.name);
+      if (!out.has(d)) out.set(d, [local.name]);
+    }
+    // `import * as A from "./db.js"`: the module's own exports are reachable
+    // as `A.<export>`. Only project source modules (where `@layer` consts
+    // live), not declaration files.
+    const moduleFile = target.valueDeclaration;
+    if (
+      local.flags & ts.SymbolFlags.Alias &&
+      moduleFile &&
+      ts.isSourceFile(moduleFile) &&
+      !moduleFile.isDeclarationFile
+    ) {
+      namespaces.push({ local: local.name, module: target });
+    }
+  }
+  for (const { local, module } of namespaces) {
+    for (const exported of checker.getExportsOfModule(module)) {
+      for (const d of aliasTarget(checker, exported).declarations ?? []) {
+        if (!out.has(d)) out.set(d, [local, exported.name]);
+      }
     }
   }
   return out;

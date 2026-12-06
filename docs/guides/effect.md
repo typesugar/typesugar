@@ -202,9 +202,12 @@ const runnable = program.pipe(
 
 A layer is a candidate only if this file can name it: it is declared here, or imported (under any
 name; the composition uses the name you imported it as). If the only layer for a required service is
-declared in a file you don't import, that is a compile error naming the layer and its file. When
-several layers in scope provide one service, a layer declared in this file wins, then the first in
-program order. The answer never depends on the order files are compiled in.
+declared in a file you don't import, that is a compile error naming the layer and its file. A layer
+declared in this file wins over imported ones for the same service, the way a local declaration
+shadows an import. When several imported layers provide one service the composition needs (say
+`prodLive` and `testLive`, both `@layer(Database)`), that is an [EFFECT003](../errors/EFFECT003.md)
+error listing them: import only the one you want, or wire them explicitly with
+`layerMake<R>(prodLive, ...)`.
 
 #### Layer Dependency Resolution
 
@@ -517,7 +520,7 @@ The last two are exported from `@typesugar/effect/macros`, not the package root.
 | --------- | ------------------- | -------- | ------------------------------------ | ------- |
 | EFFECT001 | Service Resolution  | error    | No layer provides required service   | Emitted |
 | EFFECT002 | Service Resolution  | error    | Layer provides wrong service type    | Planned |
-| EFFECT003 | Service Resolution  | warning  | Multiple layers provide same service | Planned |
+| EFFECT003 | Service Resolution  | error    | Multiple layers provide same service | Emitted |
 | EFFECT010 | Error Completeness  | warning  | Unhandled error types                | Planned |
 | EFFECT011 | Error Completeness  | info     | Redundant error handler              | Planned |
 | EFFECT020 | Layer Dependency    | error    | Circular layer dependency            | Emitted |
