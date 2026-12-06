@@ -138,6 +138,35 @@ with `defineLazyPipe` from `@typesugar/fusion/macros`, and typesugar compiles ea
 in your users' code (and your own) into one loop with your `pipe`'s semantics. See
 [Compiling a library's `pipe`](./fusion.md#compiling-a-librarys-pipe).
 
+For a library that publishes only `dist/` today, this `exports` and `files` shape passes
+`attw` and `publint` (from the remeda case study), with `@typesugar/fusion` as an optional
+peer dependency:
+
+```jsonc
+// package.json
+{
+  "exports": {
+    ".": { "import": "./dist/index.js", "require": "./dist/index.cjs" },
+    "./macros": { "types": "./macros.d.cts", "default": "./macros.cjs" },
+  },
+  "files": ["dist/*", "macros.cjs", "macros.d.cts", "macros/package.json"],
+  "typesugar": { "macros": "./macros" },
+  "peerDependencies": { "@typesugar/fusion": "^0.2.0" },
+  "peerDependenciesMeta": { "@typesugar/fusion": { "optional": true } },
+}
+```
+
+- `macros.cjs` calls `defineLazyPipe(...)`, required from `@typesugar/fusion/macros`. It is
+  CommonJS because the macro loader `require()`s the entry (below).
+- `macros.d.cts` is `export {};`, so typed resolution of `./macros` succeeds.
+- `macros/package.json` (`{ "main": "../macros.cjs", "types": "../macros.d.cts" }`) is for
+  node10 resolution, which ignores `exports`.
+- `@typesugar/fusion` is an optional peer: only users who build with typesugar load the
+  entry.
+
+Your own tests can import your package by name (a tsconfig `paths` entry onto `src/`):
+that is your own code, so your macros load without approval there.
+
 ### Declarations for a library that uses macros
 
 Your `.d.ts` files must describe the **expanded** code: a consumer's `tsc` never sees
