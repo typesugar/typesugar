@@ -50,19 +50,9 @@ export type {
   StandaloneExtensionInfo,
 } from "./types.js";
 
-// Standalone extension utilities
-export {
-  standaloneExtensionRegistry,
-  registerStandaloneExtensionEntry,
-  findStandaloneExtension,
-  findStandaloneExtensions,
-  withStandaloneExtensionFile,
-  clearStandaloneExtensionsForFile,
-  type StandaloneExtensionEntry,
-  getStandaloneExtensionsForType,
-  getAllStandaloneExtensions,
-  buildStandaloneExtensionCall,
-} from "./registry.js";
+// Standalone extension call builder (which extension a call uses is decided
+// per file, from its imports and its own @extension declarations)
+export { buildStandaloneExtensionCall } from "./registry.js";
 
 // Generic Registry<K, V> abstraction
 export {

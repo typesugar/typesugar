@@ -20,13 +20,12 @@
  * order, and executes the output.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { standaloneExtensionRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
@@ -149,14 +148,6 @@ const codeOf = (r: Record<string, TransformCodeResult>): Record<string, string> 
 
 const warningsOf = (r: TransformCodeResult): string[] =>
   r.diagnostics.filter((d) => d.severity === "warning").map((d) => d.message);
-
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 const ORD = `
 /** @typeclass */

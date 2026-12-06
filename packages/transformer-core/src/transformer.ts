@@ -41,7 +41,6 @@ import {
   isRemoveExpression,
   getRemoveComment,
   TS9222,
-  withStandaloneExtensionFile,
   rewrittenArgumentCount,
 } from "@typesugar/core";
 
@@ -108,8 +107,6 @@ import {
 } from "./rewriting.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
-
-import { emitExtensionRegistrations as emitExtensionRegistrationsFn } from "./extension-registration.js";
 
 /** A directive-prologue statement (`"use strict";`, `"use client";`). */
 function isDirectiveStatement(s: ts.Statement): boolean {
@@ -308,6 +305,74 @@ class MacroTransformer {
     }
   }
 
+  /**
+   * Place each module-level alias `ctx.referenceModuleBinding` handed out
+   * (`const __showNumber_ts0__ = showNumber;`, for a reference emitted where
+   * a local shadows `showNumber`) right after the top-level statement that
+   * declares the binding, so it is initialized exactly when the binding is.
+   * Only aliases the output still references; one whose declaration can't be
+   * found in the output is an error at the reference (never a dangling name).
+   */
+  private insertModuleAliases(
+    statements: ts.Statement[],
+    hoistedDecls: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const cache = this.ctx.fileBindingCache;
+    const aliases = cache.getPendingModuleAliases(
+      referencedNames([...statements, ...hoistedDecls])
+    );
+    if (aliases.length === 0) return statements;
+    const f = this.ctx.factory;
+    const after = new Map<number, ts.Statement[]>();
+    for (const { alias, symbol, at } of aliases) {
+      // The top-level statements declaring the binding, as written.
+      const declared = new Set<ts.Node>();
+      for (const d of symbol.declarations ?? []) {
+        let n: ts.Node = d;
+        while (n.parent && !ts.isSourceFile(n.parent)) n = n.parent;
+        if (n.parent === this.ctx.sourceFile) declared.add(n);
+      }
+      let index = -1;
+      statements.forEach((s, i) => {
+        if (declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
+      });
+      if (index < 0) {
+        this.ctx.reportError(
+          at && !isSyntheticNode(at) ? at : this.ctx.sourceFile,
+          `typesugar needs to reference the module-level '${symbol.name}' here, where a ` +
+            `local of the same name shadows it, but could not place an alias for it. ` +
+            `Rename the local.`
+        );
+        continue;
+      }
+      const decl = f.createVariableStatement(
+        undefined,
+        f.createVariableDeclarationList(
+          [
+            f.createVariableDeclaration(
+              alias,
+              undefined,
+              undefined,
+              f.createIdentifier(symbol.name)
+            ),
+          ],
+          ts.NodeFlags.Const
+        )
+      );
+      const list = after.get(index) ?? [];
+      list.push(decl);
+      after.set(index, list);
+    }
+    if (after.size === 0) return statements;
+    const out: ts.Statement[] = [];
+    statements.forEach((s, i) => {
+      out.push(s);
+      const extra = after.get(i);
+      if (extra) out.push(...extra);
+    });
+    return out;
+  }
+
   private tryTransformImplicitsCall(node: ts.CallExpression): ts.Expression | undefined {
     const currentScope = this.getCurrentImplicitScope();
     const result = transformImplicitsCall(this.ctx, node, currentScope);
@@ -365,7 +430,8 @@ class MacroTransformer {
   private resolveExtensionFromImports(
     node: ts.CallExpression,
     methodName: string,
-    receiverType: ts.Type
+    receiverType: ts.Type,
+    scopeAt?: ts.Node
   ): StandaloneExtensionInfo | undefined {
     // The file being transformed, not `node.getSourceFile()`: a call that a
     // macro rebuilt with `factory.update*` (extend()'s fallback, a re-visited
@@ -404,7 +470,7 @@ class MacroTransformer {
     // parent chain of its own, and one a macro built from scratch has no
     // parse-tree node, so the file's top level is asked instead.
     if (result) {
-      const location: ts.Node = ts.getParseTreeNode(node) ?? sourceFile;
+      const location: ts.Node = scopeAt ?? ts.getParseTreeNode(node) ?? sourceFile;
       try {
         if (!isImportExtensionInScopeAt(this.ctx.typeChecker, location, result)) return undefined;
       } catch (error) {
@@ -456,12 +522,7 @@ class MacroTransformer {
       return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
     }
 
-    if (ts.isSourceFile(node)) {
-      // Extensions registered during this pass are keyed to this file, and the
-      // file's entries from an earlier pass (watch/LSP re-transform) are dropped.
-      return withStandaloneExtensionFile(node.fileName, () => this.visitStatementContainer(node));
-    }
-    if (ts.isBlock(node) || ts.isModuleBlock(node)) {
+    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
       return this.visitStatementContainer(node);
     }
 
@@ -1180,6 +1241,7 @@ class MacroTransformer {
 
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
+      cleanedStatements = this.insertModuleAliases(cleanedStatements, hoistedDecls);
     } else {
       const hoistedDecls = this.specCache.getHoistedDeclarations();
       if (hoistedDecls.length > 0) {
@@ -1220,21 +1282,6 @@ class MacroTransformer {
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
-    }
-
-    // PEP-027: for a "use extension" source file, append registration calls
-    // for each exported function so the compiled dist self-registers its
-    // extensions at module load time.
-    if (ts.isSourceFile(node) && globalResolutionScope.hasUseExtension(node.fileName)) {
-      const regCalls = emitExtensionRegistrationsFn(this.ctx.factory, cleanedStatements);
-      if (regCalls.length > 0) {
-        cleanedStatements = [...cleanedStatements, ...regCalls];
-        if (this.verbose) {
-          console.log(
-            `[typesugar] Emitted ${regCalls.length} extension registration call(s) for ${node.fileName}`
-          );
-        }
-      }
     }
 
     // Nothing in this container changed: return the node itself. The

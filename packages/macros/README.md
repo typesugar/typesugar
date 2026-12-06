@@ -30,7 +30,7 @@ This package provides implementations for:
 - **Static assertions**: `staticAssert()`, `compileError()`, `compileWarning()`
 - **File inclusion**: `includeStr()`, `includeJson()`, `includeBytes()`
 - **Tail recursion**: `@tailrec`
-- **Extensions**: `registerExtensions()`, `registerExtension()`
+- **Extensions**: `@extension` (same-file extension functions and namespaces; other files import them), `registerExtensions()` / `registerExtension()` (deprecated, same file only)
 
 ## Usage
 

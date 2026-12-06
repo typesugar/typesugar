@@ -58,9 +58,9 @@ import {
   followTypeclassSymbol,
   typeclassKeyName,
   findEmittableInstanceByName,
-  buildInstanceReference,
+  buildInstanceReferenceAt,
+  buildModuleReferenceAt,
   buildImportedReference,
-  buildDottedReference,
 } from "./instance-resolver.js";
 import { tryDeriveViaGeneric } from "./auto-derive.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
@@ -513,7 +513,9 @@ export function transformImplicitsCall(
           const widened = ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType);
           if (widened !== concreteTsType) r = lookUp(widened);
         }
-        if (r && r.kind === "resolved") instanceExpr = buildInstanceReference(ctx, r);
+        // Hygienic at the call: a parameter or local named like the instance
+        // must not capture the fill-in (PR #119 review).
+        if (r && r.kind === "resolved") instanceExpr = buildInstanceReferenceAt(ctx, r, callExpr);
         if (r && r.kind === "ambiguous") {
           ctx.reportError(
             callExpr,
@@ -548,7 +550,7 @@ export function transformImplicitsCall(
         instanceExpr =
           hit.specifier && hit.modulePath
             ? buildImportedReference(ctx, hit.exportName, hit.specifier)
-            : buildDottedReference(factory, hit.exportName);
+            : buildModuleReferenceAt(ctx, hit.exportName, callExpr);
       }
     }
     if (instanceExpr) {

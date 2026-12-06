@@ -24,7 +24,6 @@ import type {
   TypeRewriteEntry,
 } from "@typesugar/core";
 import {
-  findStandaloneExtensions,
   getTypeRewriteForType,
   isDiagnosticSuppressionAuditEnabled,
   isSyntheticNode,
@@ -47,7 +46,7 @@ import {
   extensionImportUses,
   findImportedExtensionMatches,
   importClauseBindings,
-  isRegistryExtensionCalleeBound,
+  findLocalExtensionMatches,
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
@@ -133,8 +132,8 @@ export function createExtensionMethodCallRule(): DiagnosticSuppressionRule {
 
 /**
  * Is `recv.method` (a property the receiver's type lacks) a call the
- * transformer rewrites: a registered or imported extension, or typeclass
- * method sugar?
+ * transformer rewrites: a same-file `@extension` or an imported extension,
+ * or typeclass method sugar?
  */
 function isRewrittenMethodCall(
   propAccess: ts.PropertyAccessExpression,
@@ -171,19 +170,29 @@ function isRewrittenMethodCall(
     return false;
   }
 
-  // 1. Check standalone extension registry (from registerExtensions / @extension)
-  if (findInRegistry(propertyName, typeName, receiverType, checker, propAccess)) {
-    return true;
-  }
-
-  // 2. Import-scoped resolution: scan imports for a matching function. The
-  // rewrite passes the receiver plus the call's arguments; an import that
-  // can't take them is not a provider (remeda case study F9).
+  // The rewrite passes the receiver plus the call's arguments; a provider
+  // that can't take them is not one (remeda case study F9).
   const call = propAccess.parent;
   const argumentCount =
     ts.isCallExpression(call) && call.expression === propAccess
       ? rewrittenArgumentCount(call)
       : undefined;
+
+  // 1. This file's own `@extension` declarations (the rewrite's same-file
+  // decision, findLocalExtensionMatches).
+  const env: ExtensionImportEnv = {
+    checker,
+    program: context?.program,
+    sourceFile,
+    warn: (_node, message) => reportCheckerFailure("ExtensionMethodCall", message),
+  };
+  if (
+    findLocalExtensionMatches(env, propAccess, propertyName, receiverType, argumentCount).length
+  ) {
+    return true;
+  }
+
+  // 2. Import-scoped resolution: scan imports for a matching function.
   if (
     resolveExtensionFromImports(
       sourceFile,
@@ -765,48 +774,6 @@ function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol
 // ---------------------------------------------------------------------------
 // Standalone registry lookup with type widening
 // ---------------------------------------------------------------------------
-
-/**
- * Check the standalone extension registry, trying multiple type name forms:
- * 1. Exact type name from typeToString (e.g., "42", "Array<number>")
- * 2. Base type of literal (e.g., "42" → "number", '"hello"' → "string")
- * 3. Generics stripped (e.g., "Array<number>" → "Array")
- *
- * An entry counts only when the rewrite could use it at `propAccess`
- * (isRegistryExtensionCalleeBound, shared with the rewrite): its callee is in
- * scope there, and a qualified entry is not reached through an import, which
- * the import decision covers instead (PEP-064).
- */
-function findInRegistry(
-  propertyName: string,
-  typeName: string,
-  receiverType: ts.Type,
-  checker: ts.TypeChecker,
-  propAccess: ts.PropertyAccessExpression
-): boolean {
-  // The registry is keyed by printed type name (`forType`), and the rewrite
-  // looks it up by printed name the same way; matching it by identity is the
-  // registry's own change (PEP-062 Wave 11), not this rule's.
-  const names = [typeName];
-  try {
-    names.push(checker.typeToString(checker.getBaseTypeOfLiteralType(receiverType)));
-  } catch (e) {
-    reportCheckerFailure("ExtensionMethodCall", `widening a literal receiver failed: ${e}`);
-  }
-  // Strip generics: Array<number> → Array
-  names.push(typeName.replace(/<.*>$/, ""));
-
-  for (const name of new Set(names)) {
-    for (const ext of findStandaloneExtensions(propertyName, name)) {
-      try {
-        if (isRegistryExtensionCalleeBound(checker, propAccess, ext)) return true;
-      } catch (e) {
-        reportCheckerFailure("ExtensionMethodCall", `registry callee check failed: ${e}`);
-      }
-    }
-  }
-  return false;
-}
 
 // ---------------------------------------------------------------------------
 // Message parsing

@@ -58,7 +58,7 @@
  */
 
 import * as ts from "typescript";
-import { forEachDescendant } from "./ast-utils.js";
+import { forEachDescendant, isSyntheticNode } from "./ast-utils.js";
 
 // =============================================================================
 // Known Globals (Tier 0)
@@ -283,6 +283,13 @@ export class FileBindingCache {
 
   /** Counter for generating unique alias names */
   private aliasCounter = 0;
+
+  /**
+   * Module-scope bindings aliased this pass ({@link aliasModuleBinding}),
+   * keyed by the binding's symbol: live same-pass state, read back by the
+   * transformer when it finishes the file.
+   */
+  private moduleAliases = new Map<ts.Symbol, { alias: string; symbol: ts.Symbol; at?: ts.Node }>();
 
   /** Optional verbose logging */
   private verbose: boolean;
@@ -619,6 +626,116 @@ export class FileBindingCache {
       this.pendingAliases.set(key, entry);
     }
     return ts.factory.createIdentifier(entry.alias);
+  }
+
+  /**
+   * A protected alias for a binding of this file's MODULE scope (a same-file
+   * declaration, or an import binding), for a reference emitted where a
+   * parameter or local of the same name shadows it: `const __showNumber_ts0__
+   * = showNumber;`, which the transformer places right after the statement
+   * declaring the binding (see {@link getPendingModuleAliases}).
+   *
+   * Keyed by the binding's symbol (identity), not its name: the caller
+   * resolves the module-scope binding through the checker. `at` is where the
+   * reference is emitted, for the error if the alias cannot be placed.
+   */
+  aliasModuleBinding(symbol: ts.Symbol, at?: ts.Node): ts.Identifier {
+    let entry = this.moduleAliases.get(symbol);
+    if (!entry) {
+      let alias: string;
+      do {
+        alias = `__${symbol.name}_ts${this.aliasCounter++}__`;
+      } while (this.isNameBound(alias));
+      entry = { alias, symbol, at };
+      this.moduleAliases.set(symbol, entry);
+      this.claimedNames.set(alias, `\0module-alias\0${alias}`);
+    }
+    return ts.factory.createIdentifier(entry.alias);
+  }
+
+  /**
+   * The implementation of `MacroContext.referenceModuleBinding` (see there):
+   * a reference at `at` to the binding `name` has in `sourceFile`'s module
+   * scope, bare when the checker says it means that binding at `at`, else a
+   * protected alias. `warn` makes a degraded checker failure visible.
+   */
+  referenceModuleBinding(
+    checker: ts.TypeChecker,
+    sourceFile: ts.SourceFile,
+    name: string,
+    at: ts.Node | undefined,
+    warn: (node: ts.Node, message: string) => void
+  ): ts.Identifier | undefined {
+    const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+    let moduleSymbol: ts.Symbol | undefined;
+    try {
+      moduleSymbol = checker.resolveName(name, sourceFile, meaning, false);
+    } catch (error) {
+      warn(
+        at && !isSyntheticNode(at) ? at : sourceFile,
+        `typesugar could not resolve '${name}' in this file's top-level scope (${error}).`
+      );
+      return undefined;
+    }
+    if (!moduleSymbol) return undefined;
+
+    // At a parse-tree location the checker says what the bare name means
+    // there. A use site with no parse-tree node (a call a macro built from
+    // scratch) can't be asked about, so it gets the alias: over-aliasing is
+    // harmless, a captured name is not.
+    const parsed = at ? ts.getParseTreeNode(at) : undefined;
+    if (parsed && !isSyntheticNode(parsed)) {
+      try {
+        if (checker.resolveName(name, parsed, meaning, false) === moduleSymbol) {
+          return ts.factory.createIdentifier(name);
+        }
+      } catch (error) {
+        warn(
+          parsed,
+          `typesugar could not check what '${name}' means here (${error}); ` +
+            `referencing the module-level '${name}' through an alias.`
+        );
+      }
+    }
+
+    // Shadowed here. A named or default value import is re-imported under a
+    // protected alias (live binding, safe in import cycles); anything else is
+    // aliased by a module-level const right after its declaration.
+    const decl = moduleSymbol.declarations?.[0];
+    if (decl && (ts.isImportSpecifier(decl) || ts.isImportClause(decl))) {
+      const importDecl = ts.isImportSpecifier(decl)
+        ? decl.parent.parent.parent
+        : (decl.parent as ts.ImportDeclaration);
+      const typeOnly =
+        importDecl.importClause?.isTypeOnly || (ts.isImportSpecifier(decl) && decl.isTypeOnly);
+      if (!typeOnly && ts.isStringLiteral(importDecl.moduleSpecifier)) {
+        const exported = ts.isImportSpecifier(decl)
+          ? (decl.propertyName ?? decl.name).text
+          : "default";
+        const ref = this.ensureImport(exported, importDecl.moduleSpecifier.text);
+        // A bare result would be the shadowed name again (or `default`).
+        if (ref.text !== name && ref.text !== exported) return ref;
+      }
+    }
+    return this.aliasModuleBinding(moduleSymbol, at);
+  }
+
+  /** The module-scope binding a {@link aliasModuleBinding} alias stands for, if `name` is one. */
+  getModuleAliasTarget(name: string): ts.Symbol | undefined {
+    for (const entry of this.moduleAliases.values()) {
+      if (entry.alias === name) return entry.symbol;
+    }
+    return undefined;
+  }
+
+  /**
+   * The aliases {@link aliasModuleBinding} handed out this pass, keeping only
+   * those `isReferenced` still names (an inlined reference needs none).
+   */
+  getPendingModuleAliases(
+    isReferenced?: (localName: string) => boolean
+  ): Array<{ alias: string; symbol: ts.Symbol; at?: ts.Node }> {
+    return [...this.moduleAliases.values()].filter((e) => !isReferenced || isReferenced(e.alias));
   }
 
   /**

@@ -10,16 +10,8 @@
  * - On a type parameter (`function f<T>(x: T) { extend(x).show() }`) it also
  *   emitted a bare `x.show()` silently.
  */
-import { describe, it, expect, beforeEach } from "vitest";
-import { standaloneExtensionRegistry } from "@typesugar/core";
+import { describe, it, expect } from "vitest";
 import { transformAndRun } from "./match-exec-helpers.js";
-
-// The process-wide standalone-extension registry may already hold std's
-// extensions (dist self-registration, earlier tests); empty it so the
-// import-scoped resolution -- what a fresh build sees -- is what runs.
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("extend(value).method() falls back to the method-call rewrite", () => {
   it("extend(150).clamp(0, 100) uses std's import-scoped clamp and runs", () => {
