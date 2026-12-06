@@ -180,20 +180,24 @@ as written, with the reason.
 - Only the five step kinds compile. remeda's other lazy functions (`drop`,
   `flatMap`, `unique`, `takeWhile`, ...) leave a call as written.
 
-## Decisions for Dean
+## Decisions (Dean, 2026-12-07)
 
-- **D1. Who ships the step table.** Proposed and built: the library, in its
-  own `./macros` entry, so typesugar holds no knowledge of third-party
-  packages and a consumer approves the library's macros once (PEP-055). The
-  alternative is a typesugar package per library (`@typesugar/fusion/remeda`),
-  auto-approved under the `@typesugar/` scope, which puts remeda's semantics
-  in typesugar and needs a way to activate it for files that import
-  `remeda`.
-- **D2. A macro package can declare a pipe for another package.** `module` is
-  a free string, as it is for every macro today, so an approved macro package
-  can register macros for exports of packages it doesn't own. This PEP
-  doesn't change that; tying `module` to the package whose macros entry is
-  loading would close it for all macros.
+- **D1. The library ships the step table.** remeda's own `./macros` entry
+  calls `defineLazyPipe`, so typesugar holds no knowledge of third-party
+  packages and a consumer approves the library's macros once (PEP-055). Part
+  of the case study's purpose is to test how a package author supports
+  typesugar. The entry is self-contained and opt-in: it is found through the
+  package's `"typesugar": { "macros": … }` field and is not loaded until the
+  consumer approves it. The same file could move unchanged into a typesugar-hosted
+  package (for example `@typesugar/remeda`), found the same way when a
+  project depends on it, if a library's maintainers don't adopt it. That
+  relies on D2.
+- **D2. A macro package can declare a pipe for another package.** `module`
+  stays a free string, as it is for every macro, so an approved macro package
+  can register macros for exports of packages it doesn't own. Restricting
+  `module` to the package whose macros entry is loading would add little
+  security, since an approved package's code already runs during the build,
+  and would rule out the typesugar-hosted form in D1.
 
 ## Waves
 
