@@ -348,7 +348,14 @@ export function parseLayerDecoratorArgs(
   args: readonly ts.Expression[]
 ): { service: ts.Expression; requires: ts.Expression[] } | undefined {
   const service = args[0];
-  if (!service || !(ts.isIdentifier(service) || ts.isStringLiteral(service) || ts.isPropertyAccessExpression(service))) {
+  if (
+    !service ||
+    !(
+      ts.isIdentifier(service) ||
+      ts.isStringLiteral(service) ||
+      ts.isPropertyAccessExpression(service)
+    )
+  ) {
     return undefined;
   }
   const requires: ts.Expression[] = [];
@@ -466,10 +473,7 @@ export function valueBindingsInScope(
   location: ts.Node
 ): Map<ts.Declaration, string> {
   const out = new Map<ts.Declaration, string>();
-  const symbols = checker.getSymbolsInScope(
-    location,
-    ts.SymbolFlags.Value | ts.SymbolFlags.Alias
-  );
+  const symbols = checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
   for (const local of symbols) {
     const target = aliasTarget(checker, local);
     for (const d of target.declarations ?? []) {

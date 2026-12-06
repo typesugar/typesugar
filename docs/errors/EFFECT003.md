@@ -16,10 +16,10 @@ Multiple layers provide `{service}`
 
 ## Explanation
 
-More than one layer is registered as providing {service}:
+More than one layer in scope provides {service}:
 {layers}
 
-The first registered layer will be used. To resolve:
+A layer declared in this file is used first, then the first in program order. To resolve:
 1. Remove duplicate layer definitions
 2. Use explicit Layer.provide() instead of resolveLayer()
 3. Rename one layer to provide a different service

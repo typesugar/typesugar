@@ -201,7 +201,9 @@ describe("@service / @layer are resolved by declaration identity", () => {
     expect(outputs["src/repo.ts"].code).toMatch(
       /const userRepoLive = Layer\.effect\(UserRepo\.Tag,/
     );
-    expect(outputs["src/a/db.ts"].code).toMatch(/const databaseLive = Layer\.succeed\(Database\.Tag,/);
+    expect(outputs["src/a/db.ts"].code).toMatch(
+      /const databaseLive = Layer\.succeed\(Database\.Tag,/
+    );
   });
 
   it("does not use a layer the consumer does not import", () => {

@@ -79,7 +79,7 @@ export const EFFECT001: EffectDiagnosticDescriptor = {
   severity: "error",
   category: EffectDiagnosticCategory.ServiceResolution,
   messageTemplate: "No layer provides `{service}`",
-  explanation: `The Effect requires a service that is not provided by any registered layer.
+  explanation: `The Effect requires a service that no layer in scope provides.
 
 Effect<{successType}, {errorType}, {requirements}> needs:
 - {service} (no layer found)
@@ -92,7 +92,8 @@ To fix:
 2. Or provide the service directly:
    Effect.provideService(program, {service}, impl)
 
-If the service is from a library, ensure you import its layer.`,
+resolveLayer<R>() only uses @layer consts declared in this file or imported
+into it. If the layer is in another module, import it.`,
   seeAlso: "https://typesugar.org/errors/EFFECT001",
 };
 
@@ -132,10 +133,10 @@ export const EFFECT003: EffectDiagnosticDescriptor = {
   severity: "warning",
   category: EffectDiagnosticCategory.ServiceResolution,
   messageTemplate: "Multiple layers provide `{service}`",
-  explanation: `More than one layer is registered as providing {service}:
+  explanation: `More than one layer in scope provides {service}:
 {layers}
 
-The first registered layer will be used. To resolve:
+A layer declared in this file is used first, then the first in program order. To resolve:
 1. Remove duplicate layer definitions
 2. Use explicit Layer.provide() instead of resolveLayer()
 3. Rename one layer to provide a different service`,
