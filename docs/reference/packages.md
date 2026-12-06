@@ -416,18 +416,10 @@ old();
 
 ### @typesugar/contracts-refined {#contracts-refined}
 
-Widening helpers, length-indexed vectors and return-refinement tracking for refined types. The contracts prover needs no setup: it reads each refined type's facts (`@refinement`, `@widens`, `@decidable`) from its declaration.
-
-```bash
-npm install @typesugar/contracts-refined
-```
-
-**Exports:**
+**Deprecated.** Re-exports `@typesugar/contracts/refined` (widening helpers and length-indexed vectors, with the same names); import from there instead. The contracts prover needs no setup for refined types: it reads each refined type's facts (`@refinement`, `@widens`, `@decidable`) from its declaration.
 
 ```typescript
-(widen, widenTo);
-(propagateRefinement, getRefinementFromCall);
-(VecConstructors, isVec);
+import { widen, widenTo, VecConstructors, isVec } from "@typesugar/contracts/refined";
 ```
 
 [Guide](/guides/contracts-refined)

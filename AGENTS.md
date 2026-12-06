@@ -99,7 +99,7 @@ packages/
 │   ## Type Safety & Contracts
 ├── type-system/        # @typesugar/type-system — refined types, newtype, vec
 ├── contracts/          # @typesugar/contracts — requires/ensures/invariant
-├── contracts-refined/  # @typesugar/contracts-refined — refinement types
+├── contracts-refined/  # @typesugar/contracts-refined — deprecated, re-exports @typesugar/contracts/refined
 ├── validate/           # @typesugar/validate — schema validation macros
 ├── units/              # @typesugar/units — units of measure (frozen, PEP-048)
 │

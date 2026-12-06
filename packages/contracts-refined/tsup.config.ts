@@ -6,5 +6,5 @@ export default defineConfig({
   dts: !process.env.TYPESUGAR_SKIP_DTS,
   sourcemap: true,
   clean: true,
-  external: ["typescript", "@typesugar/contracts", "@typesugar/type-system"],
+  external: ["typescript", "@typesugar/contracts"],
 });

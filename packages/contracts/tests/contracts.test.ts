@@ -503,12 +503,12 @@ describe("runtime errors", () => {
 });
 
 // ============================================================================
-// contracts-refined
+// contracts/refined (formerly @typesugar/contracts-refined)
 // ============================================================================
 
-describe("@typesugar/contracts-refined", () => {
+describe("@typesugar/contracts/refined", () => {
   it("has no registration API: refinement facts live on the declarations", async () => {
-    const contractsRefined: Record<string, unknown> = await import("@typesugar/contracts-refined");
+    const contractsRefined: Record<string, unknown> = await import("@typesugar/contracts/refined");
     for (const removed of [
       "registerRefinementPredicate",
       "hasRefinementPredicate",
@@ -517,10 +517,10 @@ describe("@typesugar/contracts-refined", () => {
       "registerDecidability",
       "registerValidationRule",
       "validateRefined",
+      "propagateRefinement",
     ]) {
       expect(contractsRefined[removed], removed).toBeUndefined();
     }
     expect(typeof contractsRefined.widen).toBe("function");
-    expect(typeof contractsRefined.propagateRefinement).toBe("function");
   });
 });

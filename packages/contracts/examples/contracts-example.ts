@@ -33,19 +33,14 @@
  */
 
 // =============================================================================
-// IMPORTANT: Enable Refined Types Integration
+// Refined types need no import
 // =============================================================================
 //
-// Import @typesugar/contracts-refined to connect the contracts prover with
-// the refinement types from @typesugar/type-system. This import:
-//
-// 1. Registers ALL built-in refinement predicates (Positive, Byte, Port, etc.)
-// 2. Enables the prover to extract type facts from Refined<T, Brand> types
-// 3. Single source of truth — predicates defined in type-system, used by contracts
-//
-// Without this import, the prover has NO knowledge of refined types!
+// A refined type from @typesugar/type-system (Positive, Byte, Port, ...) states
+// its facts as JSDoc tags on its own declaration (`@refinement`, `@widens`,
+// `@decidable`). The prover reads them through the type checker, so a
+// parameter typed `Positive` gives it `x > 0` with nothing to register.
 // =============================================================================
-import "@typesugar/contracts-refined";
 
 import "@typesugar/contracts/syntax"; // activates the requires:/ensures: block labels
 import { comptime } from "typesugar";
@@ -1044,10 +1039,8 @@ console.log("\nElision demo result:", elisionDemoWithRefinedTypes(
 console.log("\n=== Summary ===");
 console.log(`
 INTEGRATION:
-  import "@typesugar/contracts-refined";  // Enable refined types integration
-  
-  This import is REQUIRED to connect contracts with type-system.
-  Without it, the prover has no knowledge of Positive, Byte, Port, etc.
+  Nothing to import: the prover reads Positive, Byte, Port, etc. from the
+  @refinement / @widens / @decidable tags on their declarations.
 
 What the prover CAN prove (compile-time elimination):
   - Refined type bounds (Positive → > 0, Byte → 0-255, Port → 1-65535)
@@ -1079,7 +1072,7 @@ Edge cases to remember:
   - Multiple invariants all checked after each method
 
 Package architecture:
-  @typesugar/type-system       — Defines Refined<T, Brand> types + predicates
-  @typesugar/contracts         — Contract macros + prover (no built-in predicates)
-  @typesugar/contracts-refined — Bridges the two (import to activate)
+  @typesugar/type-system       — Defines Refined<T, Brand> types and their facts
+  @typesugar/contracts         — Contract macros + prover (reads the facts)
+  @typesugar/contracts/refined — Widening helpers and Vec, re-exported
 `);

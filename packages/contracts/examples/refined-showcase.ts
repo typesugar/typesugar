@@ -1,5 +1,5 @@
 /**
- * @typesugar/contracts-refined Showcase
+ * @typesugar/contracts — refined types showcase
  *
  * Self-documenting examples of refinement types from @typesugar/type-system
  * used by the @typesugar/contracts prover. A refined type states its facts
@@ -13,7 +13,7 @@
  *   typeAssert<Not<Equal<A, B>>>()   - A and B are DIFFERENT
  *   typeAssert<Not<Extends<A, B>>>() - A is NOT assignable to B
  *
- * Run:   typesugar run examples/showcase.ts
+ * Run:   typesugar run examples/refined-showcase.ts
  * Build: npx tspc && node dist/examples/showcase.js
  */
 
@@ -28,7 +28,7 @@ import {
   generateVecPredicate,
   // Re-exported widening
   widen,
-} from "../src/index.js";
+} from "../src/refined.js";
 
 import { requires, type TypeFact, trySimpleLinearProof } from "@typesugar/contracts";
 // The proof engine imports `typescript`: it is exported from the macros entry.
@@ -211,7 +211,7 @@ console.log("7. Real-world: server config with compile-time proof elision");
 // SUMMARY
 // ============================================================================
 
-console.log("\n=== @typesugar/contracts-refined Showcase Complete ===");
+console.log("\n=== Refined types showcase complete ===");
 console.log(`
 Features demonstrated:
   1. Refinement facts on the refined type's declaration
@@ -225,5 +225,5 @@ Features demonstrated:
 Architecture:
   @typesugar/type-system       → Refined<T, Brand>, built-in types and their facts
   @typesugar/contracts         → Contract macros + prover (reads the facts)
-  @typesugar/contracts-refined → Widening helpers, Vec, return-refinement tracking
+  @typesugar/contracts/refined → Widening helpers and Vec, re-exported from type-system
 `);

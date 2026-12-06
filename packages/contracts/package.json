@@ -50,6 +50,16 @@
         "types": "./dist/syntax.d.cts",
         "default": "./dist/syntax.cjs"
       }
+    },
+    "./refined": {
+      "import": {
+        "types": "./dist/refined.d.ts",
+        "default": "./dist/refined.js"
+      },
+      "require": {
+        "types": "./dist/refined.d.cts",
+        "default": "./dist/refined.cjs"
+      }
     }
   },
   "typesugar": {

@@ -315,7 +315,6 @@ export class Derived extends Base {}
 describe("#7 / #34 compile-time proofs with refined types", () => {
   const SRC = `
 import "@typesugar/contracts/syntax";
-import "@typesugar/contracts-refined";
 import type { Positive, Byte } from "@typesugar/type-system";
 export function proven(x: Positive): number {
   requires: { x > 0; }
@@ -439,7 +438,6 @@ export function f(x: number): number {
 
 describe("docs A#19: inline requires() is proven like the block form", () => {
   const SRC = `
-import "@typesugar/contracts-refined";
 import { requires } from "@typesugar/contracts";
 import type { Positive } from "@typesugar/type-system";
 interface Account { balance: number }

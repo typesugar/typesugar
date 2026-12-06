@@ -1,5 +1,5 @@
 /**
- * Red Team Tests for @typesugar/contracts-refined
+ * Red Team Tests for refined types (@typesugar/contracts/refined)
  *
  * Attack surfaces:
  * - Boundary conditions for numeric refinements (Byte, Port, Percentage)
@@ -14,7 +14,7 @@ import {
   extractVecLength,
   generateVecPredicate,
   VEC_PREDICATE_PATTERN,
-} from "@typesugar/contracts-refined";
+} from "@typesugar/contracts/refined";
 import {
   Positive,
   NonNegative,
