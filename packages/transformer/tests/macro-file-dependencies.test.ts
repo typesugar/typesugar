@@ -76,6 +76,32 @@ describe("pipeline: a file read by a macro is a dependency", () => {
     expect(r2.diagnostics.some((d) => d.severity === "error")).toBe(false);
   });
 
+  it("re-expands when a binary file read by includeBytes changes", () => {
+    // Bytes that aren't valid UTF-8: decoded as text, both versions would be
+    // the same replacement characters.
+    const bin = path.join(dir, "x.bin");
+    fs.writeFileSync(bin, Buffer.from([0x89, 0x80, 0x01]));
+    const main = write(
+      "main.ts",
+      `import { includeBytes } from "@typesugar/macros";\nexport const b = includeBytes("./x.bin");\n`
+    );
+    const p = pipeline(main);
+    expect(p.transform(main).code).toMatch(/137,\s*128,\s*1/);
+    fs.writeFileSync(bin, Buffer.from([0x89, 0x81, 0x01]));
+    expect(p.transform(main).code).toMatch(/137,\s*129,\s*1/);
+  });
+
+  it("an empty read file and a missing one are told apart", () => {
+    const empty = write("empty.txt", "");
+    const main = write("main.ts", `${INCLUDE}export const e = includeStr("./empty.txt");\n`);
+    const p = pipeline(main);
+    const r1 = p.transform(main);
+    expect(r1.diagnostics.some((d) => d.severity === "error")).toBe(false);
+    fs.rmSync(empty);
+    const r2 = p.transform(main);
+    expect(r2.diagnostics.some((d) => d.severity === "error")).toBe(true);
+  });
+
   it("a disk-cache entry is not served after the read file changes", () => {
     const cache = path.join(dir, ".cache");
     const text = write("greeting.txt", "hello");
@@ -121,47 +147,61 @@ describe("comptime fs reads are dependencies", () => {
   });
 });
 
+/** Set up the language-service plugin over `main`; returns what it serves for it. */
+function lsServing(main: string): () => string {
+  const host: ts.LanguageServiceHost = {
+    getCompilationSettings: () => compilerOptions,
+    getScriptFileNames: () => [main],
+    // tsserver gives an untracked file a version that never changes;
+    // the plugin must not rely on it for a file a macro read.
+    getScriptVersion: () => "1",
+    getScriptSnapshot: (f) => {
+      const c = ts.sys.readFile(f);
+      return c === undefined ? undefined : ts.ScriptSnapshot.fromString(c);
+    },
+    getCurrentDirectory: () => dir,
+    getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
+    fileExists: ts.sys.fileExists,
+    readFile: ts.sys.readFile,
+  };
+  const info = {
+    languageService: ts.createLanguageService(host),
+    languageServiceHost: host,
+    project: {
+      getProjectName: () => "/filedeps-project/tsconfig.json",
+      getCompilerOptions: () => compilerOptions,
+      getFileNames: () => [main],
+      getCurrentDirectory: () => dir,
+      projectService: { logger: { info: vi.fn(), msg: vi.fn() } },
+    },
+    serverHost: {},
+    config: {},
+  } as unknown as ts.server.PluginCreateInfo;
+  init({ typescript: ts }).create(info);
+  return () => {
+    const snap = host.getScriptSnapshot(main)!;
+    return snap.getText(0, snap.getLength());
+  };
+}
+
 describe("language service: a file read by a macro is a dependency", () => {
   it("served text follows a saved edit to the read file", () => {
     const text = write("greeting.txt", "hello");
     const main = write("main.ts", `${INCLUDE}export const g = includeStr("./greeting.txt");\n`);
-    const host: ts.LanguageServiceHost = {
-      getCompilationSettings: () => compilerOptions,
-      getScriptFileNames: () => [main],
-      // tsserver gives an untracked file a version that never changes;
-      // the plugin must not rely on it for the .txt file.
-      getScriptVersion: () => "1",
-      getScriptSnapshot: (f) => {
-        const c = ts.sys.readFile(f);
-        return c === undefined ? undefined : ts.ScriptSnapshot.fromString(c);
-      },
-      getCurrentDirectory: () => dir,
-      getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
-      fileExists: ts.sys.fileExists,
-      readFile: ts.sys.readFile,
-    };
-    const info = {
-      languageService: ts.createLanguageService(host),
-      languageServiceHost: host,
-      project: {
-        getProjectName: () => "/filedeps-project/tsconfig.json",
-        getCompilerOptions: () => compilerOptions,
-        getFileNames: () => [main],
-        getCurrentDirectory: () => dir,
-        projectService: { logger: { info: vi.fn(), msg: vi.fn() } },
-      },
-      serverHost: {},
-      config: {},
-    } as unknown as ts.server.PluginCreateInfo;
-    init({ typescript: ts }).create(info);
-    const served = () => {
-      const snap = host.getScriptSnapshot(main)!;
-      return snap.getText(0, snap.getLength());
-    };
-
+    const served = lsServing(main);
     expect(served()).toContain(`"hello"`);
     // A different size, so the check holds even where mtime is coarse.
     fs.writeFileSync(text, "goodbye!");
     expect(served()).toContain(`"goodbye!"`);
+  });
+
+  it("a .js file read by includeStr is checked on disk, not by script version", () => {
+    // Outside the program, so tsserver's script version for it never changes.
+    const js = write("snippet.js", "one()");
+    const main = write("main.ts", `${INCLUDE}export const s = includeStr("./snippet.js");\n`);
+    const served = lsServing(main);
+    expect(served()).toContain(`"one()"`);
+    fs.writeFileSync(js, "two(2)");
+    expect(served()).toContain(`"two(2)"`);
   });
 });

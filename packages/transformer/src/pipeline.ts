@@ -7,6 +7,8 @@
 
 import * as ts from "typescript";
 import * as path from "path";
+import * as fs from "fs";
+import * as crypto from "crypto";
 import {
   globalExpansionTracker,
   collectFileDependencies,
@@ -57,6 +59,23 @@ import {
   type PreprocessResult,
   type PreprocessDiagnostic,
 } from "./arrow-comprehension-preprocess.js";
+
+/**
+ * Marks the stored hash of a file a macro read (PEP-067 Wave 1). Such a file
+ * is hashed from its bytes, not decoded text: `includeBytes` reads binary
+ * files, and decoding turns every invalid UTF-8 byte into the same U+FFFD.
+ */
+const READ_FILE_HASH_PREFIX = "read:";
+
+function readFileDependencyHash(fileName: string): string {
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(fileName);
+  } catch {
+    return `${READ_FILE_HASH_PREFIX}<missing>`;
+  }
+  return READ_FILE_HASH_PREFIX + crypto.createHash("sha1").update(bytes).digest("hex");
+}
 
 // ---------------------------------------------------------------------------
 // Node-host macro transformer factory (PEP-056 Wave 4)
@@ -656,6 +675,13 @@ export interface TransformResult {
    * the files its macros read while expanding (`ctx.addDependency`).
    */
   dependencies?: Set<string>;
+  /**
+   * The subset of `dependencies` that macros read as files rather than
+   * import as modules. A host checks these on disk (by content or mtime)
+   * whatever their extension: tsserver never versions a file outside the
+   * program.
+   */
+  readFiles?: Set<string>;
   /** Individual expansion records (populated when trackExpansions is enabled) */
   expansions?: ExpansionRecord[];
 }
@@ -1263,8 +1289,8 @@ export class TransformationPipeline {
     if (this.diskCache) {
       // Re-read each dependency, as checkCache does: a file a macro read is
       // never transformed itself, so `contentHashes` may not have it.
-      const diskCached = this.diskCache.get(normalizedFileName, contentHash, (dep) =>
-        this.dependencyHash(dep, true)
+      const diskCached = this.diskCache.get(normalizedFileName, contentHash, (dep, stored) =>
+        this.currentDependencyHash(dep, stored)
       );
       if (diskCached) {
         // Restore dependencies from disk cache
@@ -1286,6 +1312,11 @@ export class TransformationPipeline {
           // must not silently drop a macro error (review finding #15).
           diagnostics: (diskCached.diagnostics ?? []) as TransformDiagnostic[],
           dependencies,
+          readFiles: new Set(
+            diskCached.dependencies.filter((dep) =>
+              diskCached.dependencyHashes[dep]?.startsWith(READ_FILE_HASH_PREFIX)
+            )
+          ),
         };
 
         // Transpile cached TS to JS if requested
@@ -1294,7 +1325,14 @@ export class TransformationPipeline {
         }
 
         // Populate in-memory cache (don't write back to disk)
-        this.cacheResult(normalizedFileName, result, contentHash, dependencies, false);
+        this.cacheResult(
+          normalizedFileName,
+          result,
+          contentHash,
+          dependencies,
+          false,
+          result.readFiles
+        );
         if (this.verbose) {
           console.log(`[typesugar] Disk cache hit for ${normalizedFileName}`);
         }
@@ -1488,6 +1526,7 @@ export class TransformationPipeline {
       changed,
       diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
       dependencies,
+      readFiles: macroReadFiles,
       expansions,
     };
 
@@ -1497,7 +1536,7 @@ export class TransformationPipeline {
     }
 
     // Cache the result with dependencies
-    this.cacheResult(normalizedFileName, result, contentHash, dependencies);
+    this.cacheResult(normalizedFileName, result, contentHash, dependencies, true, macroReadFiles);
 
     const totalMs = PROFILING_ENABLED ? performance.now() - transformStart : 0;
 
@@ -2217,8 +2256,8 @@ export class TransformationPipeline {
     // taken from `contentHashes`: an edited dependency that nobody reported
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
-    const isValid = this.cache.isTransformedValid(fileName, contentHash, (dep) =>
-      this.dependencyHash(dep, true)
+    const isValid = this.cache.isTransformedValid(fileName, contentHash, (dep, stored) =>
+      this.currentDependencyHash(dep, stored)
     );
 
     if (!isValid) {
@@ -2254,12 +2293,16 @@ export class TransformationPipeline {
     result: TransformResult,
     contentHash: string,
     dependencies: Set<string>,
-    writeToDisk: boolean = true
+    writeToDisk: boolean = true,
+    readFiles?: ReadonlySet<string>
   ): void {
     // Compute dependency hashes for validation
     const dependencyHashes = new Map<string, string>();
     for (const dep of dependencies) {
-      dependencyHashes.set(dep, this.dependencyHash(dep));
+      dependencyHashes.set(
+        dep,
+        readFiles?.has(dep) ? readFileDependencyHash(dep) : this.dependencyHash(dep)
+      );
     }
 
     this.cache.setTransformed(fileName, {
@@ -2288,12 +2331,25 @@ export class TransformationPipeline {
   }
 
   /**
-   * A dependency's hash for cache validation. A file that can't be read (or
-   * is empty) gets a fixed marker rather than no entry, so creating a file a
-   * macro tried to read -- `includeStr("./missing.txt")` -- invalidates too.
+   * A source dependency's hash for cache validation, read through the
+   * pipeline's reader (which may serve an editor buffer). A file that can't
+   * be read gets a fixed marker rather than no entry.
    */
   private dependencyHash(fileName: string, fresh = false): string {
     return this.getContentHash(fileName, fresh) ?? "<missing>";
+  }
+
+  /**
+   * The current hash of a dependency, computed the same way as `stored` was:
+   * a file a macro read is hashed from its bytes on disk (the stored hash
+   * carries the `READ_FILE_HASH_PREFIX`), any other dependency through the
+   * reader. Checking the stored form, rather than keeping a set of read files,
+   * also works for a disk-cache entry written by an earlier process.
+   */
+  private currentDependencyHash(fileName: string, stored: string): string {
+    return stored.startsWith(READ_FILE_HASH_PREFIX)
+      ? readFileDependencyHash(fileName)
+      : this.dependencyHash(fileName, true);
   }
 
   private getContentHash(fileName: string, fresh = false): string | undefined {
@@ -2303,7 +2359,7 @@ export class TransformationPipeline {
 
     // Compute and cache
     const content = this.customReadFile(fileName);
-    if (!content) return undefined;
+    if (content === undefined) return undefined;
 
     const hash = hashContent(content);
     this.contentHashes.set(fileName, hash);

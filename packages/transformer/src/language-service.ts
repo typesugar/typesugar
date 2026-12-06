@@ -324,15 +324,16 @@ function init(modules: { typescript: typeof ts }) {
     const boundGetScriptVersion = originalHost.getScriptVersion.bind(originalHost);
 
     /**
-     * A dependency's version for the transform cache. TypeScript and
-     * JavaScript sources use the host's script version, which follows editor
-     * buffers. Other files a macro read (`includeStr`, comptime `fs`, a
-     * schema) aren't tracked by tsserver -- asking for their script version
-     * gives one that never changes -- so they use the file's modification
-     * time and size on disk. Edits to such a file count once it is saved.
+     * A dependency's version for the transform cache. Imported modules use
+     * the host's script version, which follows editor buffers. A file a macro
+     * read (`result.readFiles`: `includeStr`, comptime `fs`, a schema) may be
+     * outside the program, where tsserver's script version never changes, so
+     * it uses the file's modification time and size on disk, whatever its
+     * extension. Edits to such a file count once it is saved. The stored
+     * version's `file:` prefix says which kind it was when checking it.
      */
-    function dependencyVersion(dep: string): string {
-      if (/\.[cm]?[jt]sx?$/.test(dep)) return boundGetScriptVersion(dep);
+    function dependencyVersion(dep: string, readByMacro: boolean): string {
+      if (!readByMacro) return boundGetScriptVersion(dep);
       try {
         const st = fs.statSync(dep);
         return `file:${st.mtimeMs}:${st.size}`;
@@ -496,7 +497,7 @@ function init(modules: { typescript: typeof ts }) {
       if (cached && cached.version === currentVersion) {
         let depsUnchanged = true;
         for (const [dep, version] of cached.depVersions) {
-          if (dependencyVersion(dep) !== version) {
+          if (dependencyVersion(dep, version.startsWith("file:")) !== version) {
             p.invalidate(dep);
             depsUnchanged = false;
           }
@@ -537,7 +538,7 @@ function init(modules: { typescript: typeof ts }) {
 
         const depVersions = new Map<string, string>();
         for (const dep of result.dependencies ?? []) {
-          depVersions.set(dep, dependencyVersion(dep));
+          depVersions.set(dep, dependencyVersion(dep, result.readFiles?.has(dep) ?? false));
         }
         // Cache unchanged results too, so we don't re-transform on every
         // getSemanticDiagnostics call.

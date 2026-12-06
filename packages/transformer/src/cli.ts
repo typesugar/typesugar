@@ -1025,19 +1025,21 @@ function watch(options: CliOptions): void {
   // dependencies the watch program can't see: it watches only the program's
   // own files. Per emitted file, the files its macros read are recorded; each
   // is watched, and a change to one fires the dependent source file's own
-  // watcher. TypeScript then re-reads the dependent, and `readFile` toggles a
-  // trailing newline on it so the text differs and the builder re-emits and
-  // re-checks it (PEP-067 Wave 1). The newline moves no position and doesn't
-  // reach the emitted JavaScript.
+  // watcher. TypeScript then re-reads the dependent, and `readFile` serves it
+  // with a trailing newline added or removed relative to the text TypeScript
+  // last read, so the text differs and the builder re-emits and re-checks it
+  // (PEP-067 Wave 1). Several changes before that read collapse into one
+  // flip, so two read files changing together can't cancel out. The newline
+  // moves no position and doesn't reach the emitted JavaScript.
   const sourceWatchers = new Map<string, ts.FileWatcherCallback>();
   const readFilesOf = new Map<string, Set<string>>();
   const watchedReadFiles = new Set<string>();
-  const toggled = new Set<string>();
+  const withNewline = new Set<string>();
+  const changedSinceRead = new Set<string>();
   const onReadFileChanged = (readFile: string): void => {
     for (const [dependent, reads] of readFilesOf) {
       if (!reads.has(readFile)) continue;
-      if (toggled.has(dependent)) toggled.delete(dependent);
-      else toggled.add(dependent);
+      changedSinceRead.add(dependent);
       sourceWatchers.get(dependent)?.(dependent, ts.FileWatcherEventKind.Changed, new Date());
     }
   };
@@ -1045,6 +1047,13 @@ function watch(options: CliOptions): void {
     const dependent = canonical(fileName);
     if (reads.size === 0) readFilesOf.delete(dependent);
     else readFilesOf.set(dependent, reads);
+    // Stop polling files that no source reads any more.
+    for (const readFile of watchedReadFiles) {
+      if (reads.has(readFile)) continue;
+      if ([...readFilesOf.values()].some((r) => r.has(readFile))) continue;
+      fs.unwatchFile(readFile);
+      watchedReadFiles.delete(readFile);
+    }
     for (const readFile of reads) {
       if (watchedReadFiles.has(readFile)) continue;
       watchedReadFiles.add(readFile);
@@ -1074,7 +1083,12 @@ function watch(options: CliOptions): void {
     },
     readFile: (fileName, encoding) => {
       const text = readPreprocessed(fileName, encoding);
-      return text !== undefined && toggled.has(canonical(fileName)) ? text + "\n" : text;
+      const key = canonical(fileName);
+      if (changedSinceRead.delete(key)) {
+        if (withNewline.has(key)) withNewline.delete(key);
+        else withNewline.add(key);
+      }
+      return text !== undefined && withNewline.has(key) ? text + "\n" : text;
     },
   };
   function readPreprocessed(fileName: string, encoding?: string): string | undefined {

@@ -213,7 +213,11 @@ describe.skipIf(!hasBuild)("typesugar CLI exit codes", () => {
   it("watch: editing a file a macro read re-emits the file that read it (PEP-067 Wave 1)", async () => {
     const project = makeProject("typesugar-cli-watch-read-", {
       "src/greeting.txt": "hello",
-      "src/main.ts": `import { includeStr } from "typesugar";\nexport const g = includeStr("./greeting.txt");\n`,
+      "src/name.txt": "world",
+      "src/main.ts":
+        `import { includeStr } from "typesugar";\n` +
+        `export const g = includeStr("./greeting.txt");\n` +
+        `export const n = includeStr("./name.txt");\n`,
     });
     const emitted = path.join(project, "out", "main.js");
     try {
@@ -243,15 +247,24 @@ describe.skipIf(!hasBuild)("typesugar CLI exit codes", () => {
 
       await cycles(1);
       const first = fs.readFileSync(emitted, "utf-8");
+      // Both read files change together: two changes before TypeScript
+      // re-reads main.ts must not cancel out.
       fs.writeFileSync(path.join(project, "src", "greeting.txt"), "goodbye");
+      fs.writeFileSync(path.join(project, "src", "name.txt"), "moon");
       await cycles(2);
       const second = fs.readFileSync(emitted, "utf-8");
+      // A later, single change is still seen.
+      fs.writeFileSync(path.join(project, "src", "greeting.txt"), "hi again");
+      await cycles(3);
+      const third = fs.readFileSync(emitted, "utf-8");
       const exited = new Promise((resolve) => child.on("close", resolve));
       child.kill("SIGTERM");
       await exited;
 
       expect(first, output).toContain(`"hello"`);
       expect(second, output).toContain(`"goodbye"`);
+      expect(second, output).toContain(`"moon"`);
+      expect(third, output).toContain(`"hi again"`);
       expect(output).toContain("Found 0 errors. Watching for file changes.");
     } finally {
       fs.rmSync(project, { recursive: true, force: true });
