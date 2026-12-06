@@ -11,7 +11,7 @@
  * transformed in, since nothing is registered while a file expands.
  */
 
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect, afterAll, afterEach } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
@@ -149,13 +149,6 @@ const ORDERS: Record<string, string[]> = {
 };
 
 describe("refinement facts by declaration (executed)", () => {
-  // The first transform that loads the contracts macros resets the contracts
-  // config, so a setContractConfig() made before it is lost. Load them once
-  // up front so each test's setting holds.
-  beforeAll(() => {
-    transformInOrder(["src/consumer.ts"]);
-  });
-
   for (const [label, order] of Object.entries(ORDERS)) {
     it(`elides exactly the proven checks (${label})`, () => {
       setContractConfig({ proveAtCompileTime: true });
@@ -178,8 +171,10 @@ describe("refinement facts by declaration (executed)", () => {
       // No refined type, no facts.
       expect(() => m.plain(-1)).toThrow(contracts.PreconditionError);
 
-      // The decorator on the type alias is gone from the output.
-      expect(out["src/custom.ts"].code).not.toContain("@decidable");
+      // The decorator on the type alias is gone from the output; its
+      // equivalent JSDoc tag takes its place.
+      expect(out["src/custom.ts"].code).not.toContain("@decidable(");
+      expect(out["src/custom.ts"].code).toContain("@decidable runtime");
     });
   }
 

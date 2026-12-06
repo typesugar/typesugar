@@ -35,7 +35,8 @@
  * export type PositiveEven = Refined<number, "PositiveEven">;
  * ```
  *
- * - `@refinement`: the predicate, `$` for the value, `${N}` for a type parameter;
+ * - `@refinement`: the predicate, an expression with the free identifier `$`
+ *   for the value and `${N}` for a type parameter;
  * - `@widens`: refined types it is a subtype of (their facts hold too);
  * - `@decidable`: decidability level and preferred strategy.
  *

@@ -12,6 +12,13 @@
  * - two same-named refined types never share facts;
  * - widening is transitive and found by declaration identity;
  * - bad tags are reported, not silently dropped;
+ * - a predicate is substituted on its syntax tree: a `$` in a string, regular
+ *   expression or template literal, a property name or a nested binding is
+ *   never the value (review of PR #120: `$.startsWith("$")` became a proof
+ *   of `s.startsWith("s")`);
+ * - unknown type arguments never compare equal when widening;
+ * - `@decidable(...)` is recognised by checker identity (local re-exports),
+ *   and a `@widens` name that is not a refined type is reported;
  * - derivation is cached per program, keyed by declaration.
  *
  * Executed transformer output is tested in refinement-identity.e2e.test.ts.
@@ -70,7 +77,51 @@ export type PositiveEven = Refined<number, "PositiveEven">;
  */
 export type Bad = Refined<number, "Bad">;
 `,
-  "src/use.ts": `import type { Refined, Positive, Port, Vec, NonNegative, Finite } from "@typesugar/type-system";
+  "src/dollar.ts": String.raw`import type { Refined } from "@typesugar/type-system";
+/** @refinement $.startsWith("$") */
+export type Dollars = Refined<string, "Dollars">;
+/** @refinement /^\$\d+$/.test($) */
+export type Price = Refined<string, "Price">;
+/** @refinement $ !== ${"`"}$${"$"}{"$"}${"`"} && $.$ === 1 */
+export type Tpl = Refined<{ $: number }, "Tpl">;
+/** @refinement $.every(($) => $ > 0) */
+export type AllPos = Refined<number[], "AllPos">;
+/** @refinement $.every((x) => x < $.length) */
+export type Captures = Refined<number[], "Captures">;
+/** @refinement $.startsWith(${"$"}{P}) && $.length >= ${"$"}{ N } */
+export type Pre<P extends string, N extends number> = Refined<string, "Pre">;
+/** @refinement $ > ${"$"}{M} */
+export type BadParam<N extends number> = Refined<number, "BadParam">;
+/** @refinement $ > */
+export type Unparsed = Refined<number, "Unparsed">;
+/**
+ * @refinement $.length > 0
+ * @widens Lowercase
+ */
+export type LowerNonEmpty = Refined<string, "LowerNonEmpty">;
+`,
+  "src/reexport.ts": `export { decidable } from "@typesugar/contracts";
+`,
+  "src/redecorated.ts": `import type { Refined } from "@typesugar/type-system";
+import { decidable } from "./reexport.js";
+import * as C from "@typesugar/contracts";
+/** @refinement $ > 0 */
+@decidable("compile-time")
+export type ViaReexport = Refined<number, "ViaReexport">;
+/** @refinement $ > 0 */
+@C.decidable("decidable", "linear")
+export type ViaNamespace = Refined<number, "ViaNamespace">;
+`,
+  "src/local-decidable.ts": `import type { Refined } from "@typesugar/type-system";
+function decidable(_level: string): any { return () => {}; }
+/** @refinement $ > 0 */
+@decidable("compile-time")
+export type NotContracts = Refined<number, "NotContracts">;
+`,
+  "src/use.ts": `import type { Refined, Positive, Port, Vec, NonNegative, Finite, Email, Uuid } from "@typesugar/type-system";
+import type { Dollars, Price, Tpl, AllPos, Captures, Pre, BadParam, Unparsed, LowerNonEmpty } from "./dollar.js";
+import type { ViaReexport, ViaNamespace } from "./redecorated.js";
+import type { NotContracts } from "./local-decidable.js";
 import type { Positive as Pos2 } from "@typesugar/type-system";
 import type { Pos as PosA } from "./a/pos.js";
 import type { Pos as PosB } from "./b/pos.js";
@@ -78,7 +129,7 @@ import type { PositiveEven, Bad } from "./custom.js";
 type Local = Positive;
 type V3 = Vec<number, 3>;
 type MyVec<N extends number> = Vec<string, N>;
-export declare function f(
+export declare function f<N extends number, M extends number>(
   p: Positive,
   r: Pos2,
   l: Local,
@@ -93,7 +144,24 @@ export declare function f(
   e: PositiveEven,
   bad: Bad,
   raw: Refined<number, "Positive">,
-  n: number
+  n: number,
+  vn: Vec<number, N>,
+  vm: Vec<number, M>,
+  vu: Vec<number, 3 | 4>,
+  email: Email,
+  uuid: Uuid,
+  s: Dollars,
+  price: Price,
+  tpl: Tpl,
+  xs: AllPos,
+  x: Captures,
+  pre: Pre<"a$b", 2>,
+  badParam: BadParam<1>,
+  unparsed: Unparsed,
+  lower: LowerNonEmpty,
+  viaReexport: ViaReexport,
+  viaNamespace: ViaNamespace,
+  notContracts: NotContracts
 ): void;
 `,
 };
@@ -231,6 +299,16 @@ describe("widening", () => {
     expect(canWidenRefinement(program, useOf("v")!, useOf("v3")!)).toBe(false);
   });
 
+  it("never treats two unknown type arguments as equal", () => {
+    // Vec<number, N> and Vec<number, M>: N and M are not literals, so nothing
+    // says the lengths agree (both arguments used to read as `undefined`).
+    expect(canWidenRefinement(program, useOf("vn")!, useOf("vm")!)).toBe(false);
+    expect(canWidenRefinement(program, useOf("vn")!, useOf("vn")!)).toBe(false);
+    expect(canWidenRefinement(program, useOf("vu")!, useOf("vn")!)).toBe(false);
+    expect(canWidenRefinement(program, useOf("v")!, useOf("vn")!)).toBe(false);
+    expect(canWidenRefinement(program, useOf("vn")!, useOf("v")!)).toBe(false);
+  });
+
   it("a user type widens to a built-in named through a renamed import", () => {
     const facts = factsOf("e");
     expect(facts[0]).toBe("e % 2 === 0");
@@ -266,5 +344,73 @@ describe("problems and caching", () => {
     })();
     expect(otherUse.refinement === first).toBe(false);
     expect(otherUse.refinement.predicate).toBe(first!.predicate);
+  });
+});
+
+describe("predicates are substituted on the syntax tree", () => {
+  it("built-in Email and Uuid keep their regular expressions intact", () => {
+    expect(factsOf("email")).toEqual([String.raw`/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)`]);
+    expect(factsOf("uuid")).toEqual([
+      "/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uuid)",
+    ]);
+  });
+
+  it("a $ inside a string literal is not the value, and proves nothing about it", () => {
+    expect(factsOf("s")).toEqual(['s.startsWith("$")']);
+    const facts = refinementFacts(program, useOf("s")!, "s");
+    expect(tryProve('s.startsWith("s")', facts).proven).toBe(false);
+    expect(tryProve('s.startsWith("$")', facts).proven).toBe(true);
+  });
+
+  it("a $ in a regular expression, a template literal or a property name stays", () => {
+    expect(factsOf("price")).toEqual([String.raw`/^\$\d+$/.test(price)`]);
+    expect(factsOf("tpl")).toEqual(['tpl !== `$${"$"}` && tpl.$ === 1']);
+  });
+
+  it("a $ bound by a nested function is that function's parameter", () => {
+    expect(factsOf("xs")).toEqual(["xs.every(($) => $ > 0)"]);
+  });
+
+  it("drops a fact whose variable a nested binding would capture", () => {
+    // `$.every((x) => x < $.length)` about `x` would read `x.every((x) => x < x.length)`.
+    expect(factsOf("x")).toEqual([]);
+    expect(refinementFacts(program, useOf("x")!, "ys").map((f) => f.predicate)).toEqual([
+      "ys.every((x) => x < ys.length)",
+    ]);
+  });
+
+  it("fills ${P} placeholders with literal arguments as literals, never as text", () => {
+    expect(factsOf("pre")).toEqual(['pre.startsWith("a$b") && pre.length >= 2']);
+  });
+
+  it("reports a placeholder naming no type parameter, and a predicate that does not parse", () => {
+    const bad = useOf("badParam")!.refinement;
+    expect(bad.problems.some((p) => p.includes("${M}"))).toBe(true);
+    expect(factsOf("badParam")).toEqual([]);
+    const unparsed = useOf("unparsed")!.refinement;
+    expect(unparsed.problems.some((p) => p.includes("not a single expression"))).toBe(true);
+    expect(factsOf("unparsed")).toEqual([]);
+  });
+});
+
+describe("@widens and @decidable resolve through the checker", () => {
+  it("@widens naming a type that is not refined (TS's intrinsic Lowercase) is reported", () => {
+    const lower = useOf("lower")!.refinement;
+    expect(lower.widens.length).toBe(0);
+    expect(lower.problems.some((p) => p.includes('"Lowercase"'))).toBe(true);
+    expect(factsOf("lower")).toEqual(["lower.length > 0"]);
+  });
+
+  it("@decidable(...) imported through a local re-export or a namespace is recognised", () => {
+    expect(useOf("viaReexport")!.refinement.decidability).toBe("compile-time");
+    const ns = useOf("viaNamespace")!.refinement;
+    expect({ d: ns.decidability, s: ns.preferredStrategy }).toEqual({
+      d: "decidable",
+      s: "linear",
+    });
+  });
+
+  it("a local function that happens to be named decidable is not the attribute", () => {
+    expect(useOf("notContracts")!.refinement.decidability).toBeUndefined();
   });
 });

@@ -13,13 +13,20 @@
  * export type PositiveEven = Refined<number, "PositiveEven">;
  * ```
  *
- * - `@refinement <predicate>`: `$` is the value; `${N}` is the alias's type
- *   parameter `N`, filled in when the argument is a literal (`Vec<T, 3>`).
+ * - `@refinement <predicate>`: a JavaScript expression. The free identifier
+ *   `$` is the value; `${N}` is the alias's type parameter `N`, filled in
+ *   when the argument is a literal (`Vec<T, 3>`). The predicate is parsed as
+ *   an expression and substituted on its syntax tree, so a `$` inside a
+ *   string, regular expression or template literal, as a property name, or
+ *   bound by a nested function (`$.every(($) => ...)`) is left alone.
  * - `@widens A, B`: the type is a subtype of the refined types `A` and `B`,
  *   names resolved through the checker from the declaration's own scope (so
- *   through its file's imports). Their facts hold for its values too.
+ *   through its file's imports). Their facts hold for its values too. A name
+ *   that does not resolve to a refined alias (one with `@refinement` or
+ *   `@widens`, or an alias of one) is reported, never silently bound.
  * - `@decidable <level> [strategy]`, or the `@decidable(level, strategy)`
- *   decorator from `@typesugar/contracts` on the alias.
+ *   decorator from `@typesugar/contracts` on the alias (resolved through the
+ *   checker to that package's export, so a local re-export works too).
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): derived from
  * the declaration on first use and cached per `ts.Program`, keyed by the
@@ -32,7 +39,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import { isSyntheticNode, numberToExpression } from "@typesugar/core";
 import type { Decidability, ProofStrategy, TypeFact } from "./type-facts.js";
 
 const VALID_DECIDABILITY: readonly Decidability[] = [
@@ -48,8 +55,10 @@ export interface RefinementDeclaration {
   readonly declaration: ts.TypeAliasDeclaration;
   /** The alias's own name (for messages only; identity is `declaration`). */
   readonly name: string;
-  /** Predicate template: `$` is the value, `${P}` a type parameter. */
+  /** The `@refinement` text as written: `$` is the value, `${P}` a type parameter. */
   readonly predicate?: string;
+  /** The predicate parsed (undefined when it did not parse; see `problems`). */
+  readonly template?: PredicateTemplate;
   /** The alias's type parameter names, in order. */
   readonly typeParameters: readonly string[];
   readonly decidability?: Decidability;
@@ -60,11 +69,23 @@ export interface RefinementDeclaration {
   readonly problems: readonly string[];
 }
 
+/** The value of a literal type argument (`3`, `"a"`, `true`). */
+export type LiteralArgument = number | string | boolean;
+
 /** A refined type as used somewhere: its declaration plus its type arguments. */
 export interface RefinementUse {
   readonly refinement: RefinementDeclaration;
-  /** Literal text of each type argument by parameter name; undefined when not a literal. */
-  readonly args: ReadonlyMap<string, string | undefined>;
+  /** Each type argument's literal value by parameter name; undefined when not a literal. */
+  readonly args: ReadonlyMap<string, LiteralArgument | undefined>;
+}
+
+/** A parsed `@refinement` predicate, ready to be instantiated per use. */
+export interface PredicateTemplate {
+  /** The file the predicate was parsed into (its nodes' text lives there). */
+  readonly sourceFile: ts.SourceFile;
+  readonly expression: ts.Expression;
+  /** Placeholder identifier (what a `${P}` was read as) → type parameter name. */
+  readonly placeholders: ReadonlyMap<string, string>;
 }
 
 interface ProgramRefinements {
@@ -101,43 +122,83 @@ function typeAliasOf(symbol: ts.Symbol | undefined): ts.TypeAliasDeclaration | u
   return symbol?.declarations?.find(ts.isTypeAliasDeclaration);
 }
 
-/** Is `module` a specifier of `@typesugar/contracts` (where `decidable` comes from)? */
-function isContractsModule(module: string): boolean {
-  return module === "@typesugar/contracts" || module.startsWith("@typesugar/contracts/");
+const CONTRACTS_MODULE = "@typesugar/contracts";
+
+/**
+ * The `decidable` exports of `@typesugar/contracts` as resolved from `file`
+ * (unaliased): one per resolution mode, since a NodeNext project can reach
+ * the package's ESM and CJS declarations. Empty when the package is not
+ * reachable from there. Cached per program and resolved module file.
+ */
+const decidableExports = new WeakMap<ts.Program, Map<string, ts.Symbol | null>>();
+
+function contractsDecidableExports(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  file: ts.SourceFile
+): ts.Symbol[] {
+  let byFile = decidableExports.get(program);
+  if (!byFile) decidableExports.set(program, (byFile = new Map()));
+  const out: ts.Symbol[] = [];
+  for (const mode of [ts.ModuleKind.ESNext, ts.ModuleKind.CommonJS] as const) {
+    const resolved = ts.resolveModuleName(
+      CONTRACTS_MODULE,
+      file.fileName,
+      program.getCompilerOptions(),
+      ts.sys,
+      undefined,
+      undefined,
+      mode
+    ).resolvedModule?.resolvedFileName;
+    if (!resolved) continue;
+    let found = byFile.get(resolved);
+    if (found === undefined) {
+      found = null;
+      const moduleFile = program.getSourceFile(resolved);
+      try {
+        const moduleSymbol = moduleFile && checker.getSymbolAtLocation(moduleFile);
+        // A module export looked up by its exported name: the module itself
+        // was found through module resolution, not by name.
+        const exported =
+          moduleSymbol &&
+          checker.getExportsOfModule(moduleSymbol).find((s) => s.name === "decidable");
+        found = exported ? aliasTarget(checker, exported) : null;
+      } catch {
+        found = null;
+      }
+      byFile.set(resolved, found);
+    }
+    if (found) out.push(found);
+  }
+  return out;
 }
 
 /**
  * Is `decorator` the `@decidable(...)` attribute of `@typesugar/contracts`?
- * Decided by the declaring file's imports: `decidable` imported from the
- * package (renamed or not), or `C.decidable` through a namespace import.
+ * Decided by identity: the callee (`decidable`, a renamed import, `C.decidable`
+ * through a namespace import, or a local re-export) is resolved through the
+ * checker, aliases followed, and compared with the package's own `decidable`
+ * export as resolved from the declaring file.
  */
-function isDecidableDecorator(decorator: ts.Decorator): boolean {
+function isDecidableDecorator(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  decorator: ts.Decorator
+): boolean {
   if (!ts.isCallExpression(decorator.expression)) return false;
   const callee = decorator.expression.expression;
-  const sourceFile = decorator.getSourceFile();
-  for (const stmt of sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    if (!isContractsModule(stmt.moduleSpecifier.text)) continue;
-    const bindings = stmt.importClause?.namedBindings;
-    if (!bindings) continue;
-    if (ts.isNamespaceImport(bindings)) {
-      if (
-        ts.isPropertyAccessExpression(callee) &&
-        ts.isIdentifier(callee.expression) &&
-        callee.expression.text === bindings.name.text &&
-        callee.name.text === "decidable"
-      ) {
-        return true;
-      }
-    } else if (ts.isIdentifier(callee)) {
-      for (const el of bindings.elements) {
-        if (el.name.text === callee.text && (el.propertyName ?? el.name).text === "decidable") {
-          return true;
-        }
-      }
-    }
+  if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return false;
+  // The checker throws on synthesized nodes (CLAUDE.md).
+  if (isSyntheticNode(callee)) return false;
+  let symbol: ts.Symbol | undefined;
+  try {
+    symbol = checker.getSymbolAtLocation(ts.isIdentifier(callee) ? callee : callee.name);
+  } catch {
+    return false;
   }
-  return false;
+  if (!symbol) return false;
+  const target = aliasTarget(checker, symbol);
+  return contractsDecidableExports(program, checker, decorator.getSourceFile()).includes(target);
 }
 
 function decoratorsOf(node: ts.Node): readonly ts.Decorator[] {
@@ -166,10 +227,341 @@ function parseDecidability(
   };
 }
 
-function deriveRefinement(
+// ---------------------------------------------------------------------------
+// Parsing a predicate
+// ---------------------------------------------------------------------------
+
+/** Prefix of the identifier a `${P}` placeholder is read as. */
+const PLACEHOLDER_PREFIX = "__refinement_param_";
+
+interface Token {
+  readonly kind: ts.SyntaxKind;
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+/** Token kinds after which a `/` starts a division, not a regular expression. */
+const ENDS_OPERAND = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.Identifier,
+  ts.SyntaxKind.PrivateIdentifier,
+  ts.SyntaxKind.NumericLiteral,
+  ts.SyntaxKind.BigIntLiteral,
+  ts.SyntaxKind.StringLiteral,
+  ts.SyntaxKind.RegularExpressionLiteral,
+  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ts.SyntaxKind.TemplateTail,
+  ts.SyntaxKind.CloseParenToken,
+  ts.SyntaxKind.CloseBracketToken,
+  ts.SyntaxKind.CloseBraceToken,
+  ts.SyntaxKind.ThisKeyword,
+  ts.SyntaxKind.SuperKeyword,
+  ts.SyntaxKind.TrueKeyword,
+  ts.SyntaxKind.FalseKeyword,
+  ts.SyntaxKind.NullKeyword,
+  ts.SyntaxKind.PlusPlusToken,
+  ts.SyntaxKind.MinusMinusToken,
+]);
+
+/**
+ * The predicate's tokens, scanned as JavaScript: string, regular-expression
+ * and template literals come out as single tokens (template substitutions
+ * are scanned as code), so a `$` inside one is never seen as a token.
+ */
+function scanTokens(text: string): Token[] {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const tokens: Token[] = [];
+  // Brace depth inside each open template substitution, innermost last.
+  const templates: number[] = [];
+  let previous: ts.SyntaxKind | undefined;
+  for (;;) {
+    let kind = scanner.scan();
+    if (kind === ts.SyntaxKind.EndOfFileToken) break;
+    if (
+      (kind === ts.SyntaxKind.SlashToken || kind === ts.SyntaxKind.SlashEqualsToken) &&
+      (previous === undefined || !ENDS_OPERAND.has(previous))
+    ) {
+      kind = scanner.reScanSlashToken();
+    } else if (kind === ts.SyntaxKind.CloseBraceToken && templates.length > 0) {
+      if (templates[templates.length - 1] === 0) {
+        kind = scanner.reScanTemplateToken(false);
+        if (kind === ts.SyntaxKind.TemplateTail) templates.pop();
+      } else {
+        templates[templates.length - 1]--;
+      }
+    } else if (kind === ts.SyntaxKind.OpenBraceToken && templates.length > 0) {
+      templates[templates.length - 1]++;
+    }
+    if (kind === ts.SyntaxKind.TemplateHead) templates.push(0);
+    tokens.push({
+      kind,
+      start: scanner.getTokenStart(),
+      end: scanner.getTokenEnd(),
+      text: scanner.getTokenText(),
+    });
+    previous = kind;
+  }
+  return tokens;
+}
+
+/**
+ * Parse a `@refinement` predicate. A `${P}` written in code (a `$` token
+ * immediately followed by `{ P }`, which is not otherwise valid JavaScript)
+ * becomes a placeholder identifier for type parameter `P`; a `${...}` inside
+ * a template literal is the template's own substitution and stays code.
+ */
+function parsePredicateTemplate(
+  text: string,
+  typeParameters: readonly string[]
+): { template?: PredicateTemplate; problem?: string } {
+  const tokens = scanTokens(text);
+  if (
+    tokens.some((t) => t.kind === ts.SyntaxKind.Identifier && t.text.startsWith(PLACEHOLDER_PREFIX))
+  ) {
+    return { problem: `@refinement must not use identifiers starting with ${PLACEHOLDER_PREFIX}` };
+  }
+  const placeholders = new Map<string, string>();
+  let rewritten = "";
+  let copied = 0;
+  for (let i = 0; i + 3 < tokens.length; i++) {
+    const [dollar, open, name, close] = tokens.slice(i, i + 4);
+    if (
+      dollar.kind !== ts.SyntaxKind.Identifier ||
+      dollar.text !== "$" ||
+      open.kind !== ts.SyntaxKind.OpenBraceToken ||
+      open.start !== dollar.end ||
+      name.kind !== ts.SyntaxKind.Identifier ||
+      close.kind !== ts.SyntaxKind.CloseBraceToken
+    ) {
+      continue;
+    }
+    if (!typeParameters.includes(name.text)) {
+      return { problem: `@refinement: \${${name.text}} names no type parameter of this alias` };
+    }
+    const placeholder = PLACEHOLDER_PREFIX + name.text;
+    placeholders.set(placeholder, name.text);
+    rewritten += text.slice(copied, dollar.start) + placeholder;
+    copied = close.end;
+    i += 3;
+  }
+  rewritten += text.slice(copied);
+
+  // Parenthesized on their own lines, so the text must be one expression
+  // (`a) || (b` is not) and a trailing `//` comment cannot swallow the `)`.
+  const sourceFile = ts.createSourceFile(
+    "refinement-predicate.ts",
+    `(\n${rewritten}\n)`,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+  const parseErrors =
+    (sourceFile as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ??
+    [];
+  const statement = sourceFile.statements.length === 1 ? sourceFile.statements[0] : undefined;
+  if (
+    parseErrors.length > 0 ||
+    !statement ||
+    !ts.isExpressionStatement(statement) ||
+    !ts.isParenthesizedExpression(statement.expression)
+  ) {
+    return { problem: `@refinement is not a single expression: ${text}` };
+  }
+  return {
+    template: { sourceFile, expression: statement.expression.expression, placeholders },
+  };
+}
+
+/** Names a node's binding introduces (`x`, `{ a, b: [c] }`). */
+function bindingNames(name: ts.BindingName, out: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    out.add(name.text);
+    return;
+  }
+  for (const element of name.elements) {
+    if (ts.isBindingElement(element)) bindingNames(element.name, out);
+  }
+}
+
+/**
+ * Every name declared anywhere inside `scope` (parameters, variables,
+ * function and class names, catch bindings). Treated as bound in the whole
+ * of `scope`: over-approximating a binding only means a `$` is left
+ * unsubstituted, which can only lose a fact, never invent one.
+ */
+function namesDeclaredIn(scope: ts.Node): Set<string> {
+  const out = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isBindingElement(node)) {
+      bindingNames(node.name, out);
+    } else if (
+      (ts.isFunctionExpression(node) ||
+        ts.isFunctionDeclaration(node) ||
+        ts.isClassExpression(node) ||
+        ts.isClassDeclaration(node)) &&
+      node.name
+    ) {
+      out.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(scope);
+  return out;
+}
+
+/** Is identifier `node` a reference (not a property name, label or the like)? */
+function isReference(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (!parent) return true;
+  if (
+    (ts.isPropertyAccessExpression(parent) ||
+      ts.isPropertyAssignment(parent) ||
+      ts.isMethodDeclaration(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isGetAccessorDeclaration(parent) ||
+      ts.isSetAccessorDeclaration(parent) ||
+      ts.isMetaProperty(parent)) &&
+    parent.name === node
+  ) {
+    return false;
+  }
+  if (ts.isBindingElement(parent) && parent.propertyName === node) return false;
+  if (
+    (ts.isLabeledStatement(parent) ||
+      ts.isBreakStatement(parent) ||
+      ts.isContinueStatement(parent)) &&
+    parent.label === node
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** An expression for a literal type argument; a negative number is parenthesized. */
+function literalExpression(value: LiteralArgument): ts.Expression {
+  const f = ts.factory;
+  if (typeof value === "string") return f.createStringLiteral(value);
+  if (typeof value === "boolean") return value ? f.createTrue() : f.createFalse();
+  const expression = numberToExpression(f, value);
+  return ts.isPrefixUnaryExpression(expression)
+    ? f.createParenthesizedExpression(expression)
+    : expression;
+}
+
+const predicatePrinter = ts.createPrinter({
+  removeComments: true,
+  newLine: ts.NewLineKind.LineFeed,
+});
+
+/**
+ * The predicate `template` states about `variable`, with each `${P}` filled
+ * from `args`: substituted on the syntax tree, then printed the way contract
+ * conditions are (`normalizeExpression`). Undefined if a parameter has no
+ * literal argument, or if `variable` would be captured by a binding inside
+ * the predicate (`$.every((x) => x > $)` about `x`).
+ */
+export function instantiatePredicate(
+  template: PredicateTemplate,
+  args: ReadonlyMap<string, LiteralArgument | undefined>,
+  variable: string
+): string | undefined {
+  for (const param of template.placeholders.values()) {
+    if (args.get(param) === undefined) return undefined;
+  }
+  let captured = false;
+  const replacementFor = (name: string): ts.Expression | undefined => {
+    if (name === "$") return ts.factory.createIdentifier(variable);
+    const param = template.placeholders.get(name);
+    return param === undefined ? undefined : literalExpression(args.get(param)!);
+  };
+  let context!: ts.TransformationContext;
+  const visit = (node: ts.Node, bound: ReadonlySet<string>): ts.Node => {
+    // Types (`as` casts, generics) name no values.
+    if (ts.isTypeNode(node)) return node;
+    if (
+      ts.isFunctionLike(node) ||
+      ts.isClassLike(node) ||
+      ts.isBlock(node) ||
+      ts.isCatchClause(node)
+    ) {
+      const inner = new Set([...bound, ...namesDeclaredIn(node)]);
+      return ts.visitEachChild(node, (child) => visit(child, inner), context);
+    }
+    if (ts.isShorthandPropertyAssignment(node) && !bound.has(node.name.text)) {
+      // `{ $ }` means `{ $: $ }`: keep the property name, substitute the value.
+      const replacement = replacementFor(node.name.text);
+      if (replacement) {
+        if (bound.has(variable)) captured = true;
+        return ts.factory.createPropertyAssignment(node.name.text, replacement);
+      }
+      return node;
+    }
+    if (ts.isIdentifier(node)) {
+      if (bound.has(node.text) || !isReference(node)) return node;
+      const replacement = replacementFor(node.text);
+      if (!replacement) return node;
+      if (node.text === "$" && bound.has(variable)) captured = true;
+      return replacement;
+    }
+    return ts.visitEachChild(node, (child) => visit(child, bound), context);
+  };
+  const result = ts.transform(template.expression, [
+    (c) => {
+      context = c;
+      return (root) => visit(root, new Set()) as ts.Expression;
+    },
+  ]);
+  try {
+    if (captured) return undefined;
+    return predicatePrinter
+      .printNode(ts.EmitHint.Expression, result.transformed[0], template.sourceFile)
+      .replace(/\s*\n\s*/g, " ");
+  } finally {
+    result.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Deriving from a declaration
+// ---------------------------------------------------------------------------
+
+/** Does `declaration` carry a `@refinement` or `@widens` tag? */
+function hasRefinementTags(declaration: ts.TypeAliasDeclaration): boolean {
+  return ts
+    .getJSDocTags(declaration)
+    .some((tag) => tag.tagName.text === "refinement" || tag.tagName.text === "widens");
+}
+
+/**
+ * Is `declaration` a refined type a `@widens` may name: one with a
+ * `@refinement` or `@widens` tag, or an untagged alias of one (`type P =
+ * Positive`)? Read from the tags alone, so a cycle of `@widens` between two
+ * declarations cannot recurse.
+ */
+function isRefinedTarget(
   checker: ts.TypeChecker,
+  declaration: ts.TypeAliasDeclaration,
+  depth = 0
+): boolean {
+  if (hasRefinementTags(declaration)) return true;
+  if (depth > MAX_ALIAS_DEPTH) return false;
+  let inner: ts.TypeNode = declaration.type;
+  while (ts.isParenthesizedTypeNode(inner)) inner = inner.type;
+  if (!ts.isTypeReferenceNode(inner) || isSyntheticNode(inner)) return false;
+  try {
+    const symbol = checker.getSymbolAtLocation(inner.typeName);
+    const next = typeAliasOf(symbol && aliasTarget(checker, symbol));
+    return next !== undefined && isRefinedTarget(checker, next, depth + 1);
+  } catch {
+    return false;
+  }
+}
+
+function deriveRefinement(
+  program: ts.Program,
   declaration: ts.TypeAliasDeclaration
 ): RefinementDeclaration | undefined {
+  const checker = program.getTypeChecker();
   let predicate: string | undefined;
   let decidability: Decidability | undefined;
   let preferredStrategy: ProofStrategy | undefined;
@@ -212,7 +604,7 @@ function deriveRefinement(
 
   // The decorator form, `@decidable("compile-time", "constant")`.
   for (const decorator of decoratorsOf(declaration)) {
-    if (!isDecidableDecorator(decorator)) continue;
+    if (!isDecidableDecorator(program, checker, decorator)) continue;
     tagged = true;
     const args = (decorator.expression as ts.CallExpression).arguments;
     const level = args[0] && ts.isStringLiteralLike(args[0]) ? args[0].text : undefined;
@@ -241,15 +633,34 @@ function deriveRefinement(
     } catch {
       target = undefined;
     }
-    if (target) widens.push(target);
-    else problems.push(`@widens: "${name}" does not name a type alias in scope`);
+    if (!target) {
+      problems.push(`@widens: "${name}" does not name a type alias in scope`);
+    } else if (!isRefinedTarget(checker, target)) {
+      // E.g. TypeScript's intrinsic `Lowercase<S>`, found when nothing named
+      // `Lowercase` is imported: not a refined type, so no facts to widen to.
+      problems.push(
+        `@widens: "${name}" resolves to a type alias that is not a refined type ` +
+          `(no @refinement or @widens tag) — import the refined type you mean`
+      );
+    } else {
+      widens.push(target);
+    }
+  }
+
+  const typeParameters = declaration.typeParameters?.map((p) => p.name.text) ?? [];
+  let template: PredicateTemplate | undefined;
+  if (predicate !== undefined) {
+    const parsed = parsePredicateTemplate(predicate, typeParameters);
+    if (parsed.problem) problems.push(parsed.problem);
+    template = parsed.template;
   }
 
   return {
     declaration,
     name: declaration.name.text,
     predicate,
-    typeParameters: declaration.typeParameters?.map((p) => p.name.text) ?? [],
+    template,
+    typeParameters,
     decidability,
     preferredStrategy,
     widens,
@@ -268,7 +679,7 @@ export function getRefinementDeclaration(
   const cache = cacheFor(program);
   let entry = cache.byDeclaration.get(declaration);
   if (entry === undefined) {
-    entry = deriveRefinement(program.getTypeChecker(), declaration) ?? null;
+    entry = deriveRefinement(program, declaration) ?? null;
     cache.byDeclaration.set(declaration, entry);
   }
   return entry ?? undefined;
@@ -292,12 +703,15 @@ export function takeUnreportedProblems(
 // Finding the refinement of a type
 // ---------------------------------------------------------------------------
 
-/** Source text of a literal type (`3`, `"a"`, `true`), else undefined. */
-function literalText(checker: ts.TypeChecker, type: ts.Type | undefined): string | undefined {
+/** The value of a literal type (`3`, `"a"`, `true`), else undefined. */
+function literalValue(
+  checker: ts.TypeChecker,
+  type: ts.Type | undefined
+): LiteralArgument | undefined {
   if (!type) return undefined;
-  if (type.isNumberLiteral()) return String(type.value);
-  if (type.isStringLiteral()) return JSON.stringify(type.value);
-  if (type.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(type);
+  if (type.isNumberLiteral()) return type.value;
+  if (type.isStringLiteral()) return type.value;
+  if (type.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(type) === "true";
   return undefined;
 }
 
@@ -322,8 +736,8 @@ function resolveAlias(
 
   const refinement = getRefinementDeclaration(program, declaration);
   if (refinement) {
-    const map = new Map<string, string | undefined>();
-    refinement.typeParameters.forEach((name, i) => map.set(name, literalText(checker, args[i])));
+    const map = new Map<string, LiteralArgument | undefined>();
+    refinement.typeParameters.forEach((name, i) => map.set(name, literalValue(checker, args[i])));
     return { refinement, args: map };
   }
 
@@ -372,6 +786,27 @@ export function resolveRefinement(
 }
 
 /**
+ * The refined type declaration `name` denotes as a type at `location`
+ * (resolved through the checker from that scope, so through the file's
+ * imports, aliases followed), or undefined. For configuration that names
+ * refined types (`decidabilityWarnings.ignoreBrands`).
+ */
+export function resolveRefinementNamed(
+  program: ts.Program,
+  name: string,
+  location: ts.Node
+): ts.TypeAliasDeclaration | undefined {
+  if (isSyntheticNode(location)) return undefined;
+  const checker = program.getTypeChecker();
+  try {
+    const symbol = checker.resolveName(name, location, ts.SymbolFlags.Type, false);
+    return resolveAlias(program, checker, symbol, [], 0)?.refinement.declaration;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The refinement a `@widens` target names: its declaration, or the tagged
  * one an untagged alias of it leads to. A target is named without type
  * arguments.
@@ -393,23 +828,10 @@ function widenTargetUse(
 // Facts and widening
 // ---------------------------------------------------------------------------
 
-/** `template` with `${P}` filled from `args`; undefined if a parameter has no literal. */
-function instantiate(
-  template: string,
-  args: ReadonlyMap<string, string | undefined>
-): string | undefined {
-  let missing = false;
-  const out = template.replace(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g, (_m, name: string) => {
-    const value = args.get(name);
-    if (value === undefined) missing = true;
-    return value ?? "";
-  });
-  return missing ? undefined : out;
-}
-
 /**
  * Every fact `use` gives about `variable`: its own predicate and those of
- * every refined type it widens to, transitively. `$` becomes `variable`.
+ * every refined type it widens to, transitively. The free `$` of each
+ * predicate becomes `variable` (on the syntax tree; see `instantiatePredicate`).
  */
 export function refinementFacts(
   program: ts.Program,
@@ -418,20 +840,17 @@ export function refinementFacts(
 ): TypeFact[] {
   const facts: TypeFact[] = [];
   const seen = new Set<ts.TypeAliasDeclaration>();
-  const queue: {
-    refinement: RefinementDeclaration;
-    args: ReadonlyMap<string, string | undefined>;
-  }[] = [use];
+  const queue: RefinementUse[] = [use];
   while (queue.length > 0) {
     const { refinement, args } = queue.shift()!;
     if (seen.has(refinement.declaration)) continue;
     seen.add(refinement.declaration);
-    const predicate = refinement.predicate && instantiate(refinement.predicate, args);
+    const predicate =
+      refinement.template && instantiatePredicate(refinement.template, args, variable);
     if (predicate) {
       facts.push({
         variable,
-        // Function replacer: a `$1`/`$&` in the replacement must stay literal.
-        predicate: predicate.replace(/\$/g, () => variable),
+        predicate,
         refinement: refinement.name,
         decidability: refinement.decidability,
       });
@@ -444,19 +863,33 @@ export function refinementFacts(
   return facts;
 }
 
-function sameArgs(
-  a: ReadonlyMap<string, string | undefined>,
-  b: ReadonlyMap<string, string | undefined>
-): boolean {
-  if (a.size !== b.size) return false;
-  for (const [k, v] of a) if (b.get(k) !== v) return false;
-  return true;
+/**
+ * The type parameters a refinement's predicate depends on (its `${P}`
+ * placeholders). Others (`T` in `Vec<T, N>`) do not change what it states.
+ * All of them when the predicate did not parse, to be safe.
+ */
+function factParameters(refinement: RefinementDeclaration): readonly string[] {
+  if (refinement.template) return [...new Set(refinement.template.placeholders.values())];
+  return refinement.predicate !== undefined ? refinement.typeParameters : [];
+}
+
+/**
+ * Do two uses of one refined declaration state the same facts? Only when
+ * every parameter the predicate depends on has the same literal argument on
+ * both sides: a non-literal argument (`N` in `Vec<number, N>`) is unknown,
+ * and two unknowns are not known to be equal.
+ */
+function sameFactArgs(from: RefinementUse, to: RefinementUse): boolean {
+  return factParameters(to.refinement).every((name) => {
+    const value = from.args.get(name);
+    return value !== undefined && to.args.get(name) === value;
+  });
 }
 
 /**
  * Can a value of refined type `from` be widened to refined type `to` without
- * a check? True when both are the same refined declaration (with the same
- * literal arguments) or `from` widens to `to` through `@widens`, transitively.
+ * a check? True when both are the same refined declaration with the same
+ * literal arguments, or `from` widens to `to` through `@widens`, transitively.
  */
 export function canWidenRefinement(
   program: ts.Program,
@@ -464,7 +897,7 @@ export function canWidenRefinement(
   to: RefinementUse
 ): boolean {
   if (from.refinement.declaration === to.refinement.declaration) {
-    return sameArgs(from.args, to.args);
+    return sameFactArgs(from, to);
   }
   const seen = new Set<ts.TypeAliasDeclaration>([from.refinement.declaration]);
   const queue = [...from.refinement.widens];
@@ -472,10 +905,10 @@ export function canWidenRefinement(
     const next = widenTargetUse(program, queue.shift()!);
     if (!next || seen.has(next.refinement.declaration)) continue;
     seen.add(next.refinement.declaration);
-    // A widening target is named without arguments, so it matches only a
-    // target whose arguments are not literals either.
+    // A widening target is named without type arguments, so it says nothing
+    // about a target whose facts depend on one (`MinLength<S, N>`: which `N`?).
     if (next.refinement.declaration === to.refinement.declaration) {
-      return [...to.args.values()].every((v) => v === undefined);
+      return factParameters(to.refinement).length === 0;
     }
     queue.push(...next.refinement.widens);
   }

@@ -239,11 +239,14 @@ export function widenTo<FromBase, FromBrand extends string, ToBrand extends stri
 // where the prover in `@typesugar/contracts` reads them through the type
 // checker (per program, keyed by declaration; no registration, no load order):
 //
-// - `@refinement <predicate>`: what a value of the type satisfies, with `$`
-//   for the value and `${N}` for the alias's type parameter `N` (used when
-//   the argument is a literal, as in `Vec<T, 3>`).
+// - `@refinement <predicate>`: what a value of the type satisfies, as one
+//   expression with the free identifier `$` for the value and `${N}` for the
+//   alias's type parameter `N` (used when the argument is a literal, as in
+//   `Vec<T, 3>`). Substituted on the syntax tree, so the `$` anchors of the
+//   `Email`/`Uuid` regular expressions are left alone.
 // - `@widens A, B`: the type is a subtype of the refined types `A` and `B`
-//   (names resolved from this declaration's scope). Their facts hold too.
+//   (names resolved from this declaration's scope, each to a refined type).
+//   Their facts hold too.
 // - `@decidable <level> [strategy]`: how the predicate is decided.
 //
 // The predicates are the prover's simplified forms; the runtime refinements

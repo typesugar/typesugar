@@ -314,9 +314,12 @@ type Literal42 = Refined<number, "Literal42">;
 ```
 
 The decorator form, `@decidable("compile-time", "constant")` on the alias with
-`decidable` imported from `@typesugar/contracts`, says the same. A decorator on
-a `type` alias is not valid TypeScript, so plain `tsc` and editors report TS1206
-on that line; the JSDoc tag has no such problem.
+`decidable` imported from `@typesugar/contracts` (directly, renamed, through a
+namespace or through your own re-export), says the same. The macro replaces it
+with the JSDoc tag, merged into the alias's own JSDoc block, so the expanded
+file and its `.d.ts` keep it. A decorator on a `type` alias is not valid
+TypeScript, so plain `tsc` and editors report TS1206 on that line; the JSDoc
+tag has no such problem.
 
 | Level            | Meaning                           |
 | ---------------- | --------------------------------- |
@@ -327,7 +330,22 @@ on that line; the JSDoc tag has no such problem.
 
 ### Decidability Warnings
 
-Configure warnings when proofs fall back to runtime:
+A warning means a refined type's own claim did not hold up: a parameter's
+declared type says `@decidable compile-time`, the failed condition is one of
+the facts that type states (a top-level conjunct of its `@refinement`, or of a
+type it `@widens` to), and the prover still could not prove it, so a runtime
+check was emitted. In practice that is a predicate the prover does not read,
+such as one with an arrow function or a regular expression. A condition
+stronger than the type (`x > 10` on a `Positive`) is an ordinary runtime check
+and does not warn; nor do types declared `decidable`, `runtime` or
+`undecidable`. Each condition warns at most once per parameter, naming the
+parameter's own declared type, as a build diagnostic (`warnOnFallback:
+"error"` makes it an error).
+
+`ignoreBrands` lists refined type names to stay quiet about. Each name is
+resolved where the parameter is declared, through that file's imports, and
+compared with the parameter's type by declaration: with `import type {
+AllPositive as AP }`, list `"AP"`.
 
 ```typescript
 // typesugar.config.ts

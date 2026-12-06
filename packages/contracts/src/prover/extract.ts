@@ -18,7 +18,12 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import type { TypeFact } from "./type-facts.js";
-import { resolveRefinement, refinementFacts, takeUnreportedProblems } from "./refinement-index.js";
+import {
+  resolveRefinement,
+  refinementFacts,
+  takeUnreportedProblems,
+  type RefinementUse,
+} from "./refinement-index.js";
 
 export interface ExtractTypeFactsOptions {
   /**
@@ -29,16 +34,27 @@ export interface ExtractTypeFactsOptions {
   exclude?: ReadonlySet<string>;
 }
 
+/** A parameter typed as a refined type, and the facts that gives. */
+export interface ParameterRefinement {
+  readonly parameter: ts.ParameterDeclaration;
+  readonly name: string;
+  /** The refined type the parameter's annotation resolves to. */
+  readonly use: RefinementUse;
+  /** Its facts about the parameter: its own predicate's, then those it widens to. */
+  readonly facts: readonly TypeFact[];
+}
+
 /**
- * Extract type facts from a function's parameters.
- * Looks for Refined<Base, Brand> types and maps them to known predicates.
+ * The refined types of a function's parameters, with their facts. Malformed
+ * tags on a refined type are reported (once per program) at the first
+ * parameter that uses it.
  */
-export function extractTypeFacts(
+export function extractParameterRefinements(
   ctx: MacroContext,
   fn: ts.SignatureDeclaration,
   options: ExtractTypeFactsOptions = {}
-): TypeFact[] {
-  const facts: TypeFact[] = [];
+): ParameterRefinement[] {
+  const out: ParameterRefinement[] = [];
 
   for (const param of fn.parameters) {
     // Destructuring patterns and rest parameters have no single name the
@@ -59,10 +75,27 @@ export function extractTypeFacts(
     for (const problem of takeUnreportedProblems(ctx.program, use.refinement)) {
       ctx.reportWarning(param, `Refined type ${use.refinement.name}: ${problem}`);
     }
-    facts.push(...refinementFacts(ctx.program, use, paramName));
+    out.push({
+      parameter: param,
+      name: paramName,
+      use,
+      facts: refinementFacts(ctx.program, use, paramName),
+    });
   }
 
-  return facts;
+  return out;
+}
+
+/**
+ * Extract type facts from a function's parameters.
+ * Looks for Refined<Base, Brand> types and maps them to known predicates.
+ */
+export function extractTypeFacts(
+  ctx: MacroContext,
+  fn: ts.SignatureDeclaration,
+  options: ExtractTypeFactsOptions = {}
+): TypeFact[] {
+  return extractParameterRefinements(ctx, fn, options).flatMap((p) => p.facts);
 }
 
 /**

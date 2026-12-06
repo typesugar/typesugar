@@ -33,13 +33,20 @@
  */
 
 import * as ts from "typescript";
-import type { MacroContext } from "@typesugar/core";
+import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import type { ContractCondition } from "../parser/predicate.js";
 import type { TypeFact } from "./type-facts.js";
-import { extractTypeFacts, type ExtractTypeFactsOptions } from "./extract.js";
+import {
+  extractTypeFacts,
+  extractParameterRefinements,
+  type ExtractTypeFactsOptions,
+  type ParameterRefinement,
+} from "./extract.js";
+import { resolveRefinementNamed } from "./refinement-index.js";
+import { parsePredicate, conjuncts, exprKey } from "./expr.js";
 import { tryAlgebraicProof } from "./algebra.js";
 import { tryLinearArithmetic, tryDirectFactMatch } from "./linear.js";
-import { getContractConfig, emitDecidabilityWarning, canProveAtCompileTime } from "../config.js";
+import { getContractConfig, decidabilityWarningFor } from "../config.js";
 import {
   type ProofCertificate,
   type ProofStep,
@@ -210,7 +217,8 @@ function tryProveCompileTime(
   }
 
   // Layer 2: Type-based deduction
-  const facts = extractTypeFacts(ctx, fn, options);
+  const parameters = extractParameterRefinements(ctx, fn, options);
+  const facts = parameters.flatMap((p) => p.facts);
   if (facts.length > 0) {
     const typeProof = tryTypeDeduction(condition.normalized, facts);
     if (typeProof.proven) return typeProof;
@@ -229,14 +237,11 @@ function tryProveCompileTime(
   }
 
   // Layer 5: Prover plugins (sync only)
-  let usedSMT = false;
   for (const plugin of config.proverPlugins) {
     const pluginResult = plugin.prove(condition.normalized, facts);
     // Handle sync results only
     if (pluginResult && !(pluginResult instanceof Promise)) {
       if (pluginResult.proven) {
-        // Track if external prover was used (for decidability warnings)
-        usedSMT = true;
         return {
           proven: true,
           method: "plugin",
@@ -247,56 +252,82 @@ function tryProveCompileTime(
   }
 
   // Proof failed — emit decidability warning if configured
-  emitFallbackWarning(condition, facts, usedSMT);
+  emitFallbackWarning(ctx, condition, parameters);
 
   return { proven: false };
 }
 
 /**
- * Emit a decidability warning when falling back to runtime checks: once per
- * refined type whose declaration says it is decidable at compile time
- * (`@decidable compile-time`) and whose fact is about a variable the failed
- * condition mentions. The decidability comes with the fact, from the
- * declaration the parameter's type resolves to.
+ * Warn when a refined type's claim fell back to a runtime check.
+ *
+ * What the warning means: a parameter's declared refined type says
+ * `@decidable compile-time`, the failed condition is one of the facts that
+ * type states (one of its predicate's top-level conjuncts, or a fact it gains
+ * through `@widens`), and the prover still could not discharge it, so the
+ * type's claim did not hold up. In practice that is a predicate outside what
+ * the prover reads (an arrow function, a regular expression). A condition
+ * that is merely stronger than the type (`x > 10` on a `Positive`) is an
+ * ordinary runtime check and does not warn, nor does a type that is
+ * `decidable`, `runtime` or `undecidable`, or says nothing.
+ *
+ * At most once per parameter for the condition, attributed to the
+ * parameter's own declared type (never once per widened type), and reported
+ * through the macro context, so it is a real diagnostic: `warnOnFallback:
+ * "error"` reports an error, `"warn"` a warning, `"info"`/`"off"` nothing.
+ * `ignoreBrands` entries are refined type names resolved at the parameter
+ * (through its file's imports) and compared by declaration.
  */
 function emitFallbackWarning(
+  ctx: MacroContext,
   condition: ContractCondition,
-  facts: TypeFact[],
-  usedSMT: boolean
+  parameters: readonly ParameterRefinement[]
 ): void {
-  const warned = new Set<string>();
-  for (const fact of facts) {
-    if (!fact.refinement || !fact.decidability || warned.has(fact.refinement)) continue;
-    if (!canProveAtCompileTime(fact.decidability)) continue;
-    if (!mentionsVariable(condition.expression, fact.variable)) continue;
-    warned.add(fact.refinement);
-    emitDecidabilityWarning({
-      brand: fact.refinement,
-      expectedStrategy: fact.decidability,
-      actualStrategy: usedSMT ? "smt" : "runtime",
-      reason: usedSMT
-        ? `Used SMT solver for: ${condition.normalized}`
-        : `Could not prove at compile time: ${condition.normalized}`,
+  const goal = parsePredicate(condition.normalized.trim());
+  const goalKey = goal ? exprKey(goal) : undefined;
+  const config = getContractConfig();
+  for (const p of parameters) {
+    const declared = p.use.refinement;
+    if (declared.decidability !== "compile-time") continue;
+    if (!statesCondition(p.facts, condition.normalized, goalKey)) continue;
+    if (
+      config.decidabilityWarnings.ignoreBrands.some(
+        (name) => resolveRefinementNamed(ctx.program, name, p.parameter) === declared.declaration
+      )
+    ) {
+      continue;
+    }
+    const warning = decidabilityWarningFor({
+      brand: declared.name,
+      expectedStrategy: "compile-time",
+      actualStrategy: "runtime",
+      reason: `Could not prove at compile time: ${condition.normalized}`,
     });
+    if (!warning || (warning.level !== "error" && warning.level !== "warn")) continue;
+    const message =
+      `Refined type ${declared.name} (parameter '${p.name}') is @decidable compile-time, ` +
+      `but the prover could not prove ${condition.normalized}, which the type states; ` +
+      `a runtime check was emitted`;
+    const at = isSyntheticNode(condition.expression) ? p.parameter : condition.expression;
+    if (warning.level === "error") ctx.reportError(at, message);
+    else ctx.reportWarning(at, message);
   }
 }
 
-/** Does `expression` mention the identifier `name` (not as a property name)? */
-function mentionsVariable(expression: ts.Expression, name: string): boolean {
-  let found = false;
-  // The parent is passed down: a synthesized condition has no parent links.
-  const visit = (node: ts.Node, parent: ts.Node | undefined): void => {
-    if (found) return;
-    if (ts.isIdentifier(node) && node.text === name) {
-      if (!(parent && ts.isPropertyAccessExpression(parent) && parent.name === node)) {
-        found = true;
-        return;
-      }
-    }
-    ts.forEachChild(node, (child) => visit(child, node));
-  };
-  visit(expression, undefined);
-  return found;
+/**
+ * Is the condition one of the facts (a fact's top-level conjunct, or a whole
+ * fact), compared structurally where the prover can parse both and as
+ * printed text where it cannot?
+ */
+function statesCondition(
+  facts: readonly TypeFact[],
+  normalized: string,
+  goalKey: string | undefined
+): boolean {
+  return facts.some((fact) => {
+    const parsed = parsePredicate(fact.predicate.trim());
+    if (!parsed || goalKey === undefined) return fact.predicate.trim() === normalized.trim();
+    return exprKey(parsed) === goalKey || conjuncts(parsed).some((c) => exprKey(c) === goalKey);
+  });
 }
 
 /**
