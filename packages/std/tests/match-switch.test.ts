@@ -1033,6 +1033,34 @@ export function h(s: string): number {
     expect(h("c")).toBe(0);
   });
 
+  it("a case with a nested test still binds rest elements at any depth", () => {
+    const r = transformAndRun(`${ACTIVATE}
+type T =
+  | { kind: "a"; inner: { tag: "x" | "y"; p: number; q: number }; xs: number[] }
+  | { kind: "b"; inner: { tag: "x" | "y" }; o: { "p-1": number; q: number } };
+export function f(t: T): unknown {
+  match: switch (t) {
+    case { kind: "a", inner: { tag: "x", ...more }, xs: [h, ...[a, b]] }:
+      return [more, h, a, b];
+    case { kind: "b", inner: { tag: "x" }, o: { "p-1": p, ...rest } }:
+      return [p, rest];
+    default:
+      return 0;
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (t: unknown) => unknown;
+    expect(f({ kind: "a", inner: { tag: "x", p: 1, q: 2 }, xs: [7, 8, 9] })).toEqual([
+      { p: 1, q: 2 },
+      7,
+      8,
+      9,
+    ]);
+    expect(f({ kind: "b", inner: { tag: "x" }, o: { "p-1": 1, q: 2 } })).toEqual([1, { q: 2 }]);
+    expect(f({ kind: "b", inner: { tag: "y" }, o: { "p-1": 1, q: 2 } })).toBe(0);
+  });
+
   it("combines a nested test with a guard", () => {
     const r = transformAndRun(`${ACTIVATE}
 type T = { kind: "a"; inner: { tag: "x" | "y"; n: number } } | { kind: "b" };

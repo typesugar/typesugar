@@ -460,7 +460,19 @@ interface PatternCase {
 
 interface BindingPaths {
   read: Map<string, () => ts.Expression>;
+  /** Names an object rest binds (`...more`): a guard can't read them. */
   rest: Set<string>;
+  /** Each object rest: the object it is taken from and the keys named beside it. */
+  restObjects: { name: string; base: () => ts.Expression; keys: string[] }[];
+}
+
+function emptyPaths(): BindingPaths {
+  return { read: new Map(), rest: new Set(), restObjects: [] };
+}
+
+/** Does a case bind any name? */
+function bindsAny(paths: BindingPaths): boolean {
+  return paths.read.size > 0 || paths.restObjects.length > 0;
 }
 
 /** Record where each name `p` binds is read from, `base` being the value `p` matches. */
@@ -470,25 +482,19 @@ function collectPaths(
   base: () => ts.Expression,
   out: BindingPaths
 ): void {
-  const restOf = (q: PatternInfo) => {
-    const inner: BindingPaths = { read: new Map(), rest: out.rest };
-    collectPaths(f, q, base, inner);
-    for (const name of inner.read.keys()) out.rest.add(name);
-  };
+  const slice = (i: number) =>
+    f.createCallExpression(f.createPropertyAccessExpression(base(), "slice"), undefined, [
+      f.createNumericLiteral(i),
+    ]);
   switch (p.kind) {
     case "variable":
       out.read.set(p.name, base);
       return;
     case "array":
       p.elements.forEach((el, i) => {
-        if (el.isRest && el.pattern.kind === "variable") {
-          // `[head, ...tail]`: tail is the rest of the array, `x.slice(1)`.
-          out.read.set(el.pattern.name, () =>
-            f.createCallExpression(f.createPropertyAccessExpression(base(), "slice"), undefined, [
-              f.createNumericLiteral(i),
-            ])
-          );
-        } else if (el.isRest) restOf(el.pattern);
+        // `[head, ...tail]`: tail is the rest of the array, `x.slice(1)`;
+        // `[head, ...[a, b]]` reads a and b from it.
+        if (el.isRest) collectPaths(f, el.pattern, () => slice(i), out);
         else collectPaths(f, el.pattern, () => f.createElementAccessExpression(base(), i), out);
       });
       return;
@@ -507,8 +513,16 @@ function collectPaths(
     }
     case "object":
       for (const prop of p.properties) {
-        if (prop.isRest) restOf(prop.pattern);
-        else collectPaths(f, prop.pattern, () => fieldAccess(f, base(), prop.key), out);
+        if (prop.isRest) {
+          // `{ tag: "x", ...more }`: the object without the keys named beside it.
+          if (prop.pattern.kind !== "variable") continue;
+          out.rest.add(prop.pattern.name);
+          out.restObjects.push({
+            name: prop.pattern.name,
+            base,
+            keys: p.properties.filter((q) => !q.isRest).map((q) => q.key),
+          });
+        } else collectPaths(f, prop.pattern, () => fieldAccess(f, base(), prop.key), out);
       }
       return;
     default:
@@ -516,9 +530,12 @@ function collectPaths(
   }
 }
 
+/** A property key that can be written `.key`. */
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
 /** `base.key`, or `base["key"]` when the key is not an identifier. */
 function fieldAccess(f: ts.NodeFactory, base: ts.Expression, key: string): ts.Expression {
-  return /^[A-Za-z_$][\w$]*$/.test(key)
+  return IDENTIFIER.test(key)
     ? f.createPropertyAccessExpression(base, key)
     : f.createElementAccessExpression(base, f.createStringLiteral(key));
 }
@@ -586,7 +603,7 @@ function prune(p: PatternInfo): PatternInfo {
 /** `base?.key` (or `base?.["key"]`): a nested read in a test, which must not throw. */
 function chainField(f: ts.NodeFactory, base: ts.Expression, key: string): ts.Expression {
   const dot = f.createToken(ts.SyntaxKind.QuestionDotToken);
-  return /^[A-Za-z_$][\w$]*$/.test(key)
+  return IDENTIFIER.test(key)
     ? f.createPropertyAccessChain(base, dot, key)
     : f.createElementAccessChain(base, dot, f.createStringLiteral(key));
 }
@@ -742,9 +759,37 @@ function allOf(f: ts.NodeFactory, tests: ts.Expression[]): ts.Expression | undef
     : tests.reduce((a, b) => f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b));
 }
 
-/** One `const name = <where it is read from>` per bound name. */
-function pathConsts(f: ts.NodeFactory, paths: BindingPaths): ts.Statement[] {
-  return [...paths.read].map(([name, read]) => constDecl(f, f.createIdentifier(name), read()));
+/**
+ * One `const name = <where it is read from>` per bound name, and one
+ * `const { k: _excl_k, ...more } = <object>` per object rest.
+ */
+function pathConsts(ctx: MacroContext, paths: BindingPaths): ts.Statement[] {
+  const f = ctx.factory;
+  return [
+    ...[...paths.read].map(([name, read]) => constDecl(f, f.createIdentifier(name), read())),
+    ...paths.restObjects.map(({ name, base, keys }) =>
+      constDecl(
+        f,
+        f.createObjectBindingPattern([
+          ...keys.map((k) =>
+            IDENTIFIER.test(k)
+              ? f.createBindingElement(undefined, k, ctx.tryShortName(`_excl_${k}`))
+              : f.createBindingElement(
+                  undefined,
+                  f.createStringLiteral(k),
+                  ctx.tryShortName("_excl")
+                )
+          ),
+          f.createBindingElement(
+            f.createToken(ts.SyntaxKind.DotDotDotToken),
+            undefined,
+            f.createIdentifier(name)
+          ),
+        ]),
+        base()
+      )
+    ),
+  ];
 }
 
 /** Analyse one pattern case; report and return undefined if it can't be compiled. */
@@ -782,33 +827,21 @@ function analyzeCase(
     const restProp = bindingProps.find((p) => p.isRest);
     const named = bindingProps.filter((p) => !p.isRest && p.pattern.kind !== "wildcard");
     const paths = (s: () => ts.Expression): BindingPaths => {
-      const out: BindingPaths = { read: new Map(), rest: new Set() };
+      const out = emptyPaths();
       collectPaths(f, pattern, s, out);
       return out;
     };
     const testedNames = tested.some((prop) => {
-      const out: BindingPaths = { read: new Map(), rest: new Set() };
+      const out = emptyPaths();
       collectPaths(f, prop.pattern, () => f.createIdentifier("_"), out);
-      return out.read.size > 0;
+      return bindsAny(out);
     });
     const bind = (s: () => ts.Expression): ts.Statement[] => {
       if (tested.length > 0) {
         // A tested property can't be destructured (an extractor's payload is
         // read through its descriptor): one const per name, read where it
-        // comes from, plus the rest object if there is one.
-        const consts = pathConsts(f, paths(s));
-        if (!restProp || restProp.pattern.kind !== "variable") return consts;
-        const excluded = pattern.properties
-          .filter((p) => !p.isRest)
-          .map((p) =>
-            f.createBindingElement(undefined, p.key, f.createIdentifier(`_excl_${p.key}`))
-          );
-        const rest = f.createBindingElement(
-          f.createToken(ts.SyntaxKind.DotDotDotToken),
-          undefined,
-          f.createIdentifier(restProp.pattern.name)
-        );
-        return [...consts, constDecl(f, f.createObjectBindingPattern([...excluded, rest]), s())];
+        // comes from, and one destructuring const per object rest.
+        return pathConsts(ctx, paths(s));
       }
       if (!restProp && named.length === 1) {
         // `{ type: "Point", coordinates: [x, y] }` → `const [x, y] = geom.coordinates;`
@@ -892,20 +925,20 @@ function analyzeCase(
       return undefined;
     }
     const paths = (s: () => ts.Expression): BindingPaths => {
-      const out: BindingPaths = { read: new Map(), rest: new Set() };
+      const out = emptyPaths();
       collectPaths(f, pattern, s, out);
       return out;
     };
     return {
       literals: [],
-      bind: (s) => pathConsts(f, paths(s)),
+      bind: (s) => pathConsts(ctx, paths(s)),
       test: (s) => {
         const parts: ts.Expression[] = [];
         switchTests(f, pattern, s, parts);
         return allOf(f, parts) ?? f.createTrue();
       },
       coverage: prune(pattern),
-      bindsNames: paths(() => f.createIdentifier("_")).read.size > 0,
+      bindsNames: bindsAny(paths(() => f.createIdentifier("_"))),
       paths,
     };
   }
@@ -924,7 +957,7 @@ function analyzeCase(
     // `self` of an @opaque type is asserted to its payload type (PayloadTyping).
     const typing = scrutineeType && def.payloadTyping?.(scrutineeType);
     const paths = (s: () => ts.Expression): BindingPaths => {
-      const out: BindingPaths = { read: new Map(), rest: new Set() };
+      const out = emptyPaths();
       pattern.bindings.forEach((b, i) => {
         if (fields[i] !== undefined) {
           collectPaths(f, b, () => payloadAccess(f, s(), fields[i], typing), out);
@@ -947,7 +980,7 @@ function analyzeCase(
       }
       return {
         literals: [],
-        bind: (s) => pathConsts(f, paths(s)),
+        bind: (s) => pathConsts(ctx, paths(s)),
         test: (s, guardNullish) => {
           const parts: ts.Expression[] = [];
           const own = buildCondition(f, wildcarded, s(), !guardNullish);
@@ -961,7 +994,7 @@ function analyzeCase(
           return allOf(f, parts) ?? f.createTrue();
         },
         coverage: prune(pattern),
-        bindsNames: paths(() => f.createIdentifier("_")).read.size > 0,
+        bindsNames: bindsAny(paths(() => f.createIdentifier("_"))),
         paths,
       };
     }
@@ -1217,7 +1250,7 @@ function analyzeCustomCase(
     coverage: pattern,
     bindsNames: named,
     paths: () => {
-      const out: BindingPaths = { read: new Map(), rest: new Set() };
+      const out = emptyPaths();
       pattern.bindings.forEach((b, i) =>
         collectPaths(
           f,
