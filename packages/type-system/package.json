@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/type-system",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Type-level programming utilities and macros for typesugar",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {

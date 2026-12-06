@@ -1,5 +1,12 @@
 # typesugar-example-dry-run-parser-compiler
 
+## 0.0.3
+
+### Patch Changes
+
+- @typesugar/parser@0.1.3
+- typesugar@0.2.1
+
 ## 0.0.2
 
 ### Patch Changes

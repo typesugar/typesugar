@@ -1,5 +1,20 @@
 # @typesugar/contracts-refined
 
+## 0.2.0
+
+### Minor Changes
+
+- 12e2681: **Breaking:** `propagateRefinement`, `getRefinementFromCall`, `hasRefinementFromCall`, `clearRefinementPropagation` and `callSatisfiesRefinement` take the function value instead of its name, and `getAllPropagatedRefinements()` is removed: entries are held in a `WeakMap` keyed by the function, which cannot be enumerated. Two modules' same-named functions no longer share an entry.
+- 914eeb4: **Breaking:** the package no longer registers anything on import, and is no longer a macro package (`typesugar.macros` removed); the prover reads refined types' facts from their declarations. Removed: `registerRefinementPredicate`, `getRegisteredPredicates`, `hasRefinementPredicate`, the validation-rule API (`registerValidationRule`, `getValidationRule`, `hasValidationRule`, `validateRefined`, `registerValidationBridge`; use the refinement's own `Positive.is(x)` / `.safe(x)`), `callSatisfiesRefinement` (widening facts exist only at build time), and the re-exports of the removed `@typesugar/contracts` and `@typesugar/type-system` registry functions. `import "@typesugar/contracts-refined"` is no longer needed for proofs.
+
+### Patch Changes
+
+- Updated dependencies [914eeb4]
+- Updated dependencies [914eeb4]
+- Updated dependencies [12e2681]
+  - @typesugar/contracts@0.3.0
+  - @typesugar/type-system@0.2.0
+
 ## 0.1.2
 
 ### Patch Changes

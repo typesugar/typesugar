@@ -1,5 +1,16 @@
 # typesugar-vscode
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [56218cb]
+  - @typesugar/core@0.3.0
+  - @typesugar/ts-plugin@0.1.3
+
 ## 0.2.0
 
 ### Minor Changes

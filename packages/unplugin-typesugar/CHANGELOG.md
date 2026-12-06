@@ -1,5 +1,17 @@
 # unplugin-typesugar
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [56218cb]
+- Updated dependencies [b91b946]
+  - @typesugar/core@0.3.0
+  - @typesugar/transformer@0.2.1
+
 ## 0.2.0
 
 ### Minor Changes

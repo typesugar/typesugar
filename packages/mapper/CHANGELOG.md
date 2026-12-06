@@ -1,5 +1,15 @@
 # @typesugar/mapper
 
+## 0.1.3
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [56218cb]
+  - @typesugar/core@0.3.0
+
 ## 0.1.2
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # @typesugar/fp
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [4226c9b]
+- Updated dependencies [56218cb]
+- Updated dependencies [914eeb4]
+- Updated dependencies [914eeb4]
+- Updated dependencies [12e2681]
+  - @typesugar/core@0.3.0
+  - @typesugar/macros@0.3.0
+  - @typesugar/std@0.2.1
+  - @typesugar/contracts@0.3.0
+  - @typesugar/type-system@0.2.0
+
 ## 0.2.0
 
 ### Minor Changes

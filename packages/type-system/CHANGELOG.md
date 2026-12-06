@@ -1,5 +1,20 @@
 # @typesugar/type-system
 
+## 0.2.0
+
+### Minor Changes
+
+- 914eeb4: **Breaking:** removes `declareSubtyping`, `isSubtype`, `getSubtypingDeclaration`, `getAllSubtypingDeclarations`, the `SubtypingDeclaration` type, `REFINEMENT_PREDICATES` and the `RefinementPredicate` type. Each built-in refined type (`Positive`, `Port`, `NonEmpty`, `Vec<T, N>`, `MaxLength<T, N>`, ...) now states its predicate, widening and decidability as `@refinement`, `@widens` and `@decidable` JSDoc tags on its own declaration, which the `@typesugar/contracts` prover reads through the type checker. `widen`/`widenTo` are unchanged. `MaxLength`/`MinLength` gain prover facts for a literal bound.
+- 12e2681: **Breaking:** runtime effect annotations are keyed by the function value instead of its name: `registerPure(fn)`, `registerEffect(fn, effects)`, `checkEffectCall(callerFn, calleeFn)`, and the new `getEffectAnnotation(fn)` replace the name-keyed `effectRegistry`, which is removed. Two modules' same-named functions no longer share an annotation. The `@pure` / `@effect` macros are unchanged (they already resolve callees through the checker).
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [56218cb]
+  - @typesugar/core@0.3.0
+
 ## 0.1.2
 
 ### Patch Changes

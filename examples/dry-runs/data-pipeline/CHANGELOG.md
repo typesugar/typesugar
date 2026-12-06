@@ -1,5 +1,33 @@
 # typesugar-example-dry-run-data-pipeline
 
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [4226c9b]
+- Updated dependencies [56218cb]
+- Updated dependencies [914eeb4]
+- Updated dependencies [12e2681]
+- Updated dependencies [b91b946]
+  - @typesugar/core@0.3.0
+  - @typesugar/macros@0.3.0
+  - @typesugar/std@0.2.1
+  - @typesugar/derive@0.2.0
+  - @typesugar/transformer@0.2.1
+  - @typesugar/type-system@0.2.0
+  - @typesugar/codec@0.1.3
+  - @typesugar/fp@0.2.1
+  - @typesugar/fusion@0.1.3
+  - typesugar@0.2.1
+  - unplugin-typesugar@0.2.1
+  - @typesugar/validate@0.2.1
+  - @typesugar/reflect@0.1.3
+  - @typesugar/typeclass@0.2.1
+  - @typesugar/collections@0.1.3
+
 ## 0.0.2
 
 ### Patch Changes

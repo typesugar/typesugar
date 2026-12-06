@@ -1,5 +1,14 @@
 # @typesugar/reflect
 
+## 0.1.3
+
+### Patch Changes
+
+- Updated dependencies [fd99d44]
+- Updated dependencies [4226c9b]
+- Updated dependencies [56218cb]
+  - @typesugar/macros@0.3.0
+
 ## 0.1.2
 
 ### Patch Changes
