@@ -278,12 +278,22 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   pre-expansion checking with suppression (fast; unsound; `.d.ts` wrong).
   _Recommended: (a)._ PHILOSOPHY.md's "Safety Guarantee 1" already promises it, and under
   TS 7 (b) cannot work at all because suppression can't run inside tsgo.
+  **Decided (Dean, 2026-12-06):** checking the expanded program ships in 1.0, at least as an
+  option (a strict check mode). Whether it becomes the default is open.
 - **D2. Scoping of `@extension` and `@opaque`.** (a) keep "no import needed" via a
   Program-wide declaration index, or (b) make user `@extension` import-scoped like
   PEP-052 typeclasses. _Recommended: (b) for `@extension`, (a) for `@opaque`._
+  **Decided (Dean, 2026-12-06):** `@extension` is import-scoped, under the rule that a file's
+  imports decide what a name means (CLAUDE.md). `@opaque` methods come from the type's own
+  declaration: a value's type is resolved through the checker to the module export that
+  declared it `@opaque`, so the file needs no import of the name, and two packages'
+  `@opaque Option` never collide. No name-keyed registry; a table is allowed only as a
+  cache keyed by declaration identity (item 6).
 - **D3. ts-patch at 1.0.** Rebuild as a program transformer through the Engine (full
   parity), support as "no HKT, no comprehensions", or drop from `init` and the docs.
   _Recommended: rebuild if item 2 lands in 1.0, otherwise drop._
+  **Decided (Dean, 2026-12-06):** as recommended. D6 leaves the Engine and Session to 1.1, so
+  ts-patch is dropped from `init` and the docs at 1.0 unless the Engine lands first.
 - **D4. TypeScript strategy.** _Recommended:_ typesugar owns a pinned JS TS 6.x and
   expands source-to-source; widen to `<7` now with a TS 7 guard; freeze MacroContext v1 on
   the 5.x/6.x API; open a separate PEP for TS 7.
@@ -318,16 +328,23 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   1.0 ship the `@internal` marking, one public entry-point name (so
   `TransformationPipeline` doesn't freeze), and build/watch routed through the existing
   pipeline for parity; the full Session in 1.1.
+  **Decided (Dean, 2026-12-06):** as recommended.
 - **D7. The umbrella.** (a) slim one-install `typesugar` (TS-free root, bundler
   subpaths, CLI; facades and `./core` dropped) or (b) split runtime and toolchain
   packages. _Recommended: (a)._
+  **Decided (Dean, 2026-12-06):** (a).
 - **D8. Typeclass vocabulary.** _Recommended:_ std canonical; fp breaks now while it has
   no external users.
+  Done: fp adopted std's vocabulary (released in 0.2.0).
 - **D9. Lockstep versioning and tiers.** _Recommended:_ yes to a `fixed` group; frozen =
   published 0.x outside it; remove the facades before 1.0.
+  **Decided (Dean, 2026-12-06):** as recommended.
 - **D10. Node floor.** _Recommended:_ `>=22.12`.
+  **Decided (Dean, 2026-12-06):** `>=22.12`, done in every package.json.
 - **D11. package.json `"typesugar"`.** _Recommended:_ library manifest only.
+  **Decided (Dean, 2026-12-06):** as recommended.
 - **D12. Release-candidate soak before 1.0.** _Recommended:_ yes.
+  **Decided (Dean, 2026-12-06):** yes.
 
 ## Design documents that describe something else
 
