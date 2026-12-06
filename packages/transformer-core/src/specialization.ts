@@ -1004,7 +1004,9 @@ export function resolveAutoSpecFunctionBody(
  * here, on the real node, with the callee file's own activation. An operator
  * whose operands may be nullish is left as an uninlined `F.method(...)` call,
  * so the leftover-use check declines the specialization (the rewrite guards
- * that call, which this copy doesn't reproduce).
+ * that call, which this copy doesn't reproduce); for a binding that isn't a
+ * dictionary parameter, `declined` says so. An operator on any other binding
+ * in scope (`const { calc } = holder`) becomes the call the rewrite emits.
  */
 export function rewriteDictCallsForAutoSpec(
   ctx: MacroContextImpl,
@@ -1017,7 +1019,13 @@ export function rewriteDictCallsForAutoSpec(
    * `async`. Given, `return D.m(...)` whose method body can't become an
    * expression is inlined as statements (see inlineMethodAsStatements).
    */
-  enclosing?: { bindings: ReadonlySet<string> }
+  enclosing?: { bindings: ReadonlySet<string> },
+  /**
+   * Set when the copy can't be specialized: an operator dispatched to a
+   * binding that isn't a dictionary parameter, on operands that may be
+   * nullish (the rewrite guards that call; no leftover use would show it).
+   */
+  declined?: { value: boolean }
 ): ts.Node {
   /** `return D.m(args)` as `m`'s statements, or undefined to leave it to the expression path. */
   function inlineReturnedCall(ret: ts.ReturnStatement): ts.Block | undefined {
@@ -1047,8 +1055,9 @@ export function rewriteDictCallsForAutoSpec(
           : undefined
       )?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
     );
-    if (!isAsync && inlineMethod(ctx, method, Array.from(call.arguments))) return undefined;
-    const statements = inlineMethodAsStatements(ctx, method, call.arguments, enclosing);
+    const args = visitArguments(call.arguments);
+    if (!isAsync && inlineMethod(ctx, method, args)) return undefined;
+    const statements = inlineMethodAsStatements(ctx, method, args, enclosing);
     if (!statements) return undefined;
     // Type names in the body are re-expressed for the call site the same way
     // as an inlined expression's, through a throwaway arrow around them.
@@ -1069,6 +1078,11 @@ export function rewriteDictCallsForAutoSpec(
   }
 
   const factory = ctx.factory;
+
+  /** A call's arguments with their dictionary calls and operators rewritten. */
+  function visitArguments(args: readonly ts.Expression[]): ts.Expression[] {
+    return args.map((a) => ts.visitNode(a, visit) as ts.Expression);
+  }
 
   /** `methods.method(args)` inlined (at the source node `site`), or undefined. */
   function inlineDictCall(
@@ -1095,7 +1109,7 @@ export function rewriteDictCallsForAutoSpec(
   function visit(n: ts.Node): ts.Node {
     if (ts.isReturnStatement(n)) {
       const block = inlineReturnedCall(n);
-      if (block) return ts.visitEachChild(block, visit, ctx.transformContext);
+      if (block) return block;
     }
     if (
       ts.isCallExpression(n) &&
@@ -1104,13 +1118,13 @@ export function rewriteDictCallsForAutoSpec(
     ) {
       const dictMethods = dictParamMap.get(n.expression.expression.text);
       if (dictMethods) {
-        const mapped = inlineDictCall(
-          dictMethods,
-          n.expression.name.text,
-          Array.from(n.arguments),
-          n
-        );
-        if (mapped) return ts.visitEachChild(mapped, visit, ctx.transformContext);
+        // The arguments first, on their real nodes: the inliner copies them,
+        // and an operator in a copy (`s.show(a + b)`) is no longer decided.
+        // The result is not visited again, so an operator call left
+        // uninlined on purpose (nullable operands) stays a leftover use.
+        const args = visitArguments(n.arguments);
+        const mapped = inlineDictCall(dictMethods, n.expression.name.text, args, n);
+        return mapped ?? factory.updateCallExpression(n, n.expression, n.typeArguments, args);
       }
     }
 
@@ -1127,16 +1141,21 @@ export function rewriteDictCallsForAutoSpec(
           warn: (at, message) => ctx.reportWarning(at, message),
         }
       );
-      const dictMethods = dispatch && dictParamMap.get(dispatch.binding);
-      if (dispatch && dictMethods) {
+      if (dispatch) {
+        // A binding that isn't a specialized dictionary parameter (a local
+        // `const { calc } = holder`) keeps the call the rewrite would emit:
+        // the copied body is the source, where the operator is still native.
+        const dictMethods = dictParamMap.get(dispatch.binding);
+        if (dispatch.nullable && !dictMethods && declined) declined.value = true;
         // The operands first, on their real nodes (an operand may be an
         // operator itself); the inlined result is not visited again.
         const args = (ts.isBinaryExpression(n) ? [n.left, n.right] : [n.operand]).map(
           (a) => ts.visitNode(a, visit) as ts.Expression
         );
-        const mapped = dispatch.nullable
-          ? undefined
-          : inlineDictCall(dictMethods, dispatch.method, args, n);
+        const mapped =
+          dispatch.nullable || !dictMethods
+            ? undefined
+            : inlineDictCall(dictMethods, dispatch.method, args, n);
         return (
           mapped ??
           factory.createCallExpression(
@@ -1228,19 +1247,29 @@ export function inlineAutoSpecializeForHoisting(
   collectBindingNames(body, enclosingBindings);
   for (const p of params) collectBindingNames(p, enclosingBindings);
   const enclosing = { bindings: enclosingBindings };
+  const declined = { value: false };
   let specializedBody = rewriteDictCallsForAutoSpec(
     ctx,
     body,
     dictParamMap,
     location,
-    ts.isBlock(body) ? enclosing : undefined
+    ts.isBlock(body) ? enclosing : undefined,
+    declined
   );
   // A concise arrow body `=> D.m(...)` whose call the expression inliner
   // declines is `{ return D.m(...); }` to the statement inliner.
   if (!ts.isBlock(body) && dictParamStillUsed(specializedBody, dictParamMap)) {
     const asBlock = ctx.factory.createBlock([ctx.factory.createReturnStatement(body)], true);
-    specializedBody = rewriteDictCallsForAutoSpec(ctx, asBlock, dictParamMap, location, enclosing);
+    specializedBody = rewriteDictCallsForAutoSpec(
+      ctx,
+      asBlock,
+      dictParamMap,
+      location,
+      enclosing,
+      declined
+    );
   }
+  if (declined.value) return undefined;
 
   // Collect type parameter names that become unresolvable once stripped
   const fnTypeParamNames = new Set<string>();

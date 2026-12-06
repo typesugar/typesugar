@@ -652,4 +652,74 @@ export function f<A>(a: A, b: A) {
     const result = transformCode(code, { fileName: "op-tparam-none.ts" });
     expect(bodyOf(result.code, "f")).toContain("return a + b;");
   });
+  it("an alias that changes the type argument is not a dictionary for the parameter", () => {
+    // `CalcOfList<A>` is `Calc<A[]>`: its methods take arrays, not `A`.
+    const code = `${prelude}
+type CalcOfList<T> = Calc<T[]>;
+export function f<A>(c: CalcOfList<A>, a: A, b: A) {
+  return a + b;
+}
+`;
+    const result = transformCode(code, { fileName: "op-tparam-alias-shift.ts" });
+    expect(bodyOf(result.code, "f")).toContain("return a + b;");
+  });
+
+  it("a specialization keeps the dispatch to a dictionary that is not a parameter", () => {
+    const code = `${prelude}
+/** @typeclass */
+export interface Show<A> {
+  show(a: A): string;
+}
+/** @impl Show<Big> */
+export const showBig: Show<Big> = { show: (a) => "big " + a.v };
+export function f<A>(s: Show<A>, holder: { calc: Calc<A> }, a: A, b: A): string {
+  const { calc } = holder;
+  return s.show(a + b);
+}
+export const r = f(showBig, { calc: calcBig }, x, y);
+`;
+    const result = transformCode(code, { fileName: "op-tparam-spec-local.ts" });
+    expect(errors(result)).toEqual([]);
+    expect(evaluate(result.code).r).toBe("big 3");
+  });
+  it("an alias chain that passes the type parameter through is a dictionary; one that moves it is not", () => {
+    const code = `${prelude}
+type MyCalc<T> = Calc<T>;
+type MyCalc2<T> = MyCalc<T>;
+type Swapped<X, T> = Calc<T>;
+export function g<A>(s: MyCalc2<A>, a: A, b: A): A {
+  return a + b;
+}
+export function h<A, B>(s: Swapped<A, B>, a: A, b: A) {
+  return a + b;
+}
+`;
+    const result = transformCode(code, { fileName: "op-tparam-alias-chain.ts" });
+    expect(bodyOf(result.code, "g")).toContain("return s.add(a, b);");
+    expect(bodyOf(result.code, "h")).toContain("return a + b;");
+  });
+  it("a specialization dispatches an operator inside a dictionary call's arguments", () => {
+    const code = `${prelude}
+/** @typeclass */
+export interface Show<A> {
+  show(a: A): string;
+}
+/** @impl Show<Big> */
+export const showBig: Show<Big> = { show: (a) => "big " + a.v };
+export function f<A>(c: Calc<A>, s: Show<A>, a: A, b: A): string {
+  return s.show(a + b);
+}
+export function g<A>(c: Calc<A>, s: Show<A>, a: A, b: A): string {
+  const t = s.show(a - b);
+  return t;
+}
+export const r = f(calcBig, showBig, x, y);
+export const q = g(calcBig, showBig, y, x);
+`;
+    const result = transformCode(code, { fileName: "op-tparam-spec-arg.ts" });
+    expect(errors(result)).toEqual([]);
+    const out = evaluate(result.code);
+    expect(out.r).toBe("big 3");
+    expect(out.q).toBe("big 1");
+  });
 });

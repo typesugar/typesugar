@@ -489,26 +489,65 @@ export function resolveDictionaryInScope(
     : { kind: "ambiguous", typeclassName: tcName, forType: typeParam, candidates: resolved };
 }
 
-/** `t` is `TC<typeParam>` for the typeclass keyed `tcName` (directly, or through a type alias). */
+/**
+ * `t` is `TC<typeParam>` for the typeclass keyed `tcName`: a reference to it
+ * (an alias of an interface typeclass resolves to one), or an alias whose
+ * chain carries `typeParam` through to the typeclass's own type argument
+ * ({@link aliasArgumentForTypeclass}): `type MyCalc<T> = Calc<T>`, not
+ * `type CalcOfList<T> = Calc<T[]>`.
+ */
 function isDictionaryType(
   checker: ts.TypeChecker,
   t: ts.Type,
   tcName: string,
   typeParam: ts.Type
 ): boolean {
-  const names = (start: ts.Symbol | undefined, args: readonly ts.Type[] | undefined): boolean => {
-    if (!start || !args || args[0] !== typeParam) return false;
+  const typeclassOf = (start: ts.Symbol | undefined): ts.Symbol | undefined => {
     const tc = followTypeclassSymbol(checker, start);
-    return !!tc && typeclassKeyName(checker, start, tc) === tcName;
+    return tc && typeclassKeyName(checker, start, tc) === tcName ? tc : undefined;
   };
   if (
     t.flags & ts.TypeFlags.Object &&
-    (t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference &&
-    names(t.symbol, checker.getTypeArguments(t as ts.TypeReference))
+    (t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
   ) {
-    return true;
+    const args = checker.getTypeArguments(t as ts.TypeReference);
+    if (args[0] === typeParam && typeclassOf(t.symbol)) return true;
   }
-  return names(t.aliasSymbol, t.aliasTypeArguments);
+  const tc = typeclassOf(t.aliasSymbol);
+  if (!tc || !t.aliasSymbol || !t.aliasTypeArguments) return false;
+  const index = aliasArgumentForTypeclass(checker, t.aliasSymbol, tc, 0);
+  return index !== undefined && t.aliasTypeArguments[index] === typeParam;
+}
+
+/**
+ * Which of `alias`'s type arguments becomes the typeclass `tc`'s first:
+ * 0 at `tc` itself; through `type A<..., T, ...> = B<T, ...>`, the position
+ * of the type parameter `B`'s one is, by identity. Undefined when the chain
+ * passes anything else there (`Calc<T[]>`), or isn't a plain alias chain.
+ */
+function aliasArgumentForTypeclass(
+  checker: ts.TypeChecker,
+  alias: ts.Symbol,
+  tc: ts.Symbol,
+  depth: number
+): number | undefined {
+  let sym = alias;
+  if (sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+  if (sym === tc) return 0;
+  if (depth >= 8) return undefined;
+  const decl = sym.declarations?.find(ts.isTypeAliasDeclaration);
+  if (!decl || !ts.isTypeReferenceNode(decl.type) || !decl.typeParameters) return undefined;
+  const next = checker.getSymbolAtLocation(decl.type.typeName);
+  if (!next) return undefined;
+  const inner = aliasArgumentForTypeclass(checker, next, tc, depth + 1);
+  const argNode = inner === undefined ? undefined : decl.type.typeArguments?.[inner];
+  if (!argNode) return undefined;
+  const argType = checker.getTypeFromTypeNode(argNode);
+  const index = decl.typeParameters.findIndex((tp) => {
+    const tpSym = checker.getSymbolAtLocation(tp.name);
+    return !!tpSym && checker.getDeclaredTypeOfSymbol(tpSym) === argType;
+  });
+  return index === -1 ? undefined : index;
 }
 
 function resolveInStages(
