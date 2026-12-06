@@ -1284,6 +1284,10 @@ export function findMissingCases(
       const expected = [...analysis.variantValues, ...(analysis.nullishMembers ?? [])];
       const missing = expected.filter((m) => !covered.has(m));
       if (missing.length === 0) return { kind: "complete" };
+      // Patterns that test below the discriminant (`{ kind: "slot", value:
+      // Some(v) }` + `{ kind: "slot", value: None }`) cover a variant
+      // together; judge them member by member, recursively (F19).
+      if (coveredByExtractorTests(ctx, scrutinee, patterns)) return { kind: "complete" };
       const notes = missing
         .filter((m) => optionalBound.has(m))
         .map((m) => {
@@ -1507,8 +1511,58 @@ function patternsCoverType(
         return true;
       }
     }
-    return false;
+    return objectPatternsCoverMember(ctx, patterns, m);
   });
+}
+
+/**
+ * Do the object patterns among `patterns` cover every value of `member` (one
+ * non-nullish member of a union)? Field by field, as {@link payloadsCover}
+ * does for extractor payloads: a pattern whose every field binds with a
+ * catch-all, or with a test the member guarantees, covers it; otherwise some
+ * field must be covered by the patterns whose every OTHER field holds that
+ * way, judged recursively against that field's type. So `{ kind: "parse" }` + `{ kind: "range", value }`
+ * cover `{ kind: "parse"; … } | { kind: "range"; … }` member by member, inside
+ * an extractor too (`Err({ kind: "parse" })`, neverthrow case study F19).
+ *
+ * A pattern counts only if every field it names is a REQUIRED property of the
+ * member (read through the checker): the generated test checks `"k" in v` for
+ * a field it can't assume, so binding an optional field matches only the
+ * values that have it.
+ */
+function objectPatternsCoverMember(
+  ctx: MacroContext,
+  patterns: readonly PatternInfo[],
+  member: ts.Type
+): boolean {
+  if (!(member.flags & ts.TypeFlags.Object) && !member.isIntersection()) return false;
+  const checker = ctx.typeChecker;
+  const fieldType = (key: string): ts.Type | undefined => {
+    const prop = checker.getPropertyOfType(member, key);
+    if (!prop || prop.flags & ts.SymbolFlags.Optional) return undefined;
+    return checker.getTypeOfSymbol(prop);
+  };
+  // A field "holds" for this member when its pattern matches every value of
+  // the field's type here: a catch-all, or a test the member's type already
+  // guarantees (the discriminant literal `kind: "slot"` on the slot member).
+  const holds = (prop: ObjectPropertyPattern): boolean =>
+    patternCoversAll(prop.pattern) || patternsCoverType(ctx, fieldType(prop.key), [prop.pattern]);
+  const objects = patterns
+    .filter((p): p is PatternInfo & { kind: "object" } => p.kind === "object")
+    .map((p) => p.properties.filter((prop) => !prop.isRest))
+    .filter((props) => props.every((prop) => fieldType(prop.key) !== undefined));
+  if (objects.some((props) => props.every(holds))) return true;
+  const keys = new Set(objects.flatMap((props) => props.map((prop) => prop.key)));
+  for (const key of keys) {
+    const subs = objects
+      .filter((props) => props.every((prop) => prop.key === key || holds(prop)))
+      .map(
+        (props): PatternInfo =>
+          props.find((prop) => prop.key === key)?.pattern ?? { kind: "wildcard" }
+      );
+    if (subs.length > 0 && patternsCoverType(ctx, fieldType(key), subs)) return true;
+  }
+  return false;
 }
 
 /** Does the extractor's `has k` / `field = value` test hold for every value of `member`? */

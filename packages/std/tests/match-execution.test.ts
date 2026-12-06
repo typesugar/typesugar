@@ -657,6 +657,68 @@ export const f = (r: R<R<number, string>, boolean>) =>
       expect(missing.errors.join("\n")).toMatch(/Non-exhaustive/);
     });
 
+    // neverthrow case study F19: an object pattern inside an extractor
+    // (`Err({ kind: "parse" })`) counted for nothing, so arms covering every
+    // variant of the payload's union still reported TS9226.
+    describe("object patterns inside an extractor (neverthrow F19)", () => {
+      const PE = `${RESULT}
+type PE = { kind: "parse"; input: string } | { kind: "range"; value: number; note?: string };
+type R = Result<number, PE>;
+`;
+      it("Ok(v), Err({ kind: a }), Err({ kind: b, x }) is exhaustive and runs the right arm", () => {
+        const r = exec(`${PE}
+export const f = (r: R) =>
+  match(r).case(Ok(v)).then("ok " + v).case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range " + value);`);
+        expect(r.errors).toEqual([]);
+        const { ok, err } = r.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        const f = r.exports.f as Fn;
+        expect(f(ok(1))).toBe("ok 1");
+        expect(f(err({ kind: "parse", input: "q" }))).toBe("parse");
+        expect(f(err({ kind: "range", value: 9 }))).toBe("range 9");
+      });
+
+      it("the same arms in a match: switch", () => {
+        const r = exec(`import "@typesugar/std/syntax/match";
+${PE}
+export function f(r: R): string {
+  match: switch (r) {
+    case Err({ kind: "parse" }):
+      return "parse";
+    case Err({ kind: "range", value }):
+      return "range " + value;
+    case Ok(v):
+      return "ok " + v;
+  }
+}`);
+        expect(r.errors).toEqual([]);
+        const { ok, err } = r.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        const f = r.exports.f as Fn;
+        expect(f(ok(1))).toBe("ok 1");
+        expect(f(err({ kind: "parse", input: "q" }))).toBe("parse");
+        expect(f(err({ kind: "range", value: 9 }))).toBe("range 9");
+      });
+
+      it("a missing payload variant is still non-exhaustive", () => {
+        const r = transformAndRun(`${PE}
+export const f = (r: R) => match(r).case(Ok(v)).then(1).case(Err({ kind: "parse" })).then(2);`);
+        expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
+      });
+
+      it("a pattern that tests more than the variant covers nothing", () => {
+        const r = transformAndRun(`${PE}
+export const f = (r: R) =>
+  match(r).case(Ok(v)).then(1).case(Err({ kind: "parse" })).then(2).case(Err({ kind: "range", value: 3 })).then(3);`);
+        expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
+      });
+
+      it("binding an optional field covers nothing (the field may be absent)", () => {
+        const r = transformAndRun(`${PE}
+export const f = (r: R) =>
+  match(r).case(Ok(v)).then(1).case(Err({ kind: "parse" })).then(2).case(Err({ kind: "range", note })).then(3);`);
+        expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
+      });
+    });
+
     it("missing a nested arm is still non-exhaustive", () => {
       const r = transformAndRun(`${RESULT}
 export const f = (r: RR) => match(r).case(Ok(Ok(v))).then(v).case(Err(e)).then(0);`);

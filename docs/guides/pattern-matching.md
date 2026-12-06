@@ -648,17 +648,18 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing cases: "blue
 
 ### How It Works
 
-| Pattern Domain                   | Exhaustiveness Rule            |
-| -------------------------------- | ------------------------------ |
-| Discriminated union              | All variants must be covered   |
-| A union narrowed to one variant  | Its arm must cover it          |
-| Literal union (`"a" \| "b"`)     | All values must be covered     |
-| Boolean                          | Both `true` and `false`        |
-| Option / Either / List           | All variant extractors present |
-| Nested extractors (`Ok(Err(e))`) | Each variant's payload covered |
-| Tuple (`[number, string]`)       | An arm of its length, bindings |
-| `string`, `number`, arrays, etc. | Requires `_` or `.else()`      |
-| `unknown` / `any`                | Requires `_` or `.else()`      |
+| Pattern Domain                               | Exhaustiveness Rule                 |
+| -------------------------------------------- | ----------------------------------- |
+| Discriminated union                          | All variants must be covered        |
+| A union narrowed to one variant              | Its arm must cover it               |
+| Literal union (`"a" \| "b"`)                 | All values must be covered          |
+| Boolean                                      | Both `true` and `false`             |
+| Option / Either / List                       | All variant extractors present      |
+| Nested extractors (`Ok(Err(e))`)             | Each variant's payload covered      |
+| Objects in extractors (`Err({ kind: "a" })`) | Each variant of the payload covered |
+| Tuple (`[number, string]`)                   | An arm of its length, bindings      |
+| `string`, `number`, arrays, etc.             | Requires `_` or `.else()`           |
+| `unknown` / `any`                            | Requires `_` or `.else()`           |
 
 ### The `.else()` Escape Hatch
 

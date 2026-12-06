@@ -899,8 +899,7 @@ export function f(s: Slot): string {
       return "none";
     case { kind: "empty" }:
       return "empty";
-    // The coverage check (shared with the fluent form) doesn't see that
-    // Some/None inside a field cover the field's type, so this needs a default.
+    // Not needed since F19 (next test); a default still compiles.
     default:
       return "?";
   }
@@ -911,6 +910,48 @@ export function f(s: Slot): string {
     expect(f({ kind: "slot", value: 4 })).toBe("some 4");
     expect(f({ kind: "slot", value: null })).toBe("none");
     expect(f({ kind: "empty" })).toBe("empty");
+  });
+
+  // neverthrow case study F19 (the reverse nesting): Some/None inside a
+  // field cover the field's type, so no default is needed.
+  it("Some/None inside a field cover it, in both forms", () => {
+    const SLOT = `import { Some, None, type Option } from "@typesugar/fp";
+import { match } from "@typesugar/std";
+type Slot = { kind: "slot"; value: Option<number> } | { kind: "empty" };
+`;
+    const r = transformAndRun(`${ACTIVATE}${SLOT}
+export function f(s: Slot): string {
+  match: switch (s) {
+    case { kind: "slot", value: Some(v) }:
+      return "some " + v;
+    case { kind: "slot", value: None }:
+      return "none";
+    case { kind: "empty" }:
+      return "empty";
+  }
+}
+export const g = (s: Slot) =>
+  match(s).case({ kind: "slot", value: Some(v) }).then("some " + v)
+    .case({ kind: "slot", value: None }).then("none")
+    .case({ kind: "empty" }).then("empty");
+`);
+    expect(r.errors).toEqual([]);
+    for (const fn of [r.exports.f, r.exports.g] as ((s: unknown) => string)[]) {
+      expect(fn({ kind: "slot", value: 4 })).toBe("some 4");
+      expect(fn({ kind: "slot", value: null })).toBe("none");
+      expect(fn({ kind: "empty" })).toBe("empty");
+    }
+    const missing = transformAndRun(`${ACTIVATE}${SLOT}
+export function f(s: Slot): string {
+  match: switch (s) {
+    case { kind: "slot", value: Some(v) }:
+      return "some " + v;
+    case { kind: "empty" }:
+      return "empty";
+  }
+}
+`);
+    expect(missing.errors.join("\n")).toMatch(/Non-exhaustive/);
   });
 
   it("an extractor's literal argument is a test (Some(0))", () => {

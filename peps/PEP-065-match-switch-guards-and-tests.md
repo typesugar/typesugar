@@ -285,9 +285,9 @@ stays fluent-only.
 
 Coverage uses the same engine as the fluent form, with the same limits (checked in Wave 3
 against the fluent equivalents): type tests and regexes count toward nothing, so
-`String(s)` and `Date(d)` over `string | Date` still need a `default:`; and `Some(v)` /
-`None` inside a field (`{ kind: "slot", value: Some(v) }`) don't cover the field's type.
-Both forms report TS9226 there. Teaching the engine either is separate work, not this PEP.
+`String(s)` and `Date(d)` over `string | Date` still need a `default:`, and both forms
+report TS9226 there. (`Some(v)` / `None` inside a field, `{ kind: "slot", value: Some(v) }`,
+were a second such limit; they count since the neverthrow case study's F19 fix.)
 
 ### Name clashes (defect 2)
 
