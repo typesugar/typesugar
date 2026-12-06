@@ -32,7 +32,6 @@ import * as fs from "fs";
 import * as os from "os";
 
 import {
-  clearTypeRewrites,
   standaloneExtensionRegistry,
   defineAttributeMacro,
   defineExpressionMacro,
@@ -43,7 +42,6 @@ import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
 import { isMacroModuleSpecifier, isNodeInProgram } from "../src/import-resolution.js";
-import { resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 const OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2020,
@@ -130,14 +128,10 @@ function run(code: string, modules: Record<string, unknown> = {}): unknown[] {
 const errors = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.severity === "error");
 
 beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 

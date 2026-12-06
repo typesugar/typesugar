@@ -280,17 +280,19 @@ export {
 // Built-in diagnostic suppression rules
 export { createMacroGeneratedRule, type PositionMapFn } from "./diagnostic-suppression-rules.js";
 
-// Type Rewrite Registry (populated by @opaque in PEP-012)
+// Type rewrites (@opaque / @adt, PEP-012): found by declaration identity,
+// through a per-Program index fed by providers (PEP-060 D2).
 export {
-  registerTypeRewrite,
-  getTypeRewrite,
-  hasTypeRewrite,
-  getAllTypeRewrites,
-  clearTypeRewrites,
-  findTypeRewrite,
-  getTypeRewritesByModule,
-  getTypeRewriteBySymbol,
-  typeRewriteEntryCoversFile,
+  registerTypeRewriteProvider,
+  getProgramTypeRewrites,
+  getTypeRewritesDeclaredIn,
+  getTypeRewriteForDeclaration,
+  getTypeRewriteForSymbol,
+  getTypeRewriteForType,
+  getModuleExportSymbols,
+  hasTypeRewriteProviders,
+  type TypeRewriteProvider,
+  type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type ConstructorRewrite,
   type AccessorRewrite,

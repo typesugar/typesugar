@@ -9,18 +9,15 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as ts from "typescript";
 import { transformCode, TransformationPipeline } from "../src/pipeline.js";
 import { transformWithDecls, DECLS_FILE } from "./opaque-fixture.js";
-import { registerTypeRewrite, clearTypeRewrites, type TypeRewriteEntry } from "@typesugar/core";
+import { type TypeRewriteEntry } from "@typesugar/core";
+import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
-beforeEach(() => {
-  clearTypeRewrites();
-});
+beforeEach(() => {});
 
-afterEach(() => {
-  clearTypeRewrites();
-});
+afterEach(() => {});
 
 function registerOptionType(declarationFile: string = DECLS_FILE): void {
-  registerTypeRewrite({
+  provideTypeRewrite({
     typeName: "Option",
     sourceModule: "@typesugar/fp/data/option",
     declarationFile,
@@ -219,7 +216,7 @@ const b = Some(10).filter(n => n > 3);
   });
 
   it("rewrites method with multiple arguments", () => {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "List",
       sourceModule: "@typesugar/fp/data/list",
       declarationFile: DECLS_FILE,
@@ -245,7 +242,7 @@ const sum = xs.foldLeft(0, (acc, n) => acc + n);
   });
 
   it("rewrites when method maps to a different function name", () => {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "IO",
       sourceModule: "@typesugar/fp/io",
       declarationFile: DECLS_FILE,

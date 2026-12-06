@@ -21,8 +21,6 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
-  registerTypeRewrite,
-  clearTypeRewrites,
   standaloneExtensionRegistry,
   type TaggedTemplateMacroDef,
   type TypeMacro,
@@ -41,6 +39,7 @@ import {
 } from "../src/rewriting.js";
 import { scanImportsForScope, globalResolutionScope } from "@typesugar/core";
 import type { VisitFn } from "../src/transformer-utils.js";
+import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Program + context fixtures
@@ -242,13 +241,11 @@ function printNode(node: ts.Node, sf?: ts.SourceFile): string {
 // ---------------------------------------------------------------------------
 
 beforeEach(() => {
-  clearTypeRewrites();
   standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  clearTypeRewrites();
   standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
@@ -259,7 +256,7 @@ afterEach(() => {
 
 describe("tryEraseOpaqueConstructorCall", () => {
   function registerOption(): void {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "@typesugar/fp/data/option",
       underlyingTypeText: "T | null",
@@ -394,7 +391,7 @@ describe("tryEraseOpaqueConstructorCall", () => {
 
 describe("tryEraseOpaqueConstantRef", () => {
   beforeEach(() => {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "@typesugar/fp/data/option",
       underlyingTypeText: "T | null",
@@ -487,7 +484,7 @@ describe("tryEraseOpaqueConstantRef", () => {
 
 describe("tryRewriteOpaqueMethodCall", () => {
   function registerOptionWithMethods(): void {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "@typesugar/fp/data/option",
       underlyingTypeText: "T | null",
@@ -600,7 +597,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
     // whenever the erased-to function lives in another module. The transformer-core
     // port never scheduled anything, so `x.map(f)` erased to a bare `mapOption(x, f)`
     // reference with no import -- broken output for a real cross-module @opaque type.
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Box",
       sourceModule: "./lib.js",
       underlyingTypeText: "{ value: number }",
@@ -671,7 +668,7 @@ const MONEY_DECLS = `export type Money = { readonly __brand: "Money"; value: num
 
 describe("tryEraseOpaqueAccessor", () => {
   function registerMoneyWithAccessors(): void {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Money",
       sourceModule: "@typesugar/fp/data/money",
       underlyingTypeText: "number",

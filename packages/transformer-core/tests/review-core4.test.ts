@@ -18,14 +18,12 @@ import * as fs from "fs";
 import * as os from "os";
 
 import {
-  clearTypeRewrites,
   standaloneExtensionRegistry,
   defineExpressionMacro,
   globalRegistry,
 } from "@typesugar/core";
 
 import { transformCode } from "../src/transform.js";
-import { discoverOpaqueTypesFromImports, resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 const FAKE_FP_DTS = [
   "/** @opaque A | null */",
@@ -92,15 +90,12 @@ function makeProject(files: Record<string, string>): Project {
 function transformFile(project: Project, name: string): string {
   const fileName = project.file(name);
   const sf = project.program.getSourceFile(fileName)!;
-  discoverOpaqueTypesFromImports(sf, project.program);
   const result = transformCode(sf.text, { program: project.program, fileName });
   return result.code;
 }
 
 /** Transform files in the given order; returns output keyed by file name. */
 function transformInOrder(project: Project, order: string[]): Record<string, string> {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
   const out: Record<string, string> = {};
   for (const name of order) out[name] = transformFile(project, name);
@@ -121,14 +116,10 @@ function execute(code: string): Record<string, unknown> {
 }
 
 beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 

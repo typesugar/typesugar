@@ -239,43 +239,43 @@ If you add a new `@typesugar/*` package with runtime exports:
 
 ## Quick Lookup: "I Need To..."
 
-| Need                           | Use                                                                      | Location                                            |
-| ------------------------------ | ------------------------------------------------------------------------ | --------------------------------------------------- |
-| Inline a method body           | `inlineMethod(ctx, method, callArgs)`                                    | `packages/macros/src/specialize.ts`                 |
-| Define an expression macro     | `defineExpressionMacro({ name, module, expand })` (returns it)           | `packages/core/src/registry.ts`                     |
-| Define an attribute macro      | `defineAttributeMacro({ name, module, validTargets, expand })`           | `packages/core/src/registry.ts`                     |
-| Define a derive macro          | `defineDeriveMacro({ name, expand })`                                    | `packages/core/src/registry.ts`                     |
-| Register macros                | `globalRegistry.register(m)`, `registerMacros(globalRegistry, ...ms)`    | `packages/core/src/registry.ts`                     |
-| Build AST nodes                | `ctx.factory.create*` (`ts.factory`)                                     | TypeScript API                                      |
-| Create AST from code string    | `ctx.parseExpression(code)` — exception list only, see CLAUDE.md         | `packages/core/src/context.ts`                      |
-| Create AST with splicing       | `` quote(ctx)`...` ``, `` quoteStatements(ctx)`...` ``                   | `packages/macros/src/quote.ts`                      |
-| Get type information           | `ctx.typeChecker`, `ctx.getTypeOf(node)`, `ctx.getTypeString(node)`      | `packages/core/src/context.ts`                      |
-| Evaluate at compile time       | `ctx.evaluate(node)`, `ctx.isComptime(node)`                             | `packages/core/src/context.ts`                      |
-| Report compile error           | `ctx.reportError(node, message)`                                         | `packages/core/src/context.ts`                      |
-| Generate unique names          | `ctx.generateUniqueName(prefix)`                                         | `packages/core/src/context.ts`                      |
-| Safe reference (hygiene)       | `ctx.safeRef(symbol, from)`                                              | `packages/core/src/context.ts`                      |
-| Resolve typeclass instances    | `resolveInstance()`, `findInstanceInScopeByName()`, `instanceScanner`    | `packages/macros/src/instance-resolver.ts`          |
-| Mark file as extension source  | `"use extension";` directive at file top                                 | `packages/core/src/resolution-scope.ts`             |
-| Mark function as extension     | `@extension` decorator                                                   | `packages/macros/src/extension.ts`                  |
-| Extract type metadata (derive) | `extractTypeInfo(ctx, node)`                                             | `packages/transformer-core/src/macro-helpers.ts`    |
-| Detect discriminated unions    | `tryExtractSumType(ctx, target)`                                         | `packages/macros/src/typeclass.ts`                  |
-| Define pattern-based macro     | `defineSyntaxMacro(name, options)`                                       | `packages/macros/src/syntax-macro.ts`               |
-| Define custom derive (simple)  | `defineCustomDerive(name, callback)`                                     | `packages/macros/src/custom-derive.ts`              |
-| Chain macro transformations    | `pipeline(name).pipe(...).build()`                                       | `packages/core/src/pipeline.ts`                     |
-| Read config values             | `config.get(path)`, `config.evaluate(condition)`                         | `packages/core/src/config.ts`                       |
-| Include file at compile time   | `includeStr()`, `includeJson()`                                          | `packages/macros/src/include.ts`                    |
-| Assert at compile time         | `staticAssert(cond, msg)`                                                | `packages/macros/src/static-assert.ts`              |
-| Make a type usable in `let:`   | `/** @impl FlatMap<F> */` instance with a `@do-methods` JSDoc tag        | `packages/std/src/typeclasses/flatmap-instances.ts` |
-| Use do-notation for monads     | `let: { x << ... } yield: { ... }` + `import "@typesugar/std/syntax/do"` | `packages/std/src/macros/let-yield.ts`              |
-| Check if node is opted out     | `isInOptedOutScope(sourceFile, node, tracker, feature?)`                 | `packages/core/src/resolution-scope.ts`             |
-| Get import suggestions         | `getSuggestionsForSymbol(name)`, `getSuggestionsForMethod(name)`         | `packages/core/src/import-suggestions.ts`           |
-| Emit rich diagnostic           | `DiagnosticBuilder(descriptor, sourceFile, emitter).at(node).emit()`     | `packages/core/src/diagnostics.ts`                  |
-| Register an @opaque type       | `/** @opaque UnderlyingType */` on interface                             | `packages/macros/src/opaque.ts`                     |
-| Look up type rewrite entry     | `getTypeRewrite(typeName)`, `findTypeRewrite(typeText)`                  | `packages/core/src/type-rewrite-registry.ts`        |
-| Register type rewrite          | `registerTypeRewrite(entry)`                                             | `packages/core/src/type-rewrite-registry.ts`        |
-| Check diagnostic suppression   | `evaluateDiagnosticSuppression(diagnostic, checker, sourceFile)`         | `packages/core/src/diagnostic-suppression.ts`       |
-| Work on match exhaustiveness   | `analyzeScrutineeType()`, `isAllPureLiteralArms()`, `ScrutineeAnalysis`  | `packages/std/src/macros/match.ts`                  |
-| Write fluent pattern match     | `match(v).case(...).if(...).then(...).else(...)`                         | `packages/std/src/macros/match.ts`                  |
+| Need                           | Use                                                                      | Location                                                  |
+| ------------------------------ | ------------------------------------------------------------------------ | --------------------------------------------------------- |
+| Inline a method body           | `inlineMethod(ctx, method, callArgs)`                                    | `packages/macros/src/specialize.ts`                       |
+| Define an expression macro     | `defineExpressionMacro({ name, module, expand })` (returns it)           | `packages/core/src/registry.ts`                           |
+| Define an attribute macro      | `defineAttributeMacro({ name, module, validTargets, expand })`           | `packages/core/src/registry.ts`                           |
+| Define a derive macro          | `defineDeriveMacro({ name, expand })`                                    | `packages/core/src/registry.ts`                           |
+| Register macros                | `globalRegistry.register(m)`, `registerMacros(globalRegistry, ...ms)`    | `packages/core/src/registry.ts`                           |
+| Build AST nodes                | `ctx.factory.create*` (`ts.factory`)                                     | TypeScript API                                            |
+| Create AST from code string    | `ctx.parseExpression(code)` — exception list only, see CLAUDE.md         | `packages/core/src/context.ts`                            |
+| Create AST with splicing       | `` quote(ctx)`...` ``, `` quoteStatements(ctx)`...` ``                   | `packages/macros/src/quote.ts`                            |
+| Get type information           | `ctx.typeChecker`, `ctx.getTypeOf(node)`, `ctx.getTypeString(node)`      | `packages/core/src/context.ts`                            |
+| Evaluate at compile time       | `ctx.evaluate(node)`, `ctx.isComptime(node)`                             | `packages/core/src/context.ts`                            |
+| Report compile error           | `ctx.reportError(node, message)`                                         | `packages/core/src/context.ts`                            |
+| Generate unique names          | `ctx.generateUniqueName(prefix)`                                         | `packages/core/src/context.ts`                            |
+| Safe reference (hygiene)       | `ctx.safeRef(symbol, from)`                                              | `packages/core/src/context.ts`                            |
+| Resolve typeclass instances    | `resolveInstance()`, `findInstanceInScopeByName()`, `instanceScanner`    | `packages/macros/src/instance-resolver.ts`                |
+| Mark file as extension source  | `"use extension";` directive at file top                                 | `packages/core/src/resolution-scope.ts`                   |
+| Mark function as extension     | `@extension` decorator                                                   | `packages/macros/src/extension.ts`                        |
+| Extract type metadata (derive) | `extractTypeInfo(ctx, node)`                                             | `packages/transformer-core/src/macro-helpers.ts`          |
+| Detect discriminated unions    | `tryExtractSumType(ctx, target)`                                         | `packages/macros/src/typeclass.ts`                        |
+| Define pattern-based macro     | `defineSyntaxMacro(name, options)`                                       | `packages/macros/src/syntax-macro.ts`                     |
+| Define custom derive (simple)  | `defineCustomDerive(name, callback)`                                     | `packages/macros/src/custom-derive.ts`                    |
+| Chain macro transformations    | `pipeline(name).pipe(...).build()`                                       | `packages/core/src/pipeline.ts`                           |
+| Read config values             | `config.get(path)`, `config.evaluate(condition)`                         | `packages/core/src/config.ts`                             |
+| Include file at compile time   | `includeStr()`, `includeJson()`                                          | `packages/macros/src/include.ts`                          |
+| Assert at compile time         | `staticAssert(cond, msg)`                                                | `packages/macros/src/static-assert.ts`                    |
+| Make a type usable in `let:`   | `/** @impl FlatMap<F> */` instance with a `@do-methods` JSDoc tag        | `packages/std/src/typeclasses/flatmap-instances.ts`       |
+| Use do-notation for monads     | `let: { x << ... } yield: { ... }` + `import "@typesugar/std/syntax/do"` | `packages/std/src/macros/let-yield.ts`                    |
+| Check if node is opted out     | `isInOptedOutScope(sourceFile, node, tracker, feature?)`                 | `packages/core/src/resolution-scope.ts`                   |
+| Get import suggestions         | `getSuggestionsForSymbol(name)`, `getSuggestionsForMethod(name)`         | `packages/core/src/import-suggestions.ts`                 |
+| Emit rich diagnostic           | `DiagnosticBuilder(descriptor, sourceFile, emitter).at(node).emit()`     | `packages/core/src/diagnostics.ts`                        |
+| Register an @opaque type       | `/** @opaque UnderlyingType */` on interface                             | `packages/macros/src/opaque.ts`                           |
+| Look up type rewrite entry     | `getTypeRewriteForType(program, type)` (by declaration, never by name)   | `packages/core/src/type-rewrite-registry.ts`              |
+| Derive type rewrites           | `registerTypeRewriteProvider(provider)`; built-ins in transformer-core   | `packages/transformer-core/src/type-rewrite-providers.ts` |
+| Check diagnostic suppression   | `evaluateDiagnosticSuppression(diagnostic, checker, sourceFile)`         | `packages/core/src/diagnostic-suppression.ts`             |
+| Work on match exhaustiveness   | `analyzeScrutineeType()`, `isAllPureLiteralArms()`, `ScrutineeAnalysis`  | `packages/std/src/macros/match.ts`                        |
+| Write fluent pattern match     | `match(v).case(...).if(...).then(...).else(...)`                         | `packages/std/src/macros/match.ts`                        |
 
 ---
 

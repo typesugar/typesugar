@@ -1437,9 +1437,9 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      // @opaque type-rewrite registry is checked FIRST, before native/extension
-      // methods -- mirrors legacy's tryRewriteExtensionMethod, which checks
-      // its type-rewrite registry before falling back to standalone extensions.
+      // @opaque type rewrites are checked FIRST, before native/extension
+      // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
+      // type rewrites before falling back to standalone extensions.
       const opaqueResult = tryRewriteOpaqueMethodCallFn(
         this.ctx,
         this.verbose,

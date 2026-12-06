@@ -58,11 +58,11 @@ import {
   formatExpansions,
   transpileExpanded,
   macroTransformerFactory,
-  registerTypeRewritesBeforeFiltering,
   saveExpansionCache,
   getExpansionCacheStats,
   TransformerState,
 } from "./pipeline.js";
+import { ensureTypeRewriteProviders } from "@typesugar/transformer-core";
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
@@ -691,7 +691,7 @@ function build(options: CliOptions): void {
     if (getDiagnosticSuppressionRules().length === 0) return raw;
     // `check` filters before anything is expanded: register what the
     // TypeRewriteAssignment rule matches against first.
-    registerTypeRewritesBeforeFiltering(program, options.verbose);
+    ensureTypeRewriteProviders();
     // No "start < 0" catch: the transform no longer strips positions off the
     // program's own nodes (audit/FABLE-AUDIT-2026-11.md F20), so the checker
     // is safe to use after emit.

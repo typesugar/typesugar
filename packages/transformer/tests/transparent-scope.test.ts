@@ -14,15 +14,11 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as path from "path";
 import { transformCode } from "../src/pipeline.js";
 import { transformWithDecls } from "./opaque-fixture.js";
-import { registerTypeRewrite, clearTypeRewrites } from "@typesugar/core";
+import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
-beforeEach(() => {
-  clearTypeRewrites();
-});
+beforeEach(() => {});
 
-afterEach(() => {
-  clearTypeRewrites();
-});
+afterEach(() => {});
 
 /**
  * Register Option type with sourceModule pointing to a specific absolute path.
@@ -30,7 +26,7 @@ afterEach(() => {
  * file's actual path.
  */
 function registerOptionWithSourceFile(sourceFilePath: string): void {
-  registerTypeRewrite({
+  provideTypeRewrite({
     typeName: "Option",
     sourceModule: sourceFilePath,
     underlyingTypeText: "T | null",
@@ -53,7 +49,7 @@ function registerOptionWithSourceFile(sourceFilePath: string): void {
  * Register Option type with a module-specifier-style sourceModule.
  */
 function registerOptionWithModuleSpec(): void {
-  registerTypeRewrite({
+  provideTypeRewrite({
     typeName: "Option",
     sourceModule: "@typesugar/fp/data/option",
     underlyingTypeText: "T | null",
@@ -316,7 +312,7 @@ describe("PEP-012 Wave 5: non-transparent types always rewrite", () => {
   it("rewrites even in the source module when transparent is false", () => {
     const definingFile = path.resolve("io.ts");
 
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "IO",
       sourceModule: definingFile,
       underlyingTypeText: "() => T",

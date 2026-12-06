@@ -414,10 +414,10 @@ export {
 } from "./extension.js";
 
 // --- Opaque type macro (PEP-012) ---
-export { opaqueAttribute, registerOpaqueInterface } from "./opaque.js";
+export { opaqueAttribute, deriveOpaqueInterfaceRewrite } from "./opaque.js";
 
 // --- ADT macro (PEP-014) ---
-export { adtAttribute } from "./adt.js";
+export { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
 
 // --- Diagnostic Suppression Rules ---
 export {

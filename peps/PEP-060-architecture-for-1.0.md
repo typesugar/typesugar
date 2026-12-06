@@ -146,6 +146,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    keep the permuted-transform-order test as the invariant's regression test, and
    rewrite the CLAUDE.md "Resolving things a macro just generated" rule, which today
    blesses the cross-file registry shape. (E R3)
+   **Type rewrites done (2026-12-06, D2):** `@opaque`/`@adt` rewrites come from a
+   per-Program index keyed by declaration (`getTypeRewriteForType`), derived by
+   providers from the declaration; the name-keyed registry is gone. The other
+   registries above remain.
 7. **Session → ProgramState → FilePass lifetimes** — BLOCKS 1.0 for the API shape and
    `@internal` marking (M); the internal migration can trail (L). One Session per
    tsconfig (config, cfg, approved macro set resolved from the _project_ root,

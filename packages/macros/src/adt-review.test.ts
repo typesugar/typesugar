@@ -6,15 +6,15 @@
  * `strict`, rather than only grepping printed text.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import * as vm from "vm";
-import { clearTypeRewrites, getTypeRewrite, type TypeRewriteEntry } from "@typesugar/core";
+import { type TypeRewriteEntry } from "@typesugar/core";
 import { createMacroContext } from "@typesugar/core";
-import { adtAttribute } from "./adt.js";
+import { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
 
 const strictOptions: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2020,
@@ -80,7 +80,7 @@ function expandAdt(source: string): Expanded {
       fileText,
       fileName: filePath,
       errors,
-      entry: getTypeRewrite(target.name.text),
+      entry: deriveAdtTypeRewrite(target, sf, program.getTypeChecker()),
       exports: moduleObj.exports,
     };
   } finally {
@@ -102,8 +102,6 @@ function typeErrors(fileText: string): string[] {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
-
-beforeEach(() => clearTypeRewrites());
 
 describe("@adt #11: type guards are safe and exact", () => {
   const list = `

@@ -47,21 +47,21 @@ import {
   isInOptedOutScope,
   isSyntheticNode,
   preserveSourceMap,
-  getAllTypeRewrites,
-  typeRewriteEntryCoversFile,
+  getProgramTypeRewrites,
+  getTypeRewriteForType,
+  getModuleExportSymbols,
   type TypeRewriteEntry,
   type ConstructorRewrite,
   type MethodInlinePattern,
   extractTypeArgumentsContent,
   stripTypeArguments,
   cloneWithoutComments,
-  relativeImportStyleOf,
-  sourceSpecifierExtension,
-  type RelativeImportStyle,
   rewrittenArgumentCount,
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
+import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
+import { moduleSpecifierFor } from "./module-specifier.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
 import { inferMethodSugarCallType } from "./method-sugar.js";
@@ -1411,21 +1411,20 @@ export function buildInstanceReferenceExpression(
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Declaration identity for @opaque / @adt registry entries
+// Declaration identity for @opaque / @adt type rewrites
 // ---------------------------------------------------------------------------
 //
-// Registry shape (CLAUDE.md "Resolving things a macro just generated"): the
-// type-rewrite registry is a LIVE KEYED REGISTRY read within the same pass --
-// same-project `@opaque`/`@adt` entries are registered when the defining file
-// is transformed, `.d.ts` entries by `discoverOpaqueTypesFromImports` before a
-// consuming file's visitor pass. It is process-global, though, so an entry may
-// have been registered by a DIFFERENT file (or program). That is why every
-// lookup below first resolves the reference's symbol through the checker
-// (following import aliases) and only accepts an entry whose declaring
-// file/module is where that symbol is declared -- never a bare-name match. A
-// same-named but unrelated `function Some`, `enum { None }`, `const None` or
-// `class Option` therefore never matches, regardless of which files were
-// transformed earlier in the process.
+// Lookup shape (CLAUDE.md "Resolving things a macro just generated"): NOT a
+// live registry filled while the defining file expands (what this was before
+// PEP-060 D2, and why a consumer transformed first saw nothing). Each lookup
+// goes to @typesugar/core's per-Program index, which derives a type's rewrite
+// from its declaration (the `@opaque`/`@adt` tag and companions, all in the
+// source before any pass starts) and caches it by declaration node. A value's
+// type, or a constructor reference, is resolved through the checker (following
+// import aliases) to that declaration; names are used only as cheap
+// pre-filters over the program's entries, never to pick one. A same-named but
+// unrelated `function Some`, `enum { None }` or `class Option` therefore never
+// matches, regardless of which files were transformed earlier.
 
 function normalizeSlashes(p: string): string {
   return p.replace(/\\/g, "/");
@@ -1436,28 +1435,18 @@ function stripScriptExtension(p: string): string {
   return p.replace(/\.d\.[cm]?ts$/, "").replace(/\.[cm]?[jt]sx?$/, "");
 }
 
-// `typeRewriteEntryCoversFile` lives in @typesugar/core (type-rewrite-registry.ts)
-// so the macros diagnostic-suppression rule uses the exact same membership test.
-export { typeRewriteEntryCoversFile };
-
-/** Does any declaration of `sym` live in a file belonging to `entry`? */
-function symbolDeclaredByEntry(sym: ts.Symbol, entry: TypeRewriteEntry): boolean {
-  for (const decl of sym.declarations ?? []) {
-    if (typeRewriteEntryCoversFile(decl.getSourceFile().fileName, entry)) return true;
-  }
-  return false;
+/** The program's type rewrites (the built-in providers registered first). */
+function programTypeRewrites(ctx: MacroContextImpl): readonly TypeRewriteEntry[] {
+  ensureTypeRewriteProviders();
+  return getProgramTypeRewrites(ctx.program);
 }
 
 /** Is the file being transformed the entry's own defining module (transparent scope)? */
 function isInDefiningModule(ctx: MacroContextImpl, entry: TypeRewriteEntry): boolean {
-  const fileName = ctx.sourceFile.fileName;
-  if (entry.declarationFile) {
-    return (
-      stripScriptExtension(normalizeSlashes(entry.declarationFile)) ===
-      stripScriptExtension(normalizeSlashes(fileName))
-    );
-  }
-  return !!entry.sourceModule && isWithinSourceModule(fileName, entry.sourceModule);
+  return (
+    stripScriptExtension(normalizeSlashes(entry.declarationFile)) ===
+    stripScriptExtension(normalizeSlashes(ctx.sourceFile.fileName))
+  );
 }
 
 function skipAlias(checker: ts.TypeChecker, sym: ts.Symbol): ts.Symbol {
@@ -1516,55 +1505,169 @@ function resolveReferencedSymbol(
 }
 
 /**
- * Find the registry entry describing `type` -- matched by the type's own
- * (alias) symbol AND its declaring file, not by `typeToString` text alone.
- * Two unrelated types that share a name (the user's `class Option` and
- * `@typesugar/fp`'s `Option`) resolve to different entries, or none.
+ * Find the rewrite describing `type`, by the declaration its (alias) symbol
+ * resolves to -- never by `typeToString` text. Two unrelated types that share
+ * a name (the user's `class Option` and `@typesugar/fp`'s `Option`) resolve to
+ * different entries, or none; an alias or renamed import of an opaque type
+ * resolves to the opaque declaration.
  */
 function resolveTypeRewriteEntry(
+  ctx: MacroContextImpl,
   type: ts.Type
 ): { entry: TypeRewriteEntry; typeName: string } | undefined {
-  const all = getAllTypeRewrites();
-  if (all.length === 0) return undefined;
-  for (const sym of [type.aliasSymbol, type.getSymbol()]) {
-    if (!sym) continue;
-    const name = sym.getName();
-    // Latest registration first, matching getTypeRewrite's precedence.
-    for (let i = all.length - 1; i >= 0; i--) {
-      const entry = all[i];
-      if (entry.typeName === name && symbolDeclaredByEntry(sym, entry)) {
-        return { entry, typeName: name };
+  ensureTypeRewriteProviders();
+  const found = getTypeRewriteForType(ctx.program, type);
+  return found && { entry: found.entry, typeName: found.entry.typeName };
+}
+
+/** A constructor or constant of an opaque type, keyed by its declaration's symbol. */
+interface ConstructorMatch {
+  readonly entry: TypeRewriteEntry;
+  readonly ctor: ConstructorRewrite;
+}
+
+/**
+ * Per program: each entry's constructors, keyed by the symbol the declaring
+ * module exports them as (through the checker, so an export list and
+ * `export { SomeImpl as Some }` count), and the set of names a reference can
+ * have before resolution (the cheap pre-filter). A cache keyed by declaration
+ * identity, never a source of truth keyed by name (CLAUDE.md).
+ */
+interface ConstructorIndex {
+  readonly entries: readonly TypeRewriteEntry[];
+  readonly bySymbol: Map<ts.Symbol, ConstructorMatch>;
+  readonly names: Set<string>;
+}
+const constructorIndexes = new WeakMap<ts.Program, ConstructorIndex>();
+
+function constructorIndexFor(ctx: MacroContextImpl): ConstructorIndex {
+  const entries = programTypeRewrites(ctx);
+  const cached = constructorIndexes.get(ctx.program);
+  if (cached && cached.entries === entries) return cached;
+  const checker = ctx.typeChecker;
+  const bySymbol = new Map<ts.Symbol, ConstructorMatch>();
+  const names = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.constructors || entry.constructors.size === 0) continue;
+    for (const name of entry.constructors.keys()) names.add(name);
+    const declaringFile = ctx.program.getSourceFile(entry.declarationFile);
+    if (!declaringFile) continue;
+    let exports: Map<string, ts.Symbol>;
+    try {
+      exports = getModuleExportSymbols(checker, declaringFile);
+    } catch (error) {
+      ctx.reportWarning(
+        ctx.sourceFile,
+        `typesugar skipped @opaque constructor erasure for '${entry.typeName}': the exports of ` +
+          `${declaringFile.fileName} could not be read (${error}).`
+      );
+      continue;
+    }
+    for (const [name, ctor] of entry.constructors) {
+      const symbol = exports.get(name);
+      if (symbol && !bySymbol.has(symbol)) bySymbol.set(symbol, { entry, ctor });
+    }
+  }
+  const index = { entries, bySymbol, names };
+  constructorIndexes.set(ctx.program, index);
+  return index;
+}
+
+/**
+ * Per file: the local names that may refer to a constructor. The exported
+ * names themselves, plus the local name of every import in this file that
+ * resolves (through the checker, following re-exports) to a constructor's
+ * symbol, so `import { Some as Just }` makes `Just` a candidate. Identity-safe:
+ * a name outside this set can't resolve to a constructor's symbol except
+ * through a local variable (`const J = Some`), which is a different symbol and
+ * not a constructor reference anyway.
+ */
+const constructorNamesByFile = new WeakMap<
+  ts.SourceFile,
+  { index: ConstructorIndex; names: Set<string> }
+>();
+
+function constructorCandidateNames(ctx: MacroContextImpl, index: ConstructorIndex): Set<string> {
+  const cached = constructorNamesByFile.get(ctx.sourceFile);
+  if (cached && cached.index === index) return cached.names;
+  const names = new Set(index.names);
+  if (index.bySymbol.size > 0) {
+    for (const stmt of ctx.sourceFile.statements) {
+      if (!ts.isImportDeclaration(stmt)) continue;
+      const bindings = stmt.importClause?.namedBindings;
+      const locals: ts.Identifier[] = [];
+      if (stmt.importClause?.name) locals.push(stmt.importClause.name);
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) locals.push(el.name);
+      }
+      for (const local of locals) {
+        if (names.has(local.text) || !isProgramNode(local)) continue;
+        try {
+          const sym = ctx.typeChecker.getSymbolAtLocation(local);
+          if (sym && index.bySymbol.has(skipAlias(ctx.typeChecker, sym))) names.add(local.text);
+        } catch (error) {
+          ctx.reportWarning(
+            local,
+            `typesugar could not resolve the import '${local.text}' while looking for @opaque ` +
+              `constructors (${error}); a renamed constructor import may not be erased.`
+          );
+        }
       }
     }
   }
-  return undefined;
+  constructorNamesByFile.set(ctx.sourceFile, { index, names });
+  return names;
 }
 
 /**
  * Find the entry + rewrite rule for a constructor/constant reference
- * (`Some` in `Some(x)`, `None`). Cheap name pre-filter first (no checker call
- * unless some entry has a constructor of that name), then resolve the
- * identifier's symbol and require it to be declared by that entry.
+ * (`Some` in `Some(x)`, `None`, `Just` after `import { Some as Just }`).
+ * Cheap pre-filter on the file's candidate names first (no checker call for
+ * other identifiers), then resolve the identifier's symbol through aliases and
+ * look it up by identity among the symbols the declaring modules export as
+ * constructors.
  */
 function resolveConstructorRewrite(
   ctx: MacroContextImpl,
   ident: ts.Identifier
-): { entry: TypeRewriteEntry; ctor: ConstructorRewrite } | undefined {
-  const name = ident.text;
-  const candidates = getAllTypeRewrites().filter((e) => e.constructors?.has(name));
-  if (candidates.length === 0) return undefined;
+): ConstructorMatch | undefined {
+  const index = constructorIndexFor(ctx);
+  if (index.names.size === 0) return undefined;
+  if (!constructorCandidateNames(ctx, index).has(ident.text)) return undefined;
+  const sym =
+    resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value) ?? resolveImportBinding(ctx, ident);
+  return sym ? index.bySymbol.get(sym) : undefined;
+}
 
-  const sym = resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value);
-  // Renamed imports (`import { Other as Some }`) resolve to a different name.
-  if (!sym || sym.getName() !== name) return undefined;
-
-  for (let i = candidates.length - 1; i >= 0; i--) {
-    const entry = candidates[i];
-    if (symbolDeclaredByEntry(sym, entry)) {
-      return { entry, ctor: entry.constructors!.get(name)! };
-    }
+/**
+ * The declaration an identifier with NO value meaning refers to through an
+ * import binding in scope, alias resolved. Before expansion an `@adt` null
+ * variant (`Empty` in `@adt { Empty: null }`) exists only as an interface:
+ * the `export const Empty = null` is what the macro generates. So a consumer's
+ * `import { Empty }` (or `import type { Empty }`, or `Empty as Nothing`) has
+ * no value symbol, and the checker resolves the reference `Empty` to nothing.
+ * The import binding still names the variant's declaration: resolve it through
+ * the checker (the binding in scope at the reference, then alias ->
+ * declaration), so the caller compares by identity. Only consulted when the
+ * value lookup found nothing, so a local value that shadows the import wins.
+ */
+function resolveImportBinding(ctx: MacroContextImpl, ident: ts.Identifier): ts.Symbol | undefined {
+  // The scope lookup needs a real location; a synthetic identifier is looked
+  // up from the file, as resolveReferencedSymbol does.
+  const location = isProgramNode(ident) ? ident : ctx.sourceFile;
+  const checker = ctx.typeChecker;
+  try {
+    const binding = checker
+      .getSymbolsInScope(location, ts.SymbolFlags.Alias)
+      .find((s) => s.getName() === ident.text);
+    return binding ? skipAlias(checker, binding) : undefined;
+  } catch (error) {
+    ctx.reportWarning(
+      ident,
+      `typesugar skipped @adt/@opaque erasure of '${ident.text}': its import could not be resolved (${error}).`
+    );
+    return undefined;
   }
-  return undefined;
 }
 
 /**
@@ -1627,76 +1730,30 @@ function isAbsolutePath(p: string): boolean {
   return p.startsWith("/") || /^[A-Za-z]:[/\\]/.test(p);
 }
 
-function isWithinSourceModule(filePath: string, sourceModule: string): boolean {
-  const normFile = filePath.replace(/\\/g, "/");
-  const normModule = sourceModule.replace(/\\/g, "/");
-  if (isAbsolutePath(normModule)) {
-    return normFile === normModule;
-  }
-  const modulePath = normModule.replace(/^@/, "");
-  const fileNoExt = normFile.replace(/\.[^/.]+$/, "");
-  return fileNoExt.endsWith(modulePath) || fileNoExt.endsWith(modulePath + "/index");
-}
-
 /**
  * The module specifier the file being transformed imports `entry`'s companion
- * functions from: the entry's own `sourceModule` (a package subpath such as
- * `@typesugar/fp/data/option`), except when that is the absolute path of a
- * project source file (`resolveSourceModule`'s fallback), which put `import {
- * map } from "/home/…/src/opt.ts"` into JavaScript. For that file, the
- * specifier this file already imports it by (resolved by the checker), else a
- * relative path in the style of this file's other relative imports
- * (`./opt.js`, `./opt.mjs` for an `opt.mts`).
+ * functions from, by module resolution (PR #116 review): this file's own
+ * import of the declaring file; else the entry's `sourceModule` when it is a
+ * package specifier that resolves to the declaring file from here; else the
+ * subpath of another package whose `exports` resolves to it; else, for a
+ * project source, a relative path in this file's import style. See
+ * {@link moduleSpecifierFor}.
  */
 function companionModuleSpecifier(
   ctx: MacroContextImpl,
   entry: TypeRewriteEntry
 ): string | undefined {
-  const declarationFile = entry.declarationFile && normalizeSlashes(entry.declarationFile);
-  if (
-    !entry.sourceModule ||
-    !isAbsolutePath(normalizeSlashes(entry.sourceModule)) ||
-    !declarationFile ||
-    /\.d\.[cm]?ts$/.test(declarationFile) ||
-    !isAbsolutePath(declarationFile)
-  ) {
-    return entry.sourceModule;
+  const declaringFile = entry.declarationFile
+    ? ctx.program.getSourceFile(entry.declarationFile)
+    : undefined;
+  if (!declaringFile) {
+    // Not a file of this program (a hand-written entry): only a package
+    // specifier is usable, never an absolute path.
+    return entry.sourceModule && !isAbsolutePath(normalizeSlashes(entry.sourceModule))
+      ? entry.sourceModule
+      : undefined;
   }
-  const target = stripScriptExtension(declarationFile);
-  let relativeStyle: RelativeImportStyle;
-  for (const stmt of ctx.sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
-    const spec = stmt.moduleSpecifier;
-    if (!spec || !ts.isStringLiteral(spec) || isSyntheticNode(spec)) continue;
-    if (spec.text.startsWith(".")) relativeStyle ??= relativeImportStyleOf(spec.text);
-    let resolved: string | undefined;
-    try {
-      resolved = ctx.typeChecker
-        .getSymbolAtLocation(spec)
-        ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d))?.fileName;
-    } catch {
-      resolved = undefined;
-    }
-    if (resolved && stripScriptExtension(normalizeSlashes(resolved)) === target) return spec.text;
-  }
-  // The extension as module resolution reads it: a companion in `opt.mts` is
-  // `./opt.mjs`, not `./opt.js` (review 8).
-  const extension = sourceSpecifierExtension(
-    declarationFile,
-    relativeStyle,
-    ctx.program.getCompilerOptions()
-  );
-  return relativeModulePath(normalizeSlashes(ctx.sourceFile.fileName), target) + extension;
-}
-
-/** `./x` / `../x` from the directory of `fromFile` to `toPath` (both absolute, `/`-separated). */
-function relativeModulePath(fromFile: string, toPath: string): string {
-  const from = fromFile.split("/").slice(0, -1);
-  const to = toPath.split("/");
-  let common = 0;
-  while (common < from.length && common < to.length - 1 && from[common] === to[common]) common++;
-  const up = from.length - common;
-  return (up === 0 ? "./" : "../".repeat(up)) + to.slice(common).join("/");
+  return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, entry.sourceModule);
 }
 
 /**
@@ -1720,7 +1777,7 @@ export function tryRewriteOpaqueMethodCall(
   if (!guarded) return undefined;
   const { methodName, receiver } = guarded;
 
-  if (getAllTypeRewrites().length === 0) return undefined;
+  if (programTypeRewrites(ctx).length === 0) return undefined;
   // The checker can't type a macro-synthesized receiver (CLAUDE.md).
   if (!isProgramNode(receiver)) return undefined;
 
@@ -1738,7 +1795,7 @@ export function tryRewriteOpaqueMethodCall(
 
   // Matched by the receiver type's declaration, not its name (see
   // resolveTypeRewriteEntry): an unrelated `class Option` is never rewritten.
-  const resolvedEntry = resolveTypeRewriteEntry(receiverType);
+  const resolvedEntry = resolveTypeRewriteEntry(ctx, receiverType);
   if (!resolvedEntry) return undefined;
   const { entry, typeName } = resolvedEntry;
 
@@ -1824,7 +1881,7 @@ export function tryEraseOpaqueAccessor(
   const receiver = node.expression;
 
   // Cheap pre-filter: no checker call unless some entry has this accessor.
-  if (!getAllTypeRewrites().some((e) => e.accessors?.has(propName))) return undefined;
+  if (!programTypeRewrites(ctx).some((e) => e.accessors?.has(propName))) return undefined;
   if (!isProgramNode(receiver)) return undefined;
 
   let receiverType: ts.Type;
@@ -1839,7 +1896,7 @@ export function tryEraseOpaqueAccessor(
   }
   if (!ctx.isTypeReliable(receiverType)) return undefined;
 
-  const resolvedEntry = resolveTypeRewriteEntry(receiverType);
+  const resolvedEntry = resolveTypeRewriteEntry(ctx, receiverType);
   if (!resolvedEntry) return undefined;
   const { entry, typeName } = resolvedEntry;
   if (!entry.accessors) return undefined;

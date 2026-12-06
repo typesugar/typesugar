@@ -15,7 +15,7 @@
 
 import { describe, it, expect, beforeAll } from "vitest";
 import { transformCode } from "@typesugar/transformer";
-import { globalRegistry, registerTypeRewrite, type MethodInlinePattern } from "@typesugar/core";
+import { globalRegistry, type MethodInlinePattern } from "@typesugar/core";
 import { AMBIENT_DECLARATIONS } from "../api/playground-declarations.js";
 import * as ts from "typescript";
 import * as fs from "fs";
@@ -45,6 +45,7 @@ import "@typesugar/sql";
 // doesn't re-export standalone functions like map/fold/getOrElse.
 import * as _fpOption from "../packages/fp/src/data/option.js";
 import * as _fpEither from "../packages/fp/src/data/either.js";
+import { provideTypeRewriteForFile } from "./helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Pre-populate the type rewrite registry — same as api/compile.ts
@@ -64,7 +65,7 @@ const OPTION_INLINES: ReadonlyMap<string, MethodInlinePattern> = new Map([
   ["fold", { kind: "fold" }],
 ] as [string, MethodInlinePattern][]);
 
-registerTypeRewrite({
+provideTypeRewriteForFile({
   typeName: "Option",
   underlyingTypeText: "A | null",
   sourceModule: "@typesugar/fp/data/option",
