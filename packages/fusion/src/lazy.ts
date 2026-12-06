@@ -283,8 +283,8 @@ export class LazyPipeline<T> {
 
     for (let i = 0; i < len; i++) {
       const step = steps[i];
-      if (step.type === "drop") dropCounters[i] = step.count;
-      if (step.type === "take") takeCounters[i] = step.count;
+      if (step.type === "drop") dropCounters[i] = itemCount(step.count);
+      if (step.type === "take") takeCounters[i] = itemCount(step.count);
       if (step.type === "dropWhile") dropWhilePassed[i] = false;
       if (step.type === "scan") scanAccumulators.set(i, step.init);
       if (step.type === "distinct") distinctSeen.set(i, new Set());
@@ -423,4 +423,15 @@ export class LazyPipeline<T> {
       if (exhausted) return;
     }
   }
+}
+
+/**
+ * How many items `take(n)` / `drop(n)` count, as `Array.prototype.slice` reads
+ * its bounds: truncated toward zero, `NaN` as 0. `fused()` emits the same
+ * conversion, so a chain gives the same result compiled or not (case study
+ * F17: `take(NaN)` took every item here and none when fused, and `take(2.5)`
+ * took 3).
+ */
+export function itemCount(n: number): number {
+  return Math.trunc(n) || 0;
 }

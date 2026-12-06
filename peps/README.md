@@ -73,3 +73,4 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [063](PEP-063-typed-wrappers-from-interfaces.md)        | Typed Wrappers from Interfaces (around-advice, `forward`)     | Implemented                                                                  |
 | [064](PEP-064-extension-import-opt-in.md)               | Extension Objects Need an Import-Site `@extension` Opt-In     | Implemented (#97, #98)                                                       |
 | [065](PEP-065-match-switch-guards-and-tests.md)         | `match: switch` — Guards, Nested Tests, No Silent Value Cases | Accepted                                                                     |
+| [068](PEP-068-compiled-pipes.md)                        | Compiling a Library's `pipe` into One Loop                    | Implemented (Waves 1-2; Wave 3 = remeda case study Stage 2)                  |

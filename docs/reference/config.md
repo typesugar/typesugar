@@ -81,7 +81,8 @@ refused, and the build fails with "…have not been approved. Run
 The list is about dependencies: the package a bare import (or a relative path
 into `node_modules`) resolves to, as Node resolves it from the importing file. A
 macro package reached by a relative path outside `node_modules`, such as a
-vendored directory, is your project's own code and loads without approval (see
+vendored directory, is your project's own code and loads without approval, as
+does a package's own files importing it by its own name (see
 [Security](../SECURITY.md#what-typesugar-trusts)).
 
 Don't edit the list by hand unless you have to: run

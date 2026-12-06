@@ -358,3 +358,52 @@ export const r = lazy([1, 2, 3]).map((x) => x * 2).toArray();
     expect(out.r).toEqual([2, 4, 6]);
   });
 });
+
+describe("fused() finds lazy() by identity, not by name (case study F21)", () => {
+  it("fuses a renamed import of lazy", () => {
+    const e = expand(`import { fused, lazy as l } from "@typesugar/fusion";
+export const r = fused(l([1, 2, 3]).map((x) => x * 2).toArray());
+`);
+    expect(e.code).toMatch(/for \(const /);
+    expect(run(e.code).r).toEqual([2, 4, 6]);
+  });
+
+  it("fuses through a namespace import", () => {
+    const e = expand(`import * as F from "@typesugar/fusion";
+export const r = F.fused(F.lazy([1, 2, 3]).map((x) => x + 1).toArray());
+`);
+    expect(e.code).toMatch(/for \(const /);
+    expect(run(e.code).r).toEqual([2, 3, 4]);
+  });
+
+  it("leaves alone a local function spelled lazy that returns a LazyPipeline", () => {
+    const e = expand(`import { fused, LazyPipeline } from "@typesugar/fusion";
+function lazy<T>(xs: Iterable<T>): LazyPipeline<T> {
+  return new LazyPipeline([...xs].reverse());
+}
+export const r = fused(lazy([1, 2, 3]).map((x) => x * 2).toArray());
+`);
+    expect(e.code).not.toMatch(/for \(const /);
+    expect(run(e.code).r).toEqual([6, 4, 2]);
+  });
+});
+
+describe("take(n) counts like slice, fused or not (case study F17)", () => {
+  for (const n of ["Number.NaN", "2.5", "-1", "0", "Infinity", "n"]) {
+    it(`take(${n}) gives the same items fused and at runtime`, () => {
+      const e = expand(`${HEADER}const n = 1.9;
+export const fusedR = fused(lazy([1, 2, 3, 4]).take(${n}).toArray());
+export const runtimeR = lazy([1, 2, 3, 4]).take(${n}).toArray();
+export const sliced = [1, 2, 3, 4].slice(0, Math.max(0, ${n}));
+`);
+      const out = run(e.code);
+      expect(out.fusedR).toEqual(out.runtimeR);
+      expect(out.runtimeR).toEqual(out.sliced);
+    });
+  }
+
+  it("drop(2.5) drops 2 at runtime, like slice(2.5)", () => {
+    expect(fusionRuntime.lazy([1, 2, 3, 4]).drop(2.5).toArray()).toEqual([3, 4]);
+    expect(fusionRuntime.lazy([1, 2, 3, 4]).drop(Number.NaN).toArray()).toEqual([1, 2, 3, 4]);
+  });
+});

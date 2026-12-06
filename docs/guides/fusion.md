@@ -208,6 +208,43 @@ callback containing `await`/`yield` that the loop's wrapper function would captu
 unfused: `fused(chain)` becomes plain `chain`, with identical behaviour. Without the
 transformer, `fused` is the identity function.
 
+A fused array chain runs item by item: each element goes through every step before the next
+element starts, where Array methods run one whole step at a time. Results are the same, but
+callbacks with side effects (logging, counting) run in a different order, holes in a sparse
+array reach the callbacks as `undefined`, and items the first callback appends to the array
+are visited. Use `fused()` on chains whose callbacks don't depend on that order.
+
+`take(n)` and `drop(n)` count like `slice`, with or without `fused()`: a fractional count is
+truncated (`take(2.5)` takes 2) and `NaN` counts as 0.
+
+`fused()` recognises `lazy` by what it is, not by its name: `import { lazy as l }` and
+`F.lazy(...)` through `import * as F` fuse, and a function of your own called `lazy` does not.
+
+## Compiling a library's `pipe`
+
+A library with its own lazy `pipe` (remeda's `pipe(data, filter(f), map(g), take(10))`) can
+have typesugar compile each call into one loop with the library's semantics, by declaring its
+steps in its `./macros` entry ([PEP-068](https://github.com/typesugar/typesugar/blob/main/peps/PEP-068-compiled-pipes.md)):
+
+```typescript
+import { defineLazyPipe } from "@typesugar/fusion/macros";
+
+defineLazyPipe({
+  module: "remeda", // the package's name
+  pipe: "pipe", // its pipe export
+  steps: { map: "map", filter: "filter", take: "take", find: "find", first: "first" },
+  semantics: "remeda",
+});
+```
+
+A compiled call gives the same results and makes the same callback calls, in the same order
+and with the same arguments, as the library's runtime `pipe`; where `pipe` decides at runtime
+whether its input is an array, so does the compiled code. A call is left as written when a step
+isn't one of the declared exports, a callback is passed in from elsewhere (a parameter, a
+mock), or an argument contains `await` or `yield`. `TYPESUGAR_VERBOSE=1` logs each call left as
+written and why. `"remeda"` is the only semantics implemented; the step kinds are `map`,
+`filter`, `take`, `find` and `first`.
+
 ## Zero-Cost Guarantee
 
 - **`lazy()`:** no intermediate collections (a `.filter().map().take()` chain is one pass), but
@@ -224,6 +261,11 @@ transformer, `fused` is the identity function.
 | Early termination needed (`take`, `find`) | `lazy()` — stops as soon as result is found   |
 | Infinite/generated sequences              | `lazy()` with `range()`, `iterate()`, etc.    |
 | Single operation (just `.map()`)          | Plain array — no benefit from fusion          |
+
+Without the transformer, a `lazy()` pipeline pays for its pipeline object and per-step dispatch:
+in the remeda case study, `lazy(users).filter(f).map(g).take(10).toArray()` ran at about 0.9 M
+operations per second against 2.2 M for remeda's `pipe` and 23 M for the same chain in
+`fused()`. Use `fused()` where speed matters.
 
 ## Integration
 

@@ -135,7 +135,11 @@ would otherwise still get to run code on every build.
 whose real path is not inside a `node_modules` directory is project code: a
 vendored directory, a workspace sibling imported by path, a nested project, a
 package's own `../src`. It loads whatever its `package.json` calls itself,
-with no approval and no warning. Config files in the tree
+with no approval and no warning. A file importing its own package by name
+(`import { pipe } from "remeda"` in remeda's own tests, through Node's
+self-reference or a tsconfig `paths` entry) is the same case: the file and
+the macros entry are in one project package outside `node_modules`. Another
+package importing that name is still judged as a dependency. Config files in the tree
 (`typesugar.config.*`, `.typesugarrc*`, `package.json` `"typesugar"`) are
 project code too. A host reads the nearest one walking up from the
 tsconfig's directory (or the current directory, when there is no tsconfig),

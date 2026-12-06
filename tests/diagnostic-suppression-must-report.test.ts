@@ -11,6 +11,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as ts from "typescript";
 import {
   clearDiagnosticSuppressionRules,
@@ -18,6 +21,7 @@ import {
   filterDiagnostics,
   registerTypeRewrite,
   clearTypeRewrites,
+  clearPackageIdentityCache,
   type DiagnosticSuppressionRule,
 } from "@typesugar/core";
 import {
@@ -272,21 +276,64 @@ export const firstPlus = match([1, 2, 3])
   });
 
   it("recognises match imported from the monorepo's packages/std source (aliased import)", () => {
-    const { raw, kept } = runRule(
-      createMacroCallChainRule(),
-      {
-        "/repo/packages/std/src/index.ts": `export declare function match(value: unknown): never;`,
-        "/repo/app/test.ts": `
+    // The source file's package is the `name` in its nearest package.json
+    // (PEP-068 F20), read from disk, so the package.json is a real file.
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ts-suppress-std-")));
+    try {
+      fs.mkdirSync(path.join(repo, "packages/std/src"), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, "packages/std/package.json"),
+        `{ "name": "@typesugar/std" }`
+      );
+      clearPackageIdentityCache();
+      const app = `${repo}/app/test.ts`;
+      const { raw, kept } = runRule(
+        createMacroCallChainRule(),
+        {
+          [`${repo}/packages/std/src/index.ts`]: `export declare function match(value: unknown): never;`,
+          [app]: `
 import { match as m } from "@typesugar/std";
 export const x = m(1).case(n).then(n + 1).else(0);
 `,
-      },
-      2304,
-      "/repo/app/test.ts",
-      { baseUrl: "/repo", paths: { "@typesugar/std": ["packages/std/src/index.ts"] } }
-    );
-    expect(raw.length).toBeGreaterThan(0);
-    expect(kept).toHaveLength(0);
+        },
+        2304,
+        app,
+        { baseUrl: repo, paths: { "@typesugar/std": ["packages/std/src/index.ts"] } }
+      );
+      expect(raw.length).toBeGreaterThan(0);
+      expect(kept).toHaveLength(0);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      clearPackageIdentityCache();
+    }
+  });
+
+  it("does not take a monorepo's packages/std for typesugar's when its package.json names another package", () => {
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ts-suppress-other-")));
+    try {
+      fs.mkdirSync(path.join(repo, "packages/std/src"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "packages/std/package.json"), `{ "name": "my-std" }`);
+      clearPackageIdentityCache();
+      const app = `${repo}/app/test.ts`;
+      const { raw, kept } = runRule(
+        createMacroCallChainRule(),
+        {
+          [`${repo}/packages/std/src/index.ts`]: `export declare function match(value: unknown): never;`,
+          [app]: `
+import { match as m } from "my-std";
+export const x = m(1).case(n).then(n + 1).else(0);
+`,
+        },
+        2304,
+        app,
+        { baseUrl: repo, paths: { "my-std": ["packages/std/src/index.ts"] } }
+      );
+      expect(raw.length).toBeGreaterThan(0);
+      expect(kept).toHaveLength(raw.length);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      clearPackageIdentityCache();
+    }
   });
 });
 
