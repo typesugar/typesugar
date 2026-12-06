@@ -14,7 +14,7 @@
  *   typeAssert<Not<Extends<A, B>>>() - A is NOT assignable to B
  *
  * Run:   typesugar run examples/refined-showcase.ts
- * Build: npx tspc && node dist/examples/showcase.js
+ * Build: npx tspc && node dist/examples/refined-showcase.js
  */
 
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";

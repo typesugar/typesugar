@@ -33,8 +33,10 @@ export {
   type ProofStrategy as TSProofStrategy,
   widen,
   widenTo,
-  // Length-indexed vectors (Coq-inspired dependent types)
-  type Vec,
+  // Length-indexed vectors (Coq-inspired dependent types). `Vec` is both the
+  // type and the constructor object (`Vec.empty()`), as in type-system;
+  // `VecConstructors` is the same object under its older name.
+  Vec,
   type VecBrand,
   type Add,
   type Sub,

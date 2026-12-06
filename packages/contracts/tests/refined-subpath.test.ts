@@ -41,6 +41,15 @@ describe("exports", () => {
     expect(VecConstructors).toBeDefined();
   });
 
+  it("exports Vec as a value too, the same object as VecConstructors", () => {
+    // The .d.ts declares Vec as type and value (rollup-plugin-dts drops a
+    // \`type\` modifier on a symbol that is both), so a type-only re-export
+    // let \`Vec.empty()\` type-check and then throw at run time.
+    expect(typeof refined.Vec).toBe("object");
+    expect(refined.Vec).toBe(refined.VecConstructors);
+    expect(refined.Vec.empty<number>()).toEqual([]);
+  });
+
   it("has no registration or lookup API", () => {
     const exportsByName = refined as Record<string, unknown>;
     for (const removed of [
