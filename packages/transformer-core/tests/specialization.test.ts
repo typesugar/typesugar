@@ -40,11 +40,16 @@ import {
  * Builds a synthetic ArrowFunction for each method so the registry has the
  * shape `inlineMethod` expects.
  */
+/**
+ * Register test methods for the instance `dictName` the program declares
+ * (`declare const dictName: any;`): instances are found by declaration, never
+ * by name.
+ */
 function registerTestInstance(
   dictName: string,
   brand: string,
   specs: Record<string, { params: string[]; body: ts.Expression }>,
-  program?: ts.Program
+  program: ts.Program
 ): void {
   const methods = new Map<string, DictMethod>();
   for (const [name, info] of Object.entries(specs)) {
@@ -60,7 +65,18 @@ function registerTestInstance(
     );
     methods.set(name, { node: arrow, params: info.params });
   }
-  registerInstanceMethodsFromAST(dictName, brand, methods, program);
+  let decl: ts.VariableDeclaration | undefined;
+  for (const sf of program.getSourceFiles()) {
+    if (sf.isDeclarationFile) continue;
+    for (const stmt of sf.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      decl ??= stmt.declarationList.declarations.find(
+        (d) => ts.isIdentifier(d.name) && d.name.text === dictName
+      );
+    }
+  }
+  if (!decl) throw new Error(`test program does not declare '${dictName}'`);
+  registerInstanceMethodsFromAST(decl, brand, methods);
 }
 
 import {
@@ -830,10 +846,11 @@ myEq(eqNumber, 1, 2);
 
   it("emits [TS9602] diagnostic when the function body cannot be resolved", () => {
     // Call an imported (unresolvable) function with a registered instance arg.
-    // Use a manually-registered instance so getInstanceMethods finds it,
+    // Use a manually-registered instance so the declaration-keyed registry finds it,
     // but the function body itself cannot be resolved.
     const src = `
 declare const externFn: (dict: any, a: number) => boolean;
+declare const __test_eq_TS9602: any;
 externFn(__test_eq_TS9602, 1);
 `;
     const { program, sourceFile } = createProgramFromSource(src);
@@ -1190,9 +1207,9 @@ const o: Option<number> = parse("1");`,
 // ===========================================================================
 
 describe("tryInlineDerivedInstanceCall", () => {
-  // Registry lookups are partitioned per ts.Program, so each test registers
-  // `__test_inc_inst` against its own program right after creating it, rather
-  // than sharing one `beforeEach` registration across every test's program.
+  // Instances are registered by declaration, so each test declares
+  // `__test_inc_inst` in its own program and registers that declaration.
+  const DECL = "declare const __test_inc_inst: any;\n";
   function registerTestIncInst(program: ts.Program): void {
     registerTestInstance(
       "__test_inc_inst",
@@ -1212,7 +1229,7 @@ describe("tryInlineDerivedInstanceCall", () => {
   }
 
   it("inlines a known instance method call", () => {
-    const { program, sourceFile } = createProgramFromSource(`__test_inc_inst.inc(5);`);
+    const { program, sourceFile } = createProgramFromSource(DECL + `__test_inc_inst.inc(5);`);
     registerTestIncInst(program);
     const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
     const call = findFirstCall(sourceFile)!;
@@ -1223,7 +1240,7 @@ describe("tryInlineDerivedInstanceCall", () => {
 
   it("does not strip positions off the caller's real argument nodes", () => {
     const { program, sourceFile } = createProgramFromSource(
-      `const v = 5;\n__test_inc_inst.inc(/* keep */ v);`
+      DECL + `const v = 5;\n__test_inc_inst.inc(/* keep */ v);`
     );
     registerTestIncInst(program);
     const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
@@ -1238,7 +1255,7 @@ describe("tryInlineDerivedInstanceCall", () => {
   });
 
   it("declines with a visible warning (not a name-keyed fallback) when the checker throws", () => {
-    const { program, sourceFile } = createProgramFromSource(`__test_inc_inst.inc(5);`);
+    const { program, sourceFile } = createProgramFromSource(DECL + `__test_inc_inst.inc(5);`);
     registerTestIncInst(program);
     const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
     const checker = ctx.typeChecker as unknown as Record<string, unknown>;
@@ -1278,9 +1295,8 @@ describe("tryInlineDerivedInstanceCall", () => {
       ),
       params: ["a"],
     });
-    // Registered by declaration identity only (as @impl/impl() do), under a
-    // different name so the name-keyed path cannot be what finds it.
-    registerInstanceMethodsFromAST("__unrelatedName", "X", methods, program, decl);
+    // Registered by declaration identity (as @impl does).
+    registerInstanceMethodsFromAST(decl, "X", methods);
     const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
     const call = findFirstCall(sourceFile)!;
     const result = tryInlineDerivedInstanceCall(ctx, call);
@@ -1298,7 +1314,9 @@ describe("tryInlineDerivedInstanceCall", () => {
   });
 
   it("returns undefined when the method is not defined on the instance", () => {
-    const { program, sourceFile } = createProgramFromSource(`__test_inc_inst.nonexistent(1);`);
+    const { program, sourceFile } = createProgramFromSource(
+      DECL + `__test_inc_inst.nonexistent(1);`
+    );
     registerTestIncInst(program);
     const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
     const call = findFirstCall(sourceFile)!;

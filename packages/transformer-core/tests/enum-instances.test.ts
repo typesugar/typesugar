@@ -15,13 +15,12 @@
  * Each test transforms a real on-disk program and executes the output.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { standaloneExtensionRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
@@ -68,14 +67,6 @@ const TYPESUGAR_STUBS = { typesugar: { implicit: () => undefined, summon: () => 
 
 const errors = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.severity === "error");
 const warnings = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.severity === "warning");
-
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 const SHOW = [
   `import { summon, implicit } from "typesugar";`,

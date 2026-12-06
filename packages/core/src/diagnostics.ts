@@ -1264,10 +1264,10 @@ export const TS9401: DiagnosticDescriptor = {
 
 Extension methods come from:
 1. Typeclass instances (@impl, @derive)
-2. Explicit registerExtensions() calls
-3. Import-scoped extension namespaces
+2. Functions this file imports (or objects imported with an @extension tag)
+3. This file's own @extension declarations
 
-Check that the required typeclass or extension is imported and registered.`,
+Check that the required typeclass or extension is imported in this file.`,
   seeAlso: "https://typesugar.org/errors/TS9401",
 };
 
@@ -1276,12 +1276,14 @@ export const TS9402: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Extension,
   messageTemplate: "registerExtensions expects 2 arguments: (typeName, namespace)",
-  explanation: `registerExtensions() registers methods from a namespace as extensions.
+  explanation: `registerExtensions() (deprecated) makes the functions of a namespace extension methods in this file.
 
 Usage:
   registerExtensions("number", NumberOps);
 
-This makes all functions in NumberOps available as methods on number.`,
+This makes the functions of NumberOps whose first parameter accepts a number available as
+methods on it, in this file only. Prefer /** @extension */ on the namespace; another file
+imports it with an @extension tag on the import.`,
   seeAlso: "https://typesugar.org/errors/TS9402",
 };
 
@@ -1290,12 +1292,13 @@ export const TS9403: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Extension,
   messageTemplate: "registerExtension expects 2 arguments: (typeName, function)",
-  explanation: `registerExtension() registers a single function as an extension method.
+  explanation: `registerExtension() (deprecated) makes a single function an extension method in this file.
 
 Usage:
   registerExtension("string", capitalize);
 
-This makes capitalize() available as a method on string.`,
+This makes capitalize() available as a method on string, in this file only. Prefer
+/** @extension */ on the function; another file imports it.`,
   seeAlso: "https://typesugar.org/errors/TS9403",
 };
 

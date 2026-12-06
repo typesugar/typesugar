@@ -298,7 +298,11 @@ registerResultSource({
 });
 ```
 
-Only calls that resolve to those constructors are rewritten.
+Only calls that resolve to those constructors are rewritten. Sources and
+algebras are registered by the declarations they name (a source by its Result
+type, an algebra by its target types), not by `name`: registering again for the
+same declarations replaces the earlier entry, and two packages that pick the
+same `name` don't collide.
 
 ## Opting Out
 
