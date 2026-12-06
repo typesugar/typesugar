@@ -1,7 +1,9 @@
-# PEP-067: Schema Providers — Compile-Time Types from GraphQL, OpenAPI and Other Schemas
+# PEP-067: Schema Providers — Compile-Time Types from Schemas
 
-**Status:** Draft (2026-12-06), exploration. Nothing is implemented. Not a 1.0
-item.
+**Status:** Draft (2026-12-06), exploration. Not a 1.0 item. Wave 1 (files a
+macro reads are dependencies) is in draft
+[PR #115](https://github.com/typesugar/typesugar/pull/115); the rest is not
+started.
 **Date:** 2026-12-06
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-043](PEP-043-sql-schema-verification.md) (SQL schema
@@ -18,15 +20,15 @@ expansion; when a schema comes from a tool or a live service, a separate
 `typesugar schema` step writes the snapshot that the provider reads.
 
 ```typescript
-const RepoIssues = gql`
-  query RepoIssues($owner: String!, $name: String!) {
+const RepoStars = gql`
+  query RepoStars($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) {
       name
       stargazerCount
     }
   }
 `;
-// RepoIssues: TypedDocument<{ repository: { name: string; stargazerCount: number } | null },
+// RepoStars: TypedDocument<{ repository: { name: string; stargazerCount: number } | null },
 //                           { owner: string; name: string }>
 // A misspelled field is a compile error at its position in the template.
 ```
@@ -49,10 +51,15 @@ process, and running the existing codegen tools from the macro.
 ## Evidence
 
 Measured 2026-12-06 on GitHub's public GraphQL schema (1.6 MB SDL) and REST
-OpenAPI description (14.5 MB, 845 paths), Node 22.23 on an arm64 Mac. The
-scripts and raw outputs are outside this repo.
+OpenAPI description (14.5 MB, 845 paths), Node 22.23 on an arm64 Mac. Sources:
+the GraphQL schema from
+[docs.github.com](https://docs.github.com/public/fpt/schema.docs.graphql), the
+OpenAPI description from
+[github/rest-api-description](https://github.com/github/rest-api-description)
+`main`. The spike scripts (graphql-js and `ts.factory`, 91–118 lines each) are not
+in this repo; they can be added if the framework goes ahead.
 
-| Approach                                                          | Cost                                                                                                                                                                                        | Errors                                                                                                         |
+| Approach                                                          | Time and memory                                                                                                                                                                             | Errors                                                                                                         |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | In-process provider (graphql-js; `JSON.parse` plus a `$ref` walk) | Schema load once per process: 223 ms GraphQL (63 ms from cached introspection JSON), 164 ms OpenAPI. Per call site: 0.06–0.56 ms warm, 0.6–6.5 ms first. Emitted types: 0.2–12 k characters | `Cannot query field "emial" on type "User". Did you mean "email"?` at the template position                    |
 | Codegen tool run from the macro                                   | 4.0–4.5 s per run (graphql-codegen, one query); 7.9–8.2 s (openapi-typescript, whole spec, 7.5 MB output). A content-hash cache costs 3–22 ms on a hit, but every edited query misses       | The same graphql-js message, located in a temporary file the macro must map back                               |
@@ -94,18 +101,19 @@ defineSchemaProvider({
 
 The framework owns what every provider would otherwise repeat:
 
-1. **Reading and dependency registration.** Each input file is reported to the
-   unplugin, watch mode and the language service, so editing a schema re-expands
-   the call sites that read it. This is missing today: the language service's
-   cache only tracks files tsserver knows (a `.graphql` file isn't one), and
-   `include.ts` records its reads in `getFileDependencies()`, which nothing
-   outside `packages/macros` consumes.
-2. **Caching by content hash**, in memory per process. A provider can also
+1. **Reading and dependency registration.** Each input file is read once and
+   recorded with `ctx.addDependency` (Wave 1), so the transform cache, the
+   bundler plugin, `typesugar watch` and the language service re-expand the
+   call sites that read it when it changes.
+2. **Path confinement.** Schema paths come from config, so the framework
+   applies the check `include.ts` applies to its arguments: no absolute paths,
+   nothing outside the project root.
+3. **Caching by content hash**, in memory per process. A provider can also
    cache a faster-loading form on disk (GraphQL introspection JSON loads in 63 ms
    against 223 ms from SDL).
-3. **Diagnostics at source positions**, mapped from offsets in the schema
+4. **Diagnostics at source positions**, mapped from offsets in the schema
    language to the template literal or string argument.
-4. **AST output only**, per the repo's codegen rule: providers emit `ts.factory`
+5. **AST output only**, per the repo's codegen rule: providers emit `ts.factory`
    nodes, never strings to re-parse.
 
 ### Snapshots for tools and live sources
@@ -130,33 +138,61 @@ keeps tool runs out of the editor.
 | SQL (PEP-043)                     | existing `sql` tagged template                     | PEP-043's snapshot design becomes a provider                                           |
 | WASM exports (PEP-061 use case 2) | module import                                      | Export names, arity and value types from the `.wasm` file                              |
 
+`gql` is activated by its import, as every named macro is under PEP-052, so
+Apollo's own `gql` never triggers it.
+
 ## Plan
 
-1. **Dependency registration** (S). Language service, unplugin and watch mode
-   consume the files macros read. Useful on its own: `includeText` and friends
-   have the same gap today.
+1. **Dependency registration** (S, done in draft PR #115).
+   `ctx.addDependency`; the transform cache, bundler plugin, `typesugar watch`
+   and language service re-expand a file when a file its macros read changes.
+   Limits: the editor sees an edit once it is saved, and comptime directory
+   listings and existence checks are not tracked.
 2. **Framework and GraphQL provider** (M). `defineSchemaProvider`, the hash
-   cache, position mapping, and `gql`. Success: GitHub's schema loads once per
-   process, call sites expand in under 1 ms warm, a misspelled field is a `tsc`
-   error at its position, and editing the schema in the editor re-checks the
-   queries.
-3. **OpenAPI provider** (M). Compare `tsc` time and memory with openapi-fetch on
+   cache, path confinement, position mapping, and `gql`. Success: GitHub's
+   schema loads once per process, call sites expand in under 1 ms warm, a
+   misspelled field is a `tsc` error at its position, and saving the schema in
+   a real tsserver session re-checks the queries.
+3. **Snapshot CLI** (S). GraphQL users with a remote endpoint need it before
+   anything else.
+4. **OpenAPI provider** (M). Compare `tsc` time and memory with openapi-fetch on
    the same calls.
-4. **Snapshot CLI** (S), then move PEP-043 onto the framework.
-5. **Decide** whether providers become a supported package family.
+5. **Move PEP-043 onto the framework** (S).
+
+## Risks
+
+- **The editor may not re-check after a schema is saved.** Wave 1's test drives
+  the plugin's script snapshots directly. Whether tsserver asks for them again,
+  and so re-reports errors, when only a non-TypeScript file changed is untested.
+  Wave 2's success criterion tests it in a real tsserver session.
+- **Big schemas slow every cache check.** Each check re-reads and hashes every
+  file a macro read. For GitHub's 14.5 MB OpenAPI file that is 5.5 ms (median
+  of 10 warm runs), so 100 files calling `api.get` add about 0.55 s to each
+  incremental check. Checking modification time and size first (2 µs) and
+  hashing only when they differ, or hashing each file once per pass, removes
+  most of it. Wave 2 does one of these.
+- **Schema size in the editor.** The spike's provider process peaked at
+  0.22 GB with GitHub's GraphQL schema loaded. A monorepo with several schemas
+  per tsserver project may need eviction.
+
+## Decisions for Dean
+
+- **What `gql` returns at run time.** A `TypedDocumentNode` literal works with
+  Apollo and urql unchanged; a plain string is smaller. Recommended:
+  `TypedDocumentNode`.
+- **More than one schema per provider.** `inputs` allows a list, but call sites
+  need a way to pick one (a named tag per schema, or a schema argument).
+- **The custom scalar mapping format** (`DateTime`, `URI`) in config.
+- **Whether providers become a supported package family**, after the GraphQL
+  provider ships.
 
 ## Open questions
 
 - GraphQL fragments defined in other files: resolution must read live same-pass
   state, not a pre-transform scan (see "Resolving things a macro just generated"
   in CLAUDE.md).
-- Schema size in the editor: one loaded schema per tsserver project (about
-  200 MB resident for the whole process in the spike). Does a monorepo with
-  several schemas need eviction?
 - Async inputs: YAML specs with remote `$ref`s need resolving into a snapshot
   first, or a sync loader.
-- Custom scalars (`DateTime`, `URI`) need a mapping in config.
-- Activation (PEP-052): is `gql` activated by its import, like other macros?
 
 ## Not in scope
 
