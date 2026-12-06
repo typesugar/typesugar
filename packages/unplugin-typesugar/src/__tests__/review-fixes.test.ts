@@ -116,6 +116,18 @@ describe("finding #7: dependencies are registered with the bundler", () => {
     plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file);
     expect(ctx.addWatchFile).toHaveBeenCalledWith(path.join(dir, "src/dep.ts"));
   });
+
+  it("calls addWatchFile for a file a macro read (PEP-067 Wave 1)", () => {
+    project({
+      "src/greeting.txt": "hello",
+      "src/a.ts": `import { includeStr } from "@typesugar/macros";\nexport const g = includeStr("./greeting.txt");\n`,
+    });
+    const { plugin, ctx } = makePlugin();
+    plugin.buildStart.call(ctx);
+    const file = path.join(dir, "src/a.ts");
+    plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file);
+    expect(ctx.addWatchFile).toHaveBeenCalledWith(path.join(dir, "src/greeting.txt"));
+  });
 });
 
 describe("built dist/*.js of workspace packages are left alone", () => {

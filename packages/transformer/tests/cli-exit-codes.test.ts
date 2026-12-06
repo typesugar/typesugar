@@ -210,6 +210,54 @@ describe.skipIf(!hasBuild)("typesugar CLI exit codes", () => {
     }
   }, 120_000);
 
+  it("watch: editing a file a macro read re-emits the file that read it (PEP-067 Wave 1)", async () => {
+    const project = makeProject("typesugar-cli-watch-read-", {
+      "src/greeting.txt": "hello",
+      "src/main.ts": `import { includeStr } from "typesugar";\nexport const g = includeStr("./greeting.txt");\n`,
+    });
+    const emitted = path.join(project, "out", "main.js");
+    try {
+      const child = spawn(process.execPath, [cliPath, "watch"], {
+        cwd: project,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      const cycles = (n: number) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 60_000);
+          const check = (): void => {
+            if ((output.match(/Watching for file changes/g) ?? []).length >= n) {
+              clearTimeout(timer);
+              resolve();
+            }
+          };
+          child.stdout.on("data", check);
+          child.stderr.on("data", check);
+          check();
+        });
+      const onData = (chunk: Buffer): void => {
+        output += chunk.toString();
+      };
+      child.stdout.on("data", onData);
+      child.stderr.on("data", onData);
+
+      await cycles(1);
+      const first = fs.readFileSync(emitted, "utf-8");
+      fs.writeFileSync(path.join(project, "src", "greeting.txt"), "goodbye");
+      await cycles(2);
+      const second = fs.readFileSync(emitted, "utf-8");
+      const exited = new Promise((resolve) => child.on("close", resolve));
+      child.kill("SIGTERM");
+      await exited;
+
+      expect(first, output).toContain(`"hello"`);
+      expect(second, output).toContain(`"goodbye"`);
+      expect(output).toContain("Found 0 errors. Watching for file changes.");
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  }, 150_000);
+
   it("watch: the error count is what is reported, at the positions as written, across a rebuild", async () => {
     // A statement-position comprehension: TypeScript reports its own syntax
     // (the labels, the bound names, each `a << e`) and the suppression filter

@@ -9,6 +9,7 @@ import * as ts from "typescript";
 import * as path from "path";
 import {
   globalExpansionTracker,
+  collectFileDependencies,
   globalRegistry,
   globalResolutionScope,
   scanImportsForScope,
@@ -650,7 +651,10 @@ export interface TransformResult {
   changed: boolean;
   /** Macro expansion diagnostics */
   diagnostics: TransformDiagnostic[];
-  /** Dependencies (files this file imports) */
+  /**
+   * Dependencies: the project files this file imports (transitively), and
+   * the files its macros read while expanding (`ctx.addDependency`).
+   */
   dependencies?: Set<string>;
   /** Individual expansion records (populated when trackExpansions is enabled) */
   expansions?: ExpansionRecord[];
@@ -1257,8 +1261,10 @@ export class TransformationPipeline {
 
     // Check disk cache if in-memory missed
     if (this.diskCache) {
+      // Re-read each dependency, as checkCache does: a file a macro read is
+      // never transformed itself, so `contentHashes` may not have it.
       const diskCached = this.diskCache.get(normalizedFileName, contentHash, (dep) =>
-        this.contentHashes.get(dep)
+        this.dependencyHash(dep, true)
       );
       if (diskCached) {
         // Restore dependencies from disk cache
@@ -1435,12 +1441,18 @@ export class TransformationPipeline {
     // Run macro transformer
     const transformerStart = PROFILING_ENABLED ? performance.now() : 0;
     const {
-      code: transformed,
-      map: transformMap,
-      diagnostics: rawMacroDiagnostics,
-      printMs,
-      expansions,
-    } = this.runMacroTransformer(sourceFile, codeForTransform);
+      result: {
+        code: transformed,
+        map: transformMap,
+        diagnostics: rawMacroDiagnostics,
+        printMs,
+        expansions,
+      },
+      files: macroReadFiles,
+    } = collectFileDependencies(() => this.runMacroTransformer(sourceFile, codeForTransform));
+    // Files the macros read (includeStr, comptime fs, schema providers) are
+    // dependencies too: editing one re-expands this file (PEP-067 Wave 1).
+    for (const file of macroReadFiles) dependencies.add(file);
 
     // Macro diagnostics are positioned in `codeForTransform` (after the HKT
     // and comprehension rewrites, which shift text: +6 chars per `F<A>`,
@@ -2206,7 +2218,7 @@ export class TransformationPipeline {
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
     const isValid = this.cache.isTransformedValid(fileName, contentHash, (dep) =>
-      this.getContentHash(dep, true)
+      this.dependencyHash(dep, true)
     );
 
     if (!isValid) {
@@ -2247,10 +2259,7 @@ export class TransformationPipeline {
     // Compute dependency hashes for validation
     const dependencyHashes = new Map<string, string>();
     for (const dep of dependencies) {
-      const hash = this.getContentHash(dep);
-      if (hash) {
-        dependencyHashes.set(dep, hash);
-      }
+      dependencyHashes.set(dep, this.dependencyHash(dep));
     }
 
     this.cache.setTransformed(fileName, {
@@ -2276,6 +2285,15 @@ export class TransformationPipeline {
         result.diagnostics
       );
     }
+  }
+
+  /**
+   * A dependency's hash for cache validation. A file that can't be read (or
+   * is empty) gets a fixed marker rather than no entry, so creating a file a
+   * macro tried to read -- `includeStr("./missing.txt")` -- invalidates too.
+   */
+  private dependencyHash(fileName: string, fresh = false): string {
+    return this.getContentHash(fileName, fresh) ?? "<missing>";
   }
 
   private getContentHash(fileName: string, fresh = false): string | undefined {

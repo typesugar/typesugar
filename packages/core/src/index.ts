@@ -176,6 +176,9 @@ export {
 
 export { getOrCreateWeak } from "./weak-cache.js";
 
+// Files macros read during expansion (PEP-067 Wave 1)
+export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
+
 // AST Utilities
 export {
   hasExportModifier,

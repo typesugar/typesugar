@@ -120,6 +120,18 @@ export interface MacroContext {
   getDiagnostics(): MacroDiagnostic[];
 
   // -------------------------------------------------------------------------
+  // File dependencies
+  // -------------------------------------------------------------------------
+
+  /**
+   * Record that this expansion read `absolutePath` (a schema, a data file).
+   * The host re-expands this source file when that file changes: the
+   * pipeline cache, the bundler's watch list and the language service all
+   * track it. TypeScript files the source imports are tracked already.
+   */
+  addDependency(absolutePath: string): void;
+
+  // -------------------------------------------------------------------------
   // Compile-Time Evaluation
   // -------------------------------------------------------------------------
 

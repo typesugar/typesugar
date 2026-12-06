@@ -90,6 +90,8 @@ comptime({ fs: "write" }, () => {
 
 Available `fs` operations: `readFileSync`, `existsSync`, `readdirSync`, `statSync`, `writeFileSync`, `mkdirSync`. Paths must be relative and stay inside the project root (the `tsconfig.json` directory, see below). `readFileSync` without an encoding returns a `Uint8Array` (with a `toString(encoding)` helper) rather than a Node `Buffer`; `statSync` / `readdirSync({ withFileTypes: true })` return plain objects with `isFile()` / `isDirectory()` / `isSymbolicLink()`.
 
+A file read with `readFileSync` becomes a dependency of the calling file: when it changes, the bundler plugin, `typesugar watch` and the editor re-expand the `comptime` call. The editor sees the change once the file is saved. Directory listings and `existsSync` / `statSync` results are not tracked.
+
 ### Environment Variables
 
 ```typescript

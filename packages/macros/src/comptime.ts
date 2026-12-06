@@ -41,6 +41,7 @@ import { MacroContext, ComptimeValue } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
 import { jsValueToExpression } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
+import { recordFileDependency } from "@typesugar/core";
 
 /**
  * Permissions that can be granted to comptime blocks.
@@ -241,6 +242,9 @@ function createHostOperations(
     "fs.readFile": (p, enc) => {
       checkRead();
       const abs = resolvePath(p);
+      // Re-expand when the file changes (PEP-067 Wave 1). Recorded before
+      // the read, so a file that doesn't exist yet is tracked too.
+      recordFileDependency(abs);
       const encoding = validEncoding(enc);
       if (encoding) return { text: nodeFs.readFileSync(abs, encoding) };
       return { base64: nodeFs.readFileSync(abs).toString("base64") };

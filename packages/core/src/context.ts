@@ -5,6 +5,7 @@
 import * as ts from "typescript";
 import { MacroContext, ComptimeValue, MacroDiagnostic } from "./types.js";
 import { HygieneContext, globalHygiene, FileBindingCache } from "./hygiene.js";
+import { recordFileDependency } from "./file-dependencies.js";
 import {
   cloneNodeDeep,
   isSyntheticNode,
@@ -295,6 +296,10 @@ export class MacroContextImpl implements MacroContext {
 
   getDiagnostics(): MacroDiagnostic[] {
     return [...this.diagnostics];
+  }
+
+  addDependency(absolutePath: string): void {
+    recordFileDependency(absolutePath);
   }
 
   clearDiagnostics(): void {
