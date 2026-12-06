@@ -5,14 +5,25 @@
  * parameter types. When a parameter is typed as `Positive`, we know `param > 0`,
  * which lets the prover skip runtime checks guaranteed by the type system.
  *
+ * The facts come from the refined type's own declaration (`@refinement`,
+ * `@widens`; see `./refinement-index.ts`), found through the checker from the
+ * parameter's type annotation: a renamed import or local alias of a refined
+ * type keeps its facts, and two packages' same-named refined types keep
+ * theirs apart.
+ *
  * This module imports `typescript` and is therefore part of the
  * `@typesugar/contracts/macros` (build-time) entry — never the `.` runtime entry.
- * The runtime-pure predicate registry lives in `./type-facts.ts`.
  */
 
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
-import { getRefinementPredicate, type TypeFact } from "./type-facts.js";
+import type { TypeFact } from "./type-facts.js";
+import {
+  resolveRefinement,
+  refinementFacts,
+  takeUnreportedProblems,
+  type RefinementUse,
+} from "./refinement-index.js";
 
 export interface ExtractTypeFactsOptions {
   /**
@@ -23,16 +34,27 @@ export interface ExtractTypeFactsOptions {
   exclude?: ReadonlySet<string>;
 }
 
+/** A parameter typed as a refined type, and the facts that gives. */
+export interface ParameterRefinement {
+  readonly parameter: ts.ParameterDeclaration;
+  readonly name: string;
+  /** The refined type the parameter's annotation resolves to. */
+  readonly use: RefinementUse;
+  /** Its facts about the parameter: its own predicate's, then those it widens to. */
+  readonly facts: readonly TypeFact[];
+}
+
 /**
- * Extract type facts from a function's parameters.
- * Looks for Refined<Base, Brand> types and maps them to known predicates.
+ * The refined types of a function's parameters, with their facts. Malformed
+ * tags on a refined type are reported (once per program) at the first
+ * parameter that uses it.
  */
-export function extractTypeFacts(
+export function extractParameterRefinements(
   ctx: MacroContext,
   fn: ts.SignatureDeclaration,
   options: ExtractTypeFactsOptions = {}
-): TypeFact[] {
-  const facts: TypeFact[] = [];
+): ParameterRefinement[] {
+  const out: ParameterRefinement[] = [];
 
   for (const param of fn.parameters) {
     // Destructuring patterns and rest parameters have no single name the
@@ -45,20 +67,35 @@ export function extractTypeFacts(
     if (isSyntheticNode(param)) continue;
 
     const type = ctx.typeChecker.getTypeAtLocation(param);
-    const brand = extractRefinedBrand(ctx.typeChecker, type, param);
-    if (!brand) continue;
+    // Only a refined type (one carrying the `Refined` brand) gives facts.
+    if (!isRefinedType(ctx.typeChecker, type, param)) continue;
 
-    const predicate = getRefinementPredicate(brand);
-    if (predicate) {
-      facts.push({
-        variable: paramName,
-        // Function replacer: a `$1`/`$&` in the replacement must stay literal.
-        predicate: predicate.replace(/\$/g, () => paramName),
-      });
+    const use = resolveRefinement(ctx.program, type, param.type);
+    if (!use) continue;
+    for (const problem of takeUnreportedProblems(ctx.program, use.refinement)) {
+      ctx.reportWarning(param, `Refined type ${use.refinement.name}: ${problem}`);
     }
+    out.push({
+      parameter: param,
+      name: paramName,
+      use,
+      facts: refinementFacts(ctx.program, use, paramName),
+    });
   }
 
-  return facts;
+  return out;
+}
+
+/**
+ * Extract type facts from a function's parameters.
+ * Looks for Refined<Base, Brand> types and maps them to known predicates.
+ */
+export function extractTypeFacts(
+  ctx: MacroContext,
+  fn: ts.SignatureDeclaration,
+  options: ExtractTypeFactsOptions = {}
+): TypeFact[] {
+  return extractParameterRefinements(ctx, fn, options).flatMap((p) => p.facts);
 }
 
 /**
@@ -85,25 +122,19 @@ function isRefinedBrandProperty(prop: ts.Symbol): boolean {
 }
 
 /**
- * Extract the brand string from a Refined<Base, Brand> type, by reading the
- * string-literal type of its brand property through the checker. Returns
- * undefined unless the brand is a single, known string literal — no
- * name-based heuristics (an alias merely NAMED `Positive` proves nothing).
+ * Is `type` a refined type: does it carry the `Refined` brand property with a
+ * single string-literal brand? Read through the checker. The brand string
+ * itself is not used to find facts (they come from the declaration).
  */
-function extractRefinedBrand(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  location: ts.Node
-): string | undefined {
+function isRefinedType(checker: ts.TypeChecker, type: ts.Type, location: ts.Node): boolean {
   // Unions (e.g. an optional `x?: Positive` is `Positive | undefined`) give no
   // fact: the predicate would not hold for the other members.
-  if (type.isUnion()) return undefined;
+  if (type.isUnion()) return false;
 
   for (const prop of type.getProperties()) {
     if (!isRefinedBrandProperty(prop)) continue;
     const propType = checker.getTypeOfSymbolAtLocation(prop, location);
-    if (propType.isStringLiteral()) return propType.value;
-    return undefined;
+    return propType.isStringLiteral();
   }
-  return undefined;
+  return false;
 }

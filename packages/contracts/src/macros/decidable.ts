@@ -1,9 +1,16 @@
 /**
  * @decidable — Decidability Annotation Attribute Macro
  *
- * Annotates custom refinement predicates with their decidability level,
- * enabling the prover to select optimal strategies and emit warnings
- * when compile-time predicates fall back to runtime checking.
+ * Annotates a refined type alias with its decidability level, enabling the
+ * prover to emit warnings when a compile-time predicate falls back to runtime
+ * checking.
+ *
+ * The prover reads the decorator from the type alias's declaration, per
+ * program (`prover/refinement-index.ts`). This macro validates its arguments
+ * and replaces it with the equivalent JSDoc tag (`@decidable compile-time
+ * constant`), which is valid TypeScript and survives into the emitted `.ts`
+ * and `.d.ts`, so a library's published refined types keep their
+ * decidability as well as their `@refinement` predicate.
  *
  * Inspired by Coq's termination and decidability requirements.
  *
@@ -28,14 +35,10 @@ import * as ts from "typescript";
 import {
   defineAttributeMacro,
   globalRegistry,
+  isSyntheticNode,
   MacroContext,
-  type AttributeTarget,
 } from "@typesugar/core";
-import {
-  registerDecidability,
-  type Decidability,
-  type ProofStrategy,
-} from "../prover/type-facts.js";
+import type { Decidability, ProofStrategy } from "../prover/type-facts.js";
 
 /**
  * Valid decidability levels.
@@ -56,7 +59,7 @@ export const decidableAttribute = defineAttributeMacro({
   name: "decidable",
   description:
     "Annotates a refinement type with its decidability level and preferred proof strategy.",
-  validTargets: ["typeAlias", "function", "class"] as AttributeTarget[],
+  validTargets: ["type"],
 
   expand(
     ctx: MacroContext,
@@ -91,7 +94,9 @@ export const decidableAttribute = defineAttributeMacro({
 
     // Parse optional strategy
     let strategy: ProofStrategy = "algebra"; // default
+    let strategyGiven = false;
     if (args.length >= 2) {
+      strategyGiven = true;
       const strategyArg = args[1];
       if (!ts.isStringLiteral(strategyArg)) {
         ctx.reportError(decorator, "@decidable second argument must be a string literal");
@@ -107,128 +112,21 @@ export const decidableAttribute = defineAttributeMacro({
       }
     }
 
-    // Extract the brand name based on target type
-    let brand: string | undefined;
-
-    if (ts.isTypeAliasDeclaration(target)) {
-      // For type aliases, use the type name as the brand
-      // Or try to extract from Refined<Base, "Brand"> if present
-      brand = extractBrandFromTypeAlias(ctx, target);
-    } else if (ts.isFunctionDeclaration(target) || ts.isMethodDeclaration(target)) {
-      // For functions, use the function name as a custom predicate identifier
-      brand = target.name?.getText();
-    } else if (ts.isClassDeclaration(target)) {
-      // For classes (refinement type classes), use class name
-      brand = target.name?.getText();
-    }
-
-    if (!brand) {
-      ctx.reportError(decorator, "@decidable: could not determine brand name from target");
+    if (!ts.isTypeAliasDeclaration(target)) {
+      ctx.reportError(decorator, "@decidable applies to a refined type alias");
       return stripDecorator(ctx, target, decorator);
     }
-
-    // Register the decidability at compile time
-    // This registration happens during macro expansion
-    registerDecidability({
-      brand,
-      decidability,
-      preferredStrategy: strategy,
-    });
-
-    // Generate runtime registration call (for when the module loads)
-    // INTENTIONALLY UNHYGIENIC: __typesugar_contracts is expected to be a runtime namespace
-    // containing contract utilities. Users must import or set this up appropriately.
-    const registrationCall = ctx.factory.createExpressionStatement(
-      ctx.factory.createCallExpression(
-        ctx.factory.createPropertyAccessExpression(
-          ctx.factory.createIdentifier("__typesugar_contracts"),
-          ctx.factory.createIdentifier("registerDecidability")
-        ),
-        undefined,
-        [
-          ctx.factory.createObjectLiteralExpression([
-            ctx.factory.createPropertyAssignment("brand", ctx.factory.createStringLiteral(brand)),
-            ctx.factory.createPropertyAssignment(
-              "decidability",
-              ctx.factory.createStringLiteral(decidability)
-            ),
-            ctx.factory.createPropertyAssignment(
-              "preferredStrategy",
-              ctx.factory.createStringLiteral(strategy)
-            ),
-          ]),
-        ]
-      )
+    return withDecidableTag(
+      stripDecoratorFromTypeAlias(ctx, target, decorator),
+      target,
+      `@decidable ${decidability}${strategyGiven ? ` ${strategy}` : ""}`
     );
-
-    // For type aliases, we can't add statements, so we return just the stripped type
-    // The registration happens at compile time via registerDecidability above
-    if (ts.isTypeAliasDeclaration(target)) {
-      return stripDecoratorFromTypeAlias(ctx, target, decorator);
-    }
-
-    // For functions/classes, we could potentially inject registration
-    // But for simplicity, just strip the decorator (registration happened at compile time)
-    return stripDecorator(ctx, target, decorator);
   },
 });
 
 // ============================================================================
 // Helpers
 // ============================================================================
-
-/**
- * Extract the brand string from a type alias that defines a Refined type.
- *
- * Handles patterns like:
- * - `type Foo = Refined<number, "Foo">`
- * - `type Bar = Refined<string, "Bar"> & SomeOtherType`
- */
-function extractBrandFromTypeAlias(
-  ctx: MacroContext,
-  typeAlias: ts.TypeAliasDeclaration
-): string | undefined {
-  const typeName = typeAlias.name.getText();
-  const typeNode = typeAlias.type;
-
-  // Try to find Refined<Base, "Brand"> in the type
-  const brand = findRefinedBrand(typeNode);
-  if (brand) return brand;
-
-  // Fallback: use the type alias name itself as the brand
-  return typeName;
-}
-
-/**
- * Recursively search for a Refined<Base, "Brand"> type reference and extract the brand.
- */
-function findRefinedBrand(typeNode: ts.TypeNode): string | undefined {
-  if (ts.isTypeReferenceNode(typeNode)) {
-    const typeName = typeNode.typeName.getText();
-    if (typeName === "Refined" && typeNode.typeArguments?.length === 2) {
-      const brandArg = typeNode.typeArguments[1];
-      if (ts.isLiteralTypeNode(brandArg) && ts.isStringLiteral(brandArg.literal)) {
-        return brandArg.literal.text;
-      }
-    }
-  }
-
-  if (ts.isIntersectionTypeNode(typeNode)) {
-    for (const member of typeNode.types) {
-      const brand = findRefinedBrand(member);
-      if (brand) return brand;
-    }
-  }
-
-  if (ts.isUnionTypeNode(typeNode)) {
-    for (const member of typeNode.types) {
-      const brand = findRefinedBrand(member);
-      if (brand) return brand;
-    }
-  }
-
-  return undefined;
-}
 
 function stripDecorator(
   ctx: MacroContext,
@@ -279,7 +177,7 @@ function stripDecoratorFromTypeAlias(
   ctx: MacroContext,
   target: ts.TypeAliasDeclaration,
   decoratorToRemove: ts.Decorator
-): ts.Node {
+): ts.TypeAliasDeclaration {
   // Type aliases can't have decorators in standard TS, but with macros they can.
   // We use type assertion since we know the decorator was applied by the macro system.
   const hasDecorators = target as unknown as ts.HasDecorators;
@@ -294,6 +192,55 @@ function stripDecoratorFromTypeAlias(
     target.typeParameters,
     target.type
   );
+}
+
+/**
+ * `stripped` with `tag` added to the declaration's JSDoc. TypeScript reads
+ * only the LAST JSDoc block before a declaration, so the tag is merged into
+ * the alias's own block (which holds its `@refinement`), not added as a
+ * second one. The leading comments are re-emitted as synthetic comments:
+ * the others unchanged, then the merged block last.
+ */
+function withDecidableTag(
+  stripped: ts.TypeAliasDeclaration,
+  original: ts.TypeAliasDeclaration,
+  tag: string
+): ts.TypeAliasDeclaration {
+  const text = isSyntheticNode(original) ? undefined : original.getSourceFile().text;
+  const ranges = (text !== undefined && ts.getLeadingCommentRanges(text, original.pos)) || [];
+  let jsDocIndex = -1;
+  ranges.forEach((r, i) => {
+    if (r.kind === ts.SyntaxKind.MultiLineCommentTrivia && text!.startsWith("/**", r.pos)) {
+      jsDocIndex = i;
+    }
+  });
+  const lines: string[] = [];
+  if (jsDocIndex >= 0) {
+    const r = ranges[jsDocIndex];
+    // The block's lines, without the `/**`, `*/` and leading ` * `.
+    for (const line of text!.slice(r.pos + 3, r.end - 2).split(/\r?\n/)) {
+      lines.push(line.replace(/^\s*\*? ?/, "").trimEnd());
+    }
+    while (lines.length > 0 && lines[0].trim() === "") lines.shift();
+    while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  }
+  lines.push(tag);
+
+  ts.setEmitFlags(stripped, ts.EmitFlags.NoLeadingComments);
+  for (const r of ranges.filter((_, i) => i !== jsDocIndex)) {
+    const body =
+      r.kind === ts.SyntaxKind.SingleLineCommentTrivia
+        ? text!.slice(r.pos + 2, r.end)
+        : text!.slice(r.pos + 2, r.end - 2);
+    ts.addSyntheticLeadingComment(stripped, r.kind, body, true);
+  }
+  ts.addSyntheticLeadingComment(
+    stripped,
+    ts.SyntaxKind.MultiLineCommentTrivia,
+    `*\n${lines.map((l) => (l ? ` * ${l}` : " *")).join("\n")}\n `,
+    true
+  );
+  return stripped;
 }
 
 // Register the macro

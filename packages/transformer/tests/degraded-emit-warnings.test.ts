@@ -13,9 +13,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import * as ts from "typescript";
 import * as path from "node:path";
-import { registerTypeRewrite, clearTypeRewrites } from "@typesugar/core";
 import { keepMacroReferencedImports } from "../src/keep-imports.js";
 import { annotateInferredOpaqueTypes } from "../src/declaration-annotations.js";
+import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
 const dir = path.resolve(__dirname, "__degraded_emit__");
 
@@ -65,7 +65,6 @@ const warnings = () =>
 
 afterEach(() => {
   vi.restoreAllMocks();
-  clearTypeRewrites();
 });
 
 describe("a degraded emit helper leaves a visible warning", () => {
@@ -86,8 +85,11 @@ describe("a degraded emit helper leaves a visible warning", () => {
 
   it("declaration-annotations: a file whose exports couldn't be read", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    registerTypeRewrite({ typeName: "Opt", underlyingTypeText: "A | null" });
-    const program = makeProgram({ "a.ts": `export const a = 1;\n` });
+    provideTypeRewrite({ typeName: "Opt", underlyingTypeText: "A | null" });
+    // An opaque type in the program, so the annotator runs at all.
+    const program = makeProgram({
+      "a.ts": `export interface Opt<A> { readonly x: A }\nexport const a = 1;\n`,
+    });
     const file = program.getSourceFile(path.join(dir, "a.ts"))!;
     const out = annotateInferredOpaqueTypes(
       withThrowingChecker(program, "getSymbolAtLocation"),

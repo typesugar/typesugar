@@ -64,6 +64,13 @@ export interface ResolvedInstance {
   sameTypeIdentity?: boolean;
   /** The declaration the instance comes from ({@link ScannedInstance.origin}). */
   origin?: ts.Node;
+  /**
+   * The instance is a value bound in scope at the use site, a generic
+   * function's dictionary (`c: Calc<A>`), not a declared instance: its
+   * methods are not known, and `exportName` is the binding's name
+   * ({@link resolveDictionaryInScope}).
+   */
+  binding?: boolean;
 }
 
 export interface AmbiguousInstances {
@@ -344,6 +351,203 @@ export function resolveInstance(
     if (exact) return exact;
   }
   return resolveInStages(ctx, tcName, forType, scanner, excludeLocal, false, useSite);
+}
+
+/**
+ * The instance an operator on an operand of type `forType` dispatches to at
+ * `useSite`: for a type parameter (`a + b` with `a: A` in generic code), the
+ * dictionary in scope ({@link resolveDictionaryInScope}); otherwise, or when
+ * there is none, {@link resolveInstance}. Shared by the operator rewrite, its
+ * chain typing and the diagnostic filter, so all three decide alike.
+ */
+export function resolveOperatorInstance(
+  ctx: MacroContext,
+  tcName: string,
+  forType: ts.Type,
+  useSite: ts.Node
+): ResolutionResult {
+  if (forType.flags & ts.TypeFlags.TypeParameter) {
+    const dict = resolveDictionaryInScope(ctx, tcName, forType, useSite);
+    if (dict) return dict;
+  }
+  return resolveInstance(ctx, tcName, forType, undefined, undefined, useSite);
+}
+
+/**
+ * Per checker, per scope node: the parameters and variables of this file
+ * visible there. What `getSymbolsInScope` returns depends only on the
+ * enclosing scopes, not on the position inside one.
+ */
+const localsInScopeCache = new WeakMap<ts.TypeChecker, WeakMap<ts.Node, ts.Symbol[]>>();
+
+/** The nearest node that opens a scope: a block, function, class, loop, catch clause or file. */
+function scopeNodeOf(node: ts.Node): ts.Node {
+  let n = node.parent;
+  while (
+    n &&
+    !ts.isBlock(n) &&
+    !ts.isFunctionLike(n) &&
+    !ts.isSourceFile(n) &&
+    !ts.isModuleBlock(n) &&
+    !ts.isCaseBlock(n) &&
+    !ts.isCatchClause(n) &&
+    !ts.isClassLike(n) &&
+    !ts.isForStatement(n) &&
+    !ts.isForInStatement(n) &&
+    !ts.isForOfStatement(n)
+  ) {
+    n = n.parent;
+  }
+  return n ?? node.getSourceFile();
+}
+
+/**
+ * A generic function's typeclass dictionary for the type parameter
+ * `typeParam`, in scope at `useSite`: a parameter or variable of this file
+ * whose type is `TC<typeParam>` (`c: Calc<A>`, an enclosing function's
+ * `calculator: Calc<A>`, `const { calculator } = holder`, or through an alias
+ * `type MyCalc<T> = Calc<T>`). The typeclass by identity
+ * ({@link followTypeclassSymbol}), keyed by name like every instance; the
+ * type argument by identity (the same type parameter).
+ *
+ * Visibility is the checker's (`getSymbolsInScope`), so a binding an inner
+ * scope shadows is not found, and a variable is used only below its
+ * declaration (not in its own initializer, nor before it in its block).
+ * Returns the binding as a `local-scope` instance named by the binding
+ * ({@link ResolvedInstance.binding}), ambiguous when two bindings fit, or
+ * undefined. Only real nodes reach the checker (CLAUDE.md).
+ */
+export function resolveDictionaryInScope(
+  ctx: MacroContext,
+  tcName: string,
+  typeParam: ts.Type,
+  useSite: ts.Node
+): ResolutionResult {
+  if (isSyntheticNode(useSite)) return undefined;
+  const checker = ctx.typeChecker;
+  const sourceFile = useSite.getSourceFile();
+  const locals = getOrCreateWeak(
+    getOrCreateWeak(localsInScopeCache, checker, () => new WeakMap<ts.Node, ts.Symbol[]>()),
+    scopeNodeOf(useSite),
+    () =>
+      checker
+        .getSymbolsInScope(
+          useSite,
+          ts.SymbolFlags.FunctionScopedVariable | ts.SymbolFlags.BlockScopedVariable
+        )
+        .filter((s) => {
+          const d = s.valueDeclaration;
+          return (
+            !!d &&
+            d.getSourceFile() === sourceFile &&
+            (ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isBindingElement(d))
+          );
+        })
+  );
+  const start = useSite.getStart();
+  const found: Array<{ symbol: ts.Symbol; decl: ts.Declaration }> = [];
+  for (const symbol of locals) {
+    const decl = symbol.valueDeclaration!;
+    // A destructured binding is declared once its whole declaration is.
+    let whole: ts.Node = decl;
+    while (
+      ts.isBindingElement(whole) ||
+      ts.isObjectBindingPattern(whole) ||
+      ts.isArrayBindingPattern(whole)
+    ) {
+      whole = whole.parent;
+    }
+    if (!ts.isParameter(whole) && whole.getEnd() > start) continue;
+    if (
+      isDictionaryType(
+        checker,
+        checker.getTypeOfSymbolAtLocation(symbol, useSite),
+        tcName,
+        typeParam
+      )
+    ) {
+      found.push({ symbol, decl });
+    }
+  }
+  if (found.length === 0) return undefined;
+  const forTypeString = checker.typeToString(typeParam);
+  const resolved = found.map(
+    ({ symbol, decl }): ResolvedInstance => ({
+      kind: "resolved",
+      typeclassName: tcName,
+      forType: typeParam,
+      forTypeString,
+      exportName: symbol.name,
+      sourceModule: sourceFile.fileName,
+      source: "local-scope",
+      origin: decl,
+      binding: true,
+    })
+  );
+  return resolved.length === 1
+    ? resolved[0]
+    : { kind: "ambiguous", typeclassName: tcName, forType: typeParam, candidates: resolved };
+}
+
+/**
+ * `t` is `TC<typeParam>` for the typeclass keyed `tcName`: a reference to it
+ * (an alias of an interface typeclass resolves to one), or an alias whose
+ * chain carries `typeParam` through to the typeclass's own type argument
+ * ({@link aliasArgumentForTypeclass}): `type MyCalc<T> = Calc<T>`, not
+ * `type CalcOfList<T> = Calc<T[]>`.
+ */
+function isDictionaryType(
+  checker: ts.TypeChecker,
+  t: ts.Type,
+  tcName: string,
+  typeParam: ts.Type
+): boolean {
+  const typeclassOf = (start: ts.Symbol | undefined): ts.Symbol | undefined => {
+    const tc = followTypeclassSymbol(checker, start);
+    return tc && typeclassKeyName(checker, start, tc) === tcName ? tc : undefined;
+  };
+  if (
+    t.flags & ts.TypeFlags.Object &&
+    (t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+  ) {
+    const args = checker.getTypeArguments(t as ts.TypeReference);
+    if (args[0] === typeParam && typeclassOf(t.symbol)) return true;
+  }
+  const tc = typeclassOf(t.aliasSymbol);
+  if (!tc || !t.aliasSymbol || !t.aliasTypeArguments) return false;
+  const index = aliasArgumentForTypeclass(checker, t.aliasSymbol, tc, 0);
+  return index !== undefined && t.aliasTypeArguments[index] === typeParam;
+}
+
+/**
+ * Which of `alias`'s type arguments becomes the typeclass `tc`'s first:
+ * 0 at `tc` itself; through `type A<..., T, ...> = B<T, ...>`, the position
+ * of the type parameter `B`'s one is, by identity. Undefined when the chain
+ * passes anything else there (`Calc<T[]>`), or isn't a plain alias chain.
+ */
+function aliasArgumentForTypeclass(
+  checker: ts.TypeChecker,
+  alias: ts.Symbol,
+  tc: ts.Symbol,
+  depth: number
+): number | undefined {
+  let sym = alias;
+  if (sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+  if (sym === tc) return 0;
+  if (depth >= 8) return undefined;
+  const decl = sym.declarations?.find(ts.isTypeAliasDeclaration);
+  if (!decl || !ts.isTypeReferenceNode(decl.type) || !decl.typeParameters) return undefined;
+  const next = checker.getSymbolAtLocation(decl.type.typeName);
+  if (!next) return undefined;
+  const inner = aliasArgumentForTypeclass(checker, next, tc, depth + 1);
+  const argNode = inner === undefined ? undefined : decl.type.typeArguments?.[inner];
+  if (!argNode) return undefined;
+  const argType = checker.getTypeFromTypeNode(argNode);
+  const index = decl.typeParameters.findIndex((tp) => {
+    const tpSym = checker.getSymbolAtLocation(tp.name);
+    return !!tpSym && checker.getDeclaredTypeOfSymbol(tpSym) === argType;
+  });
+  return index === -1 ? undefined : index;
 }
 
 function resolveInStages(
@@ -1344,6 +1548,51 @@ export function buildInstanceReference(
     return buildImportedReference(ctx, resolved.exportName, resolved.importSpecifier);
   }
   return buildDottedReference(f, resolved.exportName);
+}
+
+/**
+ * {@link buildInstanceReference} for a reference emitted at `at` (a call
+ * site): hygienic against a parameter or local of the same name there. The
+ * instance was resolved to a binding of this file's module scope (a
+ * same-file declaration or an import); the emitted name must mean that
+ * binding at `at`, so when a local shadows it the reference is a protected
+ * alias instead ({@link MacroContext.referenceModuleBinding}): an aliased
+ * re-import for an imported instance, a module-level alias const for a
+ * same-file one. A dictionary bound in scope at `at` ({@link
+ * ResolvedInstance.binding}) is named as is: it was found in that scope.
+ */
+export function buildInstanceReferenceAt(
+  ctx: MacroContext,
+  resolved: ResolvedInstance,
+  at: ts.Node
+): ts.Expression {
+  if (resolved.binding) return buildDottedReference(ctx.factory, resolved.exportName);
+  const moduleName =
+    resolved.source === "explicit-import" && resolved.localName && !resolved.typeOnlyImport
+      ? resolved.localName
+      : resolved.source === "local-scope"
+        ? resolved.exportName
+        : undefined;
+  if (moduleName === undefined) return buildInstanceReference(ctx, resolved);
+  return buildModuleReferenceAt(ctx, moduleName, at);
+}
+
+/**
+ * A reference at `at` to `name` (`"Point.Eq"` for a companion path) bound in
+ * this file's module scope, hygienic as {@link buildInstanceReferenceAt}. A
+ * base the module scope binds no value for (a companion the pass is still
+ * synthesizing) is named as written.
+ */
+export function buildModuleReferenceAt(
+  ctx: MacroContext,
+  name: string,
+  at: ts.Node
+): ts.Expression {
+  const [base, ...rest] = name.split(".");
+  let expr: ts.Expression =
+    ctx.referenceModuleBinding(base, at) ?? ctx.factory.createIdentifier(base);
+  for (const part of rest) expr = ctx.factory.createPropertyAccessExpression(expr, part);
+  return expr;
 }
 
 /**

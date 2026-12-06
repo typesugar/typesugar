@@ -935,7 +935,9 @@ export function resolveMacroFromSymbol(
   // expanded by the first's macro (docs review W#23).
   const cacheKey = `${symbolCacheId(symbol)}:${kind}:${macroName}`;
   if (symbolMacroCache.has(cacheKey)) {
-    return symbolMacroCache.get(cacheKey) ?? undefined;
+    const cached = symbolMacroCache.get(cacheKey) ?? undefined;
+    if (cached && onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
+    return cached;
   }
 
   const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind);
@@ -944,9 +946,38 @@ export function resolveMacroFromSymbol(
 
   if (result && onMacroImport) {
     onMacroImport(symbol);
+    recordNamespaceQualifier(typeChecker, node, onMacroImport);
   }
 
   return result;
+}
+
+/**
+ * For a macro reached through a namespace import (`std.match`), record the
+ * namespace binding too: the callee's own symbol is the module's export,
+ * which no import of this file declares, so cleanupMacroImports kept
+ * `import * as std` after every use expanded. Called on cache hits as well:
+ * the export's symbol (the cache key) is shared by every file that imports
+ * it. recordMacroImport only acts on import declarations, and the cleanup
+ * keeps the import while the namespace is still referenced.
+ */
+function recordNamespaceQualifier(
+  typeChecker: ts.TypeChecker,
+  node: ts.Node,
+  onMacroImport: (symbol: ts.Symbol) => void
+): void {
+  if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression)) return;
+  let qualifier: ts.Symbol | undefined;
+  try {
+    qualifier = typeChecker.getSymbolAtLocation(node.expression);
+  } catch (e) {
+    console.warn(
+      `[typesugar] symbol lookup for '${node.expression.text}' failed ` +
+        `(${e instanceof Error ? e.message : String(e)}); its import is kept`
+    );
+    return;
+  }
+  if (qualifier) onMacroImport(qualifier);
 }
 
 // ---------------------------------------------------------------------------
@@ -986,7 +1017,8 @@ export function scanImportsForExtension(
   sourceFile: ts.SourceFile,
   methodName: string,
   receiverType: ts.Type,
-  node?: ts.Node
+  node?: ts.Node,
+  argumentCount?: number
 ): StandaloneExtensionInfo | undefined {
   if (!sourceFile || !sourceFile.statements) {
     return undefined;
@@ -995,7 +1027,8 @@ export function scanImportsForExtension(
   const matches = findImportedExtensionMatches(
     { ...extensionImportEnv(ctx), sourceFile },
     methodName,
-    receiverType
+    receiverType,
+    argumentCount
   );
 
   // The same export reached two ways (`import { head }` and `import * as std`

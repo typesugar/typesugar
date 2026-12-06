@@ -289,28 +289,6 @@ function resolveTypeConstructorViaTypeCheckerUncached(
 }
 
 // ============================================================================
-// HKT Registry
-// ============================================================================
-
-/**
- * Information about a type parameter that has kind annotation
- */
-export interface KindParamInfo {
-  /** The type parameter name (e.g., "F") */
-  name: string;
-  /** The arity (number of type arguments it accepts) */
-  arity: number;
-  /** The source interface/type alias name */
-  sourceType: string;
-}
-
-/**
- * Registry of type parameters with kind annotations.
- * Maps "SourceType.ParamName" to its kind info.
- */
-export const kindParamRegistry = new Map<string, KindParamInfo>();
-
-// ============================================================================
 // Detection Utilities
 // ============================================================================
 
@@ -407,14 +385,6 @@ export function transformHKTDeclaration(
           param.default
         )
       );
-
-      // Register in the kind registry
-      const typeName = node.name?.text ?? "Anonymous";
-      kindParamRegistry.set(`${typeName}.${name}`, {
-        name,
-        arity,
-        sourceType: typeName,
-      });
     } else {
       newTypeParams.push(param);
     }

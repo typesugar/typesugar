@@ -151,7 +151,7 @@ export const EffectHash = "EffectHash";
 // Public types (erased at runtime)
 // ============================================================================
 
-export type { ServiceInfo, ServiceMethodInfo } from "./macros/service.js";
+export type { ServiceMethodInfo } from "./macros/service.js";
 export type { LayerInfo } from "./macros/layer.js";
 export type { ResolvedLayer, GraphResolution } from "./macros/layer-graph.js";
 

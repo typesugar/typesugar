@@ -21,9 +21,6 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
-  registerTypeRewrite,
-  clearTypeRewrites,
-  standaloneExtensionRegistry,
   type TaggedTemplateMacroDef,
   type TypeMacro,
 } from "@typesugar/core";
@@ -41,6 +38,7 @@ import {
 } from "../src/rewriting.js";
 import { scanImportsForScope, globalResolutionScope } from "@typesugar/core";
 import type { VisitFn } from "../src/transformer-utils.js";
+import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Program + context fixtures
@@ -242,14 +240,10 @@ function printNode(node: ts.Node, sf?: ts.SourceFile): string {
 // ---------------------------------------------------------------------------
 
 beforeEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
@@ -259,7 +253,7 @@ afterEach(() => {
 
 describe("tryEraseOpaqueConstructorCall", () => {
   function registerOption(): void {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "@typesugar/fp/data/option",
       underlyingTypeText: "T | null",
@@ -394,7 +388,7 @@ describe("tryEraseOpaqueConstructorCall", () => {
 
 describe("tryEraseOpaqueConstantRef", () => {
   beforeEach(() => {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "@typesugar/fp/data/option",
       underlyingTypeText: "T | null",
@@ -487,7 +481,7 @@ describe("tryEraseOpaqueConstantRef", () => {
 
 describe("tryRewriteOpaqueMethodCall", () => {
   function registerOptionWithMethods(): void {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "@typesugar/fp/data/option",
       underlyingTypeText: "T | null",
@@ -600,7 +594,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
     // whenever the erased-to function lives in another module. The transformer-core
     // port never scheduled anything, so `x.map(f)` erased to a bare `mapOption(x, f)`
     // reference with no import -- broken output for a real cross-module @opaque type.
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Box",
       sourceModule: "./lib.js",
       underlyingTypeText: "{ value: number }",
@@ -671,7 +665,7 @@ const MONEY_DECLS = `export type Money = { readonly __brand: "Money"; value: num
 
 describe("tryEraseOpaqueAccessor", () => {
   function registerMoneyWithAccessors(): void {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Money",
       sourceModule: "@typesugar/fp/data/money",
       underlyingTypeText: "number",
@@ -756,14 +750,9 @@ describe("tryEraseOpaqueAccessor", () => {
 // ---------------------------------------------------------------------------
 
 describe("tryRewriteExtensionMethod", () => {
-  it("rewrites a standalone extension to a function call", () => {
-    standaloneExtensionRegistry.push({
-      methodName: "clamp",
-      forType: "number",
-    });
-
+  it("rewrites a same-file @extension function to a function call", () => {
     const { result } = withContext(
-      `declare function clamp(n: number, lo: number, hi: number): number;\ndeclare const x: number; x.clamp(0, 10);`,
+      `/** @extension */ declare function clamp(n: number, lo: number, hi: number): number;\ndeclare const x: number; x.clamp(0, 10);`,
       (ctx, sf, visit) => {
         const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
         const rewritten = tryRewriteExtensionMethod(
@@ -793,14 +782,8 @@ describe("tryRewriteExtensionMethod", () => {
   });
 
   it("rewrites with a qualifier as Qualifier.method(receiver, args)", () => {
-    standaloneExtensionRegistry.push({
-      methodName: "twice",
-      forType: "number",
-      qualifier: "NumberOps",
-    });
-
     const { result } = withContext(
-      `declare const NumberOps: { twice(n: number): number };\ndeclare const x: number; x.twice();`,
+      `/** @extension */ declare namespace NumberOps { export function twice(n: number): number; }\ndeclare const x: number; x.twice();`,
       (ctx, sf, visit) => {
         const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
         return tryRewriteExtensionMethod(
@@ -843,12 +826,11 @@ describe("tryRewriteExtensionMethod", () => {
     expect(result).toBeUndefined();
   });
 
-  it("does not rewrite to a registered extension that is not bound in this file (finding #18)", () => {
-    standaloneExtensionRegistry.push({ methodName: "clamp", forType: "number" });
+  it("does not rewrite to a same-named function that is not marked @extension (finding #18)", () => {
     const { result } = withContext(
-      `declare const x: number; x.clamp(0, 10);`,
+      `declare function clamp(n: number, lo: number, hi: number): number;\ndeclare const x: number; x.clamp(0, 10);`,
       (ctx, sf, visit) => {
-        const expr = (sf.statements[1] as ts.ExpressionStatement).expression as ts.CallExpression;
+        const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
         return tryRewriteExtensionMethod(
           ctx,
           false,
@@ -864,15 +846,10 @@ describe("tryRewriteExtensionMethod", () => {
   });
 
   it("returns undefined when the type already has the method (no extension hijack)", () => {
-    standaloneExtensionRegistry.push({
-      methodName: "toString",
-      forType: "number",
-    });
-
     const { result } = withContext(
-      `declare const x: number; x.toString();`,
+      `/** @extension */ declare function toString(n: number): string;\ndeclare const x: number; x.toString();`,
       (ctx, sf, visit) => {
-        const expr = (sf.statements[1] as ts.ExpressionStatement).expression as ts.CallExpression;
+        const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
         return tryRewriteExtensionMethod(
           ctx,
           false,
@@ -888,17 +865,11 @@ describe("tryRewriteExtensionMethod", () => {
   });
 
   it("normalizes a literal receiver type (e.g. numeric literal 5) to its base type for extension lookup", () => {
-    // A receiver the checker types as a NumberLiteral (not widened to `number`)
-    // -- typeToString on it returns the literal text ("5"), which would never
-    // match an extension registered for "number" without normalizing by
-    // TypeFlags first. Ported from the legacy pipeline's equivalent guard.
-    standaloneExtensionRegistry.push({
-      methodName: "clamp",
-      forType: "number",
-    });
-
+    // A receiver the checker types as a NumberLiteral (not widened to
+    // `number`): the first parameter's type decides by assignability, not
+    // by the printed type name ("5").
     const { result } = withContext(
-      `declare function clamp(n: number, lo: number, hi: number): number;\n(5).clamp(0, 10);`,
+      `/** @extension */ declare function clamp(n: number, lo: number, hi: number): number;\n(5).clamp(0, 10);`,
       (ctx, sf, visit) => {
         const expr = (sf.statements[1] as ts.ExpressionStatement).expression as ts.CallExpression;
         // Confirm the fixture actually exercises a literal type, not `number`.

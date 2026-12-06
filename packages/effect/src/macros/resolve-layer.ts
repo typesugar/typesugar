@@ -2,11 +2,12 @@
  * resolveLayer<R>() Expression Macro — Implicit Layer Resolution
  *
  * Automatically resolves and composes layers to satisfy Effect requirements
- * by searching registered layers from the current file's import scope.
+ * from the `@layer` consts this file can reach: declared in it, or imported
+ * into it (under any name).
  *
  * Input:
  * ```typescript
- * // Given these layers are registered:
+ * // Given these @layer consts (in this file or imported into it):
  * @layer(Database) const databaseLive = { ... }
  * @layer(UserRepo, { requires: [Database] }) const userRepoLive = ...
  * @layer(HttpClient) const httpClientLive = { ... }
@@ -27,93 +28,34 @@
  * ```
  *
  * Options:
- * - `resolveLayer<R>()` — resolve from import scope
+ * - `resolveLayer<R>()` — resolve from the layers in scope
  * - `resolveLayer<R>({ debug: true })` — also emit wiring graph
  *
  * @module
  */
 
 import * as ts from "typescript";
-import { type ExpressionMacro, type MacroContext, defineExpressionMacro } from "@typesugar/core";
-import { beginLayerPass, getLayersForService, type LayerInfo } from "./layer.js";
-import { EFFECT001, EFFECT020, reportEffectDiagnostic } from "../diagnostics.js";
+import {
+  type ExpressionMacro,
+  type MacroContext,
+  defineExpressionMacro,
+  isSyntheticNode,
+} from "@typesugar/core";
+import type { LayerInfo } from "./layer.js";
+import { EFFECT001, EFFECT003, EFFECT020, reportEffectDiagnostic } from "../diagnostics.js";
 import {
   resolveGraph,
   generateLayerComposition,
   formatDebugTree,
-  extractServiceNames,
   CircularDependencyError,
 } from "./layer-graph.js";
-
-/**
- * Collect the set of source files reachable from the current file's imports.
- * This scopes the layer registry to the "import graph" — only layers defined
- * in files that the current file transitively imports are candidates.
- */
-function collectImportScope(ctx: MacroContext, maxDepth: number = 5): Set<string> {
-  const scope = new Set<string>();
-  const sourceFile = ctx.sourceFile;
-  scope.add(sourceFile.fileName);
-
-  const program = ctx.program;
-  if (!program) return scope;
-
-  const queue: Array<{ file: ts.SourceFile; depth: number }> = [{ file: sourceFile, depth: 0 }];
-  const visited = new Set<string>([sourceFile.fileName]);
-
-  while (queue.length > 0) {
-    const { file, depth } = queue.shift()!;
-    if (depth >= maxDepth) continue;
-
-    for (const stmt of file.statements) {
-      if (!ts.isImportDeclaration(stmt)) continue;
-      if (!ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-
-      const moduleName = stmt.moduleSpecifier.text;
-      const resolved = ts.resolveModuleName(
-        moduleName,
-        file.fileName,
-        program.getCompilerOptions(),
-        ts.sys
-      );
-      const resolvedFileName = resolved.resolvedModule?.resolvedFileName;
-      if (!resolvedFileName || visited.has(resolvedFileName)) continue;
-
-      visited.add(resolvedFileName);
-      scope.add(resolvedFileName);
-
-      const importedFile = program.getSourceFile(resolvedFileName);
-      if (importedFile) {
-        queue.push({ file: importedFile, depth: depth + 1 });
-      }
-    }
-  }
-
-  return scope;
-}
-
-/**
- * Get layers for a service, scoped to the import graph.
- *
- * There is deliberately NO fallback to the whole registry: a layer declared
- * in a file this file doesn't import is not in scope here, so referencing its
- * variable would be a ReferenceError at runtime (and which layer "wins" would
- * depend on the order files happened to be transformed in). Out-of-scope
- * providers are recorded in `outOfScope` so the caller can name them in its
- * diagnostic.
- */
-function getScopedLayersForService(
-  serviceName: string,
-  importScope: Set<string>,
-  outOfScope: Map<string, LayerInfo[]>
-): LayerInfo[] {
-  const allLayers = getLayersForService(serviceName);
-  const scoped = allLayers.filter((l) => importScope.has(l.sourceFile));
-  if (scoped.length === 0 && allLayers.length > 0) {
-    outOfScope.set(serviceName, allLayers);
-  }
-  return scoped;
-}
+import {
+  ServiceIds,
+  getProgramLayers,
+  serviceReferencesOf,
+  valueBindingsInScope,
+  type LayerDeclaration,
+} from "./service-layer-index.js";
 
 /**
  * Check if the argument is an options object with `debug: true`.
@@ -138,6 +80,19 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
 
 /**
  * The resolveLayer<R>() expression macro.
+ *
+ * Candidates are the program's `@layer` consts (derived from their
+ * declarations, service-layer-index.ts), matched to the required services by
+ * declaration identity. A layer is usable only through a binding in this
+ * file — its own declaration here, or an import (possibly renamed) — and the
+ * composition refers to it by that local name. A layer declared in a file
+ * this one does not import is not in scope: referencing it would be a
+ * ReferenceError, so it is named in the EFFECT001 note instead. Several
+ * in-scope layers for one service: one declared in this file wins (it shadows
+ * the imports, as a local declaration does). Otherwise it is an EFFECT003
+ * error listing them: no order between imported layers means anything
+ * (program file order is an accident of the tsconfig and the import graph),
+ * so the user picks one, by importing only it or with `layerMake<R>(...)`.
  */
 export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
   name: "resolveLayer",
@@ -148,10 +103,8 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    const { factory, sourceFile } = ctx;
-    beginLayerPass(ctx);
+    const { sourceFile } = ctx;
 
-    // Get the type argument R from resolveLayer<R>()
     const typeArgs = callExpr.typeArguments;
     if (!typeArgs || typeArgs.length === 0) {
       ctx.reportError(
@@ -162,36 +115,96 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
     }
 
     const debug = hasDebugOption(args);
-    const requirementsType = typeArgs[0];
-    const requiredServices = extractServiceNames(ctx, requirementsType);
+    const checker = ctx.typeChecker;
+    const ids = new ServiceIds();
 
-    if (requiredServices.length === 0) {
-      ctx.reportWarning(callExpr, "resolveLayer<R>() received no recognizable service types");
+    let requiredRefs: ReturnType<typeof serviceReferencesOf>;
+    let bindings: Map<ts.Declaration, readonly string[]>;
+    let layers: readonly LayerDeclaration[];
+    try {
+      requiredRefs = serviceReferencesOf(checker, typeArgs[0]);
+      // Scope at the call (a synthetic call has no position: use the file's).
+      bindings = valueBindingsInScope(checker, isSyntheticNode(callExpr) ? sourceFile : callExpr);
+      layers = getProgramLayers(ctx.program);
+    } catch (e) {
+      ctx.reportError(
+        callExpr,
+        `resolveLayer<R>(): the type checker failed resolving the services ` +
+          `(${e instanceof Error ? e.message : String(e)})`
+      );
       return emptyLayer(ctx);
     }
 
-    // Build the import scope for scoped resolution
-    const importScope = collectImportScope(ctx);
+    if (requiredRefs.length === 0) {
+      ctx.reportWarning(callExpr, "resolveLayer<R>() received no recognizable service types");
+      return emptyLayer(ctx);
+    }
+    const requiredServices = requiredRefs.map((r) => ids.id(r.symbol, r.text));
 
-    const outOfScope = new Map<string, LayerInfo[]>();
-    const findLayers = (service: string): LayerInfo[] =>
-      getScopedLayersForService(service, importScope, outOfScope);
+    // service id → candidate layers in scope / out of scope
+    const inScope = new Map<string, LayerInfo[]>();
+    const outOfScope = new Map<string, LayerDeclaration[]>();
+    // layer name as shown (`dbLive`, `A.databaseLive`) → its access path
+    const accessPaths = new Map<string, readonly string[]>();
+    for (const layer of layers) {
+      if (!layer.provides) continue;
+      const service = ids.id(layer.provides, layer.providesText);
+      const path = bindings.get(layer.declaration);
+      if (path === undefined) {
+        const list = outOfScope.get(service) ?? [];
+        list.push(layer);
+        outOfScope.set(service, list);
+        continue;
+      }
+      const local = path.join(".");
+      accessPaths.set(local, path);
+      const list = inScope.get(service) ?? [];
+      list.push({
+        name: local,
+        provides: service,
+        requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
+        sourceFile: layer.declaration.getSourceFile().fileName,
+        layerType: layer.layerType,
+      });
+      inScope.set(service, list);
+    }
 
     try {
-      const resolution = resolveGraph(requiredServices, findLayers, undefined, sourceFile.fileName);
+      const resolution = resolveGraph(
+        requiredServices,
+        (service) => inScope.get(service) ?? [],
+        undefined,
+        // A layer declared in this file shadows imported ones for its service.
+        ctx.sourceFile.fileName
+      );
+
+      if (resolution.ambiguous.length > 0) {
+        for (const { service, candidates } of resolution.ambiguous) {
+          reportEffectDiagnostic(ctx, EFFECT003)
+            .at(callExpr)
+            .withArgs({ service })
+            .note(`Candidates: ${candidates.map((l) => `${l.name} (${l.sourceFile})`).join(", ")}`)
+            .help(
+              `Import only one of them into this file, or wire the layers explicitly: ` +
+                `layerMake<R>(${candidates[0].name}, ...).`
+            )
+            .emit();
+        }
+        return emptyLayer(ctx);
+      }
 
       if (resolution.missing.length > 0) {
         for (const m of resolution.missing) {
           const diag = reportEffectDiagnostic(ctx, EFFECT001).at(callExpr).withArgs({ service: m });
-          const providers = outOfScope.get(m);
+          const providers = inScope.has(m) ? undefined : outOfScope.get(m);
           if (providers) {
             diag
               .note(
                 `'${m}' is provided by ${providers
-                  .map((l) => `${l.name} (${l.sourceFile})`)
+                  .map((l) => `${l.name} (${l.declaration.getSourceFile().fileName})`)
                   .join(", ")}, which is not imported by this file`
               )
-              .help("Import that module or pass the layer to layerMake<R>().");
+              .help("Import that layer or pass it to layerMake<R>().");
           } else {
             diag.help(`Add a layer with @layer(${m}).`);
           }
@@ -200,15 +213,18 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
         return emptyLayer(ctx);
       }
 
-      // Build expression map from resolved layers (identifiers)
       const layerExprMap = new Map<string, ts.Expression>();
       for (const [, entry] of resolution.graph) {
-        layerExprMap.set(entry.layer.name, factory.createIdentifier(entry.layer.name));
+        const [head, ...members] = accessPaths.get(entry.layer.name) ?? [entry.layer.name];
+        let expr: ts.Expression = ctx.factory.createIdentifier(head);
+        for (const member of members) {
+          expr = ctx.factory.createPropertyAccessExpression(expr, member);
+        }
+        layerExprMap.set(entry.layer.name, expr);
       }
 
       if (debug) {
-        const tree = formatDebugTree(resolution);
-        ctx.reportWarning(callExpr, tree);
+        ctx.reportWarning(callExpr, formatDebugTree(resolution));
       }
 
       return generateLayerComposition(ctx, resolution, layerExprMap);

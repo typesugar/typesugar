@@ -1,8 +1,7 @@
 /**
- * `@impl` registers instance methods for specialization keyed by
- * the DECLARATION as well as by bare name, so two unrelated same-named
- * instances (different files) stay distinguishable on the fallback path.
- * The name-keyed entry is last-writer-wins.
+ * `@impl` registers instance methods for specialization keyed by the
+ * DECLARATION (there is no lookup by name), so two unrelated same-named
+ * instances (different files) stay distinguishable.
  */
 
 import { describe, it, expect } from "vitest";
@@ -13,7 +12,7 @@ import * as path from "path";
 import { createMacroContext } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { implAttribute } from "./typeclass.js";
-import { getInstanceMethods, getInstanceMethodsForDeclaration } from "./specialize.js";
+import { getInstanceMethodsForDeclaration } from "./specialize.js";
 
 function withProgram(files: Record<string, string>, fn: (program: ts.Program) => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "spec-decl-"));
@@ -73,8 +72,7 @@ describe("registerInstanceMethodsFromAST — declaration identity", () => {
       const [a, b] = decls.map((d) => getInstanceMethodsForDeclaration(d));
       expect(bodyText(a?.methods.get("equals")?.node)).toContain("a.n === b.n");
       expect(bodyText(b?.methods.get("equals")?.node)).toContain("a.n !== b.n");
-      // The name-keyed entry can only hold one of them.
-      expect(getInstanceMethods("eqThing", program)).toBe(b);
+      expect(a).not.toBe(b);
     });
   });
 

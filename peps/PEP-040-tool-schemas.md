@@ -100,7 +100,8 @@ static array — no dynamic import survives to runtime.
 `Refined<number, Positive>` parameters should emit `{ type: "number", exclusiveMinimum: 0 }`,
 `Refined<string, Email>` should emit `{ type: "string", format: "email" }`. This rides
 on the validate ↔ type-system integration (ROADMAP P4; TODO §Cross-Cutting): the JSON
-Schema generator consults `REFINEMENT_PREDICATES` for known brands. Constraints that
+Schema generator reads the refined type's declared facts (its `@refinement` tag, through
+`resolveRefinement` in `@typesugar/contracts/macros`). Constraints that
 have no JSON Schema equivalent fall back to the generated validator only.
 
 ## Implementation Plan
@@ -115,7 +116,7 @@ have no JSON Schema equivalent fall back to the generated validator only.
 - **Wave 3 — adapters + `toolbox()`.** Anthropic / OpenAI / MCP shapes; module
   collection macro.
 - **Wave 4 — refined types.** JSON Schema constraint emission from
-  `REFINEMENT_PREDICATES` (depends on PEP for validate/refined integration or
+  the refined types' `@refinement` facts (depends on PEP for validate/refined integration or
   implements the lookup locally as the first consumer).
 - **Wave 5 — docs + playground example.** This is the package's marketing surface;
   the playground example should be the README hero.

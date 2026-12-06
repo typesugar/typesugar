@@ -13,7 +13,7 @@ No layer provides `{service}`
 
 ## Explanation
 
-The Effect requires a service that is not provided by any registered layer.
+The Effect requires a service that no layer in scope provides.
 
 Effect&lt;{successType}, {errorType}, {requirements}&gt; needs:
 - {service} (no layer found)
@@ -26,7 +26,8 @@ To fix:
 2. Or provide the service directly:
    Effect.provideService(program, {service}, impl)
 
-If the service is from a library, ensure you import its layer.
+resolveLayer&lt;R&gt;() only uses @layer consts declared in this file or imported
+into it. If the layer is in another module, import it.
 
 <!-- prettier-ignore-end -->
 <!-- generated:end -->

@@ -131,6 +131,7 @@ import typesugar from "unplugin-typesugar/vite";
 import typesugar from "unplugin-typesugar/webpack";
 import typesugar from "unplugin-typesugar/esbuild";
 import typesugar from "unplugin-typesugar/rollup";
+import typesugar from "unplugin-typesugar/rolldown"; // also tsdown: plugins: [typesugar()]
 import { withTypesugar } from "unplugin-typesugar/tsup"; // defineConfig(withTypesugar({ ..., dts: true }))
 ```
 
@@ -415,7 +416,7 @@ old();
 
 ### @typesugar/contracts-refined {#contracts-refined}
 
-Refinement type integration for contracts.
+Widening helpers, length-indexed vectors and return-refinement tracking for refined types. The contracts prover needs no setup: it reads each refined type's facts (`@refinement`, `@widens`, `@decidable`) from its declaration.
 
 ```bash
 npm install @typesugar/contracts-refined
@@ -424,8 +425,9 @@ npm install @typesugar/contracts-refined
 **Exports:**
 
 ```typescript
-registerRefinementPredicate();
-getRegisteredPredicates();
+(widen, widenTo);
+(propagateRefinement, getRefinementFromCall);
+(VecConstructors, isVec);
 ```
 
 [Guide](/guides/contracts-refined)
@@ -744,7 +746,7 @@ npm install @typesugar/effect effect
 service(); // decorator
 layer(); // decorator
 layerMake<R>(); // ZIO-style explicit wiring
-resolveLayer<R>(); // implicit wiring from import scope
+resolveLayer<R>(); // implicit wiring from the @layer consts in scope
 // "@typesugar/effect/macros": formatDebugTree() — resolved graph visualization
 
 // Derives

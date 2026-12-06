@@ -2,14 +2,14 @@
  * Tests for generic.ts — Generic typeclass for structural representations
  *
  * Covers:
- * - registerGeneric / getGeneric: register, lookup, missing key, overwrite
- * - registerGenericMeta / getGenericMeta: same dimensions
  * - showProduct / showSum: empty, single field, multiple fields, nested
  * - eqProduct / eqSum: equal, unequal in one field, unequal tag, empty product
  * - ordProduct: lexicographic comparison
  * - hashProduct: deterministic combination of field hashes
- * - deriveShowViaGeneric / deriveEqViaGeneric: end-to-end
- * - genericDerive attribute macro: metadata and AST emission
+ * - deriveShowViaGeneric / deriveEqViaGeneric: end-to-end, with the instance
+ *   passed by reference (there is no table of instances keyed by type name)
+ * - genericDerive attribute macro: AST emission, and no structure recorded by
+ *   name
  */
 
 import { describe, it, expect } from "vitest";
@@ -18,10 +18,6 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import {
-  registerGeneric,
-  getGeneric,
-  registerGenericMeta,
-  getGenericMeta,
   showProduct,
   showSum,
   eqProduct,
@@ -85,94 +81,6 @@ const hashString = {
     return h >>> 0;
   },
 };
-
-// ---------------------------------------------------------------------------
-// registerGeneric / getGeneric
-// ---------------------------------------------------------------------------
-
-describe("registerGeneric / getGeneric", () => {
-  it("registers and retrieves a Generic instance", () => {
-    type Foo = { a: number };
-    const inst = { to: (v: Foo) => v, from: (v: Foo) => v };
-    registerGeneric<Foo, Foo>("TestFoo_register", inst);
-    const got = getGeneric<Foo, Foo>("TestFoo_register");
-    expect(got).toBe(inst);
-  });
-
-  it("returns undefined for unknown type name", () => {
-    expect(getGeneric("NoSuchType_xxxx_unique")).toBeUndefined();
-  });
-
-  it("overwrites an existing registration", () => {
-    const inst1 = { to: (v: number) => v, from: (v: number) => v };
-    const inst2 = { to: (v: number) => v + 0, from: (v: number) => v + 0 };
-    registerGeneric("TestOverwrite", inst1);
-    registerGeneric("TestOverwrite", inst2);
-    expect(getGeneric("TestOverwrite")).toBe(inst2);
-  });
-
-  it("pre-registers primitive identity instances", () => {
-    // From generic.ts module init: number/string/boolean are registered.
-    const gNum = getGeneric<number, number>("number");
-    const gStr = getGeneric<string, string>("string");
-    const gBool = getGeneric<boolean, boolean>("boolean");
-    expect(gNum).toBeDefined();
-    expect(gStr).toBeDefined();
-    expect(gBool).toBeDefined();
-    expect(gNum!.to(42)).toBe(42);
-    expect(gStr!.from("hi")).toBe("hi");
-    expect(gBool!.to(true)).toBe(true);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// registerGenericMeta / getGenericMeta
-// ---------------------------------------------------------------------------
-
-describe("registerGenericMeta / getGenericMeta", () => {
-  it("registers and retrieves product meta", () => {
-    registerGenericMeta("MetaProduct", {
-      kind: "product",
-      fieldNames: ["x", "y"],
-      fieldTypes: ["number", "number"],
-    });
-    const meta = getGenericMeta("MetaProduct");
-    expect(meta).toBeDefined();
-    expect(meta!.kind).toBe("product");
-    expect(meta!.fieldNames).toEqual(["x", "y"]);
-    expect(meta!.fieldTypes).toEqual(["number", "number"]);
-  });
-
-  it("registers and retrieves sum meta", () => {
-    registerGenericMeta("MetaSum", {
-      kind: "sum",
-      discriminant: "kind",
-      variants: [
-        { tag: "a", typeName: "VA" },
-        { tag: "b", typeName: "VB" },
-      ],
-    });
-    const meta = getGenericMeta("MetaSum");
-    expect(meta!.kind).toBe("sum");
-    expect(meta!.discriminant).toBe("kind");
-    expect(meta!.variants).toHaveLength(2);
-    expect(meta!.variants![0].tag).toBe("a");
-  });
-
-  it("returns undefined for unknown type", () => {
-    expect(getGenericMeta("NoMeta_xxxx_unique")).toBeUndefined();
-  });
-
-  it("overwrites existing meta", () => {
-    registerGenericMeta("MetaOverwrite", {
-      kind: "product",
-      fieldNames: ["a"],
-      fieldTypes: ["number"],
-    });
-    registerGenericMeta("MetaOverwrite", { kind: "primitive" });
-    expect(getGenericMeta("MetaOverwrite")!.kind).toBe("primitive");
-  });
-});
 
 // ---------------------------------------------------------------------------
 // showProduct
@@ -369,15 +277,14 @@ describe("hashProduct", () => {
 
 describe("deriveShowViaGeneric / deriveEqViaGeneric", () => {
   type Pt = { fields: readonly [number, string]; _tag: "Product"; names: readonly ["x", "n"] };
+  const inst: { to: (v: Pt) => Pt; from: (r: Pt) => Pt } = {
+    to: (v) => v,
+    from: (r) => r,
+  };
 
   it("deriveShowViaGeneric renders typeName(field = value, ...)", () => {
-    const inst: { to: (v: Pt) => Pt; from: (r: Pt) => Pt } = {
-      to: (v) => v,
-      from: (r) => r,
-    };
-    registerGeneric<Pt, Pt>("DerivePoint", inst);
-
     const show = deriveShowViaGeneric<Pt>(
+      inst,
       "DerivePoint",
       [{ show: (a: unknown) => String(a) }, { show: (a: unknown) => `"${String(a)}"` }],
       ["x", "n"]
@@ -387,17 +294,14 @@ describe("deriveShowViaGeneric / deriveEqViaGeneric", () => {
     expect(show.show(val)).toBe('DerivePoint(x = 1, n = "a")');
   });
 
-  it("deriveShowViaGeneric throws when no Generic instance is registered", () => {
-    expect(() => deriveShowViaGeneric("NoSuchDeriveType_xxx", [], [])).toThrow(
-      /No Generic instance for NoSuchDeriveType_xxx/
-    );
+  it("deriveShowViaGeneric throws when no Generic instance is given", () => {
+    expect(() =>
+      deriveShowViaGeneric(undefined as unknown as typeof inst, "Missing", [], [])
+    ).toThrow(/No Generic instance given for Missing/);
   });
 
   it("deriveEqViaGeneric returns true for equal values", () => {
-    const inst = { to: (v: Pt) => v, from: (r: Pt) => r };
-    registerGeneric<Pt, Pt>("DeriveEqPoint", inst);
-
-    const eq = deriveEqViaGeneric<Pt>("DeriveEqPoint", [
+    const eq = deriveEqViaGeneric<Pt>(inst, [
       { eq: (a: unknown, b: unknown) => a === b },
       { eq: (a: unknown, b: unknown) => a === b },
     ]);
@@ -408,10 +312,7 @@ describe("deriveShowViaGeneric / deriveEqViaGeneric", () => {
   });
 
   it("deriveEqViaGeneric returns false when a field differs", () => {
-    const inst = { to: (v: Pt) => v, from: (r: Pt) => r };
-    registerGeneric<Pt, Pt>("DeriveEqPoint2", inst);
-
-    const eq = deriveEqViaGeneric<Pt>("DeriveEqPoint2", [
+    const eq = deriveEqViaGeneric<Pt>(inst, [
       { eq: (a: unknown, b: unknown) => a === b },
       { eq: (a: unknown, b: unknown) => a === b },
     ]);
@@ -421,9 +322,22 @@ describe("deriveShowViaGeneric / deriveEqViaGeneric", () => {
     expect(eq.eq(a, b)).toBe(false);
   });
 
-  it("deriveEqViaGeneric throws when no Generic instance is registered", () => {
-    expect(() => deriveEqViaGeneric("NoSuchEqType_xxx", [])).toThrow(
-      /No Generic instance for NoSuchEqType_xxx/
+  it("each helper uses the instance it is given (two instances for one type name)", () => {
+    type P = { x: number };
+    // Two unrelated `P`s' instances: one normalises x, one doesn't. Nothing
+    // is keyed by the name "P", so each helper sees only its own.
+    const genA = { to: (v: P) => ({ x: Math.round(v.x) }), from: (r: P) => r };
+    const genB = { to: (v: P) => v, from: (r: P) => r };
+    const eqField = [{ eq: (a: unknown, b: unknown) => a === b }];
+    const eqA = deriveEqViaGeneric<P>(genA, eqField, ["x"]);
+    const eqB = deriveEqViaGeneric<P>(genB, eqField, ["x"]);
+    expect(eqA.eq({ x: 1.1 }, { x: 0.9 })).toBe(true);
+    expect(eqB.eq({ x: 1.1 }, { x: 0.9 })).toBe(false);
+  });
+
+  it("deriveEqViaGeneric throws when no Generic instance is given", () => {
+    expect(() => deriveEqViaGeneric(undefined as unknown as typeof inst, [])).toThrow(
+      /No Generic instance given/
     );
   });
 });
@@ -514,9 +428,8 @@ describe("genericDerive attribute macro", () => {
       (sf) => sf.statements.find(ts.isInterfaceDeclaration)!
     );
 
-    // original interface + const decl. registerGeneric/registerGenericMeta are
-    // NOT emitted: they were emitted without an import (ReferenceError at load)
-    // and live in the compiler-loading macro package.
+    // original interface + const decl. No registration call is emitted: the
+    // instance is a value the file exports and others import.
     expect(nodes).toHaveLength(2);
     expect(ts.isInterfaceDeclaration(nodes[0])).toBe(true);
 
@@ -524,18 +437,6 @@ describe("genericDerive attribute macro", () => {
     expect(joined).toContain("const genericPoint");
     expect(joined).not.toContain("registerGenericMeta(");
     expect(joined).not.toContain("registerGeneric(");
-    expect(getGenericMeta("Point")).toMatchObject({ kind: "product", fieldNames: ["x", "y"] });
-  });
-
-  it("registers product meta at compile time during expansion", () => {
-    runOn(
-      `interface CompTimePoint { a: string; b: boolean; }`,
-      (sf) => sf.statements.find(ts.isInterfaceDeclaration)!
-    );
-    const meta = getGenericMeta("CompTimePoint");
-    expect(meta).toBeDefined();
-    expect(meta!.kind).toBe("product");
-    expect(meta!.fieldNames).toEqual(["a", "b"]);
   });
 
   it("expands a discriminated-union type alias as a sum type", () => {
@@ -552,12 +453,6 @@ type Shape = Circle | Square;
     const joined = generated.join("\n");
     expect(joined).toContain("const genericShape");
     expect(joined).not.toContain("registerGeneric(");
-
-    const meta = getGenericMeta("Shape");
-    expect(meta).toBeDefined();
-    expect(meta!.kind).toBe("sum");
-    expect(meta!.discriminant).toBe("kind");
-    expect(meta!.variants?.map((v) => v.tag).sort()).toEqual(["circle", "square"]);
   });
 
   it("expands a class declaration as a product", () => {
@@ -566,7 +461,6 @@ type Shape = Circle | Square;
     const joined = generated.join("\n");
     expect(joined).not.toContain("registerGeneric(");
     expect(joined).toContain("const genericPair");
-    expect(getGenericMeta("Pair")).toMatchObject({ kind: "product" });
   });
 
   it("emits an identity to/from arrow expression in the const declaration", () => {

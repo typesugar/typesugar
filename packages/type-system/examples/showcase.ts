@@ -59,8 +59,6 @@ import {
   Email,
 
   // Subtyping coercions
-  declareSubtyping,
-  isSubtype,
   widen,
 
   // Newtype
@@ -85,9 +83,10 @@ import {
   type Async,
   type HasEffect,
   type CombineEffects,
-  effectRegistry,
+  getEffectAnnotation,
   registerPure,
   registerEffect,
+  checkEffectCall,
 
   // Vec
   Vec,
@@ -405,17 +404,27 @@ console.log("8. Vec: length-indexed vectors with type-level arithmetic");
 // 9. EFFECT SYSTEM ANNOTATIONS - Compile-Time Side-Effect Tracking
 // ============================================================================
 
-// Register pure and effectful functions for compile-time checking
-registerPure("add");
-registerEffect("writeFile", ["io"]);
-registerEffect("fetchData", ["io", "async"]);
+// Runtime annotations, keyed by the function value (not its name)
+function add(a: number, b: number): number {
+  return a + b;
+}
+function writeFile(_path: string): void {}
+async function fetchData(_url: string): Promise<string> {
+  return "";
+}
+registerPure(add);
+registerEffect(writeFile, ["io"]);
+registerEffect(fetchData, ["io", "async"]);
 
 // Query effect annotations
-const addEffects = effectRegistry.get("add");
-assert(addEffects !== undefined);
+const addEffects = getEffectAnnotation(add);
+assert(addEffects?.pure === true);
 
-const writeEffects = effectRegistry.get("writeFile");
-assert(writeEffects !== undefined);
+const writeEffects = getEffectAnnotation(writeFile);
+assert(writeEffects?.effects.has("io") === true);
+
+// A pure function may not call an effectful one
+assert(checkEffectCall(add, writeFile) !== undefined);
 
 // Type-level effect tracking
 type PureEffect = Pure<number>;
@@ -432,17 +441,12 @@ console.log("9. Effect annotations: @pure, @effect('io'), compile-time tracking"
 // 10. SUBTYPING COERCIONS - Safe Widening Between Refined Types
 // ============================================================================
 
-// Declare that Positive is a subtype of NonNegative
-declareSubtyping({
-  from: "Positive",
-  to: "NonNegative",
-  proof: "positive_implies_nonneg",
-  description: "x > 0 implies x >= 0",
-});
-
-// Check subtyping relationships
-assert(isSubtype("Positive", "NonNegative") === true);
-assert(isSubtype("NonNegative", "Positive") === false);
+// Positive's declaration says it is a subtype of NonNegative:
+//   /** @refinement $ > 0 && Number.isFinite($)
+//    *  @widens NonNegative, NonZero, Finite, ValidDivisor */
+//   export type Positive = Refined<number, "Positive">;
+// The contracts prover reads that @widens tag through the type checker, so a
+// `Positive` parameter also gives it NonNegative's facts.
 
 // Safely widen a Positive to NonNegative
 const pos: Positive = Positive.refine(5);

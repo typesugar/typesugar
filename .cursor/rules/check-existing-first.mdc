@@ -18,8 +18,8 @@ Before writing new code, search these locations:
 3. **Registries** (search for these names):
    - `typeclassRegistry` — registered typeclasses
    - `instanceRegistry` — typeclass instances
-   - `standaloneExtensionRegistry` — standalone extension methods
-   - `instanceMethodRegistry` — methods registered for specialization
+   - `localExtensionDeclarations` / `findImportedExtensionMatches` — extension methods (per file: its `@extension` declarations and its imports; no registry)
+   - `getInstanceMethodsForDeclaration` — methods cached for specialization, by instance declaration
    - `syntaxRegistry` — operator syntax mappings
 
 ## Commonly-Missed Existing Features

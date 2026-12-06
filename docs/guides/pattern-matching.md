@@ -417,6 +417,44 @@ your own) needs its own instance, and a name with no instance in scope is a type
 declare instances with `@destructure _tag = "Some" -> value` or
 `@destructure ok = true -> value`, or use an object pattern (`{ _tag: "Some", value: v }`).
 
+#### Nested extractors
+
+An extractor's payload can be matched by another extractor. Adjacent arms with the same
+outer extractor share one test, the payload is bound to a const, and the inner patterns are
+matched on it, as you would write it by hand. With neverthrow-style `Ok` / `Err` classes
+(`has value -> value`, `has error -> error`):
+
+```typescript
+match(r) // r: Result<Result<number, string>, string>
+  .case(Ok(Ok(v)))
+  .then(`ok ${v}`)
+  .case(Ok(Err(e)))
+  .then(`inner ${e}`)
+  .case(Err(e))
+  .then(`outer ${e}`);
+
+// Compiles to (inside the IIFE):
+// const _r = r;
+// if ("value" in _r) {
+//   const _value = _r.value;
+//   if ("value" in _value) { const v = _value.value; return `ok ${v}`; }
+//   const e = _value.error;
+//   return `inner ${e}`;
+// }
+// const e = _r.error;
+// return `outer ${e}`;
+```
+
+The last branch at each level has no test when the arms provably cover that level's type
+(here `Result<number, string>` inside, the whole `r` outside), so this match has no
+`throw new MatchError` and no runtime import. The payload's `!= null && typeof === "object"`
+guard is left out only when its type rules out `null` and primitives. Arm order is kept:
+only adjacent arms are grouped, so an arm with a guard, `.or()` or `.as()` between two
+`Ok(...)` arms splits them, and that arm keeps the flat form
+(`"value" in _r && "error" in _r.value`). Extractors with a `not-null` test (`Some(Some(v))`),
+a `self` payload, several payload fields, or a payload matched only by literals keep the
+flat form too.
+
 ---
 
 ## Statement form: `match: switch`
@@ -449,6 +487,13 @@ switch, and the activation import is removed from the output too. `break`, `retu
 `continue`, `throw` and fallthrough mean what they always mean. `break match;` (from a loop
 inside a case, say) leaves the switch: when a case names the label, the output keeps it, in
 every form below.
+
+**Case labels** are literals, constants (`C`, `Dir.Up`) and, below, patterns. A value
+computed at run time (`case twice(m):`, `case m + 1:`) is a compile error, as in Scala:
+bind it to a `const` and write `case c:`, or test it in a guard (`case _ && n === twice(m):`,
+below). A call is a pattern when
+its callee has an extractor (`Some(v)`, `Point(x, y)`); a call to an ordinary function is
+a computed value. `case _:` is an error too: write `default:`.
 
 **`default:`** covers the remaining values and turns the check off, as `.else()` does. A
 `default:` that only `throw`s is a safety net for values outside the type (untyped input),
@@ -495,11 +540,16 @@ switch (geom.type) {
 }
 ```
 
-- The discriminant is the only thing tested. The rest of the pattern **destructures**:
-  `coordinates: [x, y]` reads the first two elements whatever the length, as
-  `const [x, y] = …` does. So a literal below the top level (`{ kind: "a", inner: { tag: "x" } }`)
-  is an error; test it in the case body, or use the fluent `match()`, which tests every
-  sub-pattern.
+- Literals, extractors, type tests and regexes **test**, at any depth:
+  `{ kind: "a", inner: { tag: "x" } }`, `{ kind: "slot", value: Some(v) }`, `Some(0)`. Nested
+  values are read with `?.`, so a missing optional parent fails the case instead of throwing.
+- Object and array shapes with nothing like that inside **destructure**: `coordinates: [x, y]`
+  reads the first two elements whatever the length, as `const [x, y] = …` does. To test the
+  length, end the array with an empty rest, `coordinates: [x, y, ...[]]` ("and nothing
+  after"). The fluent `match()` tests every array's length.
+- A case that tests anything below its discriminant compiles to `switch (true)`, binding one
+  `const` per name; a switch whose cases test only their discriminant keeps the
+  discriminant switch.
 - A field the variant declares optional is read like any other (`undefined` when missing), so
   `case { k: "b", extra }:` covers the `b` variant. The fluent form tests that it is present.
 - Several names, rest and nesting go in one declaration: `case { kind: "rect", w, h, style: { fill } }:`
@@ -509,8 +559,39 @@ switch (geom.type) {
   (one that falls through with no body would never see them).
 - A scrutinee that isn't an identifier or `this` is read once into a `const` first
   (`match: switch (feature.geometry)` → `const _geometry = feature.geometry;`).
-- There are no guards: `case P if cond` isn't valid syntax, and `case P: if (!cond) break;`
-  would leave the switch rather than try the next case. Test the condition in the body.
+
+**Guards** are written `case P && cond:`. When the condition is false the switch tries the
+next case, which `case P: if (!cond) break;` can't do (it leaves the switch). The condition
+can use the names `P` binds:
+
+```typescript
+match: switch (s) {
+  case { kind: "rect", w, h } && w === h:
+    return "square";
+  case { kind: "rect", w, h }:
+    return `rect ${w}x${h}`;
+  case _ && s.kind === "circle" && s.r > 100:
+    return "big circle";
+  case { kind: "circle", r }:
+    return `circle ${r}`;
+}
+```
+
+- A top-level `&&` in a case label is always a guard; the pattern is its left-most operand.
+  `case _ && cond:` has no pattern, only the condition.
+- The guard runs before the case's own bindings, so the names in it are read where they come
+  from: `case { kind: "rect", w, h } && w === h:` becomes `case s.kind === "rect" && s.w === s.h:`.
+  A name the guard rebinds (an arrow's parameter) is left alone. A rest binding (`...rest`)
+  can't be read in a guard.
+- A guarded case covers nothing for exhaustiveness, as `.if()` doesn't in the fluent form.
+- The condition is tested for truthiness, as `.if()` does: one that isn't typed `boolean`
+  (`case { name } && name:`) is compiled as `!!(…)`, since `switch (true)` compares with `===`.
+- A switch with a guard compiles to `switch (true)`; one without keeps the discriminant switch.
+- A guarded case with no statements of its own falls through as usual; its names serve only its
+  guard.
+- With `@typesugar/eslint-plugin`'s processor, `no-constant-binary-expression` isn't reported on a
+  guarded label's pattern (an object literal on the left of `&&`, which the macro reads as a
+  pattern).
 
 **Extractors** work as in the fluent form: `case Some(v):` / `case None:`, `Left`/`Right`,
 `Cons`/`Nil`, `Valid`/`Invalid`, and your own instances. One whose descriptor tests a
@@ -539,8 +620,14 @@ code and `v * 2` would fail strict type-checking.
 
 `case Point(x, y):` works for any constructor with a `Destructure` instance in scope (see
 [Custom Extractors](#custom-extractors)); one without a descriptor has its `extract` called
-once per test. Array patterns at the top level (test a length) and type tests (`String(s)`)
-are fluent-only.
+once per test.
+
+**Type tests and regexes** work at the top level too: `case String(s):` (`typeof`),
+`case Date(d):` or `case Circle(c):` for a class with no `Destructure` instance
+(`instanceof`), binding the narrowed value; `case /^a/:` tests a string. As in the fluent
+form, they don't count toward exhaustiveness, so such a switch needs a `default:`. Array
+patterns at the top level (a length test) are fluent-only: `switch (xs.length)` is the
+switch idiom.
 
 The label without the import is an ordinary JavaScript label on a plain switch, and the
 transformer warns (TS9224). Plain `tsc` accepts the literal form as written (a labelled
@@ -609,7 +696,7 @@ match(o)
 
 Object patterns on a discriminated union (`{ kind: "circle", r }`, compiled to the discriminant switch) have no throw either when every variant has an arm with no guard and nothing left to test (see [Discriminated Union Patterns](#discriminated-union-patterns)). The same goes for an arm that takes every value (`_`, a binding) at the end of a match compiled to an `if` chain, and for the object-handler form `match(value, { ... })` with a handler for every member of a literal union or every variant: its last handler is called with no test.
 
-Extractor arms may match their payload with further extractors or literals. With `has` or `field = value` extractors, `Ok(Ok(v))`, `Ok(Err(e))` and `Err(e)` cover a `Result<Result<number, string>, string>`, so the match needs no `.else()`, and dropping `Ok(Err(e))` is reported as non-exhaustive. Such a match keeps every arm's test and the terminal throw: a nested test (`"value" in _r && "error" in _r.value`) doesn't narrow `_r` for TypeScript, so an untested last arm wouldn't type-check. Payloads under `Some(...)` (a `not-null` extractor) aren't looked through, so `Some(Some(v))` still needs a fallback.
+Extractor arms may match their payload with further extractors or literals. With `has` or `field = value` extractors, `Ok(Ok(v))`, `Ok(Err(e))` and `Err(e)` cover a `Result<Result<number, string>, string>`, so the match needs no `.else()`, and dropping `Ok(Err(e))` is reported as non-exhaustive. It compiles to a decision tree with no throw (see [Nested extractors](#nested-extractors)). Payloads under `Some(...)` (a `not-null` extractor) aren't looked through, so `Some(Some(v))` still needs a fallback.
 
 ---
 
@@ -845,13 +932,14 @@ error: Pattern "pending" can never match type "ok" | "fail"
 
 ### Code Generation Strategies
 
-| Shape                                                                               | Output                                                         |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Scrutinee type is a single literal (see above)                                      | The chosen arm's expression, nothing else                      |
-| Arms that bind nothing, ending in `.else()`, `_` or full coverage, on an identifier | Conditional chain: `x === a ? r1 : x === b ? r2 : r3`, no IIFE |
-| 7+ plain literal arms                                                               | `switch` in an IIFE                                            |
-| Object patterns sharing one literal discriminant property                           | `switch` on the discriminant in an IIFE                        |
-| Anything else                                                                       | `if` chain in an IIFE (scrutinee evaluated once)               |
+| Shape                                                                               | Output                                                                |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Scrutinee type is a single literal (see above)                                      | The chosen arm's expression, nothing else                             |
+| Arms that bind nothing, ending in `.else()`, `_` or full coverage, on an identifier | Conditional chain: `x === a ? r1 : x === b ? r2 : r3`, no IIFE        |
+| 7+ plain literal arms                                                               | `switch` in an IIFE                                                   |
+| Object patterns sharing one literal discriminant property                           | `switch` on the discriminant in an IIFE                               |
+| Extractor arms whose payloads are matched by extractors (`Ok(Ok(v))`)               | Decision tree in an IIFE, see [Nested extractors](#nested-extractors) |
+| Anything else                                                                       | `if` chain in an IIFE (scrutinee evaluated once)                      |
 
 "Arms that bind nothing" are plain literals (`.or()` allowed) and extractors with no bindings (`None`, `Nil`, `Some(_)`), with no guard or `.as()`: `match(o).case(None).then("none").case(Some(_)).then("some")` compiles to `o == null ? "none" : "some"`. An arm that binds a name needs a block for its `const`, so it keeps the IIFE.
 

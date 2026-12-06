@@ -11,13 +11,13 @@
  * - TypeRewriteEntry registration
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
-import { clearTypeRewrites, getTypeRewrite, type TypeRewriteEntry } from "@typesugar/core";
-import { adtAttribute } from "./adt.js";
+import { type TypeRewriteEntry } from "@typesugar/core";
+import { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
 import { createMacroContext } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
@@ -115,7 +115,7 @@ function runAdtMacro(source: string): {
         generatedCode.push(printer.printNode(ts.EmitHint.Unspecified, expandedNodes, sourceFile));
       }
 
-      result = getTypeRewrite(targetTypeAlias!.name.text);
+      result = deriveAdtTypeRewrite(targetTypeAlias!, sourceFile, program.getTypeChecker());
 
       return (sf) => sf;
     };
@@ -183,10 +183,6 @@ type List<A> = Cons<A> | Nil;
 // ---------------------------------------------------------------------------
 
 describe("@adt distinguishability analysis", () => {
-  beforeEach(() => {
-    clearTypeRewrites();
-  });
-
   it("recognizes field-based distinguishability (Either)", () => {
     const source = `
 interface Left<E, A> {
@@ -259,10 +255,6 @@ type State = State1 | State2 | State3;
 // ---------------------------------------------------------------------------
 
 describe("@adt constructor generation", () => {
-  beforeEach(() => {
-    clearTypeRewrites();
-  });
-
   it("generates constructors with _tag when needed", () => {
     const source = `
 interface NotAsked {}
@@ -346,10 +338,6 @@ type RemoteData<E, A> = NotAsked | Loading | Failure<E> | Success<A>;
 // ---------------------------------------------------------------------------
 
 describe("@adt type guard generation", () => {
-  beforeEach(() => {
-    clearTypeRewrites();
-  });
-
   it("generates type guards for each variant", () => {
     const source = `
 interface Left<E, A> {
@@ -428,10 +416,6 @@ type Either<E, A> = Left<E, A> | Right<E, A>;
 // ---------------------------------------------------------------------------
 
 describe("@adt type rewrite registration", () => {
-  beforeEach(() => {
-    clearTypeRewrites();
-  });
-
   it("registers TypeRewriteEntry for the ADT", () => {
     const source = `
 interface Left<E, A> {
@@ -539,10 +523,6 @@ type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number
 // ---------------------------------------------------------------------------
 
 describe("@adt full integration", () => {
-  beforeEach(() => {
-    clearTypeRewrites();
-  });
-
   it("handles full RemoteData example", () => {
     const source = `
 interface NotAsked {}

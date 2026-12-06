@@ -19,8 +19,6 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
-  clearTypeRewrites,
-  standaloneExtensionRegistry,
   scanImportsForScope,
   globalResolutionScope,
 } from "@typesugar/core";
@@ -171,14 +169,10 @@ function printCall(e: ts.Expression): string {
 }
 
 beforeEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 

@@ -9,7 +9,9 @@
  * TypeError at run time).
  *
  * An import is a provider when its first parameter accepts the receiver
- * (`receiverMatchesFirstParam`) and it is one of (PEP-064):
+ * (`receiverMatchesFirstParam`), it can take the rewritten call's argument
+ * count when that is known (the receiver plus the call's arguments,
+ * `acceptsArgumentCount`), and it is one of (PEP-064):
  * - a function named after the method (`import { clamp }` for
  *   `(42).clamp(0, 100)`): its name says it is meant for that call;
  * - a member of an object or namespace imported by a declaration that opts
@@ -49,9 +51,12 @@
 
 import * as ts from "typescript";
 import {
+  acceptsArgumentCount,
+  eraseGenericReturnType,
   isJSDocTagAtLineStart,
   isSyntheticNode,
   receiverMatchesFirstParam,
+  rewrittenArgumentCount,
   type StandaloneExtensionInfo,
 } from "@typesugar/core";
 import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
@@ -83,73 +88,33 @@ export interface ImportedExtensionMatch {
 /**
  * Every import of `env.sourceFile` that provides `methodName` for
  * `receiverType`, in import order (see the module comment for the rules).
+ * `argumentCount` is what the rewrite would pass (`rewrittenArgumentCount`),
+ * or undefined when unknown.
  */
 export function findImportedExtensionMatches(
   env: ExtensionImportEnv,
   methodName: string,
-  receiverType: ts.Type
+  receiverType: ts.Type,
+  argumentCount?: number
 ): ImportedExtensionMatch[] {
   const { checker, sourceFile } = env;
   const matches: ImportedExtensionMatch[] = [];
   if (!sourceFile?.statements) return matches;
 
-  // A receiver's OWN method (e.g. Array.prototype.map) must never be
-  // redirected to an import: an imported typeclass instance like
-  // `parCombinePromise` has a `map(fa, f)` whose first parameter accepts an
-  // array, and `arr.map(f)` was being rewritten to
-  // `parCombinePromise.map(arr, f)`. Nor to a bare imported function named
-  // after the method, when the receiver's own member is callable: the
-  // guide's resolution order puts the native property first, and
-  // `import { match } from "ts-pattern"` (or typesugar's `match` macro) took
-  // over every neverthrow `result.match(onOk, onErr)` in the file
-  // (neverthrow case study F12). A bare function may still stand in for a
-  // member that can't be called: `range.step(5)` → `step(range, 5)` where
-  // `step` is a number field.
-  // A `declare global` extension stub (std's `interface Number { clamp }`)
-  // is not a native method: it exists only so the call type-checks.
-  // The check uses the receiver with `null | undefined` removed: for
-  // `host.directoryExists?.bind(host)` the receiver is `F | undefined`, and a
-  // union only has the properties of ALL its members, so `bind` was "not
-  // native" and the call was offered to every import's `.bind`.
-  let own: ts.Symbol | undefined;
-  try {
-    own = checker.getPropertyOfType(
-      checker.getApparentType(checker.getNonNullableType(receiverType)),
-      methodName
-    );
-  } catch {
-    // getApparentType can throw on an unusual receiver; the type's own
-    // property table is the same question without it (no degradation).
-    own = receiverType.getProperty(methodName);
-  }
-  const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
-  let hasNativeMethod = false;
-  if (own && hasNativeMember) {
-    try {
-      // Callable once `undefined` is removed (an optional method is
-      // `F | undefined` under strictNullChecks), or, for a union of
-      // unrelated function types, when every member is callable: neither
-      // shape has call signatures of its own.
-      const memberType = checker.getNonNullableType(checker.getTypeOfSymbol(own));
-      hasNativeMethod =
-        memberType.getCallSignatures().length > 0 ||
-        (memberType.isUnion() && memberType.types.every((t) => t.getCallSignatures().length > 0));
-    } catch (error) {
-      // Can't tell: treat the member as a method, so the receiver keeps it.
-      hasNativeMethod = true;
-      env.warn(
-        sourceFile,
-        `typesugar could not check whether '.${methodName}' is callable on its receiver ` +
-          `(${error}); no imported '${methodName}' replaces it.`
-      );
-    }
-  }
+  const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
 
   const consider = (ident: ts.Identifier, importSource: string, optedIn: boolean) => {
     let ext: StandaloneExtensionInfo | undefined;
     let target: ts.Symbol | undefined;
     try {
-      ext = checkImportedSymbolForExtension(checker, ident, methodName, receiverType, env.program);
+      ext = checkImportedSymbolForExtension(
+        checker,
+        ident,
+        methodName,
+        receiverType,
+        env.program,
+        argumentCount
+      );
       if (!ext) return;
       if (hasNativeMethod) return;
       if (ext.qualifier !== undefined) {
@@ -202,6 +167,71 @@ export function findImportedExtensionMatches(
     if (clause.name) consider(clause.name, importSource, tagged);
   }
   return matches;
+}
+
+/**
+ * The receiver's own `methodName` member, as the extension decisions see it:
+ * whether it has one (a `declare global` stub doesn't count) and whether that
+ * member is callable. Shared by the import and same-file decisions.
+ */
+function receiverOwnMember(
+  env: ExtensionImportEnv,
+  methodName: string,
+  receiverType: ts.Type
+): { hasNativeMember: boolean; hasNativeMethod: boolean } {
+  // A receiver's OWN method (e.g. Array.prototype.map) must never be
+  // redirected to an import: an imported typeclass instance like
+  // `parCombinePromise` has a `map(fa, f)` whose first parameter accepts an
+  // array, and `arr.map(f)` was being rewritten to
+  // `parCombinePromise.map(arr, f)`. Nor to a bare imported function named
+  // after the method, when the receiver's own member is callable: the
+  // guide's resolution order puts the native property first, and
+  // `import { match } from "ts-pattern"` (or typesugar's `match` macro) took
+  // over every neverthrow `result.match(onOk, onErr)` in the file
+  // (neverthrow case study F12). A bare function may still stand in for a
+  // member that can't be called: `range.step(5)` → `step(range, 5)` where
+  // `step` is a number field.
+  // A `declare global` extension stub (std's `interface Number { clamp }`)
+  // is not a native method: it exists only so the call type-checks.
+  // The check uses the receiver with `null | undefined` removed: for
+  // `host.directoryExists?.bind(host)` the receiver is `F | undefined`, and a
+  // union only has the properties of ALL its members, so `bind` was "not
+  // native" and the call was offered to every import's `.bind`.
+  const { checker, sourceFile } = env;
+  let own: ts.Symbol | undefined;
+  try {
+    own = checker.getPropertyOfType(
+      checker.getApparentType(checker.getNonNullableType(receiverType)),
+      methodName
+    );
+  } catch {
+    // getApparentType can throw on an unusual receiver; the type's own
+    // property table is the same question without it (no degradation).
+    own = receiverType.getProperty(methodName);
+  }
+  const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
+  let hasNativeMethod = false;
+  if (own && hasNativeMember) {
+    try {
+      // Callable once `undefined` is removed (an optional method is
+      // `F | undefined` under strictNullChecks), or, for a union of
+      // unrelated function types, when every member is callable: neither
+      // shape has call signatures of its own.
+      const memberType = checker.getNonNullableType(checker.getTypeOfSymbol(own));
+      hasNativeMethod =
+        memberType.getCallSignatures().length > 0 ||
+        (memberType.isUnion() && memberType.types.every((t) => t.getCallSignatures().length > 0));
+    } catch (error) {
+      // Can't tell: treat the member as a method, so the receiver keeps it.
+      hasNativeMethod = true;
+      env.warn(
+        sourceFile,
+        `typesugar could not check whether '.${methodName}' is callable on its receiver ` +
+          `(${error}); no imported '${methodName}' replaces it.`
+      );
+    }
+  }
+  return { hasNativeMember, hasNativeMethod };
 }
 
 /**
@@ -289,17 +319,23 @@ export function extensionImportUses(
   }
   if (candidates.size === 0) return { asMember, asFunction };
 
-  // Memoized per receiver type and method (as the transformer's
-  // importExtensionCache), and per callee: a chain's links are decided once.
+  // Memoized per receiver type, method and argument count (as the
+  // transformer's importExtensionCache), and per callee: a chain's links are
+  // decided once.
   const matchCache = new Map<ts.Type, Map<string, ImportedExtensionMatch[]>>();
-  const matchesFor = (methodName: string, receiverType: ts.Type) => {
+  const matchesFor = (callee: ts.PropertyAccessExpression, receiverType: ts.Type) => {
+    const methodName = callee.name.text;
+    const argumentCount = ts.isCallExpression(callee.parent)
+      ? rewrittenArgumentCount(callee.parent)
+      : undefined;
+    const key = `${methodName}/${argumentCount ?? "..."}`;
     let byMethod = matchCache.get(receiverType);
     if (!byMethod) matchCache.set(receiverType, (byMethod = new Map()));
-    let found = byMethod.get(methodName);
+    let found = byMethod.get(key);
     if (!found)
       byMethod.set(
-        methodName,
-        (found = findImportedExtensionMatches(env, methodName, receiverType))
+        key,
+        (found = findImportedExtensionMatches(env, methodName, receiverType, argumentCount))
       );
     return found;
   };
@@ -334,7 +370,7 @@ export function extensionImportUses(
     const receiver = receiverTypeOf(callee.expression, depth);
     let decision: Decision = { used: [], returns: undefined };
     if (!(receiver.type.flags & unreliable)) {
-      const matches = matchesFor(callee.name.text, receiver.type);
+      const matches = matchesFor(callee, receiver.type);
       const { match, ambiguous } = chooseExtensionMatch(matches);
       const chosen =
         match && isImportExtensionInScopeAt(checker, callee, match.ext) ? match : undefined;
@@ -344,11 +380,11 @@ export function extensionImportUses(
           : chosen
             ? [chosen]
             : [],
-        returns: chosen ? returnTypeOf(chosen, receiver.type) : undefined,
+        returns: chosen ? returnTypeOf(chosen, receiver.type, callee) : undefined,
       };
     } else if (receiver.unrecoveredCall) {
       decision = {
-        used: matchesFor(callee.name.text, receiver.type).filter((m) =>
+        used: matchesFor(callee, receiver.type).filter((m) =>
           isImportExtensionInScopeAt(checker, callee, m.ext)
         ),
         returns: undefined,
@@ -397,11 +433,24 @@ export function extensionImportUses(
     }
     return { type, unrecoveredCall: false };
   };
-  const returnTypeOf = (m: ImportedExtensionMatch, receiverType: ts.Type): ts.Type | undefined => {
+  const returnTypeOf = (
+    m: ImportedExtensionMatch,
+    receiverType: ts.Type,
+    callee: ts.PropertyAccessExpression
+  ): ts.Type | undefined => {
     const sym = checker.getSymbolAtLocation(m.ident);
     if (!sym) return undefined;
     const valueType = checker.getTypeOfSymbolAtLocation(sym, m.ident);
-    return extensionCallReturnType(checker, m.ident, m.ext, valueType, receiverType);
+    const call = callee.parent;
+    if (!ts.isCallExpression(call)) return undefined;
+    return extensionCallReturnType(
+      checker,
+      m.ident,
+      m.ext,
+      valueType,
+      receiverType,
+      rewrittenArgumentCount(call)
+    );
   };
 
   const visit = (node: ts.Node): void => {
@@ -480,7 +529,12 @@ export function inactiveExtensionImportTags(
  * return type keeps the signature's own type parameters (`Effect<B, E>`),
  * which is still enough to pick the next extension (its first-parameter
  * match treats type parameters as wildcards); a bare type-parameter return
- * (`A`) is not, nor is `any`/`never`. Shared by the rewrite's chain
+ * (`A`) is not, nor is `any`/`never`. Only signatures taking `argumentCount`
+ * arguments (the receiver plus the call's own; any number with a spread
+ * argument) count, and a mapped or
+ * deferred return type over the signature's type parameters is erased to
+ * their constraints (`eraseGenericReturnType`; remeda case study F6).
+ * Shared by the rewrite's chain
  * recovery (transformer-core `inferExtensionCallType`) and
  * {@link extensionImportUses}, so both pick the same overload.
  */
@@ -489,7 +543,8 @@ export function extensionCallReturnType(
   location: ts.Node,
   ext: StandaloneExtensionInfo,
   calleeValueType: ts.Type,
-  receiverType: ts.Type
+  receiverType: ts.Type,
+  argumentCount: number | undefined
 ): ts.Type | undefined {
   let fnType = calleeValueType;
   if (ext.qualifier !== undefined) {
@@ -499,11 +554,15 @@ export function extensionCallReturnType(
   }
   const sigs = fnType
     .getCallSignatures()
-    .filter((sig) => receiverMatchesFirstParam(checker, receiverType, sig, location));
+    .filter(
+      (sig) =>
+        (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
+        receiverMatchesFirstParam(checker, receiverType, sig, location)
+    );
   const sig = sigs.find((x) => !x.getTypeParameters()?.length) ?? sigs[0];
   if (!sig) return undefined;
-  const ret = checker.getReturnTypeOfSignature(sig);
-  if (ret.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Never)) {
+  const ret = eraseGenericReturnType(checker, checker.getReturnTypeOfSignature(sig));
+  if (!ret || ret.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Never)) {
     return undefined;
   }
   return ret;
@@ -588,75 +647,325 @@ function nonImportDeclaredNames(sf: ts.SourceFile): ReadonlySet<string> {
 }
 
 /**
- * Can a call at `location` use the standalone-registry entry `ext`
- * (`@extension` functions and namespaces, `registerExtension(s)`)? The
- * rewrite emits `Q.m(recv)` or `m(recv)` and injects no import, so its
- * callee, the qualifier or the bare function name, must be in scope there
- * and have the member or be callable. And it must be the registered
- * declaration, not whatever has that name: the value in scope is declared
- * at module level of the file that registered the entry (`declaringFile`,
- * when the entry has one), so neither a global `escape` nor a parameter
- * named `clamp` stands in for the registered `@extension` function.
- *
- * A name in scope that is an import binding does not count: an import
- * supplies extensions only through {@link findImportedExtensionMatches}
- * (PEP-064), so an `@extension namespace NumOps` or `registerExtensions`
- * entry doesn't make an untagged `import { NumOps }` a provider, and an
- * imported function goes through the import rules too. The scope query
- * includes `Alias` for this: an import binding is an alias symbol, which a
- * plain `Value` query leaves out (it then found an outer or global value of
- * the same name instead).
- *
- * Shared by the rewrite and the ExtensionMethodCall suppression rule, so
- * they agree. Checker failures propagate to the caller, which warns.
+ * A declaration of a file that supplies extension methods in that same file:
+ * a module-level function (or function-valued `const`) or namespace marked
+ * `@extension` (decorator or line-start JSDoc tag). Found from the file as
+ * written, see {@link localExtensionDeclarations}.
  */
-export function isRegistryExtensionCalleeBound(
-  checker: ts.TypeChecker,
-  location: ts.Node,
-  ext: StandaloneExtensionInfo & { declaringFile?: string }
-): boolean {
-  const rootName = ext.qualifier ?? ext.methodName;
-  const sym = checker
-    .getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .find((s) => s.getName() === rootName);
-  if (!sym || sym.flags & ts.SymbolFlags.Alias) return false;
-  const declaringFile = ext.declaringFile;
-  if (
-    declaringFile !== undefined &&
-    !sym.declarations?.some(
-      (d) => sameFileName(d.getSourceFile().fileName, declaringFile) && isModuleLevelDeclaration(d)
-    )
-  ) {
-    return false;
-  }
-  const type = checker.getTypeOfSymbolAtLocation(sym, location);
-  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return true;
-  return ext.qualifier !== undefined
-    ? type.getProperty(ext.methodName) !== undefined
-    : type.getCallSignatures().length > 0;
+export interface LocalExtensionDeclaration {
+  /**
+   * The declaration (a FunctionDeclaration, VariableDeclaration or
+   * ModuleDeclaration); unset for a `registerExtension(s)` argument, whose
+   * declaration is what the checker resolves `name` to.
+   */
+  declaration?: ts.Declaration;
+  /** The declaration's name, or the identifier a `registerExtension(s)` call passes. */
+  name: ts.Identifier;
+  /** An object or namespace whose members are the extensions (`NumOps.clamp(n)` for `n.clamp()`). */
+  isObject: boolean;
+  /**
+   * For an `@extension` namespace: the names of its exported functions.
+   * Unset when not known from the syntax (a `registerExtensions` argument).
+   */
+  members?: ReadonlySet<string>;
+  /** The callee of the `registerExtension(s)` call that named it, if that is how. */
+  registeredBy?: ts.Identifier;
+  /** The export that callee is imported as (`registerExtension` or `registerExtensions`). */
+  registeredAs?: "registerExtension" | "registerExtensions";
+}
+
+const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
+
+/** Is `node` marked `@extension`: a decorator, or a JSDoc tag at a real tag position? */
+function hasExtensionMarker(node: ts.Node): boolean {
+  return (
+    hasExtensionDecorator(node) ||
+    ts.getJSDocTags(node).some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t))
+  );
 }
 
 /**
- * Is `decl` declared at module level (the file's top level, or inside a
- * namespace), where an `@extension` or a `registerExtensions` target is,
- * rather than a parameter or a local of a function body?
+ * The `@extension` declarations of `sf` (PEP-060 D2): its module-level
+ * functions, function-valued `const`s and namespaces marked `@extension`,
+ * at the top level or inside a namespace.
+ *
+ * These are the only extensions a file gets without importing them, and only
+ * in that file: another file gets an extension by importing the function
+ * (or, for an object, by an import carrying the `@extension` tag; PEP-064),
+ * never through a table keyed by the method's name.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): derived from
+ * the declarations as written, which exist before any pass starts, and cached
+ * per SourceFile; nothing is registered while a file is transformed, so the
+ * order files are transformed in doesn't matter.
  */
-function isModuleLevelDeclaration(decl: ts.Node): boolean {
-  for (let n = decl.parent; n; n = n.parent) {
-    if (ts.isSourceFile(n)) return true;
-    if (ts.isFunctionLike(n) || ts.isBlock(n) || ts.isClassLike(n)) return false;
-  }
-  return false;
+export function localExtensionDeclarations(
+  sf: ts.SourceFile
+): readonly LocalExtensionDeclaration[] {
+  const cached = localExtensionCache.get(sf);
+  if (cached) return cached;
+  const found: LocalExtensionDeclaration[] = [];
+  const scan = (statements: readonly ts.Statement[]) => {
+    for (const stmt of statements) {
+      if (ts.isFunctionDeclaration(stmt)) {
+        if (stmt.name && hasExtensionMarker(stmt)) {
+          found.push({ declaration: stmt, name: stmt.name, isObject: false });
+        }
+      } else if (ts.isVariableStatement(stmt)) {
+        const marked = hasExtensionMarker(stmt);
+        for (const decl of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && (marked || hasExtensionMarker(decl))) {
+            found.push({ declaration: decl, name: decl.name, isObject: false });
+          }
+        }
+      } else if (ts.isModuleDeclaration(stmt) && ts.isIdentifier(stmt.name)) {
+        const body = stmt.body;
+        if (!body || !ts.isModuleBlock(body)) continue;
+        if (hasExtensionMarker(stmt)) {
+          const members = new Set<string>();
+          for (const m of body.statements) {
+            if (ts.isFunctionDeclaration(m) && m.name && hasExportModifierFlag(m)) {
+              members.add(m.name.text);
+            }
+          }
+          found.push({ declaration: stmt, name: stmt.name, isObject: true, members });
+        }
+        scan(body.statements);
+      } else if (ts.isExpressionStatement(stmt)) {
+        const reg = legacyRegistrationCall(stmt.expression, registrationImports(sf));
+        if (reg) found.push(reg);
+      }
+    }
+  };
+  scan(sf.statements);
+  localExtensionCache.set(sf, found);
+  return found;
 }
 
-/** Two file names for one file: separators unified, case folded on a case-insensitive host. */
-function sameFileName(a: string, b: string): boolean {
-  const caseSensitive = ts.sys?.useCaseSensitiveFileNames ?? true;
-  const norm = (f: string) => {
-    const unified = f.split("\\").join("/");
-    return caseSensitive ? unified : unified.toLowerCase();
+type RegistrationExport = "registerExtension" | "registerExtensions";
+
+/**
+ * The local names `sf`'s value imports bind to an export named
+ * `registerExtension` / `registerExtensions` (`import { registerExtension as
+ * reg }` gives `reg`), with that export name. Syntax only, a candidate
+ * filter: which module the import really resolves to is checked through the
+ * checker when a call is matched ({@link isTypesugarRegistrationCallee}).
+ */
+function registrationImports(sf: ts.SourceFile): ReadonlyMap<string, RegistrationExport> {
+  const names = new Map<string, RegistrationExport>();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt)) continue;
+    const bindings = stmt.importClause?.namedBindings;
+    if (stmt.importClause?.isTypeOnly || !bindings || !ts.isNamedImports(bindings)) continue;
+    for (const el of bindings.elements) {
+      const exported = (el.propertyName ?? el.name).text;
+      if (
+        !el.isTypeOnly &&
+        (exported === "registerExtension" || exported === "registerExtensions")
+      ) {
+        names.set(el.name.text, exported);
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * `registerExtensions("T", X)` / `registerExtension("T", f)` (deprecated): the
+ * identifier passed, as a same-file provider, when the callee is an import of
+ * an export of that name (renaming allowed). That the import is TYPESUGAR's
+ * export, not another library's function of the same name, is checked by
+ * identity when a call is matched ({@link isTypesugarRegistrationCallee}),
+ * and the argument is resolved through the checker then too. The type-name
+ * string is not used: whether the provider accepts a receiver is decided
+ * from its first parameter's type.
+ */
+function legacyRegistrationCall(
+  expr: ts.Expression,
+  imported: ReadonlyMap<string, RegistrationExport>
+): LocalExtensionDeclaration | undefined {
+  if (!ts.isCallExpression(expr) || !ts.isIdentifier(expr.expression)) return undefined;
+  const exported = imported.get(expr.expression.text);
+  if (!exported) return undefined;
+  const arg = expr.arguments[1];
+  if (!arg || !ts.isIdentifier(arg) || !ts.isStringLiteralLike(expr.arguments[0])) return undefined;
+  return {
+    name: arg,
+    isObject: exported === "registerExtensions",
+    registeredBy: expr.expression,
+    registeredAs: exported,
   };
-  return norm(a) === norm(b);
+}
+
+/** The packages that declare typesugar's runtime stubs (and so its macros' exports). */
+const TYPESUGAR_STUB_PACKAGES: ReadonlySet<string> = new Set(["@typesugar/macros", "typesugar"]);
+
+const packageNameCache = new Map<string, string | undefined>();
+
+/**
+ * The `name` of the package that contains `fileName` (nearest package.json),
+ * cached per directory. Without a file system (the browser playground) the
+ * package is read from the path: the last `node_modules/<pkg>` segment.
+ */
+function packageNameOf(fileName: string): string | undefined {
+  const normalized = fileName.replace(/\\/g, "/");
+  const sys = typeof ts.sys !== "undefined" ? ts.sys : undefined;
+  if (!sys) {
+    const m = [...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/.][^/]*)/g)].pop();
+    return m?.[1];
+  }
+  const seen: string[] = [];
+  let dir = normalized.slice(0, normalized.lastIndexOf("/"));
+  let name: string | undefined;
+  while (dir) {
+    if (packageNameCache.has(dir)) {
+      name = packageNameCache.get(dir);
+      break;
+    }
+    seen.push(dir);
+    const pj = `${dir}/package.json`;
+    if (sys.fileExists(pj)) {
+      try {
+        const parsed = JSON.parse(sys.readFile(pj) ?? "{}") as { name?: unknown };
+        name = typeof parsed.name === "string" ? parsed.name : undefined;
+      } catch {
+        name = undefined;
+      }
+      break;
+    }
+    const parent = dir.slice(0, dir.lastIndexOf("/"));
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (const d of seen) packageNameCache.set(d, name);
+  return name;
+}
+
+/**
+ * Does `callee` (the callee of a `registerExtension(s)` statement) resolve to
+ * typesugar's own export `exported`? By identity: the import binding is
+ * followed through every re-export (`typesugar` re-exports
+ * `@typesugar/macros`'s stubs) to the declaration it denotes, which must be
+ * the export of that name declared in typesugar's own package. Another
+ * library's `registerExtension` is an ordinary function call.
+ */
+export function isTypesugarRegistrationCallee(
+  checker: ts.TypeChecker,
+  callee: ts.Identifier,
+  exported: RegistrationExport
+): boolean {
+  const via = checker.getSymbolAtLocation(callee);
+  if (!via || !(via.flags & ts.SymbolFlags.Alias)) return false;
+  const target = checker.getAliasedSymbol(via);
+  if (target.name !== exported) return false;
+  const decls = target.declarations ?? [];
+  return (
+    decls.length > 0 &&
+    decls.every((d) => {
+      const pkg = packageNameOf(d.getSourceFile().fileName);
+      return pkg !== undefined && TYPESUGAR_STUB_PACKAGES.has(pkg);
+    })
+  );
+}
+
+function hasExportModifierFlag(node: ts.Node): boolean {
+  return (ts.getCombinedModifierFlags(node as ts.Declaration) & ts.ModifierFlags.Export) !== 0;
+}
+
+/** Could a same-file `@extension` declaration of `sf` supply `.methodName()`? A cheap, name-only pre-filter. */
+export function mayHaveLocalExtension(sf: ts.SourceFile, methodName: string): boolean {
+  return localExtensionDeclarations(sf).some((d) => localCandidateFor(d, methodName));
+}
+
+function localCandidateFor(d: LocalExtensionDeclaration, methodName: string): boolean {
+  if (!d.isObject) return d.name.text === methodName;
+  return d.members === undefined || d.members.has(methodName);
+}
+
+export interface LocalExtensionMatch {
+  ext: StandaloneExtensionInfo;
+  /** The `@extension` declaration supplying it. */
+  declaration: LocalExtensionDeclaration;
+}
+
+/**
+ * The same-file `@extension` declarations of `env.sourceFile` that provide
+ * `.methodName()` for `receiverType` at `location`, in declaration order.
+ *
+ * Decided by identity and types, not by the receiver's printed type name: the
+ * function (or namespace member) named after the method must accept the
+ * receiver as its first parameter and take `argumentCount` arguments when
+ * that is known (the same check an imported function gets), and the name the
+ * rewrite will emit must resolve at `location` to that very declaration (a
+ * parameter or local of the same name shadows it). A receiver's own callable
+ * member always wins; a namespace never replaces any own member (the import
+ * rules, {@link findImportedExtensionMatches}).
+ *
+ * `location` must be a node of the program (the call, or the file for a
+ * synthesized call). Checker failures are reported through `env.warn` and the
+ * declaration is skipped.
+ */
+export function findLocalExtensionMatches(
+  env: ExtensionImportEnv,
+  location: ts.Node,
+  methodName: string,
+  receiverType: ts.Type,
+  argumentCount?: number
+): LocalExtensionMatch[] {
+  const candidates = localExtensionDeclarations(env.sourceFile).filter((d) =>
+    localCandidateFor(d, methodName)
+  );
+  if (candidates.length === 0) return [];
+  const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
+  if (hasNativeMethod) return [];
+  const { checker } = env;
+  let inScope: ts.Symbol[] | undefined;
+  const matches: LocalExtensionMatch[] = [];
+  for (const d of candidates) {
+    if (d.isObject && hasNativeMember) continue;
+    try {
+      // The declaration supplying it: as written, or (a `registerExtension(s)`
+      // argument) what the checker resolves the argument to, which must be a
+      // value of this file, not an import binding: an import supplies
+      // extensions only through the import rules (PEP-064).
+      let declaration = d.declaration;
+      if (!declaration) {
+        // Only typesugar's own registerExtension(s), by identity: another
+        // library's function of that name is just a call (PR #119 review).
+        if (
+          !d.registeredBy ||
+          !d.registeredAs ||
+          !isTypesugarRegistrationCallee(checker, d.registeredBy, d.registeredAs)
+        ) {
+          continue;
+        }
+        const sym = checker.getSymbolAtLocation(d.name);
+        if (!sym || sym.flags & ts.SymbolFlags.Alias) continue;
+        declaration = sym.declarations?.find((x) => x.getSourceFile() === env.sourceFile);
+        if (!declaration) continue;
+      }
+      const ext = checkImportedSymbolForExtension(
+        checker,
+        d.name,
+        methodName,
+        receiverType,
+        env.program,
+        argumentCount
+      );
+      if (!ext) continue;
+      inScope ??= checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
+      const bound = inScope.find((s) => s.getName() === d.name.text);
+      if (!bound?.declarations?.includes(declaration)) continue;
+      matches.push({ ext, declaration: d });
+    } catch (error) {
+      env.warn(
+        d.name,
+        `typesugar could not check whether the @extension '${d.name.text}' provides ` +
+          `'.${methodName}()' (${error}); it is not used for that call.`
+      );
+    }
+  }
+  return matches;
 }
 
 /**
@@ -686,23 +995,34 @@ function extensionImportTag(decl: ts.ImportDeclaration): ts.JSDocTag | undefined
 /**
  * Check if an imported identifier provides an extension method: a function
  * named `methodName`, or a member of that name (not a default-lib member or
- * a `declare global` stub), whose first parameter accepts the receiver.
+ * a `declare global` stub), whose first parameter accepts the receiver and
+ * which can take `argumentCount` arguments when that is given.
+ *
+ * The count matters because a generic first parameter accepts almost any
+ * receiver: remeda's one-parameter `isArray<T>(data: ArrayLike<unknown> | T)`
+ * matched `Array.isArray(c)`, which became `isArray(Array, c)` (remeda case
+ * study F9). An import that can't take the call is not a candidate, so the
+ * native method is called.
  */
 export function checkImportedSymbolForExtension(
   typeChecker: ts.TypeChecker,
   ident: ts.Identifier,
   methodName: string,
   receiverType: ts.Type,
-  program?: ts.Program
+  program?: ts.Program,
+  argumentCount?: number
 ): StandaloneExtensionInfo | undefined {
   const symbol = typeChecker.getSymbolAtLocation(ident);
   if (!symbol) return undefined;
 
   const identType = typeChecker.getTypeOfSymbolAtLocation(symbol, ident);
+  const fits = (sig: ts.Signature) =>
+    (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
+    receiverMatchesFirstParam(typeChecker, receiverType, sig, ident);
 
   if (ident.text === methodName) {
     for (const sig of identType.getCallSignatures()) {
-      if (receiverMatchesFirstParam(typeChecker, receiverType, sig, ident)) {
+      if (fits(sig)) {
         return { methodName, forType: "", qualifier: undefined };
       }
     }
@@ -724,7 +1044,7 @@ export function checkImportedSymbolForExtension(
 
   const propType = typeChecker.getTypeOfSymbolAtLocation(prop, ident);
   for (const sig of propType.getCallSignatures()) {
-    if (receiverMatchesFirstParam(typeChecker, receiverType, sig, ident)) {
+    if (fits(sig)) {
       return { methodName, forType: "", qualifier: ident.text };
     }
   }

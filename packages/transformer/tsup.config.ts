@@ -19,7 +19,6 @@ export default defineConfig([
       profiling: "src/profiling.ts",
       "dts-transform": "src/dts-transform.ts",
       "dts-transform-cli": "src/dts-transform-cli.ts",
-      "dts-opaque-discovery": "src/dts-opaque-discovery.ts",
       // Node loader: `register` and `register-hooks` bundle only the light
       // hook plumbing; `node-loader-compile` (the pipeline) is required lazily.
       register: "src/register.ts",

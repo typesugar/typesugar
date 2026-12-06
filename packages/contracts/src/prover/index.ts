@@ -33,13 +33,20 @@
  */
 
 import * as ts from "typescript";
-import type { MacroContext } from "@typesugar/core";
+import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import type { ContractCondition } from "../parser/predicate.js";
-import { type TypeFact, getDecidability, canWiden, getSubtypingRule } from "./type-facts.js";
-import { extractTypeFacts, type ExtractTypeFactsOptions } from "./extract.js";
+import type { TypeFact } from "./type-facts.js";
+import {
+  extractTypeFacts,
+  extractParameterRefinements,
+  type ExtractTypeFactsOptions,
+  type ParameterRefinement,
+} from "./extract.js";
+import { resolveRefinementNamed } from "./refinement-index.js";
+import { parsePredicate, conjuncts, exprKey } from "./expr.js";
 import { tryAlgebraicProof } from "./algebra.js";
 import { tryLinearArithmetic, tryDirectFactMatch } from "./linear.js";
-import { getContractConfig, emitDecidabilityWarning, canProveAtCompileTime } from "../config.js";
+import { getContractConfig, decidabilityWarningFor } from "../config.js";
 import {
   type ProofCertificate,
   type ProofStep,
@@ -210,7 +217,8 @@ function tryProveCompileTime(
   }
 
   // Layer 2: Type-based deduction
-  const facts = extractTypeFacts(ctx, fn, options);
+  const parameters = extractParameterRefinements(ctx, fn, options);
+  const facts = parameters.flatMap((p) => p.facts);
   if (facts.length > 0) {
     const typeProof = tryTypeDeduction(condition.normalized, facts);
     if (typeProof.proven) return typeProof;
@@ -229,14 +237,11 @@ function tryProveCompileTime(
   }
 
   // Layer 5: Prover plugins (sync only)
-  let usedSMT = false;
   for (const plugin of config.proverPlugins) {
     const pluginResult = plugin.prove(condition.normalized, facts);
     // Handle sync results only
     if (pluginResult && !(pluginResult instanceof Promise)) {
       if (pluginResult.proven) {
-        // Track if external prover was used (for decidability warnings)
-        usedSMT = true;
         return {
           proven: true,
           method: "plugin",
@@ -247,69 +252,82 @@ function tryProveCompileTime(
   }
 
   // Proof failed — emit decidability warning if configured
-  emitFallbackWarning(condition, facts, usedSMT);
+  emitFallbackWarning(ctx, condition, parameters);
 
   return { proven: false };
 }
 
 /**
- * Emit a decidability warning when falling back to runtime checks.
- * Extracts brands from the condition and facts to determine if this
- * was expected to be compile-time decidable.
+ * Warn when a refined type's claim fell back to a runtime check.
+ *
+ * What the warning means: a parameter's declared refined type says
+ * `@decidable compile-time`, the failed condition is one of the facts that
+ * type states (one of its predicate's top-level conjuncts, or a fact it gains
+ * through `@widens`), and the prover still could not discharge it, so the
+ * type's claim did not hold up. In practice that is a predicate outside what
+ * the prover reads (an arrow function, a regular expression). A condition
+ * that is merely stronger than the type (`x > 10` on a `Positive`) is an
+ * ordinary runtime check and does not warn, nor does a type that is
+ * `decidable`, `runtime` or `undecidable`, or says nothing.
+ *
+ * At most once per parameter for the condition, attributed to the
+ * parameter's own declared type (never once per widened type), and reported
+ * through the macro context, so it is a real diagnostic: `warnOnFallback:
+ * "error"` reports an error, `"warn"` a warning, `"info"`/`"off"` nothing.
+ * `ignoreBrands` entries are refined type names resolved at the parameter
+ * (through its file's imports) and compared by declaration.
  */
 function emitFallbackWarning(
+  ctx: MacroContext,
   condition: ContractCondition,
-  facts: TypeFact[],
-  usedSMT: boolean
+  parameters: readonly ParameterRefinement[]
 ): void {
-  // Extract brand names from facts (brands are typically Capitalized)
-  const brands = extractBrandsFromFacts(facts);
-
-  for (const brand of brands) {
-    const decidability = getDecidability(brand);
-
-    if (decidability && canProveAtCompileTime(decidability.decidability)) {
-      // Expected compile-time proof but fell back to runtime
-      emitDecidabilityWarning({
-        brand,
-        expectedStrategy: decidability.decidability,
-        actualStrategy: usedSMT ? "smt" : "runtime",
-        reason: usedSMT
-          ? `Used SMT solver for: ${condition.normalized}`
-          : `Could not prove at compile time: ${condition.normalized}`,
-      });
+  const goal = parsePredicate(condition.normalized.trim());
+  const goalKey = goal ? exprKey(goal) : undefined;
+  const config = getContractConfig();
+  for (const p of parameters) {
+    const declared = p.use.refinement;
+    if (declared.decidability !== "compile-time") continue;
+    if (!statesCondition(p.facts, condition.normalized, goalKey)) continue;
+    if (
+      config.decidabilityWarnings.ignoreBrands.some(
+        (name) => resolveRefinementNamed(ctx.program, name, p.parameter) === declared.declaration
+      )
+    ) {
+      continue;
     }
+    const warning = decidabilityWarningFor({
+      brand: declared.name,
+      expectedStrategy: "compile-time",
+      actualStrategy: "runtime",
+      reason: `Could not prove at compile time: ${condition.normalized}`,
+    });
+    if (!warning || (warning.level !== "error" && warning.level !== "warn")) continue;
+    const message =
+      `Refined type ${declared.name} (parameter '${p.name}') is @decidable compile-time, ` +
+      `but the prover could not prove ${condition.normalized}, which the type states; ` +
+      `a runtime check was emitted`;
+    const at = isSyntheticNode(condition.expression) ? p.parameter : condition.expression;
+    if (warning.level === "error") ctx.reportError(at, message);
+    else ctx.reportWarning(at, message);
   }
 }
 
 /**
- * Extract brand names from type facts.
- * Brands are typically PascalCase and correspond to refined type names.
+ * Is the condition one of the facts (a fact's top-level conjunct, or a whole
+ * fact), compared structurally where the prover can parse both and as
+ * printed text where it cannot?
  */
-function extractBrandsFromFacts(facts: TypeFact[]): string[] {
-  const brands: string[] = [];
-  const brandPattern = /^[A-Z][a-zA-Z0-9]*$/;
-
-  for (const fact of facts) {
-    // Extract brand-like names from predicates
-    // e.g., "x > 0" might come from Positive, "x >= 0 && x <= 255" from UInt8
-    const words = fact.predicate.match(/[A-Z][a-zA-Z0-9]*/g);
-    if (words) {
-      for (const word of words) {
-        if (brandPattern.test(word) && !brands.includes(word)) {
-          brands.push(word);
-        }
-      }
-    }
-
-    // Also check if the variable name hints at a brand
-    const varBrand = fact.variable.match(/^([A-Z][a-zA-Z0-9]*)/);
-    if (varBrand && !brands.includes(varBrand[1])) {
-      brands.push(varBrand[1]);
-    }
-  }
-
-  return brands;
+function statesCondition(
+  facts: readonly TypeFact[],
+  normalized: string,
+  goalKey: string | undefined
+): boolean {
+  return facts.some((fact) => {
+    const parsed = parsePredicate(fact.predicate.trim());
+    if (!parsed || goalKey === undefined) return fact.predicate.trim() === normalized.trim();
+    return exprKey(parsed) === goalKey || conjuncts(parsed).some((c) => exprKey(c) === goalKey);
+  });
 }
 
 /**

@@ -16,10 +16,6 @@ import {
   setDiagnosticSuppressionAuditMode,
   getDiagnosticSuppressionAuditLog,
   clearDiagnosticSuppressionAuditLog,
-  registerStandaloneExtensionEntry,
-  standaloneExtensionRegistry,
-  registerTypeRewrite,
-  clearTypeRewrites,
   globalRegistry,
   defineAttributeMacro,
 } from "@typesugar/core";
@@ -30,6 +26,7 @@ import {
   createOperatorOverloadRule,
   createTypeRewriteAssignmentRule,
 } from "@typesugar/macros";
+import { provideTypeRewrite } from "./helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -132,16 +129,12 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
     clearDiagnosticSuppressionRules();
     clearDiagnosticSuppressionAuditLog();
     setDiagnosticSuppressionAuditMode(undefined);
-    standaloneExtensionRegistry.length = 0;
-    clearTypeRewrites();
   });
 
   afterEach(() => {
     clearDiagnosticSuppressionRules();
     clearDiagnosticSuppressionAuditLog();
     setDiagnosticSuppressionAuditMode(undefined);
-    standaloneExtensionRegistry.length = 0;
-    clearTypeRewrites();
   });
 
   describe("rule registration", () => {
@@ -180,15 +173,12 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
   });
 
   describe("extension method suppression in CLI", () => {
-    it("suppresses TS2339 when extension method is registered", () => {
+    it("suppresses TS2339 when the file declares an @extension function", () => {
       registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-      });
 
       const result = simulateCliBuild({
         "/test.ts": `
+          /** @extension */
           declare function clamp(n: number, lo: number, hi: number): number; // the rewrite calls it
           const x = (42).clamp(0, 100);
         `,
@@ -205,7 +195,7 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
       expect(filteredTs2339).toHaveLength(0);
     });
 
-    it("does NOT suppress TS2339 for unregistered methods", () => {
+    it("does NOT suppress TS2339 for undeclared methods", () => {
       registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
 
       const result = simulateCliBuild({
@@ -224,7 +214,7 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
   describe("type rewrite suppression in CLI", () => {
     it("suppresses TS2322 when type rewrite registry entry matches", () => {
       registerDiagnosticSuppressionRule(createTypeRewriteAssignmentRule());
-      registerTypeRewrite({
+      provideTypeRewrite({
         typeName: "Opaque",
         underlyingTypeText: "number",
         matchesUnderlying: (candidate: string) => candidate === "number",
@@ -256,14 +246,10 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
       registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
       registerDiagnosticSuppressionRule(createTypeRewriteAssignmentRule());
 
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-      });
-
       const result = simulateCliBuild({
         "/test.ts": `
           // Extension method — TS2339 suppressed by ExtensionMethodCall rule
+          /** @extension */
           declare function clamp(n: number, lo: number, hi: number): number; // the rewrite calls it
           const x = (42).clamp(0, 100);
         `,
@@ -281,13 +267,10 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
     it("logs suppressed diagnostics when audit mode is enabled", () => {
       setDiagnosticSuppressionAuditMode(true);
       registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-      });
 
       simulateCliBuild({
         "/test.ts": `
+          /** @extension */
           declare function clamp(n: number, lo: number, hi: number): number; // the rewrite calls it
           const x = (42).clamp(0, 100);
         `,
@@ -302,13 +285,10 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
     it("does not log when audit mode is disabled", () => {
       setDiagnosticSuppressionAuditMode(false);
       registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-      });
 
       simulateCliBuild({
         "/test.ts": `
+          /** @extension */
           declare function clamp(n: number, lo: number, hi: number): number; // the rewrite calls it
           const x = (42).clamp(0, 100);
         `,
@@ -326,13 +306,10 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
 
       try {
         registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
-        registerStandaloneExtensionEntry({
-          methodName: "clamp",
-          forType: "number",
-        });
 
         simulateCliBuild({
           "/test.ts": `
+            /** @extension */
             declare function clamp(n: number, lo: number, hi: number): number; // the rewrite calls it
           const x = (42).clamp(0, 100);
           `,

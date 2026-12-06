@@ -193,6 +193,20 @@ export interface MacroContext {
    */
   ensureImport(symbol: string, from: string): ts.Identifier;
 
+  /**
+   * A reference, emitted at `at`, to the binding `name` has in this file's
+   * MODULE scope (a top-level declaration or an import), or undefined when
+   * the module scope binds no such value.
+   *
+   * The bare name when the checker says it means that binding at `at`;
+   * otherwise (a parameter or local of the same name shadows it there, or
+   * `at` is not a parse-tree node) a protected alias: an aliased re-import
+   * for a named/default import, else a module-level `const` alias placed
+   * after the binding's declaration. Hygiene for a macro that resolved a
+   * same-file declaration and must name it at a call site.
+   */
+  referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined;
+
   // -------------------------------------------------------------------------
   // Type Confidence
   // -------------------------------------------------------------------------
@@ -593,11 +607,15 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
   syntaxModule?: string;
 
   /**
-   * The {@link syntaxModule} only activates the label and has nothing to run
-   * (a marker constant). In a file the transformer changed, its side-effect
-   * import (`import "<syntaxModule>";`) is removed from the output, so the
-   * label syntax costs no runtime import. Leave unset for a module with real
-   * runtime content (`@typesugar/std/syntax/do` also provides instances).
+   * The {@link syntaxModule} has nothing the expanded code needs to run. In a
+   * file the transformer changed, its side-effect import (`import
+   * "<syntaxModule>";`) is removed from the output, so the label syntax costs
+   * no runtime import. A module may still export values: an expansion that
+   * calls one imports it by name (`ensureImport`), and that named import
+   * stays (`@typesugar/std/syntax/do` exports std's do-notation instances,
+   * and a static-style `Iterable` comprehension imports `flatMapIterable`).
+   * Leave unset for a module whose loading itself does something the output
+   * relies on (registers a global, patches a prototype).
    */
   erasableSyntaxModule?: boolean;
 
@@ -733,12 +751,16 @@ export interface MacroDiagnostic {
  * Scala 3's `extension (n: Int) def isEven = ...`.
  *
  * The rewrite is simpler: no summon/instance lookup, just a direct call to
- * the registered function.
+ * the function a file imports or declares with `@extension`.
  */
 export interface StandaloneExtensionInfo {
   /** The method name (e.g., "clamp") */
   methodName: string;
-  /** The type this extension is for (e.g., "number", "string", "Array") */
+  /**
+   * A label for the receiver type (e.g., "number"), for messages only; empty
+   * when not known. Never used to decide which receivers an extension serves:
+   * that is the first parameter's type, checked by assignability.
+   */
   forType: string;
   /**
    * How to reference the function at the call site.

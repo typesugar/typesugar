@@ -18,22 +18,11 @@
 import { assert, typeAssert, type Equal, type Extends } from "@typesugar/testing";
 // Note: `Not` type is available but not used in this showcase (only appears in doc comments)
 
-// The service/layer registries and register() are build-time machinery: they
-// live in the macros entry ("@typesugar/effect/macros"), which imports
-// `typescript`, not in the runtime entry.
+// register() and the layer types are build-time machinery: they live in the
+// macros entry ("@typesugar/effect/macros"), which imports `typescript`, not in
+// the runtime entry.
 import {
-  // @service macro
-  // Note: serviceRegistry is exported but not demonstrated here (used internally by @service macro)
-  registerService,
-  getService,
-  type ServiceInfo,
   type ServiceMethodInfo,
-
-  // @layer macro
-  // Note: layerRegistry is exported but not demonstrated here (used internally by @layer macro)
-  registerLayer,
-  getLayer,
-  getLayersForService,
   type LayerInfo,
 
   // resolveLayer macro (demonstrated in comments section 10, requires macro transformer)
@@ -92,74 +81,30 @@ import type { Effect, Chunk, Option, Either, Stream } from "effect";
 import type { Apply } from "@typesugar/type-system";
 
 // ============================================================================
-// 1. SERVICE REGISTRY — Define and Register Effect Services
+// 1. SERVICES AND LAYERS — found from their declarations
 // ============================================================================
 
-// The @service macro generates Context.Tag + accessor functions.
-// At the registry level, services are tracked with their method signatures.
+// @service turns an interface into a Context.Tag class plus a namespace of
+// accessors (`HttpClient.Tag`, `HttpClient.get`). @layer(HttpClient) wraps a
+// const in Layer.succeed / Layer.effect / Layer.scoped on that tag. Nothing is
+// registered by name: resolveLayer<R>() and layerMake<R>() read each @layer
+// decorator from its declaration and match services through the type
+// checker, so a renamed import is the same service and two unrelated
+// `Database` interfaces are two services (requires the macro transformer):
+//
+//   @service interface Database { query(sql: string): Effect.Effect<string> }
+//   @service interface UserRepo { findById(id: string): Effect.Effect<string> }
+//   @layer(Database) const databaseLive = { query: (sql) => Effect.succeed(sql) };
+//   @layer(UserRepo, { requires: [Database] })
+//   const userRepoLive = Effect.gen(function* () {
+//     const db = yield* Database.Tag;
+//     return { findById: (id) => db.query(id) };
+//   });
+//   const appLayer = resolveLayer<UserRepo>(); // userRepoLive fed databaseLive
 
-const httpClientInfo: ServiceInfo = {
-  name: "HttpClient",
-  methods: [
-    {
-      name: "get",
-      params: [{ name: "url", typeString: "string" }],
-      returnType: "Effect<Response, HttpError>",
-    },
-    {
-      name: "post",
-      params: [
-        { name: "url", typeString: "string" },
-        { name: "body", typeString: "unknown" },
-      ],
-      returnType: "Effect<Response, HttpError>",
-    },
-  ],
-  sourceFile: "http-client.ts",
-};
-
-registerService(httpClientInfo);
-const retrieved = getService("HttpClient");
-assert(retrieved !== undefined, "Service should be registered");
-assert(retrieved!.name === "HttpClient");
-assert(retrieved!.methods.length === 2);
-assert(retrieved!.methods[0].name === "get");
-
-// Type-level: ServiceInfo shape
-typeAssert<Extends<ServiceInfo, { name: string; methods: ServiceMethodInfo[] }>>();
-
-// ============================================================================
-// 2. LAYER REGISTRY — Define and Compose Effect Layers
-// ============================================================================
-
-// The @layer macro generates Layer.succeed or Layer.effect for services.
-// Layers can declare dependencies on other services.
-
-const dbLayerInfo: LayerInfo = {
-  name: "databaseLive",
-  provides: "Database",
-  requires: [],
-  sourceFile: "showcase.ts",
-  layerType: "succeed",
-};
-
-const userRepoLayerInfo: LayerInfo = {
-  name: "userRepoLive",
-  provides: "UserRepo",
-  requires: ["Database"],
-  sourceFile: "showcase.ts",
-  layerType: "effect",
-};
-
-registerLayer(dbLayerInfo);
-registerLayer(userRepoLayerInfo);
-
-assert(getLayer("databaseLive") !== undefined, "DB layer should be registered");
-assert(getLayer("userRepoLive") !== undefined, "UserRepo layer should be registered");
-
-const userRepoLayers = getLayersForService("UserRepo");
-assert(userRepoLayers.length === 1);
-assert(userRepoLayers[0].requires.includes("Database"));
+// Type-level: the shapes the macros work with
+typeAssert<Extends<ServiceMethodInfo, { name: string; returnType: string }>>();
+typeAssert<Extends<LayerInfo, { name: string; provides: string; requires: string[] }>>();
 
 // ============================================================================
 // 3. HKT TYPES — Type-Level Functions for Effect Types

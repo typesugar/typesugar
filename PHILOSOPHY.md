@@ -527,19 +527,19 @@ import { capitalize } from "./string-utils";
 
 Within the defining file, you call the function directly. The extension syntax is for consumers.
 
-### Type rewrites: global after registration
+### Type rewrites: found from the value's type
 
-`@opaque` types register in the `typeRewriteRegistry`, which has no scope gate. Once the `@opaque` macro executes (when the defining file is compiled), the rewrite rules are available to all subsequent files:
+An `@opaque` type's method sugar needs no import and no registration order. When the transformer sees `x.map(f)`, it asks the checker for `x`'s type, follows it to the declaration that made it opaque, and derives the rewrite from that declaration (its `@opaque` tag and the companion functions next to it). Two packages that each declare an `@opaque Option` stay separate, and a file that only receives an `Option` from a function call still gets the rewrite:
 
 ```typescript
-// option.ts — @opaque registers the rewrite
+// option.ts — @opaque declares the rewrite
 /** @opaque A | null */
 interface Option<A> {
   map<B>(f: (a: A) => B): Option<B>; /* ... */
 }
 
-// any-file.ts — rewrite is active
-x.map(f); // Rewrites to map(x, f) if x: Option<A>
+// any-file.ts — no import of Option needed
+x.map(f); // Rewrites to map(x, f) if x's type is option.ts's Option
 ```
 
 There's one special scope: **transparent scope**. Inside the file that defines the `@opaque` type, method rewrites are suppressed — you work with the underlying representation directly. This is Scala 3's opaque type companion semantics. Outside the defining file, the type is opaque and methods are rewritten.

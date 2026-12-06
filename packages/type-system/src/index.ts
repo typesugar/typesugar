@@ -129,18 +129,10 @@ export {
   NonEmptyArray,
   MaxLength,
   MinLength,
-  // Predicate exports for @typesugar/contracts-refined
-  type RefinementPredicate,
-  REFINEMENT_PREDICATES,
-  // Decidability annotations (Coq-inspired)
+  // Decidability vocabulary (the `@decidable` tag on a refined type)
   type Decidability,
   type ProofStrategy,
-  // Subtyping coercions (Coq-inspired)
-  type SubtypingDeclaration,
-  declareSubtyping,
-  isSubtype,
-  getSubtypingDeclaration,
-  getAllSubtypingDeclarations,
+  // Subtyping coercions (Coq-inspired); the facts are `@widens` tags
   widen,
   widenTo,
 } from "./refined.js";
@@ -231,7 +223,7 @@ export {
   type EffectsOf,
   type HasEffect,
   type CombineEffects,
-  effectRegistry,
+  getEffectAnnotation,
   registerPure,
   registerEffect,
   checkEffectCall,

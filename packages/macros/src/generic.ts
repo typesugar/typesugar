@@ -36,8 +36,7 @@
 
 import * as ts from "typescript";
 import { defineAttributeMacro, defineDeriveMacro, globalRegistry } from "@typesugar/core";
-import { MacroContext, DeriveFieldInfo, DeriveVariantInfo } from "@typesugar/core";
-import { tryExtractSumType } from "./typeclass.js";
+import { MacroContext } from "@typesugar/core";
 
 // ============================================================================
 // Structural Representation Types
@@ -102,17 +101,6 @@ export interface Generic<T, R> {
   to(value: T): R;
   /** Convert from the generic representation back to the original type */
   from(rep: R): T;
-}
-
-// Registry for Generic instances
-const genericRegistry = new Map<string, Generic<unknown, unknown>>();
-
-export function registerGeneric<T, R>(typeName: string, instance: Generic<T, R>): void {
-  genericRegistry.set(typeName, instance as Generic<unknown, unknown>);
-}
-
-export function getGeneric<T, R>(typeName: string): Generic<T, R> | undefined {
-  return genericRegistry.get(typeName) as Generic<T, R> | undefined;
 }
 
 // ============================================================================
@@ -242,15 +230,6 @@ export function hashProduct<Fields extends readonly Field<string, unknown>[]>(fi
 }
 
 // ============================================================================
-// Primitive Generic Instances (for recursion base cases)
-// ============================================================================
-
-// Primitives are their own representation — identity to/from
-registerGeneric("number", { to: (n: number) => n, from: (n: number) => n });
-registerGeneric("string", { to: (s: string) => s, from: (s: string) => s });
-registerGeneric("boolean", { to: (b: boolean) => b, from: (b: boolean) => b });
-
-// ============================================================================
 // @derive(Generic) - Auto-derive Generic instance for a type
 // ============================================================================
 
@@ -268,16 +247,6 @@ export interface GenericMeta {
   readonly variants?: Array<{ tag: string; typeName: string }>;
   readonly fieldNames?: string[];
   readonly fieldTypes?: string[];
-}
-
-const genericMetaRegistry = new Map<string, GenericMeta>();
-
-export function getGenericMeta(typeName: string): GenericMeta | undefined {
-  return genericMetaRegistry.get(typeName);
-}
-
-export function registerGenericMeta(typeName: string, meta: GenericMeta): void {
-  genericMetaRegistry.set(typeName, meta);
 }
 
 export const genericDerive = defineAttributeMacro({
@@ -325,23 +294,22 @@ export const genericDeriveMacro = defineDeriveMacro({
   },
 });
 
-/** Shared expansion: the statements that follow the target declaration. */
+/**
+ * Shared expansion: the statements that follow the target declaration.
+ *
+ * Products and sums alike get the zero-cost identity instance. The type's
+ * structure (fields, variants) is not recorded anywhere: derivation reads it
+ * from the declaration through the checker when it needs it
+ * (`auto-derive.ts`'s mirror, cached per program by declaration identity), so
+ * it never depends on whether this file was transformed first, and two
+ * same-named types in different modules can't be confused.
+ */
 function expandGeneric(
   ctx: MacroContext,
   target: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration
 ): ts.Statement[] {
   const typeName = target.name?.text ?? "Anonymous";
-
-  // Check if this is a sum type (discriminated union)
-  if (ts.isTypeAliasDeclaration(target)) {
-    const sumInfo = tryExtractSumType(ctx, target);
-    if (sumInfo) {
-      return expandGenericForSumType(ctx, target, typeName, sumInfo);
-    }
-  }
-
-  // Product type (interface, class, or non-union type alias)
-  return expandGenericForProductType(ctx, target, typeName);
+  return buildGenericInstanceStatements(ctx.factory, typeName).statements;
 }
 
 /**
@@ -349,13 +317,10 @@ function expandGeneric(
  *
  *   const genericPoint = { to: (value: Point): Point => value, from: (rep: Point): Point => rep };
  *
- * The structural metadata is registered at COMPILE time (genericMetaRegistry),
- * which is what derivation consumes. The emitted code intentionally does not
- * call `registerGeneric`/`registerGenericMeta`: those live in
- * `@typesugar/macros` (which loads the TypeScript compiler), the call sites
- * were emitted without an import (ReferenceError at module load), and
- * importing the macro package into user runtime code is not acceptable.
- * Code that wants a runtime registry entry calls `registerGeneric` itself.
+ * Code that wants a `Show`/`Eq` through the representation imports this value
+ * and passes it to `deriveShowViaGeneric`/`deriveEqViaGeneric`: the instance
+ * is a reference the file resolves through its imports, not a name looked up
+ * in a table.
  */
 function buildGenericInstanceStatements(
   factory: ts.NodeFactory,
@@ -397,121 +362,6 @@ function buildGenericInstanceStatements(
   return { statements: [constDecl], instanceName };
 }
 
-/**
- * Expand @derive(Generic) for a product type (interface, class, record).
- * Generates zero-cost identity conversion with metadata registration.
- */
-function expandGenericForProductType(
-  ctx: MacroContext,
-  target: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
-  typeName: string
-): ts.Statement[] {
-  const type = ctx.typeChecker.getTypeAtLocation(target);
-  const properties = ctx.typeChecker.getPropertiesOfType(type);
-
-  const fieldNames: string[] = [];
-  const fieldTypes: string[] = [];
-
-  for (const prop of properties) {
-    fieldNames.push(prop.name);
-    const decls = prop.getDeclarations();
-    if (decls && decls.length > 0) {
-      const propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decls[0]);
-      fieldTypes.push(ctx.typeChecker.typeToString(propType));
-    } else {
-      fieldTypes.push("unknown");
-    }
-  }
-
-  const factory = ctx.factory;
-
-  const { statements } = buildGenericInstanceStatements(factory, typeName);
-
-  // Also register metadata at compile time for immediate use
-  genericMetaRegistry.set(typeName, {
-    kind: "product",
-    fieldNames,
-    fieldTypes,
-  });
-
-  return statements;
-}
-
-/**
- * Expand @derive(Generic) for a sum type (discriminated union).
- * Generates zero-cost identity conversion - native union stays native.
- */
-function expandGenericForSumType(
-  ctx: MacroContext,
-  target: ts.TypeAliasDeclaration,
-  typeName: string,
-  sumInfo: {
-    discriminant: string;
-    variants: Array<{ tag: string; typeName: string }>;
-  }
-): ts.Statement[] {
-  // Get variant field information for each variant
-  const variantMeta: Array<{
-    tag: string;
-    typeName: string;
-    fieldNames: string[];
-    fieldTypes: string[];
-  }> = [];
-
-  if (ts.isUnionTypeNode(target.type)) {
-    for (const member of target.type.types) {
-      if (!ts.isTypeReferenceNode(member)) continue;
-
-      const variantTypeName = member.typeName.getText();
-      const variantInfo = sumInfo.variants.find((v) => v.typeName === variantTypeName);
-      if (!variantInfo) continue;
-
-      const memberType = ctx.typeChecker.getTypeFromTypeNode(member);
-      const fieldNames: string[] = [];
-      const fieldTypes: string[] = [];
-
-      try {
-        const props = ctx.typeChecker.getPropertiesOfType(memberType);
-        for (const prop of props) {
-          // Skip the discriminant field
-          if (prop.name === sumInfo.discriminant) continue;
-
-          fieldNames.push(prop.name);
-          const decls = prop.getDeclarations();
-          if (decls && decls.length > 0) {
-            const propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decls[0]);
-            fieldTypes.push(ctx.typeChecker.typeToString(propType));
-          } else {
-            fieldTypes.push("unknown");
-          }
-        }
-      } catch {
-        // Skip if we can't get properties
-      }
-
-      variantMeta.push({
-        tag: variantInfo.tag,
-        typeName: variantTypeName,
-        fieldNames,
-        fieldTypes,
-      });
-    }
-  }
-
-  const factory = ctx.factory;
-
-  const { statements } = buildGenericInstanceStatements(factory, typeName);
-
-  // Also register metadata at compile time for immediate use
-  genericMetaRegistry.set(typeName, {
-    kind: "sum",
-    discriminant: sumInfo.discriminant,
-    variants: sumInfo.variants,
-  });
-
-  return statements;
-}
-
 // ============================================================================
 // Generic-based Show/Eq/etc derivation
 // ============================================================================
@@ -545,20 +395,23 @@ function repField(rep: unknown, i: number, name: string | undefined): unknown {
  * Create a Show instance for any type with a Generic instance.
  *
  * This is the "derive once" pattern - one function works for all types!
+ * `generic` is the type's instance itself (e.g. the `genericPoint` that
+ * `@derive(Generic)` generates), passed by reference; `typeName` only labels
+ * the output.
  */
 export function deriveShowViaGeneric<T>(
+  generic: Generic<T, unknown>,
   typeName: string,
   fieldShows: { show: (a: unknown) => string }[],
   fieldNames: string[]
 ): { show: (a: T) => string } {
-  const gen = getGeneric<T, unknown>(typeName);
-  if (!gen) {
-    throw new Error(`No Generic instance for ${typeName}`);
+  if (!generic) {
+    throw new Error(`No Generic instance given for ${typeName}`);
   }
 
   return {
     show: (a: T): string => {
-      const rep = gen.to(a);
+      const rep = generic.to(a);
       const parts = fieldNames.map(
         (name, i) => `${name} = ${fieldShows[i].show(repField(rep, i, name))}`
       );
@@ -570,27 +423,26 @@ export function deriveShowViaGeneric<T>(
 /**
  * Create an Eq instance for any type with a Generic instance.
  *
- * For an identity (non-`Product`) representation the field names come from
- * `fieldNames`, else from the compile-time Generic metadata for `typeName`.
+ * `generic` is the type's instance itself, passed by reference. For an
+ * identity (non-`Product`) representation the fields are read by
+ * `fieldNames`; a `Product` representation is read by position.
  */
 export function deriveEqViaGeneric<T>(
-  typeName: string,
+  generic: Generic<T, unknown>,
   fieldEqs: { eq: (a: unknown, b: unknown) => boolean }[],
   fieldNames?: string[]
 ): { eq: (a: T, b: T) => boolean } {
-  const gen = getGeneric<T, unknown>(typeName);
-  if (!gen) {
-    throw new Error(`No Generic instance for ${typeName}`);
+  if (!generic) {
+    throw new Error("No Generic instance given");
   }
-  const names = () => fieldNames ?? genericMetaRegistry.get(typeName)?.fieldNames;
 
   return {
     eq: (a: T, b: T): boolean => {
-      const repA = gen.to(a);
-      const repB = gen.to(b);
-      const n = names();
+      const repA = generic.to(a);
+      const repB = generic.to(b);
       for (let i = 0; i < fieldEqs.length; i++) {
-        if (!fieldEqs[i].eq(repField(repA, i, n?.[i]), repField(repB, i, n?.[i]))) {
+        const name = fieldNames?.[i];
+        if (!fieldEqs[i].eq(repField(repA, i, name), repField(repB, i, name))) {
           return false;
         }
       }

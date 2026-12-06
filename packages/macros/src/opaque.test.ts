@@ -9,13 +9,13 @@
  * - TypeRewriteEntry registration
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
-import { clearTypeRewrites, getTypeRewrite, type TypeRewriteEntry } from "@typesugar/core";
-import { opaqueAttribute, resolveSourceModule } from "./opaque.js";
+import { type TypeRewriteEntry, registerTypeRewriteProvider } from "@typesugar/core";
+import { opaqueAttribute, deriveOpaqueInterfaceRewrite } from "./opaque.js";
 import { createMacroContext } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
@@ -106,7 +106,7 @@ function runOpaqueMacro(source: string): TypeRewriteEntry | undefined {
       const dummyDecorator = ts.factory.createDecorator(ts.factory.createIdentifier("opaque"));
 
       opaqueAttribute.expand(ctx, dummyDecorator, targetInterface!, []);
-      result = getTypeRewrite(targetInterface!.name.text);
+      result = deriveOpaqueInterfaceRewrite(targetInterface!, sourceFile, program.getTypeChecker());
 
       return (sf) => sf;
     };
@@ -213,10 +213,6 @@ export interface Meters {
 // ---------------------------------------------------------------------------
 
 describe("@opaque macro — registry population", () => {
-  beforeEach(() => {
-    clearTypeRewrites();
-  });
-
   it("registers a TypeRewriteEntry for Option<A>", () => {
     const source = `
 /** @opaque A | null */
@@ -541,38 +537,95 @@ export const API_KEY: Score = 999 as unknown as Score;
 });
 
 // ---------------------------------------------------------------------------
-// resolveSourceModule tests
+// sourceModule is the declaring file, never a specifier guessed from its path
 // ---------------------------------------------------------------------------
 
-describe("resolveSourceModule", () => {
-  it("converts monorepo package paths to @typesugar/ specifiers", () => {
-    const sf = createSourceFile("", "/home/user/src/typesugar/packages/fp/src/data/option.ts");
-    expect(resolveSourceModule(sf)).toBe("@typesugar/fp/data/option");
+describe("sourceModule", () => {
+  it("is the declaring file's path, even in a packages/<x>/src layout (PR #116 review)", () => {
+    // A user monorepo's packages/app/src/opt.ts is not "@typesugar/app/opt":
+    // the transformer resolves each consumer's specifier for this file.
+    const entry = runOpaqueMacro(`
+/** @opaque A | null */
+export interface Opt<A> { map<B>(f: (a: A) => B): Opt<B>; }
+export function map<A, B>(o: Opt<A>, f: (a: A) => B): Opt<B> { return null as any; }
+`);
+    expect(entry!.sourceModule).toBe(entry!.declarationFile);
+    expect(entry!.sourceModule).not.toMatch(/^@typesugar\//);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A declaration the index has no entry for is reported, not skipped silently
+// ---------------------------------------------------------------------------
+
+describe("@opaque declaration missing from the type-rewrite index", () => {
+  function expandWithProvider(
+    source: string,
+    derive: (d: ts.Node, program: ts.Program) => TypeRewriteEntry | undefined
+  ): string[] {
+    const { program, sourceFile, cleanup } = createProgramFromSource(source);
+    const unregister = registerTypeRewriteProvider({ name: "test", derive });
+    try {
+      const target = sourceFile.statements.find(ts.isInterfaceDeclaration)!;
+      let messages: string[] = [];
+      ts.transform(sourceFile, [
+        (transformContext) => {
+          const ctx = createMacroContext(program, sourceFile, transformContext);
+          opaqueAttribute.expand(
+            ctx,
+            ts.factory.createDecorator(ts.factory.createIdentifier("opaque")),
+            target,
+            []
+          );
+          messages = ctx.getDiagnostics().map((d) => d.message);
+          return (sf) => sf;
+        },
+      ]);
+      return messages;
+    } finally {
+      unregister();
+      cleanup();
+    }
+  }
+  const SOURCE = `
+/** @opaque A | null */
+export interface Opt<A> { map<B>(f: (a: A) => B): Opt<B>; }
+export function map<A, B>(o: Opt<A>, f: (a: A) => B): Opt<B> { return null as any; }
+`;
+
+  it("warns when providers are registered but none indexed the declaration", () => {
+    const messages = expandWithProvider(SOURCE, () => undefined);
+    expect(messages.some((m) => /'Opt' was not indexed/.test(m))).toBe(true);
   });
 
-  it("handles nested paths within src/", () => {
-    const sf = createSourceFile("", "/workspace/packages/core/src/utils/deep/helper.ts");
-    expect(resolveSourceModule(sf)).toBe("@typesugar/core/utils/deep/helper");
+  it("is silent when the declaration is indexed", () => {
+    const messages = expandWithProvider(SOURCE, (d, program) =>
+      ts.isInterfaceDeclaration(d)
+        ? deriveOpaqueInterfaceRewrite(d, d.getSourceFile(), program.getTypeChecker())
+        : undefined
+    );
+    expect(messages).toEqual([]);
   });
+});
 
-  it("strips file extensions", () => {
-    const sf = createSourceFile("", "/workspace/packages/strings/src/index.ts");
-    expect(resolveSourceModule(sf)).toBe("@typesugar/strings/index");
-  });
+// ---------------------------------------------------------------------------
+// Companions exported through an export list
+// ---------------------------------------------------------------------------
 
-  it("handles .tsx extensions", () => {
-    const sf = createSourceFile("", "/workspace/packages/ui/src/components/button.tsx");
-    expect(resolveSourceModule(sf)).toBe("@typesugar/ui/components/button");
-  });
-
-  it("falls back to raw path for non-package files", () => {
-    const sf = createSourceFile("", "/tmp/test-file.ts");
-    expect(resolveSourceModule(sf)).toBe("/tmp/test-file.ts");
-  });
-
-  it("handles Windows-style backslash paths", () => {
-    const sf = createSourceFile("", "C:\\Users\\dev\\packages\\fp\\src\\data\\option.ts");
-    expect(resolveSourceModule(sf)).toBe("@typesugar/fp/data/option");
+describe("companions exported through an export list", () => {
+  it("finds methods and constructors exported by `export { ... }`, under the exported name", () => {
+    const entry = runOpaqueMacro(`
+/** @opaque A | null */
+export interface Opt<A> { map<B>(f: (a: A) => B): Opt<B>; }
+function mapImpl<A, B>(o: Opt<A>, f: (a: A) => B): Opt<B> { return null as any; }
+function SomeImpl<A>(a: A): Opt<A> { return a as unknown as Opt<A>; }
+const NoneImpl: Opt<never> = null as unknown as Opt<never>;
+export { mapImpl as map, SomeImpl as Some, NoneImpl as None };
+`);
+    expect(entry!.methods?.get("map")).toBe("map");
+    expect(entry!.constructors?.get("Some")).toEqual({ kind: "identity" });
+    expect(entry!.constructors?.get("None")).toEqual({ kind: "constant", value: "null" });
+    expect(entry!.constructors?.has("SomeImpl")).toBeFalsy();
   });
 });
 
@@ -593,7 +646,6 @@ export function ${name}(n: number): Wrap {
   return n as unknown as Wrap;
 }
 `;
-      clearTypeRewrites();
       const entry = runOpaqueMacro(source);
       expect(entry!.constructors?.has(name)).toBe(true);
     }
@@ -609,7 +661,6 @@ export interface Wrap {
 
 export const ${name}: Wrap = 0 as unknown as Wrap;
 `;
-      clearTypeRewrites();
       const entry = runOpaqueMacro(source);
       expect(entry!.constructors?.has(name)).toBeFalsy();
     }

@@ -57,7 +57,7 @@ import {
   invariant,
   registerAlgebraicRule,
 } from "@typesugar/contracts";
-import { Positive, NonNegative, Port, Byte, NonEmpty } from "@typesugar/type-system";
+import { Positive, NonNegative, Port, Byte, NonEmpty, type Refined } from "@typesugar/type-system";
 
 // =============================================================================
 // SECTION 1: Basic Contracts (What Works)
@@ -849,14 +849,8 @@ console.log("\n=== Section 6: Coq-Inspired Extensions ===\n");
 
 // Import additional Coq-inspired APIs
 import {
-  registerDecidability,
-  registerRefinementPredicate,
-  getDecidability,
   canProveAtCompileTime,
   mustCheckAtRuntime,
-  registerSubtypingRule,
-  canWiden,
-  getSubtypingRule,
   trySimpleLinearProof,
   createCertificate,
   succeedCertificate,
@@ -873,84 +867,44 @@ import {
 
 /**
  * Decidability annotations tell the prover what strategy to use and
- * warn when proofs fall back to runtime unexpectedly.
+ * warn when proofs fall back to runtime unexpectedly. They are facts on the
+ * refined type's own declaration, next to its predicate; the prover reads
+ * them at build time through the type checker. Nothing is registered.
  */
 
-// Register decidability for custom brands
-registerRefinementPredicate("AlwaysProvable", "$ === 42");
-registerDecidability({
-  brand: "AlwaysProvable",
-  decidability: "compile-time",
-  preferredStrategy: "constant",
-});
+/**
+ * @refinement $ === 42
+ * @decidable compile-time constant
+ */
+type AlwaysProvable = Refined<number, "AlwaysProvable">;
 
-registerRefinementPredicate("NeedsRuntime", "validateAtRuntime($)");
-registerDecidability({
-  brand: "NeedsRuntime",
-  decidability: "runtime",
-  preferredStrategy: "type",
-});
+/**
+ * @refinement validateAtRuntime($)
+ * @decidable runtime type
+ */
+type NeedsRuntime = Refined<string, "NeedsRuntime">;
 
-registerRefinementPredicate("Algebraic", "$ * $ + 1 > 0");
-registerDecidability({
-  brand: "Algebraic",
-  decidability: "decidable",
-  preferredStrategy: "algebra",
-});
-
-// Query decidability
-const alwaysProvable = getDecidability("AlwaysProvable");
-const needsRuntime = getDecidability("NeedsRuntime");
-
-console.log("AlwaysProvable decidability:", alwaysProvable?.decidability);  // "compile-time"
-console.log("NeedsRuntime decidability:", needsRuntime?.decidability);      // "runtime"
-
-// Check if compile-time proofs are expected
-console.log(
-  "Can prove AlwaysProvable at compile time:",
-  alwaysProvable ? canProveAtCompileTime(alwaysProvable.decidability) : false
-);  // true
-
-console.log(
-  "Must check NeedsRuntime at runtime:",
-  needsRuntime ? mustCheckAtRuntime(needsRuntime.decidability) : false
-);  // true
+// The decidability levels themselves:
+console.log("Can prove compile-time at compile time:", canProveAtCompileTime("compile-time")); // true
+console.log("Must check runtime at runtime:", mustCheckAtRuntime("runtime")); // true
 
 // -----------------------------------------------------------------------------
-// 6.2 Subtyping Rules
+// 6.2 Subtyping (@widens)
 // -----------------------------------------------------------------------------
 
 /**
- * Subtyping rules define safe coercions between related refined types.
- * When the prover needs to show "x: Positive satisfies NonNegative",
- * it can use the subtyping rule instead of re-proving from scratch.
+ * A refined type says which refined types it is a subtype of with `@widens`.
+ * When a parameter is `StrictlyPositive`, the prover also knows the facts of
+ * `Positive` (and of everything `Positive` widens to: NonNegative, NonZero, ...).
  */
 
-// Register a custom subtyping rule
-registerSubtypingRule({
-  from: "StrictlyPositive",
-  to: "Positive",
-  proof: "strictly_positive_is_positive",
-  justification: "x > 1 implies x > 0",
-});
+/**
+ * @refinement $ > 1
+ * @widens Positive
+ */
+type StrictlyPositive = Refined<number, "StrictlyPositive">;
 
-registerSubtypingRule({
-  from: "Positive",
-  to: "NonZero",
-  proof: "positive_is_nonzero",
-  justification: "x > 0 implies x !== 0",
-});
-
-// Query subtyping
-console.log("\nCan widen StrictlyPositive to Positive:", canWiden("StrictlyPositive", "Positive"));  // true
-console.log("Can widen Positive to NonZero:", canWiden("Positive", "NonZero"));  // true
-console.log("Can widen NonZero to Positive:", canWiden("NonZero", "Positive"));  // false
-
-// Get rule details
-const rule = getSubtypingRule("StrictlyPositive", "Positive");
-if (rule) {
-  console.log("Subtyping rule:", rule.proof, "-", rule.justification);
-}
+declare const _decidabilityDemo: [AlwaysProvable, NeedsRuntime, StrictlyPositive];
 
 // -----------------------------------------------------------------------------
 // 6.3 Linear Arithmetic Solver

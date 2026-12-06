@@ -24,11 +24,10 @@ import type {
   TypeRewriteEntry,
 } from "@typesugar/core";
 import {
-  findStandaloneExtensions,
-  getAllTypeRewrites,
-  typeRewriteEntryCoversFile,
+  getTypeRewriteForType,
   isDiagnosticSuppressionAuditEnabled,
   isSyntheticNode,
+  rewrittenArgumentCount,
   globalResolutionScope,
   ResolutionScopeTracker,
   scanImportsForScope,
@@ -47,7 +46,7 @@ import {
   extensionImportUses,
   findImportedExtensionMatches,
   importClauseBindings,
-  isRegistryExtensionCalleeBound,
+  findLocalExtensionMatches,
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
@@ -74,6 +73,10 @@ import {
  * - Import-scoped resolution (any imported function whose name matches and whose
  *   first parameter accepts the receiver type, generic parameters erased to
  *   their constraints as the transformer matches them)
+ *
+ * TS2551 is the same error when the type has a member with a similar name
+ * (`xs.sortBy(...)` on an array: "Did you mean 'sort'?"; remeda case study
+ * F8).
  *
  * Also suppresses TS7006 on an untyped parameter of a callback passed to such
  * a call (`eff.map((x) => x * 2)`), which has no contextual type until the
@@ -129,8 +132,8 @@ export function createExtensionMethodCallRule(): DiagnosticSuppressionRule {
 
 /**
  * Is `recv.method` (a property the receiver's type lacks) a call the
- * transformer rewrites: a registered or imported extension, or typeclass
- * method sugar?
+ * transformer rewrites: a same-file `@extension` or an imported extension,
+ * or typeclass method sugar?
  */
 function isRewrittenMethodCall(
   propAccess: ts.PropertyAccessExpression,
@@ -167,12 +170,29 @@ function isRewrittenMethodCall(
     return false;
   }
 
-  // 1. Check standalone extension registry (from registerExtensions / @extension)
-  if (findInRegistry(propertyName, typeName, receiverType, checker, propAccess)) {
+  // The rewrite passes the receiver plus the call's arguments; a provider
+  // that can't take them is not one (remeda case study F9).
+  const call = propAccess.parent;
+  const argumentCount =
+    ts.isCallExpression(call) && call.expression === propAccess
+      ? rewrittenArgumentCount(call)
+      : undefined;
+
+  // 1. This file's own `@extension` declarations (the rewrite's same-file
+  // decision, findLocalExtensionMatches).
+  const env: ExtensionImportEnv = {
+    checker,
+    program: context?.program,
+    sourceFile,
+    warn: (_node, message) => reportCheckerFailure("ExtensionMethodCall", message),
+  };
+  if (
+    findLocalExtensionMatches(env, propAccess, propertyName, receiverType, argumentCount).length
+  ) {
     return true;
   }
 
-  // 2. Import-scoped resolution: scan imports for a matching function
+  // 2. Import-scoped resolution: scan imports for a matching function.
   if (
     resolveExtensionFromImports(
       sourceFile,
@@ -180,7 +200,8 @@ function isRewrittenMethodCall(
       receiverType,
       checker,
       context?.program,
-      propAccess
+      propAccess,
+      argumentCount
     )
   ) {
     return true;
@@ -225,7 +246,9 @@ function isRewrittenMethodCall(
  * call is an error (TS2339, suppressed above), so the callback gets no
  * contextual type; after expansion (`EffectExt.map(eff, (x) => x * 2)`) it
  * does. Only when the receiver's type has no such property of its own, so a
- * real method's callback is never affected.
+ * real method's callback is never affected. The callback may sit inside an
+ * array or object literal argument (remeda's `xs.sortBy([(u) => u.score,
+ * "desc"])`, F8): the literal gets its contextual type from the same call.
  */
 function isCallbackOfRewrittenCall(
   diagnostic: ts.Diagnostic,
@@ -239,8 +262,9 @@ function isCallbackOfRewrittenCall(
   if (!param || !ts.isParameter(param) || param.type) return false;
   const fn = param.parent;
   if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false;
-  const call = fn.parent;
-  if (!call || !ts.isCallExpression(call) || !call.arguments.includes(fn)) return false;
+  const arg = enclosingLiteralArgument(fn);
+  const call = arg.parent;
+  if (!call || !ts.isCallExpression(call) || !call.arguments.includes(arg)) return false;
   const callee = call.expression;
   if (!ts.isPropertyAccessExpression(callee)) return false;
   try {
@@ -255,6 +279,29 @@ function isCallbackOfRewrittenCall(
     return false;
   }
   return isRewrittenMethodCall(callee, checker, sourceFile, context);
+}
+
+/**
+ * The outermost expression `fn` is an element or property value of, through
+ * parenthesised, array literal and object literal (property assignment)
+ * levels; `fn` itself when it is none of those.
+ */
+function enclosingLiteralArgument(fn: ts.Expression): ts.Expression {
+  let node: ts.Expression = fn;
+  for (;;) {
+    const parent: ts.Node = node.parent;
+    if (ts.isParenthesizedExpression(parent) || ts.isArrayLiteralExpression(parent)) {
+      node = parent;
+    } else if (
+      ts.isPropertyAssignment(parent) &&
+      parent.initializer === node &&
+      ts.isObjectLiteralExpression(parent.parent)
+    ) {
+      node = parent.parent;
+    } else {
+      return node;
+    }
+  }
 }
 
 /** Is every declaration of `prop` inside a `declare global { ... }` block (std's stubs)? */
@@ -728,48 +775,6 @@ function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol
 // Standalone registry lookup with type widening
 // ---------------------------------------------------------------------------
 
-/**
- * Check the standalone extension registry, trying multiple type name forms:
- * 1. Exact type name from typeToString (e.g., "42", "Array<number>")
- * 2. Base type of literal (e.g., "42" → "number", '"hello"' → "string")
- * 3. Generics stripped (e.g., "Array<number>" → "Array")
- *
- * An entry counts only when the rewrite could use it at `propAccess`
- * (isRegistryExtensionCalleeBound, shared with the rewrite): its callee is in
- * scope there, and a qualified entry is not reached through an import, which
- * the import decision covers instead (PEP-064).
- */
-function findInRegistry(
-  propertyName: string,
-  typeName: string,
-  receiverType: ts.Type,
-  checker: ts.TypeChecker,
-  propAccess: ts.PropertyAccessExpression
-): boolean {
-  // The registry is keyed by printed type name (`forType`), and the rewrite
-  // looks it up by printed name the same way; matching it by identity is the
-  // registry's own change (PEP-062 Wave 11), not this rule's.
-  const names = [typeName];
-  try {
-    names.push(checker.typeToString(checker.getBaseTypeOfLiteralType(receiverType)));
-  } catch (e) {
-    reportCheckerFailure("ExtensionMethodCall", `widening a literal receiver failed: ${e}`);
-  }
-  // Strip generics: Array<number> → Array
-  names.push(typeName.replace(/<.*>$/, ""));
-
-  for (const name of new Set(names)) {
-    for (const ext of findStandaloneExtensions(propertyName, name)) {
-      try {
-        if (isRegistryExtensionCalleeBound(checker, propAccess, ext)) return true;
-      } catch (e) {
-        reportCheckerFailure("ExtensionMethodCall", `registry callee check failed: ${e}`);
-      }
-    }
-  }
-  return false;
-}
-
 // ---------------------------------------------------------------------------
 // Message parsing
 // ---------------------------------------------------------------------------
@@ -843,7 +848,8 @@ function resolveExtensionFromImports(
   receiverType: ts.Type,
   checker: ts.TypeChecker,
   program: ts.Program | undefined,
-  location: ts.Node
+  location: ts.Node,
+  argumentCount: number | undefined
 ): boolean {
   const env: ExtensionImportEnv = {
     checker,
@@ -853,7 +859,7 @@ function resolveExtensionFromImports(
   };
   // The rewrite's choice, and only while a local doesn't shadow it here.
   const { match } = chooseExtensionMatch(
-    findImportedExtensionMatches(env, methodName, receiverType)
+    findImportedExtensionMatches(env, methodName, receiverType, argumentCount)
   );
   if (!match) return false;
   try {
@@ -1062,8 +1068,9 @@ function findEnclosingFunction(
  * Create the TypeRewriteAssignment diagnostic suppression rule.
  *
  * Suppresses TS2322, TS2345, and TS2355 when one side of an assignment is a
- * type registered in the `typeRewriteRegistry` (populated by `@opaque` in
- * PEP-012) and the other side matches the registered underlying representation.
+ * type with a type rewrite (an `@opaque`/`@adt` declaration, PEP-012, found
+ * through the program's type-rewrite index) and the other side matches its
+ * underlying representation.
  *
  * At runtime, an `@opaque` type IS its underlying type — the opaque interface
  * only exists in the type system. So assignments like
@@ -1081,11 +1088,16 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
     shouldSuppress(
       diagnostic: ts.Diagnostic,
       checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
+      sourceFile: ts.SourceFile,
+      context?: DiagnosticSuppressionContext
     ): boolean {
       if (diagnostic.start === undefined || diagnostic.length === undefined) {
         return false;
       }
+      // Opaque types are found by declaration through the program's
+      // type-rewrite index; without the program nothing is suppressed.
+      const program = context?.program;
+      if (!program) return false;
 
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
       if (!node) return false;
@@ -1095,7 +1107,7 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
       // assignment. We handle it by checking if the return type is a registered opaque
       // type (the function returns the underlying type implicitly).
       if (diagnostic.code === 2355) {
-        return checkReturnTypeRewrite(node, checker);
+        return checkReturnTypeRewrite(node, checker, program);
       }
 
       // For TS2322/TS2345, extract source and target from the assignment context.
@@ -1104,7 +1116,7 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
 
       const { sourceType, targetType } = types;
 
-      return checkTypeRewriteAssignability(sourceType, targetType, checker);
+      return checkTypeRewriteAssignability(sourceType, targetType, checker, program);
     },
   };
 }
@@ -1124,10 +1136,11 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
 function checkTypeRewriteAssignability(
   sourceType: ts.Type,
   targetType: ts.Type,
-  checker: ts.TypeChecker
+  checker: ts.TypeChecker,
+  program: ts.Program
 ): boolean {
   // Case 1: target is an opaque type, source matches its underlying
-  const target = resolveTypeRewrite(targetType, checker);
+  const target = resolveTypeRewrite(targetType, checker, program);
   if (target) {
     for (const st of collectTypeTextVariants(
       sourceType,
@@ -1139,7 +1152,7 @@ function checkTypeRewriteAssignability(
   }
 
   // Case 2: source is an opaque type, target matches its underlying
-  const source = resolveTypeRewrite(sourceType, checker);
+  const source = resolveTypeRewrite(sourceType, checker, program);
   if (source) {
     for (const tt of collectTypeTextVariants(
       targetType,
@@ -1167,40 +1180,19 @@ function matchesRewriteUnderlying(candidateText: string, rewrite: ResolvedTypeRe
 }
 
 /**
- * Find the type-rewrite entry for `type` by its symbol, and instantiate the
- * entry's underlying template with the type's arguments.
- *
- * An entry with a `declarationFile` (or `sourceModule`) only applies to a
- * symbol declared in that file/module. An entry carrying neither (hand-built
- * registrations) falls back to a name match.
+ * Find the type-rewrite entry for `type` by the declaration its symbol
+ * resolves to (`@typesugar/core`'s per-Program index; never by name), and
+ * instantiate the entry's underlying template with the type's arguments.
  */
 function resolveTypeRewrite(
   type: ts.Type,
-  checker: ts.TypeChecker
+  checker: ts.TypeChecker,
+  program: ts.Program
 ): ResolvedTypeRewrite | undefined {
-  const symbol = type.aliasSymbol ?? type.getSymbol();
-  if (!symbol) return undefined;
-  const name = symbol.getName();
-  const candidates = getAllTypeRewrites().filter((e) => e.typeName === name);
-  if (candidates.length === 0) return undefined;
-
+  const found = getTypeRewriteForType(program, type);
+  if (!found) return undefined;
+  const { entry, symbol } = found;
   const declarations = symbol.getDeclarations() ?? [];
-  const declFiles = declarations.map((d) => d.getSourceFile().fileName);
-  let entry: TypeRewriteEntry | undefined;
-  for (let i = candidates.length - 1; i >= 0 && !entry; i--) {
-    const c = candidates[i];
-    if (
-      (c.declarationFile || c.sourceModule) &&
-      declFiles.some((f) => typeRewriteEntryCoversFile(f, c))
-    ) {
-      entry = c;
-    }
-  }
-  for (let i = candidates.length - 1; i >= 0 && !entry; i--) {
-    const c = candidates[i];
-    if (!c.declarationFile && !c.sourceModule) entry = c;
-  }
-  if (!entry) return undefined;
 
   // Type parameters, by name, from the declaration itself.
   let paramNames: string[] = [];
@@ -1216,8 +1208,11 @@ function resolveTypeRewrite(
     }
   }
 
+  // The arguments of the declaration the entry came from: an untagged alias
+  // of an opaque type (`type MyOpt<A> = Option<A>`) resolves to the interface,
+  // whose arguments are the reference's, not the alias's.
   let typeArgs: readonly ts.Type[] = [];
-  if (type.aliasSymbol) {
+  if (type.aliasSymbol && type.aliasSymbol === symbol) {
     typeArgs = type.aliasTypeArguments ?? [];
   } else if (
     type.flags & ts.TypeFlags.Object &&
@@ -1914,7 +1909,12 @@ function flattenMatchChain(
   let expr: ts.CallExpression = call;
   for (let i = 0; i < 200; i++) {
     const callee = expr.expression;
-    if (ts.isIdentifier(callee)) {
+    // The root: `match(x)`, or `std.match(x)` through a namespace import (a
+    // property of an identifier, where a link is a property of a call).
+    const isRoot =
+      ts.isIdentifier(callee) ||
+      (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression));
+    if (isRoot) {
       if (links.length === 0) return undefined; // the root call's own args
       if (!isTypesugarMatch(callee, checker, sourceFile)) return undefined;
       links.reverse();
@@ -1994,6 +1994,44 @@ function isWithin(node: ts.Node, ancestor: ts.Node): boolean {
   return false;
 }
 
+/**
+ * `std.match` with `import * as std from "@typesugar/std"`: the export `match`
+ * of the module the namespace binds, decided as for a bare import (by its
+ * declaration's package); when the module doesn't resolve, by the namespace
+ * import's module specifier.
+ */
+function isTypesugarMatchThroughNamespace(
+  callee: ts.PropertyAccessExpression,
+  checker: ts.TypeChecker,
+  sourceFile: ts.SourceFile
+): boolean {
+  if (callee.name.text !== "match") return false;
+  let member: ts.Symbol | undefined;
+  let namespace: ts.Symbol | undefined;
+  try {
+    member = checker.getSymbolAtLocation(callee.name);
+    namespace = checker.getSymbolAtLocation(callee.expression);
+  } catch (e) {
+    reportCheckerFailure("MacroCallChain", e);
+    return false;
+  }
+  const decls = member?.getDeclarations() ?? [];
+  if (decls.length > 0) {
+    return decls.some((d) => {
+      const pkg = packageOfFile(d.getSourceFile().fileName);
+      return pkg !== undefined && isTypesugarMatchModule(pkg);
+    });
+  }
+  const nsDecl = namespace?.declarations?.[0];
+  if (!nsDecl || !ts.isNamespaceImport(nsDecl)) return false;
+  const importDecl = nsDecl.parent.parent;
+  return (
+    ts.isStringLiteral(importDecl.moduleSpecifier) &&
+    isTypesugarMatchModule(importDecl.moduleSpecifier.text) &&
+    importDecl.getSourceFile() === sourceFile
+  );
+}
+
 /** Packages whose `match` export is the typesugar macro (match.ts `module`). */
 function isTypesugarMatchModule(spec: string): boolean {
   return spec === "@typesugar/std" || spec.startsWith("@typesugar/std/") || spec === "typesugar";
@@ -2017,10 +2055,13 @@ function packageOfFile(fileName: string): string | undefined {
  * `match` never qualifies.
  */
 function isTypesugarMatch(
-  callee: ts.Identifier,
+  callee: ts.Identifier | ts.PropertyAccessExpression,
   checker: ts.TypeChecker,
   sourceFile: ts.SourceFile
 ): boolean {
+  if (ts.isPropertyAccessExpression(callee)) {
+    return isTypesugarMatchThroughNamespace(callee, checker, sourceFile);
+  }
   let symbol: ts.Symbol | undefined;
   try {
     symbol = checker.getSymbolAtLocation(callee);
@@ -2207,6 +2248,87 @@ function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
   return undefined;
 }
 
+/** "Type 'X' is not comparable to type 'Y'": a case label against the switch's subject. */
+const TS_NOT_COMPARABLE = 2678;
+
+/** The case clause of a `match:` switch that `node` is in (its label or its statements). */
+function enclosingMatchCase(node: ts.Node): ts.CaseClause | undefined {
+  const labeled = enclosingMatchSwitch(node);
+  if (!labeled) return undefined;
+  for (let n: ts.Node | undefined = node; n && n !== labeled; n = n.parent) {
+    if (ts.isCaseClause(n) && n.parent.parent === labeled.statement) return n;
+  }
+  return undefined;
+}
+
+function unparen(e: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
+}
+
+/**
+ * The pattern of a case label: the label itself, or for a guarded label
+ * (`P && cond`, PEP-065) the left-most operand of its `&&` chain (as
+ * std's match-switch.ts splitGuard reads it).
+ */
+function labelPattern(label: ts.Expression): { pattern: ts.Expression; guarded: boolean } {
+  let e = unparen(label);
+  let guarded = false;
+  while (
+    ts.isBinaryExpression(e) &&
+    e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+  ) {
+    e = unparen(e.left);
+    guarded = true;
+  }
+  return { pattern: e, guarded };
+}
+
+/**
+ * A case label that is a pattern (an object/array pattern, an extractor call
+ * or type test, or a regex, PEP-065); a bare identifier case is a value, and
+ * an unknown one is a real error.
+ */
+function isPatternLabel(label: ts.Expression): boolean {
+  const e = labelPattern(label).pattern;
+  return (
+    ts.isObjectLiteralExpression(e) ||
+    ts.isArrayLiteralExpression(e) ||
+    ts.isCallExpression(e) ||
+    e.kind === ts.SyntaxKind.RegularExpressionLiteral
+  );
+}
+
+/** Is `id` a name the pattern of the `match:` case it is used in binds (guard included)? */
+function isBoundByEnclosingCase(id: ts.Identifier): boolean {
+  const clause = enclosingMatchCase(id);
+  if (!clause || !isPatternLabel(clause.expression)) return false;
+  const bound = new Set<string>();
+  collectPatternBindings(labelPattern(clause.expression).pattern, bound);
+  return bound.has(id.text);
+}
+
+/**
+ * Codes TypeScript reports about a guarded label as written (`{ ... } && cond`
+ * compared with the scrutinee): the left operand is always truthy (TS2872),
+ * and the whole label, a boolean, is not comparable to the scrutinee (TS2678)
+ * or has no overlap with it (TS2367).
+ */
+const TS_ALWAYS_TRUTHY = 2872;
+
+/** Is `node` a guarded `match:` label's comparison that the expansion replaces? */
+function isGuardedLabelArtifact(node: ts.Node, code: number): boolean {
+  const clause = enclosingMatchCase(node);
+  if (!clause || !isWithin(node, clause.expression)) return false;
+  const { pattern, guarded } = labelPattern(clause.expression);
+  if (!guarded) return false;
+  if (code === TS_ALWAYS_TRUTHY) return isWithin(node, pattern);
+  if (code === 2304) return ts.isIdentifier(node) && node === pattern && node.text === "_";
+  // TS2678 / TS2367: on the label as a whole (its span starts with the pattern).
+  const label = unparen(clause.expression);
+  return node.getStart() === label.getStart() && node.end === label.end;
+}
+
 /**
  * Create the MatchSwitch diagnostic suppression rule.
  *
@@ -2219,6 +2341,17 @@ function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
  *   pattern or its own statements. The expansion declares exactly those
  *   names, in a block around exactly those statements. A name bound by one
  *   case and used in another is still reported: it IS undeclared there.
+ * - When such a name also names an outer declaration (the enclosing
+ *   function, an outer const, a DOM global), the errors that come from that
+ *   declaration's type (SHADOWED_NAME_CODES on the name or a chain/operand
+ *   starting at it, RESULT_TYPE_CODES on a value that is the name), as the
+ *   MacroCallChain rule does for the fluent chain (PEP-065).
+ * - TS2678 ("not comparable") on a pattern label: as written it is an object
+ *   literal compared with the scrutinee (`{ kind: "circle" }` lacks the
+ *   variant's other fields), which the expansion replaces with tests.
+ *   `MatchSwitch` is in strict-check.ts BLIND_SPOT_RULES, so `typesugar
+ *   check`/`build` type-check the expansion instead: a misused binding or a
+ *   test against a value the type can't have is reported there.
  * - TS2348 ("not callable") on a class used as an extractor pattern
  *   (`case Ok(v):`), which the expansion never calls (NOT_CALLABLE_CLASS).
  * - TS7028 ("Unused label", under `allowUnusedLabels: false`) on the `match`
@@ -2237,7 +2370,19 @@ function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
 export function createMatchSwitchRule(): DiagnosticSuppressionRule {
   return {
     name: "MatchSwitch",
-    errorCodes: [2304, 18004, 7028, 2366, 7030, NOT_CALLABLE_CLASS],
+    errorCodes: [
+      ...new Set([
+        ...UNRESOLVED_CHAIN_NAME_CODES,
+        7028,
+        2366,
+        7030,
+        NOT_CALLABLE_CLASS,
+        TS_NOT_COMPARABLE,
+        TS_ALWAYS_TRUTHY,
+        ...SHADOWED_NAME_CODES,
+        ...RESULT_TYPE_CODES,
+      ]),
+    ],
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
@@ -2269,33 +2414,55 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         if (!matchSwitchActivated(context.program, sourceFile)) return false;
         return !switchCanComplete(last.statement, last.label.text);
       }
-      if (!ts.isIdentifier(node)) return false;
-      const labeled = enclosingMatchSwitch(node);
-      if (!labeled) return false;
-      if (!matchSwitchActivated(context.program, sourceFile)) return false;
-
-      if (diagnostic.code === 7028) return node === labeled.label;
-
-      const clause = (() => {
-        for (let n: ts.Node | undefined = node; n && n !== labeled; n = n.parent) {
-          if (ts.isCaseClause(n) && n.parent.parent === labeled.statement) return n;
-        }
-        return undefined;
-      })();
-      if (!clause) return false;
-      // Only a pattern binds (an object/array pattern or an extractor call);
-      // a bare identifier case is a value, and an unknown one is a real error.
-      const pattern = clause.expression;
-      if (
-        !ts.isObjectLiteralExpression(pattern) &&
-        !ts.isArrayLiteralExpression(pattern) &&
-        !ts.isCallExpression(pattern)
-      ) {
-        return false;
+      if (diagnostic.code === 7028) {
+        const labeled = ts.isIdentifier(node) ? enclosingMatchSwitch(node) : undefined;
+        return (
+          !!labeled && node === labeled.label && matchSwitchActivated(context.program, sourceFile)
+        );
       }
-      const bound = new Set<string>();
-      collectPatternBindings(pattern, bound);
-      return bound.has(node.text);
+
+      if (
+        [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, 2304].includes(diagnostic.code) &&
+        isGuardedLabelArtifact(node, diagnostic.code)
+      ) {
+        return matchSwitchActivated(context.program, sourceFile);
+      }
+
+      if (diagnostic.code === TS_NOT_COMPARABLE) {
+        // A pattern label, as written, is an object literal (or call)
+        // compared with the scrutinee: `{ kind: "circle" }` lacks the
+        // variant's other fields, and a pattern name that also names an
+        // outer declaration has that declaration's type. The expansion
+        // replaces the comparison; it is checked there (BLIND_SPOT_RULES).
+        const clause = enclosingMatchCase(node);
+        return (
+          !!clause &&
+          isWithin(node, clause.expression) &&
+          isPatternLabel(clause.expression) &&
+          matchSwitchActivated(context.program, sourceFile)
+        );
+      }
+
+      // "Cannot find name" is about the identifier itself. The other codes are
+      // what TypeScript reports when a pattern name also names an outer
+      // declaration (the enclosing function, an outer const, a DOM global):
+      // as written, the case's uses resolve to that declaration and are
+      // checked against ITS type. The expansion declares the name, and the
+      // switch is a blind spot of the source check, so `typesugar check` and
+      // `build` check the uses in the expansion, against the binding (as the
+      // MacroCallChain rule does for the fluent chain).
+      const subjects = UNRESOLVED_CHAIN_NAME_CODES.includes(diagnostic.code)
+        ? ts.isIdentifier(node)
+          ? [node]
+          : []
+        : RESULT_TYPE_CODES.includes(diagnostic.code)
+          ? [diagnosticSubject(assignedValue(node))].filter(
+              (id): id is ts.Identifier => id !== undefined
+            )
+          : shadowedNameSubjects(node);
+      return (
+        subjects.some(isBoundByEnclosingCase) && matchSwitchActivated(context.program, sourceFile)
+      );
     },
   };
 }
@@ -2829,7 +2996,15 @@ function operatorActivation(
   return result;
 }
 
-function activatedOperatorTypeclasses(program: ts.Program, sourceFile: ts.SourceFile): Set<string> {
+/**
+ * The typeclasses whose operator syntax is active in `sourceFile`, computed
+ * the way the transform pass does (activation imports and typeclasses the
+ * file defines), for any file of the program, transformed yet or not.
+ */
+export function activatedOperatorTypeclasses(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+): Set<string> {
   return operatorActivation(program, sourceFile).activated;
 }
 
@@ -3518,13 +3693,17 @@ function assignedValueExpression(node: ts.Node, code: number): ts.Expression | u
  * opaque type. If so, the function body may return the underlying type
  * implicitly, which the transformer will handle.
  */
-function checkReturnTypeRewrite(node: ts.Node, checker: ts.TypeChecker): boolean {
+function checkReturnTypeRewrite(
+  node: ts.Node,
+  checker: ts.TypeChecker,
+  program: ts.Program
+): boolean {
   const fn = findEnclosingFunctionFromNode(node);
   if (!fn?.type) return false;
 
   try {
     const returnType = checker.getTypeFromTypeNode(fn.type);
-    if (resolveTypeRewrite(returnType, checker)) return true;
+    if (resolveTypeRewrite(returnType, checker, program)) return true;
   } catch (e) {
     if (isDiagnosticSuppressionAuditEnabled()) {
       console.error(`[DiagnosticSuppression] checkReturnTypeRewrite: ${e}`);

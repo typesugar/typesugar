@@ -50,8 +50,6 @@ import {
   MaxLength,
   MinLength,
   widen,
-  isSubtype,
-  declareSubtyping,
   // Vec
   Vec,
   type Add,
@@ -408,30 +406,9 @@ describe("Type System Edge Cases", () => {
   // Attack 4: Subtyping Declarations and Widening
   // ==========================================================================
   describe("Subtyping Declarations and Widening", () => {
-    it("should recognize built-in subtyping relationships", () => {
-      expect(isSubtype("Positive", "NonNegative")).toBe(true);
-      expect(isSubtype("Positive", "NonZero")).toBe(true);
-      expect(isSubtype("Byte", "NonNegative")).toBe(true);
-      expect(isSubtype("Byte", "Int")).toBe(true);
-      expect(isSubtype("Port", "Positive")).toBe(true);
-    });
-
-    it("should not recognize invalid subtyping", () => {
-      expect(isSubtype("NonNegative", "Positive")).toBe(false); // 0 is non-negative but not positive
-      expect(isSubtype("Int", "Byte")).toBe(false); // Not all ints are bytes
-      expect(isSubtype("NonEmpty", "Trimmed")).toBe(false); // Different types entirely
-    });
-
-    it("should allow custom subtyping declarations", () => {
-      declareSubtyping({
-        from: "CustomPositive",
-        to: "CustomNonNegative",
-        proof: "test_proof",
-        description: "Test subtyping",
-      });
-
-      expect(isSubtype("CustomPositive", "CustomNonNegative")).toBe(true);
-    });
+    // Which refined types widen to which is a fact on their declarations
+    // (`@widens`), read by the contracts prover per program; see
+    // packages/contracts/tests/refinement-facts.test.ts.
 
     it("should handle widen for type coercion", () => {
       const pos = Positive.refine(5);

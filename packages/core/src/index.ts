@@ -50,19 +50,9 @@ export type {
   StandaloneExtensionInfo,
 } from "./types.js";
 
-// Standalone extension utilities
-export {
-  standaloneExtensionRegistry,
-  registerStandaloneExtensionEntry,
-  findStandaloneExtension,
-  findStandaloneExtensions,
-  withStandaloneExtensionFile,
-  clearStandaloneExtensionsForFile,
-  type StandaloneExtensionEntry,
-  getStandaloneExtensionsForType,
-  getAllStandaloneExtensions,
-  buildStandaloneExtensionCall,
-} from "./registry.js";
+// Standalone extension call builder (which extension a call uses is decided
+// per file, from its imports and its own @extension declarations)
+export { buildStandaloneExtensionCall } from "./registry.js";
 
 // Generic Registry<K, V> abstraction
 export {
@@ -127,7 +117,6 @@ export {
 
 // Coherence Checking
 export {
-  globalCoherenceChecker,
   CoherenceChecker,
   SOURCE_PRIORITY,
   type InstanceSource,
@@ -214,7 +203,12 @@ export {
 } from "./derive-activation.js";
 
 // Receiver vs. an extension function's first parameter (transformer + suppression)
-export { receiverMatchesFirstParam } from "./extension-receiver.js";
+export {
+  receiverMatchesFirstParam,
+  acceptsArgumentCount,
+  eraseGenericReturnType,
+  rewrittenArgumentCount,
+} from "./extension-receiver.js";
 
 // Type String Utilities (pure string, no TS dependency)
 export {
@@ -275,17 +269,19 @@ export {
 // Built-in diagnostic suppression rules
 export { createMacroGeneratedRule, type PositionMapFn } from "./diagnostic-suppression-rules.js";
 
-// Type Rewrite Registry (populated by @opaque in PEP-012)
+// Type rewrites (@opaque / @adt, PEP-012): found by declaration identity,
+// through a per-Program index fed by providers (PEP-060 D2).
 export {
-  registerTypeRewrite,
-  getTypeRewrite,
-  hasTypeRewrite,
-  getAllTypeRewrites,
-  clearTypeRewrites,
-  findTypeRewrite,
-  getTypeRewritesByModule,
-  getTypeRewriteBySymbol,
-  typeRewriteEntryCoversFile,
+  registerTypeRewriteProvider,
+  getProgramTypeRewrites,
+  getTypeRewritesDeclaredIn,
+  getTypeRewriteForDeclaration,
+  getTypeRewriteForSymbol,
+  getTypeRewriteForType,
+  getModuleExportSymbols,
+  hasTypeRewriteProviders,
+  type TypeRewriteProvider,
+  type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type ConstructorRewrite,
   type AccessorRewrite,

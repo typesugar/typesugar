@@ -22,13 +22,10 @@ import * as path from "path";
 import { config, filterDiagnostics, getDiagnosticSuppressionRules } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
-import {
-  generateASTSourceMap,
-  macroTransformerFactory,
-  registerTypeRewritesBeforeFiltering,
-} from "./pipeline.js";
+import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInferredOpaqueTypes } from "./declaration-annotations.js";
+import { ensureTypeRewriteProviders } from "@typesugar/transformer-core";
 
 /** Does the parsed config ask for declarations at all? */
 export function wantsDeclarations(options: ts.CompilerOptions): boolean {
@@ -129,13 +126,15 @@ export function captureExpandedSource(
  * return the printed text of the files the macros changed (none when `print`
  * is false: the expansion then runs only for its diagnostics). Run it only
  * after the program's own diagnostics are collected: the transform attaches
- * synthetic nodes to the program's trees (see cli.ts `check`).
+ * synthetic nodes to the program's trees (see cli.ts `check`). `after` runs
+ * on each expanded tree, after the macro transformer.
  */
 export function expandProgramSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   maps?: Map<string, () => RawSourceMap | null>,
-  print = true
+  print = true,
+  after: readonly ts.TransformerFactory<ts.SourceFile>[] = []
 ): Map<string, string> {
   const expanded = new Map<string, string>();
   const capture = captureExpandedSource(program, expanded, maps);
@@ -145,7 +144,7 @@ export function expandProgramSources(
     }
     const result = ts.transform(
       sourceFile,
-      print ? [transformerFactory, capture] : [transformerFactory],
+      print ? [transformerFactory, ...after, capture] : [transformerFactory, ...after],
       program.getCompilerOptions()
     );
     result.dispose();
@@ -276,7 +275,7 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   let sourceDiagnostics: readonly ts.Diagnostic[] = ts.getPreEmitDiagnostics(program);
   if (getDiagnosticSuppressionRules().length > 0) {
     // Filtered before the expansion below: register the @opaque types first.
-    registerTypeRewritesBeforeFiltering(program, opts.verbose);
+    ensureTypeRewriteProviders();
     sourceDiagnostics = filterDiagnostics(
       sourceDiagnostics,
       program.getTypeChecker(),

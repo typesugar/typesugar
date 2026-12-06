@@ -142,9 +142,9 @@ const userRepoLive = Effect.gen(function* () {
   const db = yield* DatabaseTag;
   return { findById: (id: string) => db.query(id) };
 });
-// → const userRepoLive = Layer.effect(UserRepoTag, Effect.gen(...))
+// → const userRepoLive = Layer.effect(UserRepo.Tag, Effect.gen(...))
 
-// Layer is registered with its dependencies for automatic resolution.
+// resolveLayer reads what it provides and requires from this decorator.
 // A plain object becomes Layer.succeed(Tag, object).
 ```
 
@@ -155,8 +155,8 @@ const userRepoLive = Effect.gen(function* () {
 
 The `resolveLayer<R>()` macro:
 
-1. Extracts service names from the type parameter
-2. Finds registered layers that provide those services
+1. Resolves the services in the type parameter to their declarations
+2. Finds the `@layer` consts in scope (declared in the file or imported) that provide them
 3. Builds a dependency graph from `@layer` requirements
 4. Topologically sorts to get correct provision order
 5. Generates `Layer.provideMerge` calls

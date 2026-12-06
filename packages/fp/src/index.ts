@@ -9,7 +9,7 @@
  * import type { Option, Either } from '@typesugar/fp';
  *
  * // Dot syntax works directly — no namespace imports needed.
- * // The type rewrite registry resolves methods automatically:
+ * // Methods resolve from the value's @opaque type automatically:
  * //   Some(5).map(f)  →  map(Some(5), f)
  *
  * const output = Some(5)

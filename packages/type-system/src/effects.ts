@@ -58,11 +58,10 @@
  *
  * The `@pure` / `@effect` macro definitions live in the package's `./macros`
  * entry (loaded by the transformer at build time). This module is runtime-only
- * and does NOT import `typescript`; it exposes the effect registry + helpers
- * (`registerPure`, `registerEffect`, `checkEffectCall`) that those macros call.
+ * and does NOT import `typescript`; it exposes runtime annotation helpers
+ * keyed by function value (`registerPure`, `registerEffect`,
+ * `checkEffectCall`) and the shared `checkEffectAnnotations` the macros call.
  */
-
-import { createGenericRegistry, type GenericRegistry } from "@typesugar/core";
 
 // ============================================================================
 // Effect Types
@@ -114,29 +113,32 @@ export interface EffectAnnotation {
 }
 
 // ============================================================================
-// Effect Registry (runtime, opt-in)
+// Effect annotations by function (runtime, opt-in)
 // ============================================================================
 
-/**
- * Global registry of effect annotations, populated by explicit
- * `registerPure` / `registerEffect` calls and queried by `checkEffectCall`.
- * The `@pure` / `@effect` macros do not read or write it (they resolve the
- * callee's declaration through the type checker instead).
- *
- * Uses the generic Registry<K,V> abstraction from @typesugar/core with "replace"
- * duplicate strategy for idempotent registration.
- */
-export const effectRegistry: GenericRegistry<string, EffectAnnotation> = createGenericRegistry({
-  name: "EffectRegistry",
-  duplicateStrategy: "replace",
-});
+/** Any function value. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyFunction = (...args: any[]) => unknown;
 
 /**
- * Register a pure function.
+ * Runtime effect annotations, keyed by the FUNCTION VALUE, filled by explicit
+ * `registerPure` / `registerEffect` calls and read by `checkEffectCall`.
+ * The `@pure` / `@effect` macros do not use it (they resolve each callee's
+ * declaration through the type checker).
+ *
+ * Keyed by identity, not by name: two modules that each export a `save`
+ * function get separate annotations, and a function reached through a renamed
+ * import or an alias (`const s = save`) is the same function. A `WeakMap`, so
+ * an annotation never keeps its function alive.
  */
-export function registerPure(name: string, location?: string): void {
-  effectRegistry.set(name, {
-    name,
+const effectAnnotations = new WeakMap<AnyFunction, EffectAnnotation>();
+
+/**
+ * Annotate `fn` as pure. Annotating a function again replaces its annotation.
+ */
+export function registerPure(fn: AnyFunction, location?: string): void {
+  effectAnnotations.set(fn, {
+    name: fn.name || "<anonymous>",
     pure: true,
     effects: new Set(),
     location,
@@ -144,28 +146,35 @@ export function registerPure(name: string, location?: string): void {
 }
 
 /**
- * Register an effectful function.
+ * Annotate `fn` with the effects it may perform. Annotating a function again
+ * replaces its annotation.
  */
-export function registerEffect(name: string, effects: EffectKind[], location?: string): void {
-  effectRegistry.set(name, {
-    name,
+export function registerEffect(fn: AnyFunction, effects: EffectKind[], location?: string): void {
+  effectAnnotations.set(fn, {
+    name: fn.name || "<anonymous>",
     pure: false,
     effects: new Set(effects),
     location,
   });
 }
 
+/** The annotation registered for `fn`, if any. */
+export function getEffectAnnotation(fn: AnyFunction): EffectAnnotation | undefined {
+  return effectAnnotations.get(fn);
+}
+
 /**
- * Check if calling `callee` from `caller` is valid, by name, against the
- * runtime `effectRegistry`. Returns an error message if invalid, undefined if OK.
+ * Check whether `caller` may call `callee`, from their registered annotations.
+ * Returns an error message if invalid, undefined if OK (or if either function
+ * has no annotation: open world).
  *
- * Note: the `@pure` / `@effect` macros do NOT use this registry; they resolve
- * each callee's declaration through the type checker and call
+ * Note: the `@pure` / `@effect` macros do NOT use these annotations; they
+ * resolve each callee's declaration through the type checker and call
  * {@link checkEffectAnnotations} directly.
  */
-export function checkEffectCall(caller: string, callee: string): string | undefined {
-  const callerAnnotation = effectRegistry.get(caller);
-  const calleeAnnotation = effectRegistry.get(callee);
+export function checkEffectCall(caller: AnyFunction, callee: AnyFunction): string | undefined {
+  const callerAnnotation = effectAnnotations.get(caller);
+  const calleeAnnotation = effectAnnotations.get(callee);
 
   if (!callerAnnotation || !calleeAnnotation) {
     return undefined; // Unknown functions are allowed (open world assumption)

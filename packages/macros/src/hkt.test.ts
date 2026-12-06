@@ -3,7 +3,6 @@
  *
  * Covers:
  * - parseTypeConstructor: pure string parsing for type-constructor strings
- * - kindParamRegistry: registration/lookup of kind parameters
  * - isKindAnnotation/getKindArity/getKindParamName: predicates on
  *   TypeParameterDeclaration AST nodes (operate on source-text slices)
  * - isKindApplication: predicate on TypeReferenceNode AST nodes
@@ -41,14 +40,12 @@ import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
 import {
   parseTypeConstructor,
-  kindParamRegistry,
   isKindAnnotation,
   getKindArity,
   getKindParamName,
   isKindApplication,
   transformHKTDeclaration,
   hktAttribute,
-  type KindParamInfo,
 } from "./hkt.js";
 
 // ============================================================================
@@ -219,36 +216,6 @@ describe("parseTypeConstructor", () => {
       base: "Option",
       fixedArgs: [],
     });
-  });
-});
-
-// ============================================================================
-// kindParamRegistry
-// ============================================================================
-
-describe("kindParamRegistry", () => {
-  beforeEach(() => {
-    // Clear keys we are about to set so tests are independent without
-    // wiping unrelated entries other test files may rely on.
-    kindParamRegistry.delete("Foo.F");
-    kindParamRegistry.delete("Bar.G");
-  });
-
-  it("registers and looks up a kind param by SourceType.ParamName", () => {
-    const info: KindParamInfo = { name: "F", arity: 1, sourceType: "Foo" };
-    kindParamRegistry.set("Foo.F", info);
-    expect(kindParamRegistry.get("Foo.F")).toEqual(info);
-  });
-
-  it("returns undefined for unregistered keys", () => {
-    expect(kindParamRegistry.get("NonExistent.X")).toBeUndefined();
-  });
-
-  it("delete removes an entry", () => {
-    kindParamRegistry.set("Bar.G", { name: "G", arity: 2, sourceType: "Bar" });
-    expect(kindParamRegistry.has("Bar.G")).toBe(true);
-    kindParamRegistry.delete("Bar.G");
-    expect(kindParamRegistry.has("Bar.G")).toBe(false);
   });
 });
 
@@ -426,7 +393,7 @@ describe("transformHKTDeclaration", () => {
     });
   });
 
-  it("registers a synthesized kind param into kindParamRegistry", () => {
+  it("strips the kind annotation from a synthesized kind param", () => {
     const synthSF = ts.createSourceFile("synth.ts", `F<_>`, ts.ScriptTarget.Latest, true);
     const f = ts.factory;
     const tpF = f.createTypeParameterDeclaration(undefined, "F");
@@ -434,17 +401,12 @@ describe("transformHKTDeclaration", () => {
     Object.defineProperty(tpF, "parent", { value: synthSF, writable: true, configurable: true });
     const iface = f.createInterfaceDeclaration(undefined, "MyTC", [tpF], undefined, []);
 
-    // Clear any stale entry, then transform and check registry.
-    kindParamRegistry.delete("MyTC.F");
     withMacroContext(`// placeholder\n`, (ctx) => {
-      transformHKTDeclaration(ctx, iface);
+      const out = transformHKTDeclaration(ctx, iface) as ts.InterfaceDeclaration;
+      // Rebuilt (the kind param was found) with a plain `F`.
+      expect(out).not.toBe(iface);
+      expect(out.typeParameters?.map((p) => p.name.text)).toEqual(["F"]);
     });
-    const info = kindParamRegistry.get("MyTC.F");
-    expect(info).toBeDefined();
-    expect(info!.name).toBe("F");
-    expect(info!.arity).toBe(1);
-    expect(info!.sourceType).toBe("MyTC");
-    kindParamRegistry.delete("MyTC.F");
   });
 });
 

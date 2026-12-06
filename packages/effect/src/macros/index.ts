@@ -7,25 +7,15 @@
  * @module
  */
 
-export {
-  serviceAttribute,
-  service,
-  serviceRegistry,
-  registerService,
-  getService,
-  type ServiceInfo,
-  type ServiceMethodInfo,
-} from "./service.js";
+export { serviceAttribute, service, type ServiceMethodInfo } from "./service.js";
+
+export { layerAttribute, layer, type LayerInfo } from "./layer.js";
 
 export {
-  layerAttribute,
-  layer,
-  layerRegistry,
-  registerLayer,
-  getLayer,
-  getLayersForService,
-  type LayerInfo,
-} from "./layer.js";
+  getLayerDeclaration,
+  getProgramLayers,
+  type LayerDeclaration,
+} from "./service-layer-index.js";
 
 export { resolveLayerMacro, resolveLayer } from "./resolve-layer.js";
 
@@ -35,7 +25,6 @@ export {
   resolveGraph,
   generateLayerComposition,
   formatDebugTree,
-  extractServiceNames,
   CircularDependencyError,
   type ResolvedLayer,
   type GraphResolution,

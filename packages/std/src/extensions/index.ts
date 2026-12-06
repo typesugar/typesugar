@@ -1,8 +1,10 @@
 /**
  * Extension Methods for Standard Types
  *
- * All modules use "use extension" directive, making their exports callable
- * as methods on the appropriate types. Just import the functions you need:
+ * Every export whose first parameter accepts a receiver can be called as a
+ * method on it in a file that imports it (the import is what enables the
+ * method syntax; the modules' "use extension" directive only documents the
+ * intent). Just import the functions you need:
  *
  *   import { clamp, isEven } from "@typesugar/std";
  *
@@ -16,8 +18,8 @@
  * type-check on built-in types (Number, String, Array, etc.) without
  * TS2339 errors. The transformer rewrites these calls to function calls.
  *
- * Legacy: NumberExt, StringExt, etc. namespaces are still exported for
- * backward compatibility with registerExtensions().
+ * Legacy: NumberExt, StringExt, etc. namespaces are still exported; import one
+ * with a JSDoc `@extension` tag to use its members as methods (PEP-064).
  */
 
 // Global type augmentations for built-in interfaces (PEP-012 Wave 8)

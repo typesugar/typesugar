@@ -11,18 +11,12 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import * as ts from "typescript";
-import {
-  clearDiagnosticSuppressionRules,
-  filterDiagnostics,
-  registerStandaloneExtensionEntry,
-  standaloneExtensionRegistry,
-  registerTypeRewrite,
-  clearTypeRewrites,
-} from "@typesugar/core";
+import { clearDiagnosticSuppressionRules, filterDiagnostics } from "@typesugar/core";
 import {
   registerAllDiagnosticSuppressionRules,
   ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES,
 } from "@typesugar/macros";
+import { provideTypeRewrite } from "./helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -92,8 +86,6 @@ function diagnosticCodes(diagnostics: readonly ts.Diagnostic[]): number[] {
 describe("Diagnostic Parity — unified diagnostic suppression pipeline", () => {
   beforeEach(() => {
     clearDiagnosticSuppressionRules();
-    clearTypeRewrites();
-    standaloneExtensionRegistry.length = 0;
   });
 
   it("registerAllDiagnosticSuppressionRules registers all expected rules", () => {
@@ -144,18 +136,12 @@ const d = m + m;
     expect(ts.flattenDiagnosticMessageText(remaining[0].messageText, "\n")).toContain("Money");
   });
 
-  it("ExtensionMethodCall: suppresses TS2339 for registered extensions", () => {
+  it("ExtensionMethodCall: suppresses TS2339 for a same-file @extension function", () => {
     registerAllDiagnosticSuppressionRules();
-
-    // Register a standalone extension for number.clamp
-    registerStandaloneExtensionEntry({
-      methodName: "clamp",
-      forType: "number",
-      module: "test",
-    });
 
     const { program, diagnostics } = createProgram({
       "/test.ts": `
+/** @extension */
 declare function clamp(n: number, lo: number, hi: number): number;
 const x: number = 5;
 const y = x.clamp(0, 10);
@@ -197,7 +183,7 @@ const n: number = id;
     registerAllDiagnosticSuppressionRules();
 
     // Register a type rewrite for EmailAddress → string
-    registerTypeRewrite("EmailAddress", {
+    provideTypeRewrite("EmailAddress", {
       typeName: "EmailAddress",
       underlyingType: "string",
       constructors: [],

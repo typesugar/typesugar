@@ -37,9 +37,9 @@ import { EffectSchemaDerive } from "./derive/schema.js";
 import { EffectEqualDerive } from "./derive/equal.js";
 import { EffectHashDerive } from "./derive/hash.js";
 
-// Re-export the macro definitions, registries and compile-time utilities so the
-// build-time entry exposes the full macro surface (attributes, expression macros,
-// derive macros, the service/layer registries and the layer-graph helpers).
+// Re-export the macro definitions and compile-time utilities so the build-time
+// entry exposes the full macro surface (attributes, expression macros, derive
+// macros, the per-program @layer index and the layer-graph helpers).
 export * from "./macros/index.js";
 export * from "./derive/index.js";
 

@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/contracts-refined",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Integrate @typesugar/contracts with @typesugar/type-system refinement types — single source of truth for type predicates",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -32,9 +32,6 @@
       }
     }
   },
-  "typesugar": {
-    "macros": "."
-  },
   "scripts": {
     "build": "tsup",
     "build:watch": "tsup --watch",
@@ -61,9 +58,5 @@
     "dist",
     "src"
   ],
-  "sideEffects": [
-    "./dist/index.js",
-    "./dist/index.cjs",
-    "./src/index.ts"
-  ]
+  "sideEffects": false
 }
