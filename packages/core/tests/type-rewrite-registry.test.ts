@@ -13,6 +13,7 @@ import {
   getTypeRewriteForSymbol,
   getTypeRewriteForType,
   getTypeRewritesDeclaredIn,
+  getModuleExportSymbols,
   type TypeRewriteProvider,
 } from "../src/type-rewrite-registry.js";
 
@@ -224,5 +225,96 @@ describe("type-rewrite index", () => {
     const b = getTypeRewriteForType(program, typeOfConst(program, "/use.ts", "b"));
     expect(a?.entry.underlyingTypeText).toBe("override");
     expect(b?.entry.underlyingTypeText).toBe("number");
+  });
+
+  it("indexes declarations in namespaces of every nesting shape (PR #116 review)", () => {
+    use(wrappedProvider());
+    const program = makeProgram({
+      "/ns.ts": [
+        `export namespace Dotted.Inner {`,
+        `  /** @wrapped */ export interface D { get(): number }`,
+        `}`,
+        `export namespace Outer {`,
+        `  export namespace Inner {`,
+        `    /** @wrapped */ export interface N { get(): number }`,
+        `  }`,
+        `}`,
+        `declare global {`,
+        `  /** @wrapped */ interface G { get(): number }`,
+        `}`,
+        `export function f() {`,
+        `  /** @wrapped */ interface Local { get(): number }`,
+        `  return null as unknown as Local;`,
+        `}`,
+      ].join("\n"),
+    });
+    expect(
+      getProgramTypeRewrites(program)
+        .map((e) => e.typeName)
+        .sort()
+    ).toEqual(["D", "G", "Local", "N"]);
+  });
+
+  it("a build that throws is not cached: the next lookup retries (PR #116 review)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let failures = 1;
+      const inner = wrappedProvider();
+      use({
+        ...inner,
+        derive: (declaration, program) => {
+          if (failures > 0) {
+            failures--;
+            throw new Error("not ready yet");
+          }
+          return inner.derive(declaration, program);
+        },
+      });
+      const program = makeProgram(files);
+      // First build: one declaration failed, so the result is partial ...
+      expect(getProgramTypeRewrites(program)).toHaveLength(1);
+      expect(String(warn.mock.calls[0][0])).toMatch(/not ready yet.*not cached/);
+      // ... and the next lookup builds again, complete this time.
+      expect(getProgramTypeRewrites(program)).toHaveLength(2);
+      expect(getProgramTypeRewrites(program)).toBe(getProgramTypeRewrites(program));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a build that keeps throwing is cached after a few attempts", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const derive = vi.fn(() => {
+        throw new Error("always");
+      });
+      use({ name: "always broken", mayDeclareIn: (sf) => sf.fileName === "/a.ts", derive });
+      const program = makeProgram(files);
+      for (let i = 0; i < 6; i++) getProgramTypeRewrites(program);
+      expect(derive).toHaveBeenCalledTimes(3);
+      expect(String(warn.mock.calls.at(-1)?.[0])).toMatch(/keeping the partial index/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("getModuleExportSymbols", () => {
+  it("reads export lists and renames through the checker", () => {
+    const program = makeProgram({
+      "/bundle.d.ts": [
+        `interface Opt<T> { t: T }`,
+        `declare function mapImpl<T>(o: Opt<T>): Opt<T>;`,
+        `declare function Some<T>(t: T): Opt<T>;`,
+        `declare function hidden(): void;`,
+        `export { type Opt, Some, mapImpl as map };`,
+      ].join("\n"),
+    });
+    const exports = getModuleExportSymbols(
+      program.getTypeChecker(),
+      program.getSourceFile("/bundle.d.ts")!
+    );
+    expect([...exports.keys()].sort()).toEqual(["Opt", "Some", "map"]);
+    expect(exports.get("map")!.getName()).toBe("mapImpl");
   });
 });

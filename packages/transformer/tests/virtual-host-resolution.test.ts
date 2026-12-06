@@ -42,3 +42,31 @@ describe("VirtualCompilerHost — relative `.js` → `.d.ts` resolution", () => 
     expect(resolved).toBe("/pkg/data/option.d.ts");
   });
 });
+
+describe("VirtualCompilerHost — module format of served files", () => {
+  // TypeScript passes each file's module format (impliedNodeFormat) to
+  // getSourceFile. A host that kept only the languageVersion made an ESM file
+  // resolve its package imports with CommonJS conditions under node16, so
+  // `@typesugar/fp/data/option` resolved to option.d.cts and an @opaque
+  // rewrite imported `map` from the package root instead.
+  it("keeps the impliedNodeFormat TypeScript asks for", () => {
+    const host = new VirtualCompilerHost({
+      compilerOptions: { moduleResolution: ts.ModuleResolutionKind.Node16 },
+      fileExists: () => true,
+      readFile: () => "export const x = 1;",
+    });
+    const esm = host.getSourceFile("/app/src/main.ts", {
+      languageVersion: ts.ScriptTarget.ES2022,
+      impliedNodeFormat: ts.ModuleKind.ESNext,
+    });
+    expect(esm?.impliedNodeFormat).toBe(ts.ModuleKind.ESNext);
+
+    // Same file and text in the other format is a different SourceFile, not a cache hit.
+    const cjs = host.getSourceFile("/app/src/main.ts", {
+      languageVersion: ts.ScriptTarget.ES2022,
+      impliedNodeFormat: ts.ModuleKind.CommonJS,
+    });
+    expect(cjs?.impliedNodeFormat).toBe(ts.ModuleKind.CommonJS);
+    expect(cjs).not.toBe(esm);
+  });
+});
