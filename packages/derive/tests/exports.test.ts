@@ -63,10 +63,6 @@ describe("@typesugar/derive exports", () => {
       const exports = await import("../src/index.js");
       const expectedExports = [
         "genericDerive",
-        "registerGeneric",
-        "getGeneric",
-        "getGenericMeta",
-        "registerGenericMeta",
         "showProduct",
         "showSum",
         "eqProduct",
@@ -91,7 +87,6 @@ describe("@typesugar/derive exports", () => {
         "getGenericDerivation",
         "hasGenericDerivation",
         "tryDeriveViaGeneric",
-        "canDeriveViaGeneric",
         "clearDerivationCaches",
         "makePrimitiveChecker",
       ];

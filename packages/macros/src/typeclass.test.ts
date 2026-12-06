@@ -18,7 +18,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { registerHKTExpansion, getHKTExpansionForTest } from "./typeclass.js";
-import { withDerivationContext, setCoverageHooks } from "./typeclass.js";
+import { withDerivationContext } from "./typeclass.js";
 import { isHktTypeclass, getTypeclassDef } from "./typeclass-index.js";
 
 // ---------------------------------------------------------------------------
@@ -188,19 +188,3 @@ describe("withDerivationContext", () => {
   });
 });
 
-// ============================================================================
-// Coverage Hooks
-// ============================================================================
-
-describe("setCoverageHooks", () => {
-  it("accepts hook functions without error", () => {
-    // setCoverageHooks registers callbacks used during the derive pipeline.
-    // The hooks are invoked by notifyPrimitiveRegistered() and
-    // checkCoverageForDerive() — both internal to the derivation flow
-    // which requires a full MacroContext. Here we verify registration
-    // itself doesn't throw and the validate hook shape is accepted.
-    const registerFn = (_typeName: string, _tcName: string) => {};
-    const validateFn = () => true;
-    expect(() => setCoverageHooks(registerFn, validateFn)).not.toThrow();
-  });
-});

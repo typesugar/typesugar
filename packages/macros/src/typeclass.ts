@@ -190,84 +190,6 @@ function getNodeText(node: ts.Node): string {
 }
 
 // ============================================================================
-// Primitive Registration Hook
-// ============================================================================
-
-// Hook for coverage module to register itself
-let onPrimitiveRegistered: ((typeName: string, typeclassName: string) => void) | undefined;
-let onCoverageCheck:
-  | ((
-      ctx: MacroContext,
-      node: ts.Node,
-      typeclassName: string,
-      typeName: string,
-      fields: Array<{ name: string; typeName: string }>
-    ) => boolean)
-  | undefined;
-
-/**
- * Register hooks from coverage module.
- * Called by coverage.ts on load.
- */
-export function setCoverageHooks(
-  registerPrimitive: (typeName: string, typeclassName: string) => void,
-  validateCoverage: (
-    ctx: MacroContext,
-    node: ts.Node,
-    typeclassName: string,
-    typeName: string,
-    fields: Array<{ name: string; typeName: string }>
-  ) => boolean
-): void {
-  onPrimitiveRegistered = registerPrimitive;
-  onCoverageCheck = validateCoverage;
-
-  // Flush any pending primitives
-  for (const [typeName, tcName] of pendingPrimitives) {
-    registerPrimitive(typeName, tcName);
-  }
-  pendingPrimitives.length = 0;
-}
-
-// Queue primitives registered before coverage module loads
-const pendingPrimitives: Array<[string, string]> = [];
-
-/**
- * Register that a type has an instance for a typeclass.
- * Enables coverage checking during derivation.
- */
-function notifyPrimitiveRegistered(typeName: string, typeclassName: string): void {
-  if (onPrimitiveRegistered) {
-    onPrimitiveRegistered(typeName, typeclassName);
-  } else {
-    pendingPrimitives.push([typeName, typeclassName]);
-  }
-}
-
-/**
- * Validate coverage before derivation. Returns true if OK.
- */
-function checkCoverageForDerive(
-  ctx: MacroContext,
-  node: ts.Node,
-  typeclassName: string,
-  typeName: string,
-  fields: DeriveFieldInfo[]
-): boolean {
-  if (!onCoverageCheck) {
-    // Coverage module not loaded - allow derivation
-    return true;
-  }
-  return onCoverageCheck(
-    ctx,
-    node,
-    typeclassName,
-    typeName,
-    fields.map((f) => ({ name: f.name, typeName: f.typeString }))
-  );
-}
-
-// ============================================================================
 // Transitive Derivation
 // ============================================================================
 
@@ -656,8 +578,6 @@ function executeTransitiveDerivation(
       statements.push(...expansion.statements);
       generated.add(typeInfo.typeName);
     }
-
-    notifyPrimitiveRegistered(typeInfo.typeName, typeclassName);
   }
 
   return statements;
@@ -2011,9 +1931,6 @@ export const implAttribute = defineAttributeMacro({
         }
       }
     }
-
-    // Notify coverage system that this type has an instance
-    notifyPrimitiveRegistered(typeName, tcName);
 
     // Bridge to specialization registry: extract methods from the object literal
     // and register them for zero-cost specialization

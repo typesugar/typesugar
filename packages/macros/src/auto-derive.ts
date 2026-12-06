@@ -40,9 +40,8 @@
  * summon<Show<Point>>() // auto-derived at compile time!
  * ```
  *
- * No `@derive(Generic)` is needed — the TypeChecker provides the Mirror.
- * (`@derive(Generic)` can still be used to pre-cache the metadata, but
- * summon will synthesize it on demand if absent.)
+ * No `@derive(Generic)` is needed — the TypeChecker provides the Mirror,
+ * read from the type's declaration (found by identity, never by name).
  *
  * The same derivation backs `@derive(TC)` and `derived<TC<T>>()` (an
  * instance declared once, for a type you don't own). `summon`'s and
@@ -74,7 +73,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, appliedDeriveTagNames } from "@typesugar/core";
-import { getGenericMeta, type GenericMeta } from "./generic.js";
+import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
 // cycle (a lazy require() of it doesn't resolve when tests run the sources).
@@ -421,11 +420,14 @@ export function tryDeriveViaGeneric(
   });
 
   const caches = cachesFor(ctx.program);
-  const registeredMeta = getGenericMeta(typeName);
+  // The type's structure always comes from its declaration, through the
+  // checker (the mirror below, cached per program by declaration identity).
+  // There is no table of structures keyed by type name: one would serve a
+  // same-named type from another module, and depend on transform order.
   let typeSymbol: ts.Symbol | undefined;
-  if (!registeredMeta && knownSymbol) {
+  if (knownSymbol) {
     typeSymbol = knownSymbol;
-  } else if (!registeredMeta) {
+  } else {
     try {
       // `Feature<Point>` with its concrete type (derived<Clone<Feature<Point>>>()):
       // the symbol is `Feature`'s; the mirror reads the instantiation.
@@ -491,8 +493,8 @@ export function tryDeriveViaGeneric(
   }
 
   // Step 2: Obtain GenericMeta
-  let meta: GenericMeta | undefined | null = registeredMeta;
-  if (!meta) {
+  let meta: GenericMeta | undefined | null;
+  {
     const mirrorKey = concreteType ?? typeSymbol;
     const mirrorCached = mirrorKey ? caches.mirror.get(mirrorKey) : undefined;
     if (mirrorCached === false || !typeSymbol) {
@@ -730,30 +732,6 @@ function generateDerivationCode(
     return strategy.deriveSum(ctx, typeName, meta);
   }
   return null;
-}
-
-/**
- * Check whether a typeclass instance can be derived for a type.
- * Does not generate code — just checks feasibility against REGISTERED
- * Generic metadata (`@derive(Generic)` / `registerGenericMeta`); without a
- * MacroContext there is no type checker to synthesize a mirror from.
- */
-export function canDeriveViaGeneric(typeclassName: string, typeName: string): boolean {
-  const strategy = genericDerivations.get(typeclassName);
-  if (!strategy) return false;
-
-  const meta = getGenericMeta(typeName);
-  if (!meta) return false;
-
-  if (strategy.fieldTypeclass && meta.fieldTypes) {
-    for (const fieldType of meta.fieldTypes) {
-      if (!strategy.hasFieldInstance(fieldType)) {
-        return false;
-      }
-    }
-  }
-
-  return true;
 }
 
 // ============================================================================
@@ -1136,7 +1114,7 @@ function arrayLikeElementTypes(ctx: MacroContext, t: ts.Type): ts.Type[] | undef
   return out.length > 0 ? out : undefined;
 }
 
-/** String fallback (registered GenericMeta without ts.Types). */
+/** String fallback (a GenericMeta without ts.Types: a strategy called directly). */
 function stripNullableText(ft: string): string {
   return ft
     .replace(/\s*\|\s*null\s*/g, "")
@@ -1156,7 +1134,7 @@ const PRIMITIVE_NAMES = new Set([
   "undefined",
 ]);
 
-/** Field equality from a type STRING (registered meta) — primitives/arrays only. */
+/** Field equality from a type STRING (a GenericMeta without ts.Types) — primitives/arrays only. */
 function eqExprFromText(ft: string, x: string, y: string): string | null {
   const stripped = stripNullableText(ft);
   if (PRIMITIVE_NAMES.has(stripped)) return `${x} === ${y}`;
@@ -2117,7 +2095,7 @@ function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): str
   return `{ ${parts.join(", ")} }`;
 }
 
-/** Field-wise clone from type STRINGS (registered GenericMeta without ts.Types). */
+/** Field-wise clone from type STRINGS (a GenericMeta without ts.Types: a strategy called directly). */
 function cloneFromText(ft: string, x: string, depth: number): string | undefined {
   const stripped = stripNullableText(ft);
   if (PRIMITIVE_NAMES.has(stripped)) return undefined;
