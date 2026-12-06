@@ -34,6 +34,8 @@ describe("match through a namespace import", () => {
     expect(errors).toEqual([]);
     expect(code).toContain(`=== "circle"`);
     expect(code).not.toContain("std.match(");
+    // As with a bare import, the macro's import goes once nothing uses it.
+    expect(code).not.toContain("@typesugar/std");
   });
 
   it("fluent form: std.match(value).case(...) expands", () => {
@@ -44,6 +46,18 @@ describe("match through a namespace import", () => {
     expect(errors).toEqual([]);
     expect(code).not.toContain("std.match(");
     expect(code).not.toContain(".case(");
+    expect(code).not.toContain("@typesugar/std");
+  });
+
+  it("the namespace import stays while something else still uses it", () => {
+    const { errors, code } = expand(
+      `export const a = std.match(sh, { circle: (c) => c.r, square: (q) => q.s });
+export const E = std.MatchError;`,
+      "match-ns-kept.ts"
+    );
+    expect(errors).toEqual([]);
+    expect(code).not.toContain("std.match(");
+    expect(code).toContain(`import * as std from "@typesugar/std";`);
   });
 
   it("extension call: sh.match(handlers) expands like std.match(sh, handlers)", () => {

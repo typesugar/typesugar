@@ -794,6 +794,21 @@ export const f = (r: R<R<R<number, string>, string>, string>) =>
         expect(strictMessages(code, "deep")).toEqual([]);
       });
 
+      // A pattern binding is not a declaration in the file, so the payload
+      // temp's short name (`_value`) didn't avoid it: `const _value =
+      // _value.value` threw "Cannot access '_value' before initialization".
+      it("a pattern binding named like the payload temp doesn't capture it", () => {
+        const r = exec(`${RESULT}
+export const f = (r: RR) =>
+  match(r).case(Ok(Ok(_value))).then("ok " + _value).case(Ok(Err(e))).then("inner " + e).case(Err(e)).then("outer " + e);`);
+        expect(r.errors).toEqual([]);
+        const { ok, err } = mkOf(r);
+        const f = r.exports.f as Fn;
+        expect(f(ok(ok(1)))).toBe("ok 1");
+        expect(f(ok(err("a")))).toBe("inner a");
+        expect(f(err("b"))).toBe("outer b");
+      });
+
       // Single-level matches, and nested literal payloads, keep their output.
       it("single-level and literal-payload matches emit what they did", () => {
         const r = exec(`${RESULT}

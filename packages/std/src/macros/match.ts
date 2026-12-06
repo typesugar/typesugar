@@ -3848,8 +3848,31 @@ function groupPayloadType(
 }
 
 /**
+ * Every identifier written in the match chain. A pattern binding
+ * (`Ok(Ok(_value))`) is not a declaration in the file, so `tryShortName`
+ * can't see it; a payload const named like one would be shadowed by it
+ * (`const _value = _value.value`, a TDZ error).
+ */
+function identifiersIn(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) names.add(n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
+
+/** The payload const's name: `_<field>`, unless the match itself uses that name. */
+function treePayloadName(ctx: MacroContext, field: string, reserved: ReadonlySet<string>) {
+  const preferred = `_${field}`;
+  return reserved.has(preferred) ? ctx.generateUniqueName(preferred) : ctx.tryShortName(preferred);
+}
+
+/**
  * Emit a group: its test (on `accessor`), and its body — the payload const
  * and the sub-patterns' level. `exits`: the body always returns.
+ * `reserved`: the names written in the match ({@link identifiersIn}).
  */
 function emitTreeGroup(
   ctx: MacroContext,
@@ -3857,7 +3880,8 @@ function emitTreeGroup(
   accessor: () => ts.Expression,
   level: TreeLevelTypes,
   skipObjectGuard: boolean,
-  at: ts.Node
+  at: ts.Node,
+  reserved: ReadonlySet<string>
 ): {
   test: ts.Expression | undefined;
   body: ts.Statement[];
@@ -3870,7 +3894,7 @@ function emitTreeGroup(
   const field = def.payloadFields![0];
   const test = buildCondition(f, whole, accessor(), skipObjectGuard, level.bind);
   const typing = level.bind && def.payloadTyping?.(level.bind);
-  const payloadName = ctx.tryShortName(`_${field}`);
+  const payloadName = treePayloadName(ctx, field, reserved);
   const decl = f.createVariableStatement(
     undefined,
     f.createVariableDeclarationList(
@@ -3890,7 +3914,8 @@ function emitTreeGroup(
     unit.arms.map((a) => ({ pattern: a.sub, result: a.result })),
     () => f.createIdentifier(payloadName.text),
     { bind: typing?.types[0], proof: groupPayloadType(ctx, def, level.proof, at) },
-    at
+    at,
+    reserved
   );
   return { test, body: [decl, ...inner.statements], exits: inner.exits, whole };
 }
@@ -3924,7 +3949,8 @@ function emitTreeLevel(
   arms: readonly TreeArm[],
   accessor: () => ts.Expression,
   level: TreeLevelTypes,
-  at: ts.Node
+  at: ts.Node,
+  reserved: ReadonlySet<string>
 ): { statements: ts.Statement[]; exits: boolean } {
   const f = ctx.factory;
   const { bind: type, proof } = level;
@@ -3933,7 +3959,7 @@ function emitTreeLevel(
   const covered: PatternInfo[] = [];
   for (const unit of formTreeUnits(arms)) {
     if (unit.kind === "group") {
-      const g = emitTreeGroup(ctx, unit, accessor, level, skipObjectGuard, at);
+      const g = emitTreeGroup(ctx, unit, accessor, level, skipObjectGuard, at, reserved);
       if (g.exits && treeLevelCovered(ctx, proof, [...covered, g.whole], at)) {
         statements.push(...g.body);
         return { statements, exits: true };
@@ -4036,6 +4062,7 @@ function tryGenerateDecisionTree(
     ),
   ];
   const covered: PatternInfo[] = [];
+  const reserved = identifiersIn(chainExpr);
   let done = false;
 
   for (const unit of units) {
@@ -4046,7 +4073,8 @@ function tryGenerateDecisionTree(
         ref,
         { bind: scrutineeType, proof: scrutineeType },
         skipObjectGuard,
-        chainExpr
+        chainExpr,
+        reserved
       );
       if (g.exits && covers([...covered, g.whole])) {
         statements.push(...g.body);
