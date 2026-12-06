@@ -677,4 +677,23 @@ export function h(s: "a" | "b"): number {
     expect(r.errors).toEqual([]);
     expect((r.exports.h as (s: string) => number)("a")).toBe(1);
   });
+
+  it("a pattern name that is also the scrutinee's name reads the scrutinee from a const", () => {
+    // `const s = s.s` would throw (TDZ): the case's binding hides the scrutinee.
+    const r = transformAndRun(`${ACTIVATE}
+type T = { kind: "a"; s: number } | { kind: "b"; n: number };
+export function f(s: T): number {
+  match: switch (s) {
+    case { kind: "a", s }:
+      return s;
+    case { kind: "b", n }:
+      return n;
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (t: unknown) => number;
+    expect(f({ kind: "a", s: 3 })).toBe(3);
+    expect(f({ kind: "b", n: 4 })).toBe(4);
+  });
 });

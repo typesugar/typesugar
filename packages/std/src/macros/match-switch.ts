@@ -188,6 +188,27 @@ function classify(sw: ts.SwitchStatement): Clause[] {
   });
 }
 
+/** Does any pattern case bind `name`? */
+function patternsBind(clauses: readonly Clause[], name: string): boolean {
+  const binds = (p: PatternInfo): boolean => {
+    switch (p.kind) {
+      case "variable":
+        return p.name === name;
+      case "array":
+        return p.elements.some((el) => binds(el.pattern));
+      case "object":
+        return p.properties.some((prop) => binds(prop.pattern));
+      case "extractor":
+        return p.bindings.some(binds);
+      case "type-constructor":
+        return binds(p.binding);
+      default:
+        return false;
+    }
+  };
+  return clauses.some((c) => c.kind === "pattern" && binds(c.pattern));
+}
+
 /** The key (in match.ts's literal-key form) a value case covers, if it is one value. */
 function valueKey(ctx: MacroContext, expr: ts.Expression): string | undefined {
   const asPattern = analyzePattern(unparen(expr));
@@ -742,8 +763,12 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
   checkCoverage(ctx, labeled, scrutinee, coverage, defaultClause);
 
   // The scrutinee is read more than once: keep it in a const unless it is an
-  // identifier or `this` (a property may be a getter, a call has effects).
-  const rereadable = ts.isIdentifier(scrutinee) || scrutinee.kind === ts.SyntaxKind.ThisKeyword;
+  // identifier or `this` (a property may be a getter, a call has effects). An
+  // identifier a case's pattern also binds is read from a const too: inside
+  // the case, `const s = s.s` would read the binding (TDZ), not the scrutinee.
+  const rereadable =
+    (ts.isIdentifier(scrutinee) && !patternsBind(clauses, scrutinee.text)) ||
+    scrutinee.kind === ts.SyntaxKind.ThisKeyword;
   const prelude: ts.Statement[] = [...casePreludes];
   let ref: () => ts.Expression = () =>
     ts.isIdentifier(scrutinee) ? f.createIdentifier(scrutinee.text) : f.createThis();
