@@ -2,7 +2,9 @@
 
 > 📖 **Full documentation:** [Refined Contracts guide](https://typesugar.org/guides/contracts-refined). The microsite is the canonical reference; this README is a quickstart.
 
-Bridges `@typesugar/type-system` refinement types with `@typesugar/contracts` compile-time verification.
+Widening helpers, length-indexed vectors and return-refinement tracking for `@typesugar/type-system` refinement types.
+
+The contracts prover needs nothing from this package: a refined type states its facts as JSDoc tags on its own declaration, and the prover reads them through the type checker.
 
 ## Installation
 
@@ -13,26 +15,27 @@ npm install @typesugar/contracts-refined
 ## Quick Start
 
 ```typescript
-// In your entry point, import once to enable refined predicates for the prover:
-import "@typesugar/contracts-refined";
 import "@typesugar/contracts/syntax"; // turns on requires: / ensures: blocks
+import type { Refined, Positive } from "@typesugar/type-system";
 
-import { Positive } from "@typesugar/type-system";
-import { contract } from "@typesugar/contracts";
-
-@contract
 function add(a: Positive, b: Positive): number {
-  requires: { a > 0 && b > 0 }
-  ensures: { result > 0 }
+  requires: {
+    a > 0 && b > 0;
+  } // provable from Positive's declaration
   return a + b;
 }
+
+/**
+ * @refinement $ > 0 && $ % 2 === 0
+ * @widens Positive
+ */
+type PositiveEven = Refined<number, "PositiveEven">;
 ```
 
-With the default configuration, both conditions are emitted as runtime checks
-(`throw new PreconditionError(...)` / `PostconditionError`). The refinement predicates
-registered here are facts the contracts prover can use; see the
-[Refined Contracts guide](https://typesugar.org/guides/contracts-refined) for when it can
-remove a check it has proven.
+With the default configuration, conditions are emitted as runtime checks. With
+`contracts.proveAtCompileTime: true`, the prover removes those the parameters'
+refined types prove; see the
+[Refined Contracts guide](https://typesugar.org/guides/contracts-refined).
 
 ## Documentation
 

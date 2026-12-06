@@ -57,8 +57,6 @@
  * runtime-only and does NOT import `typescript`.
  */
 
-import { createGenericRegistry, type GenericRegistry } from "@typesugar/core";
-
 // ============================================================================
 // Type-Level API
 // ============================================================================
@@ -192,98 +190,12 @@ export function composeRefinements<Base, B1 extends string, B2 extends string, B
 // ============================================================================
 
 /**
- * A subtyping relationship between two refined types.
- * Used to enable safe widening without runtime checks.
- *
- * This is a plain data interface. Consumers who want Show/Eq instances
- * can use `@deriving(Show, Eq)` from `@typesugar/typeclass` on their own types.
- *
- * @example
- * ```typescript
- * import { deriving } from "@typesugar/typeclass";
- * import type { SubtypingDeclaration } from "@typesugar/type-system";
- *
- * // Create a type alias and derive instances
- * @deriving(Show, Eq)
- * interface MySubtypingDeclaration extends SubtypingDeclaration {}
- * ```
- */
-export interface SubtypingDeclaration {
-  /** The source brand */
-  from: string;
-  /** The target brand */
-  to: string;
-  /** The proof rule justifying the subtyping */
-  proof: string;
-  /** Human-readable description */
-  description: string;
-}
-
-/**
- * Registry of subtyping declarations.
- * Key is "from:to", value is the declaration.
- *
- * Uses the generic Registry<K,V> abstraction from @typesugar/core with "replace"
- * duplicate strategy for idempotent registration.
- */
-const SUBTYPING_DECLARATIONS: GenericRegistry<string, SubtypingDeclaration> = createGenericRegistry(
-  {
-    name: "SubtypingDeclarations",
-    duplicateStrategy: "replace",
-  }
-);
-
-/**
- * Declare a subtyping relationship between two refined types.
- * This enables the `widen()` function to perform safe coercions
- * without runtime validation.
- *
- * @example
- * ```typescript
- * declareSubtyping({
- *   from: "Positive",
- *   to: "NonNegative",
- *   proof: "positive_implies_non_negative",
- *   description: "x > 0 implies x >= 0",
- * });
- * ```
- */
-export function declareSubtyping(decl: SubtypingDeclaration): void {
-  SUBTYPING_DECLARATIONS.set(`${decl.from}:${decl.to}`, decl);
-}
-
-/**
- * Check if widening from one brand to another is declared safe.
- */
-export function isSubtype(from: string, to: string): boolean {
-  if (from === to) return true;
-  return SUBTYPING_DECLARATIONS.has(`${from}:${to}`);
-}
-
-/**
- * Get the subtyping declaration for a given pair of brands.
- */
-export function getSubtypingDeclaration(
-  from: string,
-  to: string
-): SubtypingDeclaration | undefined {
-  return SUBTYPING_DECLARATIONS.get(`${from}:${to}`);
-}
-
-/**
- * Get all declared subtyping relationships.
- */
-export function getAllSubtypingDeclarations(): readonly SubtypingDeclaration[] {
-  return Array.from(SUBTYPING_DECLARATIONS.values());
-}
-
-/**
  * Widen a refined value to a supertype without runtime validation.
- * This is safe when a subtyping relationship has been declared.
+ * This is safe when the source type's declaration says it widens to the
+ * target (`@widens`, see "Refinement facts" below).
  *
- * At compile time (with the typesugar transformer), this verifies the
- * subtyping relationship exists and produces a zero-cost cast.
- * At runtime (without transformer), it's a simple identity function.
+ * This is an identity function: it does not check the relationship. The
+ * prover in `@typesugar/contracts` reads the same `@widens` facts.
  *
  * @example
  * ```typescript
@@ -318,136 +230,44 @@ export function widenTo<FromBase, FromBrand extends string, ToBrand extends stri
 }
 
 // ============================================================================
-// Built-in Subtyping Declarations
-// ============================================================================
-
-// Register built-in subtyping relationships
-// These are proven by the algebraic rules in @typesugar/contracts
-
-declareSubtyping({
-  from: "Positive",
-  to: "NonNegative",
-  proof: "positive_implies_non_negative",
-  description: "x > 0 implies x >= 0",
-});
-
-declareSubtyping({
-  from: "Byte",
-  to: "NonNegative",
-  proof: "byte_lower_bound",
-  description: "Byte (0-255) implies x >= 0",
-});
-
-declareSubtyping({
-  from: "Byte",
-  to: "Int",
-  proof: "byte_is_integer",
-  description: "Byte is an integer",
-});
-
-declareSubtyping({
-  from: "Port",
-  to: "Positive",
-  proof: "port_is_positive",
-  description: "Port (1-65535) implies x > 0",
-});
-
-declareSubtyping({
-  from: "Port",
-  to: "NonNegative",
-  proof: "port_is_non_negative",
-  description: "Port (1-65535) implies x >= 0",
-});
-
-declareSubtyping({
-  from: "Port",
-  to: "Int",
-  proof: "port_is_integer",
-  description: "Port is an integer",
-});
-
-declareSubtyping({
-  from: "Port",
-  to: "NonZero",
-  proof: "port_is_non_zero",
-  description: "Port (1-65535) implies x ≠ 0",
-});
-
-declareSubtyping({
-  from: "Percentage",
-  to: "NonNegative",
-  proof: "percentage_lower_bound",
-  description: "Percentage (0-100) implies x >= 0",
-});
-
-declareSubtyping({
-  from: "Positive",
-  to: "NonZero",
-  proof: "positive_implies_non_zero",
-  description: "x > 0 implies x ≠ 0",
-});
-
-declareSubtyping({
-  from: "Negative",
-  to: "NonZero",
-  proof: "negative_implies_non_zero",
-  description: "x < 0 implies x ≠ 0",
-});
-
-declareSubtyping({
-  from: "Positive",
-  to: "Finite",
-  proof: "positive_is_finite",
-  description: "Positive numbers are finite",
-});
-
-declareSubtyping({
-  from: "NonNegative",
-  to: "Finite",
-  proof: "non_negative_is_finite",
-  description: "Non-negative numbers are finite",
-});
-
-declareSubtyping({
-  from: "Negative",
-  to: "Finite",
-  proof: "negative_is_finite",
-  description: "Negative numbers are finite",
-});
-
-declareSubtyping({
-  from: "ValidDivisor",
-  to: "NonZero",
-  proof: "valid_divisor_is_non_zero",
-  description: "A valid divisor is non-zero (and also not NaN)",
-});
-
-declareSubtyping({
-  from: "Positive",
-  to: "ValidDivisor",
-  proof: "positive_is_valid_divisor",
-  description: "Positive (finite, > 0) numbers are valid divisors",
-});
-
-declareSubtyping({
-  from: "Negative",
-  to: "ValidDivisor",
-  proof: "negative_is_valid_divisor",
-  description: "Negative (finite, < 0) numbers are valid divisors",
-});
-
-// ============================================================================
 // Built-in Refinements
 // ============================================================================
 
+// Refinement facts
+//
+// Each refined type states its facts as JSDoc tags on its own declaration,
+// where the prover in `@typesugar/contracts` reads them through the type
+// checker (per program, keyed by declaration; no registration, no load order):
+//
+// - `@refinement <predicate>`: what a value of the type satisfies, with `$`
+//   for the value and `${N}` for the alias's type parameter `N` (used when
+//   the argument is a literal, as in `Vec<T, 3>`).
+// - `@widens A, B`: the type is a subtype of the refined types `A` and `B`
+//   (names resolved from this declaration's scope). Their facts hold too.
+// - `@decidable <level> [strategy]`: how the predicate is decided.
+//
+// The predicates are the prover's simplified forms; the runtime refinements
+// below may check more (e.g. `Number.isInteger`).
+
 // --- Number refinements ---
 
+/**
+ * Positive finite number (> 0).
+ * @refinement $ > 0 && Number.isFinite($)
+ * @widens NonNegative, NonZero, Finite, ValidDivisor
+ * @decidable compile-time algebra
+ */
 export type Positive = Refined<number, "Positive">;
 export const Positive = refinement<number, "Positive">(
   (n) => n > 0 && Number.isFinite(n),
   "Positive"
 );
 
+/**
+ * Non-zero number (≠ 0).
+ * @refinement $ !== 0
+ * @decidable compile-time algebra
+ */
 export type NonZero = Refined<number, "NonZero">;
 export const NonZero = refinement<number, "NonZero">((n) => n !== 0 && !Number.isNaN(n), "NonZero");
 
@@ -456,6 +276,7 @@ export const NonZero = refinement<number, "NonZero">((n) => n !== 0 && !Number.i
  *
  * Use this instead of NonZero when the value will be used for division,
  * since NaN !== 0 is true but dividing by NaN produces NaN.
+ * @widens NonZero
  */
 export type ValidDivisor = Refined<number, "ValidDivisor">;
 export const ValidDivisor = refinement<number, "ValidDivisor">(
@@ -463,59 +284,129 @@ export const ValidDivisor = refinement<number, "ValidDivisor">(
   "ValidDivisor"
 );
 
+/**
+ * Non-negative finite number (>= 0).
+ * @refinement $ >= 0 && Number.isFinite($)
+ * @widens Finite
+ * @decidable compile-time algebra
+ */
 export type NonNegative = Refined<number, "NonNegative">;
 export const NonNegative = refinement<number, "NonNegative">(
   (n) => n >= 0 && Number.isFinite(n),
   "NonNegative"
 );
 
+/**
+ * Negative finite number (< 0).
+ * @refinement $ < 0 && Number.isFinite($)
+ * @widens NonZero, Finite, ValidDivisor
+ * @decidable compile-time algebra
+ */
 export type Negative = Refined<number, "Negative">;
 export const Negative = refinement<number, "Negative">(
   (n) => n < 0 && Number.isFinite(n),
   "Negative"
 );
 
+/**
+ * Integer.
+ * @refinement Number.isInteger($)
+ * @decidable decidable constant
+ */
 export type Int = Refined<number, "Int">;
 export const Int = refinement<number, "Int">((n) => Number.isInteger(n), "Int");
 
+/**
+ * Byte (0-255).
+ * @refinement $ >= 0 && $ <= 255
+ * @widens NonNegative, Int
+ * @decidable compile-time linear
+ */
 export type Byte = Refined<number, "Byte">;
 export const Byte = refinement<number, "Byte">(
   (n) => Number.isInteger(n) && n >= 0 && n <= 255,
   "Byte"
 );
 
+/**
+ * Port number (1-65535).
+ * @refinement $ >= 1 && $ <= 65535
+ * @widens Positive, NonNegative, Int, NonZero
+ * @decidable compile-time linear
+ */
 export type Port = Refined<number, "Port">;
 export const Port = refinement<number, "Port">(
   (n) => Number.isInteger(n) && n >= 1 && n <= 65535,
   "Port"
 );
 
+/**
+ * Percentage (0-100).
+ * @refinement $ >= 0 && $ <= 100
+ * @widens NonNegative
+ * @decidable compile-time linear
+ */
 export type Percentage = Refined<number, "Percentage">;
 export const Percentage = refinement<number, "Percentage">((n) => n >= 0 && n <= 100, "Percentage");
 
+/**
+ * Finite number.
+ * @refinement Number.isFinite($)
+ * @decidable decidable constant
+ */
 export type Finite = Refined<number, "Finite">;
 export const Finite = refinement<number, "Finite">((n) => Number.isFinite(n), "Finite");
 
 // --- String refinements ---
 
+/**
+ * Non-empty string.
+ * @refinement $.length > 0
+ * @decidable compile-time constant
+ */
 export type NonEmpty = Refined<string, "NonEmpty">;
 export const NonEmpty = refinement<string, "NonEmpty">((s) => s.length > 0, "NonEmpty");
 
+/**
+ * Trimmed string.
+ * @refinement $ === $.trim()
+ * @decidable runtime constant
+ */
 export type Trimmed = Refined<string, "Trimmed">;
 export const Trimmed = refinement<string, "Trimmed">((s) => s === s.trim(), "Trimmed");
 
+/**
+ * Lowercase string.
+ * @refinement $ === $.toLowerCase()
+ * @decidable runtime constant
+ */
 export type Lowercase = Refined<string, "Lowercase">;
 export const Lowercase = refinement<string, "Lowercase">((s) => s === s.toLowerCase(), "Lowercase");
 
+/**
+ * Uppercase string.
+ * @refinement $ === $.toUpperCase()
+ * @decidable runtime constant
+ */
 export type Uppercase = Refined<string, "Uppercase">;
 export const Uppercase = refinement<string, "Uppercase">((s) => s === s.toUpperCase(), "Uppercase");
 
+/**
+ * Email address.
+ * @refinement /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test($)
+ * @decidable runtime constant
+ */
 export type Email = Refined<string, "Email">;
 export const Email = refinement<string, "Email">(
   (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s),
   "Email"
 );
 
+/**
+ * Valid URL.
+ * @refinement (() => { try { new URL($); return true; } catch { return false; } })()
+ * @decidable runtime constant
+ */
 export type Url = Refined<string, "Url">;
 export const Url = refinement<string, "Url">((s) => {
   try {
@@ -526,6 +417,11 @@ export const Url = refinement<string, "Url">((s) => {
   }
 }, "Url");
 
+/**
+ * UUID v1-5.
+ * @refinement /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test($)
+ * @decidable runtime constant
+ */
 export type Uuid = Refined<string, "Uuid">;
 export const Uuid = refinement<string, "Uuid">(
   (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s),
@@ -534,6 +430,11 @@ export const Uuid = refinement<string, "Uuid">(
 
 // --- Array refinements ---
 
+/**
+ * Non-empty array.
+ * @refinement $.length > 0
+ * @decidable compile-time constant
+ */
 export type NonEmptyArray<T> = Refined<T[], "NonEmptyArray">;
 export function NonEmptyArray<T>(): Refinement<T[], "NonEmptyArray"> {
   return refinement<T[], "NonEmptyArray">((arr) => arr.length > 0, "NonEmptyArray");
@@ -541,6 +442,11 @@ export function NonEmptyArray<T>(): Refinement<T[], "NonEmptyArray"> {
 
 // TSP-15: the bound is part of the brand, so `MaxLength(5)` and
 // `MaxLength(100)` are different types (both used to be `"MaxLength"`).
+/**
+ * Array of at most `N` elements.
+ * @refinement $.length <= ${N}
+ * @decidable compile-time linear
+ */
 export type MaxLength<T, N extends number = number> = Refined<T[], `MaxLength<${N}>`>;
 export function MaxLength<T, N extends number = number>(
   max: N
@@ -548,6 +454,11 @@ export function MaxLength<T, N extends number = number>(
   return refinement<T[], `MaxLength<${N}>`>((arr) => arr.length <= max, `MaxLength<${max}>`);
 }
 
+/**
+ * Array of at least `N` elements.
+ * @refinement $.length >= ${N}
+ * @decidable compile-time linear
+ */
 export type MinLength<T, N extends number = number> = Refined<T[], `MinLength<${N}>`>;
 export function MinLength<T, N extends number = number>(
   min: N
@@ -556,7 +467,7 @@ export function MinLength<T, N extends number = number>(
 }
 
 // ============================================================================
-// Predicate Exports for @typesugar/contracts-refined
+// Decidability vocabulary (the `@decidable` tag's values)
 // ============================================================================
 
 /**
@@ -577,175 +488,3 @@ export type ProofStrategy =
   | "type" // Type-based deduction
   | "algebra" // Algebraic rules
   | "linear"; // Linear arithmetic
-
-/**
- * Predicate definition for contracts integration.
- * The predicate string uses `$` as a placeholder for the variable name.
- *
- * This is a plain data interface. Consumers who want Show/Eq instances
- * can use `@deriving(Show, Eq)` from `@typesugar/typeclass` on their own types.
- *
- * @example
- * ```typescript
- * import { deriving } from "@typesugar/typeclass";
- * import type { RefinementPredicate } from "@typesugar/type-system";
- *
- * // Create a type alias and derive instances
- * @deriving(Show, Eq)
- * interface MyRefinementPredicate extends RefinementPredicate {}
- * ```
- */
-export interface RefinementPredicate {
-  /** The brand name (e.g., "Positive", "Byte") */
-  brand: string;
-  /** The predicate expression with $ as the variable placeholder */
-  predicate: string;
-  /** Human-readable description */
-  description: string;
-  /** Decidability level (Coq-inspired) */
-  decidability: Decidability;
-  /** Preferred proof strategy (hint for the prover) */
-  preferredStrategy?: ProofStrategy;
-}
-
-/**
- * All built-in refinement predicates.
- * Used by @typesugar/contracts-refined to register type facts with the prover.
- *
- * NOTE: These predicates are simplified for the prover's algebraic rules.
- * The actual runtime validation may include additional checks (e.g., isInteger).
- *
- * ## Decidability (Coq-inspired)
- *
- * Each predicate is annotated with its decidability level:
- * - "compile-time": Provable with constant evaluation or algebraic rules
- * - "decidable": Decidable but may need linear arithmetic or SMT solver
- * - "runtime": Must be checked at runtime (string matching, etc.)
- */
-export const REFINEMENT_PREDICATES: RefinementPredicate[] = [
-  // --- Number refinements ---
-  {
-    brand: "Positive",
-    predicate: "$ > 0 && Number.isFinite($)",
-    description: "Positive finite number (> 0)",
-    decidability: "compile-time",
-    preferredStrategy: "algebra",
-  },
-  {
-    brand: "NonZero",
-    predicate: "$ !== 0",
-    description: "Non-zero number (≠ 0)",
-    decidability: "compile-time",
-    preferredStrategy: "algebra",
-  },
-  {
-    brand: "NonNegative",
-    predicate: "$ >= 0 && Number.isFinite($)",
-    description: "Non-negative finite number (>= 0)",
-    decidability: "compile-time",
-    preferredStrategy: "algebra",
-  },
-  {
-    brand: "Negative",
-    predicate: "$ < 0 && Number.isFinite($)",
-    description: "Negative finite number (< 0)",
-    decidability: "compile-time",
-    preferredStrategy: "algebra",
-  },
-  {
-    brand: "Int",
-    predicate: "Number.isInteger($)",
-    description: "Integer",
-    decidability: "decidable",
-    preferredStrategy: "constant",
-  },
-  {
-    brand: "Byte",
-    predicate: "$ >= 0 && $ <= 255",
-    description: "Byte (0-255)",
-    decidability: "compile-time",
-    preferredStrategy: "linear",
-  },
-  {
-    brand: "Port",
-    predicate: "$ >= 1 && $ <= 65535",
-    description: "Port number (1-65535)",
-    decidability: "compile-time",
-    preferredStrategy: "linear",
-  },
-  {
-    brand: "Percentage",
-    predicate: "$ >= 0 && $ <= 100",
-    description: "Percentage (0-100)",
-    decidability: "compile-time",
-    preferredStrategy: "linear",
-  },
-  {
-    brand: "Finite",
-    predicate: "Number.isFinite($)",
-    description: "Finite number",
-    decidability: "decidable",
-    preferredStrategy: "constant",
-  },
-
-  // --- String refinements ---
-  {
-    brand: "NonEmpty",
-    predicate: "$.length > 0",
-    description: "Non-empty string",
-    decidability: "compile-time",
-    preferredStrategy: "constant",
-  },
-  {
-    brand: "Trimmed",
-    predicate: "$ === $.trim()",
-    description: "Trimmed string",
-    decidability: "runtime",
-    preferredStrategy: "constant",
-  },
-  {
-    brand: "Lowercase",
-    predicate: "$ === $.toLowerCase()",
-    description: "Lowercase string",
-    decidability: "runtime",
-    preferredStrategy: "constant",
-  },
-  {
-    brand: "Uppercase",
-    predicate: "$ === $.toUpperCase()",
-    description: "Uppercase string",
-    decidability: "runtime",
-    preferredStrategy: "constant",
-  },
-  {
-    brand: "Email",
-    predicate: "/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test($)",
-    description: "Email address",
-    decidability: "runtime",
-    preferredStrategy: "constant",
-  },
-  {
-    brand: "Url",
-    predicate: "(() => { try { new URL($); return true; } catch { return false; } })()",
-    description: "Valid URL",
-    decidability: "runtime",
-    preferredStrategy: "constant",
-  },
-  {
-    brand: "Uuid",
-    predicate:
-      "/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test($)",
-    description: "UUID v1-5",
-    decidability: "runtime",
-    preferredStrategy: "constant",
-  },
-
-  // --- Array refinements ---
-  {
-    brand: "NonEmptyArray",
-    predicate: "$.length > 0",
-    description: "Non-empty array",
-    decidability: "compile-time",
-    preferredStrategy: "constant",
-  },
-];

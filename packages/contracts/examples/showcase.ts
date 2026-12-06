@@ -57,9 +57,6 @@ import {
   InvariantError,
 
   // Decidability
-  registerDecidability,
-  registerRefinementPredicate,
-  getDecidability,
   canProveAtCompileTime,
   mustCheckAtRuntime,
 
@@ -71,6 +68,7 @@ import {
 // The proof engine imports `typescript`, so it is exported from
 // "@typesugar/contracts/macros", not the runtime entry.
 import { tryProve } from "@typesugar/contracts/macros";
+import type { Refined } from "@typesugar/type-system";
 // Enables the requires:/ensures: block labels.
 import "@typesugar/contracts/syntax";
 
@@ -296,38 +294,29 @@ console.log("8. Proof certificates: auditable traces with steps and outcomes");
 // 9. DECIDABILITY ANNOTATIONS - Control Proof Strategy
 // ============================================================================
 
-// Register decidability metadata for custom brands
-// (the predicate itself is registered separately, by brand)
-registerRefinementPredicate("CompileTimeConst", "$ === 42");
-registerDecidability({
-  brand: "CompileTimeConst",
-  decidability: "compile-time",
-  preferredStrategy: "constant",
-});
+// Decidability is a fact on the refined type's declaration, next to its
+// predicate; the prover reads both through the type checker at build time.
+// Nothing is registered at runtime.
 
-registerRefinementPredicate("RuntimeOnly", "validateExternal($)");
-registerDecidability({
-  brand: "RuntimeOnly",
-  decidability: "runtime",
-  preferredStrategy: "type",
-});
+/**
+ * @refinement $ === 42
+ * @decidable compile-time constant
+ */
+type CompileTimeConst = Refined<number, "CompileTimeConst">;
 
-registerRefinementPredicate("AlgebraicDecidable", "$ * $ + 1 > 0");
-registerDecidability({
-  brand: "AlgebraicDecidable",
-  decidability: "decidable",
-  preferredStrategy: "algebra",
-});
+/**
+ * @refinement validateExternal($)
+ * @decidable runtime type
+ */
+type RuntimeOnly = Refined<string, "RuntimeOnly">;
 
-// Query decidability
-const ctInfo = getDecidability("CompileTimeConst");
-assert(ctInfo !== undefined);
-assert(ctInfo!.decidability === "compile-time");
-assert(canProveAtCompileTime(ctInfo!.decidability) === true);
+typeAssert<Extends<CompileTimeConst, number>>();
+typeAssert<Extends<RuntimeOnly, string>>();
 
-const rtInfo = getDecidability("RuntimeOnly");
-assert(rtInfo !== undefined);
-assert(mustCheckAtRuntime(rtInfo!.decidability) === true);
+// The levels themselves:
+assert(canProveAtCompileTime("compile-time") === true);
+assert(canProveAtCompileTime("runtime") === false);
+assert(mustCheckAtRuntime("runtime") === true);
 
 console.log("9. Decidability annotations: compile-time, runtime, decidable (SMT)");
 

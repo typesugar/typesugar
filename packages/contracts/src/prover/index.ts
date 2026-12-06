@@ -35,7 +35,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import type { ContractCondition } from "../parser/predicate.js";
-import { type TypeFact, getDecidability, canWiden, getSubtypingRule } from "./type-facts.js";
+import type { TypeFact } from "./type-facts.js";
 import { extractTypeFacts, type ExtractTypeFactsOptions } from "./extract.js";
 import { tryAlgebraicProof } from "./algebra.js";
 import { tryLinearArithmetic, tryDirectFactMatch } from "./linear.js";
@@ -253,63 +253,50 @@ function tryProveCompileTime(
 }
 
 /**
- * Emit a decidability warning when falling back to runtime checks.
- * Extracts brands from the condition and facts to determine if this
- * was expected to be compile-time decidable.
+ * Emit a decidability warning when falling back to runtime checks: once per
+ * refined type whose declaration says it is decidable at compile time
+ * (`@decidable compile-time`) and whose fact is about a variable the failed
+ * condition mentions. The decidability comes with the fact, from the
+ * declaration the parameter's type resolves to.
  */
 function emitFallbackWarning(
   condition: ContractCondition,
   facts: TypeFact[],
   usedSMT: boolean
 ): void {
-  // Extract brand names from facts (brands are typically Capitalized)
-  const brands = extractBrandsFromFacts(facts);
-
-  for (const brand of brands) {
-    const decidability = getDecidability(brand);
-
-    if (decidability && canProveAtCompileTime(decidability.decidability)) {
-      // Expected compile-time proof but fell back to runtime
-      emitDecidabilityWarning({
-        brand,
-        expectedStrategy: decidability.decidability,
-        actualStrategy: usedSMT ? "smt" : "runtime",
-        reason: usedSMT
-          ? `Used SMT solver for: ${condition.normalized}`
-          : `Could not prove at compile time: ${condition.normalized}`,
-      });
-    }
+  const warned = new Set<string>();
+  for (const fact of facts) {
+    if (!fact.refinement || !fact.decidability || warned.has(fact.refinement)) continue;
+    if (!canProveAtCompileTime(fact.decidability)) continue;
+    if (!mentionsVariable(condition.expression, fact.variable)) continue;
+    warned.add(fact.refinement);
+    emitDecidabilityWarning({
+      brand: fact.refinement,
+      expectedStrategy: fact.decidability,
+      actualStrategy: usedSMT ? "smt" : "runtime",
+      reason: usedSMT
+        ? `Used SMT solver for: ${condition.normalized}`
+        : `Could not prove at compile time: ${condition.normalized}`,
+    });
   }
 }
 
-/**
- * Extract brand names from type facts.
- * Brands are typically PascalCase and correspond to refined type names.
- */
-function extractBrandsFromFacts(facts: TypeFact[]): string[] {
-  const brands: string[] = [];
-  const brandPattern = /^[A-Z][a-zA-Z0-9]*$/;
-
-  for (const fact of facts) {
-    // Extract brand-like names from predicates
-    // e.g., "x > 0" might come from Positive, "x >= 0 && x <= 255" from UInt8
-    const words = fact.predicate.match(/[A-Z][a-zA-Z0-9]*/g);
-    if (words) {
-      for (const word of words) {
-        if (brandPattern.test(word) && !brands.includes(word)) {
-          brands.push(word);
-        }
+/** Does `expression` mention the identifier `name` (not as a property name)? */
+function mentionsVariable(expression: ts.Expression, name: string): boolean {
+  let found = false;
+  // The parent is passed down: a synthesized condition has no parent links.
+  const visit = (node: ts.Node, parent: ts.Node | undefined): void => {
+    if (found) return;
+    if (ts.isIdentifier(node) && node.text === name) {
+      if (!(parent && ts.isPropertyAccessExpression(parent) && parent.name === node)) {
+        found = true;
+        return;
       }
     }
-
-    // Also check if the variable name hints at a brand
-    const varBrand = fact.variable.match(/^([A-Z][a-zA-Z0-9]*)/);
-    if (varBrand && !brands.includes(varBrand[1])) {
-      brands.push(varBrand[1]);
-    }
-  }
-
-  return brands;
+    ts.forEachChild(node, (child) => visit(child, node));
+  };
+  visit(expression, undefined);
+  return found;
 }
 
 /**

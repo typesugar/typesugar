@@ -416,7 +416,7 @@ old();
 
 ### @typesugar/contracts-refined {#contracts-refined}
 
-Refinement type integration for contracts.
+Widening helpers, length-indexed vectors and return-refinement tracking for refined types. The contracts prover needs no setup: it reads each refined type's facts (`@refinement`, `@widens`, `@decidable`) from its declaration.
 
 ```bash
 npm install @typesugar/contracts-refined
@@ -425,8 +425,9 @@ npm install @typesugar/contracts-refined
 **Exports:**
 
 ```typescript
-registerRefinementPredicate();
-getRegisteredPredicates();
+(widen, widenTo);
+(propagateRefinement, getRefinementFromCall);
+(VecConstructors, isVec);
 ```
 
 [Guide](/guides/contracts-refined)

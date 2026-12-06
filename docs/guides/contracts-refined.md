@@ -1,108 +1,92 @@
 # Refined Types Integration
 
-Bridge refinement types with compile-time contract verification. Import once to enable the prover to understand refinement predicates.
+The contracts prover uses refinement types: a parameter typed `Positive` gives it the fact `x > 0`, so a check that the fact proves can be removed at compile time.
 
-`@typesugar/contracts-refined` bridges `@typesugar/type-system` refinement types with `@typesugar/contracts` compile-time verification. Import this module once to enable the prover to understand and verify refinement type predicates automatically.
+A refined type states its facts as JSDoc tags on its own declaration. The prover reads them through the type checker at build time, so there is nothing to import or register, and a refined type keeps its facts under a renamed import or a local alias.
 
 ## Quick Start
 
 ```bash
-npm install @typesugar/contracts-refined
+npm install @typesugar/contracts @typesugar/type-system
 ```
 
 ```typescript
-// Enable refined type predicates for the prover
-import "@typesugar/contracts-refined";
+import "@typesugar/contracts/syntax"; // turns on requires: / ensures: blocks
+import type { Positive } from "@typesugar/type-system";
 
-import { Positive, Byte } from "@typesugar/type-system";
-import { contract } from "@typesugar/contracts";
-
-@contract
 function add(a: Positive, b: Positive): number {
-  requires: { a > 0 && b > 0 } // Proven by type (with proveAtCompileTime)
-  ensures: { result > 0 }      // Checked at runtime: the prover has no facts about `result`
+  requires: {
+    a > 0 && b > 0;
+  } // Proven by type (with proveAtCompileTime)
+  ensures: {
+    result > 0;
+  } // Checked at runtime: the prover has no facts about `result`
   return a + b;
 }
 ```
 
-Importing `@typesugar/contracts-refined` in a file also loads it into the
-transformer (the package declares a `typesugar.macros` entry), so the
-predicates are registered when that file is compiled. Proof elision itself is
-opt-in: set `contracts.proveAtCompileTime: true` (or
-`TYPESUGAR_CONTRACTS_PROVE_AT_COMPILE_TIME=1`).
+Proof elision is opt-in: set `contracts.proveAtCompileTime: true` (or `TYPESUGAR_CONTRACTS_PROVE_AT_COMPILE_TIME=1`). See the [Contracts Guide](/guides/contracts#activation) for activating the contract syntax.
 
-The explicit `@contract` decorator needs no extra activation — importing the
-`contract` symbol is the opt-in. To use bare `requires:`/`ensures:` blocks
-without the decorator, add `import "@typesugar/contracts/syntax";` to the file
-(PEP-052 label-syntax activation; see the [Contracts Guide](/guides/contracts#activation)).
+## Built-in Refined Types
 
-## What Gets Registered
+The refined types in `@typesugar/type-system` carry their facts in the package's published declarations:
 
-All built-in refinement types from `@typesugar/type-system`:
+| Category      | Types                                                                                                           |
+| ------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Numeric**   | `Positive`, `NonNegative`, `Negative`, `NonZero`, `ValidDivisor`, `Int`, `Byte`, `Port`, `Percentage`, `Finite` |
+| **String**    | `NonEmpty`, `Trimmed`, `Lowercase`, `Uppercase`, `Email`, `Url`, `Uuid`                                         |
+| **Array**     | `NonEmptyArray`, `MaxLength<T, N>`, `MinLength<T, N>`                                                           |
+| **Dependent** | `Vec<T, N>` (length-indexed vectors)                                                                            |
 
-| Category      | Types                                                                                |
-| ------------- | ------------------------------------------------------------------------------------ |
-| **Numeric**   | `Positive`, `NonNegative`, `Negative`, `Int`, `Byte`, `Port`, `Percentage`, `Finite` |
-| **String**    | `NonEmpty`, `Trimmed`, `Lowercase`, `Uppercase`, `Email`, `Url`, `Uuid`              |
-| **Array**     | `NonEmptyArray`                                                                      |
-| **Dependent** | `Vec<N>` (length-indexed vectors)                                                    |
+Widening (`@widens`) between them, which also gives the prover the wider type's facts:
 
-## Subtyping Rules
-
-The integration registers safe widening rules, allowing the prover to verify safe coercions at compile time:
-
-- `Positive` → `NonNegative` (x > 0 implies x >= 0)
+- `Positive` → `NonNegative`, `NonZero`, `Finite`, `ValidDivisor`
+- `Negative` → `NonZero`, `Finite`, `ValidDivisor`
+- `NonNegative` → `Finite`; `ValidDivisor` → `NonZero`
 - `Byte` → `NonNegative`, `Int`
-- `Port` → `Positive`, `NonNegative`, `Int`
+- `Port` → `Positive`, `NonNegative`, `Int`, `NonZero`
 - `Percentage` → `NonNegative`
 
-## Custom Refinements
+## Custom Refined Types
 
-The prover runs inside the transformer, so a custom predicate must be registered in the transformer's process, not in your application:
-
-```typescript
-// my-refinements/macros.ts — loaded by the transformer, not bundled into your app
-import { registerRefinementPredicate } from "@typesugar/contracts-refined";
-
-registerRefinementPredicate("PositiveEven", "$ > 0 && $ % 2 === 0");
-```
-
-Put the registration in a package whose `package.json` names that module as its `typesugar.macros` entry (the way `@typesugar/contracts-refined` itself does), and import the package from the files that use the type. A `registerRefinementPredicate(...)` call in an ordinary source file only runs when your app runs, so the prover never sees it.
+Put the facts on the type alias:
 
 ```typescript
-import "my-refinements";
-import type { Refined } from "@typesugar/type-system";
-import { contract } from "@typesugar/contracts";
+import type { Refined, Positive } from "@typesugar/type-system";
 
-type PositiveEven = Refined<number, "PositiveEven">;
+/**
+ * An even positive number.
+ * @refinement $ > 0 && $ % 2 === 0
+ * @widens Positive
+ * @decidable compile-time constant
+ */
+export type PositiveEven = Refined<number, "PositiveEven">;
 
-@contract
 function half(n: PositiveEven): number {
-  requires: { n > 0 } // Elided with proveAtCompileTime: the predicate gives n > 0
+  requires: {
+    n > 0;
+  } // Elided with proveAtCompileTime: the predicate gives n > 0
   return n / 2;
 }
 ```
 
-## API Reference
+| Tag                             | Meaning                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@refinement <predicate>`       | What every value satisfies. `$` is the value; `${N}` is the alias's type parameter `N`, filled in when the argument is a literal (`@refinement $.length === ${N}` on `Vec<T, N>`).                                                                                                                                                                     |
+| `@widens A, B`                  | The type is a subtype of the refined types `A` and `B`, named as they are in scope at the declaration (imports included). Their facts hold too, transitively.                                                                                                                                                                                          |
+| `@decidable <level> [strategy]` | `compile-time`, `decidable`, `runtime` or `undecidable`, and optionally `constant`, `type`, `algebra` or `linear`. A `compile-time` type makes the prover warn when a condition about it falls back to a runtime check. The decorator form `@decidable("compile-time", "constant")` on the alias (imported from `@typesugar/contracts`) says the same. |
 
-### Functions
+Facts belong to the declaration, not to the brand string: two packages that each declare a `Positive` keep their own facts, and `Refined<number, "Positive">` written inline (with no alias declaration) gives none. A malformed tag or a `@widens` name that resolves to no type alias is reported as a warning on the first parameter that uses the type.
 
-- `registerRefinementPredicate(brand, predicate, decidability?)` — Register a custom refinement predicate
-- `getRegisteredPredicates()` — Get all registered predicates (built-in + custom)
-- `hasRefinementPredicate(brand)` — Check if a predicate is registered
+## What `@typesugar/contracts-refined` provides
 
-### Re-exports from `@typesugar/contracts`
-
-- `getRefinementPredicate()`, `registerSubtypingRule()`, `canWiden()`
-- `registerDecidability()`, `getDecidability()`, `isCompileTimeDecidable()`
-- `registerDynamicPredicateGenerator()` — For parameterized types like `Vec<N>`
-
-### Re-exports from `@typesugar/type-system`
-
-- `Vec` (the type) and its constructors as `VecConstructors`; `isVec`, `extractVecLength`, `generateVecPredicate`
-- `widen()`, `widenTo()`, `isSubtype()`
+- `widen()`, `widenTo()`: identity casts to a wider refined type.
+- `Vec` (the type) and its constructors as `VecConstructors`; `isVec`, `extractVecLength`, `generateVecPredicate`.
+- `propagateRefinement(fn, brand)`, `getRefinementFromCall(fn)`, `hasRefinementFromCall(fn)`, `getAllPropagatedRefinements()`, `clearRefinementPropagation(fn)`: return refinements tracked per function value.
 
 The refinement types themselves (`Positive`, `Byte`, `NonEmpty`, `Refined`, ...) are not re-exported: import them from `@typesugar/type-system`.
+
+The build-time API for tools is in `@typesugar/contracts/macros`: `resolveRefinement(program, type, typeNode?)`, `refinementFacts(program, use, variable)`, `canWidenRefinement(program, from, to)` and `getRefinementDeclaration(program, declaration)`, all cached per `ts.Program`.
 
 ## Learn More
 

@@ -126,7 +126,10 @@ pass starts). It replaced a live registry filled while the defining file
 expanded, which a consumer transformed first never saw. `@typesugar/effect`'s
 `@layer` index (`service-layer-index.ts`) is the same shape: `resolveLayer`
 reads each `@layer` decorator from its declaration and matches services by the
-declaration their names resolve to. Use it only when
+declaration their names resolve to. So are refinement facts
+(`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
+refined type's `@refinement`/`@widens`/`@decidable` tags from the alias a
+parameter's type resolves to, built-ins included. Use it only when
 everything the derivation reads is written by the user, not by a macro.
 
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of

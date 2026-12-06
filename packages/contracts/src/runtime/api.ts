@@ -11,11 +11,7 @@
  */
 
 import { PreconditionError, PostconditionError } from "./errors.js";
-import {
-  registerDecidability,
-  type Decidability,
-  type ProofStrategy,
-} from "../prover/type-facts.js";
+import type { Decidability, ProofStrategy } from "../prover/type-facts.js";
 import type { LawSet, LawsDecoratorOptions } from "../laws/types.js";
 
 /**
@@ -47,26 +43,18 @@ export function old<T>(value: T): T {
 }
 
 /**
- * Programmatic version of @decidable for use without decorators.
+ * Runtime stub for the `@decidable(level, strategy?)` attribute.
  *
- * @example
- * ```typescript
- * import { decidable } from "@typesugar/contracts";
- *
- * // Register decidability for a custom type
- * decidable("MyCustomType", "compile-time", "constant");
- * ```
+ * The decidability of a refined type is a fact about its declaration, read
+ * by the prover at build time: put `@decidable("compile-time", "constant")`
+ * on the type alias, or the JSDoc tag `@decidable compile-time constant`.
+ * At runtime this does nothing.
  */
 export function decidable(
-  brand: string,
-  decidability: Decidability,
-  preferredStrategy: ProofStrategy = "algebra"
-): void {
-  registerDecidability({
-    brand,
-    decidability,
-    preferredStrategy,
-  });
+  _decidability: Decidability,
+  _preferredStrategy?: ProofStrategy
+): <T>(target: T) => T {
+  return (target) => target;
 }
 
 /**

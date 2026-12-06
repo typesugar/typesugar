@@ -107,9 +107,8 @@ below, because the check must run at function exit and `old()` must be snapshott
 at entry.
 
 ```typescript
-import "@typesugar/contracts-refined"; // tells the prover what Positive means
 import { requires } from "@typesugar/contracts";
-import type { Positive } from "@typesugar/type-system";
+import type { Positive } from "@typesugar/type-system"; // its declaration says x > 0
 
 function deposit(account: Account, amount: Positive): void {
   requires(amount > 0); // elided when proveAtCompileTime is on (Positive type)
@@ -300,37 +299,31 @@ proof elimination.
 
 ## Decidability Annotations
 
-Mark predicates with their decidability level to control proof strategy and
-warnings:
+A refined type says how its predicate is decided, on its own declaration. The
+prover reads it with the type's other facts (see
+[Custom Refined Types](/guides/contracts-refined#custom-refined-types)):
 
 ```typescript
-import { decidable, registerDecidability } from "@typesugar/contracts";
+import type { Refined } from "@typesugar/type-system";
 
-// Decorator form (expanded by the transformer, so it reaches the prover)
-@decidable("compile-time", "constant")
+/**
+ * @refinement $ === 42
+ * @decidable compile-time constant
+ */
 type Literal42 = Refined<number, "Literal42">;
-
-// Programmatic form (must run in the transformer's process; see below)
-registerDecidability({
-  brand: "Positive",
-  predicate: "$ > 0",
-  decidability: "compile-time",
-  preferredStrategy: "algebra",
-});
 ```
 
-| Level            | Meaning                         |
-| ---------------- | ------------------------------- |
-| `"compile-time"` | Always provable at compile time |
-| `"decidable"`    | Decidable, may need SMT solver  |
-| `"runtime"`      | Must check at runtime           |
+The decorator form, `@decidable("compile-time", "constant")` on the alias with
+`decidable` imported from `@typesugar/contracts`, says the same. A decorator on
+a `type` alias is not valid TypeScript, so plain `tsc` and editors report TS1206
+on that line; the JSDoc tag has no such problem.
 
-A decorator on a `type` alias is not valid TypeScript, so plain `tsc` and editors report TS1206 on the `@decidable` line; the typesugar transformer still expands it.
-
-::: tip Registrations must reach the compiler
-The prover runs inside the transformer. `registerDecidability`, `registerSubtypingRule`, `registerAlgebraicRule` and `registerRefinementPredicate` only affect proofs when they run in the transformer's process: put them in the module a package names as its `typesugar.macros` entry, and import that package from the files that need it (see [Custom Refinements](/guides/contracts-refined#custom-refinements)). Called from ordinary application code, they run only when your app runs, and the prover never sees them.
-:::
-| `"undecidable"` | Cannot be decided algorithmically |
+| Level            | Meaning                           |
+| ---------------- | --------------------------------- |
+| `"compile-time"` | Always provable at compile time   |
+| `"decidable"`    | Decidable, may need SMT solver    |
+| `"runtime"`      | Must check at runtime             |
+| `"undecidable"`  | Cannot be decided algorithmically |
 
 ### Decidability Warnings
 
@@ -351,20 +344,22 @@ export default {
 
 ## Subtyping Coercions
 
-Register safe type coercions for automatic widening:
+A refined type names the refined types it is a subtype of with `@widens` on its
+declaration. The prover then knows their facts too, transitively: a `Port`
+parameter gives `x >= 1 && x <= 65535`, and through `@widens Positive, Int` also
+`x > 0` and `Number.isInteger(x)`.
 
 ```typescript
-import { registerSubtypingRule, canWiden } from "@typesugar/contracts";
-
-registerSubtypingRule({
-  from: "Positive",
-  to: "NonNegative",
-  proof: "positive_implies_non_negative",
-  justification: "x > 0 implies x >= 0",
-});
-
-canWiden("Positive", "NonNegative"); // true
+/**
+ * @refinement $ > 1
+ * @widens Positive
+ */
+type StrictlyPositive = Refined<number, "StrictlyPositive">;
 ```
+
+`widen<Target>(value)` from `@typesugar/type-system` is the matching zero-cost
+cast. Tools can ask the same question with `canWidenRefinement(program, from,
+to)` from `@typesugar/contracts/macros`.
 
 ## Linear Arithmetic Solver
 
@@ -476,15 +471,12 @@ function divide(a: number, b: Positive): number {
 
 ### Integration with `@typesugar/type-system`
 
-Import `@typesugar/contracts-refined` to connect the prover with refined types.
-This registers all built-in predicates so the prover can discharge conditions
-directly from refined type brands:
+The refined types in `@typesugar/type-system` carry their facts on their
+declarations (`@refinement`, `@widens`), and the prover reads them through the
+type checker, so a condition a parameter's refined type guarantees is
+discharged with nothing to import or register:
 
 ```typescript
-// REQUIRED: Registers all built-in predicates. Importing it also loads the
-// package into the transformer (it declares a `typesugar.macros` entry), so
-// the prover sees the predicates at build time.
-import "@typesugar/contracts-refined";
 import "@typesugar/contracts/syntax";
 
 import type { Port } from "@typesugar/type-system";
@@ -497,10 +489,10 @@ function processPort(port: Port): void {
 }
 ```
 
-Install both packages together:
+Install `@typesugar/type-system` alongside `@typesugar/contracts`:
 
 ```bash
-npm install @typesugar/contracts-refined @typesugar/type-system
+npm install @typesugar/contracts @typesugar/type-system
 ```
 
 ## Configuration
@@ -638,18 +630,17 @@ Zero runtime overhead.
 
 ### Decidability API
 
-- `registerDecidability(info)` — Register decidability for a brand
-- `getDecidability(brand)` — Get decidability info
-- `isCompileTimeDecidable(brand)` — Check if compile-time provable
 - `canProveAtCompileTime(level)` — Check decidability level
+- `mustCheckAtRuntime(level)` — Check decidability level
 - `emitDecidabilityWarning(info)` — Emit configured warning
 
 ### Subtyping API
 
-- `registerSubtypingRule(rule)` — Register widening rule
-- `canWiden(from, to)` — Check if subtyping exists
-- `getSubtypingRule(from, to)` — Get rule details
-- `getWidenTargets(from)` — Get all widen targets
+From `@typesugar/contracts/macros` (build time, cached per `ts.Program`):
+
+- `resolveRefinement(program, type, typeNode?)` — The refined type declaration a type resolves to
+- `refinementFacts(program, use, variable)` — Its facts, with those of every type it widens to
+- `canWidenRefinement(program, from, to)` — Whether `from` widens to `to`
 
 ### Certificate API
 

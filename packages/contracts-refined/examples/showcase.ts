@@ -1,10 +1,11 @@
 /**
  * @typesugar/contracts-refined Showcase
  *
- * Self-documenting examples of the bridge between @typesugar/contracts
- * and @typesugar/type-system refinement types. Importing this module
- * registers all built-in refinement predicates with the contract prover,
- * enabling compile-time proof elision.
+ * Self-documenting examples of refinement types from @typesugar/type-system
+ * used by the @typesugar/contracts prover. A refined type states its facts
+ * (`@refinement`, `@widens`, `@decidable`) as JSDoc tags on its own
+ * declaration; the prover reads them through the type checker at build
+ * time. There is nothing to import or register for it to work.
  *
  * Type assertions used:
  *   typeAssert<Equal<A, B>>()        - A and B are the same type
@@ -18,26 +19,7 @@
 
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";
 
-// The key import — this registers all built-in predicates with the prover
-import "@typesugar/contracts-refined";
-
 import {
-  registerRefinementPredicate,
-  getRegisteredPredicates,
-  hasRefinementPredicate,
-  getRefinementPredicate,
-  // Subtyping
-  registerSubtypingRule,
-  canWiden,
-  getSubtypingRule,
-  getAllSubtypingRules,
-  // Decidability
-  registerDecidability,
-  getDecidability,
-  getPreferredStrategy,
-  isCompileTimeDecidable,
-  requiresRuntimeCheck,
-  getAllDecidabilityInfo,
   // Vec support
   type Add,
   VecConstructors,
@@ -51,37 +33,26 @@ import {
 import { requires, type TypeFact, trySimpleLinearProof } from "@typesugar/contracts";
 // The proof engine imports `typescript`: it is exported from the macros entry.
 import { tryProve } from "@typesugar/contracts/macros";
-// Byte, Int, NonEmpty used only as brand strings in hasRefinementPredicate() calls
-import { Positive, NonNegative, Port, Percentage } from "@typesugar/type-system";
+import { Positive, NonNegative, Port, Percentage, type Refined } from "@typesugar/type-system";
 
 // ============================================================================
-// 1. AUTO-REGISTRATION - Import Activates the Bridge
+// 1. FACTS ON THE DECLARATION - No Registration
 // ============================================================================
 
-// After importing @typesugar/contracts-refined, all built-in predicates
-// are registered with the contracts prover automatically
+// Built-in refined types carry their facts in type-system's declarations:
+//
+//   /**
+//    * @refinement $ > 0 && Number.isFinite($)
+//    * @widens NonNegative, NonZero, Finite, ValidDivisor
+//    * @decidable compile-time algebra
+//    */
+//   export type Positive = Refined<number, "Positive">;
+//
+// A parameter typed `Positive` (imported under any name, or through a local
+// alias) gives the prover `x > 0 && Number.isFinite(x)`, plus the facts of
+// every type Positive widens to.
 
-const predicates = getRegisteredPredicates();
-assert(predicates.length > 0);
-
-// Check specific predicates are registered
-assert(hasRefinementPredicate("Positive"));
-assert(hasRefinementPredicate("NonNegative"));
-assert(hasRefinementPredicate("Byte"));
-assert(hasRefinementPredicate("Port"));
-assert(hasRefinementPredicate("Percentage"));
-assert(hasRefinementPredicate("Int"));
-assert(hasRefinementPredicate("NonEmpty"));
-
-// Predicates match type-system definitions
-const posPred = getRefinementPredicate("Positive");
-assert(posPred !== undefined);
-assert(posPred!.includes("> 0"));
-
-const bytePred = getRefinementPredicate("Byte");
-assert(bytePred !== undefined);
-
-console.log(`1. Auto-registration: ${predicates.length} predicates registered on import`);
+console.log("1. Refinement facts live on the refined type's declaration");
 
 // ============================================================================
 // 2. PROOF ELISION - Type Facts Enable Compile-Time Verification
@@ -109,120 +80,63 @@ assert(byteProof.proven === true);
 console.log("2. Proof elision: Positive→>0, Port→1-65535, Byte→0-255 proven statically");
 
 // ============================================================================
-// 3. CUSTOM PREDICATE REGISTRATION - Extend the Prover
+// 3. CUSTOM REFINED TYPES - Facts as JSDoc Tags
 // ============================================================================
 
-// Register a custom refinement type predicate
-registerRefinementPredicate("PositiveEven", "$ > 0 && $ % 2 === 0");
-assert(hasRefinementPredicate("PositiveEven"));
+/**
+ * An even positive number.
+ * @refinement $ > 0 && $ % 2 === 0
+ * @widens Positive
+ * @decidable decidable linear
+ */
+type PositiveEven = Refined<number, "PositiveEven">;
 
-const customPred = getRefinementPredicate("PositiveEven");
-assert(customPred !== undefined);
-assert(customPred!.includes("> 0"));
+/**
+ * @refinement $ >= -90 && $ <= 90
+ * @decidable runtime type
+ */
+type Latitude = Refined<number, "Latitude">;
 
-// Register another custom type
-registerRefinementPredicate("Latitude", "$ >= -90 && $ <= 90", "runtime");
-assert(hasRefinementPredicate("Latitude"));
+typeAssert<Extends<PositiveEven, number>>();
+typeAssert<Not<Equal<PositiveEven, Latitude>>>();
 
-registerRefinementPredicate("Longitude", "$ >= -180 && $ <= 180", "runtime");
-assert(hasRefinementPredicate("Longitude"));
+// What the prover derives for `n: PositiveEven` (its own predicate, then
+// Positive's through @widens, and so on):
+const evenFacts: TypeFact[] = [
+  { variable: "n", predicate: "n > 0 && n % 2 === 0" },
+  { variable: "n", predicate: "n > 0 && Number.isFinite(n)" },
+];
+assert(tryProve("n > 0", evenFacts).proven === true);
 
-// All registered predicates are visible
-const allPreds = getRegisteredPredicates();
-assert(allPreds.some((p) => p.brand === "PositiveEven"));
-assert(allPreds.some((p) => p.brand === "Latitude"));
-
-console.log("3. Custom predicates: PositiveEven, Latitude, Longitude registered");
-
-// ============================================================================
-// 4. SUBTYPING RULES - Safe Widening Between Refined Types
-// ============================================================================
-
-// Built-in subtyping rules are registered automatically:
-// Positive → NonNegative, Byte → Int, Port → Positive, etc.
-
-// Check built-in widening
-assert(canWiden("Positive", "NonNegative") === true);
-assert(canWiden("Byte", "NonNegative") === true);
-assert(canWiden("Byte", "Int") === true);
-assert(canWiden("Port", "Positive") === true);
-assert(canWiden("Port", "NonNegative") === true);
-
-// Direction matters — can't narrow without proof
-assert(canWiden("NonNegative", "Positive") === false);
-assert(canWiden("Int", "Byte") === false);
-
-// Get rule details
-const posToNn = getSubtypingRule("Positive", "NonNegative");
-assert(posToNn !== undefined);
-
-// Register a custom subtyping rule
-registerSubtypingRule({
-  from: "PositiveEven",
-  to: "Positive",
-  proof: "positive_even_is_positive",
-  justification: "x > 0 && x % 2 === 0 implies x > 0",
-});
-assert(canWiden("PositiveEven", "Positive") === true);
-
-// Widening chain: PositiveEven → Positive → NonNegative
-registerSubtypingRule({
-  from: "PositiveEven",
-  to: "NonNegative",
-  proof: "positive_even_is_nonneg",
-  justification: "x > 0 implies x >= 0",
-});
-assert(canWiden("PositiveEven", "NonNegative") === true);
-
-// List all rules
-const allRules = getAllSubtypingRules();
-assert(allRules.length > 0);
-
-console.log("4. Subtyping rules: Positive→NonNegative, Byte→Int, custom chains");
+console.log("3. Custom refined types: PositiveEven (@widens Positive), Latitude");
 
 // ============================================================================
-// 5. DECIDABILITY ANNOTATIONS - Proof Strategy Control
+// 4. WIDENING - Subtypes Without Runtime Checks
 // ============================================================================
 
-// Built-in decidability annotations are registered for all built-in types
-const allDecidability = getAllDecidabilityInfo();
+// Positive @widens NonNegative, so a Positive parameter also proves x >= 0:
+const widenFacts: TypeFact[] = [{ variable: "x", predicate: "x >= 0 && Number.isFinite(x)" }];
+assert(trySimpleLinearProof("x >= 0", widenFacts).proven === true);
 
-// Query decidability for specific brands (the queries take the brand name)
-const posDecidability = getDecidability("Positive");
-if (posDecidability) {
-  const strategy = getPreferredStrategy("Positive");
-  const canProve = isCompileTimeDecidable("Positive");
-  const needsRuntime = requiresRuntimeCheck("Positive");
+console.log("4. Widening: Positive → NonNegative, Port → Positive → ...");
 
-  assert(typeof strategy === "string");
-  assert(canProve === !needsRuntime);
-}
+// ============================================================================
+// 5. DECIDABILITY - Fallback Warnings
+// ============================================================================
 
-// Register decidability for custom types
-registerDecidability({
-  brand: "Latitude",
-  decidability: "runtime",
-  preferredStrategy: "type",
-});
-const latDecidability = getDecidability("Latitude");
-assert(latDecidability !== undefined);
-assert(requiresRuntimeCheck("Latitude") === true);
+// A type tagged `@decidable compile-time` makes the prover warn when a
+// condition about a value of that type falls back to a runtime check.
+// `@decidable runtime` (Latitude above) never warns.
 
-registerDecidability({
-  brand: "PositiveEven",
-  decidability: "decidable",
-  preferredStrategy: "linear",
-});
-const peDecidability = getDecidability("PositiveEven");
-assert(peDecidability !== undefined);
-
-console.log("5. Decidability: strategy annotations for proof engine guidance");
+console.log("5. Decidability: from the @decidable tag on the declaration");
 
 // ============================================================================
 // 6. VEC INTEGRATION - Length-Indexed Vectors with Contracts
 // ============================================================================
 
-// Vec<T, N> predicate generation for the prover
+// Vec<T, N>'s declaration says `@refinement $.length === ${N}`: for a
+// `Vec<number, 3>` parameter the prover knows `v.length === 3`.
+// The brand-string helpers remain:
 const vec3Pred = generateVecPredicate("Vec<3>");
 assert(vec3Pred !== undefined);
 
@@ -252,7 +166,7 @@ console.log("6. Vec integration: length predicates for compile-time array bounds
 // 7. REAL-WORLD EXAMPLE - Safe API Parameter Validation
 // ============================================================================
 
-// With contracts-refined imported, the prover knows about Positive, Port, etc.
+// The prover knows about Positive, Port, etc. from their declarations.
 // This allows compile-time elimination of redundant checks
 
 function configureServer(port: Port, maxConnections: Positive): void {
@@ -287,7 +201,7 @@ function acceptNonNegative(n: NonNegative): void {
 }
 
 const pos = Positive.refine(42);
-// Positive → NonNegative via subtyping rule
+// Positive → NonNegative (Positive's @widens)
 const widened = widen<NonNegative>(pos);
 acceptNonNegative(widened);
 
@@ -300,16 +214,16 @@ console.log("7. Real-world: server config with compile-time proof elision");
 console.log("\n=== @typesugar/contracts-refined Showcase Complete ===");
 console.log(`
 Features demonstrated:
-  1. Auto-registration of built-in predicates on import
+  1. Refinement facts on the refined type's declaration
   2. Proof elision via type facts (Positive, Port, Byte)
-  3. Custom predicate registration (PositiveEven, Latitude)
-  4. Subtyping rules for safe widening (Positive → NonNegative)
-  5. Decidability annotations (compile-time vs runtime strategy)
+  3. Custom refined types with @refinement / @widens / @decidable
+  4. Widening (Positive → NonNegative)
+  5. Decidability (compile-time vs runtime)
   6. Vec<T, N> integration (length predicates for array bounds)
   7. Real-world API validation with proof elision
 
 Architecture:
-  @typesugar/type-system       → Defines Refined<T, Brand> + predicates
-  @typesugar/contracts         → Contract macros + prover engine
-  @typesugar/contracts-refined → Bridge (this module) — import to activate
+  @typesugar/type-system       → Refined<T, Brand>, built-in types and their facts
+  @typesugar/contracts         → Contract macros + prover (reads the facts)
+  @typesugar/contracts-refined → Widening helpers, Vec, return-refinement tracking
 `);

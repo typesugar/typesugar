@@ -1,0 +1,9 @@
+---
+"@typesugar/contracts": minor
+---
+
+**Breaking:** refinement facts are read from the refined type's declaration, not from process-wide tables keyed by brand. The prover finds a parameter's refined type through the type checker (renamed imports and local aliases followed) and reads the JSDoc tags on its type alias: `@refinement <predicate>` (`$` is the value, `${N}` a literal type argument), `@widens A, B` (subtypes; their facts hold too, transitively) and `@decidable <level> [strategy]` (or the `@decidable(...)` decorator on the alias). Facts are cached per `ts.Program`, keyed by declaration, so transform order and loaded packages no longer matter, and two packages' same-named refined types keep their own facts.
+
+Removed: `registerRefinementPredicate`, `getRefinementPredicate`, `registerDynamicPredicateGenerator`, `registerSubtypingRule`, `getSubtypingRule`, `canWiden`, `getWidenTargets`, `getAllSubtypingRules`, `registerDecidability`, `getDecidability`, `getPreferredStrategy`, `isCompileTimeDecidable`, `requiresRuntimeCheck`, `getAllDecidabilityInfo`, and the `SubtypingRule` and `DecidabilityInfo` types. Put the facts on the type alias instead. The runtime `decidable()` export is now the no-op stub of the `@decidable(level, strategy?)` attribute (it took a brand and registered it). `@decidable` applies only to type aliases.
+
+Added to `@typesugar/contracts/macros`: `resolveRefinement`, `refinementFacts`, `canWidenRefinement`, `getRefinementDeclaration`. `TypeFact` gains optional `refinement` and `decidability`. The decidability fallback warning now fires for a parameter whose refined type is declared `compile-time` when a condition mentioning it is not proven (it used to guess brands from words in the predicate and in practice never fired). A refined type written inline as `Refined<number, "X">`, with no alias declaration, gives no facts.
