@@ -120,8 +120,8 @@ interface TypesugarPluginOptions {
    * Files to transform: a RegExp, a glob, or an array of either (default: /\.[jt]sx?$/).
    * Globs (picomatch) match the absolute module path; a relative glob resolves against
    * the project root (Vite's `root`, else the working directory); `**`-prefixed globs
-   * match anywhere. `include: []` transforms nothing. node_modules and declaration
-   * files (`.d.ts`) are always skipped.
+   * match anywhere. `include: []` transforms nothing. Declaration files (`.d.ts`)
+   * are always skipped, and node_modules unless an `include` pattern names it.
    */
   include?: RegExp | string | Array<RegExp | string>;
 
