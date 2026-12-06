@@ -150,6 +150,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    per-Program index keyed by declaration (`getTypeRewriteForType`), derived by
    providers from the declaration; the name-keyed registry is gone. The other
    registries above remain.
+   **Kind params and generic registries done (2026-12-06):** `kindParamRegistry` and the
+   coverage registry were never read and are deleted. Derivation reads a type's
+   structure from its declaration (the per-Program mirror cache), not from
+   `@derive(Generic)`'s name-keyed metadata; the runtime `*ViaGeneric` helpers take the
+   `Generic` instance by reference; `@typeclass` companions carry their file's
+   instances found by identity, with no `globalThis.__typesugar_companions` table. The
+   typeclass-name-keyed derivation-strategy table (`registerGenericDerivation`) waits on
+   item 13's typeclass identity.
 7. **Session → ProgramState → FilePass lifetimes** — BLOCKS 1.0 for the API shape and
    `@internal` marking (M); the internal migration can trail (L). One Session per
    tsconfig (config, cfg, approved macro set resolved from the _project_ root,

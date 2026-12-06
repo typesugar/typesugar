@@ -385,7 +385,6 @@ export function transformHKTDeclaration(
           param.default
         )
       );
-
     } else {
       newTypeParams.push(param);
     }

@@ -435,12 +435,7 @@ export {
 export { registerHKTExpansion } from "./typeclass.js";
 
 // From hkt.ts - type-level utilities only
-export {
-  hktAttribute,
-  transformHKTDeclaration,
-  isKindAnnotation,
-  getKindArity,
-} from "./hkt.js";
+export { hktAttribute, transformHKTDeclaration, isKindAnnotation, getKindArity } from "./hkt.js";
 
 // --- Testing macros ---
 // NOTE: Testing macros (powerAssertMacro, comptimeAssertMacro, etc.) are
