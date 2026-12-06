@@ -41,7 +41,6 @@ import ts from "typescript";
 import type { MacroContext, AttributeMacro } from "@typesugar/core";
 import { cloneNodeDeep, defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import { type TypeRewriteEntry, type ConstructorRewrite } from "@typesugar/core";
-import { resolveSourceModule } from "./opaque.js";
 import { quoteStatements } from "./quote.js";
 
 // ============================================================================
@@ -755,7 +754,9 @@ function buildAdtTypeRewrite(
   return {
     typeName: adtName,
     underlyingTypeText: underlyingParts.join(" | "),
-    sourceModule: resolveSourceModule(sourceFile),
+    // The declaring file: the transformer computes each consumer's specifier
+    // for it by module resolution (never guessed from the path).
+    sourceModule: sourceFile.fileName,
     declarationFile: sourceFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,

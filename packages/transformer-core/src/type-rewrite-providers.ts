@@ -28,7 +28,7 @@ import * as ts from "typescript";
 import * as path from "path";
 import {
   ResolutionScopeTracker,
-  hasExportModifier,
+  getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
   registerTypeRewriteProvider,
@@ -40,6 +40,7 @@ import {
 } from "@typesugar/core";
 import { deriveAdtTypeRewrite, deriveOpaqueInterfaceRewrite } from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
+import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
 
 // ---------------------------------------------------------------------------
 // Project sources: @opaque interfaces and @adt type aliases
@@ -185,27 +186,31 @@ function deriveDtsOpaqueRewrite(
     }
   };
 
+  // Exportedness through the checker (the module's exports, aliases
+  // resolved), not an `export` keyword on each declaration: a bundled .d.ts
+  // (rollup-plugin-dts) declares everything bare and exports it in one
+  // `export { ... }` list, possibly renamed (`mapImpl as map`). Keys are the
+  // EXPORTED names, which is what a consumer imports.
   const methods = new Map<string, string>();
   const constructors = new Map<string, ConstructorRewrite>();
-  for (const stmt of dtsFile.statements) {
-    if (ts.isFunctionDeclaration(stmt) && stmt.name && hasExportModifier(stmt)) {
-      const fnName = stmt.name.text;
-      const firstIsOpaque = isOpaque(stmt.parameters[0]?.type);
-      if (firstIsOpaque) {
-        methods.set(fnName, fnName);
-      } else if (isPascalCase(fnName) && isOpaque(stmt.type) && stmt.parameters.length > 0) {
-        constructors.set(fnName, { kind: "identity" });
+  for (const [name, symbol] of getModuleExportSymbols(checker, dtsFile)) {
+    const declarations = symbol.declarations ?? [];
+    const fn = declarations.find(ts.isFunctionDeclaration);
+    if (fn) {
+      if (isOpaque(fn.parameters[0]?.type)) {
+        methods.set(name, name);
+      } else if (isPascalCase(name) && isOpaque(fn.type) && fn.parameters.length > 0) {
+        constructors.set(name, { kind: "identity" });
       }
+      continue;
     }
-    if (ts.isVariableStatement(stmt) && hasExportModifier(stmt)) {
-      for (const decl of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || !isPascalCase(decl.name.text)) continue;
-        if (!decl.type || !isOpaque(decl.type) || !isPayloadFree(decl.type)) continue;
-        constructors.set(decl.name.text, {
-          kind: "constant",
-          value: inferConstantValue(underlying) ?? "null",
-        });
-      }
+    const variable = declarations.find(ts.isVariableDeclaration);
+    if (variable && isPascalCase(name)) {
+      if (!variable.type || !isOpaque(variable.type) || !isPayloadFree(variable.type)) continue;
+      constructors.set(name, {
+        kind: "constant",
+        value: inferConstantValue(underlying) ?? "null",
+      });
     }
   }
 
@@ -278,29 +283,107 @@ function extractOpaqueTagFromNode(node: ts.Node, fullText: string): string | und
 // ---------------------------------------------------------------------------
 
 /**
- * Per program: each `.d.ts` reachable from a project file's package import
- * (`import ... from "@typesugar/fp"`), following the package's relative
- * re-exports, mapped to its own public subpath (`@typesugar/fp/data/option`).
- * Keyed by file identity; built once per program from every project file's
- * imports, so it doesn't depend on which file is transformed first.
- *
- * The companions of an `@opaque` type live in the module that declares it,
- * and a library can't expose same-named companions (Option.map vs
- * Either.map) from one entry, so they are imported from that subpath.
+ * A project file's import of a package entry (`import ... from "@typesugar/fp"`),
+ * and the `.d.ts` files reachable from that entry by relative re-exports.
  */
-const specifiersByProgram = new WeakMap<ts.Program, Map<string, string>>();
-
-function packageSpecifierFor(program: ts.Program, dtsFile: ts.SourceFile): string | undefined {
-  let map = specifiersByProgram.get(program);
-  if (!map) {
-    map = buildPackageSpecifierMap(program);
-    specifiersByProgram.set(program, map);
-  }
-  return map.get(dtsFile.fileName);
+interface PackageImport {
+  readonly importer: ts.SourceFile;
+  readonly specifier: string;
+  readonly moduleSymbol: ts.Symbol;
+  readonly reachable: ReadonlySet<ts.SourceFile>;
 }
 
-function buildPackageSpecifierMap(program: ts.Program): Map<string, string> {
-  const map = new Map<string, string>();
+/**
+ * Does the module `barrel` export every function `dtsFile` exports, under the
+ * same name and resolving (aliases followed) to the same symbol?
+ */
+function barrelExportsCompanions(
+  program: ts.Program,
+  barrel: ts.Symbol,
+  dtsFile: ts.SourceFile
+): boolean {
+  const checker = program.getTypeChecker();
+  const own = getModuleExportSymbols(checker, dtsFile);
+  const functions = [...own].filter(([, symbol]) =>
+    (symbol.declarations ?? []).some(ts.isFunctionDeclaration)
+  );
+  if (functions.length === 0) return false;
+  const viaBarrel = new Map<string, ts.Symbol>();
+  try {
+    for (const exported of checker.getExportsOfModule(barrel)) {
+      let target = exported;
+      if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
+      viaBarrel.set(exported.getName(), target);
+    }
+  } catch {
+    return false;
+  }
+  return functions.every(([name, symbol]) => viaBarrel.get(name) === symbol);
+}
+
+/**
+ * Per program: every package entry a project file imports by a bare
+ * specifier. Built once per program from every project file's imports, so it
+ * doesn't depend on which file is transformed first.
+ */
+const packageImportsByProgram = new WeakMap<ts.Program, PackageImport[]>();
+const specifiersByProgram = new WeakMap<ts.Program, Map<ts.SourceFile, string | undefined>>();
+
+/**
+ * The specifier consumers import the companions of an `@opaque` type in
+ * `dtsFile` from, decided by module resolution (PR #116 review): a subpath of
+ * the file's package that resolves to it from a project file that imports the
+ * package (the `exports` key, e.g. `@typesugar/fp/data/option`, or the path
+ * in a package without `exports`), checked by a `ts.resolveModuleName` round
+ * trip. Failing that (no file system, or the file is exported under no
+ * subpath of its own), the entry specifier whose relative re-exports reach it
+ * (its barrel), provided it exports the type's companion functions themselves. Undefined for a `.d.ts` no project file reaches through a
+ * package specifier (a local `types.d.ts`): it has no module to import from,
+ * so it makes no rewrite.
+ *
+ * The companions live in the module that declares the type, and a library
+ * can't expose same-named companions (Option.map vs Either.map) from one
+ * entry, so the declaring module's own subpath comes first.
+ */
+function packageSpecifierFor(program: ts.Program, dtsFile: ts.SourceFile): string | undefined {
+  let cache = specifiersByProgram.get(program);
+  if (!cache) {
+    cache = new Map();
+    specifiersByProgram.set(program, cache);
+  }
+  if (cache.has(dtsFile)) return cache.get(dtsFile);
+  let imports = packageImportsByProgram.get(program);
+  if (!imports) {
+    imports = collectPackageImports(program);
+    packageImportsByProgram.set(program, imports);
+  }
+  let result: string | undefined;
+  const reaching = imports.filter((i) => i.reachable.has(dtsFile));
+  const pkg = packageOf(program, dtsFile.fileName);
+  const samePackage = pkg
+    ? imports.filter((i) => {
+        const entry = [...i.reachable][0];
+        return entry !== undefined && packageOf(program, entry.fileName)?.root === pkg.root;
+      })
+    : [];
+  for (const { importer } of [...reaching, ...samePackage]) {
+    result = packageSpecifierResolvingTo(program, importer, dtsFile);
+    if (result) break;
+  }
+  // The barrel fallback only when the barrel really exports the type's
+  // companions: every function `dtsFile` exports must be exported by the
+  // barrel under the same name, resolving to the same declaration. A root
+  // entry that re-exports only the type (`export type { Option }`) or another
+  // type's same-named `map` is no place to import Option's `map` from.
+  result ??= reaching.find((i) =>
+    barrelExportsCompanions(program, i.moduleSymbol, dtsFile)
+  )?.specifier;
+  cache.set(dtsFile, result);
+  return result;
+}
+
+function collectPackageImports(program: ts.Program): PackageImport[] {
+  const out: PackageImport[] = [];
   const checker = program.getTypeChecker();
   for (const sourceFile of program.getSourceFiles()) {
     if (!isProjectSource(sourceFile, program)) continue;
@@ -308,79 +391,26 @@ function buildPackageSpecifierMap(program: ts.Program): Map<string, string> {
       if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
       const spec = stmt.moduleSpecifier;
       if (!spec || !ts.isStringLiteral(spec)) continue;
-      const moduleSpecifier = spec.text;
       // Relative imports are the project's own files (the source providers).
-      if (moduleSpecifier.startsWith(".") || moduleSpecifier.startsWith("/")) continue;
-
+      if (spec.text.startsWith(".") || spec.text.startsWith("/")) continue;
+      let moduleSymbol: ts.Symbol | undefined;
       let entryFile: ts.SourceFile | undefined;
       try {
-        entryFile = checker
-          .getSymbolAtLocation(spec)
-          ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+        moduleSymbol = checker.getSymbolAtLocation(spec);
+        entryFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
       } catch {
         entryFile = undefined;
       }
-      if (!entryFile?.isDeclarationFile) continue;
-
-      const packageName = packageNameOf(moduleSpecifier);
-      // Subpaths are relative to the BARE package's entry dir, not to the
-      // module the user imported: `@typesugar/fp/data/option` resolves to
-      // dist/data/option.d.ts, and computing relative to dist/data/ produced
-      // the nonexistent `@typesugar/fp/option` (docs review C#1).
-      const entryDir = packageEntryDir(moduleSpecifier, packageName, entryFile.fileName);
-      for (const dts of reExportedDtsFiles(entryFile, program)) {
-        if (map.has(dts.fileName)) continue;
-        map.set(
-          dts.fileName,
-          entryDir === undefined ? moduleSpecifier : subpathFor(packageName, entryDir, dts.fileName)
-        );
-      }
+      if (!moduleSymbol || !entryFile?.isDeclarationFile) continue;
+      out.push({
+        importer: sourceFile,
+        specifier: spec.text,
+        moduleSymbol,
+        reachable: new Set(reExportedDtsFiles(entryFile, program)),
+      });
     }
   }
-  return map;
-}
-
-/** Bare package name of an import specifier ("@scope/pkg/sub" → "@scope/pkg"). */
-function packageNameOf(spec: string): string {
-  const parts = spec.split("/");
-  return spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
-}
-
-/**
- * The directory the bare package name (`@scope/pkg`) resolves into, derived
- * from the file the consumer's specifier resolved to by stripping the
- * specifier's subpath (`@scope/pkg/data/option` → `.../dist/data/option.d.ts`
- * → `.../dist`). Returns undefined when the resolved path doesn't end in the
- * subpath (an `exports` map that renames it): companions are then imported
- * from the consumer's own specifier, which re-exports them.
- */
-function packageEntryDir(
-  moduleSpecifier: string,
-  packageName: string,
-  resolvedFile: string
-): string | undefined {
-  const dir = path.dirname(resolvedFile);
-  if (moduleSpecifier === packageName) return dir;
-  const sub = moduleSpecifier.slice(packageName.length + 1).replace(/\.(c|m)?js$/, "");
-  const noExt = resolvedFile.replace(/\\/g, "/").replace(/\.d\.(c|m)?ts$/, "");
-  for (const candidate of [noExt, noExt.replace(/\/index$/, "")]) {
-    if (candidate.endsWith(`/${sub}`)) return candidate.slice(0, -(sub.length + 1));
-  }
-  return undefined;
-}
-
-/**
- * The public subpath for a .d.ts file relative to the resolved entry dir, e.g.
- * entry `.../fp/dist/index.d.ts` + file `.../fp/dist/data/option.d.ts` →
- * "@typesugar/fp/data/option". The entry file itself maps to the bare name.
- */
-function subpathFor(packageName: string, entryDir: string, fileName: string): string {
-  const rel = path
-    .relative(entryDir, fileName)
-    .replace(/\.d\.[cm]?ts$/, "")
-    .replace(/\\/g, "/");
-  if (rel === "" || rel === "index" || rel.startsWith("..")) return packageName;
-  return `${packageName}/${rel}`;
+  return out;
 }
 
 /**
