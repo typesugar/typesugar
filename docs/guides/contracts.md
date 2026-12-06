@@ -694,6 +694,5 @@ packages/contracts/src/
 
 ## See Also
 
-- [Refined Contracts guide](/guides/contracts-refined) — bridging contracts with the type system
-- `@typesugar/contracts-refined` — Bridges contracts with type-system
+- [Refined Contracts guide](/guides/contracts-refined) — refined types in proofs, custom `@refinement` tags, `@typesugar/contracts/refined`
 - `@typesugar/type-system` — Refined types (Positive, Byte, etc.)

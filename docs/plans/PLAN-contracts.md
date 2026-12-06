@@ -202,7 +202,7 @@ registerSubtypingRule({
 canWiden("Positive", "NonNegative"); // true
 ```
 
-Built-in rules (registered by `@typesugar/contracts-refined`):
+Built-in rules (`@widens` tags on `@typesugar/type-system`'s declarations):
 
 - `Positive → NonNegative` (x > 0 → x >= 0)
 - `NonNegative → NonNegativeOrZero` (x >= 0 is same)
@@ -302,18 +302,15 @@ packages/contracts/src/
     predicate.ts        # Normalize predicates
   runtime/
     errors.ts           # ContractError types
-
-packages/contracts-refined/src/
-  index.ts              # Registers built-in predicates for type-system
+  refined.ts            # @typesugar/contracts/refined: widen, Vec re-exports
 ```
 
 ## Related Packages
 
-| Package                        | Purpose                                          |
-| ------------------------------ | ------------------------------------------------ |
-| `@typesugar/contracts`         | Core contracts, prover, decidability             |
-| `@typesugar/contracts-refined` | Bridge to `@typesugar/type-system` refined types |
-| `@typesugar/type-system`       | Refined types (Positive, Byte, Port, etc.)       |
+| Package                  | Purpose                                    |
+| ------------------------ | ------------------------------------------ |
+| `@typesugar/contracts`   | Core contracts, prover, decidability       |
+| `@typesugar/type-system` | Refined types (Positive, Byte, Port, etc.) |
 
 ## References
 

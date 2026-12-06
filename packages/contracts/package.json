@@ -20,6 +20,19 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "macros": [
+        "./dist/macros.d.ts"
+      ],
+      "syntax": [
+        "./dist/syntax.d.ts"
+      ],
+      "refined": [
+        "./dist/refined.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "import": {
@@ -49,6 +62,16 @@
       "require": {
         "types": "./dist/syntax.d.cts",
         "default": "./dist/syntax.cjs"
+      }
+    },
+    "./refined": {
+      "import": {
+        "types": "./dist/refined.d.ts",
+        "default": "./dist/refined.js"
+      },
+      "require": {
+        "types": "./dist/refined.d.cts",
+        "default": "./dist/refined.cjs"
       }
     }
   },

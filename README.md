@@ -85,12 +85,12 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 
 ### Type Safety & Contracts
 
-| Package                                                    | Description                                |
-| ---------------------------------------------------------- | ------------------------------------------ |
-| [@typesugar/type-system](packages/type-system)             | Refined types, newtype, HKT, phantom types |
-| [@typesugar/contracts](packages/contracts)                 | `requires:`, `ensures:`, `@invariant`      |
-| [@typesugar/contracts-refined](packages/contracts-refined) | Refinement type integration                |
-| [@typesugar/validate](packages/validate)                   | Schema validation macros                   |
+| Package                                                    | Description                                    |
+| ---------------------------------------------------------- | ---------------------------------------------- |
+| [@typesugar/type-system](packages/type-system)             | Refined types, newtype, HKT, phantom types     |
+| [@typesugar/contracts](packages/contracts)                 | `requires:`, `ensures:`, `@invariant`          |
+| [@typesugar/contracts-refined](packages/contracts-refined) | Deprecated: use `@typesugar/contracts/refined` |
+| [@typesugar/validate](packages/validate)                   | Schema validation macros                       |
 
 ### Data Structures & Algorithms
 
