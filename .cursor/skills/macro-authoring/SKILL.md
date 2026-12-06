@@ -297,4 +297,4 @@ Pre-registered typeclass instances for: `number`, `string`, `boolean`, `bigint`,
 
 Typeclasses covered: Show, Eq, Ord, Hash, Semigroup, Monoid.
 
-Coverage checking: `registerPrimitive()`, `validateCoverageOrError()` in `packages/macros/src/coverage.ts`.
+Coverage (does every field have an instance?) is checked by the derivation itself: `tryDeriveViaGeneric` in `packages/macros/src/auto-derive.ts` records a field-by-field trace.

@@ -17,7 +17,6 @@ import "./reflect.js";
 import "./typeclass.js";
 import "./specialize.js";
 import "./implicits.js"; // = implicit() parameter resolution + summonAll
-import "./coverage.js"; // Coverage checking - must load before primitives
 import "./primitives.js"; // Primitive typeclass instances for derivation
 import "./generic.js"; // Generic programming (Product/Sum) for structural derivation
 import "./auto-derive.js"; // Scala 3-style typeclass derivation via Mirror/Generic
@@ -112,7 +111,6 @@ export {
   getTypeclassesForMethod,
   extractOpFromJSDoc,
   extractOpsFromJSDoc,
-  registerInstanceWithMeta,
   type TypeclassInfo,
   type TypeclassMethod,
   type InstanceInfo,
@@ -176,20 +174,6 @@ export {
   type ImplicitScope,
 } from "./implicits.js";
 
-// --- Coverage checking for derivation ---
-export {
-  registerPrimitive,
-  hasPrimitive,
-  getPrimitivesFor,
-  checkCoverage,
-  validateCoverageOrError,
-  configureCoverage,
-  getCoverageConfig,
-  type CoverageConfig,
-  type CoverageResult,
-  type FieldInfo as CoverageFieldInfo,
-} from "./coverage.js";
-
 // --- Generic programming (Product/Sum) ---
 export {
   type Product,
@@ -200,10 +184,6 @@ export {
   type Rep,
   type GenericMeta,
   genericDerive,
-  registerGeneric,
-  getGeneric,
-  getGenericMeta,
-  registerGenericMeta,
   showProduct,
   showSum,
   eqProduct,
@@ -223,7 +203,6 @@ export {
   getGenericDerivation,
   hasGenericDerivation,
   tryDeriveViaGeneric,
-  canDeriveViaGeneric,
   clearDerivationCaches,
   makePrimitiveChecker,
 } from "./auto-derive.js";
@@ -455,14 +434,7 @@ export {
 export { registerHKTExpansion } from "./typeclass.js";
 
 // From hkt.ts - type-level utilities only
-export {
-  hktAttribute,
-  transformHKTDeclaration,
-  isKindAnnotation,
-  getKindArity,
-  kindParamRegistry,
-  type KindParamInfo,
-} from "./hkt.js";
+export { hktAttribute, transformHKTDeclaration, isKindAnnotation, getKindArity } from "./hkt.js";
 
 // --- Testing macros ---
 // NOTE: Testing macros (powerAssertMacro, comptimeAssertMacro, etc.) are

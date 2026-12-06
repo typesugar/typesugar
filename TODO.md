@@ -201,7 +201,6 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
   - `getTypeclassDef(program, name)` (typeclass.ts:2233; fp's `@impl FlatMap` bridges get fp's FlatMap, not std's);
   - `typeclass.ts:1863` `tcName` via `getText()`;
   - `hkt.ts:184` walking files for a type-constructor name;
-  - `getGenericMeta(typeName)`;
   - `findTypeSymbol`'s name fallback in `implicit()`;
   - `implicits.ts` `findEmittableInstanceByName`;
   - `tryReturnTypeDrivenSpecialize`'s `returnTypeName !== "Either"`.
