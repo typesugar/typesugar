@@ -341,32 +341,3 @@ export function formatDebugTree(resolution: GraphResolution): string {
 
   return lines.join("\n");
 }
-
-/**
- * Extract service names from a TypeScript union/intersection type node.
- */
-export function extractServiceNames(_ctx: MacroContext, typeNode: ts.TypeNode): string[] {
-  const services: string[] = [];
-
-  function visit(node: ts.TypeNode): void {
-    if (ts.isUnionTypeNode(node)) {
-      for (const member of node.types) {
-        visit(member);
-      }
-    } else if (ts.isTypeReferenceNode(node)) {
-      const typeName = node.typeName;
-      if (ts.isIdentifier(typeName)) {
-        services.push(typeName.text);
-      } else if (ts.isQualifiedName(typeName)) {
-        services.push(typeName.right.text);
-      }
-    } else if (ts.isIntersectionTypeNode(node)) {
-      for (const member of node.types) {
-        visit(member);
-      }
-    }
-  }
-
-  visit(typeNode);
-  return services;
-}

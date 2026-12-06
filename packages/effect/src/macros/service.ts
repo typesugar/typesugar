@@ -42,18 +42,6 @@ import { type AttributeMacro, type MacroContext, defineAttributeMacro } from "@t
 import { registerSynthesizedTypeConstructor } from "@typesugar/std/macros";
 
 /**
- * Service metadata stored in the registry.
- */
-export interface ServiceInfo {
-  /** Service name (interface name) */
-  name: string;
-  /** Methods exposed by the service */
-  methods: ServiceMethodInfo[];
-  /** Source file where the service was defined */
-  sourceFile: string;
-}
-
-/**
  * Method metadata for a service.
  */
 export interface ServiceMethodInfo {
@@ -63,39 +51,6 @@ export interface ServiceMethodInfo {
   params: Array<{ name: string; typeString: string }>;
   /** Return type string (usually Effect.Effect<...>) */
   returnType: string;
-}
-
-/**
- * Registry of `@service` declarations seen by the transformer, keyed by
- * service name.
- *
- * SHAPE (per CLAUDE.md "Resolving things a macro just generated"): a LIVE
- * KEYED REGISTRY written by `@service` as it expands and read by `@layer` in
- * the same pass. It is advisory only — `@layer` uses it for a "service not
- * found" warning and never generates code from it — so a service declared in
- * a file that has not been transformed yet just produces that warning.
- * Re-registration from the SAME file (watch mode, a re-expanded file) silently
- * replaces the entry; a same-named service from a DIFFERENT file is a real
- * name clash and warns.
- */
-export const serviceRegistry = new Map<string, ServiceInfo>();
-
-/**
- * Register a service in the registry (replacing any earlier entry).
- */
-export function registerService(info: ServiceInfo): void {
-  const existing = serviceRegistry.get(info.name);
-  if (existing && existing.sourceFile !== info.sourceFile) {
-    console.warn(`Service '${info.name}' is already registered, overwriting.`);
-  }
-  serviceRegistry.set(info.name, info);
-}
-
-/**
- * Get service info by name.
- */
-export function getService(name: string): ServiceInfo | undefined {
-  return serviceRegistry.get(name);
 }
 
 /**
@@ -323,8 +278,8 @@ function generateAccessorNamespace(
  *
  * Transforms an interface into an Effect Context.Tag service with:
  * - A Context.Tag class for dependency injection
- * - A namespace with accessor functions for each method
- * - Registration in the service registry for layer resolution
+ * - A namespace with accessor functions for each method (and `Tag`, which
+ *   `@layer(Service)` uses, so a renamed import of the interface still works)
  */
 export const serviceAttribute: AttributeMacro = defineAttributeMacro({
   name: "service",
@@ -355,12 +310,10 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
       );
     }
 
-    // Register the service
-    registerService({
-      name: serviceName,
-      methods,
-      sourceFile: ctx.sourceFile.fileName,
-    });
+    // Nothing is registered: `@layer` and `resolveLayer` find this service
+    // from the interface declaration itself, through the checker
+    // (service-layer-index.ts), whichever file is transformed first.
+    //
     // The generated `${serviceName}Tag` class is a Context.Tag — an Effect —
     // but the checker cannot see it this pass. Record it in std's live
     // same-pass registry so `db << DatabaseTag` in a let:/par: block in this

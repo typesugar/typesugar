@@ -42,132 +42,87 @@ import {
   defineExpressionMacro,
   isSyntheticNode,
 } from "@typesugar/core";
-import { beginLayerPass, getLayer, type LayerInfo } from "./layer.js";
+import type { LayerInfo } from "./layer.js";
 import { EFFECT001, EFFECT020, reportEffectDiagnostic } from "../diagnostics.js";
 import {
   resolveGraph,
   generateLayerComposition,
   formatDebugTree,
-  extractServiceNames,
   CircularDependencyError,
 } from "./layer-graph.js";
+import {
+  ServiceIds,
+  getLayerDeclaration,
+  layerTypeServices,
+  serviceReferencesOf,
+} from "./service-layer-index.js";
 
 /**
- * Attempt to extract LayerInfo from a layer expression's type.
+ * What a `layerMake` argument provides and requires, as LayerInfo entries
+ * (one per provided service).
  *
- * A Layer in Effect has type `Layer<ROut, E, RIn>` (Effect 3.x).
- * We use the type checker to extract what it provides (ROut) and
- * requires (RIn) from the expression's type.
+ * 1. An identifier that resolves (through import aliases) to an `@layer`
+ *    const: from that declaration's decorator (service-layer-index.ts). The
+ *    checker cannot type it as a Layer — `@layer(Database) const live =
+ *    {...}` is rewritten to `Layer.succeed(...)` during THIS pass, so the
+ *    Program still sees the undecorated initializer — so the decorator is
+ *    read first. Derived from the declaration, not from anything a pass
+ *    wrote, so it does not matter whether the declaring file was transformed
+ *    yet, and a const that has lost its `@layer` is not an @layer any more.
+ * 2. Any other expression typed `Layer<ROut, E, RIn>` (effect's `Layer`):
+ *    from the declarations of `ROut` and `RIn`.
  *
- * Falls back to checking the layer registry if type extraction fails.
+ * Services are compared by declaration identity, through `ids`.
  */
-function extractLayerInfoFromType(
+function layerInfosOf(
   ctx: MacroContext,
   expr: ts.Expression,
-  exprName: string
-): LayerInfo | null {
-  const type = ctx.getTypeOf(expr);
-  if (!type) return null;
-
-  const typeStr = ctx.typeChecker.typeToString(type);
-
-  // Try to match Layer<ROut, E, RIn> pattern
-  // Effect 3.x: Layer.Layer<ROut, E, RIn>
-  // The type string might be: Layer<UserRepo, never, Database>
-  const layerMatch = typeStr.match(/Layer<([^,>]+)(?:,\s*([^,>]+))?(?:,\s*([^,>]+))?>$/);
-  if (layerMatch) {
-    const provides = layerMatch[1].trim();
-    const requiresStr = layerMatch[3]?.trim() ?? "never";
-
-    const requires = requiresStr === "never" ? [] : requiresStr.split("|").map((s) => s.trim());
-
-    return {
-      name: exprName,
-      provides,
-      requires,
-      sourceFile: ctx.sourceFile.fileName,
-      layerType: "effect",
-    };
-  }
-
-  // Try extracting from the type's type arguments directly
-  const symbol = type.getSymbol() ?? type.aliasSymbol;
-  if (symbol) {
-    const typeArgs = ctx.typeChecker.getTypeArguments(type as ts.TypeReference);
-    if (typeArgs && typeArgs.length >= 1) {
-      const rOut = ctx.typeChecker.typeToString(typeArgs[0]);
-      const rIn = typeArgs.length >= 3 ? ctx.typeChecker.typeToString(typeArgs[2]) : "never";
-
-      const requires = rIn === "never" ? [] : rIn.split("|").map((s) => s.trim());
-
-      return {
-        name: exprName,
-        provides: rOut,
-        requires,
-        sourceFile: ctx.sourceFile.fileName,
-        layerType: "effect",
-      };
-    }
-  }
-
-  return null;
-}
-
-/**
- * Look up an `@layer`-decorated const in the layer registry — the same
- * registry `resolveLayer<R>()` reads.
- *
- * The checker cannot answer this: `@layer(Database) const databaseLive = {...}`
- * is rewritten to `Layer.succeed(DatabaseTag, {...})` during THIS pass, so the
- * Program still sees the undecorated initializer (an object literal, or an
- * `Effect` for an `Effect.gen` body — whose type arguments the type-based
- * path would misread as `Layer<ROut, E, RIn>`). The registry is therefore
- * consulted FIRST.
- *
- * SHAPE (CLAUDE.md "Resolving things a macro just generated"): live keyed
- * registry, written by `@layer` as it expands and read here in the same pass
- * — safe within a file (declare-before-use). For an imported layer it relies
- * on the declaring file having been transformed earlier in this process,
- * exactly like `resolveLayer<R>()`; the entry is keyed by the declaration's
- * own file, so a same-named layer in another file never matches.
- *
- * The registry outlives a pass (watch mode, language service); the expand
- * below calls `beginLayerPass` first, so this file's entries from an earlier
- * pass are gone and only what its current source registered is found.
- */
-function lookupRegisteredLayer(
-  ctx: MacroContext,
-  expr: ts.Expression,
-  exprName: string
-): LayerInfo | null {
-  if (!ts.isIdentifier(expr)) return null;
-
-  let declName = expr.text;
-  let declFile = ctx.sourceFile.fileName;
-  // CLAUDE.md rule 3: never ask the checker about a macro-generated node.
-  if (!isSyntheticNode(expr)) {
-    try {
-      let symbol = ctx.typeChecker.getSymbolAtLocation(expr);
+  exprName: string,
+  ids: ServiceIds
+): LayerInfo[] | undefined {
+  const checker = ctx.typeChecker;
+  // CLAUDE.md: never ask the checker about a macro-generated node.
+  if (isSyntheticNode(expr)) return undefined;
+  const sourceFile = ctx.sourceFile.fileName;
+  try {
+    if (ts.isIdentifier(expr)) {
+      let symbol = checker.getSymbolAtLocation(expr);
       if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-        symbol = ctx.typeChecker.getAliasedSymbol(symbol);
+        symbol = checker.getAliasedSymbol(symbol);
       }
-      const decl = symbol?.declarations?.find(ts.isVariableDeclaration);
-      if (decl && ts.isIdentifier(decl.name)) {
-        declName = decl.name.text;
-        declFile = decl.getSourceFile().fileName;
+      const declaration = symbol?.declarations?.find(ts.isVariableDeclaration);
+      const layer = declaration ? getLayerDeclaration(ctx.program, declaration) : undefined;
+      if (layer) {
+        if (!layer.provides) return undefined;
+        return [
+          {
+            name: exprName,
+            provides: ids.id(layer.provides, layer.providesText),
+            requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
+            sourceFile: layer.declaration.getSourceFile().fileName,
+            layerType: layer.layerType,
+          },
+        ];
       }
-    } catch (e) {
-      ctx.reportWarning(
-        expr,
-        `layerMake: the type checker failed resolving '${exprName}' ` +
-          `(${e instanceof Error ? e.message : String(e)}); looking it up as a layer of this file.`
-      );
     }
+    const services = layerTypeServices(checker, checker.getTypeAtLocation(expr));
+    if (!services || services.provides.length === 0) return undefined;
+    const requires = services.requires.map((r) => ids.id(r, r.name));
+    return services.provides.map((p) => ({
+      name: exprName,
+      provides: ids.id(p, p.name),
+      requires,
+      sourceFile,
+      layerType: "effect" as const,
+    }));
+  } catch (e) {
+    ctx.reportWarning(
+      expr,
+      `layerMake: the type checker failed resolving '${exprName}' ` +
+        `(${e instanceof Error ? e.message : String(e)}).`
+    );
+    return undefined;
   }
-
-  const registered = getLayer(declName, declFile);
-  // Keyed by the argument's own name: composition looks the expression up by it.
-  return registered ? { ...registered, name: exprName } : null;
 }
 
 /**
@@ -224,8 +179,7 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    const { factory } = ctx;
-    beginLayerPass(ctx);
+    const ids = new ServiceIds();
 
     // Get the type argument R from layerMake<R>(...)
     const typeArgs = callExpr.typeArguments;
@@ -244,8 +198,10 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
       return emptyLayer(ctx);
     }
 
-    // Extract the target service names from the type argument
-    const targetServices = extractServiceNames(ctx, typeArgs[0]);
+    // The target services, by the declarations the type argument names
+    const targetServices = serviceReferencesOf(ctx.typeChecker, typeArgs[0]).map((r) =>
+      ids.id(r.symbol, r.text)
+    );
     if (targetServices.length === 0) {
       ctx.reportWarning(callExpr, "layerMake<R>() received no recognizable service types in R");
       return emptyLayer(ctx);
@@ -257,11 +213,10 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
 
     for (const layerArg of layerArgs) {
       const name = getLayerExprName(layerArg);
-      const info =
-        lookupRegisteredLayer(ctx, layerArg, name) ?? extractLayerInfoFromType(ctx, layerArg, name);
+      const infos = layerInfosOf(ctx, layerArg, name, ids);
 
-      if (info) {
-        providedLayers.push(info);
+      if (infos) {
+        providedLayers.push(...infos);
         layerExprMap.set(name, layerArg);
       } else {
         ctx.reportWarning(
