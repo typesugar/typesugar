@@ -85,8 +85,8 @@ otherwise emit an expression statement with the TS9222 warning that `valueProduc
 today. `expandExpression` implies `valueProducing`. A macro may define `expand`,
 `expandExpression` or both; with both, `expand` is used at statement position.
 
-On failure the macro reports an error and throws or returns a sentinel (D1); the
-transformer leaves the source as it was, as it does for `expand` now.
+On failure the macro reports an error and returns `undefined` (D1); throwing is kept for
+bugs. The transformer leaves the source as it was, as it does for `expand` now.
 
 Do-notation migrates to `expandExpression`. Its seven `emitComprehensionResult` calls
 become plain returns of the chain expression, and the std slot helpers are deleted.
@@ -151,8 +151,7 @@ is a parenthesised expression, so it is rewritten.
 **`await` inside the block.** Inside a plain arrow, `await` is TS1308 in the intermediate
 program and types oddly. The rewrite emits `async () => …` when the block's tokens contain
 `await` (outside nested functions), so the intermediate program type-checks, and the
-collapse removes the arrow either way. Decision D2 is whether to do that or to reject
-`await` in wrapped positions.
+collapse removes the arrow either way (D2).
 
 **Macros that look at their enclosing function** (to ask "am I in an async function?",
 find `this`'s class, or decide where to hoist) would see the wrapper. Add
@@ -173,8 +172,7 @@ ts-patch's `tsc` hands typesugar an already-parsed program, so none of this runs
 do-notation guide already says to use `typesugar build` or a bundler plugin for these
 positions. The `const x = let;` merges in `transformer.ts` repair the error-recovered parse
 for `const` only, for `let`/`seq` only, and are the reason `const r = let: …` works under
-ts-patch. Decision D3 is whether to keep them frozen for do-notation or remove them in favour
-of a clear error.
+ts-patch. They stay, frozen, while ts-patch is supported (D3).
 
 `isPreprocessedCompWrapperBlock` and the flattening that uses it handle a `{ { … } }` shape
 the current preprocessor does not emit. Wave 1 confirms it is unreachable (coverage over the
@@ -260,7 +258,7 @@ The design:
 | 0    | Labels resolved through imports (§6): registry keyed by (module, export name); label lookup via the file's import binding; renaming; side-effect import activates export names; per-file conflict errors; continuation vs main label check; TS6133 suppression and elision for label-only imports; std, PEP-065 and contract labels exported under their label names | Renaming becomes possible; build-wide label conflicts become per-file errors; existing files unchanged |
 | 1    | `expandExpression`; slot filling moved into transformer-core; registry-driven label sets and gate; `__labelvalue_N`; do-notation migrated; dead wrapper-block path removed; a test-only third-party label macro (`sum: { … }`) covering the four existing positions                                                                                                  | None for do-notation (same output on every existing test); third-party macros gain the four positions  |
 | 2    | The in-place arrow wrapper and its collapse; position detection by parent kind; `async` wrapper (per D2); jump and `yield` errors; `enclosingFunction` and the parent-walk audit                                                                                                                                                                                     | New positions for every expression-producing label                                                     |
-| 3    | Docs sweep (§6), playground example, D3 outcome                                                                                                                                                                                                                                                                                                                      | Docs only, plus D3                                                                                     |
+| 3    | Docs sweep (§6), playground example                                                                                                                                                                                                                                                                                                                                  | Docs only, plus D3                                                                                     |
 
 Tests per wave: the do-notation suites unchanged and green; the same label used twice in one
 scope (siblings, statement and `const` positions), nested through a function, and nested
@@ -274,16 +272,15 @@ the user's line); TS9224 when the label is not activated; the CLI (`build`, `che
 
 ## Decisions
 
-- **D1 (open). Failure contract for `expandExpression`.** (a) throw, and the transformer reports
-  and leaves the source unchanged; (b) return `undefined`. Recommend (b): it keeps exceptions for bugs, and
-  the transformer can tell "reported and declined" from "crashed".
-- **D2 (open). `await` in wrapped positions.** (a) emit an `async` wrapper when the block contains
-  `await`; (b) reject it with the jump error. Recommend (a): the wrapper never reaches the
-  output, so the only cost is the token scan, and `await` inside a `let:` is common.
-- **D3 (open). The `const x = let;` merges for ts-patch.** (a) keep them, frozen, for `let`/`seq`;
-  (b) remove them and emit an error under ts-patch pointing at `typesugar build`. Recommend
-  (a) for now: removing them breaks code that works today, and they cost nothing while
-  frozen.
+- **D1 (decided 2026-12-06). Failure contract for `expandExpression`:** return `undefined`
+  after reporting the error; throwing stays for bugs. The transformer can then tell
+  "reported and declined" from "crashed", and refuses to emit a file with an unfilled tag.
+- **D2 (decided 2026-12-06). `await` in wrapped positions:** emit an `async` wrapper when
+  the block contains `await`. The wrapper never reaches the output; the cost is the
+  token scan.
+- **D3 (decided 2026-12-06). The `const x = let;` merges for ts-patch:** keep them, frozen,
+  for `let`/`seq`, for as long as ts-patch is supported. PEP-060 D3 drops ts-patch at
+  1.0 unless the Engine lands in 1.0; they go with it.
 - **D4 (decided 2026-12-06). Labels are imported names**, renameable per file; no
   build-wide label table (§6). A side-effect import of a syntax module activating its
   labels under their own names is the one documented exception; renaming uses a named
