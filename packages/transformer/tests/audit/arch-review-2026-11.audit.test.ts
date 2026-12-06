@@ -177,13 +177,14 @@ export const r = summon<Eq<Point>>();
 
   it("typeclasses: @typeclass and @impl generate no companions", () => {
     const r = transformOne(`"use no typesugar typeclasses";\n${POINT}\nexport const r = 1;\n`);
-    expect(r.code).not.toContain("__typesugar_companions");
+    expect(r.code).not.toMatch(/export const Eq\b/);
     expect(r.code).not.toMatch(/namespace Point/);
   });
 
   it("control: @impl generates a companion without the directive", () => {
     const r = transformOne(`${POINT}\nexport const r = 1;\n`);
     expect(r.code).toMatch(/namespace Point/);
+    expect(r.code).toMatch(/export const Eq\b/);
   });
 
   it("control: summon expands without the directive", () => {
@@ -230,7 +231,7 @@ export interface P { x: number } // @ts-no-typesugar derive
  */
 export interface Shw<A> { show(a: A): string } // @ts-no-typesugar typeclasses
 `);
-    expect(r.code).not.toContain("__typesugar_companions");
+    expect(r.code).not.toMatch(/export const Shw\b/);
   });
 
   it("control: the same JSDoc @derive expands without the comment", () => {

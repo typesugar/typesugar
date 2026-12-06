@@ -149,6 +149,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    **Type rewrites done (2026-12-06, D2):** `@opaque`/`@adt` rewrites come from a
    per-Program index keyed by declaration (`getTypeRewriteForType`), derived by
    providers from the declaration; the name-keyed registry is gone.
+   **Kind params and generic registries done (2026-12-06):** `kindParamRegistry` and the
+   coverage registry were never read and are deleted. Derivation reads a type's
+   structure from its declaration (the per-Program mirror cache), not from
+   `@derive(Generic)`'s name-keyed metadata; the runtime `*ViaGeneric` helpers take the
+   `Generic` instance by reference; `@typeclass` companions carry their file's
+   instances found by identity, with no `globalThis.__typesugar_companions` table. The
+   typeclass-name-keyed derivation-strategy table (`registerGenericDerivation`) waits on
+   item 13's typeclass identity.
    **`@extension` done (2026-12-06, D2 (b)):** user extensions are import-scoped. A
    file's own `@extension` declarations are read from the declaration and checked by
    symbol identity at the call (`localExtensionDeclarations`); the process-wide
