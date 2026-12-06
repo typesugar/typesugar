@@ -1589,9 +1589,13 @@ const COMPANION_KEYWORDS: ReadonlyMap<ts.SyntaxKind, string> = new Map([
 ]);
 
 /**
- * The top-level `const x: TC<prim> = ...` declarations in `target`'s file that
- * are instances of `target` (by symbol identity), keyed by the primitive's
- * name. First declaration wins for a repeated primitive.
+ * The exported top-level `const x: TC<prim> = ...` declarations in `target`'s
+ * file that are instances of `target` (by symbol identity), keyed by the
+ * primitive's name. The key is checked against the RESOLVED type argument, so
+ * an alias like `type EqList<A> = Eq<A[]>` doesn't put an `Eq<number[]>` on
+ * `Eq.number`. A module-private const is never published on the companion. If
+ * two exported instances claim one primitive, the first wins and the rest get
+ * a warning.
  */
 function sameFilePrimitiveInstances(
   ctx: MacroContext,
@@ -1613,7 +1617,25 @@ function sameFilePrimitiveInstances(
   }
   if (!own) return [];
   const out: Array<{ key: string; local: string }> = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
+  // Only exported instances reach the companion: by the module's exports
+  // (identity), so `export const`, `export { x }` and `export { x as y }` count
+  // and a private helper of the same type doesn't.
+  const exported = new Set<ts.Declaration>();
+  try {
+    const moduleSym = checker.getSymbolAtLocation(ctx.sourceFile);
+    for (const exp of moduleSym ? checker.getExportsOfModule(moduleSym) : []) {
+      const sym = exp.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exp) : exp;
+      for (const d of sym.declarations ?? []) exported.add(d);
+    }
+  } catch (e) {
+    ctx.reportWarning(
+      target,
+      `@typeclass ${target.name.text}: couldn't read the module's exports with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); its companion carries no instances.`
+    );
+    return [];
+  }
   for (const stmt of ctx.sourceFile.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
     if (!(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;
@@ -1621,6 +1643,7 @@ function sameFilePrimitiveInstances(
       const ann = decl.type;
       if (!ts.isIdentifier(decl.name) || !ann || !ts.isTypeReferenceNode(ann)) continue;
       if (ann.typeArguments?.length !== 1 || isSyntheticNode(ann)) continue;
+      if (!exported.has(decl)) continue;
       // Cheap syntactic pre-filter; identity decides below.
       const arg = ann.typeArguments[0];
       let key = COMPANION_KEYWORDS.get(arg.kind);
@@ -1628,8 +1651,19 @@ function sameFilePrimitiveInstances(
         if (key === undefined && ts.isTypeReferenceNode(arg) && !arg.typeArguments) {
           key = libTypeName(ctx.program, checker, arg.typeName);
         }
-        if (key === undefined || seen.has(key)) continue;
+        if (key === undefined) continue;
         if (followTypeclassSymbol(checker, checker.getSymbolAtLocation(ann.typeName)) !== own) {
+          continue;
+        }
+        // The written argument must be the resolved one: through an alias that
+        // wraps it (`EqList<number>` = `Eq<number[]>`) it isn't.
+        const resolved = checker.getTypeFromTypeNode(ann);
+        const resolvedArgs =
+          resolved.flags & ts.TypeFlags.Object &&
+          (resolved as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+            ? checker.getTypeArguments(resolved as ts.TypeReference)
+            : [];
+        if (resolvedArgs.length !== 1 || resolvedArgs[0] !== checker.getTypeFromTypeNode(arg)) {
           continue;
         }
       } catch (e) {
@@ -1640,7 +1674,16 @@ function sameFilePrimitiveInstances(
         );
         continue;
       }
-      seen.add(key);
+      const first = seen.get(key);
+      if (first !== undefined) {
+        ctx.reportWarning(
+          decl,
+          `@typeclass ${target.name.text}: '${decl.name.text}' and '${first}' are both exported ` +
+            `instances for '${key}'; the companion's '${key}' is '${first}'.`
+        );
+        continue;
+      }
+      seen.set(key, decl.name.text);
       out.push({ key, local: decl.name.text });
     }
   }

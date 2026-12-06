@@ -40,6 +40,13 @@ export interface Eq<A> {
   equals(a: A, b: A): boolean;
 }
 type LocalEq<A> = Eq<A>;
+// Traps, declared BEFORE the real instance: neither may become \`Eq.number\`.
+// An alias that wraps its argument: this is an Eq<number[]>, not an Eq<number>.
+type EqList<A> = Eq<A[]>;
+export const eqNumbers${tag}: EqList<number> = { equals: (a, b) => a.length === b.length };
+// A module-private helper of the right type: never published on the companion.
+const eqNumberLoose${tag}: Eq<number> = { equals: () => true };
+export const loose${tag} = eqNumberLoose${tag};
 export const eqNumber${tag}: Eq<number> = { equals: (a, b) => ${cmp} };
 // Through a local alias of the typeclass: still this typeclass's instance.
 export const eqString${tag}: LocalEq<string> = { equals: (a, b) => a === b };
