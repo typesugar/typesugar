@@ -148,8 +148,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    blesses the cross-file registry shape. (E R3)
    **Type rewrites done (2026-12-06, D2):** `@opaque`/`@adt` rewrites come from a
    per-Program index keyed by declaration (`getTypeRewriteForType`), derived by
-   providers from the declaration; the name-keyed registry is gone. The other
-   registries above remain.
+   providers from the declaration; the name-keyed registry is gone.
+   **`@extension` done (2026-12-06, D2 (b)):** user extensions are import-scoped. A
+   file's own `@extension` declarations are read from the declaration and checked by
+   symbol identity at the call (`localExtensionDeclarations`); the process-wide
+   `standaloneExtensionRegistry` and the runtime self-registration it needed are gone.
+   Specialization's instance-method map is keyed by instance declaration only, and Result
+   algebras/sources by the declarations they target. The other registries above remain.
 7. **Session → ProgramState → FilePass lifetimes** — BLOCKS 1.0 for the API shape and
    `@internal` marking (M); the internal migration can trail (L). One Session per
    tsconfig (config, cfg, approved macro set resolved from the _project_ root,
@@ -196,7 +201,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
     references `__typesugar_registerExtension`, `__typesugar_companions`, helper globals
     in strings and graph, and specific module paths forever. Check in one list of emitted
     runtime symbols and modules with a test; choose `.d.ts` metadata for compiled-library
-    discovery and stop emitting runtime self-registration. (S R8)
+    discovery and stop emitting runtime self-registration. (S R8) _(2026-12-06: extension
+    self-registration, `__typesugar_registerExtension`, is no longer emitted.)_
 12. **Runtime fallback contract** — BLOCKS 1.0 for the classification; S–M. Without the
     transformer, placeholders throw, no-op, work, or are _silently wrong_ (`let:` runs as
     a label with `<<` as a bit shift; `requires:` checks nothing; operators concatenate

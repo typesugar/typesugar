@@ -11,13 +11,12 @@
  * import to add — and stays silent everywhere activating would change nothing.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { standaloneExtensionRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
@@ -95,10 +94,6 @@ function transform(main: string): TransformCodeResult {
 }
 
 const hintsOf = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.code === 9804);
-
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("TS9804: operator syntax not activated", () => {
   it("warns once at a binary operator, naming the marker import", () => {

@@ -69,10 +69,6 @@ import {
   isSyntheticNode,
 } from "@typesugar/core";
 import {
-  findStandaloneExtension as findStandaloneExtensionForExtend,
-  buildStandaloneExtensionCall,
-} from "./extension.js";
-import {
   registerInstanceMethodsFromAST,
   extractMethodsFromObjectLiteral,
   type DictMethod,
@@ -2024,14 +2020,14 @@ export const implAttribute = defineAttributeMacro({
         ? decl.initializer
         : undefined;
 
-    if (objLiteral) {
+    if (objLiteral && decl) {
       const methods = inlineableMethods(
         ctx,
         extractMethodsFromObjectLiteral(objLiteral, ctx.hygiene),
         objLiteral
       );
       if (methods.size > 0) {
-        registerInstanceMethodsFromAST(varName, typeName, methods, ctx.program, decl);
+        registerInstanceMethodsFromAST(decl, typeName, methods);
       }
     }
 
@@ -3751,12 +3747,6 @@ export const extendMacro = defineExpressionMacro({
       }
     }
 
-    // Check standalone extensions (Scala 3-style concrete type extensions)
-    const standaloneExt = findStandaloneExtensionForExtend(methodName, typeName);
-    if (standaloneExt) {
-      return buildStandaloneExtensionCall(ctx.factory, standaloneExt, value, extraArgs);
-    }
-
     // An unconstrained type parameter has no instance or extension to
     // dispatch to here, and `x.show()` would fail at run time: say how
     // generic code gets one. (A constrained one, `T extends number`, is left
@@ -3782,9 +3772,9 @@ export const extendMacro = defineExpressionMacro({
       return callExpr;
     }
 
-    // No instance and no registered standalone extension: emit
-    // value.method(args) for the transformer's own method-call rewriting
-    // (import-scoped extensions, typeclass method syntax). It must be an
+    // No instance: emit value.method(args) for the transformer's own
+    // method-call rewriting (the file's imported and same-file `@extension`
+    // extensions, typeclass method syntax). It must be an
     // UPDATE of the written call, keeping its source range: the visitor never
     // rewrites a synthetic call, so a fresh `value.method(args)` node was left
     // as is (`extend(150).clamp(0, 100)` -> `150..clamp(0, 100)`, a run-time

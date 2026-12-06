@@ -9,8 +9,6 @@
 import * as ts from "typescript";
 
 import {
-  isRegisteredInstance,
-  getInstanceMethods,
   getInstanceMethodsForDeclaration,
   getPrimitiveIntrinsicMethods,
   SpecializationCache,
@@ -21,6 +19,7 @@ import {
   inlineMethodAsStatements,
   getResultAlgebras,
   getResultSources,
+  resultAlgebraKey,
   analyzeForFlattening,
   flattenReturnsToExpression,
   getInstanceName,
@@ -820,15 +819,17 @@ function isTypesugarPrimitive(ctx: MacroContextImpl, symbol: ts.Symbol, at: ts.N
  *   const/mutation, safety and free-symbol checks all apply there). A
  *   resolved typesugar primitive (`eqNumber` imported from @typesugar/…) maps
  *   to its intrinsic.
- * - Only a name that resolves to nothing falls back to the name-keyed
- *   registry / intrinsics.
+ * - A name that resolves to nothing can only be a typesugar primitive's
+ *   intrinsic (a reference the transformer itself injected). There is no
+ *   lookup of user instances by name: a same-named instance in another file
+ *   is not this one.
  */
 /**
  * The instance registered for exactly the declaration `symbol` resolves to
  * (through an import alias). Registry shape (CLAUDE.md): macros'
- * `getInstanceMethodsForDeclaration` is a LIVE WeakMap keyed by declaration,
- * written by `@impl` in the same pass — never conflates same-named
- * instances, unlike the name-keyed `getInstanceMethods`.
+ * `getInstanceMethodsForDeclaration` is a WeakMap keyed by declaration
+ * identity, a cache behind source extraction (which every caller tries
+ * first), so it never conflates same-named instances.
  */
 function methodsForResolvedDeclaration(
   ctx: MacroContextImpl,
@@ -913,15 +914,11 @@ function resolveDictForIdentifier(
     );
   }
 
-  // Unresolvable at a known location (no user declaration exists that could
-  // be confused), or a synthetic receiver with no real location to resolve it
-  // at (another rewrite's output, e.g. an operator rewrite that didn't pass
-  // `scopeNode`): the name-keyed registry / intrinsics — the pre-existing
-  // behaviour for that path, see the report's "Needs from other owners".
-  return (
-    getInstanceMethods(name, ctx.program) ??
-    (allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined)
-  );
+  // Unresolvable at a known location, or a synthetic receiver with no real
+  // location to resolve it at (another rewrite's output): only a typesugar
+  // primitive's intrinsic, which the transformer itself names. A user
+  // instance is found through its declaration, never by name.
+  return allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -1705,20 +1702,6 @@ function moduleExport(
   return ctx.typeChecker.getExportsOfModule(moduleSymbol).find((s) => s.name === name);
 }
 
-function argResolvesToDeclaration(ctx: MacroContextImpl, arg: ts.Expression): boolean {
-  if (isSyntheticNode(arg)) return false;
-  let e = arg;
-  while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
-  if (ts.isCallExpression(e)) e = e.expression;
-  try {
-    const sym = ctx.typeChecker.getSymbolAtLocation(e);
-    return (sym?.declarations?.length ?? 0) > 0;
-  } catch (error) {
-    warnCheckerFailure(ctx, arg, "auto-specialization (argument symbol lookup)", error);
-    return false;
-  }
-}
-
 const symbolIds = new WeakMap<ts.Symbol, number>();
 let nextSymbolId = 0;
 
@@ -1998,15 +1981,16 @@ export function tryAutoSpecialize(
       }
     }
 
-    // Name-keyed registry only for an argument the checker can't resolve —
-    // a resolvable one that failed extraction is NOT that registry entry
-    // (tc#8 / core#4).
-    if (
-      !methods &&
-      !argResolvesToDeclaration(ctx, arg) &&
-      isRegisteredInstance(argName, ctx.program)
-    ) {
-      methods = getInstanceMethods(argName, ctx.program);
+    // A synthetic argument (an `= implicit()` fill-in names the instance it
+    // found): resolve its name in scope at the call, to a declaration, and
+    // extract from that (never a table keyed by the name; tc#8 / core#4).
+    if (!methods && isSyntheticNode(arg)) {
+      let e: ts.Expression = arg;
+      while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
+      const location = realLocation(node);
+      if (ts.isIdentifier(e) && location) {
+        methods = resolveDictForIdentifier(ctx, e, location, false);
+      }
     }
 
     if (methods) {
@@ -2629,7 +2613,7 @@ export function tryReturnTypeDrivenSpecialize(
   const cacheKey =
     fnSymbolId === undefined
       ? undefined
-      : SpecializationCache.computeKey(fnSymbolId, [algebra.name]);
+      : SpecializationCache.computeKey(fnSymbolId, [resultAlgebraKey(algebra)]);
 
   const cachedEntry = cacheKey === undefined ? undefined : specCache.get(cacheKey);
   if (cachedEntry) {

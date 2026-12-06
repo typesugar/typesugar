@@ -106,9 +106,8 @@ regardless of visit order.
 
 Two shapes exist in this codebase; only one is safe against this bug:
 
-- **Live keyed registry, read within the same pass** (`@extension`'s
-  `standaloneExtensionRegistry`, `InstanceScanner`'s `registerSynthesized`
-  side-table) — correct within one file's pass. Only constraint is the
+- **Live keyed registry, read within the same pass** (`InstanceScanner`'s
+  `registerSynthesized` side-table) — correct within one file's pass. Only constraint is the
   ordinary declare-before-use one any single top-down pass has. Read from
   ANOTHER file it is order-dependent (PEP-060 item 6), so don't use it for
   cross-file lookups.
@@ -123,8 +122,12 @@ type rewrites work this way (PEP-060 D2): `@typesugar/core`'s
 declaration, and a per-`ts.Program` index derives the rewrite from that
 declaration (the tag and companion functions are in the source before any
 pass starts). It replaced a live registry filled while the defining file
-expanded, which a consumer transformed first never saw. Use it only when
-everything the derivation reads is written by the user, not by a macro.
+expanded, which a consumer transformed first never saw. Same-file
+`@extension` declarations work this way too (`localExtensionDeclarations` in
+`@typesugar/macros`, cached per SourceFile and checked by symbol identity at
+the call), replacing the process-wide `standaloneExtensionRegistry`. Use it
+only when everything the derivation reads is written by the user, not by a
+macro.
 
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of
 an existing one (see: `findInstanceInScopeByName`, which didn't get the

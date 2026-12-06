@@ -223,6 +223,10 @@ export function extend<T>(_value: T): T & Record<string, (...args: any[]) => any
  *
  * The namespace must be imported at the call site for the extension to resolve.
  *
+ * @deprecated Put `/** @extension *\/` on the namespace instead. Works only in
+ * the file that calls it, for an object declared there; the type name is not
+ * used (each function's first parameter decides which receivers it serves).
+ *
  * @param typeName - The type to extend (e.g., "number", "string", "Date")
  * @param namespace - An object whose methods become extension methods
  *
@@ -244,6 +248,9 @@ export function registerExtensions<T extends Record<string, Function>>(
 
 /**
  * Register a single function as an extension method for a concrete type.
+ *
+ * @deprecated Put `/** @extension *\/` on the function instead. Works only in
+ * the file that calls it, for a function declared there.
  *
  * @param typeName - The type to extend (e.g., "number", "string")
  * @param fn - The function to register as an extension method

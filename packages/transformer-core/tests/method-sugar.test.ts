@@ -17,7 +17,6 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
-  standaloneExtensionRegistry,
   scanImportsForScope,
   globalResolutionScope,
 } from "@typesugar/core";
@@ -160,12 +159,10 @@ function registerSynthesizedPointEq(ctx: ReturnType<typeof createMacroContext>, 
 // ---------------------------------------------------------------------------
 
 beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 

@@ -2,37 +2,35 @@
  * Tests for extension.ts — Standalone extension methods for concrete types.
  *
  * Covers:
- * - createRegistrationCall: AST shape for zero/one method, with/without qualifier.
- * - registerExtensionsMacro / registerExtensionMacro: metadata, success paths,
- *   error paths (wrong arity, non-string-literal type, non-identifier fn).
- * - extensionAttribute: function decls (named, unnamed, no params, exported vs
- *   internal), variable decls (non-function), namespace decls (registration of
- *   methods, runtime emission for exported namespaces), invalid targets.
- * - getBaseTypeName is exercised indirectly through extensionAttribute on
- *   declarations whose first parameter uses TypeReference (simple, generic,
- *   qualified) and ArrayType nodes.
+ * - registerExtensionsMacro / registerExtensionMacro: metadata, error paths
+ *   (wrong arity, non-string-literal type, non-identifier fn); they compile
+ *   away and register nothing.
+ * - extensionAttribute: validation only; the target is returned unchanged and
+ *   nothing is emitted or registered (PEP-060 D2).
+ * - localExtensionDeclarations / findLocalExtensionMatches: what a file's own
+ *   `@extension` declarations supply, decided from the declarations.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
-import { createMacroContext, standaloneExtensionRegistry } from "@typesugar/core";
+import { createMacroContext } from "@typesugar/core";
 import {
   extensionAttribute,
   registerExtensionsMacro,
   registerExtensionMacro,
-  createRegistrationCall,
 } from "./extension.js";
+import {
+  findLocalExtensionMatches,
+  localExtensionDeclarations,
+  type ExtensionImportEnv,
+} from "./extension-imports.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function clearRegistry(): void {
-  standaloneExtensionRegistry.length = 0;
-}
 
 function createProgramFromSource(source: string): {
   program: ts.Program;
@@ -158,82 +156,6 @@ function findFirst<T extends ts.Node>(root: ts.Node, pred: (n: ts.Node) => n is 
 }
 
 // ===========================================================================
-// createRegistrationCall — AST shape assertions
-// ===========================================================================
-
-describe("createRegistrationCall", () => {
-  it("returns an ExpressionStatement wrapping an optional call chain", () => {
-    const stmt = createRegistrationCall(ts.factory, "head", "Array", undefined);
-    expect(ts.isExpressionStatement(stmt)).toBe(true);
-    const inner = (stmt as ts.ExpressionStatement).expression;
-    expect(ts.isCallChain(inner)).toBe(true);
-  });
-
-  it("targets (globalThis as any).__typesugar_registerExtension as the callee", () => {
-    const stmt = createRegistrationCall(ts.factory, "head", "Array", undefined);
-    const call = (stmt as ts.ExpressionStatement).expression as ts.CallExpression;
-    expect(ts.isPropertyAccessExpression(call.expression)).toBe(true);
-    const access = call.expression as ts.PropertyAccessExpression;
-    // `as any`: the hook is declared nowhere, so a bare `globalThis.x` is
-    // TS7017 under noImplicitAny in the expansion's type check.
-    expect(ts.isParenthesizedExpression(access.expression)).toBe(true);
-    const cast = (access.expression as ts.ParenthesizedExpression).expression;
-    expect(ts.isAsExpression(cast)).toBe(true);
-    expect(((cast as ts.AsExpression).expression as ts.Identifier).text).toBe("globalThis");
-    expect(access.name.text).toBe("__typesugar_registerExtension");
-  });
-
-  it("uses an optional call (?.()) on the global hook", () => {
-    const stmt = createRegistrationCall(ts.factory, "head", "Array", undefined);
-    const call = (stmt as ts.ExpressionStatement).expression as ts.CallExpression;
-    // CallChain has a questionDotToken set when emitted as `hook?.(...)`
-    expect(call.questionDotToken).toBeDefined();
-    expect(call.questionDotToken!.kind).toBe(ts.SyntaxKind.QuestionDotToken);
-  });
-
-  it("passes a single object literal argument with methodName and forType when qualifier is undefined", () => {
-    const stmt = createRegistrationCall(ts.factory, "isEven", "number", undefined);
-    const call = (stmt as ts.ExpressionStatement).expression as ts.CallExpression;
-    expect(call.arguments.length).toBe(1);
-    const arg = call.arguments[0];
-    expect(ts.isObjectLiteralExpression(arg)).toBe(true);
-    const obj = arg as ts.ObjectLiteralExpression;
-    expect(obj.properties.length).toBe(2);
-    const props = obj.properties.map((p) => {
-      const pa = p as ts.PropertyAssignment;
-      return {
-        key: (pa.name as ts.Identifier | ts.StringLiteral).text,
-        value: (pa.initializer as ts.StringLiteral).text,
-      };
-    });
-    expect(props).toEqual([
-      { key: "methodName", value: "isEven" },
-      { key: "forType", value: "number" },
-    ]);
-  });
-
-  it("includes a qualifier property when supplied", () => {
-    const stmt = createRegistrationCall(ts.factory, "head", "Array", "ArrayExt");
-    const call = (stmt as ts.ExpressionStatement).expression as ts.CallExpression;
-    const obj = call.arguments[0] as ts.ObjectLiteralExpression;
-    expect(obj.properties.length).toBe(3);
-    const qualifierProp = obj.properties[2] as ts.PropertyAssignment;
-    expect((qualifierProp.name as ts.Identifier).text).toBe("qualifier");
-    expect((qualifierProp.initializer as ts.StringLiteral).text).toBe("ArrayExt");
-  });
-
-  it("omits the qualifier property when explicitly undefined", () => {
-    const stmt = createRegistrationCall(ts.factory, "m", "string", undefined);
-    const call = (stmt as ts.ExpressionStatement).expression as ts.CallExpression;
-    const obj = call.arguments[0] as ts.ObjectLiteralExpression;
-    const keys = obj.properties.map(
-      (p) => ((p as ts.PropertyAssignment).name as ts.Identifier).text
-    );
-    expect(keys).not.toContain("qualifier");
-  });
-});
-
-// ===========================================================================
 // Macro metadata
 // ===========================================================================
 
@@ -242,7 +164,6 @@ describe("macro metadata", () => {
     expect(extensionAttribute.kind).toBe("attribute");
     expect(extensionAttribute.name).toBe("extension");
     expect(extensionAttribute.module).toBe("typesugar");
-    // registers into a live registry; a cache hit would skip the registration (review #2)
     expect(extensionAttribute.cacheable).toBe(false);
     expect(extensionAttribute.validTargets).toEqual(["function", "property"]);
   });
@@ -265,39 +186,6 @@ describe("macro metadata", () => {
 // ===========================================================================
 
 describe("registerExtensionsMacro", () => {
-  beforeEach(clearRegistry);
-
-  it("registers all callable properties of a namespace object", () => {
-    const source = `
-      const NumberOps = {
-        clamp(n: number, lo: number, hi: number): number { return n; },
-        isEven(n: number): boolean { return n % 2 === 0; },
-        DESCRIPTION: "math ops",
-      };
-      registerExtensions("number", NumberOps);
-    `;
-    const { expanded, diagnostics } = runExpressionMacro(
-      registerExtensionsMacro,
-      source,
-      (sf) =>
-        findFirst(
-          sf,
-          (n): n is ts.CallExpression =>
-            ts.isCallExpression(n) &&
-            ts.isIdentifier(n.expression) &&
-            n.expression.text === "registerExtensions"
-        )!
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(expanded.kind).toBe(ts.SyntaxKind.VoidExpression);
-
-    const entries = standaloneExtensionRegistry.filter((e) => e.forType === "number");
-    const methods = entries.map((e) => e.methodName).sort();
-    expect(methods).toEqual(["clamp", "isEven"]);
-    expect(entries.every((e) => e.qualifier === "NumberOps")).toBe(true);
-  });
-
   it("emits a diagnostic and returns void 0 when arity is below 2", () => {
     const source = `
       const NumberOps = { foo(n: number) { return n; } };
@@ -319,7 +207,6 @@ describe("registerExtensionsMacro", () => {
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].severity).toBe("error");
     expect(expanded.kind).toBe(ts.SyntaxKind.VoidExpression);
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 
   it("emits a diagnostic when the type name is not a string literal", () => {
@@ -342,7 +229,6 @@ describe("registerExtensionsMacro", () => {
     );
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].severity).toBe("error");
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 });
 
@@ -351,33 +237,6 @@ describe("registerExtensionsMacro", () => {
 // ===========================================================================
 
 describe("registerExtensionMacro", () => {
-  beforeEach(clearRegistry);
-
-  it("registers a single function with no qualifier", () => {
-    const source = `
-      function capitalize(s: string): string { return s; }
-      registerExtension("string", capitalize);
-    `;
-    const { expanded, diagnostics } = runExpressionMacro(
-      registerExtensionMacro,
-      source,
-      (sf) =>
-        findFirst(
-          sf,
-          (n): n is ts.CallExpression =>
-            ts.isCallExpression(n) &&
-            ts.isIdentifier(n.expression) &&
-            n.expression.text === "registerExtension"
-        )!
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(expanded.kind).toBe(ts.SyntaxKind.VoidExpression);
-    expect(standaloneExtensionRegistry).toEqual([
-      { methodName: "capitalize", forType: "string", qualifier: undefined },
-    ]);
-  });
-
   it("diagnoses arity below 2", () => {
     const source = `
       function capitalize(s: string) { return s; }
@@ -396,7 +255,6 @@ describe("registerExtensionMacro", () => {
         )!
     );
     expect(diagnostics.length).toBe(1);
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 
   it("diagnoses non-string-literal type argument", () => {
@@ -418,7 +276,6 @@ describe("registerExtensionMacro", () => {
         )!
     );
     expect(diagnostics.length).toBe(1);
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 
   it("diagnoses when the second argument is not an identifier", () => {
@@ -439,7 +296,6 @@ describe("registerExtensionMacro", () => {
     );
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].severity).toBe("error");
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 });
 
@@ -448,137 +304,6 @@ describe("registerExtensionMacro", () => {
 // ===========================================================================
 
 describe("extensionAttribute on function declarations", () => {
-  beforeEach(clearRegistry);
-
-  it("registers an exported function and emits a runtime registration call", () => {
-    const source = `export function head<A>(arr: A[]): A | undefined { return arr[0]; }`;
-    const { nodes, diagnostics, printed } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isFunctionDeclaration)
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(2);
-    expect(ts.isFunctionDeclaration(nodes[0])).toBe(true);
-    expect(ts.isExpressionStatement(nodes[1])).toBe(true);
-    // The emitted statement must invoke the global registration hook.
-    expect(printed[1]).toContain("(globalThis as any).__typesugar_registerExtension");
-    expect(printed[1]).toContain('"head"');
-    expect(printed[1]).toContain('"Array"');
-
-    expect(standaloneExtensionRegistry).toEqual([
-      { methodName: "head", forType: "Array", qualifier: undefined },
-    ]);
-  });
-
-  it("registers a non-exported function without emitting a registration call", () => {
-    const source = `function isEven(n: number): boolean { return n % 2 === 0; }`;
-    const { nodes, diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isFunctionDeclaration)
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
-    expect(ts.isFunctionDeclaration(nodes[0])).toBe(true);
-    expect(standaloneExtensionRegistry).toEqual([
-      { methodName: "isEven", forType: "number", qualifier: undefined },
-    ]);
-  });
-
-  it("derives forType from a simple TypeReference (Point)", () => {
-    const source = `
-      interface Point { x: number; y: number; }
-      export function translate(p: Point, dx: number, dy: number): Point { return p; }
-    `;
-    const { diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(
-        (s): s is ts.FunctionDeclaration =>
-          ts.isFunctionDeclaration(s) && s.name?.text === "translate"
-      )
-    );
-    expect(diagnostics).toEqual([]);
-    expect(standaloneExtensionRegistry).toContainEqual({
-      methodName: "translate",
-      forType: "Point",
-      qualifier: undefined,
-    });
-  });
-
-  it("derives forType='Array' from ReadonlyArray<A>", () => {
-    const source = `
-      export function tail<A>(arr: ReadonlyArray<A>): readonly A[] { return arr.slice(1); }
-    `;
-    const { diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isFunctionDeclaration)
-    );
-    expect(diagnostics).toEqual([]);
-    expect(standaloneExtensionRegistry).toContainEqual({
-      methodName: "tail",
-      forType: "Array",
-      qualifier: undefined,
-    });
-  });
-
-  it("derives forType='Array' from A[] (ArrayTypeNode)", () => {
-    const source = `
-      export function first<A>(arr: A[]): A | undefined { return arr[0]; }
-    `;
-    const { diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isFunctionDeclaration)
-    );
-    expect(diagnostics).toEqual([]);
-    expect(standaloneExtensionRegistry).toContainEqual({
-      methodName: "first",
-      forType: "Array",
-      qualifier: undefined,
-    });
-  });
-
-  it("derives forType from a generic type reference, dropping type args (Set<A> -> Set)", () => {
-    const source = `
-      export function size<A>(s: Set<A>): number { return s.size; }
-    `;
-    const { diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isFunctionDeclaration)
-    );
-    expect(diagnostics).toEqual([]);
-    expect(standaloneExtensionRegistry).toContainEqual({
-      methodName: "size",
-      forType: "Set",
-      qualifier: undefined,
-    });
-  });
-
-  it("uses primitive type names verbatim (string)", () => {
-    const source = `
-      export function shout(s: string): string { return s.toUpperCase(); }
-    `;
-    const { diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isFunctionDeclaration)
-    );
-    expect(diagnostics).toEqual([]);
-    expect(standaloneExtensionRegistry).toContainEqual({
-      methodName: "shout",
-      forType: "string",
-      qualifier: undefined,
-    });
-  });
-
-  it("uses qualified name text for QualifiedName type references", () => {
-    const source = `
-      namespace Foo { export interface Bar { x: number } }
-      export function probe(b: Foo.Bar): number { return b.x; }
-    `;
-    const { diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(
-        (s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "probe"
-      )
-    );
-    expect(diagnostics).toEqual([]);
-    const entry = standaloneExtensionRegistry.find((e) => e.methodName === "probe");
-    expect(entry).toBeDefined();
-    expect(entry!.forType).toBe("Foo.Bar");
-  });
-
   it("emits TS9206 when the function declaration has no name", () => {
     // An anonymous function declaration can only appear via `export default`.
     const source = `export default function (n: number) { return n; }`;
@@ -589,7 +314,6 @@ describe("extensionAttribute on function declarations", () => {
     expect(diagnostics[0].severity).toBe("error");
     expect(nodes.length).toBe(1);
     expect(ts.isFunctionDeclaration(nodes[0])).toBe(true);
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 
   it("emits TS9206 when the function has zero parameters", () => {
@@ -600,7 +324,6 @@ describe("extensionAttribute on function declarations", () => {
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].severity).toBe("error");
     expect(nodes.length).toBe(1);
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 });
 
@@ -609,22 +332,6 @@ describe("extensionAttribute on function declarations", () => {
 // ===========================================================================
 
 describe("extensionAttribute on variable declarations", () => {
-  beforeEach(clearRegistry);
-
-  it("registers an arrow-function variable using checker-inferred receiver type", () => {
-    const source = `const negate = (n: number): number => -n;`;
-    const { diagnostics } = runExtensionAttribute(source, (sf) => {
-      const v = sf.statements.find(ts.isVariableStatement)!;
-      return v.declarationList.declarations[0];
-    });
-    expect(diagnostics).toEqual([]);
-    expect(standaloneExtensionRegistry).toContainEqual({
-      methodName: "negate",
-      forType: "number",
-      qualifier: undefined,
-    });
-  });
-
   it("reports an error when the variable is not a function", () => {
     const source = `const notAFn = 42;`;
     const { diagnostics } = runExtensionAttribute(source, (sf) => {
@@ -634,7 +341,6 @@ describe("extensionAttribute on variable declarations", () => {
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].severity).toBe("error");
     expect(diagnostics[0].message).toMatch(/must be a function/);
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 
   it("reports an error when the function variable has zero parameters", () => {
@@ -646,7 +352,6 @@ describe("extensionAttribute on variable declarations", () => {
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].severity).toBe("error");
     expect(diagnostics[0].message).toMatch(/at least one parameter/);
-    expect(standaloneExtensionRegistry.length).toBe(0);
   });
 });
 
@@ -654,70 +359,25 @@ describe("extensionAttribute on variable declarations", () => {
 // extensionAttribute on namespace declarations
 // ===========================================================================
 
-describe("extensionAttribute on namespace declarations", () => {
-  beforeEach(clearRegistry);
-
-  it("registers all exported functions and emits registration calls when namespace is exported", () => {
-    const source = `
-      export namespace NumberExt {
-        export function clamp(n: number, lo: number, hi: number): number { return n; }
-        export function isEven(n: number): boolean { return n % 2 === 0; }
-      }
-    `;
-    const { nodes, diagnostics, printed } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isModuleDeclaration)
+describe("extensionAttribute returns its target unchanged", () => {
+  it("emits nothing besides an exported function (no runtime registration)", () => {
+    const { nodes, printed, diagnostics } = runExtensionAttribute(
+      `export function double(n: number): number { return n * 2; }`,
+      (sf) => sf.statements.find(ts.isFunctionDeclaration)
     );
     expect(diagnostics).toEqual([]);
-    // 1 namespace + 2 registration ExpressionStatements.
-    expect(nodes.length).toBe(3);
-    expect(ts.isModuleDeclaration(nodes[0])).toBe(true);
-    expect(ts.isExpressionStatement(nodes[1])).toBe(true);
-    expect(ts.isExpressionStatement(nodes[2])).toBe(true);
-    // Each emitted statement carries the namespace qualifier.
-    expect(printed[1]).toContain('"NumberExt"');
-    expect(printed[2]).toContain('"NumberExt"');
-
-    const entries = standaloneExtensionRegistry
-      .filter((e) => e.qualifier === "NumberExt")
-      .map((e) => e.methodName)
-      .sort();
-    expect(entries).toEqual(["clamp", "isEven"]);
+    expect(nodes).toHaveLength(1);
+    expect(printed.join("\n")).not.toContain("__typesugar_registerExtension");
   });
 
-  it("registers functions but emits no registration calls for a non-exported namespace", () => {
-    const source = `
-      namespace InternalExt {
-        export function ping(n: number): number { return n; }
-      }
-    `;
-    const { nodes, diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isModuleDeclaration)
+  it("emits nothing besides an exported namespace", () => {
+    const { nodes, diagnostics } = runExtensionAttribute(
+      `export namespace NumOps { export function inc(n: number) { return n + 1; } }`,
+      (sf) => sf.statements.find(ts.isModuleDeclaration)
     );
     expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
+    expect(nodes).toHaveLength(1);
     expect(ts.isModuleDeclaration(nodes[0])).toBe(true);
-    expect(standaloneExtensionRegistry).toEqual([
-      { methodName: "ping", forType: "number", qualifier: "InternalExt" },
-    ]);
-  });
-
-  it("skips non-exported and zero-arg functions inside the namespace", () => {
-    const source = `
-      export namespace MixedExt {
-        export function good(n: number): number { return n; }
-        function privateOne(n: number): number { return n; }
-        export function noArgs(): number { return 1; }
-      }
-    `;
-    const { nodes, diagnostics } = runExtensionAttribute(source, (sf) =>
-      sf.statements.find(ts.isModuleDeclaration)
-    );
-    expect(diagnostics).toEqual([]);
-    // 1 namespace + exactly 1 registration call ("good").
-    expect(nodes.length).toBe(2);
-
-    const entries = standaloneExtensionRegistry.filter((e) => e.qualifier === "MixedExt");
-    expect(entries.map((e) => e.methodName).sort()).toEqual(["good"]);
   });
 });
 
@@ -726,8 +386,6 @@ describe("extensionAttribute on namespace declarations", () => {
 // ===========================================================================
 
 describe("extensionAttribute on invalid targets", () => {
-  beforeEach(clearRegistry);
-
   it("reports an error for an unsupported target (class declaration)", () => {
     const source = `export class Foo { x = 1; }`;
     const { nodes, diagnostics } = runExtensionAttribute(source, (sf) =>
@@ -740,6 +398,135 @@ describe("extensionAttribute on invalid targets", () => {
     );
     expect(nodes.length).toBe(1);
     expect(ts.isClassDeclaration(nodes[0])).toBe(true);
-    expect(standaloneExtensionRegistry.length).toBe(0);
+  });
+});
+
+// ===========================================================================
+// Same-file @extension declarations (PEP-060 D2)
+// ===========================================================================
+
+function withChecker<T>(
+  source: string,
+  fn: (env: ExtensionImportEnv, sf: ts.SourceFile, warnings: string[]) => T
+): T {
+  const { program, sourceFile, cleanup } = createProgramFromSource(source);
+  try {
+    const warnings: string[] = [];
+    return fn(
+      {
+        checker: program.getTypeChecker(),
+        program,
+        sourceFile,
+        warn: (_n, m) => warnings.push(m),
+      },
+      sourceFile,
+      warnings
+    );
+  } finally {
+    cleanup();
+  }
+}
+
+/** The receiver and call of the `recv.method(...)` call in the last statement. */
+function lastCall(sf: ts.SourceFile): { call: ts.CallExpression; receiver: ts.Expression } {
+  const call = findFirst(
+    sf.statements[sf.statements.length - 1],
+    (n): n is ts.CallExpression =>
+      ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)
+  )!;
+  return { call, receiver: (call.expression as ts.PropertyAccessExpression).expression };
+}
+
+function localMatches(source: string, method: string) {
+  return withChecker(source, (env, sf, warnings) => {
+    const { call, receiver } = lastCall(sf);
+    const matches = findLocalExtensionMatches(
+      env,
+      call,
+      method,
+      env.checker.getTypeAtLocation(receiver),
+      call.arguments.length + 1
+    );
+    return { matches: matches.map((m) => m.ext), warnings };
+  });
+}
+
+describe("localExtensionDeclarations", () => {
+  it("finds marked functions, consts and namespaces, and registerExtension(s) arguments", () => {
+    const src = [
+      `/** @extension */ export function a(n: number) { return n; }`,
+      `function plain(n: number) { return n; }`,
+      `/** @extension */ const b = (n: number) => n;`,
+      `/** @extension */ export namespace NS { export function c(n: number) { return n; } function hidden(n: number) { return n; } }`,
+      `/** not a tag: @extension */ function d(n: number) { return n; }`,
+      `declare function registerExtension(t: string, f: unknown): void;`,
+      `registerExtension("number", plain);`,
+    ].join("\n");
+    withChecker(src, (_env, sf) => {
+      const decls = localExtensionDeclarations(sf);
+      expect(decls.map((d) => d.name.text)).toEqual(["a", "b", "NS", "plain"]);
+      expect([...decls[2].members!]).toEqual(["c"]);
+      expect(decls[3].registeredBy?.text).toBe("registerExtension");
+    });
+  });
+});
+
+describe("findLocalExtensionMatches", () => {
+  it("matches a marked function whose first parameter accepts the receiver", () => {
+    const { matches } = localMatches(
+      `/** @extension */ function clamp(n: number, lo: number, hi: number) { return n; }\n` +
+        `const x = 5; (x as any as number).clamp(0, 1);`,
+      "clamp"
+    );
+    expect(matches).toEqual([{ methodName: "clamp", forType: "", qualifier: undefined }]);
+  });
+
+  it("decides the receiver by type, not by name: a Point extension does not serve a number", () => {
+    const { matches } = localMatches(
+      `interface Point { x: number }\n` +
+        `/** @extension */ function norm(p: Point) { return p.x; }\n` +
+        `declare const m: number; m.norm();`,
+      "norm"
+    );
+    expect(matches).toEqual([]);
+  });
+
+  it("a parameter of the same name shadows the declaration", () => {
+    const { matches } = localMatches(
+      `/** @extension */ function clamp(n: number, lo: number) { return n; }\n` +
+        `function f(clamp: unknown, x: number) { return x.clamp(0); }`,
+      "clamp"
+    );
+    expect(matches).toEqual([]);
+  });
+
+  it("an @extension namespace supplies its exported members, qualified", () => {
+    const { matches } = localMatches(
+      `/** @extension */ namespace NumOps { export function twice(n: number) { return n * 2; } }\n` +
+        `declare const x: number; x.twice();`,
+      "twice"
+    );
+    expect(matches).toEqual([{ methodName: "twice", forType: "", qualifier: "NumOps" }]);
+  });
+
+  it("a receiver's own callable method wins", () => {
+    const { matches } = localMatches(
+      `/** @extension */ function toFixed(n: number) { return "x"; }\n` +
+        `declare const x: number; x.toFixed();`,
+      "toFixed"
+    );
+    expect(matches).toEqual([]);
+  });
+
+  it("registerExtension counts only through an imported registerExtension", () => {
+    const { matches } = localMatches(
+      `declare function registerExtension(t: string, f: unknown): void;\n` +
+        `function shout(s: string) { return s + "!"; }\n` +
+        `registerExtension("string", shout);\n` +
+        `declare const s: string; s.shout();`,
+      "shout"
+    );
+    // The callee here is a local declaration, not the macro's import.
+    expect(matches).toEqual([]);
   });
 });

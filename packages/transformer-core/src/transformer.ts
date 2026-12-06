@@ -41,7 +41,6 @@ import {
   isRemoveExpression,
   getRemoveComment,
   TS9222,
-  withStandaloneExtensionFile,
   rewrittenArgumentCount,
 } from "@typesugar/core";
 
@@ -108,8 +107,6 @@ import {
 } from "./rewriting.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
-
-import { emitExtensionRegistrations as emitExtensionRegistrationsFn } from "./extension-registration.js";
 
 /** A directive-prologue statement (`"use strict";`, `"use client";`). */
 function isDirectiveStatement(s: ts.Statement): boolean {
@@ -456,12 +453,7 @@ class MacroTransformer {
       return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
     }
 
-    if (ts.isSourceFile(node)) {
-      // Extensions registered during this pass are keyed to this file, and the
-      // file's entries from an earlier pass (watch/LSP re-transform) are dropped.
-      return withStandaloneExtensionFile(node.fileName, () => this.visitStatementContainer(node));
-    }
-    if (ts.isBlock(node) || ts.isModuleBlock(node)) {
+    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
       return this.visitStatementContainer(node);
     }
 
@@ -1220,21 +1212,6 @@ class MacroTransformer {
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
-    }
-
-    // PEP-027: for a "use extension" source file, append registration calls
-    // for each exported function so the compiled dist self-registers its
-    // extensions at module load time.
-    if (ts.isSourceFile(node) && globalResolutionScope.hasUseExtension(node.fileName)) {
-      const regCalls = emitExtensionRegistrationsFn(this.ctx.factory, cleanedStatements);
-      if (regCalls.length > 0) {
-        cleanedStatements = [...cleanedStatements, ...regCalls];
-        if (this.verbose) {
-          console.log(
-            `[typesugar] Emitted ${regCalls.length} extension registration call(s) for ${node.fileName}`
-          );
-        }
-      }
     }
 
     // Nothing in this container changed: return the node itself. The

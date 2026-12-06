@@ -13,13 +13,13 @@
  * a fake runtime for the imported package.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { standaloneExtensionRegistry, defineTypeMacro, globalRegistry } from "@typesugar/core";
+import { defineTypeMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
@@ -125,14 +125,6 @@ function run(code: string, modules: Record<string, unknown> = {}): unknown[] {
   new Function("exports", "require", "log", js)({}, req, (v: unknown) => logged.push(v));
   return logged;
 }
-
-beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("extensions with a generic first parameter (docs B#2, S#3, W#7)", () => {
   it("rewrites arr.head() / arr.chunk(2) / [..].head() and the output runs", () => {

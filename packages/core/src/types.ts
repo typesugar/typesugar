@@ -737,12 +737,16 @@ export interface MacroDiagnostic {
  * Scala 3's `extension (n: Int) def isEven = ...`.
  *
  * The rewrite is simpler: no summon/instance lookup, just a direct call to
- * the registered function.
+ * the function a file imports or declares with `@extension`.
  */
 export interface StandaloneExtensionInfo {
   /** The method name (e.g., "clamp") */
   methodName: string;
-  /** The type this extension is for (e.g., "number", "string", "Array") */
+  /**
+   * A label for the receiver type (e.g., "number"), for messages only; empty
+   * when not known. Never used to decide which receivers an extension serves:
+   * that is the first parameter's type, checked by assignability.
+   */
   forType: string;
   /**
    * How to reference the function at the call site.

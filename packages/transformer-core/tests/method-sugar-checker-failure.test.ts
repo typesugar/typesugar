@@ -23,7 +23,6 @@ vi.mock("@typesugar/macros", async (importOriginal) => {
 import {
   createMacroContext,
   globalRegistry,
-  standaloneExtensionRegistry,
   scanImportsForScope,
   globalResolutionScope,
 } from "@typesugar/core";
@@ -173,12 +172,10 @@ function printCall(e: ts.Expression): string {
 }
 
 beforeEach(() => {
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 

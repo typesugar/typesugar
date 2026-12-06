@@ -101,57 +101,7 @@ export function findImportedExtensionMatches(
   const matches: ImportedExtensionMatch[] = [];
   if (!sourceFile?.statements) return matches;
 
-  // A receiver's OWN method (e.g. Array.prototype.map) must never be
-  // redirected to an import: an imported typeclass instance like
-  // `parCombinePromise` has a `map(fa, f)` whose first parameter accepts an
-  // array, and `arr.map(f)` was being rewritten to
-  // `parCombinePromise.map(arr, f)`. Nor to a bare imported function named
-  // after the method, when the receiver's own member is callable: the
-  // guide's resolution order puts the native property first, and
-  // `import { match } from "ts-pattern"` (or typesugar's `match` macro) took
-  // over every neverthrow `result.match(onOk, onErr)` in the file
-  // (neverthrow case study F12). A bare function may still stand in for a
-  // member that can't be called: `range.step(5)` → `step(range, 5)` where
-  // `step` is a number field.
-  // A `declare global` extension stub (std's `interface Number { clamp }`)
-  // is not a native method: it exists only so the call type-checks.
-  // The check uses the receiver with `null | undefined` removed: for
-  // `host.directoryExists?.bind(host)` the receiver is `F | undefined`, and a
-  // union only has the properties of ALL its members, so `bind` was "not
-  // native" and the call was offered to every import's `.bind`.
-  let own: ts.Symbol | undefined;
-  try {
-    own = checker.getPropertyOfType(
-      checker.getApparentType(checker.getNonNullableType(receiverType)),
-      methodName
-    );
-  } catch {
-    // getApparentType can throw on an unusual receiver; the type's own
-    // property table is the same question without it (no degradation).
-    own = receiverType.getProperty(methodName);
-  }
-  const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
-  let hasNativeMethod = false;
-  if (own && hasNativeMember) {
-    try {
-      // Callable once `undefined` is removed (an optional method is
-      // `F | undefined` under strictNullChecks), or, for a union of
-      // unrelated function types, when every member is callable: neither
-      // shape has call signatures of its own.
-      const memberType = checker.getNonNullableType(checker.getTypeOfSymbol(own));
-      hasNativeMethod =
-        memberType.getCallSignatures().length > 0 ||
-        (memberType.isUnion() && memberType.types.every((t) => t.getCallSignatures().length > 0));
-    } catch (error) {
-      // Can't tell: treat the member as a method, so the receiver keeps it.
-      hasNativeMethod = true;
-      env.warn(
-        sourceFile,
-        `typesugar could not check whether '.${methodName}' is callable on its receiver ` +
-          `(${error}); no imported '${methodName}' replaces it.`
-      );
-    }
-  }
+  const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
 
   const consider = (ident: ts.Identifier, importSource: string, optedIn: boolean) => {
     let ext: StandaloneExtensionInfo | undefined;
@@ -217,6 +167,71 @@ export function findImportedExtensionMatches(
     if (clause.name) consider(clause.name, importSource, tagged);
   }
   return matches;
+}
+
+/**
+ * The receiver's own `methodName` member, as the extension decisions see it:
+ * whether it has one (a `declare global` stub doesn't count) and whether that
+ * member is callable. Shared by the import and same-file decisions.
+ */
+function receiverOwnMember(
+  env: ExtensionImportEnv,
+  methodName: string,
+  receiverType: ts.Type
+): { hasNativeMember: boolean; hasNativeMethod: boolean } {
+  // A receiver's OWN method (e.g. Array.prototype.map) must never be
+  // redirected to an import: an imported typeclass instance like
+  // `parCombinePromise` has a `map(fa, f)` whose first parameter accepts an
+  // array, and `arr.map(f)` was being rewritten to
+  // `parCombinePromise.map(arr, f)`. Nor to a bare imported function named
+  // after the method, when the receiver's own member is callable: the
+  // guide's resolution order puts the native property first, and
+  // `import { match } from "ts-pattern"` (or typesugar's `match` macro) took
+  // over every neverthrow `result.match(onOk, onErr)` in the file
+  // (neverthrow case study F12). A bare function may still stand in for a
+  // member that can't be called: `range.step(5)` → `step(range, 5)` where
+  // `step` is a number field.
+  // A `declare global` extension stub (std's `interface Number { clamp }`)
+  // is not a native method: it exists only so the call type-checks.
+  // The check uses the receiver with `null | undefined` removed: for
+  // `host.directoryExists?.bind(host)` the receiver is `F | undefined`, and a
+  // union only has the properties of ALL its members, so `bind` was "not
+  // native" and the call was offered to every import's `.bind`.
+  const { checker, sourceFile } = env;
+  let own: ts.Symbol | undefined;
+  try {
+    own = checker.getPropertyOfType(
+      checker.getApparentType(checker.getNonNullableType(receiverType)),
+      methodName
+    );
+  } catch {
+    // getApparentType can throw on an unusual receiver; the type's own
+    // property table is the same question without it (no degradation).
+    own = receiverType.getProperty(methodName);
+  }
+  const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
+  let hasNativeMethod = false;
+  if (own && hasNativeMember) {
+    try {
+      // Callable once `undefined` is removed (an optional method is
+      // `F | undefined` under strictNullChecks), or, for a union of
+      // unrelated function types, when every member is callable: neither
+      // shape has call signatures of its own.
+      const memberType = checker.getNonNullableType(checker.getTypeOfSymbol(own));
+      hasNativeMethod =
+        memberType.getCallSignatures().length > 0 ||
+        (memberType.isUnion() && memberType.types.every((t) => t.getCallSignatures().length > 0));
+    } catch (error) {
+      // Can't tell: treat the member as a method, so the receiver keeps it.
+      hasNativeMethod = true;
+      env.warn(
+        sourceFile,
+        `typesugar could not check whether '.${methodName}' is callable on its receiver ` +
+          `(${error}); no imported '${methodName}' replaces it.`
+      );
+    }
+  }
+  return { hasNativeMember, hasNativeMethod };
 }
 
 /**
@@ -632,75 +647,207 @@ function nonImportDeclaredNames(sf: ts.SourceFile): ReadonlySet<string> {
 }
 
 /**
- * Can a call at `location` use the standalone-registry entry `ext`
- * (`@extension` functions and namespaces, `registerExtension(s)`)? The
- * rewrite emits `Q.m(recv)` or `m(recv)` and injects no import, so its
- * callee, the qualifier or the bare function name, must be in scope there
- * and have the member or be callable. And it must be the registered
- * declaration, not whatever has that name: the value in scope is declared
- * at module level of the file that registered the entry (`declaringFile`,
- * when the entry has one), so neither a global `escape` nor a parameter
- * named `clamp` stands in for the registered `@extension` function.
- *
- * A name in scope that is an import binding does not count: an import
- * supplies extensions only through {@link findImportedExtensionMatches}
- * (PEP-064), so an `@extension namespace NumOps` or `registerExtensions`
- * entry doesn't make an untagged `import { NumOps }` a provider, and an
- * imported function goes through the import rules too. The scope query
- * includes `Alias` for this: an import binding is an alias symbol, which a
- * plain `Value` query leaves out (it then found an outer or global value of
- * the same name instead).
- *
- * Shared by the rewrite and the ExtensionMethodCall suppression rule, so
- * they agree. Checker failures propagate to the caller, which warns.
+ * A declaration of a file that supplies extension methods in that same file:
+ * a module-level function (or function-valued `const`) or namespace marked
+ * `@extension` (decorator or line-start JSDoc tag). Found from the file as
+ * written, see {@link localExtensionDeclarations}.
  */
-export function isRegistryExtensionCalleeBound(
-  checker: ts.TypeChecker,
-  location: ts.Node,
-  ext: StandaloneExtensionInfo & { declaringFile?: string }
-): boolean {
-  const rootName = ext.qualifier ?? ext.methodName;
-  const sym = checker
-    .getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .find((s) => s.getName() === rootName);
-  if (!sym || sym.flags & ts.SymbolFlags.Alias) return false;
-  const declaringFile = ext.declaringFile;
-  if (
-    declaringFile !== undefined &&
-    !sym.declarations?.some(
-      (d) => sameFileName(d.getSourceFile().fileName, declaringFile) && isModuleLevelDeclaration(d)
-    )
-  ) {
-    return false;
-  }
-  const type = checker.getTypeOfSymbolAtLocation(sym, location);
-  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return true;
-  return ext.qualifier !== undefined
-    ? type.getProperty(ext.methodName) !== undefined
-    : type.getCallSignatures().length > 0;
+export interface LocalExtensionDeclaration {
+  /**
+   * The declaration (a FunctionDeclaration, VariableDeclaration or
+   * ModuleDeclaration); unset for a `registerExtension(s)` argument, whose
+   * declaration is what the checker resolves `name` to.
+   */
+  declaration?: ts.Declaration;
+  /** The declaration's name, or the identifier a `registerExtension(s)` call passes. */
+  name: ts.Identifier;
+  /** An object or namespace whose members are the extensions (`NumOps.clamp(n)` for `n.clamp()`). */
+  isObject: boolean;
+  /**
+   * For an `@extension` namespace: the names of its exported functions.
+   * Unset when not known from the syntax (a `registerExtensions` argument).
+   */
+  members?: ReadonlySet<string>;
+  /** The callee of the `registerExtension(s)` call that named it, if that is how. */
+  registeredBy?: ts.Identifier;
+}
+
+const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
+
+/** Is `node` marked `@extension`: a decorator, or a JSDoc tag at a real tag position? */
+function hasExtensionMarker(node: ts.Node): boolean {
+  return (
+    hasExtensionDecorator(node) ||
+    ts.getJSDocTags(node).some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t))
+  );
 }
 
 /**
- * Is `decl` declared at module level (the file's top level, or inside a
- * namespace), where an `@extension` or a `registerExtensions` target is,
- * rather than a parameter or a local of a function body?
+ * The `@extension` declarations of `sf` (PEP-060 D2): its module-level
+ * functions, function-valued `const`s and namespaces marked `@extension`,
+ * at the top level or inside a namespace.
+ *
+ * These are the only extensions a file gets without importing them, and only
+ * in that file: another file gets an extension by importing the function
+ * (or, for an object, by an import carrying the `@extension` tag; PEP-064),
+ * never through a table keyed by the method's name.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): derived from
+ * the declarations as written, which exist before any pass starts, and cached
+ * per SourceFile; nothing is registered while a file is transformed, so the
+ * order files are transformed in doesn't matter.
  */
-function isModuleLevelDeclaration(decl: ts.Node): boolean {
-  for (let n = decl.parent; n; n = n.parent) {
-    if (ts.isSourceFile(n)) return true;
-    if (ts.isFunctionLike(n) || ts.isBlock(n) || ts.isClassLike(n)) return false;
-  }
-  return false;
+export function localExtensionDeclarations(
+  sf: ts.SourceFile
+): readonly LocalExtensionDeclaration[] {
+  const cached = localExtensionCache.get(sf);
+  if (cached) return cached;
+  const found: LocalExtensionDeclaration[] = [];
+  const scan = (statements: readonly ts.Statement[]) => {
+    for (const stmt of statements) {
+      if (ts.isFunctionDeclaration(stmt)) {
+        if (stmt.name && hasExtensionMarker(stmt)) {
+          found.push({ declaration: stmt, name: stmt.name, isObject: false });
+        }
+      } else if (ts.isVariableStatement(stmt)) {
+        const marked = hasExtensionMarker(stmt);
+        for (const decl of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && (marked || hasExtensionMarker(decl))) {
+            found.push({ declaration: decl, name: decl.name, isObject: false });
+          }
+        }
+      } else if (ts.isModuleDeclaration(stmt) && ts.isIdentifier(stmt.name)) {
+        const body = stmt.body;
+        if (!body || !ts.isModuleBlock(body)) continue;
+        if (hasExtensionMarker(stmt)) {
+          const members = new Set<string>();
+          for (const m of body.statements) {
+            if (ts.isFunctionDeclaration(m) && m.name && hasExportModifierFlag(m)) {
+              members.add(m.name.text);
+            }
+          }
+          found.push({ declaration: stmt, name: stmt.name, isObject: true, members });
+        }
+        scan(body.statements);
+      } else if (ts.isExpressionStatement(stmt)) {
+        const reg = legacyRegistrationCall(stmt.expression);
+        if (reg) found.push(reg);
+      }
+    }
+  };
+  scan(sf.statements);
+  localExtensionCache.set(sf, found);
+  return found;
 }
 
-/** Two file names for one file: separators unified, case folded on a case-insensitive host. */
-function sameFileName(a: string, b: string): boolean {
-  const caseSensitive = ts.sys?.useCaseSensitiveFileNames ?? true;
-  const norm = (f: string) => {
-    const unified = f.split("\\").join("/");
-    return caseSensitive ? unified : unified.toLowerCase();
-  };
-  return norm(a) === norm(b);
+/**
+ * `registerExtensions("T", X)` / `registerExtension("T", f)` (deprecated): the
+ * identifier passed, as a same-file provider. Which macro a call names is
+ * syntax; the callee must also be an import binding (the macro reaches a file
+ * only through an import), and the argument is resolved through the checker
+ * when a call is matched. The type-name string is not used: whether the
+ * provider accepts a receiver is decided from its first parameter's type.
+ */
+function legacyRegistrationCall(expr: ts.Expression): LocalExtensionDeclaration | undefined {
+  if (!ts.isCallExpression(expr) || !ts.isIdentifier(expr.expression)) return undefined;
+  const callee = expr.expression.text;
+  if (callee !== "registerExtensions" && callee !== "registerExtension") return undefined;
+  const arg = expr.arguments[1];
+  if (!arg || !ts.isIdentifier(arg) || !ts.isStringLiteralLike(expr.arguments[0])) return undefined;
+  return { name: arg, isObject: callee === "registerExtensions", registeredBy: expr.expression };
+}
+
+function hasExportModifierFlag(node: ts.Node): boolean {
+  return (ts.getCombinedModifierFlags(node as ts.Declaration) & ts.ModifierFlags.Export) !== 0;
+}
+
+/** Could a same-file `@extension` declaration of `sf` supply `.methodName()`? A cheap, name-only pre-filter. */
+export function mayHaveLocalExtension(sf: ts.SourceFile, methodName: string): boolean {
+  return localExtensionDeclarations(sf).some((d) => localCandidateFor(d, methodName));
+}
+
+function localCandidateFor(d: LocalExtensionDeclaration, methodName: string): boolean {
+  if (!d.isObject) return d.name.text === methodName;
+  return d.members === undefined || d.members.has(methodName);
+}
+
+export interface LocalExtensionMatch {
+  ext: StandaloneExtensionInfo;
+  /** The `@extension` declaration supplying it. */
+  declaration: LocalExtensionDeclaration;
+}
+
+/**
+ * The same-file `@extension` declarations of `env.sourceFile` that provide
+ * `.methodName()` for `receiverType` at `location`, in declaration order.
+ *
+ * Decided by identity and types, not by the receiver's printed type name: the
+ * function (or namespace member) named after the method must accept the
+ * receiver as its first parameter and take `argumentCount` arguments when
+ * that is known (the same check an imported function gets), and the name the
+ * rewrite will emit must resolve at `location` to that very declaration (a
+ * parameter or local of the same name shadows it). A receiver's own callable
+ * member always wins; a namespace never replaces any own member (the import
+ * rules, {@link findImportedExtensionMatches}).
+ *
+ * `location` must be a node of the program (the call, or the file for a
+ * synthesized call). Checker failures are reported through `env.warn` and the
+ * declaration is skipped.
+ */
+export function findLocalExtensionMatches(
+  env: ExtensionImportEnv,
+  location: ts.Node,
+  methodName: string,
+  receiverType: ts.Type,
+  argumentCount?: number
+): LocalExtensionMatch[] {
+  const candidates = localExtensionDeclarations(env.sourceFile).filter((d) =>
+    localCandidateFor(d, methodName)
+  );
+  if (candidates.length === 0) return [];
+  const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
+  if (hasNativeMethod) return [];
+  const { checker } = env;
+  let inScope: ts.Symbol[] | undefined;
+  const matches: LocalExtensionMatch[] = [];
+  for (const d of candidates) {
+    if (d.isObject && hasNativeMember) continue;
+    try {
+      // The declaration supplying it: as written, or (a `registerExtension(s)`
+      // argument) what the checker resolves the argument to, which must be a
+      // value of this file, not an import binding: an import supplies
+      // extensions only through the import rules (PEP-064).
+      let declaration = d.declaration;
+      if (!declaration) {
+        const via = d.registeredBy && checker.getSymbolAtLocation(d.registeredBy);
+        if (!via || !(via.flags & ts.SymbolFlags.Alias)) continue;
+        const sym = checker.getSymbolAtLocation(d.name);
+        if (!sym || sym.flags & ts.SymbolFlags.Alias) continue;
+        declaration = sym.declarations?.find((x) => x.getSourceFile() === env.sourceFile);
+        if (!declaration) continue;
+      }
+      const ext = checkImportedSymbolForExtension(
+        checker,
+        d.name,
+        methodName,
+        receiverType,
+        env.program,
+        argumentCount
+      );
+      if (!ext) continue;
+      inScope ??= checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
+      const bound = inScope.find((s) => s.getName() === d.name.text);
+      if (!bound?.declarations?.includes(declaration)) continue;
+      matches.push({ ext, declaration: d });
+    } catch (error) {
+      env.warn(
+        d.name,
+        `typesugar could not check whether the @extension '${d.name.text}' provides ` +
+          `'.${methodName}()' (${error}); it is not used for that call.`
+      );
+    }
+  }
+  return matches;
 }
 
 /**
