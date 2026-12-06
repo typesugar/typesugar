@@ -224,6 +224,96 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
     fp re-exports it; the derive marker becomes the typeclass's companion value; identity
     is (module, name); drop the family wildcard and the `typemacro`/`ttfx`/`macrots`
     aliases. (S R4)
+
+    _Status (2026-12-07):_ fp already re-exports std's `Eq`/`Ord` (`eqv` is gone), and the
+    runtime companions global is gone (item 6). What remains is in the wave plan below.
+
+    **Wave plan (2026-12-07).** Inside a program, a typeclass is the declaration a
+    reference resolves to through the checker (imports, renames and forwarding type
+    aliases followed: `followTypeclassSymbol`), compared by symbol. Two typeclasses named
+    `Eq` in different modules are two typeclasses; a renamed import or a re-export is the
+    same one. Code registered outside any program (derivation strategies, the built-in
+    seeds, marker fallbacks) names a typeclass as `(module, name)`: the package that
+    declares it (the nearest `package.json` name; a file outside any package is named by
+    its path) and its declared name (`typeclassKeyName`, so a `.d.ts` bundler's `Read$1`
+    is `Read`). Such a registration applies to a declaration whose own (module, name) is
+    that pair; nothing is looked up by a bare name. Per-program tables keyed by the
+    symbol are caches of what declarations say. Each wave is one PR, stacked on the
+    previous one, with a changeset; breaking changes are minor bumps with a **Breaking:**
+    note, as for the other pre-1.0 registry changes.
+    - **Wave 1, instances by identity.** The instance scanner records each instance's
+      typeclass by declaration: from its `: TC<T>` annotation, its `derived<TC<T>>()`
+      call, an `@impl TC<T>` tag (`TC` resolved in scope at the declaration), or the
+      `@derive` annotation of a companion. `summon`, `= implicit()`, `derived`,
+      derivation's field lookups and specialization match instances by that identity.
+      Implicit propagation is keyed by the typeclass and the type, not by the text
+      `"Eq<A>"`, and a fill-in records the declaration it names, which specialization
+      reads instead of resolving the name at the call (leftover c). Operator and method
+      sugar pass only the activated name until wave 2.
+      _Breaks:_ an instance of an unrelated same-named typeclass no longer satisfies
+      `summon<Eq<T>>()`; an `@impl TC<T>` tag whose `TC` is not a type in scope at the
+      declaration is skipped, with a warning. _Migration:_ import (or `import type`) the
+      typeclass the tag names, or annotate the instance `: TC<T>`.
+    - **Wave 2, activation and operators by identity.** The typeclass index (operators,
+      methods, HKT-ness, definitions) is keyed by declaration, so same-named typeclasses
+      are no longer merged. A marker's `@syntax-operators`/`@syntax-methods <TC>` name
+      resolves in the marker module's scope (std's and fp's markers re-export their
+      typeclass). Operator, method and `extend` dispatch and the TS9804 hint carry the
+      typeclass's identity, as do the typeclass-shaped lookups beside them: std's
+      do-notation instances (`FlatMap`, `ParCombine`, today matched by name although fp
+      also declares a `FlatMap`), match's `Destructure`, extension imports' "is this a
+      typeclass", specialization's declaration-only-instance check and the diagnostic
+      suppression rules' activation sets. The built-in seeds (`STANDARD_TYPECLASS_DEFS`) and
+      `registerSyntaxMarkerFallback` name `{ module, name }`; both remain only for hosts
+      without module resolution (the playground).
+      _Breaks:_ a third-party marker module whose tag names a typeclass it neither
+      declares, imports nor re-exports activates nothing (with a warning).
+      _Migration:_ re-export the typeclass from the marker module
+      (`export type { Eq } from "./typeclasses"`).
+    - **Wave 3, derivation by identity; the marker is the companion.**
+      `registerGenericDerivation({ module, name }, strategy)` (leftover a). `@derive(X)`
+      resolves `X` through the checker (decorator form) or in the annotated declaration's
+      scope (JSDoc form), then picks a derive macro by (module, export) or a strategy by
+      the typeclass. std exports a companion value for every derivable typeclass (`Eq`,
+      `Ord`, `Hash`, `Show` (moved from fp), `Clone`, `Debug`, `Json`, `Default`,
+      `TypeGuard`, `Semigroup`, `Monoid`), so `import { Eq } from "@typesugar/std"` serves
+      `@derive(Eq)`, `Eq<A>` and `Eq.number`; `typesugar`'s markers re-export them.
+      macros' marker values and its duplicate primitive instances go (PEP-059 P1 #10), as
+      do `companionPathFallback` and `PRIMITIVE_TYPES` (leftover b): a field's instance is
+      resolved by identity (scope, then the typeclass's home package) and imported, and a
+      missing one is reported, never emitted as an unchecked `Eq.null`. The other tables
+      that map a typeclass name to behaviour go the same way: `@verifyLaws`'s law
+      generators, `@typesugar/erased`'s capability-to-typeclass map, the TS9101
+      function-field check's typeclass list and the derive-order dependencies, and every
+      "does this type derive `TC`" check that compares `@derive` argument names.
+      _Breaks:_ `registerGenericDerivation("Eq", …)`; `Eq`/`Ord`/… from
+      `@typesugar/macros` or `@typesugar/derive`; a derive whose name doesn't resolve in
+      the file is an error. _Migration:_
+      `registerGenericDerivation({ module: "<your package>", name: "Eq" }, …)`; import markers from `@typesugar/std` or `typesugar`.
+    - **Wave 4, no name aliases; fp re-exports std.** Drop the `typesugar` family wildcard
+      and the `typemacro`/`ttfx`/`macrots` aliases (macro fallback lookup, `typemacro.X`
+      type references, eslint-plugin's import filter). fp re-exports std's `Show`,
+      `Semigroup` and `Monoid`. The transformer manifest's method-to-typeclass table
+      (editor metadata, with stale method names) is derived from the declarations or
+      removed; the dead name-based helpers the inventory found
+      (`getFieldInstanceRef`, the transitive-derivation planner) are deleted. _Breaks:_ a macro reached only through the wildcard (a
+      synthetic node, or a JSDoc tag in a file that imports a different typesugar
+      package) is no longer found; fp's `Monoid` changes shape (open decision below).
+      _Migration:_ import a macro from the package that declares it, or from
+      `typesugar`, whose re-exports the checker follows.
+
+    Left keyed by name on purpose: `@typesugar/core`'s import suggestions (help text for
+    a name the file does not bind, so a name is all there is), and do-notation's brand
+    conventions (`OptionF`, a type constructor's spelling, not a typeclass).
+
+    Every wave sweeps the docs, examples, READMEs and playground for the vocabulary it
+    retires, and adds tests that fail on `main`: two unrelated typeclasses of one name in
+    different modules, a renamed import, a re-export.
+
+    _Open decision (wave 4):_ fp's `Monoid.empty` is a value (`empty: A`), std's a thunk
+    (`empty(): A`); one must change. fp's `Show` is a property (`readonly show`), std has
+    no `Show` until wave 3 adds one.
+
 14. **One config schema, one reader, closed** — BLOCKS 1.0; M. Four surfaces exist
     (config file + `TYPESUGAR_*`, tsconfig plugin entry read only by ts-patch, unplugin
     options, `TYPESUGAR_CFG_*`), so `cfg()` evaluates differently per host. Make
