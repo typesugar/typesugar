@@ -244,6 +244,8 @@ export default defineConfig({
 - RegExps are tested against the module path.
 - Files under `node_modules` are always skipped, even when you pass your own
   `exclude`, unless an `include` pattern names `node_modules`.
+- Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are always skipped: they hold no
+  code for a macro to expand.
 - `include: []` transforms nothing.
 
 **Webpack** (CommonJS config) needs `.default`:
@@ -281,6 +283,25 @@ export default {
   plugins: [typesugar()],
 };
 ```
+
+**Rolldown / tsdown:**
+
+```typescript
+// tsdown.config.ts
+import { defineConfig } from "tsdown";
+import typesugar from "unplugin-typesugar/rolldown";
+
+export default defineConfig({
+  entry: ["src/index.ts"],
+  plugins: [typesugar()],
+});
+```
+
+tsdown runs every output format (ESM, CJS) through the same plugin instance.
+When the builds hand typesugar different code for the same file, typesugar
+keeps one TypeScript Program for each. A step with `dts: { emitDtsOnly: true }`
+discards its JavaScript, so leave typesugar out of that step's `plugins`: there
+it only expands code that is thrown away.
 
 **Type-checking:** bundlers don't type-check. Run `typesugar check` in CI (not
 `tsc --noEmit`, which never runs the macros), or set `strict: true`.
