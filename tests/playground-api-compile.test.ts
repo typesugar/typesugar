@@ -58,3 +58,30 @@ export const c = n.map((x) => x + 1).getOrElse(() => -1);
     expect(run(r.code)).toMatchObject({ b: 2, c: -1 });
   });
 });
+
+describe("playground api/compile: fp's Option by declaration, not by name", () => {
+  it("leaves an unrelated Option alone, even one whose file path looks like fp's", async () => {
+    // Same type name, a declaring file named `fp/src/data/option.d.cts`, but
+    // not the declaration `@typesugar/fp` exports: its `.map` is a real method.
+    const r =
+      await compile(`import { wrap, type Option } from "./tests/fixtures/playground-option-clash/fp/src/data/option.cjs";
+const o: Option<number> = wrap(1);
+export const r = o.map((x) => x + 1).value;
+`);
+    expect(r.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(r.code).toMatch(/o\.map\(/);
+    expect(run(r.code)).toMatchObject({ r: 2 });
+  });
+
+  it("still rewrites fp's Option imported from the package entry alongside it", async () => {
+    const r = await compile(`import { Some, type Option } from "@typesugar/fp";
+import { wrap } from "./tests/fixtures/playground-option-clash/fp/src/data/option.cjs";
+const a: Option<number> = Some(20);
+export const b = a.map((x) => x + 1).getOrElse(() => 0);
+export const r = wrap(1).map((x) => x + 1).value;
+`);
+    expect(r.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(r.code).not.toMatch(/a\.map\(/);
+    expect(run(r.code)).toMatchObject({ b: 21, r: 2 });
+  });
+});

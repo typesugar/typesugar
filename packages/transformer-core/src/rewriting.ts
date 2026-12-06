@@ -1634,8 +1634,40 @@ function resolveConstructorRewrite(
   const index = constructorIndexFor(ctx);
   if (index.names.size === 0) return undefined;
   if (!constructorCandidateNames(ctx, index).has(ident.text)) return undefined;
-  const sym = resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value);
+  const sym =
+    resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value) ?? resolveImportBinding(ctx, ident);
   return sym ? index.bySymbol.get(sym) : undefined;
+}
+
+/**
+ * The declaration an identifier with NO value meaning refers to through an
+ * import binding in scope, alias resolved. Before expansion an `@adt` null
+ * variant (`Empty` in `@adt { Empty: null }`) exists only as an interface:
+ * the `export const Empty = null` is what the macro generates. So a consumer's
+ * `import { Empty }` (or `import type { Empty }`, or `Empty as Nothing`) has
+ * no value symbol, and the checker resolves the reference `Empty` to nothing.
+ * The import binding still names the variant's declaration: resolve it through
+ * the checker (the binding in scope at the reference, then alias ->
+ * declaration), so the caller compares by identity. Only consulted when the
+ * value lookup found nothing, so a local value that shadows the import wins.
+ */
+function resolveImportBinding(ctx: MacroContextImpl, ident: ts.Identifier): ts.Symbol | undefined {
+  // The scope lookup needs a real location; a synthetic identifier is looked
+  // up from the file, as resolveReferencedSymbol does.
+  const location = isProgramNode(ident) ? ident : ctx.sourceFile;
+  const checker = ctx.typeChecker;
+  try {
+    const binding = checker
+      .getSymbolsInScope(location, ts.SymbolFlags.Alias)
+      .find((s) => s.getName() === ident.text);
+    return binding ? skipAlias(checker, binding) : undefined;
+  } catch (error) {
+    ctx.reportWarning(
+      ident,
+      `typesugar skipped @adt/@opaque erasure of '${ident.text}': its import could not be resolved (${error}).`
+    );
+    return undefined;
+  }
 }
 
 /**
