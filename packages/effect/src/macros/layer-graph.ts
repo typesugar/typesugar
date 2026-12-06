@@ -39,6 +39,13 @@ export interface GraphResolution {
   graph: Map<string, ResolvedLayer>;
   /** Layers that were provided but not needed */
   unused: LayerInfo[];
+  /**
+   * Services the resolution reached that more than one candidate layer
+   * provides. Nothing is picked for these (no order between candidates is
+   * meaningful), so a caller must report them (EFFECT003) rather than emit
+   * the composition.
+   */
+  ambiguous: { service: string; candidates: LayerInfo[] }[];
   /** The underlying @typesugar/graph Graph (for further analysis) */
   rawGraph: Graph;
 }
@@ -139,16 +146,18 @@ function layersToGraph(layers: LayerInfo[]): Graph {
 /**
  * Resolve the full dependency graph for a set of required services.
  *
- * Starting from the required services, walks transitive dependencies
- * and selects the best layer for each service.
+ * Starting from the required services, walks transitive dependencies and
+ * takes the one layer that provides each service. A service with several
+ * candidates is recorded in `ambiguous` and not traversed further: the
+ * caller reports it, never a silent pick.
  */
 export function resolveGraph(
   requiredServices: string[],
   findLayersForService: (serviceName: string) => LayerInfo[],
-  allAvailableLayers?: LayerInfo[],
-  preferFile?: string
+  allAvailableLayers?: LayerInfo[]
 ): GraphResolution {
   const selectedLayers = new Map<string, LayerInfo | null>();
+  const ambiguous: { service: string; candidates: LayerInfo[] }[] = [];
   const allRequired = new Set(requiredServices);
   const queue = [...requiredServices];
 
@@ -162,9 +171,12 @@ export function resolveGraph(
       continue;
     }
 
-    const selected =
-      (preferFile ? candidates.find((l) => l.sourceFile === preferFile) : undefined) ??
-      candidates[0];
+    if (candidates.length > 1) {
+      ambiguous.push({ service, candidates: [...candidates] });
+      continue;
+    }
+
+    const selected = candidates[0];
     selectedLayers.set(service, selected);
 
     for (const dep of selected.requires) {
@@ -206,8 +218,10 @@ export function resolveGraph(
   }
 
   // Add any services that are required but have no layer (missing)
-  // so callers can report them
+  // so callers can report them. An ambiguous service is not missing.
+  const ambiguousServices = new Set(ambiguous.map((a) => a.service));
   for (const service of allRequired) {
+    if (ambiguousServices.has(service)) continue;
     if (!sorted.includes(service)) {
       sorted.push(service);
       if (!missing.includes(service)) {
@@ -226,7 +240,7 @@ export function resolveGraph(
     }
   }
 
-  return { sorted, missing, graph: resolvedMap, unused, rawGraph };
+  return { sorted, missing, graph: resolvedMap, unused, rawGraph, ambiguous };
 }
 
 /**

@@ -44,7 +44,6 @@ import {
   propagateRefinement,
   getRefinementFromCall,
   hasRefinementFromCall,
-  getAllPropagatedRefinements,
   clearRefinementPropagation,
   callSatisfiesRefinement,
 } from "../src/index.js";
@@ -643,9 +642,6 @@ function fnB(): number {
 function fnC(): number {
   return 1;
 }
-function getAllTest(): number {
-  return 1;
-}
 function hasTest(): number {
   return 1;
 }
@@ -709,17 +705,6 @@ describe("cross-function refinement propagation", () => {
 
     it("returns false for unregistered functions", () => {
       expect(hasRefinementFromCall(neverRegistered)).toBe(false);
-    });
-  });
-
-  describe("getAllPropagatedRefinements", () => {
-    it("returns an array of [function, brand] pairs", () => {
-      propagateRefinement(getAllTest, "Int");
-      const all = getAllPropagatedRefinements();
-      expect(Array.isArray(all)).toBe(true);
-      const entry = all.find(([fn]) => fn === getAllTest);
-      expect(entry).toBeDefined();
-      expect(entry![1]).toBe("Int");
     });
   });
 

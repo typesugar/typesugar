@@ -99,6 +99,22 @@ describe("@typesugar/graph integration", () => {
 // ============================================================================
 
 describe("resolveGraph", () => {
+  it("records a service with two candidate layers as ambiguous, picking neither", () => {
+    const layers = [
+      makeLayer("prodLive", "Database"),
+      makeLayer("testLive", "Database"),
+      makeLayer("userRepoLive", "UserRepo", ["Database"]),
+    ];
+
+    const resolution = resolveGraph(["UserRepo"], makeLookup(layers));
+
+    expect(resolution.ambiguous).toEqual([
+      { service: "Database", candidates: [layers[0], layers[1]] },
+    ]);
+    expect(resolution.missing).toEqual([]);
+    expect(resolution.graph.has("Database")).toBe(false);
+  });
+
   it("should resolve simple graph", () => {
     const layers = [
       makeLayer("dbLive", "Database"),
@@ -182,22 +198,6 @@ describe("resolveGraph", () => {
     expect(resolution.unused.map((l) => l.name)).toContain("loggerLive");
   });
 
-  it("should prefer layers from specified file", () => {
-    const dbLive = makeLayer("dbLive", "Database");
-    dbLive.sourceFile = "prod.ts";
-    const dbTest = makeLayer("dbTest", "Database");
-    dbTest.sourceFile = "test.ts";
-
-    const resolution = resolveGraph(
-      ["Database"],
-      makeLookup([dbLive, dbTest]),
-      undefined,
-      "test.ts"
-    );
-
-    expect(resolution.graph.get("Database")?.layer.name).toBe("dbTest");
-  });
-
   it("should throw on circular dependencies", () => {
     const layers = [makeLayer("aLive", "A", ["B"]), makeLayer("bLive", "B", ["A"])];
 
@@ -279,6 +279,7 @@ describe("formatDebugTree", () => {
       graph: new Map(),
       unused: [],
       rawGraph: createDigraph([], []),
+      ambiguous: [],
     };
     const tree = formatDebugTree(resolution);
     expect(tree).toContain("(empty)");

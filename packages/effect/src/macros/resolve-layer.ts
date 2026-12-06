@@ -42,7 +42,7 @@ import {
   isSyntheticNode,
 } from "@typesugar/core";
 import type { LayerInfo } from "./layer.js";
-import { EFFECT001, EFFECT020, reportEffectDiagnostic } from "../diagnostics.js";
+import { EFFECT001, EFFECT003, EFFECT020, reportEffectDiagnostic } from "../diagnostics.js";
 import {
   resolveGraph,
   generateLayerComposition,
@@ -88,8 +88,10 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
  * composition refers to it by that local name. A layer declared in a file
  * this one does not import is not in scope: referencing it would be a
  * ReferenceError, so it is named in the EFFECT001 note instead. Several
- * in-scope layers for one service: a layer declared in this file first, then
- * program file order — never the order files were transformed in.
+ * in-scope layers for one service the resolution needs is an EFFECT003
+ * error listing them: there is no order between them that means anything
+ * (program file order is an accident of the tsconfig and the import graph),
+ * so the user picks one, by importing only it or with `layerMake<R>(...)`.
  */
 export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
   name: "resolveLayer",
@@ -116,7 +118,7 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
     const ids = new ServiceIds();
 
     let requiredRefs: ReturnType<typeof serviceReferencesOf>;
-    let bindings: Map<ts.Declaration, string>;
+    let bindings: Map<ts.Declaration, readonly string[]>;
     let layers: readonly LayerDeclaration[];
     try {
       requiredRefs = serviceReferencesOf(checker, typeArgs[0]);
@@ -141,18 +143,20 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
     // service id → candidate layers in scope / out of scope
     const inScope = new Map<string, LayerInfo[]>();
     const outOfScope = new Map<string, LayerDeclaration[]>();
-    const fileOrder = (l: LayerDeclaration): number =>
-      l.declaration.getSourceFile() === sourceFile ? 0 : 1;
-    for (const layer of [...layers].sort((a, b) => fileOrder(a) - fileOrder(b))) {
+    // layer name as shown (`dbLive`, `A.databaseLive`) → its access path
+    const accessPaths = new Map<string, readonly string[]>();
+    for (const layer of layers) {
       if (!layer.provides) continue;
       const service = ids.id(layer.provides, layer.providesText);
-      const local = bindings.get(layer.declaration);
-      if (local === undefined) {
+      const path = bindings.get(layer.declaration);
+      if (path === undefined) {
         const list = outOfScope.get(service) ?? [];
         list.push(layer);
         outOfScope.set(service, list);
         continue;
       }
+      const local = path.join(".");
+      accessPaths.set(local, path);
       const list = inScope.get(service) ?? [];
       list.push({
         name: local,
@@ -166,6 +170,21 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
 
     try {
       const resolution = resolveGraph(requiredServices, (service) => inScope.get(service) ?? []);
+
+      if (resolution.ambiguous.length > 0) {
+        for (const { service, candidates } of resolution.ambiguous) {
+          reportEffectDiagnostic(ctx, EFFECT003)
+            .at(callExpr)
+            .withArgs({ service })
+            .note(`Candidates: ${candidates.map((l) => `${l.name} (${l.sourceFile})`).join(", ")}`)
+            .help(
+              `Import only one of them into this file, or wire the layers explicitly: ` +
+                `layerMake<R>(${candidates[0].name}, ...).`
+            )
+            .emit();
+        }
+        return emptyLayer(ctx);
+      }
 
       if (resolution.missing.length > 0) {
         for (const m of resolution.missing) {
@@ -189,7 +208,12 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
 
       const layerExprMap = new Map<string, ts.Expression>();
       for (const [, entry] of resolution.graph) {
-        layerExprMap.set(entry.layer.name, ctx.factory.createIdentifier(entry.layer.name));
+        const [head, ...members] = accessPaths.get(entry.layer.name) ?? [entry.layer.name];
+        let expr: ts.Expression = ctx.factory.createIdentifier(head);
+        for (const member of members) {
+          expr = ctx.factory.createPropertyAccessExpression(expr, member);
+        }
+        layerExprMap.set(entry.layer.name, expr);
       }
 
       if (debug) {

@@ -125,21 +125,26 @@ Ensure the layer implementation matches the @service interface exactly.`,
 /**
  * EFFECT003: Ambiguous layer resolution
  *
- * Emitted when multiple layers provide the same service.
+ * Emitted when more than one candidate layer provides a service that
+ * `resolveLayer<R>()` needs (among the layers this file can name), or when
+ * two arguments of `layerMake<R>(...)` provide the same service.
  */
 export const EFFECT003: EffectDiagnosticDescriptor = {
   code: "EFFECT003",
   numericCode: 9903,
-  severity: "warning",
+  severity: "error",
   category: EffectDiagnosticCategory.ServiceResolution,
   messageTemplate: "Multiple layers provide `{service}`",
-  explanation: `More than one layer in scope provides {service}:
-{layers}
+  explanation: `More than one layer provides {service}, and nothing says which one is meant.
 
-A layer declared in this file is used first, then the first in program order. To resolve:
-1. Remove duplicate layer definitions
-2. Use explicit Layer.provide() instead of resolveLayer()
-3. Rename one layer to provide a different service`,
+resolveLayer<R>() considers every @layer const this file declares or imports. It does not
+pick between candidates: no order between them (where they are declared, program file order)
+reflects a choice you made, so it reports this error and lists the candidates instead.
+
+To resolve:
+1. Import only the layer you want into this file (keep the others in files this one doesn't import)
+2. Wire the layers explicitly with layerMake<R>(theLayerYouWant, ...)
+3. In layerMake<R>(...), pass only one layer for each service`,
   seeAlso: "https://typesugar.org/errors/EFFECT003",
 };
 

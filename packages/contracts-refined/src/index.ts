@@ -407,9 +407,11 @@ type AnyFunction = (...args: any[]) => unknown;
  *
  * Keyed by identity, not by name: two modules that each export an `abs` get
  * separate entries, and a renamed import or alias of a function is the same
- * function.
+ * function. A `WeakMap` (as type-system's effect annotations), so an entry
+ * never keeps a function alive; it cannot be enumerated, so there is no
+ * "list all" accessor.
  */
-const functionRefinements = new Map<AnyFunction, string>();
+const functionRefinements = new WeakMap<AnyFunction, string>();
 
 /**
  * Register a function's return type refinement.
@@ -454,14 +456,6 @@ export function getRefinementFromCall(fn: AnyFunction): string | undefined {
  */
 export function hasRefinementFromCall(fn: AnyFunction): boolean {
   return functionRefinements.has(fn);
-}
-
-/**
- * Get all registered function refinement propagations, as [function, brand]
- * pairs.
- */
-export function getAllPropagatedRefinements(): readonly [AnyFunction, string][] {
-  return Array.from(functionRefinements.entries());
 }
 
 /**

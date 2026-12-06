@@ -228,3 +228,250 @@ export const keep = userRepoLive;
     }
   });
 });
+
+/** A module declaring `@service Database` and its layer, importing the decorators with `importLine`. */
+function databaseWith(importLine: string, tag = "a"): string {
+  return `import { Effect } from "effect";
+${importLine}
+
+@service
+export interface Database {
+  query(sql: string): Effect.Effect<string>;
+}
+
+@layer(Database)
+export const databaseLive = {
+  query: (sql: string) => Effect.succeed("${tag}:" + sql),
+};
+`;
+}
+
+const CONSUME_DATABASE = `import { Effect } from "effect";
+import { resolveLayer } from "@typesugar/effect";
+import { databaseLive, Database } from "./a/db.js";
+export const live = resolveLayer<Database>();
+export const prog = Effect.flatMap(Database.Tag, (d) => d.query("x"));
+void databaseLive;
+`;
+
+/** No errors in any file, and `prog` provided with `live` runs to `expected`. */
+function expectRuns(files: Record<string, string>, expected = "a:x"): Record<string, Output> {
+  const outputs = transformInOrder(Object.keys(files), files);
+  for (const [rel, o] of Object.entries(outputs)) expect(o.errors.join("\n"), rel).toBe("");
+  const app = run(outputs, "src/app.ts");
+  expect(Effect.runSync(Effect.provide(app.prog, app.live))).toBe(expected);
+  return outputs;
+}
+
+describe("the @service / @layer decorators are resolved through the checker", () => {
+  it("through the project's own re-export of @typesugar/effect", () => {
+    const outputs = expectRuns({
+      "src/fx.ts": `export { service, layer } from "@typesugar/effect";\n`,
+      "src/a/db.ts": databaseWith(`import { service, layer } from "../fx.js";`),
+      "src/app.ts": CONSUME_DATABASE,
+    });
+    expect(outputs["src/app.ts"].code).toMatch(/export const live = databaseLive;/);
+  });
+
+  it("through an export * barrel, renamed on import", () => {
+    expectRuns({
+      "src/fx.ts": `export * from "@typesugar/effect";\n`,
+      "src/a/db.ts": databaseWith(`import { service, layer as provide } from "../fx.js";`).replace(
+        "@layer(Database)",
+        "@provide(Database)"
+      ),
+      "src/app.ts": CONSUME_DATABASE,
+    });
+  });
+
+  it("a same-named decorator the project declares itself is not @layer", () => {
+    const files = {
+      "src/a/db.ts": `import { Effect } from "effect";
+import { service } from "@typesugar/effect";
+function layer(_s: unknown) { return (t: unknown) => t; }
+@service
+export interface Database { query(sql: string): Effect.Effect<string>; }
+@layer(Database)
+export const databaseLive = { query: (sql: string) => Effect.succeed("a:" + sql) };
+`,
+      "src/app.ts": CONSUME_DATABASE,
+    };
+    const outputs = transformInOrder(Object.keys(files), files);
+    expect(outputs["src/app.ts"].errors.join("\n")).toMatch(
+      /\[EFFECT001\] No layer provides `Database`/
+    );
+  });
+});
+
+describe("resolveLayer reaches layers through a namespace import", () => {
+  it("composes `A.databaseLive`", () => {
+    const outputs = expectRuns({
+      "src/a/db.ts": databaseWith(`import { service, layer } from "@typesugar/effect";`),
+      "src/app.ts": `import { Effect } from "effect";
+import { resolveLayer } from "@typesugar/effect";
+import * as A from "./a/db.js";
+export const live = resolveLayer<A.Database>();
+export const prog = Effect.flatMap(A.Database.Tag, (d) => d.query("x"));
+`,
+    });
+    expect(outputs["src/app.ts"].code).toMatch(/export const live = A\.databaseLive;/);
+  });
+});
+
+describe("@layer on a service imported with import type", () => {
+  const SERVICE = `import { Effect } from "effect";
+import { service } from "@typesugar/effect";
+@service
+export interface Database {
+  query(sql: string): Effect.Effect<string>;
+}
+`;
+  const consumer = (imports: string) => `import { Effect } from "effect";
+import { layer, resolveLayer } from "@typesugar/effect";
+${imports}
+
+@layer(Database)
+export const databaseLive = { query: (sql: string) => Effect.succeed("a:" + sql) };
+export const live = resolveLayer<Database>();
+`;
+
+  it("builds the layer on the tag value the file imports (under its own name)", () => {
+    const outputs = expectRuns({
+      "src/a/svc.ts": SERVICE,
+      "src/app.ts":
+        consumer(`import type { Database } from "./a/svc.js";
+import { DatabaseTag as DbTag } from "./a/svc.js";`) +
+        `export const prog = Effect.flatMap(DbTag, (d) => d.query("x"));\n`,
+    });
+    expect(outputs["src/app.ts"].code).toMatch(/Layer\.succeed\(DbTag,/);
+    expect(outputs["src/app.ts"].code).not.toMatch(/Database\.Tag/);
+  });
+
+  it("imports the tag from the service's module when the file has no value import of it", () => {
+    for (const imports of [
+      `import type { Database } from "./a/svc.js";`,
+      `import { type Database } from "./a/svc.js";`,
+    ]) {
+      const outputs = expectRuns({
+        "src/a/svc.ts": SERVICE,
+        "src/app.ts":
+          consumer(imports) +
+          `export const prog = Effect.flatMap(Effect.context<never>(), () => Effect.succeed("a:x"));\n`,
+      });
+      const code = outputs["src/app.ts"].code;
+      expect(code).toMatch(/Layer\.succeed\(DatabaseTag,/);
+      expect(code).toMatch(/import \{[^}]*\bDatabaseTag\b[^}]*\} from "\.\/a\/svc\.js"/);
+      // The layer really is built on the service's tag.
+      const app = run(outputs, "src/app.ts");
+      const svc = run(outputs, "src/a/svc.ts");
+      expect(
+        Effect.runSync(
+          Effect.provide(
+            Effect.flatMap(svc.DatabaseTag, (d: any) => d.query("y")),
+            app.live
+          )
+        )
+      ).toBe("a:y");
+    }
+  });
+
+  it("reports an error, not a dangling reference, when no tag value is reachable", () => {
+    const files = {
+      "src/a/svc.ts": SERVICE,
+      "src/types.ts": `export type { Database } from "./a/svc.js";\n`,
+      "src/app.ts": consumer(`import { Database } from "./types.js";`),
+    };
+    const out = transformInOrder(["src/app.ts"], files)["src/app.ts"];
+    expect(out.errors.join("\n")).toMatch(
+      /@layer\(Database\): 'Database' is imported with 'import type'/
+    );
+    expect(out.code).not.toMatch(/Database\.Tag/);
+  });
+});
+
+describe("EFFECT003: several layers for one service", () => {
+  const SERVICE = `import { Effect } from "effect";
+import { service } from "@typesugar/effect";
+@service
+export interface Database { query(sql: string): Effect.Effect<string>; }
+`;
+  const impl = (t: string) => `import { Effect } from "effect";
+import { layer } from "@typesugar/effect";
+import { Database } from "./svc.js";
+@layer(Database)
+export const ${t}Live = { query: (sql: string) => Effect.succeed("${t}:" + sql) };
+`;
+  const APP = `import { Effect } from "effect";
+import { resolveLayer, layerMake } from "@typesugar/effect";
+import { Database } from "./svc.js";
+import { prodLive } from "./prod.js";
+import { testLive } from "./test.js";
+export const live = resolveLayer<Database>();
+`;
+
+  it("resolveLayer reports both candidates whatever the program's file order, and picks neither", () => {
+    for (const roots of [
+      ["src/svc.ts", "src/prod.ts", "src/test.ts", "src/app.ts"],
+      ["src/svc.ts", "src/test.ts", "src/prod.ts", "src/app.ts"],
+    ]) {
+      const source: Record<string, string> = {
+        "src/svc.ts": SERVICE,
+        "src/prod.ts": impl("prod"),
+        "src/test.ts": impl("test"),
+        "src/app.ts": APP,
+      };
+      const files = Object.fromEntries(roots.map((r) => [r, source[r]]));
+      const out = transformInOrder(["src/app.ts"], files)["src/app.ts"];
+      const errors = out.errors.join("\n");
+      expect(errors).toMatch(/\[EFFECT003\] Multiple layers provide `Database`/);
+      expect(errors).toMatch(/prodLive \(.*prod\.ts\)/);
+      expect(errors).toMatch(/testLive \(.*test\.ts\)/);
+      expect(out.code).toMatch(/export const live = Layer\.empty;/);
+    }
+  });
+
+  it("a layer declared in the consumer's own file is a candidate like any other", () => {
+    const files = {
+      "src/svc.ts": SERVICE,
+      "src/prod.ts": impl("prod"),
+      "src/app.ts": `import { Effect } from "effect";
+import { layer, resolveLayer } from "@typesugar/effect";
+import { Database } from "./svc.js";
+import { prodLive } from "./prod.js";
+@layer(Database)
+export const localLive = { query: (sql: string) => Effect.succeed("local:" + sql) };
+export const live = resolveLayer<Database>();
+void prodLive;
+`,
+    };
+    const out = transformInOrder(["src/app.ts"], files)["src/app.ts"];
+    expect(out.errors.join("\n")).toMatch(
+      /\[EFFECT003\][\s\S]*localLive[\s\S]*prodLive|\[EFFECT003\][\s\S]*prodLive[\s\S]*localLive/
+    );
+  });
+
+  it("layerMake<R>(oneOfThem) disambiguates; passing both is EFFECT003", () => {
+    const files = {
+      "src/svc.ts": SERVICE,
+      "src/prod.ts": impl("prod"),
+      "src/test.ts": impl("test"),
+      "src/app.ts": `import { Effect } from "effect";
+import { layerMake } from "@typesugar/effect";
+import { Database } from "./svc.js";
+import { prodLive } from "./prod.js";
+import { testLive } from "./test.js";
+export const live = layerMake<Database>(testLive);
+export const both = layerMake<Database>(prodLive, testLive);
+export const prog = Effect.flatMap(Database.Tag, (d) => d.query("x"));
+void prodLive;
+`,
+    };
+    const outputs = transformInOrder(Object.keys(files), files);
+    const errors = outputs["src/app.ts"].errors.join("\n");
+    expect(errors).toMatch(/\[EFFECT003\] Multiple layers provide `Database`/);
+    expect(errors).toMatch(/Candidates: prodLive, testLive/);
+    expect(outputs["src/app.ts"].code).toMatch(/export const live = testLive;/);
+    const app = run(outputs, "src/app.ts");
+    expect(Effect.runSync(Effect.provide(app.prog, app.live))).toBe("test:x");
+  });
+});
