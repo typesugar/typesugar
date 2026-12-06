@@ -90,8 +90,8 @@ A provider package declares, in its `./macros` entry:
 ```typescript
 defineSchemaProvider({
   name: "graphql",
-  // which files hold the schema; resolved from typesugar config
-  inputs: (config) => [config.graphql.schema],
+  // which files hold the schema, for the project a call site belongs to (Decision 2)
+  inputs: (project) => [project.schema],
   // sync; the framework calls it once per content hash and caches the result
   load: (files) => buildSchema(files[0].text),
   // per call site: validate and emit AST, or report diagnostics at source positions
@@ -175,15 +175,54 @@ Apollo's own `gql` never triggers it.
   0.22 GB with GitHub's GraphQL schema loaded. A monorepo with several schemas
   per tsserver project may need eviction.
 
-## Decisions for Dean
+## Decisions
 
-- **What `gql` returns at run time: decided 2026-12-07, a `TypedDocumentNode`
-  literal**, so Apollo and urql accept it unchanged.
-- **More than one schema per provider.** `inputs` allows a list, but call sites
-  need a way to pick one (a named tag per schema, or a schema argument).
-- **The custom scalar mapping format** (`DateTime`, `URI`) in config.
-- **Whether providers become a supported package family**, after the GraphQL
-  provider ships.
+All four decided by Dean on 2026-12-07.
+
+1. **`gql` returns a `TypedDocumentNode` literal**, so Apollo and urql accept it
+   unchanged.
+2. **Several schemas: by file path, with a tag per schema as the override.** The
+   GraphQL provider reads the project's existing
+   [graphql-config](https://the-guild.dev/graphql/config) (`.graphqlrc`), which
+   the GraphQL editor extension and graphql-codegen already use:
+
+   ```yaml
+   projects:
+     github: { schema: schemas/github.graphql, documents: src/github/**/*.ts }
+     billing: { schema: schemas/billing.graphql, documents: src/billing/**/*.ts }
+   ```
+
+   With one schema, `gql` needs no config. With several, a file's path picks
+   its project. A file that uses both writes `` gql.billing`...` ``. A query in a
+   file no project covers is an error naming the projects it could belong to.
+
+3. **Custom scalars are mapped in TypeScript, by extending an interface the
+   package exports**, not by type names in config strings. A string such as
+   `"Date"` would have to be parsed into a type, which the repo's codegen rule
+   forbids, and a typo in it would go unchecked.
+
+   ```typescript
+   declare module "@typesugar/graphql" {
+     interface Scalars {
+       DateTime: string; // or Date, if the client parses it
+       URI: string;
+       BigInt: bigint;
+     }
+   }
+   ```
+
+   The provider emits `Scalars["DateTime"]` as AST, so the checker resolves it
+   and a bad mapping is a type error. With several schemas the interface nests
+   by project (`Scalars["github"]["DateTime"]`). An unmapped scalar becomes
+   `unknown`, and the build warns once, listing every unmapped scalar (GitHub's
+   schema declares 13). Separate input and output types can be added later.
+
+4. **The framework stays experimental until the OpenAPI provider ships.**
+   `@typesugar/graphql` ships with `defineSchemaProvider` exported but marked
+   experimental. Each provider is its own package, so OpenAPI users don't
+   install graphql-js. Whether third parties get a stable provider API is
+   decided after step 4, when a second provider (call-site functions, no
+   template language, much larger schemas) has used it. Not a 1.0 item.
 
 ## Open questions
 
