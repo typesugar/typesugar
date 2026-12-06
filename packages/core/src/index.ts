@@ -279,6 +279,8 @@ export {
   getTypeRewriteForDeclaration,
   getTypeRewriteForSymbol,
   getTypeRewriteForType,
+  getModuleExportSymbols,
+  hasTypeRewriteProviders,
   type TypeRewriteProvider,
   type TypeRewriteDeclaration,
   type TypeRewriteEntry,

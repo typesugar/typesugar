@@ -216,7 +216,11 @@ export function baz(): void;
     expect(entryNamed(program, "Foo")).toBeUndefined();
   });
 
-  it("maps a re-exported sub-module to its own subpath (fp's index.d.ts → data/option)", () => {
+  it("a re-exported sub-module with no resolvable subpath uses the entry that re-exports it", () => {
+    // This program's files are virtual, so no subpath can be confirmed by
+    // module resolution: the companions come from the entry the project
+    // imports, which re-exports them. (A subpath is used when resolution
+    // confirms it: opaque-declaration-resolution.test.ts, on disk.)
     const program = createTestProgram(
       `import { Option } from "my-lib";`,
       `export type { Option } from "./data/option.js";\nexport { Some, map } from "./data/option.js";`,
@@ -231,7 +235,7 @@ export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
       }
     );
     const entry = entryNamed(program, "Option");
-    expect(entry!.sourceModule).toBe("my-lib/data/option");
+    expect(entry!.sourceModule).toBe("my-lib");
     expect(entry!.declarationFile).toBe("/test/node_modules/my-lib/data/option.d.ts");
     expect(entry!.methods?.get("map")).toBe("map");
   });
