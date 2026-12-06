@@ -156,9 +156,10 @@ public members of exported classes. A type the module has no way to name (not ex
 from anything the file imports, nor from a source file of the project) keeps the expanded
 type; annotate such a declaration yourself.
 
-tsup bundles the declarations into one `.d.ts` per entry. That is fine for instances,
-derives and extractors, but not for `@opaque` types, whose companions consumers find per
-module: see rule 1 under Case 2 below.
+tsup bundles the declarations into one `.d.ts` per entry. That works for instances,
+derives, extractors and `@opaque` types, as long as each `@opaque` type's companions are
+exported under the method names from the entry that declares the type: see rule 1 under
+Case 2 below.
 
 Check the result: the `.d.ts` files should import nothing from typesugar packages unless
 your public types really use them. Type tests that run plain `tsc` should import the
@@ -182,20 +183,26 @@ consumer-side transformer reads to enable dot-syntax.
 
 ### Rules
 
-1. **Ship `@opaque` types with per-module declarations and JavaScript, not a bundled
-   `.d.ts`.** A consumer's transformer finds an `@opaque` type's companions in the
-   `.d.ts` module that declares it: `export`ed function declarations named after the
-   methods, imported from that module's own path (`@your-pkg/data/option`). A bundled
-   `.d.ts` (rollup-plugin-dts, which tsup's `dts` uses) declares them as
-   `declare function map` with one `export { … }` list at the end, renames colliding
-   symbols (`map` → `map$1`) and has no per-module path, so the consumer's `opt.map(f)` is not rewritten
-   and throws at run time. Use `typesugar build --emitDeclarationOnly`
-   (`tsc --emitDeclarationOnly` if the source has no macros), `tsup` `bundle:false` so
-   every module is a real importable file, and a `"./*"` export.
-   Instances (`@impl`, `@derive` companions, `derived<…>()`) and `Destructure`
-   extractors don't need this: their JSDoc tags survive bundling, and an instance is
-   imported by its exported name even when the bundler renamed its declaration. A
-   library without `@opaque` types can use `withTypesugar({ dts: true })`, as the
+1. **Export each `@opaque` type's companions, under the method names, from the module
+   that declares the type.** A consumer's transformer finds the companions among the
+   exports of the `.d.ts` module that declares the `@opaque` type: exported functions
+   whose first parameter is the type become its methods (`map(opt, f)` for `opt.map(f)`),
+   exported PascalCase functions returning it and constants typed `Option<never>` become
+   its constructors. The
+   exports are read through the type checker, so a per-module `.d.ts` (`export declare
+function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
+   `declare function map` with one `export { … }` list, renames included) both work. The
+   consumer imports the companions by the specifier that module resolution maps to that
+   `.d.ts`: the subpath your `exports` map gives it (`@your-pkg/data/option`), or the
+   package entry for a bundled one. The JavaScript at that specifier must export the same
+   names. A bundler renames colliding declarations (`map` → `map$1`) and can export only
+   one of them as `map`, so two `@opaque` types whose methods share a name need separate
+   entries: per-module output (`typesugar build --emitDeclarationOnly`, or
+   `tsc --emitDeclarationOnly` if the source has no macros, with `tsup` `bundle:false`
+   and a `"./*"` export) or one tsup entry per type. Instances (`@impl`, `@derive`
+   companions, `derived<…>()`) and `Destructure` extractors have no such constraint: an
+   instance is imported by its exported name even when the bundler renamed its
+   declaration. A library can use `withTypesugar({ dts: true })`, as the
    `typesugar create library` template does.
 2. **Companions must be importable and collision-free.** Same-named companions for
    different types (Option's `map` vs Either's `map`) can't be one top-level export —
@@ -271,8 +278,9 @@ and document that dot-syntax requires the transformer.
 - [ ] If publishing outside the `@typesugar/` scope, your README mentions the
       one-time `typesugar approve-macros` step consumers will hit.
 - [ ] `typescript`/`@typesugar/core` are peer/dev deps, not runtime deps.
-- [ ] If you ship `@opaque` types: declarations and JS are per-module, with an export
-      for each module's path (not a bundled `.d.ts`).
+- [ ] If you ship `@opaque` types: each type's companions are exported under the
+      method names from the entry or subpath that declares the type (per-module output
+      when two types' methods share a name).
 - [ ] If the source uses macros, the declarations come from the expanded program
       (`withTypesugar` for tsup, `typesugar build` otherwise) and import nothing from
       typesugar.
