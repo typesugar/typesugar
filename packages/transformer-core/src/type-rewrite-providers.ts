@@ -289,7 +289,36 @@ function extractOpaqueTagFromNode(node: ts.Node, fullText: string): string | und
 interface PackageImport {
   readonly importer: ts.SourceFile;
   readonly specifier: string;
+  readonly moduleSymbol: ts.Symbol;
   readonly reachable: ReadonlySet<ts.SourceFile>;
+}
+
+/**
+ * Does the module `barrel` export every function `dtsFile` exports, under the
+ * same name and resolving (aliases followed) to the same symbol?
+ */
+function barrelExportsCompanions(
+  program: ts.Program,
+  barrel: ts.Symbol,
+  dtsFile: ts.SourceFile
+): boolean {
+  const checker = program.getTypeChecker();
+  const own = getModuleExportSymbols(checker, dtsFile);
+  const functions = [...own].filter(([, symbol]) =>
+    (symbol.declarations ?? []).some(ts.isFunctionDeclaration)
+  );
+  if (functions.length === 0) return false;
+  const viaBarrel = new Map<string, ts.Symbol>();
+  try {
+    for (const exported of checker.getExportsOfModule(barrel)) {
+      let target = exported;
+      if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
+      viaBarrel.set(exported.getName(), target);
+    }
+  } catch {
+    return false;
+  }
+  return functions.every(([name, symbol]) => viaBarrel.get(name) === symbol);
 }
 
 /**
@@ -308,7 +337,7 @@ const specifiersByProgram = new WeakMap<ts.Program, Map<ts.SourceFile, string | 
  * in a package without `exports`), checked by a `ts.resolveModuleName` round
  * trip. Failing that (no file system, or the file is exported under no
  * subpath of its own), the entry specifier whose relative re-exports reach it
- * (its barrel). Undefined for a `.d.ts` no project file reaches through a
+ * (its barrel), provided it exports the type's companion functions themselves. Undefined for a `.d.ts` no project file reaches through a
  * package specifier (a local `types.d.ts`): it has no module to import from,
  * so it makes no rewrite.
  *
@@ -341,7 +370,14 @@ function packageSpecifierFor(program: ts.Program, dtsFile: ts.SourceFile): strin
     result = packageSpecifierResolvingTo(program, importer, dtsFile);
     if (result) break;
   }
-  result ??= reaching[0]?.specifier;
+  // The barrel fallback only when the barrel really exports the type's
+  // companions: every function `dtsFile` exports must be exported by the
+  // barrel under the same name, resolving to the same declaration. A root
+  // entry that re-exports only the type (`export type { Option }`) or another
+  // type's same-named `map` is no place to import Option's `map` from.
+  result ??= reaching.find((i) =>
+    barrelExportsCompanions(program, i.moduleSymbol, dtsFile)
+  )?.specifier;
   cache.set(dtsFile, result);
   return result;
 }
@@ -357,18 +393,19 @@ function collectPackageImports(program: ts.Program): PackageImport[] {
       if (!spec || !ts.isStringLiteral(spec)) continue;
       // Relative imports are the project's own files (the source providers).
       if (spec.text.startsWith(".") || spec.text.startsWith("/")) continue;
+      let moduleSymbol: ts.Symbol | undefined;
       let entryFile: ts.SourceFile | undefined;
       try {
-        entryFile = checker
-          .getSymbolAtLocation(spec)
-          ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+        moduleSymbol = checker.getSymbolAtLocation(spec);
+        entryFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
       } catch {
         entryFile = undefined;
       }
-      if (!entryFile?.isDeclarationFile) continue;
+      if (!moduleSymbol || !entryFile?.isDeclarationFile) continue;
       out.push({
         importer: sourceFile,
         specifier: spec.text,
+        moduleSymbol,
         reachable: new Set(reExportedDtsFiles(entryFile, program)),
       });
     }

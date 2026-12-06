@@ -74,15 +74,22 @@ export function specifierResolvesTo(
   if (!host) return undefined;
   let resolved: string | undefined;
   try {
-    resolved = ts.resolveModuleName(
-      specifier,
-      from.fileName,
-      program.getCompilerOptions(),
-      host,
-      resolutionCacheFor(program, host),
-      undefined,
-      from.impliedNodeFormat
-    ).resolvedModule?.resolvedFileName;
+    const options = program.getCompilerOptions();
+    const cache = resolutionCacheFor(program, host);
+    // A SourceFile made without its module format (a host that passed only a
+    // languageVersion to createSourceFile) has none recorded; work it out
+    // from the file name and its package.json, as the program would, rather
+    // than resolve an ESM file's imports with CommonJS conditions.
+    const mode =
+      from.impliedNodeFormat ??
+      ts.getImpliedNodeFormatForFile(
+        from.fileName as ts.Path,
+        cache.getPackageJsonInfoCache(),
+        host,
+        options
+      );
+    resolved = ts.resolveModuleName(specifier, from.fileName, options, host, cache, undefined, mode)
+      .resolvedModule?.resolvedFileName;
   } catch {
     return false;
   }
