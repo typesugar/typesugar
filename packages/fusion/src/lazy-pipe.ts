@@ -244,7 +244,7 @@ function readCallback(ctx: MacroContext, e: ts.Expression): Callback | string {
   // remeda passes a sentinel as `data` when the callback doesn't get it; one
   // that can still observe a third argument would see a value we can't make.
   if (!getsData && observes > 2) {
-    return "a callback with an optional third parameter (remeda passes it a sentinel)";
+    return "a callback that can read a third argument (an optional, defaulted or rest parameter), which remeda passes as a sentinel";
   }
   return {
     callee: e,

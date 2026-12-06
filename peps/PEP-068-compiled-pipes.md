@@ -82,6 +82,13 @@ typesugar's own packages are named `@typesugar/<name>`, so their resolution
 doesn't change. Lookups are cached per directory for the life of the process;
 a package renamed during a watch session needs a restart.
 
+A package's own files importing it by name (remeda's tests import `"remeda"`
+through a tsconfig `paths` entry onto `./src`) load its macros entry as
+project code, without approval, as a relative import of it would (case study
+F22). Before this, every remeda test file failed the PEP-055 approval gate
+once remeda declared macros. Another package importing the name is still a
+dependency and gated.
+
 `@opaque`'s `resolveSourceModule` has its own copy of the path rule; PR #116
 removes it. `macro-loader.ts`'s project-macro discovery ("the nearest
 `package.json` decides, named or not") is a different question (whether a
@@ -190,9 +197,9 @@ as written, with the reason.
 
 ## Waves
 
-1. **Identity and counts** (F20, F21, F17): `packageNameOfFile`,
+1. **Identity and counts** (F20, F21, F17, F22): `packageNameOfFile`,
    `declaredExportOf`, `fused()`'s `lazy()` root by identity, `take`/`drop`
-   counts.
+   counts, a package's self-import loading its macros as project code.
 2. **`defineLazyPipe`** with the `remeda` semantics, tested against
    `fusion/src/__tests__/fixtures/fakeremeda` (remeda's protocol reproduced):
    hand-written cases from remeda's lazy tests and the case study's checks,

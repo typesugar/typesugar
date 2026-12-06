@@ -235,6 +235,44 @@ describe("the project tree is trusted", () => {
     expect(registered("@typesugar/fixture-own", "ownMacro")).toBe("@typesugar/fixture-own");
   });
 
+  it("a package's own test importing its own name loads, with no approval (remeda F22)", () => {
+    // remeda's tests import "remeda" (tsconfig `paths` onto ./src). Its own
+    // name from inside it is its own code, as Node's self-reference is.
+    write("pkg/package.json", {
+      name: "selfref-lib",
+      version: "1.0.0",
+      exports: { ".": "./src/index.js", "./macros": "./macros.js" },
+      typesugar: { macros: "./macros" },
+    });
+    write("pkg/src/index.ts", `export declare function selfMacro(): number;\n`);
+    write("pkg/macros.js", macrosJs("selfref-lib", "selfMacro"));
+    write("pkg/tsconfig.json", {
+      ...TSCONFIG,
+      include: ["src"],
+      compilerOptions: {
+        ...TSCONFIG.compilerOptions,
+        baseUrl: ".",
+        paths: { "selfref-lib": ["./src/index.ts"] },
+      },
+    });
+    write(
+      "pkg/src/use.test.ts",
+      `import { selfMacro } from "selfref-lib";\nexport const v = selfMacro();\n`
+    );
+    expect(check("pkg")).toEqual({ warnings: [] });
+    expect(scan("pkg")).toEqual([]);
+    expect(registered("selfref-lib", "selfMacro")).toBe("selfref-lib");
+  });
+
+  it("another project package importing that name is still a dependency, and gated", () => {
+    macroPackage("pkg", "selfref-lib", RAN_JS);
+    link(".", "selfref-lib", "pkg");
+    appProject(`import { y } from "selfref-lib";\nexport const v = y;\n`);
+    expect(check().error).toBeInstanceOf(UnapprovedMacroPackagesError);
+    expect(scan()).toEqual(["selfref-lib"]);
+    expect(ran()).toEqual([]);
+  });
+
   it("a re-export (`export … from`) of a vendored package loads it too", () => {
     appProject(`export { y } from "../vendor/acme/index.js";\n`);
     macroPackage("vendor/acme", "acme-reexported", RAN_JS);
