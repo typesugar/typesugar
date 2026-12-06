@@ -1562,7 +1562,8 @@ function objectPatternsCoverMember(
   // the field's type here: a catch-all, or a test the member's type already
   // guarantees (the discriminant literal `kind: "slot"` on the slot member).
   const holds = (prop: ObjectPropertyPattern): boolean =>
-    patternCoversAll(prop.pattern) || patternsCoverType(ctx, fieldType(prop.key), [prop.pattern]);
+    patternCoversAll(prop.pattern) ||
+    patternsCoverType(ctx, fieldType(prop.key), [prop.pattern], true);
   const objects = patterns
     .filter((p): p is PatternInfo & { kind: "object" } => p.kind === "object")
     .map((p) => p.properties.filter((prop) => !prop.isRest))
@@ -1576,7 +1577,7 @@ function objectPatternsCoverMember(
         (props): PatternInfo =>
           props.find((prop) => prop.key === key)?.pattern ?? { kind: "wildcard" }
       );
-    if (subs.length > 0 && patternsCoverType(ctx, fieldType(key), subs)) return true;
+    if (subs.length > 0 && patternsCoverType(ctx, fieldType(key), subs, true)) return true;
   }
   return false;
 }
@@ -1602,13 +1603,31 @@ const PRIMITIVE_FLAGS =
  */
 function alwaysPlainObject(checker: ts.TypeChecker, member: ts.Type): boolean {
   if (!(member.flags & ts.TypeFlags.Object) && !member.isIntersection()) return false;
-  if (member.isIntersection() && member.types.some((t) => t.flags & PRIMITIVE_FLAGS)) return false;
+  // A primitive part (a brand) or a type-parameter part (`T & { tag }`, `T`
+  // possibly a function or primitive) leaves the member open.
+  if (
+    member.isIntersection() &&
+    member.types.some((t) => t.flags & (PRIMITIVE_FLAGS | ts.TypeFlags.Instantiable))
+  ) {
+    return false;
+  }
+  // `Function`, an interface extending it, or `{ name: string }`: a function
+  // can inhabit it, and `typeof` a function is "function".
+  const fn = globalFunctionType(checker);
+  if (fn && (checker.isTypeAssignableTo(fn, member) || checker.isTypeAssignableTo(member, fn))) {
+    return false;
+  }
   if (
     checker.getSignaturesOfType(member, ts.SignatureKind.Call).length > 0 ||
     checker.getSignaturesOfType(member, ts.SignatureKind.Construct).length > 0
   ) {
     return false;
   }
+  return !primitiveCanInhabit(checker, member);
+}
+
+/** Can a primitive value have type `t` (`{}`, `{ length: number }`)? Through the checker. */
+function primitiveCanInhabit(checker: ts.TypeChecker, t: ts.Type): boolean {
   const primitives = [
     checker.getStringType(),
     checker.getNumberType(),
@@ -1616,7 +1635,13 @@ function alwaysPlainObject(checker: ts.TypeChecker, member: ts.Type): boolean {
     checker.getBigIntType(),
     checker.getESSymbolType(),
   ];
-  return !primitives.some((p) => checker.isTypeAssignableTo(p, member));
+  return primitives.some((p) => checker.isTypeAssignableTo(p, t));
+}
+
+/** The global `Function` interface's type, resolved through the checker (no location: only a global answers). */
+function globalFunctionType(checker: ts.TypeChecker): ts.Type | undefined {
+  const sym = checker.resolveName("Function", undefined, ts.SymbolFlags.Type, false);
+  return sym ? checker.getDeclaredTypeOfSymbol(sym) : undefined;
 }
 
 /** Does the extractor's `has k` / `field = value` test hold for every value of `member`? */
@@ -3608,12 +3633,14 @@ function generateArmStatements(
  */
 /** @internal shared with match-switch.ts */
 export function isGuaranteedObject(ctx: MacroContext, scrutinee: ts.Expression): boolean {
-  return isGuaranteedObjectType(getScrutineeType(ctx, scrutinee));
+  return isGuaranteedObjectType(ctx.typeChecker, getScrutineeType(ctx, scrutinee));
 }
 
 /** {@link isGuaranteedObject}, for a type (an extractor payload's, in the decision tree). */
-function isGuaranteedObjectType(type: ts.Type | undefined): boolean {
+function isGuaranteedObjectType(checker: ts.TypeChecker, type: ts.Type | undefined): boolean {
   if (!type || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
+  // A string inhabits `{}` and `{ length: number }` (re-review of #121).
+  if (primitiveCanInhabit(checker, type)) return false;
 
   const checkSingleType = (t: ts.Type): boolean => {
     if (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return false;
@@ -4089,7 +4116,7 @@ function emitTreeLevel(
 ): { statements: ts.Statement[]; exits: boolean } {
   const f = ctx.factory;
   const { bind: type, proof } = level;
-  const skipObjectGuard = isGuaranteedObjectType(proof);
+  const skipObjectGuard = isGuaranteedObjectType(ctx.typeChecker, proof);
   const statements: ts.Statement[] = [];
   const covered: PatternInfo[] = [];
   for (const unit of formTreeUnits(arms)) {
@@ -4182,8 +4209,9 @@ function tryGenerateDecisionTree(
   const ref = () => f.createIdentifier(scrutineeName.text);
   const scrutineeType = getScrutineeType(ctx, scrutinee);
   const skipObjectGuard = isGuaranteedObject(ctx, scrutinee);
+  // Drops a test, so nested object patterns don't count (findMissingCases).
   const covers = (patterns: PatternInfo[]) => {
-    const c = findMissingCases(ctx, scrutinee, patterns);
+    const c = findMissingCases(ctx, scrutinee, patterns, false);
     return c.kind === "complete" && !c.unanalysed;
   };
 

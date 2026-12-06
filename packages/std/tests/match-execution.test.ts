@@ -727,6 +727,33 @@ export const k = (r: Result<number, {}>) => match(r).case(Ok(v)).then(1).case(Er
         expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(4);
       });
 
+      // Re-review of #121: a function can inhabit `Function`, an interface
+      // extending it, or `T & { … }` with `T` unconstrained, and fails the
+      // fluent object test, so those payloads aren't covered either.
+      it("an object pattern doesn't cover a payload a function can inhabit", () => {
+        const r = transformAndRun(`${RESULT}
+export const f = (r: Result<number, Function>) => match(r).case(Ok(v)).then("ok").case(Err({ name })).then("named " + name);
+interface Cb extends Function { tag: string }
+type S = { kind: "a"; cb: Cb } | { kind: "b" };
+export const g = (s: S) => match(s).case({ kind: "a", cb: { tag } }).then(tag).case({ kind: "b" }).then("b");
+export function h<T>(r: Result<number, T & { tag: string }>) { return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then(tag); }`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(3);
+      });
+
+      it("the decision tree keeps a test after nested object arms (strictOutput)", () => {
+        const out = transformCode(
+          `${RESULT}
+type N = { kind: "p" } | { kind: "q"; v: number };
+type S = Result<Result<number, string>, string> | { kind: "x"; n: N };
+export const f = (s: S) =>
+  match(s).case(Ok(Ok(v))).then("oo " + v).case(Ok(Err(e))).then("oe " + e).case(Err(e)).then("e " + e)
+    .case({ kind: "x", n: { kind: "p" } }).then("p").case({ kind: "x", n: { kind: "q", v } }).then("v " + v);`,
+          { fileName: path.resolve(here, "__match_f19_tree_strict.ts"), strictOutput: true }
+        );
+        const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
+        expect(msgs).toEqual([]);
+      });
+
       it("a covering arm after nested object tests keeps its test (strictOutput)", () => {
         const out = transformCode(
           `import { match } from "@typesugar/std";
@@ -761,6 +788,18 @@ export const f = (s: Id | { x: number }) => match(s).case({ x }).then("x " + x).
       const f = r.exports.f as Fn;
       expect(f("abc")).toBe("other");
       expect(f({ x: 1 })).toBe("x 1");
+    });
+
+    // Re-review of #121 (pre-existing): a string inhabits `{}` and
+    // `{ length: number }`, so those aren't guaranteed objects either.
+    it("a structural type a primitive inhabits keeps the object guard", () => {
+      const r = exec(`import { match } from "@typesugar/std";
+export const f = (s: { length: number }) => match(s).case({ length: 0 }).then("empty").else("other");
+export const g = (s: {}) => match(s).case({ x: 1 }).then("x").else("other");`);
+      expect(r.errors).toEqual([]);
+      expect((r.exports.f as Fn)("")).toBe("other");
+      expect((r.exports.f as Fn)([])).toBe("empty");
+      expect((r.exports.g as Fn)("abc")).toBe("other");
     });
 
     it("missing a nested arm is still non-exhaustive", () => {
