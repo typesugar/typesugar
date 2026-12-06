@@ -38,6 +38,7 @@ import {
   appliedDeriveTagNames,
   deriveTagNames,
   isJSDocTagAtLineStart,
+  packageNameOfFile,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import { getOperatorCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
@@ -2082,15 +2083,8 @@ function isTypesugarMatchModule(spec: string): boolean {
   return spec === "@typesugar/std" || spec.startsWith("@typesugar/std/") || spec === "typesugar";
 }
 
-/** The package a declaration file belongs to (mirrors import-resolution.ts resolveModuleSpecifier). */
-function packageOfFile(fileName: string): string | undefined {
-  const normalized = fileName.replace(/\\/g, "/");
-  const nm = /\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(normalized);
-  if (nm) return nm[1];
-  const pk = /\/packages\/([a-z0-9-]+)\//.exec(normalized);
-  if (pk) return pk[1] === "typesugar" ? "typesugar" : `@typesugar/${pk[1]}`;
-  return undefined;
-}
+/** The package a declaration file belongs to (`packageNameOfFile`, as the transformer resolves macros). */
+const packageOfFile = packageNameOfFile;
 
 /**
  * Does `callee` refer to typesugar's `match` macro? Resolved through import

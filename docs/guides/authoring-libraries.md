@@ -131,6 +131,13 @@ src/macros.ts   →  the `./macros` entry: regexMacro/htmlMacro/fmtMacro/rawMacr
 
 `tsup.config.ts`: `entry: ["src/index.ts", "src/macros.ts"]`.
 
+### A lazy `pipe` of your own
+
+If your library has a lazy `pipe(data, ...steps)`, its `./macros` entry can declare the steps
+with `defineLazyPipe` from `@typesugar/fusion/macros`, and typesugar compiles each `pipe` call
+in your users' code (and your own) into one loop with your `pipe`'s semantics. See
+[Compiling a library's `pipe`](./fusion.md#compiling-a-librarys-pipe).
+
 ### Declarations for a library that uses macros
 
 Your `.d.ts` files must describe the **expanded** code: a consumer's `tsc` never sees

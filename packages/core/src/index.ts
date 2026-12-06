@@ -220,6 +220,11 @@ export {
   eraseGenericReturnType,
   rewrittenArgumentCount,
 } from "./extension-receiver.js";
+export {
+  packageNameOfFile,
+  clearPackageIdentityCache,
+  declaredExportOf,
+} from "./package-identity.js";
 
 // Type String Utilities (pure string, no TS dependency)
 export {

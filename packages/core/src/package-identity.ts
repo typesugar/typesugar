@@ -1,0 +1,137 @@
+/**
+ * Which package a source or declaration file belongs to.
+ *
+ * Macro identity is (module, export name), and the module of a declaration is
+ * the package that declares the file. That package is found from facts about
+ * the package, never from how its directory happens to be named:
+ *
+ * 1. Under `node_modules`, the last `node_modules/<pkg>` segment. npm, pnpm and
+ *    yarn all install a package at a path spelled with its name, so the path
+ *    there IS the name (pnpm's store puts the real package under
+ *    `.pnpm/<id>/node_modules/<pkg>/`, hence the last segment). This also covers
+ *    the in-memory programs tests build, which have no files on disk.
+ * 2. Otherwise, the `name` of the nearest `package.json` above the file that has
+ *    one (a `package.json` without a `name`, such as `{"type":"module"}` in a
+ *    build folder, is skipped). This is how a workspace package, or a library's
+ *    own source and tests, are identified: remeda's `packages/remeda/src/pipe.ts`
+ *    belongs to `remeda`.
+ * 3. Otherwise, no package.
+ *
+ * Until PEP-068 Wave 1 (case study finding F20), rule 2 was "any
+ * `/packages/<name>/` segment is `@typesugar/<name>`", which mistook every
+ * monorepo package for a typesugar one.
+ *
+ * File system access goes through `ts.sys`, so this works (returning only rule 1
+ * results) where there is no file system, such as the playground.
+ */
+
+import * as ts from "typescript";
+import { isSyntheticNode } from "./ast-utils.js";
+
+/** Directory → the package name found from it (`null`: none). */
+const packageNameByDir = new Map<string, string | null>();
+
+/** Forget cached `package.json` lookups (tests that write fixtures to disk). */
+export function clearPackageIdentityCache(): void {
+  packageNameByDir.clear();
+}
+
+/** The package `fileName` belongs to, or `undefined`. See the module comment. */
+export function packageNameOfFile(fileName: string): string | undefined {
+  const normalized = fileName.replace(/\\/g, "/");
+
+  const nodeModules = [...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)/g)].filter(
+    (m) => !m[1].startsWith(".")
+  );
+  const last = nodeModules[nodeModules.length - 1];
+  if (last) return last[1];
+
+  const slash = normalized.lastIndexOf("/");
+  if (slash < 0) return undefined;
+  return packageNameOfDir(normalized.slice(0, slash)) ?? undefined;
+}
+
+function packageNameOfDir(dir: string): string | null {
+  const cached = packageNameByDir.get(dir);
+  if (cached !== undefined) return cached;
+
+  let found: string | null = null;
+  const sys = ts.sys as ts.System | undefined;
+  if (sys && dir !== "") {
+    const pkgJson = `${dir}/package.json`;
+    let name: unknown;
+    if (sys.fileExists(pkgJson)) {
+      try {
+        name = (JSON.parse(sys.readFile(pkgJson) ?? "{}") as { name?: unknown }).name;
+      } catch {
+        // An unreadable package.json names nothing; keep looking above it.
+      }
+    }
+    if (typeof name === "string" && name !== "") {
+      found = name;
+    } else {
+      const slash = dir.lastIndexOf("/");
+      const parent = slash > 0 ? dir.slice(0, slash) : slash === 0 && dir !== "/" ? "/" : "";
+      found = parent && parent !== dir ? packageNameOfDir(parent) : null;
+    }
+  }
+  packageNameByDir.set(dir, found);
+  return found;
+}
+
+/**
+ * The declaration an expression refers to, as (module, name): the package that
+ * declares it (`packageNameOfFile`) and the name it is declared under, after
+ * following import aliases and re-exports through the checker. This is a
+ * declaration's identity, the same one macros are registered under, so
+ * `import { lazy as l }` and `import * as F` both resolve to
+ * ("@typesugar/fusion", "lazy"), and a `lazy` of any other package does not.
+ *
+ * Returns `undefined` for a macro-generated node (the checker can't be asked
+ * about it), for a node the checker has no symbol for, and when the checker
+ * throws.
+ */
+export function declaredExportOf(
+  checker: ts.TypeChecker,
+  expr: ts.Expression
+): { module: string; name: string } | undefined {
+  if (isSyntheticNode(expr)) return undefined;
+  const target = ts.isPropertyAccessExpression(expr) ? expr.name : expr;
+  let symbol: ts.Symbol | undefined;
+  try {
+    symbol = checker.getSymbolAtLocation(target);
+    while (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+      const next = checker.getAliasedSymbol(symbol);
+      if (next === symbol) break;
+      symbol = next;
+    }
+  } catch {
+    return undefined;
+  }
+  const decl = symbol?.getDeclarations()?.[0];
+  if (!symbol || !decl) return undefined;
+  // Only what its file exports is part of a package's identity: a local
+  // function that happens to share an export's name (in the same package)
+  // is not that export.
+  if (!isExportOfItsFile(checker, symbol, decl.getSourceFile())) return undefined;
+  const module = packageNameOfFile(decl.getSourceFile().fileName);
+  return module ? { module, name: symbol.name } : undefined;
+}
+
+function isExportOfItsFile(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  file: ts.SourceFile
+): boolean {
+  const fileSymbol = checker.getSymbolAtLocation(file);
+  if (!fileSymbol) return false;
+  return checker.getExportsOfModule(fileSymbol).some((e) => {
+    let s = e;
+    while (s.flags & ts.SymbolFlags.Alias) {
+      const next = checker.getAliasedSymbol(s);
+      if (next === s) break;
+      s = next;
+    }
+    return s === symbol;
+  });
+}
