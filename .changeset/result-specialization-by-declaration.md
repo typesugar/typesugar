@@ -16,6 +16,8 @@ for example) was rewritten. A renamed import of the constructors
 - `ResultAlgebra.targetTypes` is now a list of `DeclarationRef`s
   (`{ module, name }` or `{ global }`) instead of type names. fp's algebras target
   `@typesugar/fp`'s `Option` and `Either`, and std's targets the global `Promise`.
+  Alias imports and type aliases of a registered type
+  (`type Res<A> = Either<string, A>`) are followed.
 - New `registerResultSource`/`getResultSources` register the Result types
   that may be rewritten and their `ok`/`err` constructors. A Result type that
   isn't registered is never rewritten. typesugar registers none itself.

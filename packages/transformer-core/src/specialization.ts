@@ -2241,13 +2241,42 @@ function resolveDeclarationRef(ctx: MacroContextImpl, ref: DeclarationRef): ts.S
 /**
  * The declarations a type is an instance of, to compare by identity with
  * registered `DeclarationRef`s: its type alias (`Either<E, A>`, a union) and
- * its interface or class, and the same for each non-nullish member of a
- * union (`Option<A> | undefined`). Never its name (PEP-062).
+ * every alias that alias is declared as (`type Res<A> = Either<string, A>`
+ * keeps `Res` as the type's alias symbol, so `Either` is found only through
+ * `Res`'s declaration), its interface or class, and the same for each
+ * non-nullish member of a union (`Option<A> | undefined`). Never its name
+ * (PEP-062).
  */
-function typeDeclarationSymbols(type: ts.Type): ts.Symbol[] {
+function typeDeclarationSymbols(ctx: MacroContextImpl, type: ts.Type): ts.Symbol[] {
   const symbols: ts.Symbol[] = [];
+  const addAliasChain = (alias: ts.Symbol): void => {
+    let current: ts.Symbol | undefined = alias;
+    while (current && !symbols.includes(current)) {
+      symbols.push(current);
+      const decl = current.declarations?.find(ts.isTypeAliasDeclaration);
+      if (!decl || !ts.isTypeReferenceNode(decl.type) || isSyntheticNode(decl.type)) return;
+      const typeName = decl.type.typeName;
+      try {
+        let next = ctx.typeChecker.getSymbolAtLocation(
+          ts.isQualifiedName(typeName) ? typeName.right : typeName
+        );
+        if (next && next.flags & ts.SymbolFlags.Alias) {
+          next = ctx.typeChecker.getAliasedSymbol(next);
+        }
+        current = next;
+      } catch (error) {
+        warnCheckerFailure(
+          ctx,
+          decl,
+          "return-type-driven specialization (resolving a type alias)",
+          error
+        );
+        return;
+      }
+    }
+  };
   const add = (t: ts.Type): void => {
-    if (t.aliasSymbol) symbols.push(t.aliasSymbol);
+    if (t.aliasSymbol) addAliasChain(t.aliasSymbol);
     const sym = t.getSymbol();
     if (sym) symbols.push(sym);
   };
@@ -2463,7 +2492,7 @@ export function tryReturnTypeDrivenSpecialize(
 
   // A third-party Result (neverthrow's, or any type merely named `Result`)
   // is never a source: the return type must BE a registered source's type.
-  const returnSymbols = typeDeclarationSymbols(returnType);
+  const returnSymbols = typeDeclarationSymbols(ctx, returnType);
   const source = sources.find((s) => refIsAmong(ctx, s.type, returnSymbols));
   if (!source) {
     return undefined;
@@ -2476,7 +2505,7 @@ export function tryReturnTypeDrivenSpecialize(
     return undefined;
   }
 
-  const targetSymbols = typeDeclarationSymbols(contextualType);
+  const targetSymbols = typeDeclarationSymbols(ctx, contextualType);
   if (refIsAmong(ctx, source.type, targetSymbols)) {
     return undefined;
   }

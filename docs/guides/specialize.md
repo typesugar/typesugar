@@ -272,8 +272,8 @@ specialization** rewrites `ok()`/`err()` constructors when a function returning
 a registered Result type is used where an `Option` or `Either` (from
 `@typesugar/fp`) or a `Promise` is expected. Types and constructors are matched
 by declaration, not by name, so a library's own `Result` (neverthrow's, say)
-is never rewritten, and an alias import (`import { Option as Opt }`) still
-counts. typesugar registers the targets but no Result type; a package
+is never rewritten, and an alias import (`import { Option as Opt }`) or a
+type alias (`type Res<A> = Either<string, A>`) still counts. typesugar registers the targets but no Result type; a package
 registers its own from its `./macros` entry:
 
 ```typescript

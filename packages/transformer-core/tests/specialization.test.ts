@@ -1141,6 +1141,48 @@ const e: Either<string, number> = parse("1");`,
     expect(result).toBeDefined();
     expect(hoisted).toContain('_tag: "Right"');
   });
+
+  it("sees through a local type alias of a union target (type Res<A> = Either<string, A>)", () => {
+    const { result, hoisted } = specialize(
+      `import { Result, ok, err } from "./myresult";
+import { Either } from "./either";
+type Res<A> = Either<string, A>;
+function parse(s: string): Result<number, string> { return s ? ok(s.length) : err("empty"); }
+const e: Res<number> = parse("1");`,
+      "parse"
+    );
+    expect(result).toBeDefined();
+    expect(hoisted).toContain('_tag: "Right"');
+  });
+
+  it("sees through a local type alias of a union source (type R<A> = Result<A, string>)", () => {
+    registerResultSource({
+      name: "UnionResult",
+      type: { module: "./neverthrow", name: "Result" },
+      ok: [{ module: "./neverthrow", name: "ok" }],
+      err: [{ module: "./neverthrow", name: "err" }],
+    });
+    try {
+      const { result, hoisted } = specialize(
+        `import { Result, ok, err } from "./neverthrow";
+import { Option } from "./option";
+type R<A> = Result<A, string>;
+function parse(s: string): R<number> { return s ? ok(s.length) : err("empty"); }
+const o: Option<number> = parse("1");`,
+        "parse"
+      );
+      expect(result).toBeDefined();
+      expect(hoisted).toContain("s.length : null");
+    } finally {
+      // Other tests pin that neverthrow's Result is NOT a source.
+      registerResultSource({
+        name: "UnionResult",
+        type: { module: "./unregistered", name: "Result" },
+        ok: [],
+        err: [],
+      });
+    }
+  });
 });
 
 // ===========================================================================
