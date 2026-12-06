@@ -15,11 +15,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext, globalRegistry } from "@typesugar/core";
-import {
-  genericDerive,
-  deriveShowViaGeneric,
-  deriveEqViaGeneric,
-} from "./generic.js";
+import { genericDerive, deriveShowViaGeneric, deriveEqViaGeneric } from "./generic.js";
 
 function withProgram<T>(source: string, fn: (p: ts.Program, sf: ts.SourceFile) => T): T {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "generic-derive-"));

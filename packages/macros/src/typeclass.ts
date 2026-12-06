@@ -1509,7 +1509,7 @@ export const typeclassAttribute = defineAttributeMacro({
     // Only generate runtime registry infrastructure for exported typeclasses.
     // Internal typeclasses use compile-time resolution only (zero-cost).
     if (isExported) {
-      statements.push(...generateCompanionConst(ctx.factory, tcInfo, isExported));
+      statements.push(...generateCompanionConst(ctx, target, tcInfo, isExported));
     }
 
     return [target, ...statements];
@@ -1522,6 +1522,21 @@ export const typeclassAttribute = defineAttributeMacro({
  * Uses TypeScript declaration merging: interface + const with the same name.
  * The interface is the type, the const is the value (companion object).
  *
+ * The companion carries the primitive instances declared in the same file
+ * (`export const eqNumber: Eq<number> = ...` gives `Eq.number`), as getters,
+ * so they are read when used, after the module has initialized them. Which
+ * declarations are this typeclass's instances is decided by identity: the
+ * annotation's type name must resolve through the checker to THIS interface,
+ * and the type argument must be a primitive keyword or the lib's `Date`.
+ * There is no runtime table keyed by the typeclass's name (the former
+ * `globalThis.__typesugar_companions`), so two modules that each declare a
+ * typeclass `Eq` never share or overwrite each other's companion.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): a scan of
+ * this file's statements as written. Safe here: the instances it looks for
+ * are hand-written declarations, present before the pass starts, never
+ * synthesized by it.
+ *
  * Scala 3 equivalent:
  *   object Show {
  *     def summon[A](using tc: Show[A]): Show[A] = tc
@@ -1529,44 +1544,125 @@ export const typeclassAttribute = defineAttributeMacro({
  *   }
  */
 function generateCompanionConst(
-  f: ts.NodeFactory,
+  ctx: MacroContext,
+  target: ts.InterfaceDeclaration,
   tc: TypeclassInfo,
   isExported: boolean
 ): ts.Statement[] {
+  const f = ctx.factory;
   const { name } = tc;
-  // export const Name = {};
+  const members = sameFilePrimitiveInstances(ctx, target).map(({ key, local }) =>
+    // get number() { return eqNumber; }
+    f.createGetAccessorDeclaration(
+      undefined,
+      f.createIdentifier(key),
+      [],
+      undefined,
+      f.createBlock([f.createReturnStatement(f.createIdentifier(local))], false)
+    )
+  );
+  // export const Name = { get number() { return eqNumber; }, ... };
   const companion = f.createVariableStatement(
     isExported ? [f.createModifier(ts.SyntaxKind.ExportKeyword)] : undefined,
     f.createVariableDeclarationList(
-      [f.createVariableDeclaration(name, undefined, undefined, f.createObjectLiteralExpression())],
+      [
+        f.createVariableDeclaration(
+          name,
+          undefined,
+          undefined,
+          f.createObjectLiteralExpression(members, members.length > 0)
+        ),
+      ],
       ts.NodeFlags.Const
     )
   );
-  // ((globalThis as any).__typesugar_companions =
-  //    (globalThis as any).__typesugar_companions || {})["Name"] = Name;
-  const registryRef = (): ts.Expression =>
-    f.createPropertyAccessExpression(
-      f.createParenthesizedExpression(
-        f.createAsExpression(
-          f.createIdentifier("globalThis"),
-          f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
-        )
-      ),
-      "__typesugar_companions"
+  return [companion];
+}
+
+/** Primitive type-argument keywords a typeclass companion carries instances for. */
+const COMPANION_KEYWORDS: ReadonlyMap<ts.SyntaxKind, string> = new Map([
+  [ts.SyntaxKind.NumberKeyword, "number"],
+  [ts.SyntaxKind.StringKeyword, "string"],
+  [ts.SyntaxKind.BooleanKeyword, "boolean"],
+  [ts.SyntaxKind.BigIntKeyword, "bigint"],
+  [ts.SyntaxKind.SymbolKeyword, "symbol"],
+]);
+
+/**
+ * The top-level `const x: TC<prim> = ...` declarations in `target`'s file that
+ * are instances of `target` (by symbol identity), keyed by the primitive's
+ * name. First declaration wins for a repeated primitive.
+ */
+function sameFilePrimitiveInstances(
+  ctx: MacroContext,
+  target: ts.InterfaceDeclaration
+): Array<{ key: string; local: string }> {
+  // The checker can't answer for a node outside the Program (CLAUDE.md).
+  if (isSyntheticNode(target) || isSyntheticNode(target.name)) return [];
+  const checker = ctx.typeChecker;
+  let own: ts.Symbol | undefined;
+  try {
+    own = checker.getSymbolAtLocation(target.name);
+  } catch (e) {
+    ctx.reportWarning(
+      target,
+      `@typeclass ${target.name.text}: couldn't resolve the interface with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); its companion carries no instances.`
     );
-  const registry = f.createParenthesizedExpression(
-    f.createAssignment(
-      registryRef(),
-      f.createLogicalOr(registryRef(), f.createObjectLiteralExpression())
-    )
-  );
-  const register = f.createExpressionStatement(
-    f.createAssignment(
-      f.createElementAccessExpression(registry, f.createStringLiteral(name)),
-      f.createIdentifier(name)
-    )
-  );
-  return [companion, register];
+    return [];
+  }
+  if (!own) return [];
+  const out: Array<{ key: string; local: string }> = [];
+  const seen = new Set<string>();
+  for (const stmt of ctx.sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    if (!(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      const ann = decl.type;
+      if (!ts.isIdentifier(decl.name) || !ann || !ts.isTypeReferenceNode(ann)) continue;
+      if (ann.typeArguments?.length !== 1 || isSyntheticNode(ann)) continue;
+      // Cheap syntactic pre-filter; identity decides below.
+      const arg = ann.typeArguments[0];
+      let key = COMPANION_KEYWORDS.get(arg.kind);
+      try {
+        if (key === undefined && ts.isTypeReferenceNode(arg) && !arg.typeArguments) {
+          key = libTypeName(ctx.program, checker, arg.typeName);
+        }
+        if (key === undefined || seen.has(key)) continue;
+        if (followTypeclassSymbol(checker, checker.getSymbolAtLocation(ann.typeName)) !== own) {
+          continue;
+        }
+      } catch (e) {
+        ctx.reportWarning(
+          decl,
+          `@typeclass ${target.name.text}: couldn't resolve '${decl.name.text}'s type with the ` +
+            `type checker (${e instanceof Error ? e.message : String(e)}); it is not on the companion.`
+        );
+        continue;
+      }
+      seen.add(key);
+      out.push({ key, local: decl.name.text });
+    }
+  }
+  return out;
+}
+
+/** `Date` when `name` resolves to the lib's `Date` (declared in a default lib file). */
+function libTypeName(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  name: ts.EntityName
+): string | undefined {
+  if (!ts.isIdentifier(name) || name.text !== "Date") return undefined;
+  let sym = checker.getSymbolAtLocation(name);
+  if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+  // The lib's `Date`: declared in a default library (or a file marked
+  // no-default-lib, when the host loaded the lib itself). A `declare global`
+  // augmentation (std's extension methods) merges into the same symbol.
+  const files = (sym?.declarations ?? []).map((d) => d.getSourceFile());
+  return files.some((sf) => program.isSourceFileDefaultLibrary(sf) || sf.hasNoDefaultLib)
+    ? "Date"
+    : undefined;
 }
 
 /**
@@ -1955,7 +2051,7 @@ export const implAttribute = defineAttributeMacro({
     const statements: ts.Node[] = [updatedTarget];
 
     // Emit companion property assignment for non-primitive types.
-    // Primitives are handled by registerInstanceWithMeta + __typesugar_companions.
+    // Primitives are on the typeclass companion (generateCompanionConst).
     const primitives = [
       "number",
       "string",
@@ -3715,37 +3811,6 @@ export const extendMacro = defineExpressionMacro({
     );
   },
 });
-
-// ============================================================================
-// Instance Registration (companion attachment)
-// ============================================================================
-
-/**
- * Register a typeclass instance with optional metadata.
- * Used by std/@derive code paths to attach instance values to their
- * typeclass companion objects (e.g. `Show.number`).
- *
- * @param info The instance information including optional metadata
- */
-export function registerInstanceWithMeta(info: InstanceInfo, instanceValue?: any): void {
-  // Auto-compute companionPath when instanceValue is provided (indicating the caller
-  // wants companion population). This covers std primitives and @derive instances.
-  // Manual @impl instances without instanceValue keep flat variable names.
-  if (!info.companionPath && instanceValue !== undefined) {
-    info.companionPath = companionPath(info.typeclassName, info.forType);
-  }
-
-  // PEP-052: general instance resolution is scope-based (no registry). This call
-  // survives only to attach the value to its typeclass companion, below.
-
-  // Attach to typeclass companion if available (populated by @typeclass macro)
-  if (instanceValue !== undefined) {
-    const companions = (globalThis as any).__typesugar_companions;
-    if (companions && companions[info.typeclassName]) {
-      companions[info.typeclassName][info.forType] = instanceValue;
-    }
-  }
-}
 
 // FlatMap/ParCombine are not registered as typeclass definitions: the do-notation
 // macros resolve their INSTANCES via scope-based lookup (resolveDoNotationInstance

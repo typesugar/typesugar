@@ -110,7 +110,6 @@ export {
   getTypeclassesForMethod,
   extractOpFromJSDoc,
   extractOpsFromJSDoc,
-  registerInstanceWithMeta,
   type TypeclassInfo,
   type TypeclassMethod,
   type InstanceInfo,

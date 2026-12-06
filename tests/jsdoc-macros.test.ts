@@ -54,10 +54,11 @@ export interface MyEq<A> {
 
     expect(result.changed).toBe(true);
 
-    // Exported typeclasses generate companion object (no runtime registry)
+    // Exported typeclasses generate a companion object, and no runtime
+    // registry keyed by the typeclass's name.
     expect(result.code).toContain("const MyEq");
     expect(result.code).not.toContain("registerInstance");
-    expect(result.code).toContain("__typesugar_companions");
+    expect(result.code).not.toContain("__typesugar_companions");
   });
 
   it("handles typeclass with multiple methods (non-exported, zero-cost)", () => {
