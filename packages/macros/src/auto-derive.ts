@@ -73,6 +73,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, appliedDeriveTagNames } from "@typesugar/core";
+import { sharedAcrossBuilds } from "@typesugar/core";
 import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
@@ -196,7 +197,11 @@ export interface GenericDerivation {
 // Derivation Registry
 // ============================================================================
 
-const genericDerivations = new Map<string, GenericDerivation>();
+// Shared by the CJS and ESM builds: `./macros` entries register derivations (F20).
+const genericDerivations = sharedAcrossBuilds(
+  "genericDerivations",
+  () => new Map<string, GenericDerivation>()
+);
 
 /**
  * Register a Generic derivation strategy for a typeclass.

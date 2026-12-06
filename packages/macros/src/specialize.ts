@@ -48,6 +48,7 @@ import * as ts from "typescript";
 import { MacroContext } from "@typesugar/core";
 import { stripCommentsDeep, cloneNodeDeep, isSyntheticNode } from "@typesugar/core";
 import { HygieneContext } from "@typesugar/core";
+import { sharedAcrossBuilds } from "@typesugar/core";
 import * as primitives from "./primitives.js";
 
 // ============================================================================
@@ -328,10 +329,21 @@ export function resultSourceKey(source: ResultSource): string {
  * is transformed, and matched against a call by declaration identity
  * (`refIsAmong` in transformer-core), so transform order doesn't matter.
  */
-const resultAlgebraRegistry = new Map<string, ResultAlgebra>();
+const resultAlgebraRegistry = sharedAcrossBuilds(
+  "resultAlgebras",
+  () => new Map<string, ResultAlgebra>()
+);
 
-/** Registered Result sources, keyed by their Result type's declaration ({@link resultSourceKey}). */
-const resultSourceRegistry = new Map<string, ResultSource>();
+/**
+ * Registered Result sources, keyed by their Result type's declaration
+ * ({@link resultSourceKey}). Both registries are shared by the CJS and ESM
+ * builds of this package: a `./macros` entry registers into the CJS build,
+ * the transformer reads the ESM one (F20).
+ */
+const resultSourceRegistry = sharedAcrossBuilds(
+  "resultSources",
+  () => new Map<string, ResultSource>()
+);
 
 /**
  * Register a Result algebra for use in return-type-driven specialization.

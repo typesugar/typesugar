@@ -35,6 +35,7 @@
  */
 
 import * as ts from "typescript";
+import { sharedAcrossBuilds } from "./shared-state.js";
 
 // ---------------------------------------------------------------------------
 // Rewrite sub-entry interfaces
@@ -208,9 +209,14 @@ export interface TypeRewriteProvider {
   ) => TypeRewriteEntry | undefined;
 }
 
-const providers: TypeRewriteProvider[] = [];
-/** Bumped on every provider change, so a program's index is rebuilt. */
-let providersVersion = 0;
+// Shared by the CJS and ESM builds: `./macros` entries register providers
+// (F20). `version` is bumped on every provider change, so a program's index
+// is rebuilt.
+const providerState = sharedAcrossBuilds("typeRewriteProviders", () => ({
+  list: [] as TypeRewriteProvider[],
+  version: 0,
+}));
+const providers = providerState.list;
 
 /**
  * Add a provider. Returns a function that removes it again. Registering the
@@ -219,13 +225,13 @@ let providersVersion = 0;
 export function registerTypeRewriteProvider(provider: TypeRewriteProvider): () => void {
   if (!providers.includes(provider)) {
     providers.push(provider);
-    providersVersion++;
+    providerState.version++;
   }
   return () => {
     const i = providers.indexOf(provider);
     if (i >= 0) {
       providers.splice(i, 1);
-      providersVersion++;
+      providerState.version++;
     }
   };
 }
@@ -357,7 +363,7 @@ function buildIndex(program: ts.Program): ProgramIndex & { failure?: IndexBuildF
       );
     }
   }
-  return { version: providersVersion, byDeclaration, byFile, entries, failure };
+  return { version: providerState.version, byDeclaration, byFile, entries, failure };
 }
 
 /**
@@ -370,7 +376,7 @@ const failedBuilds = new WeakMap<ts.Program, { version: number; attempts: number
 
 function indexFor(program: ts.Program): ProgramIndex {
   const cached = indexes.get(program);
-  if (cached && cached.version === providersVersion) return cached;
+  if (cached && cached.version === providerState.version) return cached;
   const built = buildIndex(program);
   if (!built.failure) {
     failedBuilds.delete(program);
