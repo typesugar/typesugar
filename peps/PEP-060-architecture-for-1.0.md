@@ -280,8 +280,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   Program-wide declaration index, or (b) make user `@extension` import-scoped like
   PEP-052 typeclasses. _Recommended: (b) for `@extension`, (a) for `@opaque`._
   **Decided (Dean, 2026-12-06):** `@extension` is import-scoped, under the rule that a file's
-  imports decide what a name means (CLAUDE.md). `@opaque` is still open: Dean asked
-  why it shouldn't need an import too.
+  imports decide what a name means (CLAUDE.md). `@opaque` methods come from the type's own
+  declaration: a value's type is resolved through the checker to the module export that
+  declared it `@opaque`, so the file needs no import of the name, and two packages'
+  `@opaque Option` never collide. No name-keyed registry; a table is allowed only as a
+  cache keyed by declaration identity (item 6).
 - **D3. ts-patch at 1.0.** Rebuild as a program transformer through the Engine (full
   parity), support as "no HKT, no comprehensions", or drop from `init` and the docs.
   _Recommended: rebuild if item 2 lands in 1.0, otherwise drop._
