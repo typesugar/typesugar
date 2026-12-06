@@ -652,39 +652,6 @@ toSnakeCase("userIDs"); // "user_ids"
 toSnakeCase("imageURLs"); // "image_urls"
 ```
 
-### Runtime Registries
-
-`@typesugar/sql` also exports runtime lookup tables of instances, keyed by name:
-
-```typescript
-import {
-  getRegistry,
-  putRegistry,
-  metaRegistry,
-  readRegistry,
-  writeRegistry,
-  codecRegistry,
-} from "@typesugar/sql";
-
-// Add your own
-metaRegistry.set("UserId", UserIdMeta);
-
-// Look one up by name at runtime
-const userRead = readRegistry.get("User") as Read<User> | undefined;
-```
-
-They are plain maps for your own runtime code, for example to pick a `Read` by
-type or table name. typesugar's compile-time resolution (`summon`,
-`= implicit()`, and the field instances `@derive` uses) does not read them: it
-finds instances in scope. What's in them out of the box:
-
-- `getRegistry`, `putRegistry` and `metaRegistry` have the primitives: `string`,
-  `number`, `int`, `bigint`, `boolean`, `Date`, `Buffer`, `json`, `uuid`.
-- `@derive(Read)` and `@derive(Write)` (and `@derive(Codec)`, which generates
-  both) also add the generated `ReadUser` / `WriteUser` to `readRegistry` /
-  `writeRegistry` under the type's name. Nothing adds to `codecRegistry`
-  automatically.
-
 ## ConnectionIO — Pure Database Operations
 
 `ConnectionIO<A>` is a free monad describing database operations. It separates the **description** of what to do from **execution**, enabling pure functional database code.

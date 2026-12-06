@@ -87,13 +87,6 @@ export {
   deriveRead,
   deriveWrite,
   deriveCodec,
-  // Instance registries for implicit resolution
-  getRegistry,
-  putRegistry,
-  metaRegistry,
-  readRegistry,
-  writeRegistry,
-  codecRegistry,
 } from "./typeclasses.js";
 
 // Additional type-only exports
@@ -199,7 +192,7 @@ export {
 // Query Builder DSL (runtime)
 // ============================================================================
 // The compile-time SQL macros (`sql`, `sql$`/`@schema`, `@derive(Meta|Read|
-// Write|Codec)`), `validateSqlSyntax`, and `registerSchema` import `typescript`
+// Write|Codec)`) and `validateSqlSyntax` import `typescript`
 // and live in the `./macros` entry (PEP-050) — NOT in this runtime `.` entry.
 
 export { select, SelectBuilder } from "./query-builder.js";

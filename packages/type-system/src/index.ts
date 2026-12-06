@@ -231,7 +231,7 @@ export {
   type EffectsOf,
   type HasEffect,
   type CombineEffects,
-  effectRegistry,
+  getEffectAnnotation,
   registerPure,
   registerEffect,
   checkEffectCall,
