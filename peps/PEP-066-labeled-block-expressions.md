@@ -212,11 +212,16 @@ The design:
 - **The binding name is the label.** `import { sum as total } from "pkg"` makes `total:`
   the label in that file. The transformer resolves a label by looking up the file's import
   binding of that name, then its symbol, then the module export, never by label text.
-- **A side-effect import activates the package's labels under their export names.**
-  `import "@typesugar/std/syntax/do"` keeps working and means "import all of this module's
-  labels as themselves". It is also the only way to get a label whose name is a reserved
-  word: `import { let }` is a syntax error in a module, but `import { let as doLet }` is
-  fine.
+- **Exception: a side-effect import of a syntax module activates its labels under their
+  export names** (decided 2026-12-06). `import "@typesugar/std/syntax/do"` keeps working
+  and brings in all of that module's labels as themselves. This is the one place a file gets
+  names it didn't list, and it is allowed only for modules that exist to provide syntax
+  (the `syntax/*` activation modules that carry `@syntax-labels`), because label syntax is
+  used as a set (`let:` with `yield:`, `par:` with `pure:`) and because some labels are
+  reserved words that can't be imported under their own name (`import { let }` is a syntax
+  error in a module). To rename, import the label by name instead
+  (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named import beats the
+  side-effect one.
 - **Conflicts are per file.** Two named imports of one name are already a TypeScript error
   (duplicate identifier). A named import beats a side-effect activation of the same label.
   Two side-effect imports that both provide the same label are an error in that file,
@@ -229,10 +234,6 @@ The design:
   and go-to-definition on the label goes to the import.
 - **Same rule for every label kind:** do-notation, `match: switch` (PEP-065) and the
   contract trigger labels.
-
-Open sub-question for Dean: whether a side-effect import should keep activating every label
-in the module (the convenience above), or whether labels should need named imports only, as
-the strictest reading of "import what you need" would require.
 
 ### 7. Docs
 
@@ -284,8 +285,9 @@ the user's line); TS9224 when the label is not activated; the CLI (`build`, `che
   (a) for now: removing them breaks code that works today, and they cost nothing while
   frozen.
 - **D4 (decided 2026-12-06). Labels are imported names**, renameable per file; no
-  build-wide label table (§6). Open within it: whether side-effect imports keep activating
-  every label in the module.
+  build-wide label table (§6). A side-effect import of a syntax module activating its
+  labels under their own names is the one documented exception; renaming uses a named
+  import.
 
 ## Risks
 

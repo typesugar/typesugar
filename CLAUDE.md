@@ -141,6 +141,25 @@ block has, which JSDoc tag is present. If you add type dispatch, resolve a
 typeclass instance from scope (PEP-062's principle) rather than a table
 keyed by type name, and say in a comment which comparison you used.
 
+## What a name means in a file: imports, not a central registry
+
+Dean's rule (2026-12-06): a file brings every macro, label and instance it uses into scope
+by importing it, and may rename it on import. What a name means in a file is decided by
+that file's imports, resolved through the checker to a module export, never by a
+build-wide table keyed by the name. Two packages may offer the same name; they conflict
+only in a file that imports both under one name, and that is an error in that file.
+
+One documented exception: a side-effect import of a syntax module (the `syntax/*`
+activation modules carrying `@syntax-labels`, e.g. `import "@typesugar/std/syntax/do"`)
+activates all of its labels under their own names, because label syntax is used as a set
+and some labels are reserved words (`import { let }` is a module syntax error). To rename
+one, import it by name (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named
+import beats the side-effect one. See PEP-066 §6.
+
+If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label, an
+operator), either resolve it through the file's imports or add it here as a further
+exception with its reason.
+
 ## Calling the type checker on macro-generated nodes
 
 A synthesized AST node (`pos`/`end` of `-1`, never part of the `Program`
