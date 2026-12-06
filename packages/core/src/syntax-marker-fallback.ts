@@ -45,6 +45,8 @@
  * checker-based scan missed, never remove ones it found.
  */
 
+import { sharedAcrossBuilds } from "./shared-state.js";
+
 /** What a marker module's import activates, by tier. */
 export interface SyntaxMarkerFallbackEntry {
   /** Typeclasses whose OPERATOR syntax (tier 3) this specifier activates. */
@@ -60,7 +62,11 @@ export interface SyntaxMarkerFallbackEntry {
   labels?: readonly string[];
 }
 
-const syntaxMarkerFallbackRegistry = new Map<string, SyntaxMarkerFallbackEntry>();
+// Shared by the CJS and ESM builds: `./macros` entries register these (F20).
+const syntaxMarkerFallbackRegistry = sharedAcrossBuilds(
+  "syntaxMarkerFallbacks",
+  () => new Map<string, SyntaxMarkerFallbackEntry>()
+);
 
 /**
  * Register a resolution-free fallback for a syntax-activation marker module:

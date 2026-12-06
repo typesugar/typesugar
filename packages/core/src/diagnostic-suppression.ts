@@ -14,6 +14,7 @@
  */
 
 import type * as ts from "typescript";
+import { sharedAcrossBuilds } from "./shared-state.js";
 
 /**
  * Per-call state for evaluating suppression rules.
@@ -120,10 +121,20 @@ export interface DiagnosticSuppressionEvalResult {
 // Registry
 // ---------------------------------------------------------------------------
 
-const diagnosticSuppressionRules: DiagnosticSuppressionRule[] = [];
-const auditLog: DiagnosticSuppressionAuditEntry[] = [];
+// Shared by the CJS and ESM builds: `./macros` entries register rules (F20).
+const diagnosticSuppressionRules = sharedAcrossBuilds(
+  "diagnosticSuppressionRules",
+  (): DiagnosticSuppressionRule[] => []
+);
+const auditLog = sharedAcrossBuilds(
+  "diagnosticSuppressionAuditLog",
+  (): DiagnosticSuppressionAuditEntry[] => []
+);
 /** Rule names whose evaluation threw and that have already been warned about. */
-const warnedThrowingRules = new Set<string>();
+const warnedThrowingRules = sharedAcrossBuilds(
+  "diagnosticSuppressionWarnedRules",
+  () => new Set<string>()
+);
 
 /**
  * Register a diagnostic suppression rule. Rules are evaluated in registration order;
