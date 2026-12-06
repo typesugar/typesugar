@@ -118,7 +118,7 @@ type Clause =
 function splitGuard(
   f: ts.NodeFactory,
   expr: ts.Expression
-): { label: ts.Expression; guard?: ts.Expression } {
+): { label: ts.Expression; guard?: ts.Expression; last?: ts.Expression } {
   const e = unparen(expr);
   if (!isAnd(e)) return { label: e };
   const conditions: ts.Expression[] = [];
@@ -130,7 +130,24 @@ function splitGuard(
   const guard = conditions.reduce((a, b) =>
     f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b)
   );
-  return { label: left, guard };
+  return { label: left, guard, last: conditions[conditions.length - 1] };
+}
+
+/**
+ * Is `e` (a guard's last condition, as written) typed boolean? Its value is
+ * the guard's value when the guard holds, and `switch (true)` compares a
+ * case's test with `===`, so a truthy non-boolean (`name`, `xs.length`)
+ * would never match. Unknown (a synthetic node, a checker failure, `any`)
+ * counts as not boolean: the guard is then coerced, which is always correct.
+ */
+function isBooleanTyped(ctx: MacroContext, e: ts.Expression | undefined): boolean {
+  if (!e || isSyntheticNode(e)) return false;
+  try {
+    const t = ctx.getTypeOf(e);
+    return (t.isUnion() ? t.types : [t]).every((p) => (p.flags & ts.TypeFlags.BooleanLike) !== 0);
+  } catch {
+    return false;
+  }
 }
 
 function isAnd(e: ts.Expression): e is ts.BinaryExpression {
@@ -239,6 +256,27 @@ function classify(f: ts.NodeFactory, sw: ts.SwitchStatement): Clause[] {
     }
     return { kind: "value", clause, label, guard };
   });
+}
+
+/** Does any pattern case bind `name`? */
+function patternsBind(clauses: readonly Clause[], name: string): boolean {
+  const binds = (p: PatternInfo): boolean => {
+    switch (p.kind) {
+      case "variable":
+        return p.name === name;
+      case "array":
+        return p.elements.some((el) => binds(el.pattern));
+      case "object":
+        return p.properties.some((prop) => binds(prop.pattern));
+      case "extractor":
+        return p.bindings.some(binds);
+      case "type-constructor":
+        return binds(p.binding);
+      default:
+        return false;
+    }
+  };
+  return clauses.some((c) => c.kind === "pattern" && binds(c.pattern));
 }
 
 /** The key (in match.ts's literal-key form) a value case covers, if it is one value. */
@@ -1348,8 +1386,12 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
   checkCoverage(ctx, labeled, scrutinee, coverage, defaultClause);
 
   // The scrutinee is read more than once: keep it in a const unless it is an
-  // identifier or `this` (a property may be a getter, a call has effects).
-  const rereadable = ts.isIdentifier(scrutinee) || scrutinee.kind === ts.SyntaxKind.ThisKeyword;
+  // identifier or `this` (a property may be a getter, a call has effects). An
+  // identifier a case's pattern also binds is read from a const too: inside
+  // the case, `const s = s.s` would read the binding (TDZ), not the scrutinee.
+  const rereadable =
+    (ts.isIdentifier(scrutinee) && !patternsBind(clauses, scrutinee.text)) ||
+    scrutinee.kind === ts.SyntaxKind.ThisKeyword;
   const prelude: ts.Statement[] = [...casePreludes];
   let ref: () => ts.Expression = () =>
     ts.isIdentifier(scrutinee) ? f.createIdentifier(scrutinee.text) : f.createThis();
@@ -1423,6 +1465,13 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
     if (guard && pc) {
       guard = substituteGuard(ctx, guard, pc.paths(ref));
       if (!guard) failed = true;
+    }
+    // A guard is truthy, as `.if()` is: `!!(guard)` unless it is a boolean.
+    if (guard && !isBooleanTyped(ctx, splitGuard(f, clause.expression).last)) {
+      guard = f.createPrefixUnaryExpression(
+        ts.SyntaxKind.ExclamationToken,
+        f.createPrefixUnaryExpression(ts.SyntaxKind.ExclamationToken, guard)
+      );
     }
     const test =
       own && guard && own.kind !== ts.SyntaxKind.TrueKeyword

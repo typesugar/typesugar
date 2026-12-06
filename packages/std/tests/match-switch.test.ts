@@ -615,6 +615,25 @@ export function h(s: "a" | "b"): number {
     expect(r.errors).toEqual([]);
     expect((r.exports.h as (s: string) => number)("a")).toBe(1);
   });
+
+  it("a pattern name that is also the scrutinee's name reads the scrutinee from a const", () => {
+    // `const s = s.s` would throw (TDZ): the case's binding hides the scrutinee.
+    const r = transformAndRun(`${ACTIVATE}
+type T = { kind: "a"; s: number } | { kind: "b"; n: number };
+export function f(s: T): number {
+  match: switch (s) {
+    case { kind: "a", s }:
+      return s;
+    case { kind: "b", n }:
+      return n;
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (t: unknown) => number;
+    expect(f({ kind: "a", s: 3 })).toBe(3);
+    expect(f({ kind: "b", n: 4 })).toBe(4);
+  });
 });
 
 // PEP-065 Wave 2: guards. `case P && cond:` tries the next case when the
@@ -684,6 +703,31 @@ export function f(n: number, m: number, loud: boolean): string {
     expect(f(0, 9, false)).toBe("zero");
     expect(f(6, 3, false)).toBe("double");
     expect(f(5, 3, false)).toBe("other");
+  });
+
+  it("a guard is truthy, as .if() is: a guard that isn't a boolean still matches", () => {
+    // switch (true) compares each case with ===, so `true && "a"` would never match.
+    const r = transformAndRun(`${ACTIVATE}
+type N = { kind: "named"; name: string } | { kind: "anon" };
+export function f(n: N, xs: number[]): string {
+  match: switch (n) {
+    case { kind: "named", name } && name:
+      return "named " + name;
+    case _ && xs.length:
+      return "xs";
+    default:
+      return "other";
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (n: unknown, xs: number[]) => string;
+    expect(f({ kind: "named", name: "a" }, [])).toBe("named a");
+    expect(f({ kind: "named", name: "" }, [])).toBe("other");
+    expect(f({ kind: "anon" }, [1])).toBe("xs");
+    expect(f({ kind: "anon" }, [])).toBe("other");
+    // A boolean guard is emitted as written.
+    expect(r.code).not.toMatch(/!!\(?n\.kind/);
   });
 
   it("a guarded case covers nothing: the unguarded variants must still be covered", () => {
