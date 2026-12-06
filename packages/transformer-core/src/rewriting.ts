@@ -58,6 +58,7 @@ import {
   relativeImportStyleOf,
   sourceSpecifierExtension,
   type RelativeImportStyle,
+  rewrittenArgumentCount,
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
@@ -398,6 +399,80 @@ export function tryRewriteExtensionMethod(
 }
 
 /**
+ * Report `recv.method(...)` when nothing rewrote it and its receiver is
+ * itself sugar the checker could not type (`users.sortBy(f).nosuch()`,
+ * `const s = users.sortBy(f); s.nosuch()`). The checker types such a receiver
+ * as an error, so it reports no TS2339 for the call, and the call would be
+ * emitted as written: a TypeError at run time with no diagnostic (remeda case
+ * study F6). Call it only after every method-call rewrite has declined.
+ *
+ * Reported only when the receiver's type was recovered from the sugar it is
+ * rewritten to and lacks `method`: a receiver that is `any` in the source,
+ * or whose type could not be recovered, keeps the existing warning (see
+ * `tryRewriteExtensionMethod`). Original (parsed) nodes only (CLAUDE.md).
+ */
+export function reportUnrewrittenSugaredReceiverCall(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  node: ts.CallExpression
+): void {
+  if (isSyntheticNode(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+  const receiver = node.expression.expression;
+  const methodName = node.expression.name.text;
+  const checker = ctx.typeChecker;
+  try {
+    if (ctx.isTypeReliable(checker.getTypeAtLocation(receiver))) return;
+  } catch {
+    return;
+  }
+  const inferred = inferSugaredExpressionType(ctx, resolveExtensionFromImports, receiver, 0);
+  if (!inferred || !surelyLacksMethod(checker, inferred, methodName)) return;
+  ctx.reportError(
+    node,
+    `'${methodName}' is not a method of '${checker.typeToString(inferred)}', the type typesugar ` +
+      `infers for this receiver, and no imported extension '${methodName}' accepts it, so the call ` +
+      `would fail at run time. Call it as a function (${methodName}(receiver, ...)) or give the ` +
+      `receiver a type annotation.`
+  );
+}
+
+/**
+ * Does every value of `type` lack `methodName`? The inferred type may be an
+ * erased generic return (`eraseGenericReturnType`): remeda's `First<T>`
+ * erases to `unknown`, though at run time it is the element, which may well
+ * have the method (`names.first()?.toUpperCase()`). So `null`/`undefined`
+ * are set aside (optional chaining), and the answer is no when any member of
+ * a union has the method, or is a type that says nothing about its members
+ * (`unknown`, `object`, `{}`, a type parameter or other deferred type).
+ */
+function surelyLacksMethod(checker: ts.TypeChecker, type: ts.Type, methodName: string): boolean {
+  const target = checker.getNonNullableType(type);
+  const parts = target.isUnion() ? target.types : [target];
+  if (parts.length === 0) return false;
+  const unknowable =
+    ts.TypeFlags.Any |
+    ts.TypeFlags.Unknown |
+    ts.TypeFlags.Never |
+    ts.TypeFlags.NonPrimitive |
+    ts.TypeFlags.Instantiable;
+  for (const part of parts) {
+    if (part.flags & unknowable) return false;
+    const apparent = checker.getApparentType(part);
+    if (apparent.getProperty(methodName)) return false;
+    if (
+      apparent.flags & ts.TypeFlags.Object &&
+      apparent.getProperties().length === 0 &&
+      apparent.getCallSignatures().length === 0 &&
+      apparent.getConstructSignatures().length === 0 &&
+      checker.getIndexInfosOfType(apparent).length === 0
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * The type an expression WILL have once typesugar's sugar is rewritten, for an
  * expression the checker could not type (an error type): an extension call or
  * typeclass method-sugar call (`p.clone()`), a parenthesised one, or an
@@ -524,7 +599,12 @@ function inferExtensionCallType(
       call,
       ext,
       checker.getTypeOfSymbolAtLocation(skipAlias(checker, sym), call),
-      innerType
+      innerType,
+      // The rewrite passes the receiver plus the call's arguments, so only an
+      // overload taking that many can be the one TypeScript picks: remeda's
+      // purried functions declare the data-last overload first (remeda
+      // case study F6).
+      rewrittenArgumentCount(call)
     );
   } catch (error) {
     ctx.reportWarning(
