@@ -503,58 +503,24 @@ describe("runtime errors", () => {
 });
 
 // ============================================================================
-// contracts-refined Integration Tests
+// contracts-refined
 // ============================================================================
 
-describe("@typesugar/contracts-refined integration", () => {
-  it("should register all built-in predicates when imported", async () => {
-    // Import contracts-refined to register predicates
-    const contractsRefined = await import("@typesugar/contracts-refined");
-
-    // Use hasRefinementPredicate from the integration module
-    // (getRefinementPredicate queries the same registry but through contracts-refined)
-    expect(contractsRefined.hasRefinementPredicate("Positive")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("NonNegative")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("Negative")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("Byte")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("Port")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("Percentage")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("NonEmpty")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("Email")).toBe(true);
-    expect(contractsRefined.hasRefinementPredicate("Uuid")).toBe(true);
-  });
-
-  it("should export helper functions", async () => {
-    const contractsRefined = await import("@typesugar/contracts-refined");
-
-    expect(typeof contractsRefined.registerRefinementPredicate).toBe("function");
-    expect(typeof contractsRefined.hasRefinementPredicate).toBe("function");
-    expect(typeof contractsRefined.getRegisteredPredicates).toBe("function");
-  });
-
-  it("should allow registering custom predicates", async () => {
-    const contractsRefined = await import("@typesugar/contracts-refined");
-
-    // Register a custom predicate
-    contractsRefined.registerRefinementPredicate("PositiveEvenTest", "$ > 0 && $ % 2 === 0");
-
-    // Verify it's registered
-    expect(contractsRefined.hasRefinementPredicate("PositiveEvenTest")).toBe(true);
-  });
-
-  it("should track registered predicates via getRegisteredPredicates()", async () => {
-    const { getRegisteredPredicates } = await import("@typesugar/contracts-refined");
-
-    const predicates = getRegisteredPredicates();
-    expect(Array.isArray(predicates)).toBe(true);
-    expect(predicates.length).toBeGreaterThan(0);
-
-    // Should have at least the built-in predicates
-    const brands = predicates.map((p) => p.brand);
-    expect(brands).toContain("Positive");
-    expect(brands).toContain("Byte");
-    expect(brands).toContain("Port");
-    expect(brands).toContain("Email");
-    expect(brands).toContain("Uuid");
+describe("@typesugar/contracts-refined", () => {
+  it("has no registration API: refinement facts live on the declarations", async () => {
+    const contractsRefined: Record<string, unknown> = await import("@typesugar/contracts-refined");
+    for (const removed of [
+      "registerRefinementPredicate",
+      "hasRefinementPredicate",
+      "getRegisteredPredicates",
+      "registerSubtypingRule",
+      "registerDecidability",
+      "registerValidationRule",
+      "validateRefined",
+    ]) {
+      expect(contractsRefined[removed], removed).toBeUndefined();
+    }
+    expect(typeof contractsRefined.widen).toBe("function");
+    expect(typeof contractsRefined.propagateRefinement).toBe("function");
   });
 });

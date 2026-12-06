@@ -1,97 +1,26 @@
 /**
- * Type Fact Extraction
+ * Type facts: the vocabulary the prover uses for what a parameter's refined
+ * type guarantees.
  *
- * Extracts known facts from Refined<T, Brand> parameter types.
- * When a parameter is typed as `Positive`, we know `param > 0`.
- * This allows the prover to skip runtime checks that are guaranteed
- * by the type system.
+ * When a parameter is typed as `Positive`, the prover knows `param > 0`. The
+ * facts come from the refined type's own declaration (`@refinement`,
+ * `@widens` and `@decidable` JSDoc tags), read through the type checker per
+ * program by `./refinement-index.ts` (build-time only, loaded via
+ * `@typesugar/contracts/macros`). There is no registration step and no
+ * process-wide table keyed by brand.
  *
- * ## Integration with @typesugar/type-system
+ * ## Decidability (Coq-inspired)
  *
- * The predicate registry is populated by @typesugar/contracts-refined, which
- * imports predicate definitions from @typesugar/type-system. This ensures a
- * single source of truth for refinement predicates.
+ * A refined type can say how its predicate is decided, which controls the
+ * fallback warning when a proof does not go through:
  *
- * To enable the integration:
- * ```typescript
- * import "@typesugar/contracts-refined";
- * ```
+ * - `compile-time`: can always be proven at compile time (e.g., constants)
+ * - `decidable`: can be decided algorithmically, may need an SMT solver
+ * - `runtime`: must be checked at runtime (e.g., async validations)
+ * - `undecidable`: cannot be decided, always requires runtime
  *
- * ## Subtyping Coercions (Coq-inspired)
- *
- * The subtyping registry enables automatic safe coercions between related
- * refined types. For example, `Positive` can be safely widened to `NonNegative`
- * without runtime validation because `x > 0` implies `x >= 0`.
- *
- * ```typescript
- * const pos: Positive = Positive.refine(5);
- * const nonNeg: NonNegative = widen(pos); // No runtime check needed!
- * ```
- *
- * ## Decidability Annotations (Coq-inspired)
- *
- * Each predicate can be annotated with its decidability, controlling the
- * proof strategy selection and warning behavior:
- *
- * - `compile-time`: Can always be proven at compile time (e.g., constants)
- * - `decidable`: Can be decided algorithmically, may need SMT solver
- * - `runtime`: Must be checked at runtime (e.g., async validations)
- * - `undecidable`: Cannot be decided, always requires runtime (e.g., halting)
+ * NOTE (PEP-050): this module is runtime-pure and must NOT import `typescript`.
  */
-
-/**
- * NOTE (PEP-050): This module is the **runtime-pure** registry of refinement
- * predicates, subtyping rules, and decidability info. It must NOT import
- * `typescript`. The compile-time type-fact extraction (which walks the TS AST)
- * lives in the sibling `./extract.ts` module, loaded only via `@typesugar/contracts/macros`.
- */
-
-/**
- * Process-wide registry storage.
- *
- * The transformer loads macro packages with `require()` (CJS), and tsup's
- * CJS output gives every entry (`index.cjs`, `macros.cjs`) its OWN copy of
- * this module — so `@typesugar/contracts-refined` (which imports the `.`
- * entry) registering predicates into one copy never reached the prover in
- * `macros.cjs` (deep review 2026-10, effect-contracts #7). Keeping the
- * registries on `globalThis` under a `Symbol.for` key makes every copy of
- * the module (CJS and ESM) share one registry.
- */
-function sharedRegistry<T>(name: string, init: () => T): T {
-  const key = Symbol.for(`@typesugar/contracts/${name}`);
-  const g = globalThis as unknown as Record<symbol, T | undefined>;
-  let value = g[key];
-  if (value === undefined) {
-    value = init();
-    g[key] = value;
-  }
-  return value;
-}
-
-/**
- * A fact known about a variable from its type.
- */
-export interface TypeFact {
-  /** The variable name */
-  variable: string;
-  /** The predicate in normalized form ($ is the variable) */
-  predicate: string;
-}
-
-/**
- * A subtyping rule that allows safe coercion from one refined type to another.
- * Inspired by Coq's implicit coercions.
- */
-export interface SubtypingRule {
-  /** The source refined type brand (e.g., "Positive") */
-  from: string;
-  /** The target refined type brand (e.g., "NonNegative") */
-  to: string;
-  /** The algebraic proof rule that justifies the subtyping */
-  proof: string;
-  /** Human-readable justification */
-  justification: string;
-}
 
 /**
  * Decidability level for a predicate.
@@ -105,219 +34,15 @@ export type Decidability = "compile-time" | "decidable" | "runtime" | "undecidab
 export type ProofStrategy = "constant" | "type" | "algebra" | "linear";
 
 /**
- * Decidability information for a refinement predicate.
+ * A fact known about a variable from its type.
  */
-export interface DecidabilityInfo {
-  /** The refinement brand name */
-  brand: string;
-  /** How decidable is this predicate? */
-  decidability: Decidability;
-  /** Preferred proof strategy */
-  preferredStrategy: ProofStrategy;
-}
-
-/**
- * Registry of known predicates for Refined type brands.
- * Maps brand name → predicate template ($ = the variable).
- *
- * This registry starts empty. Predicates are registered by:
- * - @typesugar/contracts-refined (auto-registers all @typesugar/type-system predicates)
- * - User code via registerRefinementPredicate()
- */
-export const REFINEMENT_PREDICATES: Record<string, string> = sharedRegistry(
-  "refinement-predicates",
-  () => ({}) as Record<string, string>
-);
-
-/**
- * Registry of subtyping rules for automatic coercion.
- * Maps "from:to" → SubtypingRule
- */
-const SUBTYPING_RULES: Map<string, SubtypingRule> = sharedRegistry(
-  "subtyping-rules",
-  () => new Map<string, SubtypingRule>()
-);
-
-/**
- * Registry of decidability information for refinement predicates.
- * Maps brand name → DecidabilityInfo
- */
-const DECIDABILITY_REGISTRY: Map<string, DecidabilityInfo> = sharedRegistry(
-  "decidability",
-  () => new Map<string, DecidabilityInfo>()
-);
-
-/**
- * Register a custom refinement predicate.
- */
-export function registerRefinementPredicate(brand: string, predicate: string): void {
-  REFINEMENT_PREDICATES[brand] = predicate;
-}
-
-/**
- * Registry of dynamic predicate generators for parameterized brands.
- * Used for types like Vec<N> where the predicate depends on the parameter.
- */
-const DYNAMIC_PREDICATE_GENERATORS: Array<{
-  pattern: RegExp;
-  generate: (match: RegExpMatchArray) => string;
-}> = sharedRegistry("dynamic-predicate-generators", () => [
-  // Vec<N> - length-indexed vectors
-  {
-    pattern: /^Vec<(\d+)>$/,
-    generate: (match) => `$.length === ${match[1]}`,
-  },
-]);
-
-/**
- * Register a dynamic predicate generator for parameterized brands.
- *
- * @example
- * ```typescript
- * // Register handler for Matrix<R,C> types
- * registerDynamicPredicateGenerator(
- *   /^Matrix<(\d+),(\d+)>$/,
- *   (match) => `$.rows === ${match[1]} && $.cols === ${match[2]}`
- * );
- * ```
- */
-export function registerDynamicPredicateGenerator(
-  pattern: RegExp,
-  generate: (match: RegExpMatchArray) => string
-): void {
-  DYNAMIC_PREDICATE_GENERATORS.push({ pattern, generate });
-}
-
-/**
- * Get the predicate for a refinement brand.
- * Supports both static predicates (from registry) and dynamic predicates
- * (generated for parameterized types like Vec<N>).
- */
-export function getRefinementPredicate(brand: string): string | undefined {
-  // First check static registry
-  const staticPredicate = REFINEMENT_PREDICATES[brand];
-  if (staticPredicate) {
-    return staticPredicate;
-  }
-
-  // Try dynamic generators for parameterized brands
-  for (const { pattern, generate } of DYNAMIC_PREDICATE_GENERATORS) {
-    const match = brand.match(pattern);
-    if (match) {
-      return generate(match);
-    }
-  }
-
-  return undefined;
-}
-
-/**
- * Register a subtyping rule for automatic coercion.
- *
- * @example
- * ```typescript
- * registerSubtypingRule({
- *   from: "Positive",
- *   to: "NonNegative",
- *   proof: "positive_implies_non_negative",
- *   justification: "x > 0 implies x >= 0",
- * });
- * ```
- */
-export function registerSubtypingRule(rule: SubtypingRule): void {
-  const key = `${rule.from}:${rule.to}`;
-  SUBTYPING_RULES.set(key, rule);
-}
-
-/**
- * Get the subtyping rule for coercing from one brand to another.
- */
-export function getSubtypingRule(from: string, to: string): SubtypingRule | undefined {
-  return SUBTYPING_RULES.get(`${from}:${to}`);
-}
-
-/**
- * Check if a subtyping relationship exists between two brands.
- */
-export function canWiden(from: string, to: string): boolean {
-  if (from === to) return true;
-  return SUBTYPING_RULES.has(`${from}:${to}`);
-}
-
-/**
- * Get all subtyping rules where the given brand is the source.
- */
-export function getWidenTargets(from: string): SubtypingRule[] {
-  const targets: SubtypingRule[] = [];
-  for (const rule of SUBTYPING_RULES.values()) {
-    if (rule.from === from) {
-      targets.push(rule);
-    }
-  }
-  return targets;
-}
-
-/**
- * Get all registered subtyping rules.
- */
-export function getAllSubtypingRules(): readonly SubtypingRule[] {
-  return Array.from(SUBTYPING_RULES.values());
-}
-
-/**
- * Register decidability information for a refinement predicate.
- *
- * @example
- * ```typescript
- * registerDecidability({
- *   brand: "Positive",
- *   decidability: "compile-time",
- *   preferredStrategy: "constant",
- * });
- * ```
- */
-export function registerDecidability(info: DecidabilityInfo): void {
-  DECIDABILITY_REGISTRY.set(info.brand, info);
-}
-
-/**
- * Get decidability information for a brand.
- * Returns undefined if not registered.
- */
-export function getDecidability(brand: string): DecidabilityInfo | undefined {
-  return DECIDABILITY_REGISTRY.get(brand);
-}
-
-/**
- * Get the preferred proof strategy for a brand.
- * Returns "algebra" as default if not registered.
- */
-export function getPreferredStrategy(brand: string): ProofStrategy {
-  const info = DECIDABILITY_REGISTRY.get(brand);
-  return info?.preferredStrategy ?? "algebra";
-}
-
-/**
- * Check if a predicate can be proven at compile time.
- */
-export function isCompileTimeDecidable(brand: string): boolean {
-  const info = DECIDABILITY_REGISTRY.get(brand);
-  if (!info) return true; // Assume decidable if not registered
-  return info.decidability === "compile-time" || info.decidability === "decidable";
-}
-
-/**
- * Check if a predicate must always be checked at runtime.
- */
-export function requiresRuntimeCheck(brand: string): boolean {
-  const info = DECIDABILITY_REGISTRY.get(brand);
-  if (!info) return false; // Assume decidable if not registered
-  return info.decidability === "runtime" || info.decidability === "undecidable";
-}
-
-/**
- * Get all registered decidability information.
- */
-export function getAllDecidabilityInfo(): readonly DecidabilityInfo[] {
-  return Array.from(DECIDABILITY_REGISTRY.values());
+export interface TypeFact {
+  /** The variable name */
+  variable: string;
+  /** The predicate in normalized form, about `variable` */
+  predicate: string;
+  /** The refined type the fact comes from (its alias name; for messages) */
+  refinement?: string;
+  /** How that refined type's predicate is decided, if it says */
+  decidability?: Decidability;
 }

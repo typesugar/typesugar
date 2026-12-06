@@ -62,3 +62,13 @@ export {
 
 // --- Type-fact extraction (walks the TS type checker) ---
 export { extractTypeFacts } from "./prover/extract.js";
+
+// --- Refinement facts, read from refined type declarations per program ---
+export {
+  type RefinementDeclaration,
+  type RefinementUse,
+  getRefinementDeclaration,
+  resolveRefinement,
+  refinementFacts,
+  canWidenRefinement,
+} from "./prover/refinement-index.js";
