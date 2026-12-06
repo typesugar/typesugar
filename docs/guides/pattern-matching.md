@@ -541,6 +541,8 @@ match: switch (s) {
   A name the guard rebinds (an arrow's parameter) is left alone. A rest binding (`...rest`)
   can't be read in a guard.
 - A guarded case covers nothing for exhaustiveness, as `.if()` doesn't in the fluent form.
+- The condition is tested for truthiness, as `.if()` does: one that isn't typed `boolean`
+  (`case { name } && name:`) is compiled as `!!(…)`, since `switch (true)` compares with `===`.
 - A switch with a guard compiles to `switch (true)`; one without keeps the discriminant switch.
 - A guarded case with no statements of its own falls through as usual; its names serve only its
   guard.

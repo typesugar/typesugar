@@ -751,6 +751,31 @@ export function f(n: number, m: number, loud: boolean): string {
     expect(f(5, 3, false)).toBe("other");
   });
 
+  it("a guard is truthy, as .if() is: a guard that isn't a boolean still matches", () => {
+    // switch (true) compares each case with ===, so `true && "a"` would never match.
+    const r = transformAndRun(`${ACTIVATE}
+type N = { kind: "named"; name: string } | { kind: "anon" };
+export function f(n: N, xs: number[]): string {
+  match: switch (n) {
+    case { kind: "named", name } && name:
+      return "named " + name;
+    case _ && xs.length:
+      return "xs";
+    default:
+      return "other";
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (n: unknown, xs: number[]) => string;
+    expect(f({ kind: "named", name: "a" }, [])).toBe("named a");
+    expect(f({ kind: "named", name: "" }, [])).toBe("other");
+    expect(f({ kind: "anon" }, [1])).toBe("xs");
+    expect(f({ kind: "anon" }, [])).toBe("other");
+    // A boolean guard is emitted as written.
+    expect(r.code).not.toMatch(/!!\(?n\.kind/);
+  });
+
   it("a guarded case covers nothing: the unguarded variants must still be covered", () => {
     const r = transformAndRun(`${ACTIVATE}${SHAPE}
 export function f(s: Shape): string {

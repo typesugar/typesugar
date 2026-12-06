@@ -116,7 +116,7 @@ type Clause =
 function splitGuard(
   f: ts.NodeFactory,
   expr: ts.Expression
-): { label: ts.Expression; guard?: ts.Expression } {
+): { label: ts.Expression; guard?: ts.Expression; last?: ts.Expression } {
   const e = unparen(expr);
   if (!isAnd(e)) return { label: e };
   const conditions: ts.Expression[] = [];
@@ -128,7 +128,24 @@ function splitGuard(
   const guard = conditions.reduce((a, b) =>
     f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b)
   );
-  return { label: left, guard };
+  return { label: left, guard, last: conditions[conditions.length - 1] };
+}
+
+/**
+ * Is `e` (a guard's last condition, as written) typed boolean? Its value is
+ * the guard's value when the guard holds, and `switch (true)` compares a
+ * case's test with `===`, so a truthy non-boolean (`name`, `xs.length`)
+ * would never match. Unknown (a synthetic node, a checker failure, `any`)
+ * counts as not boolean: the guard is then coerced, which is always correct.
+ */
+function isBooleanTyped(ctx: MacroContext, e: ts.Expression | undefined): boolean {
+  if (!e || isSyntheticNode(e)) return false;
+  try {
+    const t = ctx.getTypeOf(e);
+    return (t.isUnion() ? t.types : [t]).every((p) => (p.flags & ts.TypeFlags.BooleanLike) !== 0);
+  } catch {
+    return false;
+  }
 }
 
 function isAnd(e: ts.Expression): e is ts.BinaryExpression {
@@ -1127,6 +1144,13 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
     if (guard && pc) {
       guard = substituteGuard(ctx, guard, pc.paths(ref));
       if (!guard) failed = true;
+    }
+    // A guard is truthy, as `.if()` is: `!!(guard)` unless it is a boolean.
+    if (guard && !isBooleanTyped(ctx, splitGuard(f, clause.expression).last)) {
+      guard = f.createPrefixUnaryExpression(
+        ts.SyntaxKind.ExclamationToken,
+        f.createPrefixUnaryExpression(ts.SyntaxKind.ExclamationToken, guard)
+      );
     }
     const test =
       own && guard && own.kind !== ts.SyntaxKind.TrueKeyword
