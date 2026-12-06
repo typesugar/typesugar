@@ -46,10 +46,6 @@ export type { SimpleFieldInfo, SimpleTypeInfo } from "@typesugar/macros";
 // Generic programming for structural derivation
 export {
   genericDerive,
-  registerGeneric,
-  getGeneric,
-  getGenericMeta,
-  registerGenericMeta,
   showProduct,
   showSum,
   eqProduct,
@@ -68,7 +64,6 @@ export {
   getGenericDerivation,
   hasGenericDerivation,
   tryDeriveViaGeneric,
-  canDeriveViaGeneric,
   clearDerivationCaches,
   makePrimitiveChecker,
 } from "@typesugar/macros";

@@ -15,12 +15,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext, globalRegistry } from "@typesugar/core";
-import {
-  genericDerive,
-  registerGeneric,
-  deriveShowViaGeneric,
-  deriveEqViaGeneric,
-} from "./generic.js";
+import { genericDerive, deriveShowViaGeneric, deriveEqViaGeneric } from "./generic.js";
 
 function withProgram<T>(source: string, fn: (p: ts.Program, sf: ts.SourceFile) => T): T {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "generic-derive-"));
@@ -112,14 +107,12 @@ describe("deriveShowViaGeneric / deriveEqViaGeneric with the identity representa
   const eqAny = { eq: (a: unknown, b: unknown) => a === b };
 
   it("show reads fields by name", () => {
-    registerGeneric("IdentityPtShow", identity);
-    const s = deriveShowViaGeneric<Pt>("IdentityPtShow", [showAny, showAny], ["x", "n"]);
+    const s = deriveShowViaGeneric<Pt>(identity, "IdentityPtShow", [showAny, showAny], ["x", "n"]);
     expect(s.show({ x: 1, n: "a" })).toBe(`IdentityPtShow(x = 1, n = "a")`);
   });
 
   it("eq compares fields by name", () => {
-    registerGeneric("IdentityPtEq", identity);
-    const e = deriveEqViaGeneric<Pt>("IdentityPtEq", [eqAny, eqAny], ["x", "n"]);
+    const e = deriveEqViaGeneric<Pt>(identity, [eqAny, eqAny], ["x", "n"]);
     expect(e.eq({ x: 1, n: "a" }, { x: 1, n: "a" })).toBe(true);
     expect(e.eq({ x: 1, n: "a" }, { x: 2, n: "a" })).toBe(false);
   });

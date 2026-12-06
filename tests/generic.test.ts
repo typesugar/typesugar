@@ -4,13 +4,14 @@
  * This tests:
  * - DeriveTypeInfo with sum types (kind: "sum", variants, discriminant)
  * - @derive macros handling sum types
- * - Generic<T> metadata registry
+ * - the GenericMeta shape (structure is read from declarations, never registered by name)
  */
 
 import { describe, it, expect } from "vitest";
 import { assert, typeAssert, type Equal } from "@typesugar/testing";
 import { DeriveTypeInfo, DeriveFieldInfo, DeriveVariantInfo } from "@typesugar/core";
-import { genericDerive, getGenericMeta, registerGenericMeta, GenericMeta } from "@typesugar/macros";
+import { genericDerive, GenericMeta } from "@typesugar/macros";
+import * as macros from "@typesugar/macros";
 import { hasGenericDerivation, getGenericDerivation, tryExtractSumType } from "@typesugar/macros";
 import { globalRegistry } from "@typesugar/core";
 
@@ -195,49 +196,30 @@ describe("DeriveVariantInfo structure", () => {
 });
 
 // ============================================================================
-// GenericMeta Registry Tests
+// No GenericMeta registry
 // ============================================================================
 
-describe("GenericMeta registry", () => {
-  it("should register and retrieve product type metadata", () => {
-    const meta: GenericMeta = {
-      kind: "product",
-      fieldNames: ["x", "y"],
-      fieldTypes: ["number", "number"],
-    };
-
-    registerGenericMeta("TestPoint", meta);
-    const retrieved = getGenericMeta("TestPoint");
-
-    assert(retrieved !== undefined);
-    assert(retrieved!.kind === "product");
-    assert(retrieved!.fieldNames![0] === "x");
-    assert(retrieved!.fieldNames![1] === "y");
+describe("GenericMeta", () => {
+  it("is not registered or looked up by type name", () => {
+    // The structure of a type is read from its declaration through the
+    // checker (auto-derive's mirror); a name-keyed table would serve a
+    // same-named type from another module.
+    const api = macros as Record<string, unknown>;
+    assert(api.registerGenericMeta === undefined);
+    assert(api.getGenericMeta === undefined);
+    assert(api.registerGeneric === undefined);
+    assert(api.getGeneric === undefined);
   });
 
-  it("should register and retrieve sum type metadata", () => {
-    const meta: GenericMeta = {
+  it("describes a product and a sum", () => {
+    const product: GenericMeta = { kind: "product", fieldNames: ["x"], fieldTypes: ["number"] };
+    const sum: GenericMeta = {
       kind: "sum",
       discriminant: "kind",
-      variants: [
-        { tag: "circle", typeName: "Circle" },
-        { tag: "rectangle", typeName: "Rectangle" },
-      ],
+      variants: [{ tag: "circle", typeName: "Circle" }],
     };
-
-    registerGenericMeta("TestShape", meta);
-    const retrieved = getGenericMeta("TestShape");
-
-    assert(retrieved !== undefined);
-    assert(retrieved!.kind === "sum");
-    assert(retrieved!.discriminant === "kind");
-    assert(retrieved!.variants!.length === 2);
-    assert(retrieved!.variants![0].tag === "circle");
-  });
-
-  it("should return undefined for unregistered types", () => {
-    const retrieved = getGenericMeta("NonExistentType");
-    assert(retrieved === undefined);
+    assert(product.kind === "product");
+    assert(sum.variants![0].tag === "circle");
   });
 });
 
