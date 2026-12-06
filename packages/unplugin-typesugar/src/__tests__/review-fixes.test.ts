@@ -194,6 +194,26 @@ describe("builds that see different code for the same file", () => {
     expect(out?.code).toContain("double((2))");
   });
 
+  // Nothing says which build a call belongs to, so a file neither build has
+  // sent yet must still land with its own build: here the stub build sends a.ts
+  // before the source build does.
+  it("keeps each build's files together when the stub build sends a file first", () => {
+    project({
+      "src/a.ts": `import { double } from "./b";\nexport const r = (2).double();\n`,
+      "src/b.ts": `export function double(n: number): number {\n  return n * 2;\n}\n`,
+    });
+    const { plugin, ctx } = makePlugin();
+    plugin.buildStart.call(ctx);
+    plugin.buildStart.call(ctx);
+    const a = path.join(dir, "src/a.ts");
+    const b = path.join(dir, "src/b.ts");
+    plugin.transform.call(ctx, fs.readFileSync(b, "utf8"), b);
+    plugin.transform.call(ctx, STUB, b);
+    plugin.transform.call(ctx, STUB, a);
+    const out = plugin.transform.call(ctx, fs.readFileSync(a, "utf8"), a);
+    expect(out?.code).toContain("double((2))");
+  });
+
   it("an edit reported by the bundler reaches every build", () => {
     project({
       "src/a.ts": `${MACROS}import { n } from "./b";\nexport const x = comptime(() => 1) + n;\n`,

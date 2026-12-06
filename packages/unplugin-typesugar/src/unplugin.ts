@@ -230,6 +230,8 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   interface View {
     pipeline: TransformationPipeline;
     code: Map<string, string>;
+    /** Whether any text this view holds differs from the file on disk. */
+    rewritten: boolean;
   }
   const views: View[] = [];
   /** Each view holds a Program; beyond this, the last view is rebuilt instead. */
@@ -262,7 +264,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         console.log(`[typesugar] Program has ${pipeline.getFileNames().length} files`);
         console.log(`[typesugar] Framework: ${meta?.framework ?? "unknown"}, emitJs: ${emitJs}`);
       }
-      const view = { pipeline, code };
+      const view: View = { pipeline, code, rewritten: false };
       views.push(view);
       return view;
     } catch (error) {
@@ -284,11 +286,22 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     // code that is still what's on disk is what the pipeline already reads:
     // invalidating it would drop the Program and rebuild it once per module
     // (neverthrow case study F3).
-    let view = views.find((v) => !v.code.has(file));
+    //
+    // Among views that haven't seen the file, prefer one whose texts are
+    // like this one: rewritten (a stub, another plugin's output) if this text
+    // differs from disk, else one that still reads only what's on disk. That
+    // keeps a build's files together when the other build sends a file first.
+    // (Only once both views exist: until then there is one view to choose.)
+    const onDisk = code === ts.sys.readFile(file);
+    const unseen = views.filter((v) => !v.code.has(file));
+    let view: View | undefined = unseen.find((v) => v.rewritten === !onDisk) ?? unseen[0];
     if (!view && views.length < MAX_VIEWS) view = createView();
     if (view) {
       view.code.set(file, code);
-      if (code !== ts.sys.readFile(file)) view.pipeline.invalidate(file);
+      if (!onDisk) {
+        view.rewritten = true;
+        view.pipeline.invalidate(file);
+      }
       return view;
     }
     // Every view has another text for this file: an edit nothing reported,
@@ -303,6 +316,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       );
     }
     view.code.set(file, code);
+    if (code !== ts.sys.readFile(file)) view.rewritten = true;
     view.pipeline.invalidate(file);
     return view;
   }
