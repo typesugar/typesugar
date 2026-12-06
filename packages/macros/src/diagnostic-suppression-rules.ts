@@ -1954,7 +1954,12 @@ function flattenMatchChain(
   let expr: ts.CallExpression = call;
   for (let i = 0; i < 200; i++) {
     const callee = expr.expression;
-    if (ts.isIdentifier(callee)) {
+    // The root: `match(x)`, or `std.match(x)` through a namespace import (a
+    // property of an identifier, where a link is a property of a call).
+    const isRoot =
+      ts.isIdentifier(callee) ||
+      (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression));
+    if (isRoot) {
       if (links.length === 0) return undefined; // the root call's own args
       if (!isTypesugarMatch(callee, checker, sourceFile)) return undefined;
       links.reverse();
@@ -2034,6 +2039,44 @@ function isWithin(node: ts.Node, ancestor: ts.Node): boolean {
   return false;
 }
 
+/**
+ * `std.match` with `import * as std from "@typesugar/std"`: the export `match`
+ * of the module the namespace binds, decided as for a bare import (by its
+ * declaration's package); when the module doesn't resolve, by the namespace
+ * import's module specifier.
+ */
+function isTypesugarMatchThroughNamespace(
+  callee: ts.PropertyAccessExpression,
+  checker: ts.TypeChecker,
+  sourceFile: ts.SourceFile
+): boolean {
+  if (callee.name.text !== "match") return false;
+  let member: ts.Symbol | undefined;
+  let namespace: ts.Symbol | undefined;
+  try {
+    member = checker.getSymbolAtLocation(callee.name);
+    namespace = checker.getSymbolAtLocation(callee.expression);
+  } catch (e) {
+    reportCheckerFailure("MacroCallChain", e);
+    return false;
+  }
+  const decls = member?.getDeclarations() ?? [];
+  if (decls.length > 0) {
+    return decls.some((d) => {
+      const pkg = packageOfFile(d.getSourceFile().fileName);
+      return pkg !== undefined && isTypesugarMatchModule(pkg);
+    });
+  }
+  const nsDecl = namespace?.declarations?.[0];
+  if (!nsDecl || !ts.isNamespaceImport(nsDecl)) return false;
+  const importDecl = nsDecl.parent.parent;
+  return (
+    ts.isStringLiteral(importDecl.moduleSpecifier) &&
+    isTypesugarMatchModule(importDecl.moduleSpecifier.text) &&
+    importDecl.getSourceFile() === sourceFile
+  );
+}
+
 /** Packages whose `match` export is the typesugar macro (match.ts `module`). */
 function isTypesugarMatchModule(spec: string): boolean {
   return spec === "@typesugar/std" || spec.startsWith("@typesugar/std/") || spec === "typesugar";
@@ -2057,10 +2100,13 @@ function packageOfFile(fileName: string): string | undefined {
  * `match` never qualifies.
  */
 function isTypesugarMatch(
-  callee: ts.Identifier,
+  callee: ts.Identifier | ts.PropertyAccessExpression,
   checker: ts.TypeChecker,
   sourceFile: ts.SourceFile
 ): boolean {
+  if (ts.isPropertyAccessExpression(callee)) {
+    return isTypesugarMatchThroughNamespace(callee, checker, sourceFile);
+  }
   let symbol: ts.Symbol | undefined;
   try {
     symbol = checker.getSymbolAtLocation(callee);
@@ -2247,6 +2293,87 @@ function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
   return undefined;
 }
 
+/** "Type 'X' is not comparable to type 'Y'": a case label against the switch's subject. */
+const TS_NOT_COMPARABLE = 2678;
+
+/** The case clause of a `match:` switch that `node` is in (its label or its statements). */
+function enclosingMatchCase(node: ts.Node): ts.CaseClause | undefined {
+  const labeled = enclosingMatchSwitch(node);
+  if (!labeled) return undefined;
+  for (let n: ts.Node | undefined = node; n && n !== labeled; n = n.parent) {
+    if (ts.isCaseClause(n) && n.parent.parent === labeled.statement) return n;
+  }
+  return undefined;
+}
+
+function unparen(e: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
+}
+
+/**
+ * The pattern of a case label: the label itself, or for a guarded label
+ * (`P && cond`, PEP-065) the left-most operand of its `&&` chain (as
+ * std's match-switch.ts splitGuard reads it).
+ */
+function labelPattern(label: ts.Expression): { pattern: ts.Expression; guarded: boolean } {
+  let e = unparen(label);
+  let guarded = false;
+  while (
+    ts.isBinaryExpression(e) &&
+    e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+  ) {
+    e = unparen(e.left);
+    guarded = true;
+  }
+  return { pattern: e, guarded };
+}
+
+/**
+ * A case label that is a pattern (an object/array pattern, an extractor call
+ * or type test, or a regex, PEP-065); a bare identifier case is a value, and
+ * an unknown one is a real error.
+ */
+function isPatternLabel(label: ts.Expression): boolean {
+  const e = labelPattern(label).pattern;
+  return (
+    ts.isObjectLiteralExpression(e) ||
+    ts.isArrayLiteralExpression(e) ||
+    ts.isCallExpression(e) ||
+    e.kind === ts.SyntaxKind.RegularExpressionLiteral
+  );
+}
+
+/** Is `id` a name the pattern of the `match:` case it is used in binds (guard included)? */
+function isBoundByEnclosingCase(id: ts.Identifier): boolean {
+  const clause = enclosingMatchCase(id);
+  if (!clause || !isPatternLabel(clause.expression)) return false;
+  const bound = new Set<string>();
+  collectPatternBindings(labelPattern(clause.expression).pattern, bound);
+  return bound.has(id.text);
+}
+
+/**
+ * Codes TypeScript reports about a guarded label as written (`{ ... } && cond`
+ * compared with the scrutinee): the left operand is always truthy (TS2872),
+ * and the whole label, a boolean, is not comparable to the scrutinee (TS2678)
+ * or has no overlap with it (TS2367).
+ */
+const TS_ALWAYS_TRUTHY = 2872;
+
+/** Is `node` a guarded `match:` label's comparison that the expansion replaces? */
+function isGuardedLabelArtifact(node: ts.Node, code: number): boolean {
+  const clause = enclosingMatchCase(node);
+  if (!clause || !isWithin(node, clause.expression)) return false;
+  const { pattern, guarded } = labelPattern(clause.expression);
+  if (!guarded) return false;
+  if (code === TS_ALWAYS_TRUTHY) return isWithin(node, pattern);
+  if (code === 2304) return ts.isIdentifier(node) && node === pattern && node.text === "_";
+  // TS2678 / TS2367: on the label as a whole (its span starts with the pattern).
+  const label = unparen(clause.expression);
+  return node.getStart() === label.getStart() && node.end === label.end;
+}
+
 /**
  * Create the MatchSwitch diagnostic suppression rule.
  *
@@ -2259,6 +2386,17 @@ function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
  *   pattern or its own statements. The expansion declares exactly those
  *   names, in a block around exactly those statements. A name bound by one
  *   case and used in another is still reported: it IS undeclared there.
+ * - When such a name also names an outer declaration (the enclosing
+ *   function, an outer const, a DOM global), the errors that come from that
+ *   declaration's type (SHADOWED_NAME_CODES on the name or a chain/operand
+ *   starting at it, RESULT_TYPE_CODES on a value that is the name), as the
+ *   MacroCallChain rule does for the fluent chain (PEP-065).
+ * - TS2678 ("not comparable") on a pattern label: as written it is an object
+ *   literal compared with the scrutinee (`{ kind: "circle" }` lacks the
+ *   variant's other fields), which the expansion replaces with tests.
+ *   `MatchSwitch` is in strict-check.ts BLIND_SPOT_RULES, so `typesugar
+ *   check`/`build` type-check the expansion instead: a misused binding or a
+ *   test against a value the type can't have is reported there.
  * - TS2348 ("not callable") on a class used as an extractor pattern
  *   (`case Ok(v):`), which the expansion never calls (NOT_CALLABLE_CLASS).
  * - TS7028 ("Unused label", under `allowUnusedLabels: false`) on the `match`
@@ -2277,7 +2415,19 @@ function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
 export function createMatchSwitchRule(): DiagnosticSuppressionRule {
   return {
     name: "MatchSwitch",
-    errorCodes: [2304, 18004, 7028, 2366, 7030, NOT_CALLABLE_CLASS],
+    errorCodes: [
+      ...new Set([
+        ...UNRESOLVED_CHAIN_NAME_CODES,
+        7028,
+        2366,
+        7030,
+        NOT_CALLABLE_CLASS,
+        TS_NOT_COMPARABLE,
+        TS_ALWAYS_TRUTHY,
+        ...SHADOWED_NAME_CODES,
+        ...RESULT_TYPE_CODES,
+      ]),
+    ],
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
@@ -2309,33 +2459,55 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         if (!matchSwitchActivated(context.program, sourceFile)) return false;
         return !switchCanComplete(last.statement, last.label.text);
       }
-      if (!ts.isIdentifier(node)) return false;
-      const labeled = enclosingMatchSwitch(node);
-      if (!labeled) return false;
-      if (!matchSwitchActivated(context.program, sourceFile)) return false;
-
-      if (diagnostic.code === 7028) return node === labeled.label;
-
-      const clause = (() => {
-        for (let n: ts.Node | undefined = node; n && n !== labeled; n = n.parent) {
-          if (ts.isCaseClause(n) && n.parent.parent === labeled.statement) return n;
-        }
-        return undefined;
-      })();
-      if (!clause) return false;
-      // Only a pattern binds (an object/array pattern or an extractor call);
-      // a bare identifier case is a value, and an unknown one is a real error.
-      const pattern = clause.expression;
-      if (
-        !ts.isObjectLiteralExpression(pattern) &&
-        !ts.isArrayLiteralExpression(pattern) &&
-        !ts.isCallExpression(pattern)
-      ) {
-        return false;
+      if (diagnostic.code === 7028) {
+        const labeled = ts.isIdentifier(node) ? enclosingMatchSwitch(node) : undefined;
+        return (
+          !!labeled && node === labeled.label && matchSwitchActivated(context.program, sourceFile)
+        );
       }
-      const bound = new Set<string>();
-      collectPatternBindings(pattern, bound);
-      return bound.has(node.text);
+
+      if (
+        [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, 2304].includes(diagnostic.code) &&
+        isGuardedLabelArtifact(node, diagnostic.code)
+      ) {
+        return matchSwitchActivated(context.program, sourceFile);
+      }
+
+      if (diagnostic.code === TS_NOT_COMPARABLE) {
+        // A pattern label, as written, is an object literal (or call)
+        // compared with the scrutinee: `{ kind: "circle" }` lacks the
+        // variant's other fields, and a pattern name that also names an
+        // outer declaration has that declaration's type. The expansion
+        // replaces the comparison; it is checked there (BLIND_SPOT_RULES).
+        const clause = enclosingMatchCase(node);
+        return (
+          !!clause &&
+          isWithin(node, clause.expression) &&
+          isPatternLabel(clause.expression) &&
+          matchSwitchActivated(context.program, sourceFile)
+        );
+      }
+
+      // "Cannot find name" is about the identifier itself. The other codes are
+      // what TypeScript reports when a pattern name also names an outer
+      // declaration (the enclosing function, an outer const, a DOM global):
+      // as written, the case's uses resolve to that declaration and are
+      // checked against ITS type. The expansion declares the name, and the
+      // switch is a blind spot of the source check, so `typesugar check` and
+      // `build` check the uses in the expansion, against the binding (as the
+      // MacroCallChain rule does for the fluent chain).
+      const subjects = UNRESOLVED_CHAIN_NAME_CODES.includes(diagnostic.code)
+        ? ts.isIdentifier(node)
+          ? [node]
+          : []
+        : RESULT_TYPE_CODES.includes(diagnostic.code)
+          ? [diagnosticSubject(assignedValue(node))].filter(
+              (id): id is ts.Identifier => id !== undefined
+            )
+          : shadowedNameSubjects(node);
+      return (
+        subjects.some(isBoundByEnclosingCase) && matchSwitchActivated(context.program, sourceFile)
+      );
     },
   };
 }
@@ -2869,7 +3041,15 @@ function operatorActivation(
   return result;
 }
 
-function activatedOperatorTypeclasses(program: ts.Program, sourceFile: ts.SourceFile): Set<string> {
+/**
+ * The typeclasses whose operator syntax is active in `sourceFile`, computed
+ * the way the transform pass does (activation imports and typeclasses the
+ * file defines), for any file of the program, transformed yet or not.
+ */
+export function activatedOperatorTypeclasses(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+): Set<string> {
   return operatorActivation(program, sourceFile).activated;
 }
 
