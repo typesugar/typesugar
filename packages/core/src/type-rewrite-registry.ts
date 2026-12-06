@@ -119,8 +119,14 @@ export interface TypeRewriteEntry {
   readonly matchesUnderlying?: (typeText: string) => boolean;
 
   /**
-   * The module where the type and its companion functions are defined.
-   * Used for import injection when rewriting method calls.
+   * Where a consumer imports the companion functions from. Either a module
+   * specifier the provider chose (a package subpath such as
+   * `@typesugar/fp/data/option`, which module resolution maps to the
+   * declaring file), or the absolute path of the declaring source file, from
+   * which the transformer computes a specifier per consumer by module
+   * resolution (the consumer's own import of that file, a relative path, or
+   * the subpath another package's `exports` resolves to it). Never a
+   * specifier guessed from a file path.
    *
    * @example "@typesugar/fp/data/option"
    */
@@ -224,6 +230,47 @@ export function registerTypeRewriteProvider(provider: TypeRewriteProvider): () =
   };
 }
 
+/** Is any provider registered (so a declaration missing from the index was declined)? */
+export function hasTypeRewriteProviders(): boolean {
+  return providers.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// What a module exports, through the checker
+// ---------------------------------------------------------------------------
+
+/**
+ * The names `sourceFile` exports, each mapped to the symbol it resolves to
+ * after following aliases. Read through the checker, so every way of
+ * exporting counts: `export function f`, `export const c`, an export list
+ * (`declare function f(); export { f, g as h }`, the shape bundled `.d.ts`
+ * files have), and re-exports from another module. Keys are the EXPORTED
+ * names (what a consumer imports); the symbols are the declarations'.
+ *
+ * Empty for a script (a file with no imports or exports): nothing in it can
+ * be imported.
+ */
+export function getModuleExportSymbols(
+  checker: ts.TypeChecker,
+  sourceFile: ts.SourceFile
+): Map<string, ts.Symbol> {
+  const out = new Map<string, ts.Symbol>();
+  const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+  if (!moduleSymbol) return out;
+  for (const exported of checker.getExportsOfModule(moduleSymbol)) {
+    let target = exported;
+    if (target.flags & ts.SymbolFlags.Alias) {
+      try {
+        target = checker.getAliasedSymbol(target);
+      } catch {
+        continue; // an export that resolves nowhere exports no declaration
+      }
+    }
+    out.set(exported.getName(), target);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Per-program index
 // ---------------------------------------------------------------------------
@@ -239,65 +286,111 @@ interface ProgramIndex {
 
 const indexes = new WeakMap<ts.Program, ProgramIndex>();
 
-/** Interfaces and type aliases at top level or inside (nested) namespaces. */
-function candidateDeclarations(
-  statements: readonly ts.Statement[],
-  out: TypeRewriteDeclaration[] = []
-): TypeRewriteDeclaration[] {
-  for (const stmt of statements) {
-    if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
-      out.push(stmt);
-    } else if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
-      candidateDeclarations(stmt.body.statements, out);
-    }
-  }
+/**
+ * Every interface and type alias in `sourceFile`, at any depth: top level,
+ * namespaces of every shape (`namespace A { namespace B {} }`, dotted
+ * `namespace A.B {}`, whose outer body is the inner ModuleDeclaration rather
+ * than a block), `declare global` / `declare module` blocks, and local
+ * declarations inside functions. Only files a provider's `mayDeclareIn`
+ * accepts are walked, so the full walk is cheap.
+ */
+function candidateDeclarations(sourceFile: ts.SourceFile): TypeRewriteDeclaration[] {
+  const out: TypeRewriteDeclaration[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) out.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
   return out;
 }
 
-function buildIndex(program: ts.Program): ProgramIndex {
+/** A build of the index that threw: the result is partial and is not cached. */
+class IndexBuildFailure {
+  constructor(readonly message: string) {}
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function buildIndex(program: ts.Program): ProgramIndex & { failure?: IndexBuildFailure } {
   const byDeclaration = new Map<ts.Node, TypeRewriteEntry>();
   const byFile = new Map<ts.SourceFile, TypeRewriteEntry[]>();
   const entries: TypeRewriteEntry[] = [];
+  let failure: IndexBuildFailure | undefined;
   // Non-fallback providers first, each group in registration order.
   const active = [...providers.filter((p) => !p.fallback), ...providers.filter((p) => p.fallback)];
   if (active.length > 0) {
-    for (const sourceFile of program.getSourceFiles()) {
-      const relevant = active.filter((p) => !p.mayDeclareIn || p.mayDeclareIn(sourceFile, program));
-      if (relevant.length === 0) continue;
-      for (const declaration of candidateDeclarations(sourceFile.statements)) {
-        for (const provider of relevant) {
-          let entry: TypeRewriteEntry | undefined;
-          try {
-            entry = provider.derive(declaration, program);
-          } catch (error) {
-            // Degrade visibly (CLAUDE.md): one line, then carry on without it.
-            console.warn(
-              `[typesugar] ${provider.name}: could not derive the rewrite of ` +
-                `'${declaration.name.text}' in ${sourceFile.fileName}: ` +
-                `${error instanceof Error ? error.message : String(error)}`
-            );
+    try {
+      for (const sourceFile of program.getSourceFiles()) {
+        const relevant = active.filter(
+          (p) => !p.mayDeclareIn || p.mayDeclareIn(sourceFile, program)
+        );
+        if (relevant.length === 0) continue;
+        for (const declaration of candidateDeclarations(sourceFile)) {
+          for (const provider of relevant) {
+            let entry: TypeRewriteEntry | undefined;
+            try {
+              entry = provider.derive(declaration, program);
+            } catch (error) {
+              // Degrade visibly (CLAUDE.md), and don't cache a result that is
+              // missing this declaration: a later lookup builds again.
+              failure ??= new IndexBuildFailure(
+                `${provider.name}: could not derive the rewrite of ` +
+                  `'${declaration.name.text}' in ${sourceFile.fileName}: ${errorText(error)}`
+              );
+            }
+            if (!entry) continue;
+            byDeclaration.set(declaration, entry);
+            entries.push(entry);
+            const list = byFile.get(sourceFile);
+            if (list) list.push(entry);
+            else byFile.set(sourceFile, [entry]);
+            break;
           }
-          if (!entry) continue;
-          byDeclaration.set(declaration, entry);
-          entries.push(entry);
-          const list = byFile.get(sourceFile);
-          if (list) list.push(entry);
-          else byFile.set(sourceFile, [entry]);
-          break;
         }
       }
+    } catch (error) {
+      // The walk itself failed (no checker yet, an unbound node, ...).
+      failure ??= new IndexBuildFailure(
+        `could not build the type-rewrite index: ${errorText(error)}`
+      );
     }
   }
-  return { version: providersVersion, byDeclaration, byFile, entries };
+  return { version: providersVersion, byDeclaration, byFile, entries, failure };
 }
 
+/**
+ * A build that threw is retried on the next lookup, this many times per
+ * program; after that its partial result is cached, so a deterministic
+ * failure costs one rebuild per lookup only for a few lookups.
+ */
+const MAX_INDEX_BUILD_ATTEMPTS = 3;
+const failedBuilds = new WeakMap<ts.Program, { version: number; attempts: number }>();
+
 function indexFor(program: ts.Program): ProgramIndex {
-  let index = indexes.get(program);
-  if (!index || index.version !== providersVersion) {
-    index = buildIndex(program);
-    indexes.set(program, index);
+  const cached = indexes.get(program);
+  if (cached && cached.version === providersVersion) return cached;
+  const built = buildIndex(program);
+  if (!built.failure) {
+    failedBuilds.delete(program);
+    indexes.set(program, built);
+    return built;
   }
-  return index;
+  const previous = failedBuilds.get(program);
+  const attempts = previous && previous.version === built.version ? previous.attempts + 1 : 1;
+  failedBuilds.set(program, { version: built.version, attempts });
+  const final = attempts >= MAX_INDEX_BUILD_ATTEMPTS;
+  // One line per attempt, so the user sees what was skipped (CLAUDE.md).
+  console.warn(
+    `[typesugar] ${built.failure.message}` +
+      (final
+        ? ` (attempt ${attempts}; keeping the partial index for this program)`
+        : ` (attempt ${attempts}; not cached, retried on the next lookup)`)
+  );
+  if (final) indexes.set(program, built);
+  else indexes.delete(program);
+  return built;
 }
 
 /**
