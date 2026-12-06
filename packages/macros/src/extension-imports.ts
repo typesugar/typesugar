@@ -670,6 +670,8 @@ export interface LocalExtensionDeclaration {
   members?: ReadonlySet<string>;
   /** The callee of the `registerExtension(s)` call that named it, if that is how. */
   registeredBy?: ts.Identifier;
+  /** The export that callee is imported as (`registerExtension` or `registerExtensions`). */
+  registeredAs?: "registerExtension" | "registerExtensions";
 }
 
 const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
@@ -730,7 +732,7 @@ export function localExtensionDeclarations(
         }
         scan(body.statements);
       } else if (ts.isExpressionStatement(stmt)) {
-        const reg = legacyRegistrationCall(stmt.expression);
+        const reg = legacyRegistrationCall(stmt.expression, registrationImports(sf));
         if (reg) found.push(reg);
       }
     }
@@ -740,21 +742,130 @@ export function localExtensionDeclarations(
   return found;
 }
 
+type RegistrationExport = "registerExtension" | "registerExtensions";
+
+/**
+ * The local names `sf`'s value imports bind to an export named
+ * `registerExtension` / `registerExtensions` (`import { registerExtension as
+ * reg }` gives `reg`), with that export name. Syntax only, a candidate
+ * filter: which module the import really resolves to is checked through the
+ * checker when a call is matched ({@link isTypesugarRegistrationCallee}).
+ */
+function registrationImports(sf: ts.SourceFile): ReadonlyMap<string, RegistrationExport> {
+  const names = new Map<string, RegistrationExport>();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt)) continue;
+    const bindings = stmt.importClause?.namedBindings;
+    if (stmt.importClause?.isTypeOnly || !bindings || !ts.isNamedImports(bindings)) continue;
+    for (const el of bindings.elements) {
+      const exported = (el.propertyName ?? el.name).text;
+      if (
+        !el.isTypeOnly &&
+        (exported === "registerExtension" || exported === "registerExtensions")
+      ) {
+        names.set(el.name.text, exported);
+      }
+    }
+  }
+  return names;
+}
+
 /**
  * `registerExtensions("T", X)` / `registerExtension("T", f)` (deprecated): the
- * identifier passed, as a same-file provider. Which macro a call names is
- * syntax; the callee must also be an import binding (the macro reaches a file
- * only through an import), and the argument is resolved through the checker
- * when a call is matched. The type-name string is not used: whether the
- * provider accepts a receiver is decided from its first parameter's type.
+ * identifier passed, as a same-file provider, when the callee is an import of
+ * an export of that name (renaming allowed). That the import is TYPESUGAR's
+ * export, not another library's function of the same name, is checked by
+ * identity when a call is matched ({@link isTypesugarRegistrationCallee}),
+ * and the argument is resolved through the checker then too. The type-name
+ * string is not used: whether the provider accepts a receiver is decided
+ * from its first parameter's type.
  */
-function legacyRegistrationCall(expr: ts.Expression): LocalExtensionDeclaration | undefined {
+function legacyRegistrationCall(
+  expr: ts.Expression,
+  imported: ReadonlyMap<string, RegistrationExport>
+): LocalExtensionDeclaration | undefined {
   if (!ts.isCallExpression(expr) || !ts.isIdentifier(expr.expression)) return undefined;
-  const callee = expr.expression.text;
-  if (callee !== "registerExtensions" && callee !== "registerExtension") return undefined;
+  const exported = imported.get(expr.expression.text);
+  if (!exported) return undefined;
   const arg = expr.arguments[1];
   if (!arg || !ts.isIdentifier(arg) || !ts.isStringLiteralLike(expr.arguments[0])) return undefined;
-  return { name: arg, isObject: callee === "registerExtensions", registeredBy: expr.expression };
+  return {
+    name: arg,
+    isObject: exported === "registerExtensions",
+    registeredBy: expr.expression,
+    registeredAs: exported,
+  };
+}
+
+/** The packages that declare typesugar's runtime stubs (and so its macros' exports). */
+const TYPESUGAR_STUB_PACKAGES: ReadonlySet<string> = new Set(["@typesugar/macros", "typesugar"]);
+
+const packageNameCache = new Map<string, string | undefined>();
+
+/**
+ * The `name` of the package that contains `fileName` (nearest package.json),
+ * cached per directory. Without a file system (the browser playground) the
+ * package is read from the path: the last `node_modules/<pkg>` segment.
+ */
+function packageNameOf(fileName: string): string | undefined {
+  const normalized = fileName.replace(/\\/g, "/");
+  const sys = typeof ts.sys !== "undefined" ? ts.sys : undefined;
+  if (!sys) {
+    const m = [...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/.][^/]*)/g)].pop();
+    return m?.[1];
+  }
+  const seen: string[] = [];
+  let dir = normalized.slice(0, normalized.lastIndexOf("/"));
+  let name: string | undefined;
+  while (dir) {
+    if (packageNameCache.has(dir)) {
+      name = packageNameCache.get(dir);
+      break;
+    }
+    seen.push(dir);
+    const pj = `${dir}/package.json`;
+    if (sys.fileExists(pj)) {
+      try {
+        const parsed = JSON.parse(sys.readFile(pj) ?? "{}") as { name?: unknown };
+        name = typeof parsed.name === "string" ? parsed.name : undefined;
+      } catch {
+        name = undefined;
+      }
+      break;
+    }
+    const parent = dir.slice(0, dir.lastIndexOf("/"));
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (const d of seen) packageNameCache.set(d, name);
+  return name;
+}
+
+/**
+ * Does `callee` (the callee of a `registerExtension(s)` statement) resolve to
+ * typesugar's own export `exported`? By identity: the import binding is
+ * followed through every re-export (`typesugar` re-exports
+ * `@typesugar/macros`'s stubs) to the declaration it denotes, which must be
+ * the export of that name declared in typesugar's own package. Another
+ * library's `registerExtension` is an ordinary function call.
+ */
+export function isTypesugarRegistrationCallee(
+  checker: ts.TypeChecker,
+  callee: ts.Identifier,
+  exported: RegistrationExport
+): boolean {
+  const via = checker.getSymbolAtLocation(callee);
+  if (!via || !(via.flags & ts.SymbolFlags.Alias)) return false;
+  const target = checker.getAliasedSymbol(via);
+  if (target.name !== exported) return false;
+  const decls = target.declarations ?? [];
+  return (
+    decls.length > 0 &&
+    decls.every((d) => {
+      const pkg = packageNameOf(d.getSourceFile().fileName);
+      return pkg !== undefined && TYPESUGAR_STUB_PACKAGES.has(pkg);
+    })
+  );
 }
 
 function hasExportModifierFlag(node: ts.Node): boolean {
@@ -819,8 +930,15 @@ export function findLocalExtensionMatches(
       // extensions only through the import rules (PEP-064).
       let declaration = d.declaration;
       if (!declaration) {
-        const via = d.registeredBy && checker.getSymbolAtLocation(d.registeredBy);
-        if (!via || !(via.flags & ts.SymbolFlags.Alias)) continue;
+        // Only typesugar's own registerExtension(s), by identity: another
+        // library's function of that name is just a call (PR #119 review).
+        if (
+          !d.registeredBy ||
+          !d.registeredAs ||
+          !isTypesugarRegistrationCallee(checker, d.registeredBy, d.registeredAs)
+        ) {
+          continue;
+        }
         const sym = checker.getSymbolAtLocation(d.name);
         if (!sym || sym.flags & ts.SymbolFlags.Alias) continue;
         declaration = sym.declarations?.find((x) => x.getSourceFile() === env.sourceFile);

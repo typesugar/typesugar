@@ -115,6 +115,7 @@ import {
   typeclassKeyName,
   hasInstanceInScopeByName,
   buildInstanceReference,
+  buildInstanceReferenceAt,
 } from "./instance-resolver.js";
 import { setDerivedCallCheck } from "./derived-call-check.js";
 // Circular by design (typeclass-index seeds from this module's STANDARD_TYPECLASS_DEFS);
@@ -2892,7 +2893,7 @@ export function summonInstanceExpression(
         scopeResult = resolveFromTypeclassHome(ctx, typeclass.symbol, tcName, forType).result;
       }
       if (scopeResult && scopeResult.kind === "resolved") {
-        return buildInstanceReference(ctx, scopeResult);
+        return buildInstanceReferenceAt(ctx, scopeResult, errorNode);
       }
       if (scopeResult && scopeResult.kind === "ambiguous") {
         ctx.reportError(
@@ -3740,7 +3741,7 @@ export const extendMacro = defineExpressionMacro({
         }
         if (!r) continue;
         return f.createCallExpression(
-          f.createPropertyAccessExpression(buildInstanceReference(ctx, r), methodName),
+          f.createPropertyAccessExpression(buildInstanceReferenceAt(ctx, r, callExpr), methodName),
           undefined,
           [value, ...extraArgs]
         );
@@ -3780,14 +3781,36 @@ export const extendMacro = defineExpressionMacro({
     // as is (`extend(150).clamp(0, 100)` -> `150..clamp(0, 100)`, a run-time
     // "is not a function"). The checker is only asked about `value`, which is
     // the user's own node.
-    return f.updateCallExpression(
+    const fallback = f.updateCallExpression(
       callExpr,
       f.updatePropertyAccessExpression(methodAccess, value, methodAccess.name),
       callExpr.typeArguments,
       callExpr.arguments
     );
+    extendFallbackCalls.add(fallback);
+    return fallback;
   },
 });
+
+/**
+ * The `value.method(args)` calls `extend(value).method(args)` fell back to
+ * (no typeclass instance), by node identity. The method-call rewrite must
+ * resolve these to an extension even where a local shadows the extension's
+ * name: the user asked for the extension explicitly, and the plain method
+ * call left otherwise fails at run time with no diagnostic (PR #119 review).
+ */
+// One set per process, not per module instance: the transformer and the
+// registered macro can load different builds of this package (ESM and CJS),
+// as the instance scanner and the macro registry also allow for.
+const EXTEND_FALLBACKS_KEY = "__typesugar_extendFallbackCalls__";
+const extendFallbackCalls: WeakSet<ts.Node> =
+  ((globalThis as Record<string, unknown>)[EXTEND_FALLBACKS_KEY] as WeakSet<ts.Node> | undefined) ??
+  ((globalThis as Record<string, unknown>)[EXTEND_FALLBACKS_KEY] = new WeakSet<ts.Node>());
+
+/** Is `node` a call `extend(value).method(args)` fell back to ({@link extendFallbackCalls})? */
+export function isExtendFallbackCall(node: ts.Node): boolean {
+  return extendFallbackCalls.has(node);
+}
 
 // ============================================================================
 // Instance Registration (companion attachment)

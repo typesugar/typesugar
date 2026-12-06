@@ -461,12 +461,18 @@ describe("localExtensionDeclarations", () => {
       `/** not a tag: @extension */ function d(n: number) { return n; }`,
       `declare function registerExtension(t: string, f: unknown): void;`,
       `registerExtension("number", plain);`,
+      `import { registerExtension as reg } from "typesugar";`,
+      `reg("number", plain);`,
     ].join("\n");
     withChecker(src, (_env, sf) => {
       const decls = localExtensionDeclarations(sf);
+      // Only an IMPORTED registerExtension (renaming allowed) names a
+      // candidate; whether the import is typesugar's is checked when a call
+      // is matched. A local function of that name is just a call.
       expect(decls.map((d) => d.name.text)).toEqual(["a", "b", "NS", "plain"]);
       expect([...decls[2].members!]).toEqual(["c"]);
-      expect(decls[3].registeredBy?.text).toBe("registerExtension");
+      expect(decls[3].registeredBy?.text).toBe("reg");
+      expect(decls[3].registeredAs).toBe("registerExtension");
     });
   });
 });

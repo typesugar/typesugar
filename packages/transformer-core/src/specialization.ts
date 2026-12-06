@@ -879,7 +879,21 @@ function resolveDictForIdentifier(
     // references it (audit/FABLE-AUDIT-2026-11.md F17). Otherwise by name at
     // the call site.
     const pending = ctx.fileBindingCache.getPendingImport(name);
-    if (pending) {
+    // A protected alias of a module-scope binding (an `= implicit()` fill-in
+    // or other reference emitted where a local shadows the binding's name):
+    // the binding it was made for, by symbol (PR #119 review).
+    const aliased = pending ? undefined : ctx.fileBindingCache.getModuleAliasTarget(name);
+    if (aliased) {
+      symbol = aliased;
+      if (symbol.flags & ts.SymbolFlags.Alias) {
+        try {
+          symbol = ctx.typeChecker.getAliasedSymbol(symbol);
+        } catch (error) {
+          warnCheckerFailure(ctx, location, `inlining '${name}' (the binding it aliases)`, error);
+          return undefined;
+        }
+      }
+    } else if (pending) {
       try {
         symbol = moduleExport(ctx, pending.from, pending.symbol);
         if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
@@ -1982,8 +1996,12 @@ export function tryAutoSpecialize(
     }
 
     // A synthetic argument (an `= implicit()` fill-in names the instance it
-    // found): resolve its name in scope at the call, to a declaration, and
-    // extract from that (never a table keyed by the name; tc#8 / core#4).
+    // found). The fill-in is hygienic (buildInstanceReferenceAt): its bare
+    // name is emitted only where it resolves to that instance, else it is a
+    // protected alias whose target the binding cache records (an aliased
+    // import or a module-level alias const). So: the alias's target, or the
+    // name resolved in scope at the call, to a declaration, and extract from
+    // that (never a table keyed by the name; tc#8 / core#4).
     if (!methods && isSyntheticNode(arg)) {
       let e: ts.Expression = arg;
       while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;

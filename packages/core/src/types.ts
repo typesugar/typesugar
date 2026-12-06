@@ -193,6 +193,20 @@ export interface MacroContext {
    */
   ensureImport(symbol: string, from: string): ts.Identifier;
 
+  /**
+   * A reference, emitted at `at`, to the binding `name` has in this file's
+   * MODULE scope (a top-level declaration or an import), or undefined when
+   * the module scope binds no such value.
+   *
+   * The bare name when the checker says it means that binding at `at`;
+   * otherwise (a parameter or local of the same name shadows it there, or
+   * `at` is not a parse-tree node) a protected alias: an aliased re-import
+   * for a named/default import, else a module-level `const` alias placed
+   * after the binding's declaration. Hygiene for a macro that resolved a
+   * same-file declaration and must name it at a call site.
+   */
+  referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined;
+
   // -------------------------------------------------------------------------
   // Type Confidence
   // -------------------------------------------------------------------------

@@ -30,6 +30,7 @@ import {
   findLocalExtensionMatches,
   mayHaveLocalExtension,
   extensionCallReturnType,
+  isExtendFallbackCall,
 } from "@typesugar/macros";
 
 import {
@@ -84,7 +85,13 @@ export type ResolveMacroFn = (
 export type ResolveExtensionFn = (
   node: ts.CallExpression,
   methodName: string,
-  receiverType: ts.Type
+  receiverType: ts.Type,
+  /**
+   * Where the import's binding must be in scope: by default the call
+   * itself; the file (its top level) to find an import a local shadows at
+   * the call.
+   */
+  scopeAt?: ts.Node
 ) => StandaloneExtensionInfo | undefined;
 
 // ---------------------------------------------------------------------------
@@ -303,45 +310,50 @@ export function tryRewriteExtensionMethod(
   }
 
   const existingProp = receiverType.getProperty(methodName);
+  const receiverText = ts.isIdentifier(receiver) ? receiver.text : null;
+  /** An import's member called on that import itself (`X.m()` → `X.m(X)`) is never a rewrite. */
+  const notOwnQualifier = (ext: StandaloneExtensionInfo | undefined) =>
+    ext && !(receiverText && ext.qualifier === receiverText) ? ext : undefined;
 
   // This file's own `@extension` declarations, checked by identity at the
   // call (CLAUDE.md "Resolving things a macro just generated": derived from
   // the declarations as written, so transform order doesn't matter). They
   // come before imports, as a same-file declaration would shadow an import.
   const localExt = resolveLocalExtension(ctx, node, methodName, receiverType);
+  // Through an import (not a same-file declaration): the qualifier, if any, is that
+  // import's binding, which is what PEP-064's unused-tag warning counts.
+  const importExt = localExt
+    ? undefined
+    : notOwnQualifier(resolveExtensionFromImports(node, methodName, receiverType));
 
-  let forceRewrite = localExt !== undefined;
-  if (existingProp && !forceRewrite) {
-    const potentialExt = resolveExtensionFromImports(node, methodName, receiverType);
-    if (potentialExt) {
-      const receiverText = ts.isIdentifier(receiver) ? receiver.text : null;
-      const isSameObject = receiverText && potentialExt.qualifier === receiverText;
-      if (!isSameObject) {
-        forceRewrite = true;
-      }
+  // `extend(x).m()` with no typeclass instance fell back to `x.m()` and
+  // asked for an extension explicitly. When a parameter or local named like
+  // the extension shadows it at the call (so neither lookup above found it),
+  // the extension declared or imported at the top level is still the one
+  // meant: it is called through a protected alias below, rather than leaving
+  // `x.m()`, which fails at run time with no diagnostic (PR #119 review).
+  let shadowedExt: StandaloneExtensionInfo | undefined;
+  let shadowedViaImport = false;
+  if (!localExt && !importExt && isExtendFallbackCall(node)) {
+    shadowedExt = resolveLocalExtension(ctx, node, methodName, receiverType, ctx.sourceFile);
+    if (!shadowedExt) {
+      shadowedExt = notOwnQualifier(
+        resolveExtensionFromImports(node, methodName, receiverType, ctx.sourceFile)
+      );
+      shadowedViaImport = shadowedExt !== undefined;
     }
   }
 
-  if (existingProp && !forceRewrite) {
+  // An extension found here replaces a member the receiver's type already
+  // has (a `declare global` stub, Range's own `step` field).
+  if (existingProp && !localExt && !importExt && !shadowedExt) {
     return undefined;
   }
 
   const typeName = ctx.typeChecker.typeToString(receiverType);
-  let standaloneExt: StandaloneExtensionInfo | undefined = localExt;
-
-  // Through an import (not a same-file declaration): the qualifier, if any, is that
-  // import's binding, which is what PEP-064's unused-tag warning counts.
-  let viaImport = false;
-  if (!standaloneExt) {
-    standaloneExt = resolveExtensionFromImports(node, methodName, receiverType);
-    if (standaloneExt) {
-      const receiverText = ts.isIdentifier(receiver) ? receiver.text : null;
-      if (receiverText && standaloneExt.qualifier === receiverText) {
-        standaloneExt = undefined;
-      }
-    }
-    viaImport = standaloneExt !== undefined;
-  }
+  const standaloneExt = localExt ?? importExt ?? shadowedExt;
+  const viaImport = importExt !== undefined || shadowedViaImport;
+  const shadowed = shadowedExt !== undefined;
 
   if (!standaloneExt) {
     return undefined;
@@ -356,12 +368,34 @@ export function tryRewriteExtensionMethod(
     );
   }
 
-  const rewritten = buildStandaloneExtensionCall(
-    ctx.factory,
-    standaloneExt,
-    receiver,
-    Array.from(node.arguments)
-  );
+  let rewritten: ts.CallExpression;
+  if (shadowed) {
+    const rootName = standaloneExt.qualifier ?? standaloneExt.methodName;
+    const root = ctx.referenceModuleBinding(rootName, node);
+    if (!root) {
+      ctx.reportError(
+        node,
+        `extend(...).${methodName}(): the extension '${rootName}' is shadowed here by a ` +
+          `local of the same name, and typesugar could not reference it another way. ` +
+          `Rename the local.`
+      );
+      return undefined;
+    }
+    const callee = standaloneExt.qualifier
+      ? ctx.factory.createPropertyAccessExpression(root, standaloneExt.methodName)
+      : root;
+    rewritten = ctx.factory.createCallExpression(callee, undefined, [
+      receiver,
+      ...Array.from(node.arguments),
+    ]);
+  } else {
+    rewritten = buildStandaloneExtensionCall(
+      ctx.factory,
+      standaloneExt,
+      receiver,
+      Array.from(node.arguments)
+    );
+  }
 
   try {
     const visited = ts.visitNode(rewritten, visit) as ts.Expression;
@@ -599,12 +633,21 @@ function resolveLocalExtension(
   ctx: MacroContextImpl,
   node: ts.CallExpression,
   methodName: string,
-  receiverType: ts.Type
+  receiverType: ts.Type,
+  /** Where the declaration must be in scope; by default the call. */
+  scopeAt?: ts.Node
 ): StandaloneExtensionInfo | undefined {
   if (!mayHaveLocalExtension(ctx.sourceFile, methodName)) return undefined;
-  // A synthesized call has no scope of its own; the file's top-level scope
-  // stands in (CLAUDE.md: don't hand a synthetic node to the checker).
-  const location: ts.Node = isProgramNode(node) ? node : ctx.sourceFile;
+  // The scope is the call's own: a call rebuilt by `factory.update*`
+  // (`extend(x).m()`'s fallback) is asked at the parse-tree call it came
+  // from, so a parameter or local of the extension's name there shadows it,
+  // as for the imports (PR #119 review). Only a call a macro built from
+  // scratch, with no parse-tree node, falls back to the file's top level
+  // (CLAUDE.md: don't hand a synthetic node to the checker).
+  const parsed = ts.getParseTreeNode(node);
+  const location: ts.Node =
+    scopeAt ??
+    (isProgramNode(node) ? node : parsed && isProgramNode(parsed) ? parsed : ctx.sourceFile);
   const matches = findLocalExtensionMatches(
     {
       checker: ctx.typeChecker,

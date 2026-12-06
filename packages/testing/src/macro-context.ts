@@ -237,6 +237,12 @@ export function createMacroTestContext(source: string): TestMacroContext {
     getPendingImports(): ts.ImportDeclaration[] {
       return bindings.getPendingImports();
     },
+
+    referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined {
+      return bindings.referenceModuleBinding(typeChecker, sourceFile, name, at, (node, m) =>
+        ctx.reportWarning(node, m)
+      );
+    },
   };
 
   return ctx;

@@ -138,6 +138,9 @@ export const extensionAttribute: AttributeMacro = defineAttributeMacro({
 
 export const registerExtensionsMacro: ExpressionMacro = defineExpressionMacro({
   name: "registerExtensions",
+  // typesugar's export only (renaming allowed): another library's
+  // `registerExtensions` is an ordinary call (PR #119 review).
+  module: "typesugar",
   cacheable: false, // reports its validation diagnostics on expand; a cache hit would skip them
   description:
     "Make every function of a namespace object an extension method in this file (deprecated: use @extension)",
@@ -171,6 +174,9 @@ export const registerExtensionsMacro: ExpressionMacro = defineExpressionMacro({
 
 export const registerExtensionMacro: ExpressionMacro = defineExpressionMacro({
   name: "registerExtension",
+  // typesugar's export only (renaming allowed): another library's
+  // `registerExtension` is an ordinary call (PR #119 review).
+  module: "typesugar",
   cacheable: false, // reports its validation diagnostics on expand; a cache hit would skip them
   description:
     "Make a single function an extension method in this file (deprecated: use @extension)",

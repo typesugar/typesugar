@@ -463,7 +463,9 @@ registerExtensions("number", MathExt);
 registerExtension("string", myStringFunction);
 ```
 
-The object or function must be declared in that file. The type-name string is not used: the
+They are typesugar's macros only when imported from typesugar (a renamed import works); another
+library's function of the same name is an ordinary call. The object or function must be declared
+in that file. The type-name string is not used: the
 first parameter's type decides which receivers each function serves. Prefer `@extension` on
 the declaration for new code. Another file that wants `MathExt`'s members as methods imports it
 with `/** @extension */` on the import ([Extension Objects](#extension-objects)).
