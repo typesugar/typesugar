@@ -156,6 +156,11 @@ and some labels are reserved words (`import { let }` is a module syntax error). 
 one, import it by name (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named
 import beats the side-effect one. See PEP-066 §6.
 
+A table is fine as a cache keyed by declaration identity (a symbol resolved through the
+checker), never as the source of truth keyed by a name. An `@opaque` type's methods need no
+import: they are found from the value's type, resolved to the declaration that made it
+opaque (PEP-060 D2).
+
 If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label, an
 operator), either resolve it through the file's imports or add it here as a further
 exception with its reason.
