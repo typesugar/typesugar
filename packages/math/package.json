@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/math",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Comprehensive math types and typeclasses for TypeScript",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "license": "MIT",

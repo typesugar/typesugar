@@ -1,5 +1,12 @@
 # typesugar-example-dry-run-scientific-computing
 
+## 0.0.3
+
+### Patch Changes
+
+- typesugar@0.2.1
+- @typesugar/units@0.1.3
+
 ## 0.0.2
 
 ### Patch Changes

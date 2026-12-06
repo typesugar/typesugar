@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/validate",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-cost validation and schema macros for typesugar",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {

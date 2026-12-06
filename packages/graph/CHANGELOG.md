@@ -1,5 +1,18 @@
 # @typesugar/graph
 
+## 0.1.3
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [4226c9b]
+- Updated dependencies [56218cb]
+  - @typesugar/core@0.3.0
+  - @typesugar/std@0.2.1
+  - @typesugar/collections@0.1.3
+
 ## 0.1.2
 
 ### Patch Changes
