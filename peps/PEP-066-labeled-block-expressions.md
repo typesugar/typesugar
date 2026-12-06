@@ -189,7 +189,52 @@ updated with the new positions, and the "Patching a real, human-authored file" s
 `CLAUDE.md` gains an entry for it, since it rewrites user text before parsing. Everything
 after the reparse (slot filling, collapse) stays AST-based.
 
-### 6. Docs
+### 6. Labels are imported names (D4, decided)
+
+Dean (2026-12-06): a label is a name the file imports, like any other macro, and the file
+may rename it. No central label table decides what `foo:` means.
+
+Today the registry maps each label to one macro for the whole build
+(`packages/core/src/registry.ts`, "labels are globally unique"): a second package
+registering the same label throws when both load, even if no file uses both, and PEP-052's
+`@syntax-labels` marker activates a package's labels under fixed names. Trigger labels
+(`requires:`/`ensures:`) take the first registered macro instead of throwing, and
+continuation labels are not checked against main labels at all. With third-party
+expression labels (§1), generic names (`sum:`, `query:`, `html:`) would collide across
+packages.
+
+The design:
+
+- **A label macro is a module export.** The package exports it under its label as the
+  export name (`export { letYield as let }`; an export name may be any identifier name,
+  reserved words included). The registry keys it by (module, export name), as PEP-060 does
+  for every other macro.
+- **The binding name is the label.** `import { sum as total } from "pkg"` makes `total:`
+  the label in that file. The transformer resolves a label by looking up the file's import
+  binding of that name, then its symbol, then the module export, never by label text.
+- **A side-effect import activates the package's labels under their export names.**
+  `import "@typesugar/std/syntax/do"` keeps working and means "import all of this module's
+  labels as themselves". It is also the only way to get a label whose name is a reserved
+  word: `import { let }` is a syntax error in a module, but `import { let as doLet }` is
+  fine.
+- **Conflicts are per file.** Two named imports of one name are already a TypeScript error
+  (duplicate identifier). A named import beats a side-effect activation of the same label.
+  Two side-effect imports that both provide the same label are an error in that file,
+  naming both modules. Nothing is checked across files.
+- **Continuation labels** (`yield:`, `pure:`) belong to the main macro and are not imported
+  separately. In a file, a continuation label that equals another activated macro's main
+  label is an error.
+- **Label-only imports.** A binding used only as a label looks unused to TypeScript:
+  `typesugar check` suppresses TS6133 for it, the import is elided as any macro import is,
+  and go-to-definition on the label goes to the import.
+- **Same rule for every label kind:** do-notation, `match: switch` (PEP-065) and the
+  contract trigger labels.
+
+Open sub-question for Dean: whether a side-effect import should keep activating every label
+in the module (the convenience above), or whether labels should need named imports only, as
+the strictest reading of "import what you need" would require.
+
+### 7. Docs
 
 - `docs/macro-triggers.md` §6: `expandExpression`, the positions table, the escape hatch, the
   ts-patch limit, and a worked third-party example.
@@ -209,31 +254,38 @@ after the reparse (slot filling, collapse) stays AST-based.
 
 ## Waves
 
-| Wave | Content                                                                                                                                                                                                                                                             | Behaviour change                                                                                      |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| 1    | `expandExpression`; slot filling moved into transformer-core; registry-driven label sets and gate; `__labelvalue_N`; do-notation migrated; dead wrapper-block path removed; a test-only third-party label macro (`sum: { … }`) covering the four existing positions | None for do-notation (same output on every existing test); third-party macros gain the four positions |
-| 2    | The in-place arrow wrapper and its collapse; position detection by parent kind; `async` wrapper (per D2); jump and `yield` errors; `enclosingFunction` and the parent-walk audit                                                                                    | New positions for every expression-producing label                                                    |
-| 3    | Docs sweep (§6), playground example, D3 outcome                                                                                                                                                                                                                     | Docs only, plus D3                                                                                    |
+| Wave | Content                                                                                                                                                                                                                                                                                                                                                              | Behaviour change                                                                                       |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 0    | Labels resolved through imports (§6): registry keyed by (module, export name); label lookup via the file's import binding; renaming; side-effect import activates export names; per-file conflict errors; continuation vs main label check; TS6133 suppression and elision for label-only imports; std, PEP-065 and contract labels exported under their label names | Renaming becomes possible; build-wide label conflicts become per-file errors; existing files unchanged |
+| 1    | `expandExpression`; slot filling moved into transformer-core; registry-driven label sets and gate; `__labelvalue_N`; do-notation migrated; dead wrapper-block path removed; a test-only third-party label macro (`sum: { … }`) covering the four existing positions                                                                                                  | None for do-notation (same output on every existing test); third-party macros gain the four positions  |
+| 2    | The in-place arrow wrapper and its collapse; position detection by parent kind; `async` wrapper (per D2); jump and `yield` errors; `enclosingFunction` and the parent-walk audit                                                                                                                                                                                     | New positions for every expression-producing label                                                     |
+| 3    | Docs sweep (§6), playground example, D3 outcome                                                                                                                                                                                                                                                                                                                      | Docs only, plus D3                                                                                     |
 
-Tests per wave: the do-notation suites unchanged and green; for the test macro, each row of
+Tests per wave: the do-notation suites unchanged and green; the same label used twice in one
+scope (siblings, statement and `const` positions), nested through a function, and nested
+directly (`y << (let: {…} yield: …)` inside a `let:`, legal once Wave 2 wraps it); two
+packages providing the same label, renamed apart in one file and conflicting in another; for the test macro, each row of
 the positions table in both columns (rewritten, and left alone); evaluation order
 (`f(log(1), sum: {…})` logs before the block runs); `this` and `arguments` inside a wrapped
 block; source maps and diagnostic positions in a wrapped block (an error inside it lands on
 the user's line); TS9224 when the label is not activated; the CLI (`build`, `check`,
 `watch`, `expand`), the unplugin and the language service all running the same rewrite.
 
-## Decisions (open)
+## Decisions
 
-- **D1. Failure contract for `expandExpression`.** (a) throw, and the transformer reports
+- **D1 (open). Failure contract for `expandExpression`.** (a) throw, and the transformer reports
   and leaves the source unchanged; (b) return `undefined`. Recommend (b): it keeps exceptions for bugs, and
   the transformer can tell "reported and declined" from "crashed".
-- **D2. `await` in wrapped positions.** (a) emit an `async` wrapper when the block contains
+- **D2 (open). `await` in wrapped positions.** (a) emit an `async` wrapper when the block contains
   `await`; (b) reject it with the jump error. Recommend (a): the wrapper never reaches the
   output, so the only cost is the token scan, and `await` inside a `let:` is common.
-- **D3. The `const x = let;` merges for ts-patch.** (a) keep them, frozen, for `let`/`seq`;
+- **D3 (open). The `const x = let;` merges for ts-patch.** (a) keep them, frozen, for `let`/`seq`;
   (b) remove them and emit an error under ts-patch pointing at `typesugar build`. Recommend
   (a) for now: removing them breaks code that works today, and they cost nothing while
   frozen.
+- **D4 (decided 2026-12-06). Labels are imported names**, renameable per file; no
+  build-wide label table (§6). Open within it: whether side-effect imports keep activating
+  every label in the module.
 
 ## Risks
 
@@ -244,7 +296,10 @@ the user's line); TS9224 when the label is not activated; the CLI (`build`, `che
   rewritten. The test macro's suite covers every row of the "not rewritten" column.
 - **Wrapper left in output.** If expansion fails, the wrapper and an undeclared tag remain.
   The macro's error is already reported; the transformer additionally refuses to emit a file
-  with an unfilled tag (hard error naming the label), so a broken build fails loudly.
+  with an unfilled tag (hard error naming the label), so a broken build fails loudly. This
+  already happens today: on `main` (2026-12-06), a `let:` block written directly as a
+  statement inside another `let:` is reported, but the output keeps the outer block and
+  `const r = __letyield_0;` with the tag never declared.
 - **Checker on the intermediate program.** The wrapped block is type-checked before
   expansion inside an arrow the user did not write. Inference of the block's binds should be
   unaffected (the arrow is transparent for everything but `await`/`yield`, handled above),
