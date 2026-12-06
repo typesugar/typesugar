@@ -25,14 +25,10 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import {
-  clearTypeRewrites,
-  registerTypeRewrite,
-  standaloneExtensionRegistry,
-} from "@typesugar/core";
+import { standaloneExtensionRegistry } from "@typesugar/core";
 
 import { transformCode } from "../src/transform.js";
-import { discoverOpaqueTypesFromImports, resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
+import { provideTypeRewrite, type TestTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -103,15 +99,12 @@ function makeProject(files: Record<string, string>): Project {
 function transformFile(project: Project, name: string): string {
   const fileName = project.file(name);
   const sf = project.program.getSourceFile(fileName)!;
-  discoverOpaqueTypesFromImports(sf, project.program);
   const result = transformCode(sf.text, { program: project.program, fileName });
   return result.code;
 }
 
 /** Transform files in the given order; returns output keyed by file name. */
 function transformInOrder(project: Project, order: string[]): Record<string, string> {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
   const out: Record<string, string> = {};
   for (const name of order) out[name] = transformFile(project, name);
@@ -132,14 +125,10 @@ function execute(code: string): Record<string, unknown> {
 }
 
 beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 
@@ -268,7 +257,7 @@ describe("opaque method inlining keeps call semantics (finding #42)", () => {
         "export const callsAfter = calls;",
       ].join("\n"),
     });
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "fakefp",
       declarationFile: project.file("node_modules/fakefp/index.d.ts"),
@@ -276,7 +265,7 @@ describe("opaque method inlining keeps call semantics (finding #42)", () => {
       methods: new Map([["map", "map"]]),
       methodInlines: new Map([["map", { kind: "null-check-apply" }]]),
       transparent: false,
-    } as Parameters<typeof registerTypeRewrite>[0]);
+    } as TestTypeRewrite);
   });
   afterEach(() => project.cleanup());
 

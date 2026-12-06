@@ -119,13 +119,7 @@ export {
   extractTypeInfo,
 } from "./macro-helpers.js";
 
-// Consumer-side @opaque type discovery from published .d.ts files (PEP-056
-// Wave 3, moved from @typesugar/transformer — it only ever needed ts.Program
-// + injectable file access, no genuine Node dependency).
-export {
-  discoverOpaqueTypesFromImports,
-  resetDtsDiscovery,
-  type DtsFileAccess,
-} from "./dts-opaque-discovery.js";
-// The same for @opaque types declared in the program's own source files.
-export { registerProgramOpaqueTypes } from "./project-opaque-discovery.js";
+// The built-in type-rewrite providers (@opaque in source and published .d.ts,
+// @adt) for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
+// is found from its declaration, not its name).
+export { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";

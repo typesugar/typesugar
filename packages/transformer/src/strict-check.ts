@@ -29,7 +29,7 @@ import {
   opaqueTypesAsUnderlying,
   type RawSourceMap,
 } from "@typesugar/core";
-import { decodeSourceMap } from "@typesugar/transformer-core";
+import { decodeSourceMap, ensureTypeRewriteProviders } from "@typesugar/transformer-core";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 
@@ -95,6 +95,7 @@ export function typecheckExpandedProgram(params: {
   }
 
   if (getDiagnosticSuppressionRules().length === 0) return diagnostics;
+  ensureTypeRewriteProviders();
   try {
     return filterDiagnostics(
       diagnostics,

@@ -16,8 +16,6 @@ import {
   clearDiagnosticSuppressionRules,
   registerDiagnosticSuppressionRule,
   filterDiagnostics,
-  registerTypeRewrite,
-  clearTypeRewrites,
   type DiagnosticSuppressionRule,
 } from "@typesugar/core";
 import {
@@ -25,6 +23,7 @@ import {
   createOperatorOverloadRule,
   createTypeRewriteAssignmentRule,
 } from "@typesugar/macros";
+import { provideTypeRewrite } from "./helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -103,7 +102,6 @@ function lineOf(d: ts.Diagnostic): string {
 
 afterEach(() => {
   clearDiagnosticSuppressionRules();
-  clearTypeRewrites();
 });
 
 // ---------------------------------------------------------------------------
@@ -295,10 +293,8 @@ export const x = m(1).case(n).then(n + 1).else(0);
 // ---------------------------------------------------------------------------
 
 describe("TypeRewriteAssignment — type params by name and symbol scope (deep-review macros-other #18)", () => {
-  beforeEach(() => clearTypeRewrites());
-
   it("substitutes the declaration's own type-parameter name (Option<A> = A | null)", () => {
-    registerTypeRewrite({ typeName: "Option", underlyingTypeText: "A | null" });
+    provideTypeRewrite({ typeName: "Option", underlyingTypeText: "A | null" });
     const { raw, kept } = runRule(
       createTypeRewriteAssignmentRule(),
       {
@@ -322,7 +318,7 @@ export const b: Box<number> = n;
   });
 
   it("substitutes several parameters by name, not position", () => {
-    registerTypeRewrite({ typeName: "Pair", underlyingTypeText: "[A, B]" });
+    provideTypeRewrite({ typeName: "Pair", underlyingTypeText: "[A, B]" });
     const { raw, kept } = runRule(
       createTypeRewriteAssignmentRule(),
       {
@@ -341,7 +337,7 @@ export const p2: Pair<string, number> = swapped;
   });
 
   it("does not apply an entry declared in another file to a same-named local type", () => {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       underlyingTypeText: "A | null",
       declarationFile: "/node_modules/@typesugar/fp/dist/data/option.d.ts",
@@ -362,7 +358,7 @@ export const o: Option<number> = n;
   });
 
   it("applies an entry to the type declared in its declarationFile", () => {
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       underlyingTypeText: "A | null",
       declarationFile: "/lib/option.ts",

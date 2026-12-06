@@ -18,8 +18,6 @@ import {
   clearDiagnosticSuppressionAuditLog,
   registerStandaloneExtensionEntry,
   standaloneExtensionRegistry,
-  registerTypeRewrite,
-  clearTypeRewrites,
   globalRegistry,
   defineAttributeMacro,
 } from "@typesugar/core";
@@ -30,6 +28,7 @@ import {
   createOperatorOverloadRule,
   createTypeRewriteAssignmentRule,
 } from "@typesugar/macros";
+import { provideTypeRewrite } from "./helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -133,7 +132,6 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
     clearDiagnosticSuppressionAuditLog();
     setDiagnosticSuppressionAuditMode(undefined);
     standaloneExtensionRegistry.length = 0;
-    clearTypeRewrites();
   });
 
   afterEach(() => {
@@ -141,7 +139,6 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
     clearDiagnosticSuppressionAuditLog();
     setDiagnosticSuppressionAuditMode(undefined);
     standaloneExtensionRegistry.length = 0;
-    clearTypeRewrites();
   });
 
   describe("rule registration", () => {
@@ -224,7 +221,7 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
   describe("type rewrite suppression in CLI", () => {
     it("suppresses TS2322 when type rewrite registry entry matches", () => {
       registerDiagnosticSuppressionRule(createTypeRewriteAssignmentRule());
-      registerTypeRewrite({
+      provideTypeRewrite({
         typeName: "Opaque",
         underlyingTypeText: "number",
         matchesUnderlying: (candidate: string) => candidate === "number",

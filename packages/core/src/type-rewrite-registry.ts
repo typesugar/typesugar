@@ -1,32 +1,40 @@
 /**
- * Type Rewrite Registry
+ * Type rewrites: how an `@opaque` / `@adt` type erases at runtime.
  *
- * Maps opaque type names to their underlying representations. Populated by
- * PEP-012's `@opaque` macro at transformer init time; consulted by:
+ * PEP-060 D2 (decided 2026-12-06): a type's rewrite is found from the VALUE'S
+ * TYPE, resolved through the checker to the declaration that made it opaque.
+ * There is no build-wide table keyed by a type name. Instead:
  *
- * - The transformer (for method/constructor/accessor erasure)
- * - PEP-011's TypeRewriteAssignment diagnostic suppression rule (for implicit conversion diagnostics)
- * - The language service plugin (for completions and quick info)
+ * - **Providers** ({@link registerTypeRewriteProvider}) derive an entry from a
+ *   declaration itself: the `@opaque` interface in a project source file, an
+ *   `@adt` type alias, an `@opaque`-tagged type in a published `.d.ts`.
+ *   transformer-core registers the built-in ones (as fallbacks); tests and
+ *   tools may add their own, which take precedence. A provider is a function
+ *   of the declaration, not a name.
+ * - **A per-Program index** ({@link getTypeRewriteForType},
+ *   {@link getTypeRewriteForSymbol}, {@link getProgramTypeRewrites}) is built
+ *   lazily the first time a program is asked, by running the providers over
+ *   the interface and type-alias declarations of the program's files. It is a
+ *   cache keyed by `ts.Program` and then by declaration node, so two packages
+ *   that each declare an `@opaque Option` get two entries that can never be
+ *   confused, and the answer does not depend on which file was transformed
+ *   first.
  *
- * @example
- * ```typescript
- * registerTypeRewrite({
- *   typeName: "Option",
- *   sourceModule: "@typesugar/fp/data/option",
- *   underlyingTypeText: "T | null",
- *   methods: new Map([["map", "map"], ["flatMap", "flatMap"]]),
- *   constructors: new Map([
- *     ["Some", { kind: "identity" }],
- *     ["None", { kind: "constant", value: "null" }],
- *   ]),
- *   accessors: new Map(),
- *   transparent: true,
- * });
- * ```
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): the index is a
+ * scan of the program's declarations as written, bound once per program. That
+ * is safe here because nothing a provider reads is synthesized by a pass: the
+ * `@opaque`/`@adt` tag, the declaration and its companion functions are all in
+ * the source before any pass starts.
  *
- * @see PEP-011 Wave 5 — TypeRewriteAssignment diagnostic suppression rule (renamed by PEP-054)
+ * Consumers: the transformer (method/constructor/accessor erasure), the
+ * TypeRewriteAssignment diagnostic suppression rule, declaration emit's
+ * inferred-type annotations.
+ *
  * @see PEP-012 — Type Macros (@opaque)
+ * @see PEP-060 item 6 / D2 — state and cross-file semantics
  */
+
+import * as ts from "typescript";
 
 // ---------------------------------------------------------------------------
 // Rewrite sub-entry interfaces
@@ -81,14 +89,14 @@ export interface MethodInlinePattern {
 // ---------------------------------------------------------------------------
 
 /**
- * Entry in the type rewrite registry describing how an opaque type
+ * A type rewrite describing how an opaque type
  * maps to its underlying runtime representation, including method,
  * constructor, and accessor erasure rules.
  */
 export interface TypeRewriteEntry {
   /**
-   * The opaque type name as it appears in source code.
-   * For generic types, this is the unparameterized name (e.g., "Option").
+   * The declared type name (unparameterized, e.g. "Option"). For messages
+   * and verbose output only: entries are found by declaration, never by name.
    */
   readonly typeName: string;
 
@@ -123,14 +131,11 @@ export interface TypeRewriteEntry {
    * constructors/functions (a `.ts` source for a same-project `@opaque`/`@adt`,
    * or the `.d.ts` that carries the `@opaque` tag for a library type).
    *
-   * This is the entry's identity: the transformer only erases a constructor
-   * call, constant reference, method call or accessor when the symbol it
-   * resolves to (through import aliases) is declared in this file. Without it,
-   * {@link sourceModule} is used as a best-effort fallback. Bare-name matching
-   * alone rewrote unrelated same-named code (`function Some`, `enum { None }`)
-   * in every file of the process.
+   * Constructor and constant references (`Some(x)`, `None`) are erased only
+   * when the symbol they resolve to (through import aliases) is declared in
+   * this file, and a `transparent` type is left alone inside it.
    */
-  readonly declarationFile?: string;
+  readonly declarationFile: string;
 
   /**
    * Method name → standalone function name that implements it.
@@ -165,207 +170,202 @@ export interface TypeRewriteEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Registry state
+// Providers
 // ---------------------------------------------------------------------------
 
-// Module-level singleton registry. Populated by @opaque macro at transformer init,
-// consulted by diagnostic suppression rules and the transformer during compilation.
-// For test isolation, use clearTypeRewrites() or the test helpers in test-helpers.ts.
-//
-// Several entries may share a type name (two unrelated `Option` types from
-// different modules). They are kept side by side, keyed by declaration
-// identity ({@link entryIdentity}); the name-only lookups below return the
-// most recently registered one for backward compatibility, while the
-// transformer picks among `getAllTypeRewrites()` by resolved declaration.
-const byName = new Map<string, TypeRewriteEntry[]>();
-const byModule = new Map<string, TypeRewriteEntry[]>();
-
-/** Identity of an entry: its declaring file, else its module, else just the name. */
-function entryIdentity(entry: TypeRewriteEntry): string {
-  return entry.declarationFile ?? entry.sourceModule ?? "";
-}
+/** A declaration that can carry a type rewrite. */
+export type TypeRewriteDeclaration = ts.InterfaceDeclaration | ts.TypeAliasDeclaration;
 
 /**
- * Register an opaque type's underlying representation.
- *
- * Called by `@opaque` macro processing (PEP-012) during transformer init.
- * The diagnostic suppression rule consults this registry to decide whether to suppress
- * assignment errors involving the registered type.
- *
- * Re-registering the same type name from the same declaration replaces the
- * earlier entry; the same name from a different declaration is added
- * alongside it (and becomes the one name-only lookups return).
- *
- * @param entry - The type rewrite entry to register
+ * Derives the rewrite a declaration makes, from the declaration itself.
  */
-export function registerTypeRewrite(entry: TypeRewriteEntry): void {
-  const id = entryIdentity(entry);
-  const named = (byName.get(entry.typeName) ?? []).filter((e) => entryIdentity(e) !== id);
-  named.push(entry);
-  byName.set(entry.typeName, named);
+export interface TypeRewriteProvider {
+  /** For diagnostics and verbose output. */
+  readonly name: string;
+  /**
+   * Cheap pre-filter: may `sourceFile` declare anything this provider
+   * derives (e.g. its text contains `@opaque`)? Files for which every
+   * provider answers `false` are not walked. Defaults to `true`.
+   */
+  readonly mayDeclareIn?: (sourceFile: ts.SourceFile, program: ts.Program) => boolean;
+  /**
+   * Consulted only after every non-fallback provider has declined a
+   * declaration. The built-in providers are fallbacks, so a provider a tool
+   * or test registers overrides them for the declarations it answers,
+   * whatever order they were registered in.
+   */
+  readonly fallback?: boolean;
+  /** The entry `declaration` makes, or `undefined` when it makes none. */
+  readonly derive: (
+    declaration: TypeRewriteDeclaration,
+    program: ts.Program
+  ) => TypeRewriteEntry | undefined;
+}
 
-  if (entry.sourceModule) {
-    const list = byModule.get(entry.sourceModule);
-    if (list) {
-      const idx = list.findIndex((e) => e.typeName === entry.typeName && entryIdentity(e) === id);
-      if (idx >= 0) {
-        list[idx] = entry;
-      } else {
-        list.push(entry);
-      }
-    } else {
-      byModule.set(entry.sourceModule, [entry]);
+const providers: TypeRewriteProvider[] = [];
+/** Bumped on every provider change, so a program's index is rebuilt. */
+let providersVersion = 0;
+
+/**
+ * Add a provider. Returns a function that removes it again. Registering the
+ * same provider object twice is a no-op (a module loaded twice).
+ */
+export function registerTypeRewriteProvider(provider: TypeRewriteProvider): () => void {
+  if (!providers.includes(provider)) {
+    providers.push(provider);
+    providersVersion++;
+  }
+  return () => {
+    const i = providers.indexOf(provider);
+    if (i >= 0) {
+      providers.splice(i, 1);
+      providersVersion++;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Per-program index
+// ---------------------------------------------------------------------------
+
+interface ProgramIndex {
+  readonly version: number;
+  /** Declaration node → entry. Identity-keyed: never a name. */
+  readonly byDeclaration: Map<ts.Node, TypeRewriteEntry>;
+  readonly entries: readonly TypeRewriteEntry[];
+  /** Entries declared in each file, for constructor/constant resolution. */
+  readonly byFile: Map<ts.SourceFile, TypeRewriteEntry[]>;
+}
+
+const indexes = new WeakMap<ts.Program, ProgramIndex>();
+
+/** Interfaces and type aliases at top level or inside (nested) namespaces. */
+function candidateDeclarations(
+  statements: readonly ts.Statement[],
+  out: TypeRewriteDeclaration[] = []
+): TypeRewriteDeclaration[] {
+  for (const stmt of statements) {
+    if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
+      out.push(stmt);
+    } else if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
+      candidateDeclarations(stmt.body.statements, out);
     }
   }
+  return out;
 }
 
-function latestByName(typeName: string): TypeRewriteEntry | undefined {
-  const list = byName.get(typeName);
-  return list && list.length > 0 ? list[list.length - 1] : undefined;
-}
-
-/**
- * Look up a type rewrite entry by opaque type name.
- *
- * @param typeName - The opaque type name (unparameterized, e.g., "Option")
- * @returns The registry entry, or `undefined` if not registered
- */
-export function getTypeRewrite(typeName: string): TypeRewriteEntry | undefined {
-  return latestByName(typeName);
-}
-
-/**
- * Check whether a type name is registered in the rewrite registry.
- */
-export function hasTypeRewrite(typeName: string): boolean {
-  return byName.has(typeName);
-}
-
-/**
- * Get all registered type rewrite entries (snapshot).
- */
-export function getAllTypeRewrites(): readonly TypeRewriteEntry[] {
-  return Array.from(byName.values()).flat();
-}
-
-/**
- * Remove all registered type rewrites. Intended for testing only.
- */
-export function clearTypeRewrites(): void {
-  byName.clear();
-  byModule.clear();
-}
-
-/**
- * Try to find a type rewrite entry for a type string.
- *
- * Handles both exact matches and generic type names by stripping
- * type parameters (e.g., "Option<number>" → "Option").
- *
- * @param typeText - The type as rendered by `checker.typeToString()`
- * @returns The matching entry, or `undefined`
- */
-export function findTypeRewrite(typeText: string): TypeRewriteEntry | undefined {
-  const exact = latestByName(typeText);
-  if (exact) return exact;
-
-  // Greedy match is intentional: strips everything from the first '<' to the final '>'
-  // at end of string, correctly handling nested generics (e.g., "Map<string, Option<number>>" → "Map")
-  const stripped = typeText.replace(/<.*>$/, "");
-  if (stripped !== typeText) {
-    const generic = latestByName(stripped);
-    if (generic) return generic;
+function buildIndex(program: ts.Program): ProgramIndex {
+  const byDeclaration = new Map<ts.Node, TypeRewriteEntry>();
+  const byFile = new Map<ts.SourceFile, TypeRewriteEntry[]>();
+  const entries: TypeRewriteEntry[] = [];
+  // Non-fallback providers first, each group in registration order.
+  const active = [...providers.filter((p) => !p.fallback), ...providers.filter((p) => p.fallback)];
+  if (active.length > 0) {
+    for (const sourceFile of program.getSourceFiles()) {
+      const relevant = active.filter((p) => !p.mayDeclareIn || p.mayDeclareIn(sourceFile, program));
+      if (relevant.length === 0) continue;
+      for (const declaration of candidateDeclarations(sourceFile.statements)) {
+        for (const provider of relevant) {
+          let entry: TypeRewriteEntry | undefined;
+          try {
+            entry = provider.derive(declaration, program);
+          } catch (error) {
+            // Degrade visibly (CLAUDE.md): one line, then carry on without it.
+            console.warn(
+              `[typesugar] ${provider.name}: could not derive the rewrite of ` +
+                `'${declaration.name.text}' in ${sourceFile.fileName}: ` +
+                `${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+          if (!entry) continue;
+          byDeclaration.set(declaration, entry);
+          entries.push(entry);
+          const list = byFile.get(sourceFile);
+          if (list) list.push(entry);
+          else byFile.set(sourceFile, [entry]);
+          break;
+        }
+      }
+    }
   }
+  return { version: providersVersion, byDeclaration, byFile, entries };
+}
 
+function indexFor(program: ts.Program): ProgramIndex {
+  let index = indexes.get(program);
+  if (!index || index.version !== providersVersion) {
+    index = buildIndex(program);
+    indexes.set(program, index);
+  }
+  return index;
+}
+
+/**
+ * Every rewrite `program`'s declarations make. For cheap pre-filters only
+ * (is there any? does any have a constructor or accessor of this name?):
+ * which entry applies to a value is decided by {@link getTypeRewriteForType}.
+ */
+export function getProgramTypeRewrites(program: ts.Program): readonly TypeRewriteEntry[] {
+  return indexFor(program).entries;
+}
+
+/** The rewrites declared in `sourceFile` (a file of `program`). */
+export function getTypeRewritesDeclaredIn(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+): readonly TypeRewriteEntry[] {
+  return indexFor(program).byFile.get(sourceFile) ?? [];
+}
+
+/** The rewrite `declaration` makes, if any. */
+export function getTypeRewriteForDeclaration(
+  program: ts.Program,
+  declaration: ts.Node
+): TypeRewriteEntry | undefined {
+  return indexFor(program).byDeclaration.get(declaration);
+}
+
+/**
+ * The rewrite of the type `symbol` names, by declaration identity: the symbol
+ * is followed through import aliases, then each of its declarations is looked
+ * up in the index. A same-named symbol declared elsewhere never matches.
+ */
+export function getTypeRewriteForSymbol(
+  program: ts.Program,
+  symbol: ts.Symbol
+): TypeRewriteEntry | undefined {
+  const index = indexFor(program);
+  if (index.entries.length === 0) return undefined;
+  let target = symbol;
+  if (target.flags & ts.SymbolFlags.Alias) {
+    try {
+      target = program.getTypeChecker().getAliasedSymbol(target) ?? target;
+    } catch {
+      // An unresolvable alias names no declaration we index.
+    }
+  }
+  for (const declaration of target.declarations ?? []) {
+    const entry = index.byDeclaration.get(declaration);
+    if (entry) return entry;
+  }
   return undefined;
 }
 
 /**
- * Look up all type rewrite entries originating from a given source module.
- *
- * @param sourceModule - The module specifier (e.g., "@typesugar/fp/data/option")
- * @returns Matching entries (snapshot), or an empty array
+ * The rewrite of `type`: its alias symbol first (`type Opt<A> = ...` tagged
+ * `@opaque`/`@adt`), then its own symbol (an `@opaque interface`). An alias
+ * of an opaque type (`type MyOpt<A> = Option<A>`) is not itself tagged, so it
+ * falls through to the interface it resolves to.
  */
-export function getTypeRewritesByModule(sourceModule: string): readonly TypeRewriteEntry[] {
-  return byModule.get(sourceModule) ?? [];
-}
-
-/**
- * Find a type rewrite entry whose {@link TypeRewriteEntry.typeName} matches
- * the name of a TypeScript `ts.Symbol`.
- *
- * This is a convenience for transformer code that already has a resolved
- * symbol and needs to check the registry without calling `typeToString`.
- *
- * @param symbolName - The symbol's `getName()` result
- * @returns The matching entry, or `undefined`
- */
-export function getTypeRewriteBySymbol(symbolName: string): TypeRewriteEntry | undefined {
-  return latestByName(symbolName);
-}
-
-// ---------------------------------------------------------------------------
-// File/module membership
-// ---------------------------------------------------------------------------
-
-function normalizeSlashes(p: string): string {
-  return p.replace(/\\/g, "/");
-}
-
-/** Strip a TS/JS (including `.d.ts`) extension from a normalized path. */
-function stripScriptExtension(p: string): string {
-  return p.replace(/\.d\.[cm]?ts$/, "").replace(/\.[cm]?[jt]sx?$/, "");
-}
-
-/** Absolute path (Unix `/...` or Windows `C:/...` / `C:\...`). Browser-safe. */
-function isAbsolutePath(p: string): boolean {
-  return p.startsWith("/") || /^[A-Za-z]:[/\\]/.test(p);
-}
-
-/** Directories a package's published/sources files usually live under. */
-const PACKAGE_CODE_DIRS = ["src", "dist", "lib", "build", "esm", "cjs"];
-
-/**
- * Is `fileName` (where a resolved symbol is declared) the file/module that
- * `entry` describes?
- *
- * Uses {@link TypeRewriteEntry.declarationFile} when present (exact). Otherwise
- * falls back to `sourceModule`, compared as a MODULE, never by bare name:
- *
- * - an absolute path compares exactly;
- * - a package subpath `@scope/pkg/sub` (what `@opaque`/`@adt` derive from
- *   `.../packages/<pkg>/src/<sub>.ts`) matches `<pkg>/<dir>/<sub>` or
- *   `@scope/pkg/<dir>/<sub>` for a usual code dir (src, dist, ...) -- i.e. the
- *   package's source or its published `.d.ts`;
- * - anything else (including a relative "./lib.js") matches as a path suffix
- *   (the legacy transformer-core `isWithinSourceModule` rule).
- */
-export function typeRewriteEntryCoversFile(fileName: string, entry: TypeRewriteEntry): boolean {
-  const file = stripScriptExtension(normalizeSlashes(fileName));
-  if (entry.declarationFile) {
-    return stripScriptExtension(normalizeSlashes(entry.declarationFile)) === file;
+export function getTypeRewriteForType(
+  program: ts.Program,
+  type: ts.Type
+): { entry: TypeRewriteEntry; symbol: ts.Symbol } | undefined {
+  if (indexFor(program).entries.length === 0) return undefined;
+  for (const symbol of [type.aliasSymbol, type.getSymbol()]) {
+    if (!symbol) continue;
+    const entry = getTypeRewriteForSymbol(program, symbol);
+    if (entry) return { entry, symbol };
   }
-  if (!entry.sourceModule) return false;
-  const mod = normalizeSlashes(entry.sourceModule);
-  if (isAbsolutePath(mod)) return stripScriptExtension(mod) === file;
-
-  const sub = /^((?:@[^/]+\/)?([^/.][^/]*))\/(.+)$/.exec(mod);
-  if (sub) {
-    const [, fullPkg, pkgDir, rest] = sub;
-    const subPath = stripScriptExtension(rest);
-    for (const root of new Set([pkgDir, fullPkg])) {
-      for (const dir of PACKAGE_CODE_DIRS) {
-        const tail = `/${root}/${dir}/${subPath}`;
-        if (file.endsWith(tail) || file.endsWith(`${tail}/index`)) return true;
-      }
-    }
-  }
-
-  // A relative specifier ("./lib.js") can only be compared as a path suffix.
-  const modulePath = stripScriptExtension(mod.replace(/^@/, "").replace(/^(\.\.?\/)+/, ""));
-  return (
-    file === modulePath ||
-    file.endsWith("/" + modulePath) ||
-    file.endsWith("/" + modulePath + "/index")
-  );
+  return undefined;
 }

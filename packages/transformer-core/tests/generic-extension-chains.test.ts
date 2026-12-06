@@ -20,11 +20,10 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { clearTypeRewrites, standaloneExtensionRegistry } from "@typesugar/core";
+import { standaloneExtensionRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
-import { resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 function transform(main: string): TransformCodeResult {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "generic-ext-chains-")));
@@ -142,14 +141,10 @@ const PRELUDE = [
 ].join("\n");
 
 beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
   standaloneExtensionRegistry.length = 0;
 });
 

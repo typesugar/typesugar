@@ -3,7 +3,12 @@ import * as ts from "typescript";
 import * as path from "path";
 import { transformCode, type TransformDiagnostic } from "@typesugar/transformer";
 import { AMBIENT_DECLARATIONS } from "./playground-declarations.js";
-import { registerTypeRewrite, globalRegistry, type MethodInlinePattern } from "@typesugar/core";
+import {
+  registerTypeRewriteProvider,
+  globalRegistry,
+  type ConstructorRewrite,
+  type MethodInlinePattern,
+} from "@typesugar/core";
 import { setComptimeEvaluationEnabled } from "@typesugar/macros";
 
 // Force-load ALL macro packages that register via side effects. Import each
@@ -119,12 +124,14 @@ const EXPECTED_MACROS: ReadonlyArray<{ name: string; from: string }> = [
 const AMBIENT_FILE = path.resolve("__playground_ambient__.d.ts");
 
 // ---------------------------------------------------------------------------
-// Pre-populate the type rewrite registry for @opaque types.
+// The playground's rewrite for @typesugar/fp's Option.
 //
-// The @opaque macro normally fires when compiling @typesugar/fp's source,
-// but in single-file playground compilation those sources are never compiled.
-// We register the entries manually so the transformer can erase constructors
-// and rewrite dot-syntax method calls to standalone functions.
+// The built-in .d.ts provider would derive Option's methods and constructors
+// from fp's declaration file. The playground adds zero-cost inline patterns
+// and the lower-case constructors on top, so it provides its own entry for
+// THAT declaration: fp's `Option` in its data/option module (identified by
+// the declaring file, never by the bare type name; PEP-060 D2). A custom
+// provider takes precedence over the built-in ones.
 // ---------------------------------------------------------------------------
 
 function methodMap(names: string[]): ReadonlyMap<string, string> {
@@ -145,7 +152,9 @@ const OPTION_INLINES: ReadonlyMap<string, MethodInlinePattern> = new Map<
   ["fold", { kind: "fold" }],
 ]);
 
-registerTypeRewrite({
+const FP_OPTION_FILE = /[\\/]fp[\\/](?:dist|src)[\\/]data[\\/]option\.(?:d\.)?[cm]?ts$/;
+
+const optionRewrite = {
   typeName: "Option",
   underlyingTypeText: "A | null",
   sourceModule: "@typesugar/fp/data/option",
@@ -177,8 +186,19 @@ registerTypeRewrite({
     ["some", { kind: "identity" }],
     ["none", { kind: "constant", value: "null" }],
     ["fromNullable", { kind: "identity" }],
-  ]),
+  ]) as ReadonlyMap<string, ConstructorRewrite>,
   transparent: true,
+};
+
+registerTypeRewriteProvider({
+  name: "playground @typesugar/fp Option",
+  derive(declaration) {
+    if (declaration.name.text !== "Option") return undefined;
+    const fileName = declaration.getSourceFile().fileName;
+    return FP_OPTION_FILE.test(fileName)
+      ? { ...optionRewrite, declarationFile: fileName }
+      : undefined;
+  },
 });
 
 // ---------------------------------------------------------------------------

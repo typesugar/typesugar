@@ -19,7 +19,6 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
-  clearTypeRewrites,
   standaloneExtensionRegistry,
   scanImportsForScope,
   globalResolutionScope,
@@ -171,13 +170,11 @@ function printCall(e: ts.Expression): string {
 }
 
 beforeEach(() => {
-  clearTypeRewrites();
   standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  clearTypeRewrites();
   standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });

@@ -17,7 +17,6 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
-  clearTypeRewrites,
   standaloneExtensionRegistry,
   scanImportsForScope,
   globalResolutionScope,
@@ -161,13 +160,11 @@ function registerSynthesizedPointEq(ctx: ReturnType<typeof createMacroContext>, 
 // ---------------------------------------------------------------------------
 
 beforeEach(() => {
-  clearTypeRewrites();
   standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  clearTypeRewrites();
   standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });

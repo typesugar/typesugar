@@ -16,13 +16,12 @@ import {
   filterDiagnostics,
   registerStandaloneExtensionEntry,
   standaloneExtensionRegistry,
-  registerTypeRewrite,
-  clearTypeRewrites,
 } from "@typesugar/core";
 import {
   registerAllDiagnosticSuppressionRules,
   ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES,
 } from "@typesugar/macros";
+import { provideTypeRewrite } from "./helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -92,7 +91,6 @@ function diagnosticCodes(diagnostics: readonly ts.Diagnostic[]): number[] {
 describe("Diagnostic Parity — unified diagnostic suppression pipeline", () => {
   beforeEach(() => {
     clearDiagnosticSuppressionRules();
-    clearTypeRewrites();
     standaloneExtensionRegistry.length = 0;
   });
 
@@ -197,7 +195,7 @@ const n: number = id;
     registerAllDiagnosticSuppressionRules();
 
     // Register a type rewrite for EmailAddress → string
-    registerTypeRewrite("EmailAddress", {
+    provideTypeRewrite("EmailAddress", {
       typeName: "EmailAddress",
       underlyingType: "string",
       constructors: [],

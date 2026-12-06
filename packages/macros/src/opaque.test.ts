@@ -9,13 +9,13 @@
  * - TypeRewriteEntry registration
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
-import { clearTypeRewrites, getTypeRewrite, type TypeRewriteEntry } from "@typesugar/core";
-import { opaqueAttribute, resolveSourceModule } from "./opaque.js";
+import { type TypeRewriteEntry } from "@typesugar/core";
+import { opaqueAttribute, deriveOpaqueInterfaceRewrite, resolveSourceModule } from "./opaque.js";
 import { createMacroContext } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
@@ -106,7 +106,7 @@ function runOpaqueMacro(source: string): TypeRewriteEntry | undefined {
       const dummyDecorator = ts.factory.createDecorator(ts.factory.createIdentifier("opaque"));
 
       opaqueAttribute.expand(ctx, dummyDecorator, targetInterface!, []);
-      result = getTypeRewrite(targetInterface!.name.text);
+      result = deriveOpaqueInterfaceRewrite(targetInterface!, sourceFile, program.getTypeChecker());
 
       return (sf) => sf;
     };
@@ -213,10 +213,6 @@ export interface Meters {
 // ---------------------------------------------------------------------------
 
 describe("@opaque macro — registry population", () => {
-  beforeEach(() => {
-    clearTypeRewrites();
-  });
-
   it("registers a TypeRewriteEntry for Option<A>", () => {
     const source = `
 /** @opaque A | null */
@@ -593,7 +589,6 @@ export function ${name}(n: number): Wrap {
   return n as unknown as Wrap;
 }
 `;
-      clearTypeRewrites();
       const entry = runOpaqueMacro(source);
       expect(entry!.constructors?.has(name)).toBe(true);
     }
@@ -609,7 +604,6 @@ export interface Wrap {
 
 export const ${name}: Wrap = 0 as unknown as Wrap;
 `;
-      clearTypeRewrites();
       const entry = runOpaqueMacro(source);
       expect(entry!.constructors?.has(name)).toBeFalsy();
     }

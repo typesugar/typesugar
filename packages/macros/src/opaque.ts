@@ -15,7 +15,8 @@
  * 1. Parses the underlying type from the tag argument
  * 2. Scans the interface for method signatures
  * 3. Finds companion standalone functions in the same source file
- * 4. Registers a {@link TypeRewriteEntry} with methods, constructors, accessors
+ * 4. Derives a {@link TypeRewriteEntry} with methods, constructors, accessors
+ *    (see {@link deriveOpaqueInterfaceRewrite})
  *
  * @see PEP-012 — Type Macros
  * @see PEP-011 — SFINAE Diagnostic Resolution (the mechanism it describes is
@@ -32,7 +33,6 @@ import {
   isJSDocTagAtLineStart,
 } from "@typesugar/core";
 import {
-  registerTypeRewrite,
   type TypeRewriteEntry,
   type ConstructorRewrite,
   type AccessorRewrite,
@@ -109,18 +109,26 @@ function isConstructorLike(name: string): boolean {
 }
 
 /**
- * Determine if an exported variable is a constant constructor (like `None`).
- *
- * Checks whether the variable's type references the opaque interface name.
+ * Does `type` name the opaque declaration `typeSymbol` -- itself, or as a
+ * member of a union (`Option<A> | undefined`)? Compared by symbol identity
+ * (CLAUDE.md "Deciding what a type is"), not by the printed type text, so a
+ * same-named type from another module never counts.
+ */
+function typeIsOpaqueType(type: ts.Type, typeSymbol: ts.Symbol): boolean {
+  if (type.aliasSymbol === typeSymbol || type.getSymbol() === typeSymbol) return true;
+  return type.isUnion() && type.types.some((t) => typeIsOpaqueType(t, typeSymbol));
+}
+
+/**
+ * Determine if an exported variable is a constant constructor (like `None`):
+ * its type is the opaque type.
  */
 function isConstantForType(
   checker: ts.TypeChecker,
   decl: ts.VariableDeclaration,
-  typeName: string
+  typeSymbol: ts.Symbol
 ): boolean {
-  const type = checker.getTypeAtLocation(decl);
-  const typeStr = checker.typeToString(type);
-  return typeStr.includes(typeName);
+  return typeIsOpaqueType(checker.getTypeAtLocation(decl), typeSymbol);
 }
 
 /**
@@ -130,7 +138,7 @@ function isConstantForType(
 function findConstantConstructors(
   sourceFile: ts.SourceFile,
   checker: ts.TypeChecker,
-  typeName: string,
+  typeSymbol: ts.Symbol,
   methodNames: Set<string>
 ): Map<string, ConstructorRewrite> {
   const constructors = new Map<string, ConstructorRewrite>();
@@ -146,7 +154,7 @@ function findConstantConstructors(
 
       if (methodNames.has(name)) continue;
       if (!isConstructorLike(name)) continue;
-      if (!isConstantForType(checker, decl, typeName)) continue;
+      if (!isConstantForType(checker, decl, typeSymbol)) continue;
 
       if (isConst && decl.initializer) {
         const initText = decl.initializer.getText();
@@ -191,7 +199,7 @@ function extractConstantValue(expr: ts.Expression): string {
 function findFunctionConstructors(
   sourceFile: ts.SourceFile,
   checker: ts.TypeChecker,
-  typeName: string,
+  typeSymbol: ts.Symbol,
   methodNames: Set<string>
 ): Map<string, ConstructorRewrite> {
   const constructors = new Map<string, ConstructorRewrite>();
@@ -206,10 +214,7 @@ function findFunctionConstructors(
     const sig = checker.getSignatureFromDeclaration(stmt);
     if (!sig) continue;
 
-    const returnType = checker.getReturnTypeOfSignature(sig);
-    const returnTypeStr = checker.typeToString(returnType);
-
-    if (returnTypeStr.includes(typeName)) {
+    if (typeIsOpaqueType(checker.getReturnTypeOfSignature(sig), typeSymbol)) {
       constructors.set(name, { kind: "identity" });
     }
   }
@@ -272,8 +277,10 @@ export function resolveSourceModule(sourceFile: ts.SourceFile): string {
  * export interface Option<A> { ... }
  * ```
  *
- * Registers a {@link TypeRewriteEntry} mapping interface methods to
- * companion standalone functions in the same file.
+ * The macro itself only validates the declaration: the rewrite it makes is
+ * derived from the declaration by {@link deriveOpaqueInterfaceRewrite}, which
+ * the per-program type-rewrite index (`@typesugar/core`) calls when any file
+ * meets a value of this type, whichever file is transformed first.
  */
 export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
   name: "opaque",
@@ -292,40 +299,45 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
       ctx.reportError(target, "@opaque can only be applied to interface declarations");
       return target;
     }
-    const error = registerOpaqueInterface(target, ctx.sourceFile, ctx.typeChecker);
-    if (error) ctx.reportError(target, error);
+    if (!extractOpaqueTag(target)) {
+      ctx.reportError(target, missingUnderlyingMessage(target.name.text));
+    }
 
     // The interface declaration is returned unchanged — @opaque is metadata-only
     return target;
   },
 });
 
+function missingUnderlyingMessage(typeName: string): string {
+  return (
+    `@opaque interface '${typeName}' is missing the underlying type in its JSDoc. ` +
+    `Use: /** @opaque <underlying-type> */`
+  );
+}
+
 /**
- * Register the {@link TypeRewriteEntry} an `@opaque` interface declares: its
- * methods mapped to the companion standalone functions exported from
- * `sourceFile` (the declaring file), its constructors and accessors. What the
- * `@opaque` attribute macro does when the declaring file is transformed, and
- * what `registerProgramOpaqueTypes` (transformer-core) does for every
- * `@opaque` interface of a program before any file is, so that a consumer's
- * erasure doesn't depend on which file is transformed first.
+ * The {@link TypeRewriteEntry} an `@opaque` interface declares: its methods
+ * mapped to the companion standalone functions exported from `sourceFile`
+ * (the declaring file), its constructors and accessors. Derived from the
+ * declaration alone, so the answer is the same whichever file asks first.
  *
- * @returns an error message when the tag has no underlying type, else undefined.
+ * @returns `undefined` when the tag has no underlying type (the macro reports
+ *   that when the declaring file is transformed).
  */
-export function registerOpaqueInterface(
+export function deriveOpaqueInterfaceRewrite(
   target: ts.InterfaceDeclaration,
   sourceFile: ts.SourceFile,
   checker: ts.TypeChecker
-): string | undefined {
+): TypeRewriteEntry | undefined {
   const typeName = target.name.text;
 
   // 1. Parse @opaque tag from JSDoc
   const underlyingTypeText = extractOpaqueTag(target);
-  if (!underlyingTypeText) {
-    return (
-      `@opaque interface '${typeName}' is missing the underlying type in its JSDoc. ` +
-      `Use: /** @opaque <underlying-type> */`
-    );
-  }
+  if (!underlyingTypeText) return undefined;
+
+  // The interface's own symbol: companions are recognised by identity.
+  const typeSymbol = checker.getSymbolAtLocation(target.name);
+  if (!typeSymbol) return undefined;
 
   // 2. Collect method signatures from the interface
   const methodNames = collectInterfaceMethods(target);
@@ -343,8 +355,13 @@ export function registerOpaqueInterface(
   }
 
   // 5. Find constructors (PascalCase functions/constants that return the type)
-  const fnConstructors = findFunctionConstructors(sourceFile, checker, typeName, methodNameSet);
-  const constConstructors = findConstantConstructors(sourceFile, checker, typeName, methodNameSet);
+  const fnConstructors = findFunctionConstructors(sourceFile, checker, typeSymbol, methodNameSet);
+  const constConstructors = findConstantConstructors(
+    sourceFile,
+    checker,
+    typeSymbol,
+    methodNameSet
+  );
   const constructors = new Map<string, ConstructorRewrite>([
     ...fnConstructors,
     ...constConstructors,
@@ -353,22 +370,16 @@ export function registerOpaqueInterface(
   // 6. Collect accessor rewrites from property signatures
   const accessors = collectInterfaceAccessors(target);
 
-  // 7. Register the TypeRewriteEntry
-  const entry: TypeRewriteEntry = {
+  return {
     typeName,
     underlyingTypeText,
     sourceModule: resolveSourceModule(sourceFile),
-    // Exact declaring file: lets the erasure pass match references by
-    // resolved symbol instead of bare name (deep review #3).
     declarationFile: sourceFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,
     accessors: accessors.size > 0 ? accessors : undefined,
     transparent: true,
   };
-
-  registerTypeRewrite(entry);
-  return undefined;
 }
 
 // ============================================================================

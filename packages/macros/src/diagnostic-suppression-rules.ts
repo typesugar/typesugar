@@ -25,8 +25,7 @@ import type {
 } from "@typesugar/core";
 import {
   findStandaloneExtensions,
-  getAllTypeRewrites,
-  typeRewriteEntryCoversFile,
+  getTypeRewriteForType,
   isDiagnosticSuppressionAuditEnabled,
   isSyntheticNode,
   rewrittenArgumentCount,
@@ -1102,8 +1101,9 @@ function findEnclosingFunction(
  * Create the TypeRewriteAssignment diagnostic suppression rule.
  *
  * Suppresses TS2322, TS2345, and TS2355 when one side of an assignment is a
- * type registered in the `typeRewriteRegistry` (populated by `@opaque` in
- * PEP-012) and the other side matches the registered underlying representation.
+ * type with a type rewrite (an `@opaque`/`@adt` declaration, PEP-012, found
+ * through the program's type-rewrite index) and the other side matches its
+ * underlying representation.
  *
  * At runtime, an `@opaque` type IS its underlying type — the opaque interface
  * only exists in the type system. So assignments like
@@ -1121,11 +1121,16 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
     shouldSuppress(
       diagnostic: ts.Diagnostic,
       checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
+      sourceFile: ts.SourceFile,
+      context?: DiagnosticSuppressionContext
     ): boolean {
       if (diagnostic.start === undefined || diagnostic.length === undefined) {
         return false;
       }
+      // Opaque types are found by declaration through the program's
+      // type-rewrite index; without the program nothing is suppressed.
+      const program = context?.program;
+      if (!program) return false;
 
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
       if (!node) return false;
@@ -1135,7 +1140,7 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
       // assignment. We handle it by checking if the return type is a registered opaque
       // type (the function returns the underlying type implicitly).
       if (diagnostic.code === 2355) {
-        return checkReturnTypeRewrite(node, checker);
+        return checkReturnTypeRewrite(node, checker, program);
       }
 
       // For TS2322/TS2345, extract source and target from the assignment context.
@@ -1144,7 +1149,7 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
 
       const { sourceType, targetType } = types;
 
-      return checkTypeRewriteAssignability(sourceType, targetType, checker);
+      return checkTypeRewriteAssignability(sourceType, targetType, checker, program);
     },
   };
 }
@@ -1164,10 +1169,11 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
 function checkTypeRewriteAssignability(
   sourceType: ts.Type,
   targetType: ts.Type,
-  checker: ts.TypeChecker
+  checker: ts.TypeChecker,
+  program: ts.Program
 ): boolean {
   // Case 1: target is an opaque type, source matches its underlying
-  const target = resolveTypeRewrite(targetType, checker);
+  const target = resolveTypeRewrite(targetType, checker, program);
   if (target) {
     for (const st of collectTypeTextVariants(
       sourceType,
@@ -1179,7 +1185,7 @@ function checkTypeRewriteAssignability(
   }
 
   // Case 2: source is an opaque type, target matches its underlying
-  const source = resolveTypeRewrite(sourceType, checker);
+  const source = resolveTypeRewrite(sourceType, checker, program);
   if (source) {
     for (const tt of collectTypeTextVariants(
       targetType,
@@ -1207,40 +1213,19 @@ function matchesRewriteUnderlying(candidateText: string, rewrite: ResolvedTypeRe
 }
 
 /**
- * Find the type-rewrite entry for `type` by its symbol, and instantiate the
- * entry's underlying template with the type's arguments.
- *
- * An entry with a `declarationFile` (or `sourceModule`) only applies to a
- * symbol declared in that file/module. An entry carrying neither (hand-built
- * registrations) falls back to a name match.
+ * Find the type-rewrite entry for `type` by the declaration its symbol
+ * resolves to (`@typesugar/core`'s per-Program index; never by name), and
+ * instantiate the entry's underlying template with the type's arguments.
  */
 function resolveTypeRewrite(
   type: ts.Type,
-  checker: ts.TypeChecker
+  checker: ts.TypeChecker,
+  program: ts.Program
 ): ResolvedTypeRewrite | undefined {
-  const symbol = type.aliasSymbol ?? type.getSymbol();
-  if (!symbol) return undefined;
-  const name = symbol.getName();
-  const candidates = getAllTypeRewrites().filter((e) => e.typeName === name);
-  if (candidates.length === 0) return undefined;
-
+  const found = getTypeRewriteForType(program, type);
+  if (!found) return undefined;
+  const { entry, symbol } = found;
   const declarations = symbol.getDeclarations() ?? [];
-  const declFiles = declarations.map((d) => d.getSourceFile().fileName);
-  let entry: TypeRewriteEntry | undefined;
-  for (let i = candidates.length - 1; i >= 0 && !entry; i--) {
-    const c = candidates[i];
-    if (
-      (c.declarationFile || c.sourceModule) &&
-      declFiles.some((f) => typeRewriteEntryCoversFile(f, c))
-    ) {
-      entry = c;
-    }
-  }
-  for (let i = candidates.length - 1; i >= 0 && !entry; i--) {
-    const c = candidates[i];
-    if (!c.declarationFile && !c.sourceModule) entry = c;
-  }
-  if (!entry) return undefined;
 
   // Type parameters, by name, from the declaration itself.
   let paramNames: string[] = [];
@@ -1256,8 +1241,11 @@ function resolveTypeRewrite(
     }
   }
 
+  // The arguments of the declaration the entry came from: an untagged alias
+  // of an opaque type (`type MyOpt<A> = Option<A>`) resolves to the interface,
+  // whose arguments are the reference's, not the alias's.
   let typeArgs: readonly ts.Type[] = [];
-  if (type.aliasSymbol) {
+  if (type.aliasSymbol && type.aliasSymbol === symbol) {
     typeArgs = type.aliasTypeArguments ?? [];
   } else if (
     type.flags & ts.TypeFlags.Object &&
@@ -3738,13 +3726,17 @@ function assignedValueExpression(node: ts.Node, code: number): ts.Expression | u
  * opaque type. If so, the function body may return the underlying type
  * implicitly, which the transformer will handle.
  */
-function checkReturnTypeRewrite(node: ts.Node, checker: ts.TypeChecker): boolean {
+function checkReturnTypeRewrite(
+  node: ts.Node,
+  checker: ts.TypeChecker,
+  program: ts.Program
+): boolean {
   const fn = findEnclosingFunctionFromNode(node);
   if (!fn?.type) return false;
 
   try {
     const returnType = checker.getTypeFromTypeNode(fn.type);
-    if (resolveTypeRewrite(returnType, checker)) return true;
+    if (resolveTypeRewrite(returnType, checker, program)) return true;
   } catch (e) {
     if (isDiagnosticSuppressionAuditEnabled()) {
       console.error(`[DiagnosticSuppression] checkReturnTypeRewrite: ${e}`);
