@@ -227,6 +227,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
     _Status (2026-12-07):_ fp already re-exports std's `Eq`/`Ord` (`eqv` is gone), and the
     runtime companions global is gone (item 6). What remains is in the wave plan below.
+    Waves 1 and 2 are implemented (stacked PRs, in review); waves 3 and 4 are not started.
 
     **Wave plan (2026-12-07).** Inside a program, a typeclass is the declaration a
     reference resolves to through the checker (imports, renames and forwarding type

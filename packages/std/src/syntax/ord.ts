@@ -12,3 +12,6 @@
  * @syntax-methods Ord
  */
 export const __typesugar_syntax_methods_Ord = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Ord } from "../typeclasses/index.js";

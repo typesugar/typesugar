@@ -20,7 +20,9 @@ import { registerResultAlgebra, type ResultAlgebra } from "@typesugar/macros";
 // checker (mirrors std's registrations in `std/src/macros/index.ts`). Lives
 // in this compile-time entry, not the runtime `.` barrel, because importing
 // `@typesugar/core` loads `typescript` and cosmiconfig.
-registerSyntaxMarkerFallback("@typesugar/fp/syntax/show", { methods: ["Show"] });
+registerSyntaxMarkerFallback("@typesugar/fp/syntax/show", {
+  methods: [{ module: "@typesugar/fp", name: "Show" }],
+});
 
 /**
  * Option algebra: ok(v) -> v, err(e) -> null

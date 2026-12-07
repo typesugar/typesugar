@@ -493,6 +493,22 @@ its operator to the method. A comparison with `null` or `undefined` is never
 rewritten, and `Object.is(a, b)` (a call, not an operator) always compares
 references.
 
+### Shipping a Marker Module
+
+A library that wants its users to opt in with one import ships a marker module:
+a file whose JSDoc tag names the typeclass, and which declares, imports or
+re-exports that typeclass so the name resolves there.
+
+```typescript
+// my-lib/syntax/vec-ops.ts
+/** @syntax-operators VecOps */
+export type { VecOps } from "../typeclasses";
+```
+
+The tag's name is resolved in the marker module, so a user's own typeclass that
+is also called `VecOps` is not activated by it. A tag whose name resolves to
+nothing activates nothing, with a warning.
+
 ### Using Operators
 
 Once you have a typeclass with `@op` annotations and an instance for your type, standard operators rewrite in any file that activates the typeclass's operator syntax: a file that declares the typeclass (as below, in the same file as the declarations above), or one that imports its `@syntax-operators` marker module, e.g. `import "@typesugar/std/syntax/numeric/ops";` for std's `Numeric`. Anywhere else the operator stays native JavaScript and the transformer warns ([TS9804](../errors/TS9804.md)) with the import to add.

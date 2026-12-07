@@ -385,3 +385,24 @@ export const f = (o: O | Some) => match(o).case(Some(s)).then(1).else(0);
     expect(r.code["main.ts"]).toContain("instanceof Some");
   });
 });
+
+// PEP-060 item 13: an instance's typeclass is std's `Destructure` by
+// declaration, not by the spelling `Destructure` (on main, the annotation was
+// compared by name: a renamed import was not an instance).
+describe("Destructure instances by typeclass identity", () => {
+  it("an annotation through a renamed import of std's Destructure is an instance", () => {
+    const r = run({
+      "main.ts": `import { match, type Destructure as Extractor } from "@typesugar/std";
+export interface Point { readonly x: number; readonly y: number }
+export function Point(x: number, y: number): Point { return { x, y }; }
+export const destructurePoint: Extractor<typeof Point, Point, [number, number]> = {
+  extract: (p: Point): [number, number] => [p.x, p.y],
+};
+export const sum = (p: Point) => match(p).case(Point(x, y)).then(x + y).else(0);
+`,
+    });
+    expect(r.errors).toEqual([]);
+    expect(r.code["main.ts"]).toContain("destructurePoint.extract(");
+    expect((r.exports.sum as Fn)({ x: 2, y: 3 } as never)).toBe(5);
+  });
+});

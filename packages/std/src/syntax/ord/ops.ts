@@ -10,3 +10,6 @@
  * @syntax-operators Ord
  */
 export const __typesugar_syntax_operators_Ord = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Ord } from "../../typeclasses/index.js";

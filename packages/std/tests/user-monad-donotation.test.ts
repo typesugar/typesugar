@@ -12,6 +12,7 @@
  */
 import { describe, it, expect } from "vitest";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 
 import "@typesugar/macros";
@@ -22,8 +23,7 @@ import { transformCode } from "@typesugar/transformer";
 const USER_FLATMAP_SOURCE = `
 import "@typesugar/std/syntax/do";
 
-/** @typeclass */
-interface FlatMap<F> { map(fa: F, f: any): F; }
+import type { FlatMap } from "@typesugar/std";
 
 class Box<A> {
   constructor(public value: A) {}
@@ -33,7 +33,10 @@ class Box<A> {
 function box<A>(a: A): Box<A> { return new Box(a); }
 
 /** @impl FlatMap<Box> */
-const flatMapBox: FlatMap<Box<unknown>> = { map: (fa: any, f: any) => fa.map(f) };
+const flatMapBox: FlatMap<Box<unknown>> = {
+  map: (fa: any, f: any) => fa.map(f),
+  flatMap: (fa: any, f: any) => fa.flatMap(f),
+};
 
 const result =
 let: {
@@ -64,7 +67,10 @@ describe("ambiguous do-notation instances", () => {
   const TWO_LOCAL = USER_FLATMAP_SOURCE.replace(
     "const result =",
     `/** @impl FlatMap<Box> */
-const flatMapBox2: FlatMap<Box<unknown>> = { map: (fa: any, f: any) => fa.map(f) };
+const flatMapBox2: FlatMap<Box<unknown>> = {
+  map: (fa: any, f: any) => fa.map(f),
+  flatMap: (fa: any, f: any) => fa.flatMap(f),
+};
 
 const result =`
   );
@@ -80,15 +86,18 @@ const result =`
 
   it("two imported modules providing FlatMap<Box> are reported", () => {
     const lib = (name: string) => `
-/** @typeclass */
-export interface FlatMap<F> { map(fa: F, f: any): F; }
+import type { FlatMap } from "@typesugar/std";
+export type { FlatMap };
 export class Box<A> {
   constructor(public value: A) {}
   flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.value); }
   map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.value)); }
 }
 /** @impl FlatMap<Box> */
-export const ${name}: FlatMap<Box<unknown>> = { map: (fa: any, f: any) => fa.map(f) };
+export const ${name}: FlatMap<Box<unknown>> = {
+  map: (fa: any, f: any) => fa.map(f),
+  flatMap: (fa: any, f: any) => fa.flatMap(f),
+};
 `;
     const main = `
 import "@typesugar/std/syntax/do";
@@ -119,20 +128,26 @@ yield: { x + y }
   it("a private @impl in another imported module does not compete with an exported one", () => {
     const files: Record<string, string> = {
       [path.resolve("rx-a.ts")]: `
-/** @typeclass */
-export interface FlatMap<F> { map(fa: F, f: any): F; }
+import type { FlatMap } from "@typesugar/std";
+export type { FlatMap };
 export class Box<A> {
   constructor(public value: A) {}
   flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.value); }
   map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.value)); }
 }
 /** @impl FlatMap<Box> */
-export const flatMapBox: FlatMap<Box<unknown>> = { map: (fa: any, f: any) => fa.map(f) };
+export const flatMapBox: FlatMap<Box<unknown>> = {
+  map: (fa: any, f: any) => fa.map(f),
+  flatMap: (fa: any, f: any) => fa.flatMap(f),
+};
 `,
       [path.resolve("rx-b.ts")]: `
 import type { FlatMap, Box } from "./rx-a";
 /** @impl FlatMap<Box> */
-const privateBox: FlatMap<Box<unknown>> = { map: (fa: any, f: any) => fa.map(f) };
+const privateBox: FlatMap<Box<unknown>> = {
+  map: (fa: any, f: any) => fa.map(f),
+  flatMap: (fa: any, f: any) => fa.flatMap(f),
+};
 export const helper = privateBox;
 `,
     };
@@ -157,5 +172,23 @@ yield: { x + y }
     const errors = result.diagnostics.filter((d) => d.severity === "error");
     expect(errors).toEqual([]);
     expect(result.code).toContain("new Box(1).flatMap(");
+  });
+});
+
+// PEP-060 item 13: do-notation looks up instances of std's `FlatMap`. A
+// user's own typeclass that is also called `FlatMap` is a different
+// typeclass (on main, matched by name, it served the comprehension).
+describe("do-notation instances by typeclass identity", () => {
+  it("an instance of a user's own FlatMap does not serve let:/yield:", () => {
+    const own = USER_FLATMAP_SOURCE.replace(
+      'import type { FlatMap } from "@typesugar/std";',
+      "/** @typeclass */\ninterface FlatMap<F> { map(fa: F, f: any): F; flatMap(fa: F, f: any): F; }"
+    );
+    expect(own).toContain("interface FlatMap<F>");
+    // Outside every package, so the file's own declarations are not std's.
+    const fileName = path.join(fs.realpathSync(os.tmpdir()), "own-flatmap", "user-monad.ts");
+    const result = transformCode(own, { fileName });
+    const errors = result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
+    expect(errors.join("\n")).toMatch(/No FlatMap instance for 'Box'/);
   });
 });

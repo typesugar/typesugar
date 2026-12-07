@@ -83,6 +83,8 @@ import {
 } from "@typesugar/core";
 import {
   resolveDoNotationInstance,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
   getDoInstanceModule,
   DEFAULT_DO_METHODS,
@@ -224,7 +226,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // fallback serves the std builtins in hosts that cannot resolve modules.
     const found = resolveDoNotationInstance(
       ctx,
-      "FlatMap",
+      STD_FLATMAP,
       typeConstructorName,
       undefined,
       firstBind.effect,
@@ -630,7 +632,7 @@ function buildChain(
         //    bind/map, over the destructured results.
         const parFound = resolveDoNotationInstance(
           ctx,
-          "ParCombine",
+          STD_PAR_COMBINE,
           typeConstructor,
           undefined,
           bindSteps[0]?.effect

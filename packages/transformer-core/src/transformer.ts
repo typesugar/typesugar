@@ -264,6 +264,36 @@ class MacroTransformer {
     }
   }
 
+  /**
+   * Warn at each import of a marker module whose `@syntax-operators` /
+   * `@syntax-methods` tag names no type in that module: it activates nothing,
+   * since activation is by the typeclass's declaration (PEP-060 item 13).
+   * The scan may have read the program's copy of this file; the warning goes
+   * on this file's import of the same module.
+   */
+  private reportUnresolvedSyntaxMarkers(): void {
+    const sf = this.ctx.sourceFile;
+    for (const u of globalResolutionScope.getUnresolvedSyntaxMarkers(sf.fileName)) {
+      const spec = u.importDeclaration.moduleSpecifier;
+      const text = ts.isStringLiteral(spec) ? spec.text : undefined;
+      const here =
+        u.importDeclaration.getSourceFile() === sf
+          ? u.importDeclaration
+          : sf.statements.find(
+              (st): st is ts.ImportDeclaration =>
+                ts.isImportDeclaration(st) &&
+                ts.isStringLiteral(st.moduleSpecifier) &&
+                st.moduleSpecifier.text === text
+            );
+      this.ctx.reportWarning(
+        here ?? sf,
+        `The @${u.tag} ${u.name} tag of '${text}' activates nothing: '${u.name}' is not a ` +
+          `type in that module. The module must declare, import or re-export the typeclass ` +
+          `(\`export type { ${u.name} } from "..."\`).`
+      );
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Implicit scope management
   // ---------------------------------------------------------------------------
@@ -1275,6 +1305,7 @@ class MacroTransformer {
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
+      this.reportUnresolvedSyntaxMarkers();
     }
 
     // Nothing in this container changed: return the node itself. The

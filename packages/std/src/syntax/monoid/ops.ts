@@ -15,3 +15,6 @@
  * @syntax-operators Monoid
  */
 export const __typesugar_syntax_operators_Monoid = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Monoid } from "../../typeclasses/index.js";

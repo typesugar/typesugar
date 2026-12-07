@@ -47,7 +47,8 @@ export const eqPoint: Eq<Point> = {
 };
 `.trim();
 
-const EQ_OPS_MARKER = `/** @syntax-operators Eq */\nexport {};\n`;
+// The marker re-exports the typeclass its tag names: activation is by declaration.
+const EQ_OPS_MARKER = `/** @syntax-operators Eq */\nexport type { Eq } from "./eq-lib";\n`;
 
 function project(consumer: string) {
   return createVirtualFs({
@@ -116,7 +117,7 @@ export interface Point { x: number; y: number; }
 /** @instance */
 export const samePoint: Same<Point> = { same: (a, b) => a.x === b.x && a.y === b.y };
 `.trim();
-    const SAME_OPS_MARKER = `/** @syntax-operators Same */\nexport {};\n`;
+    const SAME_OPS_MARKER = `/** @syntax-operators Same */\nexport type { Same } from "./ambig-lib";\n`;
 
     const consumer = `
 import { Point, eqPoint } from "./eq-lib";
@@ -178,18 +179,24 @@ const eqPoint: Eq<Point> = { equals: (a, b) => a.x === b.x && a.y === b.y };
     expect(result.code).toMatch(/eqPoint\.equals\(a, b\)|a\.x === b\.x && a\.y === b\.y/);
   });
 
-  it("falls back to native when two same-named typeclasses map the operator to different methods", () => {
+  it("keeps two same-named typeclasses apart: the activated one's method is called", () => {
     // Two `@typeclass interface Eq` declarations both map `===` but to different
-    // method names (equals vs isSame). The bare name is ambiguous, so the op is
-    // dropped from the index → native fallback, never a call to a method the
-    // resolved instance lacks (no silent miscompile).
+    // method names (equals vs isSame). The marker activates libB's by
+    // declaration (PEP-060 item 13), so `===` calls libB's `isSame`, never
+    // libA's `equals`.
     const libA = `
 /** @typeclass */
-export interface Eq<A> { /** @op === */ equals(a: A, b: A): boolean; }
+export interface Eq<A> {
+  /** @op === */
+  equals(a: A, b: A): boolean;
+}
 `.trim();
     const libB = `
 /** @typeclass */
-export interface Eq<A> { /** @op === */ isSame(a: A, b: A): boolean; }
+export interface Eq<A> {
+  /** @op === */
+  isSame(a: A, b: A): boolean;
+}
 export interface Point { x: number; y: number; }
 /** @instance */
 export const eqPoint: Eq<Point> = { isSame: (a, b) => a.x === b.x };
@@ -205,7 +212,7 @@ export const r = a === b;
     const vfs = createVirtualFs({
       "libA.ts": libA,
       "libB.ts": libB,
-      "libB-ops.ts": `/** @syntax-operators Eq */\nexport const __m = true;\n`,
+      "libB-ops.ts": `/** @syntax-operators Eq */\nexport const __m = true;\nexport type { Eq } from "./libB";\n`,
       "consumer.ts": consumer,
     });
     const result = transformCode(consumer, {
@@ -213,9 +220,63 @@ export const r = a === b;
       extraRootFiles: ["libA.ts", "libB.ts", "libB-ops.ts"].map((f) => path.resolve(f)),
       ...vfs,
     });
-    // Ambiguous op name → native; must NOT emit eqPoint.equals (which doesn't exist).
-    expect(result.code).toContain("a === b");
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    // libB's method (or its inlined body), never libA's `equals`.
+    expect(result.code).toMatch(/eqPoint\.isSame\(a, b\)|a\.x === b\.x/);
     expect(result.code).not.toContain(".equals(");
+  });
+
+  // PEP-060 item 13: a marker's tag names a typeclass by declaration, resolved
+  // in the marker module. On main the tag was a bare name, matched by name.
+  it("a marker whose tag names no type in its module activates nothing, with a warning", () => {
+    const consumer = `
+import { Point, eqPoint } from "./eq-lib";
+import "./bare-ops";
+
+declare const a: Point;
+declare const b: Point;
+export const r = a === b;
+`.trim();
+    const vfs = createVirtualFs({
+      "eq-lib.ts": EQ_LIB,
+      "bare-ops.ts": `/** @syntax-operators Eq */\nexport const __marker = true;\n`,
+      "consumer.ts": consumer,
+    });
+    const result = transformCode(consumer, {
+      fileName: "consumer.ts",
+      extraRootFiles: [path.resolve("eq-lib.ts"), path.resolve("bare-ops.ts")],
+      ...vfs,
+    });
+    expect(result.code).toContain("a === b");
+    const warnings = result.diagnostics.filter((d) => d.severity === "warning");
+    expect(warnings.map((d) => d.message).join("\n")).toMatch(
+      /@syntax-operators Eq tag of '\.\/bare-ops' activates nothing/
+    );
+  });
+
+  it("activates the typeclass a marker re-exports under another name, through a barrel", () => {
+    const consumer = `
+import { Point, eqPoint } from "./eq-lib";
+import "./renamed-ops";
+
+declare const a: Point;
+declare const b: Point;
+export const r = a === b;
+`.trim();
+    const vfs = createVirtualFs({
+      "eq-lib.ts": EQ_LIB,
+      "barrel.ts": `export type { Eq as Equal } from "./eq-lib";\n`,
+      "renamed-ops.ts": `/** @syntax-operators Equal */\nexport type { Equal } from "./barrel";\n`,
+      "consumer.ts": consumer,
+    });
+    const result = transformCode(consumer, {
+      fileName: "consumer.ts",
+      extraRootFiles: ["eq-lib.ts", "barrel.ts", "renamed-ops.ts"].map((f) => path.resolve(f)),
+      ...vfs,
+    });
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(result.code).not.toMatch(/a === b/);
+    expect(result.code).toMatch(/eqPoint\.equals\(a, b\)|a\.x === b\.x && a\.y === b\.y/);
   });
 
   it("falls back to native when activated but no instance for the operand type", () => {

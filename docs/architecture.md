@@ -419,7 +419,10 @@ in files that activated it. When the transformer encounters a binary expression
 `a op b`:
 
 1. Collect the typeclasses the using file activated — imported `@syntax-operators <TC>`
-   markers, plus any typeclass the file declares itself.
+   markers, plus any typeclass the file declares itself. A marker's `<TC>` is
+   resolved in the marker module (which declares, imports or re-exports it), so
+   activation names a declaration: two typeclasses called `Eq` in different
+   modules are activated, and indexed, separately (PEP-060 item 13).
 2. Among those, find the ones whose declaration maps `@op {operator}`
    (`getOperatorCandidates`, the registry-free op-index — no `typeclassRegistry`).
 3. If an instance is resolvable **from scope** for the operand type, `a op b`

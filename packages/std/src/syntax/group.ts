@@ -15,3 +15,6 @@
  * @syntax-methods Group
  */
 export const __typesugar_syntax_methods_Group = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Group } from "../typeclasses/index.js";

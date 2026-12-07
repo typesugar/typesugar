@@ -516,6 +516,8 @@ yield: {
 
 The instance can also be a non-exported local const — it's then in scope for that file only. To share it, export it and have consumers import the module (a side-effect import works: `import "./task-instances"`).
 
+The instance is of std's `FlatMap` (import it with `import type { FlatMap } from "@typesugar/std"` to type the instance). An instance of a different typeclass that is also called `FlatMap`, such as one declared in your own module, does not serve do-notation. A tag whose `FlatMap` is not in scope is still matched by name for now.
+
 The `@impl` type name is matched by brand: for a comprehension over `Task<T>`, the resolver accepts `@impl FlatMap<Task>`, the HKT-tag spelling `@impl FlatMap<TaskF>`, or a phantom-tag type annotation `FlatMap<_TaskTag>`.
 
 #### Custom Method Names: @do-methods

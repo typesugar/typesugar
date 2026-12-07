@@ -95,4 +95,13 @@ export interface Eq<A> {
 }
 `.trim();
 
-export const EQ_OPS_MARKER = `/** @syntax-operators Eq */\nexport const __eqOps = true;\nexport type EqOpsMarker = true;\n`;
+/**
+ * An `@syntax-operators Eq` marker module. It re-exports the `Eq` its tag
+ * names from `from`: activation is by the typeclass's declaration (PEP-060
+ * item 13).
+ */
+export const eqOpsMarker = (from: string) =>
+  `/** @syntax-operators Eq */\nexport const __eqOps = true;\nexport type EqOpsMarker = true;\nexport type { Eq } from "${from}";\n`;
+
+/** {@link eqOpsMarker} for the `Eq` of `eq-lib.ts`. */
+export const EQ_OPS_MARKER = eqOpsMarker("./eq-lib");

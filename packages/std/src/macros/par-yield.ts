@@ -88,6 +88,8 @@ import {
 } from "@typesugar/core";
 import {
   resolveDoNotationInstance,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
   type DoNotationMeta,
 } from "@typesugar/macros";
@@ -207,7 +209,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const bindType = bindTypeOf(firstBind.effect, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
-      "ParCombine",
+      STD_PAR_COMBINE,
       typeConstructorName,
       undefined,
       mainBlock,
@@ -225,7 +227,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       // through that instance instead (docs review r3 guides-a #1).
       const flatMapFound = resolveDoNotationInstance(
         ctx,
-        "FlatMap",
+        STD_FLATMAP,
         typeConstructorName,
         undefined,
         mainBlock,

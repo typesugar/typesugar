@@ -30,6 +30,8 @@ import {
   stripTypeArguments,
   deriveTagNames,
   appliedDeriveTagNames,
+  TypeclassRefSet,
+  type TypeclassRef,
 } from "@typesugar/core";
 
 import {
@@ -184,7 +186,9 @@ export function tryResolveTypeclassMethod(
   const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
   const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
   const activatedForMethods =
-    definedTcs.size === 0 ? activatedMethods : new Set([...activatedMethods, ...definedTcs]);
+    definedTcs.size === 0
+      ? activatedMethods
+      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
   if (activatedForMethods.size === 0) return undefined;
 
   const candidates = getMethodCandidates(ctx.program, activatedForMethods, methodName);
@@ -204,7 +208,7 @@ export function tryResolveTypeclassMethod(
   const baseTypeName = stripTypeArguments(typeName);
 
   let matched: MethodSugarInstance | undefined;
-  let matchedTc: string | undefined;
+  let matchedTc: TypeclassRef | undefined;
   for (const { typeclass } of candidates) {
     // Resolve the instance purely from scope (PEP-052): an imported/local
     // `@impl`/`@instance` value, or a `@derive(TC)` companion on the receiver's
@@ -245,8 +249,8 @@ export function tryResolveTypeclassMethod(
         ctx.reportError(
           node,
           `Ambiguous method '${methodName}' for type '${typeName}': both ` +
-            `${matchedTc} and ${typeclass} provide it. Use the companion form ` +
-            `(e.g. ${typeName}.${typeclass}.${methodName}(...)) to disambiguate.`
+            `${matchedTc?.name} and ${typeclass.name} provide it. Use the companion form ` +
+            `(e.g. ${typeName}.${typeclass.name}.${methodName}(...)) to disambiguate.`
         );
         return undefined;
       }
@@ -365,10 +369,12 @@ export function inferMethodSugarCallType(
   const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
   const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
   const activated =
-    definedTcs.size === 0 ? activatedMethods : new Set([...activatedMethods, ...definedTcs]);
+    definedTcs.size === 0
+      ? activatedMethods
+      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
   if (activated.size === 0) return undefined;
 
-  let found: string | undefined;
+  let found: TypeclassRef | undefined;
   // A literal receiver is retried with its base type, as in
   // tryResolveTypeclassMethod.
   const widened = widenLiteralType(ctx.typeChecker, receiverType);
@@ -384,7 +390,7 @@ export function inferMethodSugarCallType(
       // Quiet: the call's own rewrite reports a resolution failure.
       has = false;
     }
-    if (!has) has = typeDerivesTypeclass(ctx, receiverType, typeclass);
+    if (!has) has = typeDerivesTypeclass(ctx, receiverType, typeclass.name);
     if (!has) continue;
     if (found) return undefined; // ambiguous: reported by the call's own rewrite
     found = typeclass;
@@ -456,8 +462,10 @@ function resolveMethodSugarInstance(
   receiverType: ts.Type,
   typeName: string,
   baseTypeName: string,
-  typeclass: string
+  /** The typeclass by identity (PEP-060 item 13); its name for messages and `@derive`. */
+  typeclass: TypeclassRef
 ): MethodSugarInstance | undefined {
+  const tcName = typeclass.name;
   // Normalize the receiver's name for the builtin-receiver guard: the array
   // shorthand stringifies as `number[]` / `readonly number[]`, which would slip
   // past BUILTIN_METHOD_RECEIVER_NAMES -- collapse it to "Array".
@@ -478,7 +486,7 @@ function resolveMethodSugarInstance(
       // rather than silently falling through to a companion or no-op.
       ctx.reportError(
         callNode,
-        `Ambiguous ${typeclass} instance for '${typeName}': ` +
+        `Ambiguous ${tcName} instance for '${typeName}': ` +
           `${r.candidates.map((c) => c.exportName).join(", ")}. ` +
           `Import exactly one to disambiguate.`
       );
@@ -488,16 +496,17 @@ function resolveMethodSugarInstance(
     // Fall through to companion detection, but leave a visible trace.
     ctx.reportWarning(
       callNode,
-      `typesugar could not resolve a ${typeclass} instance for '${typeName}' (${error}); ` +
-        `only a @derive(${typeclass}) companion will be considered for method sugar.`
+      `typesugar could not resolve a ${tcName} instance for '${typeName}' (${error}); ` +
+        `only a @derive(${tcName}) companion will be considered for method sugar.`
     );
   }
 
   // 2. Derived companion: the receiver's type is declared with `@derive(TC)`.
-  if (typeDerivesTypeclass(ctx, receiverType, typeclass)) {
+  // `@derive` arguments are compared by name until PEP-060 item 13 wave 3.
+  if (typeDerivesTypeclass(ctx, receiverType, tcName)) {
     const declFile = declaringFileOf(receiverType);
     return {
-      companionPath: companionPath(typeclass, baseTypeName),
+      companionPath: companionPath(tcName, baseTypeName),
       sourceModule: moduleSpecifierForType(ctx, receiverType),
       forType: guardName,
       declaringFile:

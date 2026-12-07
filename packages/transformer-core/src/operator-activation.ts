@@ -31,8 +31,11 @@ import {
   findSyntaxMarkerSpecifiers,
   globalResolutionScope,
   isInOptedOutScope,
+  resolveMarkerTypeclass,
+  typeclassModuleOf,
   TS9804,
   type MacroContextImpl,
+  type TypeclassRef,
 } from "@typesugar/core";
 import { getInactiveOperatorCandidates, resolveInstance } from "@typesugar/macros";
 
@@ -61,7 +64,7 @@ export interface InactiveOperatorQuery {
   operator: string;
   arity: "binary" | "unary";
   /** Typeclasses already activated (or declared) in this file — already tried. */
-  activated: ReadonlySet<string>;
+  activated: Iterable<TypeclassRef>;
   /** The (left) operand's type; the rewrite resolves instances from it. */
   operandType: ts.Type;
   /** Binary only: the right operand's type, for the same check the rewrite does. */
@@ -78,7 +81,7 @@ export function mayNeedOperatorActivationHint(
   node: ts.Node,
   operator: string,
   arity: "binary" | "unary",
-  activated: ReadonlySet<string>
+  activated: Iterable<TypeclassRef>
 ): boolean {
   if (getInactiveOperatorCandidates(ctx.program, activated, operator, arity).length === 0) {
     return false;
@@ -96,7 +99,7 @@ export function mayNeedOperatorActivationHint(
 export function findInactiveOperatorMatch(
   ctx: MacroContextImpl,
   query: InactiveOperatorQuery
-): { typeclass: string; method: string } | undefined {
+): { typeclass: TypeclassRef; method: string } | undefined {
   // Only now, with the operand known to be non-primitive, look up instances.
   if (isPrimitiveLike(query.operandType)) return undefined;
   const candidates = getInactiveOperatorCandidates(
@@ -117,26 +120,39 @@ export function findInactiveOperatorMatch(
   return undefined;
 }
 
-// Marker modules declared in the program, by typeclass — memoized per program.
-const markerFileCache = new WeakMap<ts.Program, Map<string, string | undefined>>();
+// Marker modules declared in the program, per typeclass declaration — memoized per program.
+const markerFileCache = new WeakMap<ts.Program, Map<ts.Symbol, string | undefined>>();
 
-/** A program source file carrying a `@syntax-operators <typeclass>` marker. */
-function findOperatorMarkerFile(program: ts.Program, typeclass: string): string | undefined {
+/**
+ * A program source file carrying a `@syntax-operators <TC>` marker whose
+ * `<TC>` resolves, in that module, to `typeclass`'s declaration (PEP-060
+ * item 13): another module's typeclass of the same name is not it.
+ */
+function findOperatorMarkerFile(program: ts.Program, typeclass: ts.Symbol): string | undefined {
   let byTc = markerFileCache.get(program);
   if (!byTc) {
     byTc = new Map();
     markerFileCache.set(program, byTc);
   }
   if (byTc.has(typeclass)) return byTc.get(typeclass);
+  const checker = program.getTypeChecker();
   let found: string | undefined;
   for (const sf of program.getSourceFiles()) {
     if (program.isSourceFileDefaultLibrary(sf) || !sf.text.includes("@syntax-operators")) continue;
+    const moduleSymbol = checker.getSymbolAtLocation(sf);
+    if (!moduleSymbol) continue;
     const hit = sf.statements.some((stmt) =>
       ts.getJSDocTags(stmt).some((tag) => {
         if (tag.tagName.text !== "syntax-operators") return false;
         const text =
           typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-        return text?.trim() === typeclass;
+        const name = text?.trim();
+        if (!name) return false;
+        try {
+          return resolveMarkerTypeclass(checker, moduleSymbol, stmt, name)?.symbol === typeclass;
+        } catch {
+          return false; // hint only: an unresolvable marker names nothing
+        }
       })
     );
     if (hit) {
@@ -150,19 +166,26 @@ function findOperatorMarkerFile(program: ts.Program, typeclass: string): string 
 
 /**
  * The import specifier that activates `typeclass`'s operator syntax, if one
- * can be named exactly: a provider-registered marker specifier first (std
- * registers `@typesugar/std/syntax/<tc>/ops`), else a marker module in this
- * project, as a path relative to the using file. A marker inside
- * `node_modules` has no reliably derivable public specifier, so it yields
- * `undefined` and the hint names the marker tag instead.
+ * can be named exactly: a provider-registered marker specifier for its
+ * `(module, name)` first (std registers `@typesugar/std/syntax/<tc>/ops`),
+ * else a marker module in this project that activates its declaration, as a
+ * path relative to the using file. A marker inside `node_modules` has no
+ * reliably derivable public specifier, so it yields `undefined` and the hint
+ * names the marker tag instead.
  */
 export function operatorActivationSpecifier(
   ctx: MacroContextImpl,
-  typeclass: string
+  typeclass: TypeclassRef
 ): string | undefined {
-  const registered = findSyntaxMarkerSpecifiers("operators", typeclass);
-  if (registered.length > 0) return registered[0];
-  const markerFile = findOperatorMarkerFile(ctx.program, typeclass);
+  const module =
+    typeclass.module ?? (typeclass.symbol ? typeclassModuleOf(typeclass.symbol) : undefined);
+  if (module) {
+    const registered = findSyntaxMarkerSpecifiers("operators", { module, name: typeclass.name });
+    if (registered.length > 0) return registered[0];
+  }
+  const markerFile = typeclass.symbol
+    ? findOperatorMarkerFile(ctx.program, typeclass.symbol)
+    : undefined;
   if (!markerFile || /[\\/]node_modules[\\/]/.test(markerFile)) return undefined;
   const fromDir = ctx.sourceFile.fileName.replace(/\\/g, "/").replace(/\/[^/]*$/, "");
   const target = markerFile.replace(/\\/g, "/").replace(/(\.d)?\.[cm]?[jt]sx?$/, "");
@@ -187,16 +210,17 @@ export function emitOperatorSyntaxNotActivatedHint(
   anchor: ts.Node,
   operator: string,
   typeName: string,
-  match: { typeclass: string; method: string }
+  match: { typeclass: TypeclassRef; method: string }
 ): void {
   const specifier = operatorActivationSpecifier(ctx, match.typeclass);
+  const tc = match.typeclass.name;
   const activate = specifier
-    ? `Add \`import "${specifier}";\` to rewrite it to ${match.typeclass}.${match.method}(...). Without it the operator stays native JavaScript.`
-    : `Import a module carrying a \`@syntax-operators ${match.typeclass}\` marker to rewrite it to ${match.typeclass}.${match.method}(...). Without it the operator stays native JavaScript.`;
+    ? `Add \`import "${specifier}";\` to rewrite it to ${tc}.${match.method}(...). Without it the operator stays native JavaScript.`
+    : `Import a module carrying a \`@syntax-operators ${tc}\` marker to rewrite it to ${tc}.${match.method}(...). Without it the operator stays native JavaScript.`;
   ctx
     .diagnostic(TS9804)
     .at(anchor)
-    .withArgs({ operator, type: typeName, typeclass: match.typeclass, method: match.method })
+    .withArgs({ operator, type: typeName, typeclass: tc, method: match.method })
     .help(activate + identityAlternative(operator))
     .emit();
 }
