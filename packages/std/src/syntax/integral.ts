@@ -15,3 +15,6 @@
  * @syntax-methods Integral
  */
 export const __typesugar_syntax_methods_Integral = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Integral } from "../typeclasses/index.js";

@@ -27,6 +27,7 @@ import {
   assertSupportedTypeScript,
   type RawSourceMap,
   opaqueTypesAsUnderlying,
+  registerProgramHost,
 } from "@typesugar/core";
 
 /**
@@ -228,6 +229,8 @@ export function transformCode(
     const host =
       options.compilerHost ?? createInMemoryCompilerHost(code, fileName, compilerOptions);
     program = ts.createProgram([fileName], compilerOptions, host);
+    // Typeclass identity reads package.json through this host (PEP-060 item 13).
+    registerProgramHost(program, host);
     sourceFile = program.getSourceFile(fileName);
   }
 

@@ -86,6 +86,8 @@ export {
   OPT_OUT_FEATURES,
   type OptOutFeature,
   type FileResolutionScope,
+  resolveMarkerTypeclass,
+  type UnresolvedSyntaxMarker,
 } from "./resolution-scope.js";
 
 // Syntax Marker Fallback (PEP-052 Wave 6)
@@ -100,7 +102,24 @@ export {
   getSyntaxMarkerFallback,
   findSyntaxMarkerSpecifiers,
   type SyntaxMarkerFallbackEntry,
+  type TypeclassKey,
 } from "./syntax-marker-fallback.js";
+
+// Typeclass identity by declaration (PEP-060 item 13)
+export {
+  TypeclassRefSet,
+  sameTypeclassRef,
+  followTypeclassSymbol,
+  typeclassKeyName,
+  typeclassRefOfSymbol,
+  typeclassModuleOf,
+  isDeclaredOnlyInDefaultLib,
+  packageNameOfSourceFile,
+  registerProgramHost,
+  sameTypeclassDeclaration,
+  type PackageJsonHost,
+  type TypeclassRef,
+} from "./typeclass-ref.js";
 
 // Resolution Tracing
 export {

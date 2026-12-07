@@ -48,7 +48,8 @@ const LIB = [
   `};`,
 ].join("\n");
 
-const MARKER = `/** @syntax-operators VecOps */\nexport const __typesugar_syntax_operators_VecOps = true;\n`;
+// The marker re-exports the typeclass its tag names (activation is by declaration).
+const MARKER = `/** @syntax-operators VecOps */\nexport const __typesugar_syntax_operators_VecOps = true;\nexport type { VecOps } from "../lib";\n`;
 
 const PRELUDE = [
   `import { type Vec2, type Plain, vecOps } from "./lib";`,

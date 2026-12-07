@@ -15,3 +15,6 @@
  * @syntax-methods Fractional
  */
 export const __typesugar_syntax_methods_Fractional = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Fractional } from "../typeclasses/index.js";

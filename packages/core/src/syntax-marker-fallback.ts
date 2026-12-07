@@ -40,34 +40,55 @@
  * declarations, which by construction cannot see anything in a host that
  * has no real module resolution — the exact hosts this fallback exists for.
  *
- * Consulted by `scanImportsForScope` for every import specifier, additive
- * only (like the do fallback): it can only ADD activations the
- * checker-based scan missed, never remove ones it found.
+ * Consulted by `scanImportsForScope` only for an import the checker could
+ * not resolve (PEP-060 item 13): where the marker module is in the program,
+ * its tags are read and resolved there, and this registry is not used. Its
+ * typeclasses are named `{ module, name }` and activate only the declaration
+ * of that module and name. (`resolveStdDoFallback` follows the same rule.)
  */
+
+/** A typeclass named outside any program: the package that declares it and its declared name. */
+export interface TypeclassKey {
+  readonly module: string;
+  readonly name: string;
+}
 
 /** What a marker module's import activates, by tier. */
 export interface SyntaxMarkerFallbackEntry {
   /** Typeclasses whose OPERATOR syntax (tier 3) this specifier activates. */
-  operators?: readonly string[];
+  operators?: readonly TypeclassKey[];
   /** Typeclasses whose METHOD syntax (tier 2) this specifier activates. */
-  methods?: readonly string[];
+  methods?: readonly TypeclassKey[];
   /**
    * Labeled-block/trigger-label macro names this specifier activates (the
    * Wave 2 `syntaxModule` mechanism, folded into this registry). Distinct
    * from `methods`/`operators`: these are macro NAMES
-   * (`tracker.activateLabelSyntax`), not typeclass names.
+   * (`tracker.activateLabelSyntax`), not typeclasses.
    */
   labels?: readonly string[];
 }
 
 const syntaxMarkerFallbackRegistry = new Map<string, SyntaxMarkerFallbackEntry>();
 
+const sameKey = (a: TypeclassKey, b: TypeclassKey) => a.module === b.module && a.name === b.name;
+
+function unionKeys(
+  a: readonly TypeclassKey[] = [],
+  b: readonly TypeclassKey[] = []
+): TypeclassKey[] {
+  const out = [...a];
+  for (const k of b) if (!out.some((o) => sameKey(o, k))) out.push(k);
+  return out;
+}
+
 /**
  * Register a resolution-free fallback for a syntax-activation marker module:
- * an import specifier whose text exactly matches `specifier` activates the
- * named typeclasses' operator/method syntax, even when the checker cannot
- * resolve the module. Call this at the same compile-time load point where
- * the declaring package registers its macros (e.g. its `./macros` entry).
+ * an import specifier whose text exactly matches `specifier`, in a file whose
+ * program cannot resolve it, activates the named typeclasses' operator/method
+ * syntax. Typeclasses are named `{ module, name }` (the package that declares
+ * them), never by a bare name (PEP-060 item 13). Call this at the same
+ * compile-time load point where the declaring package registers its macros
+ * (e.g. its `./macros` entry).
  *
  * Merges with any existing entry for the same specifier (union of
  * `operators`/`methods`) rather than replacing it, so two registration calls
@@ -84,8 +105,8 @@ export function registerSyntaxMarkerFallback(
     return;
   }
   syntaxMarkerFallbackRegistry.set(specifier, {
-    operators: [...new Set([...(existing.operators ?? []), ...(entry.operators ?? [])])],
-    methods: [...new Set([...(existing.methods ?? []), ...(entry.methods ?? [])])],
+    operators: unionKeys(existing.operators, entry.operators),
+    methods: unionKeys(existing.methods, entry.methods),
     labels: [...new Set([...(existing.labels ?? []), ...(entry.labels ?? [])])],
   });
 }
@@ -96,18 +117,28 @@ export function getSyntaxMarkerFallback(specifier: string): SyntaxMarkerFallback
 }
 
 /**
- * Reverse lookup: the registered import specifiers that activate `name` at
- * the given tier, in registration order. Feeds "syntax not activated" hints
- * (TS9804) that name the exact import to add; a typeclass whose provider
- * registered no fallback yields `[]` and the hint falls back to other means.
+ * Reverse lookup: the registered import specifiers that activate a typeclass
+ * (`{ module, name }`) or a label macro (by name) at the given tier, in
+ * registration order. Feeds "syntax not activated" hints (TS9804) that name
+ * the exact import to add; a typeclass whose provider registered no fallback
+ * yields `[]` and the hint falls back to other means.
  */
+export function findSyntaxMarkerSpecifiers(tier: "labels", macroName: string): string[];
+export function findSyntaxMarkerSpecifiers(
+  tier: "operators" | "methods",
+  typeclass: TypeclassKey
+): string[];
 export function findSyntaxMarkerSpecifiers(
   tier: keyof SyntaxMarkerFallbackEntry,
-  name: string
+  target: string | TypeclassKey
 ): string[] {
   const out: string[] = [];
   for (const [specifier, entry] of syntaxMarkerFallbackRegistry) {
-    if (entry[tier]?.includes(name)) out.push(specifier);
+    const hit =
+      typeof target === "string"
+        ? (entry.labels ?? []).includes(target)
+        : tier !== "labels" && (entry[tier] ?? []).some((k) => sameKey(k, target));
+    if (hit) out.push(specifier);
   }
   return out;
 }

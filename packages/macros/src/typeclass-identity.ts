@@ -14,26 +14,24 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import {
+  isSyntheticNode,
+  followTypeclassSymbol,
+  typeclassKeyName,
+  sameTypeclassRef,
+  isDeclaredOnlyInDefaultLib,
+  type TypeclassRef,
+} from "@typesugar/core";
 
-/**
- * The typeclass an instance lookup is for. `symbol` is the typeclass's
- * declaration ({@link followTypeclassSymbol}); an instance matches when its
- * own typeclass is that symbol. `name` is what messages call it
- * ({@link typeclassKeyName}).
- *
- * A reference without a `symbol` matches instances by name. Only callers
- * that do not know the declaration yet pass one: operator and method sugar,
- * which know the activated typeclass only by its marker's name until
- * PEP-060 item 13 wave 2, and derivation strategies, registered by name
- * until wave 3. Likewise an instance whose typeclass the scanner could not
- * resolve (an `@impl TC<T>` tag naming a type that is not in scope at the
- * declaration) is matched by name. Waves 2 and 3 remove both.
- */
-export interface TypeclassRef {
-  readonly name: string;
-  readonly symbol?: ts.Symbol;
-}
+// The identity itself lives in @typesugar/core (its syntax-activation scan
+// needs it); re-exported here for the macros that resolve instances.
+export {
+  followTypeclassSymbol,
+  typeclassKeyName,
+  sameTypeclassRef,
+  isDeclaredOnlyInDefaultLib,
+  type TypeclassRef,
+};
 
 /** A typeclass reference, or a bare name (a reference with no declaration). */
 export type TypeclassArg = string | TypeclassRef;
@@ -45,22 +43,27 @@ export function typeclassRefOf(tc: TypeclassArg): TypeclassRef {
 
 /**
  * Whether an instance whose typeclass is `instance` (its declaration, if the
- * scanner resolved one, and its name) is an instance of `wanted`: by symbol
- * when both sides have one, else by name (see {@link TypeclassRef}).
+ * scanner resolved one, and its name) is an instance of `wanted`: the
+ * instance's typeclass as a reference, compared by {@link sameTypeclassRef}
+ * (by declaration; a `(module, name)` reference by the declaration's module
+ * and name; else by name).
  */
 export function isSameTypeclass(
   instance: { readonly typeclassName: string; readonly typeclass?: ts.Symbol },
   wanted: TypeclassRef
 ): boolean {
-  if (wanted.symbol && instance.typeclass) return instance.typeclass === wanted.symbol;
-  return instance.typeclassName === wanted.name;
+  return sameTypeclassRef({ name: instance.typeclassName, symbol: instance.typeclass }, wanted);
 }
 
-/** {@link isSameTypeclass} for two references. */
-export function sameTypeclassRef(a: TypeclassRef, b: TypeclassRef): boolean {
-  if (a.symbol && b.symbol) return a.symbol === b.symbol;
-  return a.name === b.name;
-}
+/**
+ * std's do-notation typeclasses, by `(module, name)`: `let:`/`yield:` and
+ * `par:` look up instances of these declarations (an fp or user typeclass that
+ * is also called `FlatMap` is a different typeclass). An instance whose
+ * `@impl` tag names a `FlatMap` the scanner can't resolve still matches by
+ * name until PEP-060 item 13 wave 3.
+ */
+export const STD_FLATMAP: TypeclassRef = { module: "@typesugar/std", name: "FlatMap" };
+export const STD_PAR_COMBINE: TypeclassRef = { module: "@typesugar/std", name: "ParCombine" };
 
 /**
  * The typeclass a type reference's name denotes, by identity: the checker
@@ -74,26 +77,6 @@ export function resolveTypeclassSymbol(
   typeName: ts.EntityName
 ): ts.Symbol | undefined {
   return followTypeclassSymbol(checker, checker.getSymbolAtLocation(typeName));
-}
-
-/** {@link resolveTypeclassSymbol} from a symbol already looked up (import aliases followed). */
-export function followTypeclassSymbol(
-  checker: ts.TypeChecker,
-  symbol: ts.Symbol | undefined
-): ts.Symbol | undefined {
-  let sym = symbol;
-  if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-  if (!sym || !(sym.flags & ts.SymbolFlags.Type)) return undefined;
-  // `type Clone<A> = std.Clone<A>` → std's `Clone` (bounded: aliases of aliases).
-  for (let i = 0; i < 8 && sym.flags & ts.SymbolFlags.TypeAlias; i++) {
-    const t = checker.getDeclaredTypeOfSymbol(sym);
-    const next: ts.Symbol | undefined =
-      t.aliasSymbol && t.aliasSymbol !== sym ? t.aliasSymbol : t.symbol;
-    const named = ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.TypeAlias;
-    if (!next || next === sym || !(next.flags & named)) break;
-    sym = next;
-  }
-  return sym;
 }
 
 /**
@@ -132,70 +115,6 @@ export function resolveTypeclassNameAt(
   // file names; it counts as unresolved.
   if (!tc || isDeclaredOnlyInDefaultLib(tc)) return undefined;
   return { name: typeclassKeyName(checker, start, tc), symbol: tc };
-}
-
-/**
- * Whether every declaration of `symbol` is in a default lib file: a global a
- * name in scope falls through to, never a typeclass.
- */
-export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
-  const decls = symbol.declarations;
-  return !!decls?.length && decls.every((d) => isDefaultLibFile(d.getSourceFile()));
-}
-
-/**
- * A TypeScript lib file (`lib.dom.d.ts`, `lib.es5.d.ts`, …). TypeScript 5
- * marks them `no-default-lib`; TypeScript 6 dropped that directive, so a lib
- * file is also recognised as what it is: a global declaration script (no
- * imports or exports) named `lib.<name>.d.ts`. The program isn't at hand
- * here (`program.isSourceFileDefaultLibrary` only knows the root lib file
- * anyway), and in the playground there is no lib directory to compare with.
- */
-function isDefaultLibFile(sf: ts.SourceFile): boolean {
-  if (sf.hasNoDefaultLib) return true;
-  if (!sf.isDeclarationFile || ts.isExternalModule(sf)) return false;
-  return /(?:^|[\\/])lib(?:\.[\w-]+)*\.d\.ts$/.test(sf.fileName);
-}
-
-/**
- * The name a typeclass is keyed by in messages and generated names, for the
- * typeclass {@link followTypeclassSymbol} resolved from `start`: its
- * declaration's own name, except when a `.d.ts` bundler renamed the
- * declaration to avoid a clash and re-exported it under the real name.
- * @typesugar/sql's dist declares `interface Read$1<A>` and exports
- * `Read$1 as Read` (its legacy `meta.ts` also declares a `Read`). The renamed
- * name is recognised only through the export specifier on the alias chain
- * from `start` that really is this declaration (`Read$1 as Read`, in a
- * declaration file), not by the spelling alone.
- */
-export function typeclassKeyName(
-  checker: ts.TypeChecker,
-  start: ts.Symbol | undefined,
-  resolved: ts.Symbol
-): string {
-  const own = resolved.name;
-  const renamed = /^(.+)\$\d+$/.exec(own);
-  if (!renamed) return own;
-  if (!resolved.declarations?.length) return own;
-  if (!resolved.declarations.every((d) => d.getSourceFile().isDeclarationFile)) return own;
-  let sym = start;
-  for (let i = 0; i < 16 && sym && sym.flags & ts.SymbolFlags.Alias; i++) {
-    for (const d of sym.declarations ?? []) {
-      if (
-        ts.isExportSpecifier(d) &&
-        d.getSourceFile().isDeclarationFile &&
-        d.propertyName &&
-        ts.isIdentifier(d.propertyName) &&
-        d.propertyName.text === own &&
-        ts.isIdentifier(d.name) &&
-        d.name.text === renamed[1]
-      ) {
-        return renamed[1];
-      }
-    }
-    sym = checker.getImmediateAliasedSymbol(sym);
-  }
-  return own;
 }
 
 /**

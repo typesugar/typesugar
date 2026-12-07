@@ -55,7 +55,7 @@ describe("PEP-052 Wave 6: std marker fallback ↔ marker file consistency", () =
     it(`syntax/${markerPath}.ts is registered as a method fallback for ${typeclass}`, async () => {
       const { getSyntaxMarkerFallback } = await import("@typesugar/core");
       const entry = getSyntaxMarkerFallback(`@typesugar/std/syntax/${markerPath}`);
-      expect(entry?.methods).toContain(typeclass);
+      expect(entry?.methods).toContainEqual({ module: "@typesugar/std", name: typeclass });
     });
 
     if (hasOps) {
@@ -65,7 +65,7 @@ describe("PEP-052 Wave 6: std marker fallback ↔ marker file consistency", () =
 
         const { getSyntaxMarkerFallback } = await import("@typesugar/core");
         const entry = getSyntaxMarkerFallback(`@typesugar/std/syntax/${markerPath}/ops`);
-        expect(entry?.operators).toContain(typeclass);
+        expect(entry?.operators).toContainEqual({ module: "@typesugar/std", name: typeclass });
       });
     }
   }
@@ -81,11 +81,11 @@ describe("PEP-052 Wave 6: in-memory-host end-to-end (the host this wave exists f
   it("activates Eq operator syntax with NO real module resolution available", () => {
     const code = `
 import "@typesugar/std/syntax/eq/ops";
+import type { Eq } from "@typesugar/std";
 
 class Point {
   constructor(public x: number, public y: number) {}
 }
-interface Eq<A> { equals(a: A, b: A): boolean; notEquals(a: A, b: A): boolean; }
 
 /** @impl Eq<Point> */
 const eqPoint: Eq<Point> = {
@@ -105,6 +105,33 @@ export const r = p === q;
     // rather than a substring regex (a `[^.]p === q` negative match cannot
     // anchor at string offset 0 and would silently pass either way).
     expect(result.code).toContain("export const r = p.x === q.x && p.y === q.y;");
+  });
+
+  it("does not activate a same-named local typeclass (PEP-060 item 13)", () => {
+    // The fallback names std's `Eq` by (module, name); this file's own `Eq`
+    // is a different typeclass, so its instance gets no `===` sugar.
+    const code = `
+import "@typesugar/std/syntax/eq/ops";
+
+class Point {
+  constructor(public x: number, public y: number) {}
+}
+interface Eq<A> { equals(a: A, b: A): boolean; notEquals(a: A, b: A): boolean; }
+
+/** @impl Eq<Point> */
+const eqPoint: Eq<Point> = {
+  equals: (a, b) => a.x === b.x && a.y === b.y,
+  notEquals: (a, b) => !(a.x === b.x && a.y === b.y),
+};
+
+declare const p: Point;
+declare const q: Point;
+export const r = p === q;
+`.trim();
+
+    const result = transformCodeInMemory(code, { fileName: "marker-fallback-local-eq.ts" });
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(result.code).toContain("export const r = p === q;");
   });
 
   it("leaves `===` native in the same host without the marker import", () => {

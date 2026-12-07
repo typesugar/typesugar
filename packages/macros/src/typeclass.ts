@@ -625,11 +625,11 @@ interface TypeclassInfo {
    */
   memberEntries?: Array<{ name: string; node: ts.TypeElement }>;
   /**
-   * `extends` heritage references: parent typeclass name + type argument texts.
-   * Resolved by the op-index (declaration-name lookup) to inherit members and
-   * HKT-ness from parent typeclasses.
+   * `extends` heritage references: parent typeclass name + type argument texts,
+   * and the reference node, which the op-index resolves through the checker to
+   * the parent's declaration to inherit members and HKT-ness.
    */
-  heritage?: Array<{ name: string; typeArgs: string[] }>;
+  heritage?: Array<{ name: string; typeArgs: string[]; expression?: ts.Expression }>;
   /**
    * Whether a member signature applies the interface's own type parameter as a
    * type constructor (`Kind<F, ...>`). Direct members only; the op-index
@@ -1432,7 +1432,7 @@ export function buildTypeclassInfoFromInterface(
 
   // Heritage clauses (`extends Parent<F>`): recorded by name so the op-index can
   // flatten inherited members and propagate HKT-ness (declaration-derived, PEP-052).
-  const heritage: Array<{ name: string; typeArgs: string[] }> = [];
+  const heritage: Array<{ name: string; typeArgs: string[]; expression?: ts.Expression }> = [];
   for (const clause of iface.heritageClauses ?? []) {
     if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
     for (const t of clause.types) {
@@ -1440,6 +1440,8 @@ export function buildTypeclassInfoFromInterface(
       heritage.push({
         name: t.expression.text,
         typeArgs: (t.typeArguments ?? []).map((a) => a.getText()),
+        // The parent is resolved by declaration through this node (PEP-060 item 13).
+        expression: t.expression,
       });
     }
   }
@@ -1502,7 +1504,13 @@ export const typeclassAttribute = defineAttributeMacro({
     const isExported = tcInfo.isExported ?? false;
     // No registry write (PEP-052): the op-index re-derives this definition from the
     // interface AST per program. We only mark the typeclass as in-scope for this file.
-    globalResolutionScope.registerDefinedTypeclass(ctx.sourceFile.fileName, tcName);
+    // By declaration when the interface is real source (PEP-060 item 13).
+    globalResolutionScope.registerDefinedTypeclass(ctx.sourceFile.fileName, {
+      name: tcName,
+      symbol: isSyntheticNode(target)
+        ? undefined
+        : ctx.typeChecker.getSymbolAtLocation(target.name),
+    });
 
     const statements: ts.Statement[] = [];
 
@@ -1905,7 +1913,7 @@ export const implAttribute = defineAttributeMacro({
       }
       tcName = fromAnnotation.tcName;
       typeName = fromAnnotation.typeName;
-      isHKTInstance = isHKTTypeclass(ctx.program, tcName);
+      isHKTInstance = isHKTTypeclass(ctx.program, implTypeclassAt(ctx, tcName, target));
     } else if (ts.isStringLiteral(firstArg)) {
       const text = firstArg.text;
 
@@ -1914,7 +1922,7 @@ export const implAttribute = defineAttributeMacro({
       if (parsed) {
         tcName = parsed.typeclassName;
         typeName = parsed.forType;
-        isHKTInstance = isHKTTypeclass(ctx.program, tcName);
+        isHKTInstance = isHKTTypeclass(ctx.program, implTypeclassAt(ctx, tcName, target));
       } else {
         // Simple type name - typeclass comes from type annotation
         typeName = text;
@@ -1941,7 +1949,7 @@ export const implAttribute = defineAttributeMacro({
         return target;
       }
 
-      isHKTInstance = isHKTTypeclass(ctx.program, tcName);
+      isHKTInstance = isHKTTypeclass(ctx.program, implTypeclassAt(ctx, tcName, target));
     } else {
       ctx.reportError(firstArg, "@instance argument must be a string or identifier");
       return target;
@@ -2024,7 +2032,9 @@ export const implAttribute = defineAttributeMacro({
         ctx.diagnostic(TS9305).at(target).withArgs({ type: typeName }).emit();
       }
 
-      const expandedType = expandable ? generateHKTExpandedType(ctx, tcName, typeName) : undefined;
+      const expandedType = expandable
+        ? generateHKTExpandedType(ctx, implTypeclassAt(ctx, tcName, target), typeName)
+        : undefined;
       if (expandedType) {
         // An unannotated instance keeps the type of its own initializer and
         // `satisfies` the expanded type instead of being annotated with it
@@ -2231,8 +2241,26 @@ function hktExpansionsFor(program: ts.Program): Map<string, string> {
  * `Kind<F, ...>` where `F` is the interface's type parameter. Read from the
  * per-program op-index; no hardcoded name table.
  */
-function isHKTTypeclass(program: ts.Program, name: string): boolean {
-  return isHktTypeclassDeclared(program, name);
+function isHKTTypeclass(program: ts.Program, tc: TypeclassRef): boolean {
+  return isHktTypeclassDeclared(program, tc);
+}
+
+/**
+ * The typeclass an `@impl` names, by what the name means at the instance
+ * (PEP-060 item 13); by the name alone when no type of that name is in scope
+ * there, or the checker fails (with a warning).
+ */
+function implTypeclassAt(ctx: MacroContext, tcName: string, at: ts.Node): TypeclassRef {
+  try {
+    return resolveTypeclassNameAt(ctx.typeChecker, tcName, at) ?? { name: tcName };
+  } catch (e) {
+    ctx.reportWarning(
+      at,
+      `@impl: couldn't resolve the typeclass ${tcName} with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); using the name as written.`
+    );
+    return { name: tcName };
+  }
 }
 
 /**
@@ -2315,9 +2343,10 @@ function asOpenSatisfiesTarget(factory: ts.NodeFactory, t: ts.TypeNode): ts.Type
  */
 function generateHKTExpandedType(
   ctx: MacroContext,
-  typeclassName: string,
+  typeclass: TypeclassRef,
   hktParam: string
 ): ts.TypeNode | undefined {
+  const typeclassName = typeclass.name;
   // Handle partial application: "Either<string>" → base="Either", fixedArgs=["string"]
   const { base, fixedArgs } = parseTypeConstructor(hktParam);
 
@@ -2331,7 +2360,7 @@ function generateHKTExpandedType(
   const expansionWithFixedArgs =
     fixedArgs.length > 0 ? `${expansion}<${fixedArgs.join(", ")}, $1>` : `${expansion}<$1>`;
 
-  const tcInfo = getTypeclassDef(ctx.program, typeclassName);
+  const tcInfo = getTypeclassDef(ctx.program, typeclass);
   let signature: string | undefined;
 
   if (tcInfo?.fullSignatureText) {
@@ -3690,7 +3719,7 @@ function extendWithoutMethodMessage(
     }
   }
   const tc = methodName
-    ? (getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass ?? "TC")
+    ? (getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass.name ?? "TC")
     : "TC";
 
   return (
@@ -3777,8 +3806,9 @@ export const extendMacro = defineExpressionMacro({
     // no runtime `TC.summon` to dispatch through.
     if (valueType) {
       for (const candidate of getTypeclassesDeclaringMethod(ctx.program, methodName)) {
-        const tcName = candidate.typeclass;
-        const r = resolveInstance(ctx, tcName, valueType);
+        // The candidate typeclass by identity; its name only for the message.
+        const tcName = candidate.typeclass.name;
+        const r = resolveInstance(ctx, candidate.typeclass, valueType);
         if (r && r.kind === "ambiguous") {
           ctx.reportError(
             callExpr,
@@ -3811,7 +3841,7 @@ export const extendMacro = defineExpressionMacro({
       (!constraint || constraint.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any))
     ) {
       const valueText = value.getText(ctx.sourceFile);
-      const tc = getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass ?? "TC";
+      const tc = getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass.name ?? "TC";
       ctx.reportError(
         callExpr,
         `extend(${valueText}).${methodName}(): '${typeName}' is a type parameter, so no ` +

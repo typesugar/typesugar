@@ -13,6 +13,12 @@ import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
 import { isSyntheticNode } from "./ast-utils.js";
+import {
+  TypeclassRefSet,
+  isDeclaredOnlyInDefaultLib,
+  typeclassRefOfSymbol,
+  type TypeclassRef,
+} from "./typeclass-ref.js";
 import type { MacroDefinitionBase } from "./types.js";
 
 /**
@@ -42,6 +48,22 @@ function isOptOutFeature(word: string): word is OptOutFeature {
   return (OPT_OUT_FEATURES as readonly string[]).includes(word);
 }
 
+/** A `@syntax-operators`/`@syntax-methods` tag whose typeclass name means no type in its module. */
+export interface UnresolvedSyntaxMarker {
+  /** The import of the marker module, in the importing file. */
+  readonly importDeclaration: ts.ImportDeclaration;
+  readonly tag: "syntax-operators" | "syntax-methods";
+  readonly name: string;
+  /**
+   * `"unresolved"`: the name means no type in the marker module, so the tag
+   * activates nothing. `"export-declaration"`: the tag is on an
+   * `export … from` statement of a source file; it activates here, but a
+   * `.d.ts` bundler drops comments on such statements, so the published
+   * marker would activate nothing.
+   */
+  readonly reason: "unresolved" | "export-declaration";
+}
+
 /**
  * Resolution scope for a single file.
  */
@@ -51,7 +73,7 @@ export interface FileResolutionScope {
   /** The resolution mode for this file */
   mode: ResolutionMode;
   /** Typeclasses defined in this file (via @typeclass) — always in scope */
-  definedTypeclasses: Set<string>;
+  definedTypeclasses: TypeclassRefSet;
   /** Whether this file has a "use no typesugar" directive */
   optedOut: boolean;
   /** Specific features opted out of */
@@ -63,16 +85,22 @@ export interface FileResolutionScope {
    * side-effect import of a module carrying a `@syntax-operators <TC>` marker
    * (PEP-052). `a === b` only rewrites when its typeclass is in this set.
    * Operators imply methods, so an entry here is also added to
-   * {@link activatedMethodSyntax}.
+   * {@link activatedMethodSyntax}. By declaration: the marker's `<TC>` is
+   * resolved in the marker module (PEP-060 item 13).
    */
-  activatedOperatorSyntax: Set<string>;
+  activatedOperatorSyntax: TypeclassRefSet;
   /**
    * Typeclasses whose METHOD syntax (tier 2) is activated in this file, via a
    * side-effect import of a module carrying a `@syntax-methods <TC>` (or the
    * louder `@syntax-operators <TC>`) marker (PEP-052). `a.eq(b)` only resolves
    * when its typeclass is in this set.
    */
-  activatedMethodSyntax: Set<string>;
+  activatedMethodSyntax: TypeclassRefSet;
+  /**
+   * Marker tags whose typeclass name means no type in the marker module: they
+   * activate nothing, and the transformer warns at the import.
+   */
+  unresolvedSyntaxMarkers: UnresolvedSyntaxMarker[];
   /**
    * Labeled-block / trigger-label macros whose LABEL syntax is activated in
    * this file, via a side-effect import of a module carrying a
@@ -98,12 +126,13 @@ export class ResolutionScopeTracker {
       this.fileScopes.set(fileName, {
         fileName,
         mode: config.getResolutionModeForFile(fileName),
-        definedTypeclasses: new Set(),
+        definedTypeclasses: new TypeclassRefSet(),
         optedOut: false,
         optedOutFeatures: new Set(),
         hasUseExtension: false,
-        activatedOperatorSyntax: new Set(),
-        activatedMethodSyntax: new Set(),
+        activatedOperatorSyntax: new TypeclassRefSet(),
+        activatedMethodSyntax: new TypeclassRefSet(),
+        unresolvedSyntaxMarkers: [],
         activatedLabelSyntax: new Set(),
       });
     }
@@ -116,27 +145,27 @@ export class ResolutionScopeTracker {
    * Typeclasses defined in a file are always in scope for that file,
    * regardless of resolution mode. You don't need to import what you define.
    */
-  registerDefinedTypeclass(fileName: string, typeclassName: string): void {
+  registerDefinedTypeclass(fileName: string, typeclass: TypeclassRef): void {
     const scope = this.getScope(fileName);
-    scope.definedTypeclasses.add(typeclassName);
+    scope.definedTypeclasses.add(typeclass);
   }
 
   /**
    * Activate operator syntax (tier 3) for a typeclass in a file (PEP-052).
    * Operators imply methods, so this also activates method syntax.
    */
-  activateOperatorSyntax(fileName: string, typeclassName: string): void {
+  activateOperatorSyntax(fileName: string, typeclass: TypeclassRef): void {
     const scope = this.getScope(fileName);
-    scope.activatedOperatorSyntax.add(typeclassName);
-    scope.activatedMethodSyntax.add(typeclassName);
+    scope.activatedOperatorSyntax.add(typeclass);
+    scope.activatedMethodSyntax.add(typeclass);
   }
 
   /**
    * Activate method syntax (tier 2) for a typeclass in a file (PEP-052).
    */
-  activateMethodSyntax(fileName: string, typeclassName: string): void {
+  activateMethodSyntax(fileName: string, typeclass: TypeclassRef): void {
     const scope = this.getScope(fileName);
-    scope.activatedMethodSyntax.add(typeclassName);
+    scope.activatedMethodSyntax.add(typeclass);
   }
 
   /**
@@ -152,20 +181,20 @@ export class ResolutionScopeTracker {
    * Whether a typeclass's operator syntax is activated in a file.
    * Respects file-level opt-out.
    */
-  isOperatorSyntaxActivated(fileName: string, typeclassName: string): boolean {
+  isOperatorSyntaxActivated(fileName: string, typeclass: TypeclassRef): boolean {
     const scope = this.getScope(fileName);
     if (scope.optedOut) return false;
-    return scope.activatedOperatorSyntax.has(typeclassName);
+    return scope.activatedOperatorSyntax.has(typeclass);
   }
 
   /**
    * Whether a typeclass's method syntax is activated in a file.
    * Respects file-level opt-out.
    */
-  isMethodSyntaxActivated(fileName: string, typeclassName: string): boolean {
+  isMethodSyntaxActivated(fileName: string, typeclass: TypeclassRef): boolean {
     const scope = this.getScope(fileName);
     if (scope.optedOut) return false;
-    return scope.activatedMethodSyntax.has(typeclassName);
+    return scope.activatedMethodSyntax.has(typeclass);
   }
 
   /**
@@ -179,18 +208,23 @@ export class ResolutionScopeTracker {
   }
 
   /** Typeclasses defined in a file (via `@typeclass`) — always activated locally. */
-  getDefinedTypeclasses(fileName: string): Set<string> {
+  getDefinedTypeclasses(fileName: string): TypeclassRefSet {
     return this.getScope(fileName).definedTypeclasses;
   }
 
   /** All typeclasses with operator syntax activated in a file. */
-  getActivatedOperatorSyntax(fileName: string): Set<string> {
+  getActivatedOperatorSyntax(fileName: string): TypeclassRefSet {
     return this.getScope(fileName).activatedOperatorSyntax;
   }
 
   /** All typeclasses with method syntax activated in a file. */
-  getActivatedMethodSyntax(fileName: string): Set<string> {
+  getActivatedMethodSyntax(fileName: string): TypeclassRefSet {
     return this.getScope(fileName).activatedMethodSyntax;
+  }
+
+  /** Marker tags in this file's imports that named no type (see {@link FileResolutionScope}). */
+  getUnresolvedSyntaxMarkers(fileName: string): readonly UnresolvedSyntaxMarker[] {
+    return this.getScope(fileName).unresolvedSyntaxMarkers;
   }
 
   /**
@@ -262,32 +296,58 @@ export const globalResolutionScope = new ResolutionScopeTracker();
  * ```ts
  * // @typesugar/std/syntax/eq/ops
  * /** @syntax-operators Eq *\/
- * export {};
+ * export const __typesugar_syntax_operators_Eq = true;
+ * export type { Eq } from "../../typeclasses/index.js";
  * ```
  *
- * Returns the typeclass names activated for operator and method syntax, plus the
- * macro names activated for label syntax (`@syntax-labels <macroName>`). Requires
- * a `program` to resolve the module specifier to its source file; without one,
- * no markers are discovered (callers in registry-only paths pass none).
+ * The typeclass name is resolved in the marker module (PEP-060 item 13): a
+ * type it declares, imports or re-exports, followed to its declaration. A
+ * name that means no type there activates nothing and is returned in
+ * `unresolved`. Label tags (`@syntax-labels <macroName>`) name macros and
+ * are returned as written. `moduleFile` is undefined when the checker could
+ * not resolve the import.
  */
 interface SyntaxMarkers {
-  operatorTCs: string[];
-  methodTCs: string[];
+  moduleFile?: ts.SourceFile;
+  operatorTCs: TypeclassRef[];
+  methodTCs: TypeclassRef[];
   /** Macro names from `@syntax-labels <macroName>` tags (PEP-052 Part 2). */
   labelMacros: string[];
+  unresolved: Array<Omit<UnresolvedSyntaxMarker, "importDeclaration">>;
 }
 
-// Memoize marker results per resolved module SourceFile. Marker modules are
-// program-stable, and importing a large barrel/.d.ts otherwise re-scans all its
-// statements per importing file. Keyed by SourceFile (a WeakMap) so it invalidates
-// automatically across watch/LSP program rebuilds.
-const markerCache = new WeakMap<ts.SourceFile, SyntaxMarkers>();
+// Memoized per checker (symbols belong to one program's checker), then per
+// resolved module SourceFile (marker modules are program-stable, and a large
+// barrel/.d.ts would otherwise be re-scanned per importing file).
+const markerCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, SyntaxMarkers>>();
+
+/**
+ * The typeclass `name` means in a marker module (the `<TC>` of a
+ * `@syntax-operators <TC>` tag on `at`, a statement of that module): the
+ * module's export of that name (a re-export binds no local name), else a local
+ * or imported type, followed to its declaration. Exports come first because
+ * `resolveName` falls through to globals: `export type { Range } from "./tc"`
+ * must not resolve to lib.dom's `Range`. A name that means only a default-lib
+ * global is unresolved.
+ */
+export function resolveMarkerTypeclass(
+  checker: ts.TypeChecker,
+  moduleSymbol: ts.Symbol,
+  at: ts.Node,
+  name: string
+): TypeclassRef | undefined {
+  const exported = checker.getExportsOfModule(moduleSymbol).find((e) => e.name === name);
+  const sym =
+    exported ?? checker.resolveName(name, at, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
+  const ref = typeclassRefOfSymbol(checker, sym);
+  return ref?.symbol && isDeclaredOnlyInDefaultLib(ref.symbol) ? undefined : ref;
+}
 
 function readSyntaxActivationMarkers(
   checker: ts.TypeChecker,
   moduleSpecifier: ts.Expression
 ): SyntaxMarkers {
-  const empty: SyntaxMarkers = { operatorTCs: [], methodTCs: [], labelMacros: [] };
+  const empty: SyntaxMarkers = { operatorTCs: [], methodTCs: [], labelMacros: [], unresolved: [] };
 
   // Resolve the imported module via the checker (respects the program's module
   // resolution — works for on-disk and virtual/in-memory hosts alike).
@@ -295,18 +355,18 @@ function readSyntaxActivationMarkers(
   const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
     ts.isSourceFile(d)
   );
-  if (!moduleFile) return empty;
+  if (!moduleSymbol || !moduleFile) return empty;
 
-  const cached = markerCache.get(moduleFile);
+  let perChecker = markerCache.get(checker);
+  if (!perChecker) markerCache.set(checker, (perChecker = new WeakMap()));
+  const cached = perChecker.get(moduleFile);
   if (cached) return cached;
 
   // The marker JSDoc is attached to an exported declaration in the module (a real
   // declaration rather than a bare `export {}`, so it survives `.d.ts` bundling).
   // Scan every top-level statement so we don't depend on declaration ordering in
   // the generated declaration file.
-  const operatorTCs: string[] = [];
-  const methodTCs: string[] = [];
-  const labelMacros: string[] = [];
+  const result: SyntaxMarkers = { ...empty, moduleFile, operatorTCs: [], methodTCs: [] };
   for (const stmt of moduleFile.statements) {
     for (const tag of ts.getJSDocTags(stmt)) {
       const tagName = tag.tagName.text;
@@ -322,13 +382,21 @@ function readSyntaxActivationMarkers(
           ? tag.comment.trim()
           : ts.getTextOfJSDocComment(tag.comment)?.trim();
       if (!name) continue;
-      if (tagName === "syntax-operators") operatorTCs.push(name);
-      else if (tagName === "syntax-methods") methodTCs.push(name);
-      else labelMacros.push(name);
+      if (tagName === "syntax-labels") {
+        result.labelMacros.push(name);
+        continue;
+      }
+      const tc = resolveMarkerTypeclass(checker, moduleSymbol, stmt, name);
+      if (!tc) result.unresolved.push({ tag: tagName, name, reason: "unresolved" });
+      else if (ts.isExportDeclaration(stmt) && !moduleFile.isDeclarationFile) {
+        result.unresolved.push({ tag: tagName, name, reason: "export-declaration" });
+      }
+      if (!tc) continue;
+      if (tagName === "syntax-operators") result.operatorTCs.push(tc);
+      else result.methodTCs.push(tc);
     }
   }
-  const result: SyntaxMarkers = { operatorTCs, methodTCs, labelMacros };
-  markerCache.set(moduleFile, result);
+  perChecker.set(moduleFile, result);
   return result;
 }
 
@@ -371,23 +439,27 @@ export function scanImportsForScope(
       // PEP-052: discover syntax-activation markers on the imported module.
       // This runs for every import — including side-effect imports
       // (`import "@typesugar/std/syntax/eq/ops"`), which have no import clause.
+      let resolved = false;
       if (checker) {
-        const { operatorTCs, methodTCs, labelMacros } = readSyntaxActivationMarkers(
-          checker,
-          moduleSpecifier
-        );
-        for (const tc of operatorTCs) tracker.activateOperatorSyntax(fileName, tc);
-        for (const tc of methodTCs) tracker.activateMethodSyntax(fileName, tc);
-        for (const m of labelMacros) tracker.activateLabelSyntax(fileName, m);
+        const markers = readSyntaxActivationMarkers(checker, moduleSpecifier);
+        resolved = markers.moduleFile !== undefined;
+        for (const tc of markers.operatorTCs) tracker.activateOperatorSyntax(fileName, tc);
+        for (const tc of markers.methodTCs) tracker.activateMethodSyntax(fileName, tc);
+        for (const m of markers.labelMacros) tracker.activateLabelSyntax(fileName, m);
+        for (const u of markers.unresolved) {
+          tracker
+            .getScope(fileName)
+            .unresolvedSyntaxMarkers.push({ importDeclaration: node, ...u });
+        }
       }
-      // PEP-052 Wave 6 (unified with Wave 2's syntaxModule index in a later
-      // pass): resolution-free fallback for operator/method/label syntax
-      // markers, keyed by exact import specifier — see
-      // syntax-marker-fallback.ts. Populated at macro-registration time
-      // (labels, from each macro's `syntaxModule`) and by provider packages
-      // directly (operators/methods, for typeclasses, which have no
-      // `MacroDefinition`/`syntaxModule` to key off).
-      const markerFallback = getSyntaxMarkerFallback(moduleName);
+      // PEP-052 Wave 6: resolution-free fallback for operator/method/label
+      // syntax markers, keyed by exact import specifier — see
+      // syntax-marker-fallback.ts. Only for an import the checker could not
+      // resolve (a host without module resolution, such as the playground):
+      // where the module resolves, its own tags decide, by declaration. Its
+      // typeclasses are named `(module, name)`, so they match only the
+      // built-in seeds and instances by name there (PEP-060 item 13).
+      const markerFallback = resolved ? undefined : getSyntaxMarkerFallback(moduleName);
       if (markerFallback) {
         for (const tc of markerFallback.operators ?? [])
           tracker.activateOperatorSyntax(fileName, tc);
@@ -403,13 +475,16 @@ export function scanImportsForScope(
   // (rather than waiting for the `@typeclass` macro to expand during the top-down
   // visit) makes activation independent of declaration order — an operator used
   // above its typeclass's declaration in the same file still activates.
-  for (const stmt of sourceFile.statements) {
+  // By declaration when the checker can see the file's own copy (the
+  // program's), else by name.
+  for (const stmt of importScanFile.statements) {
     // `/** @typeclass */ interface Foo<A> { ... }`
     if (
       ts.isInterfaceDeclaration(stmt) &&
       ts.getJSDocTags(stmt).some((tag) => tag.tagName.text === "typeclass")
     ) {
-      tracker.registerDefinedTypeclass(fileName, stmt.name.text);
+      const symbol = checker?.getSymbolAtLocation(stmt.name);
+      tracker.registerDefinedTypeclass(fileName, { name: stmt.name.text, symbol });
     }
   }
 

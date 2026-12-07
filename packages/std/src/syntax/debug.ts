@@ -14,3 +14,6 @@
  * @syntax-methods Debug
  */
 export const __typesugar_syntax_methods_Debug = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Debug } from "../typeclasses/index.js";

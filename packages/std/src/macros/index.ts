@@ -89,8 +89,10 @@ const STD_SYNTAX_TYPECLASSES: ReadonlyArray<{ path: string; typeclass: string; h
   ];
 
 for (const { path, typeclass, hasOps } of STD_SYNTAX_TYPECLASSES) {
-  registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}`, { methods: [typeclass] });
+  // std's typeclass, by (module, name): never another module's same-named one.
+  const tc = { module: "@typesugar/std", name: typeclass };
+  registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}`, { methods: [tc] });
   if (hasOps) {
-    registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}/ops`, { operators: [typeclass] });
+    registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}/ops`, { operators: [tc] });
   }
 }
