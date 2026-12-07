@@ -214,8 +214,8 @@ export function buildImplicitScopeFromDecl(
 /**
  * The enclosing implicit parameter that provides `typeclass` for `type`
  * (innermost first): the same typeclass by declaration, and the same type by
- * the checker (identical, or assignable both ways). Text is compared only
- * when the checker gave no type for a side.
+ * identity ({@link sameImplicitType}). Text is compared only when the checker
+ * gave no type for a side.
  */
 function findInImplicitScope(
   checker: ts.TypeChecker,
@@ -228,22 +228,49 @@ function findInImplicitScope(
     const entry = scope.entries[i];
     if (!sameTypeclassRef(entry.typeclass, typeclass)) continue;
     if (entry.type && type) {
-      // `any` is assignable both ways to everything: only identity for it.
-      const loose = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
-      if (
-        entry.type === type ||
-        (!(entry.type.flags & loose) &&
-          !(type.flags & loose) &&
-          checker.isTypeAssignableTo(entry.type, type) &&
-          checker.isTypeAssignableTo(type, entry.type))
-      ) {
-        return entry;
-      }
+      if (sameImplicitType(checker, entry.type, type)) return entry;
     } else if (entry.typeText === typeText) {
       return entry;
     }
   }
   return undefined;
+}
+
+/**
+ * Whether an enclosing parameter's type is the type a nested call asks for.
+ * By identity, not assignability: the checker interns primitives, unions and
+ * instantiations of one generic, so the same type is the same object. Type
+ * references (`Array<T>`) and unions are compared member by member, in case
+ * the checker built an equal one twice. Assignability both ways would equate
+ * an enum with `number` and two interfaces of one shape (`Point`, `Vec2`),
+ * passing one type's instance where another's was asked for.
+ */
+function sameImplicitType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type, depth = 0): boolean {
+  if (a === b) return true;
+  if (depth > 8) return false;
+  if (a.isUnion() && b.isUnion()) {
+    return (
+      a.types.length === b.types.length &&
+      a.types.every((m) => b.types.some((n) => sameImplicitType(checker, m, n, depth + 1)))
+    );
+  }
+  const ref = ts.ObjectFlags.Reference;
+  if (
+    a.flags & ts.TypeFlags.Object &&
+    b.flags & ts.TypeFlags.Object &&
+    (a as ts.ObjectType).objectFlags & ref &&
+    (b as ts.ObjectType).objectFlags & ref
+  ) {
+    const ra = a as ts.TypeReference;
+    const rb = b as ts.TypeReference;
+    if (ra.target !== rb.target) return false;
+    const xa = checker.getTypeArguments(ra);
+    const xb = checker.getTypeArguments(rb);
+    return (
+      xa.length === xb.length && xa.every((t, i) => sameImplicitType(checker, t, xb[i], depth + 1))
+    );
+  }
+  return false;
 }
 
 // ============================================================================
