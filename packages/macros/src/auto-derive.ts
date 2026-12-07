@@ -197,11 +197,35 @@ export interface GenericDerivation {
 // Derivation Registry
 // ============================================================================
 
-// Shared by the CJS and ESM builds: `./macros` entries register derivations (F20).
-const genericDerivations = sharedAcrossBuilds(
-  "genericDerivations@1",
-  () => new Map<string, GenericDerivation>()
-);
+/**
+ * The derivation strategies and the state they read, ONE store shared by the
+ * CJS and ESM builds of this package (F20): a `./macros` entry runs in the
+ * CJS copy, the transformer in the ESM copy, and a strategy registered by one
+ * copy may be called by the other, so each must see the same state. One key
+ * for both, because a strategy reads the state through its own copy's
+ * closure: the table and the state only work as a pair (review of #124).
+ *
+ * - `strategies`: typeclass name -> GenericDerivation.
+ * - `mirrorTypes`: the field and variant types behind each Generic mirror.
+ * - `scopeDependence`: incremented whenever a derivation's code depends on the
+ *   requesting file's SCOPE (an instance resolved from scope or an import
+ *   injected). Scope-dependent output is never written to the disk cache,
+ *   whose key is structural only.
+ * - `structureDependence`: incremented when the output depends on more than
+ *   the top-level field type text in the disk-cache key (a nested type's
+ *   structure, an alias's target). Such output is not written to the disk
+ *   cache.
+ * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
+ *   index names.
+ */
+const derivationStore = sharedAcrossBuilds("derivations@1", () => ({
+  strategies: new Map<string, GenericDerivation>(),
+  mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
+  scopeDependence: 0,
+  structureDependence: 0,
+  lambdaDepth: 0,
+}));
+const genericDerivations = derivationStore.strategies;
 
 /**
  * Register a Generic derivation strategy for a typeclass.
@@ -326,29 +350,9 @@ interface MirrorTypes {
 }
 
 /**
- * State the derivation strategies read, shared by the CJS and ESM builds of
- * this package (F20): a `./macros` entry runs in the CJS copy, the
- * transformer in the ESM copy, and a strategy registered by one copy may be
- * called by the other, so each must see the same state.
- *
- * - `mirrorTypes`: the field and variant types behind each Generic mirror.
- * - `scopeDependence`: incremented whenever a derivation's code depends on the
- *   requesting file's SCOPE (an instance resolved from scope or an import
- *   injected). Scope-dependent output is never written to the disk cache,
- *   whose key is structural only.
- * - `structureDependence`: incremented when the output depends on more than
- *   the top-level field type text in the disk-cache key (a nested type's
- *   structure, an alias's target). Such output is not written to the disk
- *   cache.
- * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
- *   index names.
+ * The state the derivation strategies read (see `derivationStore`).
  */
-const deriveState = sharedAcrossBuilds("deriveState@1", () => ({
-  mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
-  scopeDependence: 0,
-  structureDependence: 0,
-  lambdaDepth: 0,
-}));
+const deriveState = derivationStore;
 const mirrorTypes = deriveState.mirrorTypes;
 
 // ============================================================================

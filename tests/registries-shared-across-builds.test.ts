@@ -173,6 +173,22 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
     }
   });
 
+  it('the resolution scope ("use no typesugar") the transformer records', async () => {
+    const { cjs, esm } = await bothBuilds("core");
+    const sf = ts.createSourceFile(
+      "/f20-optout.ts",
+      "export const x = 1;",
+      ts.ScriptTarget.ES2022,
+      true
+    );
+    esm.globalResolutionScope.setOptedOut(sf.fileName, true);
+    try {
+      expect(cjs.isInOptedOutScope(sf, sf.statements[0])).toBe(true);
+    } finally {
+      esm.globalResolutionScope.clearScope(sf.fileName);
+    }
+  });
+
   it("the suppression audit mode", async () => {
     const { cjs, esm } = await bothBuilds("core");
     esm.setDiagnosticSuppressionAuditMode(true);

@@ -17,6 +17,13 @@
  * that pins it); they share a store only while its shape is the same. So
  * change the suffix whenever the stored object's shape or meaning changes:
  * two versions then keep separate stores, which is no worse than before F20.
+ * Behaviour stored in it counts as shape (a strategy's interface, a class's
+ * methods): prefer storing plain data and keeping the code per build.
+ *
+ * Stores that only work together (a strategy table and the state its
+ * strategies read) go under ONE key, so they can't be versioned apart: with
+ * separate keys, bumping one would pair one version's table with another's
+ * state.
  */
 export function sharedAcrossBuilds<T>(key: string, create: () => T): T {
   const g = globalThis as Record<string, unknown>;

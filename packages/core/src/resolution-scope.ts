@@ -89,7 +89,8 @@ export interface FileResolutionScope {
  * Global scope tracker for all files being processed.
  */
 export class ResolutionScopeTracker {
-  private fileScopes = new Map<string, FileResolutionScope>();
+  /** `fileScopes` may be a store shared with another build (globalResolutionScope). */
+  constructor(private readonly fileScopes = new Map<string, FileResolutionScope>()) {}
 
   /**
    * Get or create a resolution scope for a file.
@@ -256,9 +257,10 @@ export class ResolutionScopeTracker {
  * which default to it, may be called from a `./macros` entry (CJS) (review of
  * #124).
  */
-export const globalResolutionScope = sharedAcrossBuilds(
-  "resolutionScope@1",
-  () => new ResolutionScopeTracker()
+export const globalResolutionScope = new ResolutionScopeTracker(
+  // Only the data is shared, not the instance: each build keeps its own
+  // methods, so a version that adds one doesn't depend on the other's.
+  sharedAcrossBuilds("resolutionFileScopes@1", () => new Map<string, FileResolutionScope>())
 );
 
 /**

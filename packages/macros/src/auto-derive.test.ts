@@ -241,6 +241,48 @@ describe("clearDerivationCaches", () => {
 });
 
 // ===========================================================================
+// Disk cache: built-in strategies only
+// ===========================================================================
+
+describe("derivation disk cache", () => {
+  // The key names the typeclass and the type, not the strategy, so only this
+  // build's own built-ins may write it: output from a strategy a package
+  // registered would outlive that package's upgrade or removal (review of #124).
+  function withStubCache<T>(
+    source: string,
+    fn: (ctx: ReturnType<typeof createMacroContext>, writes: string[]) => T
+  ): T {
+    const writes: string[] = [];
+    return withMacroContext(source, (ctx) => {
+      (ctx as { expansionCache?: unknown }).expansionCache = {
+        computeStructuralKey: (tc: string, s: string) => `${tc}:${s}`,
+        get: () => undefined,
+        set: (key: string) => void writes.push(key),
+      };
+      return fn(ctx, writes);
+    });
+  }
+
+  it("a built-in strategy's output is written", () => {
+    const typeName = `${TEST_TC_PREFIX}DiskBuiltin`;
+    withStubCache(`export interface ${typeName} { x: number; }`, (ctx, writes) => {
+      expect(tryDeriveViaGeneric(ctx, "Eq", typeName).expression).not.toBeNull();
+      expect(writes.some((k) => k.startsWith("Eq:"))).toBe(true);
+    });
+  });
+
+  it("a registered strategy's output is not", () => {
+    const name = `${TEST_TC_PREFIX}DiskCustom`;
+    const typeName = `${TEST_TC_PREFIX}DiskCustomType`;
+    makeStrategy(name);
+    withStubCache(`export interface ${typeName} { x: number; }`, (ctx, writes) => {
+      expect(tryDeriveViaGeneric(ctx, name, typeName).expression).not.toBeNull();
+      expect(writes).toEqual([]);
+    });
+  });
+});
+
+// ===========================================================================
 // tryDeriveViaGeneric — error / trace paths
 // ===========================================================================
 
