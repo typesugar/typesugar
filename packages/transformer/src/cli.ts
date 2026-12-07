@@ -1043,17 +1043,19 @@ function watch(options: CliOptions): void {
       sourceWatchers.get(dependent)?.(dependent, ts.FileWatcherEventKind.Changed, new Date());
     }
   };
-  const recordReads = (fileName: string, reads: Set<string>): void => {
-    const dependent = canonical(fileName);
-    if (reads.size === 0) readFilesOf.delete(dependent);
-    else readFilesOf.set(dependent, reads);
-    // Stop polling files that no source reads any more.
+  // Stop polling files that no source reads any more.
+  const unwatchUnreadFiles = (): void => {
     for (const readFile of watchedReadFiles) {
-      if (reads.has(readFile)) continue;
       if ([...readFilesOf.values()].some((r) => r.has(readFile))) continue;
       fs.unwatchFile(readFile);
       watchedReadFiles.delete(readFile);
     }
+  };
+  const recordReads = (fileName: string, reads: Set<string>): void => {
+    const dependent = canonical(fileName);
+    if (reads.size === 0) readFilesOf.delete(dependent);
+    else readFilesOf.set(dependent, reads);
+    unwatchUnreadFiles();
     for (const readFile of reads) {
       if (watchedReadFiles.has(readFile)) continue;
       watchedReadFiles.add(readFile);
@@ -1076,7 +1078,9 @@ function watch(options: CliOptions): void {
       const watcher = ts.sys.watchFile!(fileName, callback, pollingInterval, options);
       return {
         close: () => {
+          // The source left the program: its reads no longer count.
           sourceWatchers.delete(canonical(fileName));
+          if (readFilesOf.delete(canonical(fileName))) unwatchUnreadFiles();
           watcher.close();
         },
       };

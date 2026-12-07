@@ -343,6 +343,49 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
+     * Files macros read, across every cached transform, each with a watcher.
+     * tsserver only re-syncs its program when the project version changes,
+     * and saving a file outside the program doesn't change it, so the
+     * project version is extended with these files' stamps (below) and a
+     * watcher marks the project dirty when one changes, so open files
+     * refresh without a keystroke. Recomputed from the live transform cache
+     * after each transform, so a file no transform reads any more is
+     * dropped.
+     */
+    const readFileWatchers = new Map<string, ts.FileWatcher | undefined>();
+    function syncReadFileWatchers(): void {
+      const reads = new Set<string>();
+      for (const entry of transformCache.values()) {
+        for (const [dep, version] of entry.depVersions) {
+          if (version.startsWith("file:")) reads.add(dep);
+        }
+      }
+      for (const [file, watcher] of readFileWatchers) {
+        if (reads.has(file)) continue;
+        watcher?.close();
+        readFileWatchers.delete(file);
+      }
+      for (const file of reads) {
+        if (readFileWatchers.has(file)) continue;
+        readFileWatchers.set(
+          file,
+          info.serverHost?.watchFile?.(file, () => {
+            const project = info.project as { markAsDirty?: () => void };
+            project.markAsDirty?.();
+            const service = info.project.projectService as unknown as {
+              delayEnsureProjectForOpenFiles?: () => void;
+            };
+            service?.delayEnsureProjectForOpenFiles?.();
+          })
+        );
+      }
+    }
+    function closeReadFileWatchers(): void {
+      for (const watcher of readFileWatchers.values()) watcher?.close();
+      readFileWatchers.clear();
+    }
+
+    /**
      * Read file content from original host (bypass our interception)
      */
     function readOriginalFile(fileName: string): string | undefined {
@@ -547,6 +590,7 @@ function init(modules: { typescript: typeof ts }) {
           version: currentVersion,
           depVersions,
         });
+        syncReadFileWatchers();
         if (result.changed) {
           log(`Transformed ${normalizedFileName} (changed, ${result.code.length} chars)`);
         }
@@ -742,6 +786,23 @@ function init(modules: { typescript: typeof ts }) {
     // Modify the original host (for the existing LS)
     originalHost.getScriptSnapshot = wrappedGetScriptSnapshot;
     originalHost.getScriptVersion = wrappedGetScriptVersion;
+
+    // The language service skips re-syncing its program while the project
+    // version is unchanged, which it is after saving a file only a macro
+    // reads. Adding those files' stamps makes the next request re-sync,
+    // re-check their versions and re-expand the files that read them.
+    if (originalHost.getProjectVersion) {
+      const boundGetProjectVersion = originalHost.getProjectVersion.bind(originalHost);
+      originalHost.getProjectVersion = (): string => {
+        const base = boundGetProjectVersion();
+        if (readFileWatchers.size === 0) return base;
+        const stamps = [...readFileWatchers.keys()]
+          .sort()
+          .map((file) => `${file}=${dependencyVersion(file, true)}`)
+          .join("|");
+        return `${base}-reads-${hashContent(stamps)}`;
+      };
+    }
 
     // ---------------------------------------------------------------------------
     // Create proxy for the LanguageService
@@ -2115,6 +2176,7 @@ function init(modules: { typescript: typeof ts }) {
         log(`comptime evaluation in the editor ${next ? "enabled" : "disabled"} by the editor`);
         // Every cached expansion was made under the old setting.
         transformCache.clear();
+        closeReadFileWatchers();
         rawMacroDiagnosticCache.clear();
         suggestionCache.clear();
         pipeline = null;
@@ -2135,6 +2197,7 @@ function init(modules: { typescript: typeof ts }) {
     proxy.dispose = (): void => {
       sessionInstances?.delete(instance);
       if (hostMarks[ACTIVE_INSTANCE] === instance) delete hostMarks[ACTIVE_INSTANCE];
+      closeReadFileWatchers();
       oldLS.dispose();
     };
 

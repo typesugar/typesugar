@@ -147,11 +147,17 @@ describe("comptime fs reads are dependencies", () => {
   });
 });
 
-/** Set up the language-service plugin over `main`; returns what it serves for it. */
-function lsServing(main: string): () => string {
+/**
+ * Set up the language-service plugin over `main`, with tsserver's behaviour
+ * where it matters: the project version only changes when tsserver bumps it,
+ * which saving a file outside the program doesn't do. Returns the program's
+ * text for `main`, the watched files and the project's `markAsDirty` mock.
+ */
+function lsServing(main: string) {
   const host: ts.LanguageServiceHost = {
     getCompilationSettings: () => compilerOptions,
     getScriptFileNames: () => [main],
+    getProjectVersion: () => "1",
     // tsserver gives an untracked file a version that never changes;
     // the plugin must not rely on it for a file a macro read.
     getScriptVersion: () => "1",
@@ -164,6 +170,8 @@ function lsServing(main: string): () => string {
     fileExists: ts.sys.fileExists,
     readFile: ts.sys.readFile,
   };
+  const watched = new Map<string, () => void>();
+  const markAsDirty = vi.fn();
   const info = {
     languageService: ts.createLanguageService(host),
     languageServiceHost: host,
@@ -172,15 +180,23 @@ function lsServing(main: string): () => string {
       getCompilerOptions: () => compilerOptions,
       getFileNames: () => [main],
       getCurrentDirectory: () => dir,
+      markAsDirty,
       projectService: { logger: { info: vi.fn(), msg: vi.fn() } },
     },
-    serverHost: {},
+    serverHost: {
+      watchFile: (file: string, callback: () => void) => {
+        watched.set(file, callback);
+        return { close: () => watched.delete(file) };
+      },
+    },
     config: {},
   } as unknown as ts.server.PluginCreateInfo;
-  init({ typescript: ts }).create(info);
-  return () => {
-    const snap = host.getScriptSnapshot(main)!;
-    return snap.getText(0, snap.getLength());
+  const ls = init({ typescript: ts }).create(info);
+  return {
+    // What the editor's checker sees, not the plugin's snapshot.
+    programText: () => ls.getProgram()!.getSourceFile(main)!.text,
+    watched,
+    markAsDirty,
   };
 }
 
@@ -188,20 +204,46 @@ describe("language service: a file read by a macro is a dependency", () => {
   it("served text follows a saved edit to the read file", () => {
     const text = write("greeting.txt", "hello");
     const main = write("main.ts", `${INCLUDE}export const g = includeStr("./greeting.txt");\n`);
-    const served = lsServing(main);
-    expect(served()).toContain(`"hello"`);
+    const { programText } = lsServing(main);
+    expect(programText()).toContain(`"hello"`);
     // A different size, so the check holds even where mtime is coarse.
     fs.writeFileSync(text, "goodbye!");
-    expect(served()).toContain(`"goodbye!"`);
+    expect(programText()).toContain(`"goodbye!"`);
+  });
+
+  it("watches the read file and marks the project dirty when it changes", () => {
+    const text = write("greeting.txt", "hello");
+    const main = write("main.ts", `${INCLUDE}export const g = includeStr("./greeting.txt");\n`);
+    const { programText, watched, markAsDirty } = lsServing(main);
+    programText();
+    expect([...watched.keys()]).toEqual([text]);
+    markAsDirty.mockClear();
+    watched.get(text)!();
+    expect(markAsDirty).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops watching a file the macro no longer reads", () => {
+    const a = write("a.txt", "a");
+    const b = write("b.txt", "b");
+    const main = write("main.ts", `${INCLUDE}export const g = includeStr("./a.txt");\n`);
+    const { programText, watched } = lsServing(main);
+    programText();
+    expect([...watched.keys()]).toEqual([a]);
+    fs.writeFileSync(main, `${INCLUDE}export const g = includeStr("./b.txt");\n// moved\n`);
+    // The host's script version is constant, so make the change visible the
+    // way a read-file save does: edit a, which main read last time.
+    fs.writeFileSync(a, "a, changed");
+    expect(programText()).toContain(`"b"`);
+    expect([...watched.keys()]).toEqual([b]);
   });
 
   it("a .js file read by includeStr is checked on disk, not by script version", () => {
     // Outside the program, so tsserver's script version for it never changes.
     const js = write("snippet.js", "one()");
     const main = write("main.ts", `${INCLUDE}export const s = includeStr("./snippet.js");\n`);
-    const served = lsServing(main);
-    expect(served()).toContain(`"one()"`);
+    const { programText } = lsServing(main);
+    expect(programText()).toContain(`"one()"`);
     fs.writeFileSync(js, "two(2)");
-    expect(served()).toContain(`"two(2)"`);
+    expect(programText()).toContain(`"two(2)"`);
   });
 });
