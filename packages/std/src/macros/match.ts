@@ -1568,8 +1568,8 @@ function objectPatternsCoverMember(
     // at run time counts as optional (reviews of #121): one whose type admits
     // `undefined` (`T | undefined`, `unknown`, `any`, `void`; a class
     // implementing the type may leave it unset) unless it is declared where
-    // it is always set, or a class field with no initializer that isn't
-    // defined on construction.
+    // it is always set, or one declared without an initializer where nothing
+    // checks that it is assigned (fieldMayBeMissing).
     return fieldMayBeMissing(checker, prop, t, options) ? undefined : t;
   };
   // A field "holds" for this member when its pattern matches every value of
@@ -1601,8 +1601,8 @@ function objectPatternsCoverMember(
  * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
  * `void`; a class implementing the type may leave it unset) unless it is
  * declared where it is always set (a parameter property, an initialized
- * field), when it is a class field an instance may not have
- * (classFieldMayBeMissing), or when it has a setter and no getter (reading it
+ * field), when it is declared without an initializer where nothing checks
+ * that it is assigned (declarationMayBeUnset), or when it has a setter and no getter (reading it
  * gives `undefined`). Without strictNullChecks a type never rules out null or
  * undefined, so every field may be missing. Shared by the fluent coverage
  * check and `match: switch`'s destructure-only fields (reviews of #121).
@@ -1622,25 +1622,53 @@ export function fieldMayBeMissing(
     decls.length > 0 &&
     decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
   if (!alwaysSet && checker.isTypeAssignableTo(checker.getUndefinedType(), t)) return true;
-  return decls.some((d) => classFieldMayBeMissing(d, options));
+  return decls.some((d) => declarationMayBeUnset(d, options));
 }
 
 /**
- * Is `decl` a class field that an instance may not have? One with no
- * initializer: a `declare` field is never created, and without
- * strictPropertyInitialization the constructor need not assign it (and
- * without `useDefineForClassFields` it isn't created either). An abstract
- * field is the subclass's to set, and `x!: T` is the author's promise that it
- * is set; both are trusted.
+ * Is `decl` declared without an initializer where nothing checks that it is
+ * assigned? strictPropertyInitialization checks only instance fields named
+ * by an identifier, a private name or a computed key, so we trust exactly
+ * those (reviews of #121):
+ * - a `declare` field: never created;
+ * - an abstract field (the subclass's to set) or `x!: T` (the author's
+ *   promise): trusted;
+ * - a static field, or one with a quoted or numeric name: never checked;
+ * - any other field: checked under strictPropertyInitialization (a type that
+ *   admits undefined needn't be assigned, which fieldMayBeMissing's type
+ *   rule catches);
+ * - a `let`/`var` with no initializer (a namespace or module export read as
+ *   `N.x`): no definite-assignment check reaches it. An ambient one (`declare
+ *   let`, a `.d.ts`) is trusted, as its type is all there is; so is a field
+ *   of an ambient class.
  */
-function classFieldMayBeMissing(decl: ts.Declaration, options: ts.CompilerOptions): boolean {
+function declarationMayBeUnset(decl: ts.Declaration, options: ts.CompilerOptions): boolean {
+  if (ts.isVariableDeclaration(decl)) {
+    if (decl.initializer || decl.exclamationToken) return false;
+    return (
+      (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) === 0 &&
+      !decl.getSourceFile().isDeclarationFile
+    );
+  }
   if (!ts.isPropertyDeclaration(decl) || decl.initializer) return false;
+  // A field of an ambient class (`declare class`, a `.d.ts`) has only its type.
+  const cls = decl.parent;
+  if (
+    decl.getSourceFile().isDeclarationFile ||
+    (ts.isClassDeclaration(cls) &&
+      cls.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword))
+  ) {
+    return false;
+  }
   const has = (kind: ts.SyntaxKind) => decl.modifiers?.some((m) => m.kind === kind) ?? false;
   if (has(ts.SyntaxKind.DeclareKeyword)) return true;
   if (has(ts.SyntaxKind.AbstractKeyword) || decl.exclamationToken) return false;
-  // With strictPropertyInitialization the constructor assigns it (a type
-  // that admits undefined needn't be, which fieldMayBeMissing's type rule
-  // catches); without, nothing does.
+  if (has(ts.SyntaxKind.StaticKeyword)) return true;
+  const checked =
+    ts.isIdentifier(decl.name) ||
+    ts.isPrivateIdentifier(decl.name) ||
+    ts.isComputedPropertyName(decl.name);
+  if (!checked) return true;
   return !(options.strictPropertyInitialization ?? options.strict);
 }
 

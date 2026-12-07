@@ -1070,6 +1070,34 @@ export const mk = (inner: unknown) => new C("a", inner as { x: number });
     expect((loose.exports.f as (c: unknown) => string)(mk({ x: 2 }))).toBe("x 2");
   });
 
+  // Review of #121, round 8: strictPropertyInitialization checks only
+  // instance fields with an identifier, private or computed name, and no
+  // definite-assignment check reaches a namespace's \`let\`.
+  it("keeps the object test for fields nothing checks are assigned", () => {
+    const CASES = (scrutinee: string) => `
+export function f(s: ${scrutinee} | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`;
+    for (const [decl, scrutinee] of [
+      [`class S { readonly k = "a" as const; "inner": { x: number }; }`, "S"],
+      [`class S { static readonly k = "a" as const; static inner: { x: number }; }`, "typeof S"],
+      [`namespace S { export const k = "a"; export let inner: { x: number }; }`, "typeof S"],
+    ]) {
+      const r = transformAndRun(`${ACTIVATE}${decl}${CASES(scrutinee)}`);
+      expect(
+        r.errors.filter((e) => /Non-exhaustive/.test(e)),
+        decl
+      ).toHaveLength(1);
+    }
+  });
+
   // neverthrow case study F19 (the reverse nesting): Some/None inside a
   // field cover the field's type, so no default is needed.
   it("Some/None inside a field cover it, in both forms", () => {
