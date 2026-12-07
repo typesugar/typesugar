@@ -1628,41 +1628,52 @@ export function fieldMayBeMissing(
 /**
  * Is `decl` declared without an initializer where nothing checks that it is
  * assigned? strictPropertyInitialization checks only instance fields named
- * by an identifier, a private name or a computed key, so we trust exactly
- * those (reviews of #121):
- * - a `declare` field: never created;
- * - an abstract field (the subclass's to set) or `x!: T` (the author's
- *   promise): trusted;
- * - a static field, or one with a quoted or numeric name: never checked;
+ * by an identifier, a private name or a computed key, in a type-checked
+ * file, so we trust exactly those (reviews of #121):
+ * - a JS declaration by JSDoc alone (`/** @type {T} *\/ this.x;`): unset;
+ * - an ambient declaration (a `.d.ts`, under `declare`): trusted, as its type
+ *   is all there is;
+ * - `x!: T` (the author's promise) or an abstract field (the subclass's to
+ *   set): trusted;
+ * - anything in a file that isn't type-checked (JS without checkJs,
+ *   `@ts-nocheck`): unset;
+ * - a `let`/`var` (a namespace or module export read as `N.x`): no
+ *   definite-assignment check reaches it;
+ * - a `declare`, static, or quoted/numeric-name field: never checked;
  * - any other field: checked under strictPropertyInitialization (a type that
  *   admits undefined needn't be assigned, which fieldMayBeMissing's type
- *   rule catches);
- * - a `let`/`var` with no initializer (a namespace or module export read as
- *   `N.x`): no definite-assignment check reaches it. An ambient one (`declare
- *   let`, a `.d.ts`) is trusted, as its type is all there is; so is a field
- *   of an ambient class.
+ *   rule catches).
+ *
+ * A value typed by an interface (`const v: I = new C()`) is trusted on the
+ * interface's declaration: where C left the field unset, a hand-written
+ * `v.x.y` would crash the same way.
  */
 function declarationMayBeUnset(decl: ts.Declaration, options: ts.CompilerOptions): boolean {
-  if (ts.isVariableDeclaration(decl)) {
-    if (decl.initializer || decl.exclamationToken) return false;
-    return (
-      (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) === 0 &&
-      !decl.getSourceFile().isDeclarationFile
+  // A JS declaration by JSDoc alone (`/** @type {T} */ this.x;`, an expando
+  // `S.x;`) declares a field nothing assigns there (review of #121).
+  if (ts.isPropertyAccessExpression(decl) || ts.isElementAccessExpression(decl)) {
+    const parent = decl.parent;
+    return !(
+      ts.isBinaryExpression(parent) &&
+      parent.left === decl &&
+      parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
     );
   }
-  if (!ts.isPropertyDeclaration(decl) || decl.initializer) return false;
-  // A field of an ambient class (`declare class`, a `.d.ts`) has only its type.
-  const cls = decl.parent;
-  if (
-    decl.getSourceFile().isDeclarationFile ||
-    (ts.isClassDeclaration(cls) &&
-      cls.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword))
-  ) {
-    return false;
-  }
+  const isField = ts.isPropertyDeclaration(decl);
+  if (!ts.isVariableDeclaration(decl) && !isField) return false;
+  if (decl.initializer) return false;
+  // An ambient declaration (`declare ...`, inside `declare namespace`, a
+  // `.d.ts`) has only its type, which is all there is to trust.
+  if (isAmbient(decl)) return false;
+  // `x!: T` is the author's promise that it is set.
+  if (decl.exclamationToken) return false;
+  // Nothing checks assignment in a file that isn't type-checked (JS without
+  // checkJs, `@ts-nocheck`).
+  if (!fileIsChecked(decl.getSourceFile(), options)) return true;
+  if (!isField) return true; // a `let`/`var`: no definite-assignment check reaches `N.x`
   const has = (kind: ts.SyntaxKind) => decl.modifiers?.some((m) => m.kind === kind) ?? false;
   if (has(ts.SyntaxKind.DeclareKeyword)) return true;
-  if (has(ts.SyntaxKind.AbstractKeyword) || decl.exclamationToken) return false;
+  if (has(ts.SyntaxKind.AbstractKeyword)) return false;
   if (has(ts.SyntaxKind.StaticKeyword)) return true;
   const checked =
     ts.isIdentifier(decl.name) ||
@@ -1670,6 +1681,41 @@ function declarationMayBeUnset(decl: ts.Declaration, options: ts.CompilerOptions
     ts.isComputedPropertyName(decl.name);
   if (!checked) return true;
   return !(options.strictPropertyInitialization ?? options.strict);
+}
+
+/**
+ * Is `node` in an ambient context: a `.d.ts`, or under a `declare` modifier
+ * on itself or an enclosing declaration (`declare class`, `declare
+ * namespace`, `declare global`)? A `declare` FIELD in a real class is not
+ * ambient (it is never emitted), so a field's own modifier doesn't count.
+ */
+function isAmbient(node: ts.Node): boolean {
+  if (node.getSourceFile().isDeclarationFile) return true;
+  for (let n: ts.Node | undefined = node; n; n = n.parent) {
+    if (ts.isPropertyDeclaration(n) && n === node) continue;
+    if (ts.isVariableDeclaration(n) || ts.isVariableDeclarationList(n)) continue;
+    if (
+      ts.canHaveModifiers(n) &&
+      ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Is `sf` type-checked? TypeScript's own rule: a `@ts-check`/`@ts-nocheck`
+ * directive decides, otherwise a JS file only under checkJs. The directive is
+ * read from `checkJsDirective`, which the parser sets on every SourceFile
+ * but the public API doesn't declare.
+ */
+function fileIsChecked(sf: ts.SourceFile, options: ts.CompilerOptions): boolean {
+  const directive = (sf as ts.SourceFile & { checkJsDirective?: { enabled: boolean } })
+    .checkJsDirective;
+  if (directive) return directive.enabled;
+  const isJs = /\.(c|m)?jsx?$/i.test(sf.fileName);
+  return !isJs || !!options.checkJs;
 }
 
 /** Primitive type flags: a value of any of these fails `typeof v === "object"`. */

@@ -8,6 +8,10 @@
 
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { transformCode } from "@typesugar/transformer";
 import { transformAndRun } from "./match-exec-helpers.js";
 
 const ACTIVATE = `import "@typesugar/std/syntax/match";\n`;
@@ -1096,6 +1100,72 @@ class T2 { readonly k = "b" as const; }
         decl
       ).toHaveLength(1);
     }
+  });
+
+  // Review of #121, round 9: nothing checks assignment in a file that isn't
+  // type-checked, or for a JSDoc-only JS field; ambient declarations nested
+  // in a .ts file are trusted.
+  it("keeps the object test for fields in unchecked files; trusts nested ambient ones", () => {
+    const CASES = `
+export function f(s: S | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`;
+    const nocheck = transformAndRun(`// @ts-nocheck
+${ACTIVATE}class S { readonly k = "a" as const; inner: { x: number }; }${CASES}`);
+    expect(nocheck.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+
+    // JS files are read from disk (module resolution doesn't go through
+    // transformCode's readFile), so each one is written next to this test.
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const main = path.resolve(here, "__match_r9_main.ts");
+    const jsPath = path.resolve(here, "__match_r9_s.js");
+    const jsCase = (js: string, checkJs: boolean) => {
+      fs.writeFileSync(jsPath, js);
+      try {
+        const out = transformCode(`${ACTIVATE}import { S } from "./__match_r9_s.js";${CASES}`, {
+          fileName: main,
+          compilerOptions: { strict: true, allowJs: true, checkJs },
+        });
+        return (out.diagnostics ?? [])
+          .map((d: { message?: string }) => String(d.message))
+          .filter((m) => /Non-exhaustive/.test(m)).length;
+      } finally {
+        fs.rmSync(jsPath, { force: true });
+      }
+    };
+    // `k` is cast to its literal type: a plain `k = "a"` in JS is `string`.
+    const K = `k = /** @type {const} */ ("a");`;
+    const field = `export class S { ${K} /** @type {{ x: number }} */ inner`;
+    // Control: S resolves, and an initialized field is trusted.
+    expect(jsCase(`${field} = { x: 3 }; }`, false)).toBe(0);
+    expect(jsCase(`${field}; }`, false)).toBe(1);
+    expect(
+      jsCase(
+        `export class S { ${K} constructor(ok) { /** @type {{ x: number }} */ this.inner; if (ok) this.inner = { x: 1 }; } }`,
+        true
+      )
+    ).toBe(1);
+
+    const ambient = transformAndRun(`${ACTIVATE}
+declare namespace S { export const k: "a"; export const inner: { x: number }; }
+export function f(s: typeof S | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`);
+    expect(ambient.errors.filter((e) => /Non-exhaustive/.test(e))).toEqual([]);
   });
 
   // neverthrow case study F19 (the reverse nesting): Some/None inside a
