@@ -288,7 +288,10 @@ export function extractParSteps(
   block: ts.Block,
   label: string = "par"
 ): (BindStep | MapStep)[] | undefined {
-  const seqLabel = label === "all" ? "let" : "seq";
+  // Suggest the sequential label paired with this one's own name (a file
+  // may import `all` as something else, PEP-066 §6).
+  const ownName = ctx.labelBinding(label)?.exportName ?? label;
+  const seqLabel = ownName === "all" ? "let" : "seq";
   const steps: (BindStep | MapStep)[] = [];
 
   for (const stmt of block.statements) {
@@ -388,7 +391,10 @@ export function validateIndependence(
   steps: (BindStep | MapStep)[],
   label: string = "par"
 ): boolean {
-  const seqLabel = label === "all" ? "let" : "seq";
+  // Suggest the sequential label paired with this one's own name (a file
+  // may import `all` as something else, PEP-066 §6).
+  const ownName = ctx.labelBinding(label)?.exportName ?? label;
+  const seqLabel = ownName === "all" ? "let" : "seq";
   const boundNames = new Set<string>();
   let valid = true;
 

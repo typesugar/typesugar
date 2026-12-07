@@ -143,22 +143,32 @@ describe("Core Edge Cases", () => {
       expect(() => registry.register(macro2)).not.toThrow();
     });
 
-    it("should handle labeled block macro collisions by label not name", () => {
+    it("should key labeled block macros by (package, label), not by label alone (PEP-066 §6)", () => {
       const registry = createRegistry();
       const macro1 = defineLabeledBlockMacro({
         name: "first",
         label: "do",
+        syntaxModule: "first-pkg/syntax",
         expand: () => ts.factory.createEmptyStatement(),
       });
       const macro2 = defineLabeledBlockMacro({
         name: "second",
         label: "do",
-        module: "different-module",
+        syntaxModule: "second-pkg/syntax",
+        expand: () => ts.factory.createEmptyStatement(),
+      });
+      const clash = defineLabeledBlockMacro({
+        name: "third",
+        label: "do",
+        syntaxModule: "first-pkg/other",
         expand: () => ts.factory.createEmptyStatement(),
       });
 
       registry.register(macro1);
-      expect(() => registry.register(macro2)).toThrow(/label 'do' is already registered/);
+      // Another package may offer the same label: files choose by importing.
+      expect(() => registry.register(macro2)).not.toThrow();
+      // The same label twice from one package is a conflict.
+      expect(() => registry.register(clash)).toThrow(/Label 'do' of package 'first-pkg'/);
     });
 
     it("should allow idempotent labeled block registration with same name", () => {
@@ -166,6 +176,7 @@ describe("Core Edge Cases", () => {
       const macro = defineLabeledBlockMacro({
         name: "doMacro",
         label: "do",
+        syntaxModule: "do-pkg/syntax",
         expand: () => ts.factory.createEmptyStatement(),
       });
 

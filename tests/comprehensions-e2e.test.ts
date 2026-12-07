@@ -26,15 +26,17 @@ function errorsOf(result: { diagnostics: { severity: string; message: string }[]
 
 describe("comprehension macro registration", () => {
   it("let: and seq: are registered", () => {
-    expect(globalRegistry.getLabeledBlock("let")).toBeDefined();
-    expect(globalRegistry.getLabeledBlock("seq")).toBeDefined();
-    expect(globalRegistry.getLabeledBlock("let")).toBe(globalRegistry.getLabeledBlock("seq"));
+    const label = (name: string) => globalRegistry.getLabelMacro("@typesugar/std", name);
+    expect(label("let")).toBeDefined();
+    expect(label("seq")).toBeDefined();
+    expect(label("let")).toBe(label("seq"));
   });
 
   it("par: and all: are registered", () => {
-    expect(globalRegistry.getLabeledBlock("par")).toBeDefined();
-    expect(globalRegistry.getLabeledBlock("all")).toBeDefined();
-    expect(globalRegistry.getLabeledBlock("par")).toBe(globalRegistry.getLabeledBlock("all"));
+    const label = (name: string) => globalRegistry.getLabelMacro("@typesugar/std", name);
+    expect(label("par")).toBeDefined();
+    expect(label("all")).toBeDefined();
+    expect(label("par")).toBe(label("all"));
   });
 });
 

@@ -33,6 +33,11 @@ import {
   type AttributeTarget,
 } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
+import {
+  bodyLabels,
+  contractLabelKindIn,
+  type ContractLabelKind,
+} from "../parser/contract-block.js";
 
 export const invariantAttribute = defineAttributeMacro({
   name: "invariant",
@@ -122,13 +127,16 @@ export const invariantAttribute = defineAttributeMacro({
     // top-level statements of the body. Wrapped inside the try they were
     // left behind, and old() in them was an error. Kept first, the method
     // checks its preconditions, runs the (invariant-checked) body, then its
-    // postconditions. A JS label is syntax, so the label name is what
-    // identifies it (as parseContractBlocks does).
+    // postconditions. What a label is comes from the file's imports
+    // (PEP-066 §6), as for parseContractBlocks.
     const wrap = (body: ts.Block): ts.Block => {
+      const kindOf = contractLabelKindIn(ctx, ["requires", "ensures", ...bodyLabels(body)]);
       const threw = ctx.generateUniqueName("threw");
       const err = ctx.generateUniqueName("e");
       let lead = 0;
-      while (lead < body.statements.length && isContractBlock(body.statements[lead])) lead++;
+      while (lead < body.statements.length && isContractBlock(body.statements[lead], kindOf)) {
+        lead++;
+      }
       return ctx.factory.createBlock(
         [
           ...body.statements.slice(0, lead),
@@ -286,11 +294,9 @@ export const invariantAttribute = defineAttributeMacro({
 // Helpers
 // ============================================================================
 
-/** A `requires:` / `ensures:` labeled statement (a contract block). */
-function isContractBlock(stmt: ts.Statement): boolean {
-  return (
-    ts.isLabeledStatement(stmt) && (stmt.label.text === "requires" || stmt.label.text === "ensures")
-  );
+/** A `requires:` / `ensures:` labeled statement (a contract block), as `kindOf` names them. */
+function isContractBlock(stmt: ts.Statement, kindOf: ContractLabelKind): boolean {
+  return ts.isLabeledStatement(stmt) && kindOf(stmt.label.text) !== undefined;
 }
 
 /** Public (no private/protected modifier, no `#name`), non-static member. */

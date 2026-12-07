@@ -133,15 +133,39 @@ describe("module-qualified macro identity", () => {
     ).toThrow(/'lg'.*already registered/s);
   });
 
-  it("labels stay globally unique: they are syntax, with no import to disambiguate", () => {
+  it("labels are identified per package: two packages may offer the same label (PEP-066 §6)", () => {
     const registry = createRegistry();
     const expand = () => [] as ts.Statement[];
-    registry.register(defineLabeledBlockMacro({ name: "a", label: "go", module: "pkg-a", expand }));
+    const a = defineLabeledBlockMacro({
+      name: "a",
+      label: "go",
+      syntaxModule: "pkg-a/syntax",
+      expand,
+    });
+    const b = defineLabeledBlockMacro({
+      name: "b",
+      label: "go",
+      syntaxModule: "pkg-b/syntax",
+      expand,
+    });
+    registry.register(a);
+    registry.register(b);
+    expect(registry.getLabelMacro("pkg-a", "go")).toBe(a);
+    expect(registry.getLabelMacro("pkg-b", "go")).toBe(b);
+    expect(registry.findLabelMacros("go")).toEqual([a, b]);
+    // The same label twice from ONE package is still a conflict.
     expect(() =>
       registry.register(
-        defineLabeledBlockMacro({ name: "b", label: "go", module: "pkg-b", expand })
+        defineLabeledBlockMacro({ name: "c", label: "go", syntaxModule: "pkg-a/other", expand })
       )
-    ).toThrow(/label 'go'.*already registered/s);
+    ).toThrow(/Label 'go' of package 'pkg-a'/);
+  });
+
+  it("a label macro must declare the syntax module that exports its labels", () => {
+    const registry = createRegistry();
+    expect(() =>
+      registry.register(defineLabeledBlockMacro({ name: "x", label: "x", expand: () => [] }))
+    ).toThrow(/declares no `syntaxModule`/);
   });
 
   it("getAll lists each macro once (exportName aliases and multi-label macros included)", () => {
@@ -155,6 +179,7 @@ describe("module-qualified macro identity", () => {
     const multi = defineLabeledBlockMacro({
       name: "multi",
       label: ["m1", "m2"],
+      syntaxModule: "@test/multi/syntax",
       expand: () => [],
     });
     registry.register(aliased);
@@ -162,6 +187,7 @@ describe("module-qualified macro identity", () => {
     expect(registry.getAll()).toEqual([aliased, multi]);
     expect(registry.getExpression("when")).toBe(aliased);
     expect(registry.getExpression("config.when")).toBe(aliased);
-    expect(registry.getLabeledBlock("m2")).toBe(multi);
+    // A label is identified by (package of its syntax module, label name).
+    expect(registry.getLabelMacro("@test/multi", "m2")).toBe(multi);
   });
 });

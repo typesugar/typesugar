@@ -410,6 +410,7 @@ export {
   createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createJSDocDeriveImportRule,
+  createLabelImportRule,
   createExtensionImportRule,
   generatedValueNames,
   isDerivedValueSymbol,

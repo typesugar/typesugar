@@ -20,6 +20,10 @@
 export const __typesugar_syntax_labels_effect_do = true;
 
 export { flatMapEffect, parCombineEffect } from "../index.js";
+// std's do-notation labels, so `import { let as doLet } from
+// "@typesugar/effect/syntax/do"` is the same label as std's (PEP-066 §6:
+// a label is identified by the export it resolves to, re-exports followed).
+export { let, seq, par, all } from "@typesugar/std/syntax/do";
 export {
   flatMapArray,
   flatMapPromise,

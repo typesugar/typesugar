@@ -20,6 +20,7 @@ import ts from "typescript";
 import type {
   DiagnosticSuppressionContext,
   DiagnosticSuppressionRule,
+  LabelBinding,
   MacroContext,
   TypeRewriteEntry,
 } from "@typesugar/core";
@@ -36,6 +37,8 @@ import {
   appliedDeriveTagNames,
   deriveTagNames,
   isJSDocTagAtLineStart,
+  packageOfFile,
+  packageOfSpecifier,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import { getOperatorCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
@@ -1413,6 +1416,39 @@ export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
   };
 }
 
+// ===========================================================================
+// LabelImport — a named import of a label is not unused (PEP-066 §6)
+// ===========================================================================
+
+/**
+ * Create the LabelImport diagnostic suppression rule.
+ *
+ * `import { let as doLet } from "@typesugar/std/syntax/do"` brings the label
+ * `doLet:` into the file. TypeScript doesn't count a label as a use of the
+ * import (labels live in their own namespace), so under `noUnusedLocals` the
+ * import is reported unused the moment the user writes what PEP-066 asks
+ * for. The transform consumes it and elides it from the output. Suppressed
+ * only when every name the reported import (or specifier) binds is a label
+ * the file's imports bind (`scanImportsForScope`'s label table).
+ */
+export function createLabelImportRule(): DiagnosticSuppressionRule {
+  return {
+    name: "LabelImport",
+    errorCodes: UNUSED_IMPORT_CODES,
+
+    shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
+      if (diagnostic.start === undefined || !context?.program) return false;
+      const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
+      const reported = node ? reportedImportBindings(node) : [];
+      if (reported.length === 0) return false;
+      const bindings = fileLabelScan(context.program, sourceFile).bindings;
+      return reported.every(
+        (b) => ts.isImportSpecifier(b.parent) && bindings.get(b.text)?.importSpecifier === b.parent
+      );
+    },
+  };
+}
+
 const derivedNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
 /** {@link jsDocDeriveNames}, cached per file (they read the file as written). */
 function jsDocDeriveNamesOf(sourceFile: ts.SourceFile): ReadonlySet<string> {
@@ -2037,16 +2073,6 @@ function isTypesugarMatchModule(spec: string): boolean {
   return spec === "@typesugar/std" || spec.startsWith("@typesugar/std/") || spec === "typesugar";
 }
 
-/** The package a declaration file belongs to (mirrors import-resolution.ts resolveModuleSpecifier). */
-function packageOfFile(fileName: string): string | undefined {
-  const normalized = fileName.replace(/\\/g, "/");
-  const nm = /\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(normalized);
-  if (nm) return nm[1];
-  const pk = /\/packages\/([a-z0-9-]+)\//.exec(normalized);
-  if (pk) return pk[1] === "typesugar" ? "typesugar" : `@typesugar/${pk[1]}`;
-  return undefined;
-}
-
 /**
  * Does `callee` refer to typesugar's `match` macro? Resolved through import
  * aliases to a declaration in `@typesugar/std` (or the `typesugar` umbrella);
@@ -2108,62 +2134,98 @@ function isTypesugarMatch(
 }
 
 // ===========================================================================
+// The labels a file imports (PEP-066 §6)
+// ===========================================================================
+
+/** A file's import scan: its label table and opt-outs (`scanImportsForScope`). */
+interface FileLabelScan {
+  tracker: ResolutionScopeTracker;
+  bindings: ReadonlyMap<string, LabelBinding>;
+}
+
+const fileLabelScanCache = new WeakMap<ts.Program, Map<string, FileLabelScan>>();
+
+/** `sourceFile`'s labels, as its imports bind them; cached per program. */
+function fileLabelScan(program: ts.Program, sourceFile: ts.SourceFile): FileLabelScan {
+  let perFile = fileLabelScanCache.get(program);
+  if (!perFile) {
+    perFile = new Map();
+    fileLabelScanCache.set(program, perFile);
+  }
+  const cached = perFile.get(sourceFile.fileName);
+  if (cached) return cached;
+  const tracker = new ResolutionScopeTracker();
+  scanImportsForScope(sourceFile, tracker, program);
+  const result = { tracker, bindings: tracker.getLabelBindings(sourceFile.fileName) };
+  perFile.set(sourceFile.fileName, result);
+  return result;
+}
+
+/**
+ * The labels (as written in `sourceFile`, renamed ones included) that its
+ * imports bind to the label macro `macroName` of package `pkg`. The macro is
+ * named by its definition (name and the package of its syntax module); what
+ * a label means is decided by the file's imports, not by the label's text.
+ */
+function labelsBoundTo(
+  program: ts.Program,
+  sourceFile: ts.SourceFile,
+  pkg: string,
+  macroName: string
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const [label, binding] of fileLabelScan(program, sourceFile).bindings) {
+    const { macro } = binding;
+    if (
+      macro.name === macroName &&
+      macro.syntaxModule !== undefined &&
+      packageOfSpecifier(macro.syntaxModule) === pkg
+    ) {
+      out.add(label);
+    }
+  }
+  return out;
+}
+
+// ===========================================================================
 // Rule 8: MatchSwitch — the `match:` statement form (std match-switch.ts)
 // ===========================================================================
 
-/** The labeled-block macro behind `match: switch`, as registered by @typesugar/std. */
-const MATCH_SWITCH_MACRO = "matchSwitch";
-
-const labelActivationCache = new WeakMap<ts.Program, Map<string, boolean>>();
-
-/** Does `sourceFile` activate `match:` (imports a `@syntax-labels matchSwitch` marker)? */
-function matchSwitchActivated(program: ts.Program, sourceFile: ts.SourceFile): boolean {
-  let perFile = labelActivationCache.get(program);
-  if (!perFile) {
-    perFile = new Map();
-    labelActivationCache.set(program, perFile);
-  }
-  const cached = perFile.get(sourceFile.fileName);
-  if (cached !== undefined) return cached;
-  const tracker = new ResolutionScopeTracker();
-  scanImportsForScope(sourceFile, tracker, program);
-  const result = tracker.isLabelSyntaxActivated(sourceFile.fileName, MATCH_SWITCH_MACRO);
-  perFile.set(sourceFile.fileName, result);
-  return result;
+/** The labels `sourceFile` imports for `match: switch` (std's `matchSwitch` macro). */
+function matchSwitchLabels(program: ts.Program, sourceFile: ts.SourceFile): ReadonlySet<string> {
+  return labelsBoundTo(program, sourceFile, "@typesugar/std", "matchSwitch");
 }
 
 // ===========================================================================
 // ContractBlock — contracts' `ensures:` result binding
 // ===========================================================================
 
-/** The label macro `@typesugar/contracts/syntax` activates (`@syntax-labels contract`). */
-const CONTRACT_LABEL_MACRO = "contract";
-
-function contractLabelsActivated(program: ts.Program, sourceFile: ts.SourceFile): boolean {
-  let perFile = contractActivationCache.get(program);
-  if (!perFile) {
-    perFile = new Map();
-    contractActivationCache.set(program, perFile);
+/**
+ * The labels `sourceFile` imports as contracts' `ensures` (the trigger label
+ * of the `contract` macro, `@typesugar/contracts/syntax`).
+ */
+function ensuresLabels(program: ts.Program, sourceFile: ts.SourceFile): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const label of labelsBoundTo(program, sourceFile, "@typesugar/contracts", "contract")) {
+    if (fileLabelScan(program, sourceFile).bindings.get(label)?.exportName === "ensures") {
+      out.add(label);
+    }
   }
-  const cached = perFile.get(sourceFile.fileName);
-  if (cached !== undefined) return cached;
-  const tracker = new ResolutionScopeTracker();
-  scanImportsForScope(sourceFile, tracker, program);
-  const result = tracker.isLabelSyntaxActivated(sourceFile.fileName, CONTRACT_LABEL_MACRO);
-  perFile.set(sourceFile.fileName, result);
-  return result;
+  return out;
 }
-
-const contractActivationCache = new WeakMap<ts.Program, Map<string, boolean>>();
 
 /**
  * The `ensures:` statement `node` is inside, when it is one the contracts
  * macro reads: a labeled statement directly in a function's body
  * (contracts' parseContractBlocks reads only the body's own statements).
+ * `labels` are the file's names for `ensures` (renamed imports included).
  */
-function enclosingEnsures(node: ts.Node): ts.LabeledStatement | undefined {
+function enclosingEnsures(
+  node: ts.Node,
+  labels: ReadonlySet<string>
+): ts.LabeledStatement | undefined {
   for (let n: ts.Node | undefined = node; n; n = n.parent) {
-    if (ts.isLabeledStatement(n) && n.label.text === "ensures") {
+    if (ts.isLabeledStatement(n) && labels.has(n.label.text)) {
       const block = n.parent;
       return ts.isBlock(block) && block.parent && ts.isFunctionLike(block.parent) ? n : undefined;
     }
@@ -2215,7 +2277,9 @@ export function createContractBlockRule(): DiagnosticSuppressionRule {
       if (diagnostic.start === undefined || !context?.program) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       if (!node || isSyntheticNode(node) || !ts.isIdentifier(node)) return false;
-      const ensures = enclosingEnsures(node);
+      const labels = ensuresLabels(context.program, sourceFile);
+      if (labels.size === 0) return false;
+      const ensures = enclosingEnsures(node, labels);
       if (!ensures) return false;
       const arrow = ensuresArrow(ensures.statement);
       if (diagnostic.code === 7006) {
@@ -2233,15 +2297,21 @@ export function createContractBlockRule(): DiagnosticSuppressionRule {
       } else if (arrow || node.text !== "result") {
         return false;
       }
-      return contractLabelsActivated(context.program, sourceFile);
+      return true;
     },
   };
 }
 
-/** The `match:`-labelled switch `node` is the label of, or a part of. */
-function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
+/**
+ * The `match:`-labelled switch `node` is the label of, or a part of. `labels`
+ * are the file's names for `match` (renamed imports included).
+ */
+function enclosingMatchSwitch(
+  node: ts.Node,
+  labels: ReadonlySet<string>
+): ts.LabeledStatement | undefined {
   for (let n: ts.Node | undefined = node; n; n = n.parent) {
-    if (ts.isLabeledStatement(n) && n.label.text === "match" && ts.isSwitchStatement(n.statement)) {
+    if (ts.isLabeledStatement(n) && labels.has(n.label.text) && ts.isSwitchStatement(n.statement)) {
       return n;
     }
   }
@@ -2252,8 +2322,8 @@ function enclosingMatchSwitch(node: ts.Node): ts.LabeledStatement | undefined {
 const TS_NOT_COMPARABLE = 2678;
 
 /** The case clause of a `match:` switch that `node` is in (its label or its statements). */
-function enclosingMatchCase(node: ts.Node): ts.CaseClause | undefined {
-  const labeled = enclosingMatchSwitch(node);
+function enclosingMatchCase(node: ts.Node, labels: ReadonlySet<string>): ts.CaseClause | undefined {
+  const labeled = enclosingMatchSwitch(node, labels);
   if (!labeled) return undefined;
   for (let n: ts.Node | undefined = node; n && n !== labeled; n = n.parent) {
     if (ts.isCaseClause(n) && n.parent.parent === labeled.statement) return n;
@@ -2300,8 +2370,8 @@ function isPatternLabel(label: ts.Expression): boolean {
 }
 
 /** Is `id` a name the pattern of the `match:` case it is used in binds (guard included)? */
-function isBoundByEnclosingCase(id: ts.Identifier): boolean {
-  const clause = enclosingMatchCase(id);
+function isBoundByEnclosingCase(id: ts.Identifier, labels: ReadonlySet<string>): boolean {
+  const clause = enclosingMatchCase(id, labels);
   if (!clause || !isPatternLabel(clause.expression)) return false;
   const bound = new Set<string>();
   collectPatternBindings(labelPattern(clause.expression).pattern, bound);
@@ -2317,8 +2387,8 @@ function isBoundByEnclosingCase(id: ts.Identifier): boolean {
 const TS_ALWAYS_TRUTHY = 2872;
 
 /** Is `node` a guarded `match:` label's comparison that the expansion replaces? */
-function isGuardedLabelArtifact(node: ts.Node, code: number): boolean {
-  const clause = enclosingMatchCase(node);
+function isGuardedLabelArtifact(node: ts.Node, code: number, labels: ReadonlySet<string>): boolean {
+  const clause = enclosingMatchCase(node, labels);
   if (!clause || !isWithin(node, clause.expression)) return false;
   const { pattern, guarded } = labelPattern(clause.expression);
   if (!guarded) return false;
@@ -2388,15 +2458,17 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
       if (diagnostic.start === undefined || !context?.program) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       if (!node || isSyntheticNode(node)) return false;
+      // The file's names for `match` (none when it does not import it).
+      const labels = matchSwitchLabels(context.program, sourceFile);
+      if (labels.size === 0) return false;
       if (diagnostic.code === NOT_CALLABLE_CLASS) {
         // A class in a case's pattern (`case Ok(v):`), not in its statements.
         const call = notCallableCall(node);
-        const labeled = call && enclosingMatchSwitch(call);
+        const labeled = call && enclosingMatchSwitch(call, labels);
         if (!call || !labeled || !ts.isSwitchStatement(labeled.statement)) return false;
-        const inPattern = labeled.statement.caseBlock.clauses.some(
+        return labeled.statement.caseBlock.clauses.some(
           (c) => ts.isCaseClause(c) && isWithin(call, c.expression)
         );
-        return inPattern && matchSwitchActivated(context.program, sourceFile);
       }
       if (diagnostic.code === 2366 || diagnostic.code === 7030) {
         const fn = functionOfEndDiagnostic(node);
@@ -2406,26 +2478,23 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         if (
           !last ||
           !ts.isLabeledStatement(last) ||
-          last.label.text !== "match" ||
+          !labels.has(last.label.text) ||
           !ts.isSwitchStatement(last.statement)
         ) {
           return false;
         }
-        if (!matchSwitchActivated(context.program, sourceFile)) return false;
         return !switchCanComplete(last.statement, last.label.text);
       }
       if (diagnostic.code === 7028) {
-        const labeled = ts.isIdentifier(node) ? enclosingMatchSwitch(node) : undefined;
-        return (
-          !!labeled && node === labeled.label && matchSwitchActivated(context.program, sourceFile)
-        );
+        const labeled = ts.isIdentifier(node) ? enclosingMatchSwitch(node, labels) : undefined;
+        return !!labeled && node === labeled.label;
       }
 
       if (
         [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, 2304].includes(diagnostic.code) &&
-        isGuardedLabelArtifact(node, diagnostic.code)
+        isGuardedLabelArtifact(node, diagnostic.code, labels)
       ) {
-        return matchSwitchActivated(context.program, sourceFile);
+        return true;
       }
 
       if (diagnostic.code === TS_NOT_COMPARABLE) {
@@ -2434,13 +2503,8 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         // variant's other fields, and a pattern name that also names an
         // outer declaration has that declaration's type. The expansion
         // replaces the comparison; it is checked there (BLIND_SPOT_RULES).
-        const clause = enclosingMatchCase(node);
-        return (
-          !!clause &&
-          isWithin(node, clause.expression) &&
-          isPatternLabel(clause.expression) &&
-          matchSwitchActivated(context.program, sourceFile)
-        );
+        const clause = enclosingMatchCase(node, labels);
+        return !!clause && isWithin(node, clause.expression) && isPatternLabel(clause.expression);
       }
 
       // "Cannot find name" is about the identifier itself. The other codes are
@@ -2460,9 +2524,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
               (id): id is ts.Identifier => id !== undefined
             )
           : shadowedNameSubjects(node);
-      return (
-        subjects.some(isBoundByEnclosingCase) && matchSwitchActivated(context.program, sourceFile)
-      );
+      return subjects.some((id) => isBoundByEnclosingCase(id, labels));
     },
   };
 }
@@ -2537,48 +2599,29 @@ function endsAbruptly(statement: ts.Statement): boolean {
 // ComprehensionBlock — do-notation's own syntax (std let-yield.ts / par-yield.ts)
 // ===========================================================================
 
-/** The label macros `@typesugar/std/syntax/do` activates (`@syntax-labels letYield` / `parYield`). */
-const LET_YIELD_MACRO = "letYield";
-const PAR_YIELD_MACRO = "parYield";
-/** Labels of a sequential comprehension (`letYieldMacro.label`) and their continuations. */
-const SEQ_COMPREHENSION_LABELS: ReadonlySet<string> = new Set(["let", "seq"]);
+/** Continuations of a sequential comprehension (`letYieldMacro.continuationLabels`). */
 const SEQ_CONTINUATION_LABELS: ReadonlySet<string> = new Set(["yield", "pure", "return"]);
-/** Labels of a parallel comprehension (`parYieldMacro.label`) and their continuations. */
-const PAR_COMPREHENSION_LABELS: ReadonlySet<string> = new Set(["par", "all"]);
+/** Continuations of a parallel comprehension (`parYieldMacro.continuationLabels`). */
 const PAR_CONTINUATION_LABELS: ReadonlySet<string> = new Set(["yield", "pure"]);
 
 interface ComprehensionActivation {
-  seq: boolean;
-  par: boolean;
+  /** The file's labels for a sequential comprehension (`let`/`seq`, renamed ones included). */
+  seqLabels: ReadonlySet<string>;
+  /** The file's labels for a parallel one (`par`/`all`, renamed ones included). */
+  parLabels: ReadonlySet<string>;
   tracker: ResolutionScopeTracker;
 }
 
-const comprehensionActivationCache = new WeakMap<
-  ts.Program,
-  Map<string, ComprehensionActivation>
->();
-
-/** Which comprehension labels `sourceFile` activates (imports a `@syntax-labels` marker for). */
+/** The comprehension labels `sourceFile` imports (std's `letYield` / `parYield` macros). */
 function comprehensionActivation(
   program: ts.Program,
   sourceFile: ts.SourceFile
 ): ComprehensionActivation {
-  let perFile = comprehensionActivationCache.get(program);
-  if (!perFile) {
-    perFile = new Map();
-    comprehensionActivationCache.set(program, perFile);
-  }
-  const cached = perFile.get(sourceFile.fileName);
-  if (cached) return cached;
-  const tracker = new ResolutionScopeTracker();
-  scanImportsForScope(sourceFile, tracker, program);
-  const result = {
-    seq: tracker.isLabelSyntaxActivated(sourceFile.fileName, LET_YIELD_MACRO),
-    par: tracker.isLabelSyntaxActivated(sourceFile.fileName, PAR_YIELD_MACRO),
-    tracker,
+  return {
+    seqLabels: labelsBoundTo(program, sourceFile, "@typesugar/std", "letYield"),
+    parLabels: labelsBoundTo(program, sourceFile, "@typesugar/std", "parYield"),
+    tracker: fileLabelScan(program, sourceFile).tracker,
   };
-  perFile.set(sourceFile.fileName, result);
-  return result;
 }
 
 type ComprehensionKind = "seq" | "par";
@@ -2596,12 +2639,11 @@ function comprehensionKindOf(
 ): ComprehensionKind | undefined {
   if (!ts.isLabeledStatement(stmt) || !ts.isBlock(stmt.statement)) return undefined;
   const label = stmt.label.text;
-  const kind: ComprehensionKind | undefined =
-    act.seq && SEQ_COMPREHENSION_LABELS.has(label)
-      ? "seq"
-      : act.par && PAR_COMPREHENSION_LABELS.has(label)
-        ? "par"
-        : undefined;
+  const kind: ComprehensionKind | undefined = act.seqLabels.has(label)
+    ? "seq"
+    : act.parLabels.has(label)
+      ? "par"
+      : undefined;
   if (!kind || isInOptedOutScope(sourceFile, stmt, act.tracker, "macros")) return undefined;
   return kind;
 }
@@ -2659,7 +2701,7 @@ function isParGroupInComprehension(
 ): boolean {
   if (
     !ts.isLabeledStatement(stmt) ||
-    !PAR_COMPREHENSION_LABELS.has(stmt.label.text) ||
+    !act.parLabels.has(stmt.label.text) ||
     !ts.isBlock(stmt.statement)
   ) {
     return false;
@@ -2699,10 +2741,14 @@ function comprehensionStepBinding(
 }
 
 /** The names a step binds for the steps after it (a `par:` group: all of its steps'). */
-function namesBoundByStep(stmt: ts.Statement, out: Set<string>): void {
-  if (ts.isLabeledStatement(stmt) && PAR_COMPREHENSION_LABELS.has(stmt.label.text)) {
+function namesBoundByStep(
+  stmt: ts.Statement,
+  out: Set<string>,
+  act: ComprehensionActivation
+): void {
+  if (ts.isLabeledStatement(stmt) && act.parLabels.has(stmt.label.text)) {
     if (ts.isBlock(stmt.statement)) {
-      for (const s of stmt.statement.statements) namesBoundByStep(s, out);
+      for (const s of stmt.statement.statements) namesBoundByStep(s, out, act);
     }
     return;
   }
@@ -2755,7 +2801,7 @@ function comprehensionNamesInScopeAt(
       if (kind === "seq") {
         for (const s of n.statements) {
           if (s === child) break;
-          namesBoundByStep(s, names);
+          namesBoundByStep(s, names, act);
         }
       }
       continue;
@@ -2763,7 +2809,7 @@ function comprehensionNamesInScopeAt(
     const main = comprehensionOfContinuation(n, sourceFile, act);
     if (main && ts.isBlock(main.statement)) {
       inside = true;
-      for (const s of main.statement.statements) namesBoundByStep(s, names);
+      for (const s of main.statement.statements) namesBoundByStep(s, names, act);
     }
   }
   return inside ? names : undefined;
@@ -2901,7 +2947,7 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
       // No comprehension label in the text: skip the import scan.
       if (!/\b(?:let|seq|par|all)\s*:/.test(sourceFile.text)) return false;
       const act = comprehensionActivation(context.program, sourceFile);
-      if (!act.seq && !act.par) return false;
+      if (act.seqLabels.size === 0 && act.parLabels.size === 0) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       if (!node || isSyntheticNode(node)) return false;
       const code = diagnostic.code;

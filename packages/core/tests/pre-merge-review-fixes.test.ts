@@ -61,13 +61,18 @@ describe("registry: re-registering a labeled-block macro with an added label", (
   it("getAll lists the macro once", () => {
     const registry = createRegistry();
     const label = ["m1"];
-    const macro = defineLabeledBlockMacro({ name: "multi", label, expand: () => [] });
+    const macro = defineLabeledBlockMacro({
+      name: "multi",
+      label,
+      syntaxModule: "@test/multi/syntax",
+      expand: () => [],
+    });
     registry.register(macro);
     // The same definition object gains a label and is registered again
     // (e.g. a plugin extending its own macro's continuation labels).
     label.push("m2");
     registry.register(macro);
     expect(registry.getAll()).toEqual([macro]);
-    expect(registry.getLabeledBlock("m2")).toBe(macro);
+    expect(registry.getLabelMacro("@test/multi", "m2")).toBe(macro);
   });
 });

@@ -14,7 +14,7 @@
  */
 
 import * as ts from "typescript";
-import { globalRegistry, globalResolutionScope, scanImportsForScope } from "@typesugar/core";
+import { globalResolutionScope, scanImportsForScope } from "@typesugar/core";
 import { loadMacroPackagesFromFile } from "./macro-loader.js";
 import {
   preprocessExpressionComprehensions,
@@ -27,13 +27,21 @@ export function mayContainComprehension(code: string): boolean {
   return /\b(?:let|seq|par|all)\s*:/.test(code);
 }
 
+/** The labels the text rewrite recognises (arrow-comprehension-preprocess.ts). */
+const PREPROCESSED_LABELS = ["let", "seq", "par", "all"] as const;
+
 /**
- * Does `scanFile` activate a comprehension macro (`let:` / `par:`)? PEP-052
- * gate: the text rewrite commits to do-notation before the AST gate can run,
- * and in a file that never activates the comprehension macros the gated
- * merge would refuse to repair it, so the rewrite runs only when one is
- * activated. Loads the file's macro packages first (the macros live in
- * @typesugar/std, normally loaded lazily); both calls are idempotent.
+ * Does `scanFile` import a comprehension label (`let:` / `par:`) under one of
+ * the names the text rewrite recognises? PEP-066 §6: a label means a macro
+ * only in a file that imports it, and the text rewrite commits to
+ * do-notation before the AST dispatch can run, so it runs only when the
+ * file's imports bind one of those labels to a labeled-block macro. Loads the
+ * file's macro packages first (the macros live in @typesugar/std, normally
+ * loaded lazily); both calls are idempotent.
+ *
+ * A renamed import (`import { let as doLet }`) is not rewritten in
+ * expression position yet: the rewrite matches label text. PEP-066 Wave 1
+ * replaces it with an AST repair that reads the file's label table.
  */
 export function isComprehensionSyntaxActivatedIn(
   scanFile: ts.SourceFile,
@@ -42,12 +50,11 @@ export function isComprehensionSyntaxActivatedIn(
 ): boolean {
   if (!mayContainComprehension(scanFile.text)) return false;
   loadMacroPackagesFromFile(scanFile, verbose);
-  const letMacro = globalRegistry.getLabeledBlock("let")?.name;
-  const parMacro = globalRegistry.getLabeledBlock("par")?.name;
-  if (!letMacro && !parMacro) return false;
   scanImportsForScope(scanFile, globalResolutionScope, program);
-  return [letMacro, parMacro].some(
-    (name) => name && globalResolutionScope.isLabelSyntaxActivated(scanFile.fileName, name)
+  return PREPROCESSED_LABELS.some(
+    (label) =>
+      globalResolutionScope.getLabelBinding(scanFile.fileName, label)?.macro.kind ===
+      "labeled-block"
   );
 }
 

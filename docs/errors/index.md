@@ -59,9 +59,10 @@ compiler.
 | [TS9220](./TS9220.md) | Error | `@tailrec: {reason}` |
 | [TS9222](./TS9222.md) | Warning | `Result of {label}: comprehension is discarded` |
 | [TS9223](./TS9223.md) | Error | `` `yield:` cannot be used as a continuation label inside a generator function `` |
-| [TS9224](./TS9224.md) | Warning | `'{label}:' matches the {macro} macro, but its label syntax is not activated in this file` |
+| [TS9224](./TS9224.md) | Warning | `'{label}:' matches the {macro} macro, but this file does not import it` |
 | [TS9225](./TS9225.md) | Error | `No {typeclass} instance for '{brand}' is in scope` |
 | [TS9226](./TS9226.md) | Error | `Non-exhaustive match — missing {what}: {missing}` |
+| [TS9227](./TS9227.md) | Error | `{message}` |
 
 ## Derive
 
@@ -137,7 +138,7 @@ compiler.
 | --- | --- | --- |
 | [EFFECT001](./EFFECT001.md) | Error | `` No layer provides `{service}` `` |
 | [EFFECT002](./EFFECT002.md) *(reserved)* | Error | ``Layer `{layer}` provides `{service}` but implementation is incompatible`` |
-| [EFFECT003](./EFFECT003.md) | Error | `` Multiple layers provide `{service}` `` |
+| [EFFECT003](./EFFECT003.md) | Warning | `` Multiple layers provide `{service}` `` |
 
 ## error-completeness
 

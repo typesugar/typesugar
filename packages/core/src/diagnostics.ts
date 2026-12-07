@@ -1075,24 +1075,28 @@ export const TS9224: DiagnosticDescriptor = {
   code: 9224,
   severity: "warning",
   category: DiagnosticCategory.MacroSyntax,
-  messageTemplate:
-    "'{label}:' matches the {macro} macro, but its label syntax is not activated in this file",
-  explanation: `A labeled block matched a registered labeled-block (or trigger-label) macro,
-but the file never imports a module that activates that macro's label syntax
-(PEP-052). Without activation the label is left as ordinary JavaScript — a
-plain labeled statement — which almost certainly does not do what the block
-was written to do (do-notation binds like \`x << effect()\` become bit-shift
-expressions; contract blocks become dead code).
+  messageTemplate: "'{label}:' matches the {macro} macro, but this file does not import it",
+  explanation: `A labeled block matched a label that a registered labeled-block (or
+trigger-label) macro offers, but the file does not import that label
+(PEP-066 §6: a label means a macro only in a file that imports it). Without
+the import the label is left as ordinary JavaScript — a plain labeled
+statement — which almost certainly does not do what the block was written to
+do (do-notation binds like \`x << effect()\` become bit-shift expressions;
+contract blocks become dead code).
 
 The same applies to a comprehension in expression position
-(\`const f = (x) => par: { ... } yield: { ... }\`): without activation it is
+(\`const f = (x) => par: { ... } yield: { ... }\`): without the import it is
 not rewritten, and TypeScript reports a syntax error there.
 
-Activate the syntax with a side-effect import of the macro's syntax module,
-e.g.:
+Import the labels with a side-effect import of the macro's syntax module,
+which brings in all of its labels under their own names:
 
   import "@typesugar/std/syntax/do";        // let:/seq:/par:/all: comprehensions
   import "@typesugar/contracts/syntax";     // requires:/ensures: contract blocks
+
+or import one by name to give it another name in this file:
+
+  import { let as doLet } from "@typesugar/std/syntax/do";   // doLet: { ... }
 
 If the labeled statement is intentional plain JavaScript, rename the label or
 opt out with \`"use no typesugar macros"\`.`,
@@ -1121,6 +1125,28 @@ Fix one of:
 3. For a third-party monad, import any module that exports its
    @impl-annotated instance.`,
   seeAlso: "https://typesugar.org/errors/TS9225",
+};
+
+export const TS9227: DiagnosticDescriptor = {
+  code: 9227,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "{message}",
+  explanation: `This file's imports give a label two meanings (PEP-066 §6). Either two
+side-effect imports of syntax modules both offer the label (the label is
+then left unexpanded in this file), or a label imported from one package is
+also a continuation label (\`yield:\`, \`pure:\`) of another label in scope.
+
+Labels are imported names: import the one you mean by name, and rename the
+other if the file needs both:
+
+  import "@typesugar/std/syntax/do";
+  import { let as effLet } from "other-package/syntax";
+
+A named import of a label always beats a side-effect import of the same
+label. Nothing is checked across files: two packages offering the same label
+conflict only in a file that imports both under one name.`,
+  seeAlso: "https://typesugar.org/errors/TS9227",
 };
 
 export const TS9226: DiagnosticDescriptor = {
@@ -1620,6 +1646,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9224, TS9224],
   [9225, TS9225],
   [9226, TS9226],
+  [9227, TS9227],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

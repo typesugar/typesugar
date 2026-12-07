@@ -88,6 +88,15 @@ export {
   type FileResolutionScope,
 } from "./resolution-scope.js";
 
+// Labels a file imports (PEP-066 §6)
+export {
+  computeFileLabelScope,
+  type LabelBinding,
+  type LabelScopeProblem,
+  type FileLabelScope,
+} from "./label-scope.js";
+export { packageOfFile, packageOfSpecifier } from "./module-package.js";
+
 // Syntax Marker Fallback (PEP-052 Wave 6)
 // `clearSyntaxMarkerFallbackRegistry` is deliberately NOT re-exported here:
 // it is test-only (see its doc comment), and clearing it in a process that

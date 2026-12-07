@@ -1,0 +1,275 @@
+/**
+ * What each label means in a file (PEP-066 §6).
+ *
+ * A label macro's labels are exports of its syntax module (`let`, `seq`,
+ * `requires`, ...), and a file brings a label into scope by importing it:
+ *
+ * - by name, renameable: `import { let as doLet } from "@typesugar/std/syntax/do"`
+ *   makes `doLet:` the label in this file;
+ * - all at once, under their own names, with a side-effect import of the
+ *   syntax module: `import "@typesugar/std/syntax/do"`. This is the one place
+ *   a file gets names it didn't list (CLAUDE.md, "What a name means in a
+ *   file"): label syntax is used as a set (`let:` with `yield:`), and some
+ *   labels are reserved words that cannot be imported under their own name
+ *   (`import { let }` is a syntax error in a module).
+ *
+ * A named import beats a side-effect import of the same label. Two
+ * side-effect imports offering the same label from different macros are an
+ * error in that file, and the label is left unbound. A continuation label
+ * (`yield:`) belongs to its main label's macro; one that another bound macro
+ * uses as its own label is an error. Nothing is checked across files.
+ *
+ * Resolution goes through the checker: an import is followed along its alias
+ * chain (re-exports included, so `@typesugar/effect/syntax/do` re-exporting
+ * std's labels is the same macro) to an export whose (package, name) is a
+ * registered label (`MacroRegistry.getLabelMacro`). Where the checker cannot
+ * resolve the import (in-memory hosts, a module that is not in the program),
+ * the exact specifier is matched against each macro's `syntaxModule`.
+ *
+ * Shape (CLAUDE.md, "Resolving things a macro just generated"): derived from
+ * the file's import declarations, which no macro synthesizes, and from the
+ * registry, which is filled before the pass; recomputed per scan, with the
+ * per-module export lists cached by module SourceFile and registry version.
+ */
+
+import * as ts from "typescript";
+import { globalRegistry } from "./registry.js";
+import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
+import { packageOfFile } from "./module-package.js";
+
+/** One label in scope in a file. */
+export interface LabelBinding {
+  /** The label as written in this file (`doLet` for `import { let as doLet }`). */
+  label: string;
+  /** The macro the label belongs to. */
+  macro: LabelMacro;
+  /** The label's own name, as its syntax module exports it (`let`). */
+  exportName: string;
+  /** How the file brought it into scope. */
+  via: "named" | "side-effect";
+  /** The import that brought it in. */
+  importDeclaration: ts.ImportDeclaration;
+  /** The import specifier, for a named import. */
+  importSpecifier?: ts.ImportSpecifier;
+}
+
+/** A problem with a file's label imports, reported as an error in that file. */
+export interface LabelScopeProblem {
+  /** The import declaration (or specifier) the problem is reported at. */
+  node: ts.ImportDeclaration | ts.ImportSpecifier;
+  message: string;
+}
+
+/** Every label in scope in a file, and any problems with its label imports. */
+export interface FileLabelScope {
+  bindings: ReadonlyMap<string, LabelBinding>;
+  problems: readonly LabelScopeProblem[];
+}
+
+export const EMPTY_LABEL_SCOPE: FileLabelScope = { bindings: new Map(), problems: [] };
+
+/** A label found for an import: the macro and the label's own name. */
+interface FoundLabel {
+  macro: LabelMacro;
+  exportName: string;
+}
+
+/**
+ * Follow `start` along its alias chain (import → re-export → export) to the
+ * first export whose (package, exported name) is a registered label. Import
+ * declarations are skipped: the name a file imports under is its own choice
+ * and identifies nothing.
+ */
+function labelAlongAliasChain(
+  checker: ts.TypeChecker,
+  start: ts.Symbol,
+  registry: MacroRegistry
+): FoundLabel | undefined {
+  const seen = new Set<ts.Symbol>();
+  let symbol: ts.Symbol | undefined = start;
+  while (symbol && !seen.has(symbol)) {
+    seen.add(symbol);
+    for (const decl of symbol.declarations ?? []) {
+      if (
+        ts.isImportSpecifier(decl) ||
+        ts.isImportClause(decl) ||
+        ts.isNamespaceImport(decl) ||
+        ts.isImportEqualsDeclaration(decl)
+      ) {
+        continue;
+      }
+      const pkg = packageOfFile(decl.getSourceFile().fileName);
+      if (!pkg) continue;
+      const macro = registry.getLabelMacro(pkg, symbol.name);
+      if (macro) return { macro, exportName: symbol.name };
+    }
+    if (!(symbol.flags & ts.SymbolFlags.Alias)) break;
+    try {
+      symbol = checker.getImmediateAliasedSymbol(symbol);
+    } catch {
+      // getImmediateAliasedSymbol can throw on an unresolvable alias.
+      break;
+    }
+  }
+  return undefined;
+}
+
+/** Does the module carry a `@syntax-labels` marker (is it a syntax module)? */
+function isSyntaxModule(moduleFile: ts.SourceFile): boolean {
+  return moduleFile.statements.some((stmt) =>
+    ts.getJSDocTags(stmt).some((tag) => tag.tagName.text === "syntax-labels")
+  );
+}
+
+/** Labels a syntax module exports, cached per module file and registry version. */
+const syntaxModuleLabelCache = new WeakMap<
+  ts.SourceFile,
+  { registry: MacroRegistry; version: number | undefined; labels: FoundLabel[] }
+>();
+
+/**
+ * The labels a side-effect import of `moduleSpecifier` brings in through the
+ * checker: every export of a syntax module that resolves to a label. Empty
+ * when the module resolves but is not a syntax module; undefined when it does
+ * not resolve.
+ */
+function syntaxModuleLabels(
+  checker: ts.TypeChecker,
+  moduleSpecifier: ts.StringLiteral,
+  registry: MacroRegistry
+): FoundLabel[] | undefined {
+  const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
+  const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
+    ts.isSourceFile(d)
+  );
+  if (!moduleSymbol || !moduleFile) return undefined;
+
+  const version = (registry as { version?: number }).version;
+  const cached = syntaxModuleLabelCache.get(moduleFile);
+  if (cached && cached.registry === registry && cached.version === version) return cached.labels;
+
+  const labels: FoundLabel[] = [];
+  if (isSyntaxModule(moduleFile)) {
+    for (const exported of checker.getExportsOfModule(moduleSymbol)) {
+      const found = labelAlongAliasChain(checker, exported, registry);
+      if (found) labels.push(found);
+    }
+  }
+  syntaxModuleLabelCache.set(moduleFile, { registry, version, labels });
+  return labels;
+}
+
+/** The labels whose syntax module is exactly `specifier` (the resolution-free path). */
+function labelsBySpecifier(specifier: string, registry: MacroRegistry): FoundLabel[] {
+  const out: FoundLabel[] = [];
+  for (const macro of registry.getLabelMacrosForSyntaxModule(specifier)) {
+    for (const exportName of labelsOfMacro(macro)) out.push({ macro, exportName });
+  }
+  return out;
+}
+
+/** "'@typesugar/std/syntax/do'" for a macro, else its name. */
+function describeLabelMacro(macro: LabelMacro): string {
+  return macro.syntaxModule ? `'${macro.syntaxModule}'` : `the macro '${macro.name}'`;
+}
+
+/**
+ * Build a file's label table from its imports. `checker` must belong to the
+ * program `sourceFile` is part of; without one, only the exact-specifier
+ * path applies.
+ */
+export function computeFileLabelScope(
+  sourceFile: ts.SourceFile,
+  checker: ts.TypeChecker | undefined,
+  registry: MacroRegistry = globalRegistry
+): FileLabelScope {
+  const named = new Map<string, LabelBinding>();
+  const sideEffect = new Map<string, LabelBinding[]>();
+
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const specifier = stmt.moduleSpecifier.text;
+    const clause = stmt.importClause;
+
+    if (!clause) {
+      // `import "<syntax module>"`: every label it exports, under its own name.
+      const found = [
+        ...((checker && syntaxModuleLabels(checker, stmt.moduleSpecifier, registry)) ?? []),
+        ...labelsBySpecifier(specifier, registry),
+      ];
+      for (const { macro, exportName } of found) {
+        const list = sideEffect.get(exportName) ?? [];
+        if (list.some((b) => b.macro === macro)) continue;
+        list.push({
+          label: exportName,
+          macro,
+          exportName,
+          via: "side-effect",
+          importDeclaration: stmt,
+        });
+        sideEffect.set(exportName, list);
+      }
+      continue;
+    }
+
+    if (clause.isTypeOnly) continue;
+    const namedBindings = clause.namedBindings;
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) continue;
+    for (const element of namedBindings.elements) {
+      if (element.isTypeOnly) continue;
+      const importedName = (element.propertyName ?? element.name).text;
+      let found: FoundLabel | undefined;
+      if (checker) {
+        const symbol = checker.getSymbolAtLocation(element.name);
+        if (symbol) found = labelAlongAliasChain(checker, symbol, registry);
+      }
+      found ??= labelsBySpecifier(specifier, registry).find((l) => l.exportName === importedName);
+      if (!found) continue;
+      named.set(element.name.text, {
+        label: element.name.text,
+        macro: found.macro,
+        exportName: found.exportName,
+        via: "named",
+        importDeclaration: stmt,
+        importSpecifier: element,
+      });
+    }
+  }
+
+  const bindings = new Map<string, LabelBinding>(named);
+  const problems: LabelScopeProblem[] = [];
+
+  for (const [label, offers] of sideEffect) {
+    if (named.has(label)) continue; // a named import beats a side-effect one
+    if (offers.length === 1) {
+      bindings.set(label, offers[0]);
+      continue;
+    }
+    problems.push({
+      node: offers[1].importDeclaration,
+      message:
+        `The label '${label}:' is offered by ${offers.map((b) => describeLabelMacro(b.macro)).join(" and ")}, ` +
+        `which this file both imports, so it is left unexpanded. Import it by name from the ` +
+        `one you mean, and rename the other if you need both ` +
+        `(\`import { ${label} as other${label[0].toUpperCase()}${label.slice(1)} } from ...\`).`,
+    });
+  }
+
+  for (const binding of bindings.values()) {
+    if (binding.macro.kind !== "labeled-block") continue;
+    for (const continuation of binding.macro.continuationLabels ?? []) {
+      const other = bindings.get(continuation);
+      if (!other || other.macro === binding.macro) continue;
+      problems.push({
+        node: other.importSpecifier ?? other.importDeclaration,
+        message:
+          `'${continuation}:' is both a continuation of '${binding.label}:' ` +
+          `(${describeLabelMacro(binding.macro)}) and a label this file imports from ` +
+          `${describeLabelMacro(other.macro)}. Rename the import ` +
+          `(\`import { ${other.exportName} as ... }\`) so each label means one thing.`,
+      });
+    }
+  }
+
+  return { bindings, problems };
+}

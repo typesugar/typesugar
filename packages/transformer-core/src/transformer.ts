@@ -46,8 +46,11 @@ import {
 
 import {
   getActivatedLabeledBlock,
+  getActivatedTriggerLabel,
   emitLabelSyntaxNotActivatedHint,
-  isLabeledBlockShaped,
+  namedLabelImports,
+  reportLabelImportProblems,
+  unimportedTriggerLabelOffers,
 } from "./label-activation.js";
 
 import {
@@ -63,6 +66,7 @@ import {
   recordMacroImport,
   cleanupMacroImports,
   removeErasableSyntaxImports,
+  removeLabelImports,
   resolveModuleSpecifier,
   findImportModuleForName,
   moduleMatchesMacro,
@@ -664,15 +668,8 @@ class MacroTransformer {
 
     for (const stmt of body.statements) {
       if (!ts.isLabeledStatement(stmt)) continue;
-      const isBlockShaped =
-        ts.isBlock(stmt.statement) ||
-        (ts.isExpressionStatement(stmt.statement) && ts.isArrowFunction(stmt.statement.expression));
-      if (!isBlockShaped) continue;
-      const macro = globalRegistry.getAttributeByTriggerLabel(stmt.label.text);
+      const macro = getActivatedTriggerLabel(this.ctx, stmt)?.macro;
       if (!macro) continue;
-      if (!globalResolutionScope.isLabelSyntaxActivated(this.ctx.sourceFile.fileName, macro.name)) {
-        continue;
-      }
       this.ctx.reportError(
         stmt,
         `\`${stmt.label.text}:\` (@${macro.name}) is only supported directly inside a function ` +
@@ -802,7 +799,7 @@ class MacroTransformer {
             // PEP-052 gate. The head label was consumed as an identifier here,
             // so there is no LabeledStatement to warn at — anchor the TS9224
             // hint on the variable statement itself.
-            const macro = getActivatedLabeledBlock(this.ctx, labelName, stmt);
+            const macro = getActivatedLabeledBlock(this.ctx, labelName, undefined, stmt)?.macro;
             if (macro) {
               // Extract first bind name from destructuring pattern { a }
               const firstBindName = secondDecl.name.elements[0].name;
@@ -957,7 +954,7 @@ class MacroTransformer {
               // PEP-052 gate: an unactivated label must not trigger the merge,
               // or the `const x = let;` statement would be silently dropped
               // while the labeled block is left unexpanded.
-              getActivatedLabeledBlock(this.ctx, nextStmt.label.text, undefined)
+              getActivatedLabeledBlock(this.ctx, nextStmt.label.text, nextStmt.statement, undefined)
             ) {
               // Hold this declaration — will be merged with the macro expansion
               pendingVarDecl = {
@@ -974,13 +971,11 @@ class MacroTransformer {
 
       if (ts.isLabeledStatement(stmt)) {
         const labelName = stmt.label.text;
-        // Only labels on the statement their macro expects (a block, or a
-        // switch for `match:`) are dispatch candidates — an ordinary loop
-        // label that collides with a macro label (`all: for (…)`) must never
-        // be hijacked, activated or not.
-        const macro = isLabeledBlockShaped(stmt)
-          ? getActivatedLabeledBlock(this.ctx, labelName, stmt)
-          : undefined;
+        // The macro the file's imports bind this label to (PEP-066 §6), and
+        // only on the statement that macro expects (a block, or a switch for
+        // `match:`): an ordinary loop label that collides with a macro label
+        // (`all: for (…)`) must never be hijacked, imported or not.
+        const macro = getActivatedLabeledBlock(this.ctx, labelName, stmt.statement, stmt)?.macro;
 
         if (macro) {
           if (isInOptedOutScope(this.ctx.sourceFile, stmt, globalResolutionScope, "macros")) {
@@ -1186,6 +1181,11 @@ class MacroTransformer {
       (cleanedStatements.length !== node.statements.length ||
         cleanedStatements.some((s, i) => s !== node.statements[i]))
     ) {
+      cleanedStatements = removeLabelImports(
+        this.ctx.factory,
+        cleanedStatements,
+        namedLabelImports(this.ctx.sourceFile.fileName)
+      );
       cleanedStatements = removeErasableSyntaxImports(this.ctx.factory, cleanedStatements);
     }
 
@@ -1282,6 +1282,8 @@ class MacroTransformer {
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
+      // PEP-066 §6: a label this file's imports give two meanings (TS9227).
+      reportLabelImportProblems(this.ctx);
     }
 
     // Nothing in this container changed: return the node itself. The
@@ -2427,44 +2429,32 @@ class MacroTransformer {
       return undefined;
     }
 
-    // Find the first top-level labeled statement whose label is a trigger
-    // label of a registered attribute macro. Only contract-block-shaped bodies
-    // qualify (`label: { ... }` or `label: (result) => { ... }`), so ordinary
-    // loop/break labels like `requires: for (...)` are never hijacked.
+    // Find the first top-level labeled statement whose label the file's
+    // imports bind to a trigger-label attribute macro (PEP-066 §6). Only
+    // contract-block-shaped bodies qualify (`label: { ... }` or
+    // `label: (result) => { ... }`), so ordinary loop/break labels like
+    // `requires: for (...)` are never hijacked.
     let macro: AttributeMacro | undefined;
-    const hintedUnactivated = new Set<string>();
+    const hintedUnactivated = new Set<AttributeMacro>();
     for (const stmt of body.statements) {
       if (!ts.isLabeledStatement(stmt)) continue;
-      const isBlockShaped =
-        ts.isBlock(stmt.statement) ||
-        (ts.isExpressionStatement(stmt.statement) && ts.isArrowFunction(stmt.statement.expression));
-      if (!isBlockShaped) continue;
-      const candidate = globalRegistry.getAttributeByTriggerLabel(stmt.label.text);
-      if (candidate) {
-        // PEP-052 gate: trigger labels only fire when the file imports a
-        // module carrying a `@syntax-labels <macro.name>` marker. Keep
-        // scanning after an unactivated match — a later label may belong to
-        // a different, activated trigger-label macro — but hint at most once
-        // per macro (a `requires:`/`ensures:` pair is one missing import).
-        if (
-          !globalResolutionScope.isLabelSyntaxActivated(
-            this.ctx.sourceFile.fileName,
-            candidate.name
-          )
-        ) {
-          // An explicit `/** @contract */` tag is its own opt-in (the JSDoc
-          // dispatch below applies the macro), so no "not activated" hint.
-          const explicitTag = ts
-            .getJSDocTags(node)
-            .some((t) => t.tagName.text === candidate.name && isJSDocTagAtLineStart(t));
-          if (!explicitTag && !hintedUnactivated.has(candidate.name)) {
-            hintedUnactivated.add(candidate.name);
-            emitLabelSyntaxNotActivatedHint(this.ctx, stmt, stmt.label.text, candidate);
-          }
-          continue;
-        }
-        macro = candidate;
+      const activated = getActivatedTriggerLabel(this.ctx, stmt);
+      if (activated) {
+        macro = activated.macro;
         break;
+      }
+      // Not imported. Keep scanning (a later label may be imported), but
+      // hint at most once per macro (a `requires:`/`ensures:` pair is one
+      // missing import). An explicit `/** @contract */` tag is its own
+      // opt-in (the JSDoc dispatch below applies the macro), so no hint.
+      const offers = unimportedTriggerLabelOffers(this.ctx, stmt).filter(
+        (m) =>
+          !hintedUnactivated.has(m) &&
+          !ts.getJSDocTags(node).some((t) => t.tagName.text === m.name && isJSDocTagAtLineStart(t))
+      );
+      if (offers.length > 0) {
+        for (const m of offers) hintedUnactivated.add(m);
+        emitLabelSyntaxNotActivatedHint(this.ctx, stmt, stmt.label.text, offers);
       }
     }
     if (!macro) return undefined;

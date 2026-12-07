@@ -206,6 +206,65 @@ function commentPlaceholderFor(factory: ts.NodeFactory, stmt: ts.Statement): ts.
 }
 
 /**
+ * Remove the named imports of labels (PEP-066 §6) from a file the transform
+ * changed: `import { let as doLet } from "@typesugar/std/syntax/do"` imports
+ * a label, which the transform consumed, not a value the output uses. A
+ * specifier the output still references as a value is kept. When every
+ * specifier of a declaration goes, it becomes a side-effect import of the
+ * same module (which `removeErasableSyntaxImports` may then remove), so
+ * whatever else the syntax module does at load time still happens.
+ *
+ * `labels` are the local names of the file's named label imports
+ * (`FileResolutionScope` label bindings with `via: "named"`); matched by
+ * name because the statements may come from a preprocessed copy of the file.
+ */
+export function removeLabelImports(
+  factory: ts.NodeFactory,
+  statements: ts.Statement[],
+  labels: ReadonlySet<string>
+): ts.Statement[] {
+  if (labels.size === 0) return statements;
+  let stillReferenced: Set<string> | undefined;
+  let changed = false;
+  const out = statements.map((stmt) => {
+    const clause = ts.isImportDeclaration(stmt) ? stmt.importClause : undefined;
+    const named = clause?.namedBindings;
+    if (!clause || clause.isTypeOnly || !named || !ts.isNamedImports(named)) return stmt;
+    if (!named.elements.some((e) => labels.has(e.name.text))) return stmt;
+    stillReferenced ??= collectValueReferences(statements);
+    const refs = stillReferenced;
+    const remaining = named.elements.filter(
+      (e) => e.isTypeOnly || !labels.has(e.name.text) || refs.has(e.name.text)
+    );
+    if (remaining.length === named.elements.length) return stmt;
+    changed = true;
+    const decl = stmt as ts.ImportDeclaration;
+    if (remaining.length === 0 && !clause.name) {
+      return factory.updateImportDeclaration(
+        decl,
+        decl.modifiers,
+        undefined,
+        decl.moduleSpecifier,
+        decl.attributes
+      );
+    }
+    return factory.updateImportDeclaration(
+      decl,
+      decl.modifiers,
+      factory.updateImportClause(
+        clause,
+        clause.isTypeOnly,
+        clause.name,
+        remaining.length > 0 ? factory.updateNamedImports(named, remaining) : undefined
+      ),
+      decl.moduleSpecifier,
+      decl.attributes
+    );
+  });
+  return changed ? out : statements;
+}
+
+/**
  * Remove side-effect imports of label-activation modules that have nothing to
  * run (`LabeledBlockMacro.erasableSyntaxModule`, e.g.
  * `import "@typesugar/std/syntax/match";`). The import only switched the
@@ -531,7 +590,9 @@ function bareNameLookup(name: string, kind: MacroDefinition["kind"]): MacroDefin
     case "type":
       return globalRegistry.getType(name);
     case "labeled-block":
-      return globalRegistry.getLabeledBlock(name);
+      // A label is never looked up by name: each file's imports decide what
+      // it means (PEP-066 §6, `globalResolutionScope.getLabelBinding`).
+      return undefined;
   }
 }
 

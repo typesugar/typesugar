@@ -218,7 +218,8 @@ function invalid<E, A>(...errors: E[]): Validation<E, A> {
 
 describe("comprehensions macro registration", () => {
   it("should register the letYield macro", () => {
-    const macro = globalRegistry.getLabeledBlock("let");
+    const macro = globalRegistry.getLabelMacro("@typesugar/std", "let");
+    if (macro?.kind !== "labeled-block") throw new Error("letYield is not registered");
     expect(macro).toBeDefined();
     expect(macro!.name).toBe("letYield");
     expect(macro!.label).toEqual(["let", "seq"]);
@@ -226,7 +227,8 @@ describe("comprehensions macro registration", () => {
   });
 
   it("should register the parYield macro", () => {
-    const macro = globalRegistry.getLabeledBlock("par");
+    const macro = globalRegistry.getLabelMacro("@typesugar/std", "par");
+    if (macro?.kind !== "labeled-block") throw new Error("parYield is not registered");
     expect(macro).toBeDefined();
     expect(macro!.name).toBe("parYield");
     expect(macro!.label).toEqual(["par", "all"]);
