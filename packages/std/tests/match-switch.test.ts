@@ -992,6 +992,39 @@ export function h(s: S): string {
     expect(missing.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(2);
   });
 
+  // Review of #121, round 6: a field is destructured without a test only
+  // when every member that may reach the case has it, always set.
+  it("keeps the object test when a member may reach the case without the field set", () => {
+    const r = transformAndRun(`${ACTIVATE}
+type T = { k: "a"; p: { x: number } } | Record<string, unknown>;
+export function f(t: T): string {
+  match: switch (t) {
+    case { k: "a", p: { x } }:
+      return "x " + x;
+    default:
+      return "other";
+  }
+}
+class CA { readonly kind = "a" as const; declare data: { x: number }; }
+class CB { readonly kind = "b" as const; }
+export function g(u: CA | CB): string {
+  match: switch (u) {
+    case { kind: "a", data: { x } }:
+      return "x " + x;
+    default:
+      return "other";
+  }
+}
+export const mkA = () => new CA();
+`);
+    expect(r.errors).toEqual([]);
+    expect((r.exports.f as (t: unknown) => string)({ k: "a", p: null })).toBe("other");
+    expect((r.exports.f as (t: unknown) => string)({ k: "a", p: { x: 1 } })).toBe("x 1");
+    expect((r.exports.g as (u: unknown) => string)((r.exports.mkA as () => unknown)())).toBe(
+      "other"
+    );
+  });
+
   // neverthrow case study F19 (the reverse nesting): Some/None inside a
   // field cover the field's type, so no default is needed.
   it("Some/None inside a field cover it, in both forms", () => {

@@ -1570,14 +1570,7 @@ function objectPatternsCoverMember(
     // implementing the type may leave it unset) unless it is declared where
     // it is always set, or a class field with no initializer that isn't
     // defined on construction.
-    const decls = prop.declarations ?? [];
-    // A parameter property or an initialized field is always on the instance.
-    const alwaysSet =
-      decls.length > 0 &&
-      decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
-    if (!alwaysSet && checker.isTypeAssignableTo(checker.getUndefinedType(), t)) return undefined;
-    if (decls.some((d) => classFieldMayBeMissing(d, options))) return undefined;
-    return t;
+    return fieldMayBeMissing(checker, prop, t, options) ? undefined : t;
   };
   // A field "holds" for this member when its pattern matches every value of
   // the field's type here: a catch-all, or a test the member's type already
@@ -1601,6 +1594,29 @@ function objectPatternsCoverMember(
     if (subs.length > 0 && patternsCoverType(ctx, fieldType(key), subs, true)) return true;
   }
   return false;
+}
+
+/**
+ * May a required property `prop` (of type `t`) be missing at run time? When
+ * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
+ * `void`; a class implementing the type may leave it unset) unless it is
+ * declared where it is always set (a parameter property, an initialized
+ * field), or when it is a class field an instance may not have
+ * (classFieldMayBeMissing). Shared by the fluent coverage check and
+ * `match: switch`'s destructure-only fields (reviews of #121).
+ */
+export function fieldMayBeMissing(
+  checker: ts.TypeChecker,
+  prop: ts.Symbol,
+  t: ts.Type,
+  options: ts.CompilerOptions
+): boolean {
+  const decls = prop.declarations ?? [];
+  const alwaysSet =
+    decls.length > 0 &&
+    decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
+  if (!alwaysSet && checker.isTypeAssignableTo(checker.getUndefinedType(), t)) return true;
+  return decls.some((d) => classFieldMayBeMissing(d, options));
 }
 
 /**
@@ -3691,7 +3707,10 @@ export function isGuaranteedObject(ctx: MacroContext, scrutinee: ts.Expression):
 }
 
 /** {@link isGuaranteedObject}, for a type (an extractor payload's, in the decision tree). */
-export function isGuaranteedObjectType(checker: ts.TypeChecker, type: ts.Type | undefined): boolean {
+export function isGuaranteedObjectType(
+  checker: ts.TypeChecker,
+  type: ts.Type | undefined
+): boolean {
   if (!type || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
   // A string inhabits `{}` and `{ length: number }` (re-review of #121).
   if (primitiveCanInhabit(checker, type)) return false;

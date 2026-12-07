@@ -82,6 +82,7 @@ import {
   getScrutineeType,
   isGuaranteedObject,
   isGuaranteedObjectType,
+  fieldMayBeMissing,
   literalCheck,
   nullishKeyOfType,
   reportMissingCases,
@@ -607,9 +608,11 @@ function prune(p: PatternInfo): PatternInfo {
 /**
  * Can the object pattern on `prop` (a top-level case's field) destructure
  * without testing that the field is an object? When it only binds names, and
- * every scrutinee member the case's literal fields can select has the field,
- * required, with a type that is always an object (isGuaranteedObjectType, the
- * fluent form's rule for dropping its guard). Through the checker.
+ * every scrutinee member the case's literal fields can select (a member
+ * without a literal field stays in) has the field, required and always set
+ * (fieldMayBeMissing), with a type that is always an object
+ * (isGuaranteedObjectType, the fluent form's rule for dropping its guard).
+ * Through the checker.
  */
 function objectFieldGuaranteed(
   ctx: MacroContext,
@@ -621,13 +624,17 @@ function objectFieldGuaranteed(
   if (p.kind !== "object" || !scrutineeType) return false;
   if (p.properties.some((q) => !q.isRest && needsTest(q.pattern))) return false;
   const checker = ctx.typeChecker;
+  const options = ctx.program.getCompilerOptions();
   const members = (scrutineeType.isUnion() ? scrutineeType.types : [scrutineeType]).filter(
     (m) => !(m.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void))
   );
   const selected = members.filter((m) =>
     literalProps.every((lit) => {
       const lp = checker.getPropertyOfType(m, lit.key);
-      if (!lp) return false;
+      // A member without the literal field may still have it at run time
+      // (an index signature, extra properties): it stays selected (review
+      // of #121).
+      if (!lp) return true;
       const have = getLiteralValueFromType(checker.getTypeOfSymbol(lp));
       return have === undefined || have === getPatternLiteralKey(lit.pattern);
     })
@@ -636,11 +643,9 @@ function objectFieldGuaranteed(
     selected.length > 0 &&
     selected.every((m) => {
       const fp = checker.getPropertyOfType(m, prop.key);
-      return (
-        !!fp &&
-        !(fp.flags & ts.SymbolFlags.Optional) &&
-        isGuaranteedObjectType(checker, checker.getTypeOfSymbol(fp))
-      );
+      if (!fp || fp.flags & ts.SymbolFlags.Optional) return false;
+      const t = checker.getTypeOfSymbol(fp);
+      return isGuaranteedObjectType(checker, t) && !fieldMayBeMissing(checker, fp, t, options);
     })
   );
 }
