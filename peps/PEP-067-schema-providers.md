@@ -28,8 +28,8 @@ const RepoStars = gql`
     }
   }
 `;
-// RepoStars: TypedDocument<{ repository: { name: string; stargazerCount: number } | null },
-//                           { owner: string; name: string }>
+// RepoStars: TypedDocumentNode<{ repository: { name: string; stargazerCount: number } | null },
+//                               { owner: string; name: string }>
 // A misspelled field is a compile error at its position in the template.
 ```
 
@@ -85,15 +85,16 @@ What decides it:
 
 ### The provider API
 
-A provider package declares, in its `./macros` entry:
+A provider package declares, in its `./macros` entry, with `defineSchemaProvider`
+from `@typesugar/schema-provider` (Decision 4):
 
 ```typescript
 defineSchemaProvider({
   name: "graphql",
   // which files hold the schema, for the project a call site belongs to (Decision 2)
-  inputs: (project) => [project.schema],
+  inputs: (project) => project.schemaFiles,
   // sync; the framework calls it once per content hash and caches the result
-  load: (files) => buildSchema(files[0].text),
+  load: (files) => buildSchema(files.map((f) => f.text).join("\n")),
   // per call site: validate and emit AST, or report diagnostics at source positions
   expand: (schema, site, ctx) => ...,
 });
@@ -148,39 +149,68 @@ Apollo's own `gql` never triggers it.
    and language service re-expand a file when a file its macros read changes.
    Limits: the editor sees an edit once it is saved, and comptime directory
    listings and existence checks are not tracked.
-2. **Framework and GraphQL provider** (M). `defineSchemaProvider`, the hash
-   cache, path confinement, position mapping, and `gql`. Success: GitHub's
-   schema loads once per process, call sites expand in under 1 ms warm, a
-   misspelled field is a `tsc` error at its position, and saving the schema in
-   a real tsserver session re-checks the queries.
-3. **Snapshot CLI** (S). GraphQL users with a remote endpoint need it before
+2. **Framework and GraphQL provider** (M). `@typesugar/schema-provider` with
+   `defineSchemaProvider`, the hash cache, path confinement and position
+   mapping; `@typesugar/graphql` with `gql`, graphql-config loading, path-based
+   project selection and scalar mapping (Decisions 1–3). Success:
+   - GitHub's schema loads once per process, call sites expand in under 1 ms
+     warm, and a misspelled field is a `tsc` error at its position.
+   - Apollo Client's and urql's `useQuery` infer result and variable types from
+     the emitted `TypedDocumentNode`, and the emitted import is type-only.
+   - With two projects, each file's queries are checked against its own
+     project's schema; a file matching no project, or two, is an error.
+   - A mapped scalar has the mapped type; an unmapped one is `unknown` with one
+     build warning listing it; a mapping added afterwards changes the type at
+     the next check without re-expanding.
+   - Editing the graphql-config file re-expands the files that use `gql`.
+   - Saving the schema in a real tsserver session re-checks the queries.
+   - With 100 files using `gql` on GitHub's schema, a check after an edit that
+     leaves the schema unchanged does not re-hash it (Risks).
+3. **`gql.<project>`** (S). Tagged-template macros dispatch only when the tag
+   is a plain identifier (`tryExpandTaggedTemplate` in
+   `packages/transformer-core/src/rewriting.ts`). This step adds property-access
+   tags: the macro resolves from the object's symbol (`gql`) and receives the
+   property name as the project. `gql` is typed
+   `GqlTag & { readonly [project: string]: GqlTag }`, so a project that exists
+   only in graphql-config type-checks with no generated declaration to go
+   stale; the macro checks the name against the config. Success:
+   `` gql.billing`...` `` in a file that belongs to `github` is checked against
+   the billing schema, `` gql.unknownProject`...` `` is an error at the call
+   site naming the configured projects, and a project with
+   `noPropertyAccessFromIndexSignature` on reports no error for `gql.billing`.
+4. **Snapshot CLI** (S). GraphQL users with a remote endpoint need it before
    anything else.
-4. **OpenAPI provider** (M). Compare `tsc` time and memory with openapi-fetch on
+5. **OpenAPI provider** (M). Compare `tsc` time and memory with openapi-fetch on
    the same calls.
-5. **Move PEP-043 onto the framework** (S).
+6. **Move PEP-043 onto the framework** (S).
 
 ## Risks
 
 - **The editor may not re-check after a schema is saved.** Wave 1's test drives
   the plugin's script snapshots directly. Whether tsserver asks for them again,
   and so re-reports errors, when only a non-TypeScript file changed is untested.
-  Wave 2's success criterion tests it in a real tsserver session.
+  Wave 2's success criteria test it in a real tsserver session.
 - **Big schemas slow every cache check.** Each check re-reads and hashes every
   file a macro read. For GitHub's 14.5 MB OpenAPI file that is 5.5 ms (median
   of 10 warm runs), so 100 files calling `api.get` add about 0.55 s to each
   incremental check. Checking modification time and size first (2 µs) and
   hashing only when they differ, or hashing each file once per pass, removes
   most of it. Wave 2 does one of these.
-- **Schema size in the editor.** The spike's provider process peaked at
-  0.22 GB with GitHub's GraphQL schema loaded. A monorepo with several schemas
-  per tsserver project may need eviction.
+- **Schema size in memory.** The spike's provider process peaked at 0.22 GB
+  with GitHub's GraphQL schema loaded. Each process keeps every schema it has
+  loaded: a tsserver project in the editor, and in the pipeline the CLI or
+  bundler plugin, which loads every schema the build touches. A monorepo with
+  several schemas may need eviction.
 
 ## Decisions
 
 All four decided by Dean on 2026-12-07.
 
 1. **`gql` returns a `TypedDocumentNode` literal**, so Apollo and urql accept it
-   unchanged.
+   unchanged. The emitted code imports the type from
+   `@graphql-typed-document-node/core` through `ctx.ensureImport`. That helper
+   registers only plain imports, and the package ships typings only, so Wave 2
+   adds a type-only form.
 2. **Several schemas: by file path, with a tag per schema as the override.** The
    GraphQL provider reads the project's existing
    [graphql-config](https://the-guild.dev/graphql/config) (`.graphqlrc`), which
@@ -192,9 +222,32 @@ All four decided by Dean on 2026-12-07.
      billing: { schema: schemas/billing.graphql, documents: src/billing/**/*.ts }
    ```
 
-   With one schema, `gql` needs no config. With several, a file's path picks
-   its project. A file that uses both writes `` gql.billing`...` ``. A query in a
-   file no project covers is an error naming the projects it could belong to.
+   A file's path picks its project: the one whose `documents` or `include`
+   globs match it. A file that matches none, or more than one, is an error
+   naming the candidate projects. typesugar does this matching itself:
+   graphql-config's `getProjectForFile` returns the first match in config order
+   and falls back to a project with no globs (graphql-config 5.1.8,
+   `esm/config.js`). With one project, every file belongs to it. A file that
+   uses a second schema writes `` gql.billing`...` `` (step 3).
+
+   graphql-config is required. For one schema it is a one-line
+   `.graphqlrc.yml`, and graphql-config names the project `default`:
+
+   ```yaml
+   schema: schemas/github.graphql
+   ```
+
+   The supported subset:
+   - Data-file configs only: `.graphqlrc` and its YAML and JSON forms.
+     typesugar finds the file and passes its path to `loadConfigSync`; a `.ts`
+     or `.js` config is an error, since loading it would run code in the editor.
+   - Local file schemas only, as a path or a glob, with every matched file a
+     dependency. A URL schema is an error pointing at `typesugar schema pull`
+     (step 4), since it would make network calls at compile time. A file added
+     to a glob is picked up when the call site next re-expands, because Wave 1
+     doesn't track directory listings.
+   - The config file is a dependency of every file that uses `gql`, so
+     editing it re-expands them (Wave 1).
 
 3. **Custom scalars are mapped in TypeScript, by extending an interface the
    package exports**, not by type names in config strings. A string such as
@@ -204,25 +257,35 @@ All four decided by Dean on 2026-12-07.
    ```typescript
    declare module "@typesugar/graphql" {
      interface Scalars {
-       DateTime: string; // or Date, if the client parses it
-       URI: string;
-       BigInt: bigint;
+       github: {
+         DateTime: string; // or Date, if the client parses it
+         URI: string;
+         BigInt: bigint;
+       };
      }
    }
    ```
 
-   The provider emits `Scalars["DateTime"]` as AST, so the checker resolves it
-   and a bad mapping is a type error. With several schemas the interface nests
-   by project (`Scalars["github"]["DateTime"]`). An unmapped scalar becomes
-   `unknown`, and the build warns once, listing every unmapped scalar (GitHub's
-   schema declares 13). Separate input and output types can be added later.
+   The interface always nests by project name (`default` for a single unnamed
+   project), so adding a second schema doesn't change existing code. For each
+   scalar the provider emits, as AST,
+   `Scalars extends { github: { DateTime: infer T } } ? T : unknown`. Indexing
+   (`Scalars["github"]["DateTime"]`) would be a type error on an unmapped key.
+   Because the emitted type refers to the interface instead of copying the
+   mapping, a mapping added later takes effect at the next type check, with no
+   re-expansion and no stale cache. An unmapped scalar becomes `unknown`, and
+   the build warns once, listing every unmapped scalar (GitHub's schema
+   declares 13). Separate input and output types can be added later.
 
 4. **The framework stays experimental until the OpenAPI provider ships.**
-   `@typesugar/graphql` ships with `defineSchemaProvider` exported but marked
-   experimental. Each provider is its own package, so OpenAPI users don't
-   install graphql-js. Whether third parties get a stable provider API is
-   decided after step 4, when a second provider (call-site functions, no
-   template language, much larger schemas) has used it. Not a 1.0 item.
+   `defineSchemaProvider` lives in its own package, `@typesugar/schema-provider`,
+   marked experimental. `@typesugar/macros` is not used because every
+   `typesugar` install depends on it, so an experimental API there would ship to
+   all users and tie its changes to that package's releases. Each provider is
+   its own package depending on it, so OpenAPI users don't install graphql-js.
+   Whether third parties get a stable provider API is decided after step 5,
+   when a second provider (call-site functions, no template language, much
+   larger schemas) has used it. Not a 1.0 item.
 
 ## Open questions
 
