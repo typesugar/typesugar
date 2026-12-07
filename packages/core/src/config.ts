@@ -153,7 +153,7 @@ function newState(searchFromDir?: string): ConfigState {
 // Shared by the CJS and ESM builds (F20): the transformer loads and swaps
 // configs in the ESM copy, while a ./macros entry (contracts') reads
 // `config.get` through the CJS copy.
-const holder = sharedAcrossBuilds("config", () => ({ current: newState() }));
+const holder = sharedAcrossBuilds("config@1", () => ({ current: newState() }));
 
 /**
  * A project's loaded configuration, from `config.capture()`; opaque. Pass

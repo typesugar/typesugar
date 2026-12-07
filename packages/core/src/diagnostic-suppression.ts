@@ -123,16 +123,16 @@ export interface DiagnosticSuppressionEvalResult {
 
 // Shared by the CJS and ESM builds: `./macros` entries register rules (F20).
 const diagnosticSuppressionRules = sharedAcrossBuilds(
-  "diagnosticSuppressionRules",
+  "diagnosticSuppressionRules@1",
   (): DiagnosticSuppressionRule[] => []
 );
 const auditLog = sharedAcrossBuilds(
-  "diagnosticSuppressionAuditLog",
+  "diagnosticSuppressionAuditLog@1",
   (): DiagnosticSuppressionAuditEntry[] => []
 );
 /** Rule names whose evaluation threw and that have already been warned about. */
 const warnedThrowingRules = sharedAcrossBuilds(
-  "diagnosticSuppressionWarnedRules",
+  "diagnosticSuppressionWarnedRules@1",
   () => new Set<string>()
 );
 
@@ -213,7 +213,7 @@ export function clearDiagnosticSuppressionAuditLog(): void {
 // ---------------------------------------------------------------------------
 
 // Shared with the audit log it controls (F20).
-const auditMode = sharedAcrossBuilds("diagnosticSuppressionAuditMode", () => ({
+const auditMode = sharedAcrossBuilds("diagnosticSuppressionAuditMode@1", () => ({
   override: undefined as boolean | undefined,
 }));
 

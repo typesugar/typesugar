@@ -199,7 +199,7 @@ export interface GenericDerivation {
 
 // Shared by the CJS and ESM builds: `./macros` entries register derivations (F20).
 const genericDerivations = sharedAcrossBuilds(
-  "genericDerivations",
+  "genericDerivations@1",
   () => new Map<string, GenericDerivation>()
 );
 
@@ -225,8 +225,19 @@ export function registerGenericDerivation(
  * last-writer for a package overriding a strategy on purpose.
  */
 function registerBuiltinDerivation(typeclassName: string, strategy: GenericDerivation): void {
-  if (!genericDerivations.has(typeclassName)) genericDerivations.set(typeclassName, strategy);
+  if (genericDerivations.has(typeclassName)) return;
+  genericDerivations.set(typeclassName, strategy);
+  ownBuiltins.add(strategy);
 }
+
+/**
+ * The built-in strategies THIS copy registered. Only their output goes
+ * through the disk cache: its key names the typeclass and the type, not the
+ * strategy, so output from a strategy a package registered (or another
+ * version's built-in) would outlive an upgrade or removal of that package.
+ * Per copy on purpose (review of #124).
+ */
+const ownBuiltins = new WeakSet<GenericDerivation>();
 
 /**
  * Get the Generic derivation strategy for a typeclass.
@@ -332,7 +343,7 @@ interface MirrorTypes {
  * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
  *   index names.
  */
-const deriveState = sharedAcrossBuilds("deriveState", () => ({
+const deriveState = sharedAcrossBuilds("deriveState@1", () => ({
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
   structureDependence: 0,
@@ -647,7 +658,7 @@ export function tryDeriveViaGeneric(
 
   // L2: disk cache keyed by structure PLUS the type's name and declaring
   // file (the generated code embeds the type name, e.g. `Point(...)`).
-  const diskCache = ctx.expansionCache;
+  const diskCache = ownBuiltins.has(strategy) ? ctx.expansionCache : undefined;
   const declFile = typeSymbol?.declarations?.[0]?.getSourceFile().fileName ?? "";
   const diskKey = diskCache
     ? diskCache.computeStructuralKey(
@@ -688,7 +699,7 @@ export function tryDeriveViaGeneric(
   try {
     code = generateDerivationCode(strategy, ctx, typeName, meta);
   } catch (e) {
-    if (!(e instanceof DerivationRefused)) throw e;
+    if (!isDerivationRefused(e)) throw e;
     trace.push({
       step: "code-generation",
       target: `${typeclassName}<${typeName}>`,
@@ -739,6 +750,16 @@ export class DerivationRefused extends Error {
     super(reason);
     this.name = "DerivationRefused";
   }
+}
+
+/**
+ * Is `e` a {@link DerivationRefused} from ANY build of this package? The
+ * strategies are shared by the CJS and ESM builds (F20), so one build may
+ * catch the other's class, which `instanceof` doesn't recognise (review of
+ * #124). Matched by name, which both builds set.
+ */
+function isDerivationRefused(e: unknown): e is DerivationRefused {
+  return e instanceof Error && e.name === "DerivationRefused" && "reason" in e;
 }
 
 /**

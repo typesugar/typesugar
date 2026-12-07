@@ -64,7 +64,7 @@ export interface SyntaxMarkerFallbackEntry {
 
 // Shared by the CJS and ESM builds: `./macros` entries register these (F20).
 const syntaxMarkerFallbackRegistry = sharedAcrossBuilds(
-  "syntaxMarkerFallbacks",
+  "syntaxMarkerFallbacks@1",
   () => new Map<string, SyntaxMarkerFallbackEntry>()
 );
 

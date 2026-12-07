@@ -212,7 +212,7 @@ export interface TypeRewriteProvider {
 // Shared by the CJS and ESM builds: `./macros` entries register providers
 // (F20). `version` is bumped on every provider change, so a program's index
 // is rebuilt.
-const providerState = sharedAcrossBuilds("typeRewriteProviders", () => ({
+const providerState = sharedAcrossBuilds("typeRewriteProviders@1", () => ({
   list: [] as TypeRewriteProvider[],
   version: 0,
 }));

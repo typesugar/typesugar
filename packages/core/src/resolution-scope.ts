@@ -9,6 +9,7 @@
  * nothing reads it: 1.0 has no "automatic" or "explicit" modes and no prelude.
  */
 
+import { sharedAcrossBuilds } from "./shared-state.js";
 import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
@@ -250,9 +251,15 @@ export class ResolutionScopeTracker {
 }
 
 /**
- * Global resolution scope tracker instance.
+ * Global resolution scope tracker instance. Shared by the CJS and ESM builds:
+ * the transformer (ESM) fills it, and `isInOptedOutScope`/`isMacroOptedOut`,
+ * which default to it, may be called from a `./macros` entry (CJS) (review of
+ * #124).
  */
-export const globalResolutionScope = new ResolutionScopeTracker();
+export const globalResolutionScope = sharedAcrossBuilds(
+  "resolutionScope@1",
+  () => new ResolutionScopeTracker()
+);
 
 /**
  * Read PEP-052 syntax-activation markers from a module imported by a side-effect

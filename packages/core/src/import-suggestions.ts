@@ -6,6 +6,7 @@
  */
 
 import * as ts from "typescript";
+import { sharedAcrossBuilds } from "./shared-state.js";
 
 /**
  * Represents a single exportable symbol.
@@ -423,47 +424,52 @@ const knownExtensionMethods: Array<{ method: string; modules: string[] }> = [
 /**
  * Global module export index.
  */
-let globalExportIndex: ModuleExportIndex | null = null;
+// Shared by the CJS and ESM builds: a library's `./macros` entry (CJS) calls
+// registerExport, the transformer (ESM) reads suggestions (F20, review of #124).
+const exportIndexHolder = sharedAcrossBuilds("exportIndex@1", () => ({
+  index: null as ModuleExportIndex | null,
+}));
 
 /**
  * Get or create the global export index.
  */
 export function getExportIndex(): ModuleExportIndex {
-  if (!globalExportIndex) {
-    globalExportIndex = createModuleExportIndex();
+  let index = exportIndexHolder.index;
+  if (!index) {
+    index = exportIndexHolder.index = createModuleExportIndex();
 
     // Populate with default exports
     for (const exp of defaultExports) {
-      const byName = globalExportIndex.byName.get(exp.name) ?? [];
+      const byName = index.byName.get(exp.name) ?? [];
       byName.push(exp);
-      globalExportIndex.byName.set(exp.name, byName);
+      index.byName.set(exp.name, byName);
 
-      const byModule = globalExportIndex.byModule.get(exp.module) ?? [];
+      const byModule = index.byModule.get(exp.module) ?? [];
       byModule.push(exp);
-      globalExportIndex.byModule.set(exp.module, byModule);
+      index.byModule.set(exp.module, byModule);
 
       if (exp.kind === "typeclass") {
-        globalExportIndex.typeclassToModule.set(exp.name, exp.module);
+        index.typeclassToModule.set(exp.name, exp.module);
       }
       if (exp.kind === "macro") {
-        globalExportIndex.macroToModule.set(exp.name, exp.module);
+        index.macroToModule.set(exp.name, exp.module);
       }
     }
 
     // Populate extension methods
     for (const { method, modules } of knownExtensionMethods) {
-      globalExportIndex.extensionToModule.set(method, modules);
+      index.extensionToModule.set(method, modules);
     }
   }
 
-  return globalExportIndex;
+  return index;
 }
 
 /**
  * Reset the global export index (for testing).
  */
 export function resetExportIndex(): void {
-  globalExportIndex = null;
+  exportIndexHolder.index = null;
 }
 
 /**

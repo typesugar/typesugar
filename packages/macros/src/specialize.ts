@@ -330,7 +330,7 @@ export function resultSourceKey(source: ResultSource): string {
  * (`refIsAmong` in transformer-core), so transform order doesn't matter.
  */
 const resultAlgebraRegistry = sharedAcrossBuilds(
-  "resultAlgebras",
+  "resultAlgebras@1",
   () => new Map<string, ResultAlgebra>()
 );
 
@@ -341,7 +341,7 @@ const resultAlgebraRegistry = sharedAcrossBuilds(
  * the transformer reads the ESM one (F20).
  */
 const resultSourceRegistry = sharedAcrossBuilds(
-  "resultSources",
+  "resultSources@1",
   () => new Map<string, ResultSource>()
 );
 

@@ -33,6 +33,34 @@ async function bothBuilds(pkg: "core" | "macros") {
   return { cjs, esm };
 }
 
+/** Derive `typeclass` for `typeName` in `text` through the CJS build of
+ * @typesugar/macros, after the ESM build has loaded (as in a `./macros`
+ * entry calling into the derivation engine). */
+async function deriveThroughCjs(text: string, typeclass: string, typeName: string) {
+  const macrosDist = path.join(root, "packages", "macros", "dist");
+  await import(pathToFileURL(path.join(macrosDist, "index.js")).href);
+  const cjs = require(path.join(macrosDist, "index.cjs"));
+  const core = require(path.join(root, "packages", "core", "dist", "index.cjs"));
+  const fileName = "/f20-derive.ts";
+  const options: ts.CompilerOptions = { strict: true, target: ts.ScriptTarget.ES2022, noLib: true };
+  const host = ts.createCompilerHost(options);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, lang) =>
+    name === fileName ? ts.createSourceFile(name, text, lang, true) : getSourceFile(name, lang);
+  host.fileExists = (name) => name === fileName || ts.sys.fileExists(name);
+  const program = ts.createProgram([fileName], options, host);
+  const sourceFile = program.getSourceFile(fileName)!;
+  let result: { expression: unknown; trace: { result: string }[] } | undefined;
+  ts.transform(sourceFile, [
+    (transformContext) => {
+      const ctx = core.createMacroContext(program, sourceFile, transformContext);
+      result = cjs.tryDeriveViaGeneric(ctx, typeclass, typeName);
+      return (sf) => sf;
+    },
+  ]);
+  return result!;
+}
+
 describe("registries a ./macros entry writes are shared by the CJS and ESM builds (F20)", () => {
   // Runs first, so this file loads the ESM build before the CJS one.
   // Review of #124: a strategy reads state private to the copy that defined
@@ -51,36 +79,21 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
   // same mirror state as the copy that calls it. The CJS copy computes the
   // union's mirror; the Eq strategy in the shared table is the ESM copy's.
   it("a derivation called through the other build finds its mirror types", async () => {
-    const macrosDist = path.join(root, "packages", "macros", "dist");
-    const coreDist = path.join(root, "packages", "core", "dist");
-    await import(pathToFileURL(path.join(macrosDist, "index.js")).href);
-    const cjs = require(path.join(macrosDist, "index.cjs"));
-    const core = require(path.join(coreDist, "index.cjs"));
-    const fileName = "/f20-union.ts";
-    const text = `export type F20Shape =
+    const shape = `export type F20Shape =
       | { kind: "circle"; r: number }
       | { kind: "square"; side: number };`;
-    const options: ts.CompilerOptions = {
-      strict: true,
-      target: ts.ScriptTarget.ES2020,
-      noLib: true,
-    };
-    const host = ts.createCompilerHost(options);
-    const getSourceFile = host.getSourceFile.bind(host);
-    host.getSourceFile = (name, lang) =>
-      name === fileName ? ts.createSourceFile(name, text, lang, true) : getSourceFile(name, lang);
-    host.fileExists = (name) => name === fileName || ts.sys.fileExists(name);
-    const program = ts.createProgram([fileName], options, host);
-    const sourceFile = program.getSourceFile(fileName)!;
-    let expression: unknown = null;
-    ts.transform(sourceFile, [
-      (transformContext) => {
-        const ctx = core.createMacroContext(program, sourceFile, transformContext);
-        expression = cjs.tryDeriveViaGeneric(ctx, "Eq", "F20Shape").expression;
-        return (sf) => sf;
-      },
-    ]);
-    expect(expression).not.toBeNull();
+    const result = await deriveThroughCjs(shape, "Eq", "F20Shape");
+    expect(result.expression).not.toBeNull();
+  });
+
+  // Review of #124: the shared Clone strategy (ESM) refuses with the ESM
+  // build's DerivationRefused; the CJS caller must still report it as a
+  // failed derivation, not throw it.
+  it("a refusal from the other build's strategy is a failed derivation, not a throw", async () => {
+    const secret = `export class F20Secret { #k = 1; x = 2; }`;
+    const result = await deriveThroughCjs(secret, "Clone", "F20Secret");
+    expect(result.expression).toBeNull();
+    expect(result.trace.some((t: { result: string }) => t.result === "rejected")).toBe(true);
   });
 
   it("result sources", async () => {
@@ -147,6 +160,16 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
       expect(cjs.config.get("f20.mode")).toBe("shared");
     } finally {
       esm.config.reset();
+    }
+  });
+
+  it("exports registered for import suggestions", async () => {
+    const { cjs, esm } = await bothBuilds("core");
+    try {
+      cjs.registerExport({ name: "F20Thing", module: "f20-lib", kind: "typeclass" });
+      expect(esm.getExportIndex().typeclassToModule.get("F20Thing")).toBe("f20-lib");
+    } finally {
+      esm.resetExportIndex();
     }
   });
 

@@ -106,7 +106,7 @@ import {
   TS9203,
   TS9305,
 } from "@typesugar/core";
-import { getSuggestionsForTypeclass } from "@typesugar/core";
+import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
   resolveInstance,
@@ -3147,7 +3147,13 @@ export const derivedMacro = defineExpressionMacro({
  * the un-expanded stub). Keyed by the declaration node.
  */
 type DerivedOutcome = "expanding" | "ok" | "failed";
-const derivedOutcomes = new WeakMap<ts.Program, Map<ts.VariableDeclaration, DerivedOutcome>>();
+// Live same-pass state (CLAUDE.md "Resolving things a macro just generated"),
+// shared by the CJS and ESM builds: the ESM `derived` macro records outcomes
+// that a CJS `./macros` entry's resolveInstance reads (review of #124).
+const derivedOutcomes = sharedAcrossBuilds(
+  "derivedOutcomes@1",
+  () => new WeakMap<ts.Program, Map<ts.VariableDeclaration, DerivedOutcome>>()
+);
 function derivedOutcomesFor(program: ts.Program): Map<ts.VariableDeclaration, DerivedOutcome> {
   let m = derivedOutcomes.get(program);
   if (!m) derivedOutcomes.set(program, (m = new Map()));
