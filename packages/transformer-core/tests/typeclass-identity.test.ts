@@ -210,3 +210,45 @@ export const used = eqNumberA.from;
     expect(warnings.join("\n")).toMatch(/implicit parameter 'E'.*is shadowed here/);
   });
 });
+
+describe("implicit propagation compares types by identity (review of PEP-060 item 13)", () => {
+  it("an enclosing Eq<number> parameter is not passed where Eq<Color> is asked for", () => {
+    const { mod } = transformAndRun({
+      ...TWO_EQS,
+      "main.ts": `import { implicit } from "typesugar";
+import type { Eq } from "./a/eq.js";
+export enum Color { Red, Green }
+/** @impl Eq<Color> */
+export const eqColor: Eq<Color> = { equals: (x, y) => x === y, from: "color" };
+function inner<T>(x: T, E: Eq<T> = implicit()): string { return E.from; }
+function viaNumber(n: number, E: Eq<number> = implicit()): string {
+  const c: Color = Color.Red;
+  return inner(c) + "," + inner(n);
+}
+export const result = viaNumber(1, { equals: () => true, from: "custom" });
+`,
+    });
+    // Color's own instance; the parameter only for number.
+    expect(mod.result).toBe("color,custom");
+  });
+
+  it("an enclosing Eq<Vec2> parameter is not passed where Eq<Point> is asked for", () => {
+    const { mod } = transformAndRun({
+      ...TWO_EQS,
+      "main.ts": `import { implicit } from "typesugar";
+import type { Eq } from "./a/eq.js";
+export interface Point { x: number; y: number }
+export interface Vec2 { x: number; y: number }
+/** @impl Eq<Point> */
+export const eqPoint: Eq<Point> = { equals: (a, b) => a.x === b.x, from: "point" };
+function inner<T>(x: T, E: Eq<T> = implicit()): string { return E.from; }
+function viaVec(v: Vec2, E: Eq<Vec2> = implicit()): string {
+  const p: Point = { x: 1, y: 2 };
+  return inner(p) + "," + inner(v);
+}
+export const result = viaVec({ x: 0, y: 0 }, { equals: () => true, from: "custom" });
+`,
+    });
+    expect(mod.result).toBe("point,custom");
+  });
+});
