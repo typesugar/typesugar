@@ -218,13 +218,11 @@ export function registerGenericDerivation(
 
 /**
  * Register one of this module's own strategies, unless a copy of this module
- * already did. The registry is shared by the CJS and ESM builds (F20), and a
- * strategy reads state private to the copy that defined it (`mirrorTypes`,
- * the scope/structure dependence counters), so the copy that loads first
- * (the transformer's) must keep its own: a later copy's identical-looking
- * strategy would read its own, empty state and return null. Same first-writer
- * rule as `globalRegistry`. `registerGenericDerivation` stays last-writer for
- * a package overriding a strategy on purpose.
+ * already did. The registry is shared by the CJS and ESM builds (F20); so is
+ * the state the strategies read (`deriveState`), so either copy's strategy
+ * works from either copy, and keeping the first one only keeps the table
+ * stable while the second copy loads. `registerGenericDerivation` stays
+ * last-writer for a package overriding a strategy on purpose.
  */
 function registerBuiltinDerivation(typeclassName: string, strategy: GenericDerivation): void {
   if (!genericDerivations.has(typeclassName)) genericDerivations.set(typeclassName, strategy);
@@ -316,23 +314,31 @@ interface MirrorTypes {
   self: ts.Type;
 }
 
-const mirrorTypes = new WeakMap<GenericMeta, MirrorTypes>();
-
 /**
- * Set while a derivation's code is generated; incremented whenever that code
- * depends on the requesting file's SCOPE (an instance resolved from scope or
- * an import injected). Scope-dependent output is never written to the disk
- * cache, whose key is structural only.
+ * State the derivation strategies read, shared by the CJS and ESM builds of
+ * this package (F20): a `./macros` entry runs in the CJS copy, the
+ * transformer in the ESM copy, and a strategy registered by one copy may be
+ * called by the other, so each must see the same state.
+ *
+ * - `mirrorTypes`: the field and variant types behind each Generic mirror.
+ * - `scopeDependence`: incremented whenever a derivation's code depends on the
+ *   requesting file's SCOPE (an instance resolved from scope or an import
+ *   injected). Scope-dependent output is never written to the disk cache,
+ *   whose key is structural only.
+ * - `structureDependence`: incremented when the output depends on more than
+ *   the top-level field type text in the disk-cache key (a nested type's
+ *   structure, an alias's target). Such output is not written to the disk
+ *   cache.
+ * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
+ *   index names.
  */
-let scopeDependence = 0;
-
-/**
- * Incremented when a derivation's output depends on more than the top-level
- * field type text in the disk-cache key: a nested type's structure, an
- * alias's target (field-wise Clone). Such output is not written to the disk
- * cache.
- */
-let structureDependence = 0;
+const deriveState = sharedAcrossBuilds("deriveState", () => ({
+  mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
+  scopeDependence: 0,
+  structureDependence: 0,
+  lambdaDepth: 0,
+}));
+const mirrorTypes = deriveState.mirrorTypes;
 
 // ============================================================================
 // Compile-Time Derivation (used by summon macro)
@@ -676,8 +682,8 @@ export function tryDeriveViaGeneric(
   }
 
   // Generate the derivation code
-  const before = scopeDependence;
-  const beforeStructure = structureDependence;
+  const before = deriveState.scopeDependence;
+  const beforeStructure = deriveState.structureDependence;
   let code: string | null;
   try {
     code = generateDerivationCode(strategy, ctx, typeName, meta);
@@ -691,10 +697,10 @@ export function tryDeriveViaGeneric(
     });
     return { expression: null, trace };
   }
-  const dependsOnScope = scopeDependence !== before;
+  const dependsOnScope = deriveState.scopeDependence !== before;
   // Output that depends on nested types' structure isn't determined by the
   // disk-cache key (top-level field type TEXT): in memory only.
-  const dependsOnStructure = structureDependence !== beforeStructure;
+  const dependsOnStructure = deriveState.structureDependence !== beforeStructure;
   if (!code) {
     trace.push({
       step: "code-generation",
@@ -1025,7 +1031,7 @@ function fieldInstanceRef(
     const r = resolveInstance(ctx, tc, base);
     if (r && r.kind === "resolved") {
       if (probe) return r.localName ?? r.exportName;
-      scopeDependence++;
+      deriveState.scopeDependence++;
       return printRef(buildInstanceReference(ctx, r));
     }
   } catch (e) {
@@ -1040,7 +1046,7 @@ function fieldInstanceRef(
   if (decl && name && IDENT_RE.test(name)) {
     const sameFile = decl.getSourceFile().fileName === ctx.sourceFile.fileName;
     if (sameFile || valueImportOf(ctx.sourceFile, name)) {
-      if (!probe) scopeDependence++;
+      if (!probe) deriveState.scopeDependence++;
       return `${name}.${tc}`;
     }
   }
@@ -1054,8 +1060,6 @@ function printRef(e: ts.Expression): string {
     .createPrinter()
     .printNode(ts.EmitHint.Expression, e, ts.createSourceFile("", "", ts.ScriptTarget.Latest));
 }
-
-let lambdaDepth = 0;
 
 /**
  * Equality expression for two field values `x`/`y` of type `t` — inlined
@@ -1088,8 +1092,8 @@ function eqExpr(
     const elem = elems.length === 1 ? elems[0] : undefined;
     // Inside the callback, TypeScript no longer narrows a nullable `y` by the
     // `!= null` guard around it.
-    const yi = `${nullable ? `${y}!` : y}[__i${lambdaDepth}]`;
-    const d = lambdaDepth++;
+    const yi = `${nullable ? `${y}!` : y}[__i${deriveState.lambdaDepth}]`;
+    const d = deriveState.lambdaDepth++;
     try {
       const e = elem
         ? eqExpr(ctx, elem, `__e${d}`, yi, probe)
@@ -1101,7 +1105,7 @@ function eqExpr(
           ? null
           : `(${x}.length === ${y}.length && ${x}.every((__e${d}, __i${d}) => ${e}))`;
     } finally {
-      lambdaDepth--;
+      deriveState.lambdaDepth--;
     }
   } else if (isPrimitiveLike(base)) {
     inner = `${x} === ${y}`;
@@ -1160,7 +1164,7 @@ function eqExprFromText(ft: string, x: string, y: string): string | null {
   const m =
     /^(?:readonly\s+)?(.+)\[\]$/.exec(stripped) ?? /^(?:Readonly)?Array<(.+)>$/.exec(stripped);
   if (m) {
-    const d = lambdaDepth++;
+    const d = deriveState.lambdaDepth++;
     try {
       const e = eqExprFromText(m[1].trim(), `__e${d}`, `${y}[__i${d}]`);
       if (e === null) return null;
@@ -1169,7 +1173,7 @@ function eqExprFromText(ft: string, x: string, y: string): string | null {
         ? inner
         : `(${x} === ${y} || (${x} != null && ${y} != null && ${inner}))`;
     } finally {
-      lambdaDepth--;
+      deriveState.lambdaDepth--;
     }
   }
   return null;
@@ -2142,7 +2146,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
           : `...(${acc} && { ${objKey(name)}: ${c} })`
       );
     });
-    if (parts.length > 1) structureDependence++;
+    if (parts.length > 1) deriveState.structureDependence++;
     return `({ clone: (a: ${typeName}): ${typeName} => ({ ${parts.join(", ")} }) })`;
   }
 
@@ -2180,7 +2184,8 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
     g.helpers.length > 0
       ? `(() => { ${g.helpers.map((h) => `const ${h.name} = ${h.fn};`).join(" ")} return { clone: ${member} }; })()`
       : `({ clone: ${member} })`;
-  if (code !== `({ clone: (a: ${typeName}): ${typeName} => ({ ...a }) })`) structureDependence++;
+  if (code !== `({ clone: (a: ${typeName}): ${typeName} => ({ ...a }) })`)
+    deriveState.structureDependence++;
   return code;
 }
 
@@ -2453,12 +2458,12 @@ function showFieldExpr(fieldType: string | undefined, accessor: string): string 
   const arr =
     /^(?:readonly\s+)?(.+)\[\]$/.exec(stripped) ?? /^(?:Readonly)?Array<(.+)>$/.exec(stripped);
   if (arr) {
-    const d = lambdaDepth++;
+    const d = deriveState.lambdaDepth++;
     try {
       const el = showFieldExpr(arr[1].trim(), `__e${d}`);
       inner = el === null ? null : `"[" + ${accessor}.map((__e${d}) => ${el}).join(", ") + "]"`;
     } finally {
-      lambdaDepth--;
+      deriveState.lambdaDepth--;
     }
   } else {
     const fn = primitiveShowExpr(stripped);

@@ -14,6 +14,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -44,6 +45,42 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
     expect(eq).toBeDefined();
     require(path.join(dist, "index.cjs"));
     expect(esm.getGenericDerivation("Eq")).toBe(eq);
+  });
+
+  // Review of #124: whichever copy registered a strategy, it must read the
+  // same mirror state as the copy that calls it. The CJS copy computes the
+  // union's mirror; the Eq strategy in the shared table is the ESM copy's.
+  it("a derivation called through the other build finds its mirror types", async () => {
+    const macrosDist = path.join(root, "packages", "macros", "dist");
+    const coreDist = path.join(root, "packages", "core", "dist");
+    await import(pathToFileURL(path.join(macrosDist, "index.js")).href);
+    const cjs = require(path.join(macrosDist, "index.cjs"));
+    const core = require(path.join(coreDist, "index.cjs"));
+    const fileName = "/f20-union.ts";
+    const text = `export type F20Shape =
+      | { kind: "circle"; r: number }
+      | { kind: "square"; side: number };`;
+    const options: ts.CompilerOptions = {
+      strict: true,
+      target: ts.ScriptTarget.ES2020,
+      noLib: true,
+    };
+    const host = ts.createCompilerHost(options);
+    const getSourceFile = host.getSourceFile.bind(host);
+    host.getSourceFile = (name, lang) =>
+      name === fileName ? ts.createSourceFile(name, text, lang, true) : getSourceFile(name, lang);
+    host.fileExists = (name) => name === fileName || ts.sys.fileExists(name);
+    const program = ts.createProgram([fileName], options, host);
+    const sourceFile = program.getSourceFile(fileName)!;
+    let expression: unknown = null;
+    ts.transform(sourceFile, [
+      (transformContext) => {
+        const ctx = core.createMacroContext(program, sourceFile, transformContext);
+        expression = cjs.tryDeriveViaGeneric(ctx, "Eq", "F20Shape").expression;
+        return (sf) => sf;
+      },
+    ]);
+    expect(expression).not.toBeNull();
   });
 
   it("result sources", async () => {
@@ -105,12 +142,11 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
 
   it("config loaded or set in one build is read by the other", async () => {
     const { cjs, esm } = await bothBuilds("core");
-    const snapshot = esm.config.capture();
     try {
       esm.config.set({ f20: { mode: "shared" } });
       expect(cjs.config.get("f20.mode")).toBe("shared");
     } finally {
-      esm.config.runWith(snapshot, () => undefined);
+      esm.config.reset();
     }
   });
 
