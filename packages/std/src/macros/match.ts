@@ -1515,6 +1515,9 @@ function patternsCoverType(
     groups.set(key, [...(groups.get(key) ?? []), p]);
   }
   return (type.isUnion() ? type.types : [type]).every((m) => {
+    // A `void` value may be anything (a `() => void` that returns 5), so
+    // only a catch-all covers it, never `undefined` (review of #121).
+    if (m.flags & ts.TypeFlags.Void) return false;
     const nk = nullishKeyOfType(m);
     if (nk) return literalKeys.has(nk) || plainTests.has("null");
     const lk = getLiteralValueFromType(m);
@@ -1594,39 +1597,31 @@ const PRIMITIVE_FLAGS =
   ts.TypeFlags.Void;
 
 /**
- * Does every value of `member` pass the fluent object test (`typeof v ===
- * "object" && v != null`)? Not when it is callable (a function's `typeof` is
- * "function", though `getPropertyOfType` finds `name` and `length` on it),
- * an intersection with a primitive part (a branded `string & { … }`), or a
- * type some primitive is assignable to (`{}`, `{ length: number }`). Decided
- * through the checker (review of #121).
+ * Does every value of `member` pass the object test the patterns compile to
+ * (`v != null && (typeof v === "object" || typeof v === "function")`, or
+ * no test where the type guarantees it)? Not when a primitive can have the
+ * type: an intersection with a primitive part (a branded `string & { … }`)
+ * or a type-parameter part (`T & { tag }`), or a type a primitive is
+ * assignable to, directly or through `{}` (primitiveCanInhabit). Decided
+ * through the checker (reviews of #121).
  */
 function alwaysPlainObject(checker: ts.TypeChecker, member: ts.Type): boolean {
   if (!(member.flags & ts.TypeFlags.Object) && !member.isIntersection()) return false;
-  // A primitive part (a brand) or a type-parameter part (`T & { tag }`, `T`
-  // possibly a function or primitive) leaves the member open.
   if (
     member.isIntersection() &&
     member.types.some((t) => t.flags & (PRIMITIVE_FLAGS | ts.TypeFlags.Instantiable))
   ) {
     return false;
   }
-  // `Function`, an interface extending it, or `{ name: string }`: a function
-  // can inhabit it, and `typeof` a function is "function".
-  const fn = globalFunctionType(checker);
-  if (fn && (checker.isTypeAssignableTo(fn, member) || checker.isTypeAssignableTo(member, fn))) {
-    return false;
-  }
-  if (
-    checker.getSignaturesOfType(member, ts.SignatureKind.Call).length > 0 ||
-    checker.getSignaturesOfType(member, ts.SignatureKind.Construct).length > 0
-  ) {
-    return false;
-  }
   return !primitiveCanInhabit(checker, member);
 }
 
-/** Can a primitive value have type `t` (`{}`, `{ length: number }`)? Through the checker. */
+/**
+ * Can a primitive value have type `t`? When a primitive is assignable to it
+ * (`{ length: number }`), or when every property is optional: a weak type
+ * (`{ note?: string }`, `{}`) rejects a string directly but accepts one by
+ * way of `{}` (`const s: {} = "x"; const w: W = s;`). Through the checker.
+ */
 function primitiveCanInhabit(checker: ts.TypeChecker, t: ts.Type): boolean {
   const primitives = [
     checker.getStringType(),
@@ -1635,13 +1630,18 @@ function primitiveCanInhabit(checker: ts.TypeChecker, t: ts.Type): boolean {
     checker.getBigIntType(),
     checker.getESSymbolType(),
   ];
-  return primitives.some((p) => checker.isTypeAssignableTo(p, t));
-}
-
-/** The global `Function` interface's type, resolved through the checker (no location: only a global answers). */
-function globalFunctionType(checker: ts.TypeChecker): ts.Type | undefined {
-  const sym = checker.resolveName("Function", undefined, ts.SymbolFlags.Type, false);
-  return sym ? checker.getDeclaredTypeOfSymbol(sym) : undefined;
+  if (primitives.some((p) => checker.isTypeAssignableTo(p, t))) return true;
+  // The weak-type case is judged per member: a union's own properties are
+  // only those its members share (none for `Ok | Err`). A type with call or
+  // construct signatures is not weak (as in the checker's own weak-type
+  // check): no primitive is callable, and `() => void` has no properties.
+  return (t.isUnion() ? t.types : [t]).some(
+    (m) =>
+      (!!(m.flags & ts.TypeFlags.Object) || m.isIntersection()) &&
+      m.getCallSignatures().length === 0 &&
+      m.getConstructSignatures().length === 0 &&
+      checker.getPropertiesOfType(m).every((p) => (p.flags & ts.SymbolFlags.Optional) !== 0)
+  );
 }
 
 /** Does the extractor's `has k` / `field = value` test hold for every value of `member`? */
@@ -2937,16 +2937,28 @@ export function buildCondition(
       const nonRestProps = pattern.properties.filter((p) => !p.isRest);
 
       if (!skipObjectGuard) {
-        // typeof accessor === "object" && accessor !== null
-        parts.push(
+        // accessor != null && (typeof accessor === "object" || typeof accessor === "function")
+        // A function with the pattern's properties (`Object.assign(() => 1,
+        // { kind: "a" })`, a Redux action creator) has the type the
+        // pattern's fields test, so it matches, as in `match: switch` and the
+        // decision tree; coverage can then trust the types (review of #121).
+        const typeIs = (t: string) =>
           f.createBinaryExpression(
             f.createTypeOfExpression(accessor),
             ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createStringLiteral("object")
-          )
-        );
+            f.createStringLiteral(t)
+          );
         parts.push(
           f.createBinaryExpression(accessor, ts.SyntaxKind.ExclamationEqualsToken, f.createNull())
+        );
+        parts.push(
+          f.createParenthesizedExpression(
+            f.createBinaryExpression(
+              typeIs("object"),
+              ts.SyntaxKind.BarBarToken,
+              typeIs("function")
+            )
+          )
         );
       }
 

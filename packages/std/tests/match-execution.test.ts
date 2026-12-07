@@ -711,33 +711,46 @@ export const f = (r: R) =>
         expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
       });
 
-      // Review of #121: the fluent object test is `typeof v === "object" &&
-      // v != null`, so a member a function, a branded primitive or a
-      // primitive can inhabit is not covered by an object pattern. Counting
-      // it ran the wrong arm with no error.
-      it("an object pattern doesn't cover a member a function or primitive can inhabit", () => {
+      // Reviews of #121. A primitive fails every object test, so an object
+      // pattern doesn't cover a member a primitive can have: a brand, a
+      // type-parameter part, `{ length: number }`, `{}`, a weak type (reached
+      // through `{}`), and a `void` field (any value). Each of these ran the
+      // wrong arm or threw MatchError with no compile error.
+      it("an object pattern doesn't cover a member a primitive can have", () => {
         const r = transformAndRun(`${RESULT}
-type S = { kind: "a"; v: (() => void) | null } | { kind: "b"; q: string };
-export const f = (s: S) =>
-  match(s).case({ kind: "a", v: null }).then("null").case({ kind: "a", v: { name } }).then("a " + name).case({ kind: "b", q }).then("b " + q);
 type Brand = string & { readonly __brand: "B" };
-export const g = (r: Result<number, Brand>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
-export const h = (r: Result<number, { length: number }>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
-export const k = (r: Result<number, {}>) => match(r).case(Ok(v)).then(1).case(Err({})).then(2);`);
-        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(4);
+export const a = (r: Result<number, Brand>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
+export const b = (r: Result<number, { length: number }>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
+export const c = (r: Result<number, {}>) => match(r).case(Ok(v)).then(1).case(Err({})).then(2);
+export function d<T>(r: Result<number, T & { tag: string }>) { return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then(tag); }
+type W = { note?: string };
+export const e = (r: Result<number, W>) => match(r).case(Ok(v)).then(1).case(Err({})).then(2);
+type V = { kind: "a"; v: void } | { kind: "b" };
+export const g = (r: Result<number, V>) => match(r).case(Ok(n)).then(1).case(Err({ kind: "a", v: undefined })).then(2).case(Err({ kind: "b" })).then(3);`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(6);
       });
 
-      // Re-review of #121: a function can inhabit `Function`, an interface
-      // extending it, or `T & { … }` with `T` unconstrained, and fails the
-      // fluent object test, so those payloads aren't covered either.
-      it("an object pattern doesn't cover a payload a function can inhabit", () => {
-        const r = transformAndRun(`${RESULT}
-export const f = (r: Result<number, Function>) => match(r).case(Ok(v)).then("ok").case(Err({ name })).then("named " + name);
-interface Cb extends Function { tag: string }
-type S = { kind: "a"; cb: Cb } | { kind: "b" };
-export const g = (s: S) => match(s).case({ kind: "a", cb: { tag } }).then(tag).case({ kind: "b" }).then("b");
-export function h<T>(r: Result<number, T & { tag: string }>) { return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then(tag); }`);
-        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(3);
+      // A function with the pattern's fields has the type they test
+      // (`Object.assign(() => 1, { kind: "parse" })`, a Redux action creator),
+      // so it matches an object pattern in every form: the fluent test is
+      // `v != null && (typeof v === "object" || typeof v === "function")`.
+      it("a function with the pattern's fields matches it", () => {
+        const r = exec(`${RESULT}
+type PE = { kind: "parse" } | { kind: "range"; value: number };
+export const f = (r: Result<number, PE>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range " + value);
+type S = { kind: "a"; v: (() => void) | null } | { kind: "b"; q: string };
+export const g = (s: S) =>
+  match(s).case({ kind: "a", v: null }).then("null").case({ kind: "a", v: { name } }).then("a " + name).case({ kind: "b", q }).then("b " + q);
+export const h = (r: Result<number, Function>) => match(r).case(Ok(v)).then("ok").case(Err({ name })).then("named " + name);`);
+        expect(r.errors).toEqual([]);
+        const { err } = r.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        const tagged = Object.assign(() => 1, { kind: "parse" });
+        expect((r.exports.f as Fn)(err(tagged))).toBe("parse");
+        expect((r.exports.f as Fn)(err({ kind: "range", value: 2 }))).toBe("range 2");
+        expect((r.exports.g as Fn)({ kind: "a", v: function named() {} })).toBe("a named");
+        expect((r.exports.g as Fn)({ kind: "b", q: "x" })).toBe("b x");
+        expect((r.exports.h as Fn)(err(function foo() {}))).toBe("named foo");
       });
 
       it("the decision tree keeps a test after nested object arms (strictOutput)", () => {
