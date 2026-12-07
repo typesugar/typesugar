@@ -22,7 +22,7 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { getOrCreateWeak, isSyntheticNode, packageNameAt } from "@typesugar/core";
+import { getOrCreateWeak, isSyntheticNode, packageNameOfSourceFile } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
   followTypeclassSymbol,
@@ -1282,8 +1282,7 @@ export function resolveFromTypeclassHome(
   if (!decl) return { result: undefined };
   const declFile = decl.getSourceFile();
   if (declFile === ctx.sourceFile) return { result: undefined };
-  const fileName = declFile.fileName.replace(/\\/g, "/");
-  const homePackage = packageNameAt(fileName.slice(0, fileName.lastIndexOf("/")));
+  const homePackage = packageNameOfSourceFile(declFile);
   if (!homePackage) return { result: undefined };
   const resolved = ts.resolveModuleName(
     homePackage,

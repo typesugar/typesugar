@@ -37,11 +37,49 @@ export interface TypeclassRef {
   readonly module?: string;
 }
 
-/** Whether `a` and `b` are the same typeclass (see {@link TypeclassRef}). */
+/**
+ * Whether `a` and `b` are the same typeclass (see {@link TypeclassRef}): by
+ * declaration when both have one ({@link sameTypeclassDeclaration}); a
+ * reference with a module against one with a declaration by that
+ * declaration's module and name; a reference with neither by name.
+ */
 export function sameTypeclassRef(a: TypeclassRef, b: TypeclassRef): boolean {
-  if (a.symbol && b.symbol) return a.symbol === b.symbol;
+  if (a.symbol && b.symbol) return sameTypeclassDeclaration(a.symbol, b.symbol);
   if (a.name !== b.name) return false;
-  return !a.module || !b.module || a.module === b.module;
+  const ma = a.module ?? (a.symbol && b.module ? typeclassModuleOf(a.symbol) : undefined);
+  const mb = b.module ?? (b.symbol && a.module ? typeclassModuleOf(b.symbol) : undefined);
+  return !ma || !mb || ma === mb;
+}
+
+/**
+ * Whether two declarations are one typeclass: the same symbol, or the two
+ * halves of one package's dual build. A package that ships ESM and CommonJS
+ * types (`index.d.ts` and `index.d.cts`) declares each typeclass twice, and a
+ * program with both an ESM and a CommonJS consumer loads both; they are the
+ * same typeclass when both are declared in that package's declaration files,
+ * one CommonJS (`.d.cts`) and one not, under the same name. Two same-named
+ * declarations of one format stay distinct, as do any outside a package.
+ */
+export function sameTypeclassDeclaration(a: ts.Symbol, b: ts.Symbol): boolean {
+  if (a === b) return true;
+  if (a.name !== b.name) return false;
+  const fa = declarationFileOf(a);
+  const fb = declarationFileOf(b);
+  if (!fa || !fb || isCommonJsDeclarationFile(fa) === isCommonJsDeclarationFile(fb)) return false;
+  const pa = packageNameOfSourceFile(fa);
+  return pa !== undefined && pa === packageNameOfSourceFile(fb);
+}
+
+/** The declaration file every declaration of `symbol` is in, if there is one. */
+function declarationFileOf(symbol: ts.Symbol): ts.SourceFile | undefined {
+  const files = new Set((symbol.declarations ?? []).map((d) => d.getSourceFile()));
+  if (files.size !== 1) return undefined;
+  const [file] = files;
+  return file.isDeclarationFile ? file : undefined;
+}
+
+function isCommonJsDeclarationFile(file: ts.SourceFile): boolean {
+  return /\.d\.cts$/.test(file.fileName);
 }
 
 /**
@@ -141,6 +179,17 @@ export function typeclassKeyName(
   return own;
 }
 
+/**
+ * Whether every declaration of `symbol` is in a default lib file
+ * (`lib.dom.d.ts`, `lib.es5.d.ts`, …, which carry `no-default-lib`): a global
+ * that a name in scope falls through to, never a typeclass. A name that
+ * resolves only to one (lib.dom's `Range`) counts as unresolved.
+ */
+export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
+  const decls = symbol.declarations;
+  return !!decls?.length && decls.every((d) => d.getSourceFile().hasNoDefaultLib);
+}
+
 /** `{ name, symbol }` for a symbol followed from `start`, or undefined when it is not a type. */
 export function typeclassRefOfSymbol(
   checker: ts.TypeChecker,
@@ -150,38 +199,110 @@ export function typeclassRefOfSymbol(
   return tc ? { name: typeclassKeyName(checker, start, tc), symbol: tc } : undefined;
 }
 
-const packageNameCache = new Map<string, string | null>();
+/**
+ * What reading a package.json needs: the program's compiler host, or the
+ * file-system calls it uses.
+ */
+export interface PackageJsonHost {
+  fileExists(fileName: string): boolean;
+  readFile(fileName: string): string | undefined;
+}
 
 /**
- * The `name` of the nearest package.json at or above `dir`, if any. Undefined
- * in a host with no file system (the playground).
+ * Each source file's package name (null: none), keyed by the SourceFile, so
+ * it lives exactly as long as the file. Only strings are kept: a SourceFile
+ * outlives its program wherever something keeps one of its nodes (the
+ * resolution scope keeps import declarations), and a link from it to the
+ * host would keep the host, and through it a whole pipeline, alive.
  */
-export function packageNameAt(dir: string): string | undefined {
-  if (!ts.sys?.fileExists) return undefined;
+const sourceFilePackageNames = new WeakMap<ts.SourceFile, string | null>();
+/** Files whose name was read through their own program's host. */
+const readThroughProgramHost = new WeakSet<ts.SourceFile>();
+
+/**
+ * Read the package.json files of `program`'s source files through `host`, the
+ * host the program was created with (a virtual or in-memory host sees files
+ * the disk doesn't). Call it where a program is created. A file of a program
+ * that wasn't registered is read through `ts.sys`, when there is one. Files
+ * this program shares with an earlier registered one keep their name; new
+ * SourceFiles (a rebuilt program's changed files) are read again.
+ */
+export function registerProgramHost(program: ts.Program, host: PackageJsonHost): void {
+  const dirs = new Map<string, string | null>();
+  for (const sf of program.getSourceFiles()) {
+    if (readThroughProgramHost.has(sf)) continue;
+    sourceFilePackageNames.set(sf, readPackageName(sf, host, dirs) ?? null);
+    readThroughProgramHost.add(sf);
+  }
+}
+
+/**
+ * The package a source file belongs to: the `name` of the nearest package.json
+ * at or above it, read through its program's host (see
+ * {@link registerProgramHost}); else, with no package.json to read (a host
+ * with no file system, such as the playground), the package directory its
+ * path names under the last `node_modules`. Undefined outside any package.
+ */
+export function packageNameOfSourceFile(sf: ts.SourceFile): string | undefined {
+  const cached = sourceFilePackageNames.get(sf);
+  if (cached !== undefined) return cached ?? undefined;
+  // `ts.sys` is undefined in a browser build of TypeScript (the playground).
+  const sys = ts.sys as ts.System | undefined;
+  const name = readPackageName(sf, typeof sys?.fileExists === "function" ? sys : undefined);
+  sourceFilePackageNames.set(sf, name ?? null);
+  return name;
+}
+
+function readPackageName(
+  sf: ts.SourceFile,
+  host: PackageJsonHost | undefined,
+  dirs?: Map<string, string | null>
+): string | undefined {
+  const fileName = sf.fileName.replace(/\\/g, "/");
+  const dir = fileName.slice(0, fileName.lastIndexOf("/"));
+  return (host && packageNameAt(dir, host, dirs)) ?? nodeModulesPackageOf(fileName);
+}
+
+/** `@scope/pkg` or `pkg` from the path segment after the last `node_modules`. */
+function nodeModulesPackageOf(fileName: string): string | undefined {
+  const m = /\/node_modules\/((?:@[^/]+\/)?[^/]+)\/(?!.*\/node_modules\/)/.exec(fileName);
+  return m?.[1];
+}
+
+/**
+ * The `name` of the nearest package.json at or above `dir`, read through
+ * `host`; `cache` remembers directories for one registration. Undefined when
+ * there is none.
+ */
+function packageNameAt(
+  dir: string,
+  host: PackageJsonHost,
+  cache?: Map<string, string | null>
+): string | undefined {
   const seen: string[] = [];
   let d = dir;
   for (;;) {
-    const cached = packageNameCache.get(d);
+    const cached = cache?.get(d);
     if (cached !== undefined) {
-      for (const s of seen) packageNameCache.set(s, cached);
+      for (const s of seen) cache?.set(s, cached);
       return cached ?? undefined;
     }
     seen.push(d);
     const pj = `${d}/package.json`;
-    if (ts.sys.fileExists(pj)) {
+    if (host.fileExists(pj)) {
       let name: string | null = null;
       try {
-        const parsed = JSON.parse(ts.sys.readFile(pj) ?? "{}") as { name?: unknown };
+        const parsed = JSON.parse(host.readFile(pj) ?? "{}") as { name?: unknown };
         if (typeof parsed.name === "string") name = parsed.name;
       } catch {
         name = null; // an unreadable package.json names no package
       }
-      for (const s of seen) packageNameCache.set(s, name);
+      for (const s of seen) cache?.set(s, name);
       return name ?? undefined;
     }
     const parent = d.replace(/\/[^/]*$/, "");
     if (!parent || parent === d) {
-      for (const s of seen) packageNameCache.set(s, null);
+      for (const s of seen) cache?.set(s, null);
       return undefined;
     }
     d = parent;
@@ -190,11 +311,11 @@ export function packageNameAt(dir: string): string | undefined {
 
 /**
  * The module that declares a typeclass, for matching it against a
- * `(module, name)` registration: the nearest package.json's name above its
- * declaration, or the declaration's file path outside any package.
+ * `(module, name)` registration: its package ({@link packageNameOfSourceFile}),
+ * or the declaration's file path outside any package.
  */
 export function typeclassModuleOf(symbol: ts.Symbol): string | undefined {
-  const file = symbol.declarations?.[0]?.getSourceFile().fileName;
-  if (!file) return undefined;
-  return packageNameAt(file.slice(0, file.lastIndexOf("/"))) ?? file;
+  const sf = symbol.declarations?.[0]?.getSourceFile();
+  if (!sf) return undefined;
+  return packageNameOfSourceFile(sf) ?? sf.fileName;
 }

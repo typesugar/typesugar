@@ -113,7 +113,11 @@ export {
   typeclassKeyName,
   typeclassRefOfSymbol,
   typeclassModuleOf,
-  packageNameAt,
+  isDeclaredOnlyInDefaultLib,
+  packageNameOfSourceFile,
+  registerProgramHost,
+  sameTypeclassDeclaration,
+  type PackageJsonHost,
   type TypeclassRef,
 } from "./typeclass-ref.js";
 

@@ -25,8 +25,9 @@
  * touches `@typesugar/fp/syntax/show`.
  *
  * The fallback names fp's typeclass as `(module, name)` (PEP-060 item 13), so
- * `show-decl.ts` sits under a real directory whose package.json names it
- * `@typesugar/fp`: that declaration is fp's `Show`. A same-named `Show`
+ * `show-decl.ts` sits in a directory whose package.json (served by the same
+ * virtual host, which is what the typeclass's module is read through) names
+ * it `@typesugar/fp`: that declaration is fp's `Show`. A same-named `Show`
  * declared anywhere else is not activated by fp's marker.
  */
 import { describe, it, expect, afterAll } from "vitest";
@@ -37,15 +38,18 @@ import { transformCode } from "@typesugar/transformer/pipeline";
 import "@typesugar/fp/macros"; // registers the @typesugar/fp/syntax/show fallback
 
 // A directory that is the `@typesugar/fp` package as far as the typeclass's
-// module is concerned (its nearest package.json).
+// module is concerned: the virtual host serves its package.json.
 const fpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pep052-wave6-fp-")));
-fs.writeFileSync(path.join(fpDir, "package.json"), JSON.stringify({ name: "@typesugar/fp" }));
 afterAll(() => fs.rmSync(fpDir, { recursive: true, force: true }));
+const FP_PACKAGE_JSON = {
+  [path.join(fpDir, "package.json")]: JSON.stringify({ name: "@typesugar/fp" }),
+};
 
 function twoFileHost(files: Record<string, string>) {
+  const all = { ...FP_PACKAGE_JSON, ...files };
   return {
-    readFile: (f: string) => files[f],
-    fileExists: (f: string) => f in files,
+    readFile: (f: string) => all[f],
+    fileExists: (f: string) => f in all,
   };
 }
 

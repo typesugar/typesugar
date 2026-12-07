@@ -28,6 +28,7 @@ import {
   TS9704,
   TS9224,
   isInOptedOutScope,
+  registerProgramHost,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import { MacroTransformer, ensureTypeRewriteProviders } from "@typesugar/transformer-core";
@@ -1933,6 +1934,8 @@ export class TransformationPipeline {
         this.host,
         this.oldProgram ?? undefined
       );
+      // Typeclass identity reads package.json through this host (PEP-060 item 13).
+      registerProgramHost(this.program, this.host);
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(

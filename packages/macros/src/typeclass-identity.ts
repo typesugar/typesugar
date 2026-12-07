@@ -19,13 +19,19 @@ import {
   followTypeclassSymbol,
   typeclassKeyName,
   sameTypeclassRef,
-  typeclassModuleOf,
+  isDeclaredOnlyInDefaultLib,
   type TypeclassRef,
 } from "@typesugar/core";
 
 // The identity itself lives in @typesugar/core (its syntax-activation scan
 // needs it); re-exported here for the macros that resolve instances.
-export { followTypeclassSymbol, typeclassKeyName, sameTypeclassRef, type TypeclassRef };
+export {
+  followTypeclassSymbol,
+  typeclassKeyName,
+  sameTypeclassRef,
+  isDeclaredOnlyInDefaultLib,
+  type TypeclassRef,
+};
 
 /** A typeclass reference, or a bare name (a reference with no declaration). */
 export type TypeclassArg = string | TypeclassRef;
@@ -37,21 +43,16 @@ export function typeclassRefOf(tc: TypeclassArg): TypeclassRef {
 
 /**
  * Whether an instance whose typeclass is `instance` (its declaration, if the
- * scanner resolved one, and its name) is an instance of `wanted`: by symbol
- * when both sides have one; a `(module, name)` reference against a resolved
- * instance by the declaration's own module and name; else by name (see
- * {@link TypeclassRef}: only references made without a declaration lack one).
+ * scanner resolved one, and its name) is an instance of `wanted`: the
+ * instance's typeclass as a reference, compared by {@link sameTypeclassRef}
+ * (by declaration; a `(module, name)` reference by the declaration's module
+ * and name; else by name).
  */
 export function isSameTypeclass(
   instance: { readonly typeclassName: string; readonly typeclass?: ts.Symbol },
   wanted: TypeclassRef
 ): boolean {
-  if (wanted.symbol && instance.typeclass) return instance.typeclass === wanted.symbol;
-  if (instance.typeclassName !== wanted.name) return false;
-  if (wanted.module && instance.typeclass) {
-    return typeclassModuleOf(instance.typeclass) === wanted.module;
-  }
-  return true;
+  return sameTypeclassRef({ name: instance.typeclassName, symbol: instance.typeclass }, wanted);
 }
 
 /**
@@ -114,16 +115,6 @@ export function resolveTypeclassNameAt(
   // file names; it counts as unresolved.
   if (!tc || isDeclaredOnlyInDefaultLib(tc)) return undefined;
   return { name: typeclassKeyName(checker, start, tc), symbol: tc };
-}
-
-/**
- * Whether every declaration of `symbol` is in a default lib file
- * (`lib.dom.d.ts`, `lib.es5.d.ts`, …, which carry `no-default-lib`): a global
- * a name in scope falls through to, never a typeclass.
- */
-export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
-  const decls = symbol.declarations;
-  return !!decls?.length && decls.every((d) => d.getSourceFile().hasNoDefaultLib);
 }
 
 /**
