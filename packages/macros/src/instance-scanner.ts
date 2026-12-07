@@ -25,13 +25,28 @@ import {
   appliedDeriveTagNames,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
+import {
+  resolveTypeclassNameAt,
+  typeclassRefFromTypeName,
+  type TypeclassRef,
+} from "./typeclass-identity.js";
 
 /**
  * Result of scanning a module export for typeclass instance information.
  */
 export interface ScannedInstance {
-  /** Typeclass name, e.g. "Ord" */
+  /** Typeclass name, e.g. "Ord": what messages call it. */
   typeclassName: string;
+  /**
+   * The typeclass's declaration, resolved through the checker from the
+   * instance's annotation, `derived<TC<T>>()` call, `@impl TC<T>` tag (`TC`
+   * resolved in scope at the declaration) or `@derive` annotation
+   * ({@link followTypeclassSymbol}). Instances are matched by it
+   * (`isSameTypeclass`), so a same-named typeclass of another module is not
+   * this one. Undefined when the checker resolves no type there; such an
+   * instance is matched by name until PEP-060 item 13 wave 3.
+   */
+  typeclass?: ts.Symbol;
   /** The type this instance is for, e.g. "number" — display/diagnostic string */
   forTypeString: string;
   /** The resolved ts.Type for the instance's type parameter, if available */
@@ -571,11 +586,15 @@ export class InstanceScanner {
       // match) key on directly — overwriting it with the annotation's often
       // *wider* bound (e.g. `Numeric<any>`) would silently break that match
       // even though the tag unambiguously names "Point".
-      if (
-        !implResult.forType &&
-        typeResult?.forType &&
-        typeResult.typeclassName === implResult.typeclassName
-      ) {
+      const sameTypeclass =
+        !!typeResult &&
+        (implResult.typeclass && typeResult.typeclass
+          ? implResult.typeclass === typeResult.typeclass
+          : typeResult.typeclassName === implResult.typeclassName);
+      // A tag whose typeclass name doesn't resolve at the declaration names
+      // the annotation's typeclass when it spells it the same way.
+      if (sameTypeclass && !implResult.typeclass) implResult.typeclass = typeResult!.typeclass;
+      if (!implResult.forType && typeResult?.forType && sameTypeclass) {
         implResult.forType = typeResult.forType;
       }
       implResult.origin = varDecl ?? decl;
@@ -650,8 +669,10 @@ export class InstanceScanner {
         `the type of the derived instance '${exportName}' (matched by name only)`
       );
     }
+    const tc = this.typeclassOfTypeName(typeChecker, typeArg.typeName, exportName);
     return {
-      typeclassName: typeArg.typeName.text,
+      typeclassName: tc.name,
+      typeclass: tc.symbol,
       forTypeString,
       forType,
       exportName,
@@ -785,6 +806,51 @@ export class InstanceScanner {
   }
 
   /**
+   * The typeclass a type reference names (`Eq` in `: Eq<Point>`), by
+   * identity; `{ name }` as written when the checker fails (reported) or
+   * resolves no type there.
+   */
+  private typeclassOfTypeName(
+    typeChecker: ts.TypeChecker,
+    typeName: ts.EntityName,
+    exportName: string
+  ): TypeclassRef {
+    try {
+      return typeclassRefFromTypeName(typeChecker, typeName);
+    } catch (error) {
+      this.checkerFailed(
+        typeName,
+        error,
+        `the typeclass of the instance '${exportName}' (matched by name only)`
+      );
+      return { name: ts.isIdentifier(typeName) ? typeName.text : typeName.right.text };
+    }
+  }
+
+  /**
+   * The typeclass a name written in a tag at `location` means there
+   * (`Eq` in `@impl Eq<Point>`), by identity; undefined when it means no type
+   * there, or the checker fails (reported).
+   */
+  private typeclassNamedAt(
+    typeChecker: ts.TypeChecker,
+    name: string,
+    location: ts.Node,
+    exportName: string
+  ): TypeclassRef | undefined {
+    try {
+      return resolveTypeclassNameAt(typeChecker, name, location);
+    } catch (error) {
+      this.checkerFailed(
+        location,
+        error,
+        `the typeclass '${name}' of the instance '${exportName}' (matched by name only)`
+      );
+      return undefined;
+    }
+  }
+
+  /**
    * Extract instance info from an @impl or @instance JSDoc tag.
    */
   private extractFromImplTag(
@@ -809,8 +875,10 @@ export class InstanceScanner {
       const parsed = parseTypeInstantiation(text);
       if (!parsed) continue;
 
+      const tc = this.typeclassNamedAt(typeChecker, parsed.base, node, exportName);
       return {
-        typeclassName: parsed.base,
+        typeclassName: tc?.name ?? parsed.base,
+        typeclass: tc?.symbol,
         forTypeString: parsed.args,
         forType: resolveTypeString(typeChecker, parsed.args, node, this.checkerFailed),
         exportName,
@@ -859,8 +927,10 @@ export class InstanceScanner {
       );
     }
 
+    const tc = this.typeclassOfTypeName(typeChecker, typeName, exportName);
     return {
-      typeclassName: tcName,
+      typeclassName: tc.name,
+      typeclass: tc.symbol,
       forTypeString: forTypeStr,
       forType: resolvedType,
       exportName,
@@ -921,8 +991,16 @@ function deriveCompanionInstances(
     } else if (!hasGenericDerivation(tc) || globalRegistry.getDerive(tc)) {
       continue;
     }
+    // The typeclass the annotation's name means at the declaration.
+    let typeclass: ts.Symbol | undefined;
+    try {
+      typeclass = resolveTypeclassNameAt(typeChecker, tc, decl)?.symbol;
+    } catch (error) {
+      onFailure(decl.name ?? decl, error, `the typeclass '${tc}' of '${exportName}'s @derive`);
+    }
     results.push({
       typeclassName: tc,
+      typeclass,
       forTypeString: decl.name?.text ?? exportName,
       forType,
       exportName: `${exportName}.${tc}`,

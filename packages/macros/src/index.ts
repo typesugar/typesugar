@@ -171,7 +171,9 @@ export {
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
+  implicitFillInTarget,
   type ImplicitScope,
+  type ImplicitScopeEntry,
 } from "./implicits.js";
 
 // --- Generic programming (Product/Sum) ---
@@ -279,6 +281,15 @@ export {
   type ResolutionResult,
   type ResolutionSource,
 } from "./instance-resolver.js";
+// --- Typeclass identity by declaration (PEP-060 item 13) ---
+export {
+  resolveTypeclassNameAt,
+  typeclassRefFromTypeName,
+  isSameTypeclass,
+  sameTypeclassRef,
+  type TypeclassRef,
+  type TypeclassArg,
+} from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {

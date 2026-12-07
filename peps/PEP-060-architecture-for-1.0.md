@@ -251,9 +251,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
       reads instead of resolving the name at the call (leftover c). Operator and method
       sugar pass only the activated name until wave 2.
       _Breaks:_ an instance of an unrelated same-named typeclass no longer satisfies
-      `summon<Eq<T>>()`; an `@impl TC<T>` tag whose `TC` is not a type in scope at the
-      declaration is skipped, with a warning. _Migration:_ import (or `import type`) the
-      typeclass the tag names, or annotate the instance `: TC<T>`.
+      `summon<Eq<T>>()`, `= implicit()` or a derivation's field lookup; an enclosing
+      implicit parameter is not passed on where a local shadows its name (a warning,
+      and the instance is resolved from scope). Until wave 3, an instance whose typeclass
+      the scanner can't resolve (an `@impl TC<T>` tag naming a type that is not in scope
+      at the declaration, as in the playground) still matches by name.
+      _Migration:_ none for code whose typeclass names resolve; give a same-named
+      typeclass's instances distinct imports.
     - **Wave 2, activation and operators by identity.** The typeclass index (operators,
       methods, HKT-ness, definitions) is keyed by declaration, so same-named typeclasses
       are no longer merged. A marker's `@syntax-operators`/`@syntax-methods <TC>` name
@@ -288,8 +292,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
       "does this type derive `TC`" check that compares `@derive` argument names.
       _Breaks:_ `registerGenericDerivation("Eq", …)`; `Eq`/`Ord`/… from
       `@typesugar/macros` or `@typesugar/derive`; a derive whose name doesn't resolve in
-      the file is an error. _Migration:_
-      `registerGenericDerivation({ module: "<your package>", name: "Eq" }, …)`; import markers from `@typesugar/std` or `typesugar`.
+      the file is an error; an `@impl TC<T>` tag whose `TC` is not a type in scope at the
+      declaration is skipped, with a warning. _Migration:_
+      `registerGenericDerivation({ module: "<your package>", name: "Eq" }, …)`; import
+      markers from `@typesugar/std` or `typesugar`; import (or `import type`) the
+      typeclass an `@impl` tag names.
     - **Wave 4, no name aliases; fp re-exports std.** Drop the `typesugar` family wildcard
       and the `typemacro`/`ttfx`/`macrots` aliases (macro fallback lookup, `typemacro.X`
       type references, eslint-plugin's import filter). fp re-exports std's `Show`,

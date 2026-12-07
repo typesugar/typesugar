@@ -113,6 +113,9 @@ import {
   resolveFromTypeclassHome,
   followTypeclassSymbol,
   typeclassKeyName,
+  resolveTypeclassNameAt,
+  sameTypeclassRef,
+  type TypeclassRef,
   hasInstanceInScopeByName,
   buildInstanceReference,
   buildInstanceReferenceAt,
@@ -2828,27 +2831,15 @@ function typeParameterName(ctx: MacroContext, typeNode: ts.TypeNode): string | u
  */
 /**
  * The typeclass the `TC` of `summon<TC<T>>()` / `derived<TC<T>>()` denotes,
- * by identity: the checker follows imports, renames (`Clone as Copyable`) and
- * type aliases that forward to another type (`typesugar`'s `type Clone<A> =
- * import("@typesugar/std").Clone<A>`, next to its derive marker) to the
- * typeclass's own declaration, never comparing spellings. Instances and
- * derivations are still keyed by that declaration's NAME (module-qualified
- * identity is PEP-060 item 13), so its name is what this returns. A name
- * that isn't a type here (a value-only marker, an unresolved name, a
- * macro-generated node the checker can't see) keeps its written spelling.
+ * by identity ({@link TypeclassRef}): the checker follows imports, renames
+ * (`Clone as Copyable`) and type aliases that forward to another type
+ * (`typesugar`'s `type Clone<A> = import("@typesugar/std").Clone<A>`) to the
+ * typeclass's own declaration, never comparing spellings, and instance
+ * lookups match by that declaration (PEP-060 item 13). A name that isn't a
+ * type here (a value-only marker, an unresolved name, a macro-generated node
+ * the checker can't see) has no declaration and keeps its written spelling.
  */
-function typeclassNameOf(ctx: MacroContext, typeName: ts.EntityName): string {
-  return typeclassOf(ctx, typeName).name;
-}
-
-/**
- * {@link typeclassNameOf} plus the typeclass's symbol (undefined when the name
- * isn't a type here), for searching the typeclass's own package.
- */
-export function typeclassOf(
-  ctx: MacroContext,
-  typeName: ts.EntityName
-): { name: string; symbol?: ts.Symbol } {
+export function typeclassOf(ctx: MacroContext, typeName: ts.EntityName): TypeclassRef {
   const written = getNodeText(typeName);
   if (isSyntheticNode(typeName)) return { name: written };
   try {
@@ -2935,9 +2926,11 @@ export function summonInstanceExpression(
   } else {
     try {
       const forType = summonTargetType(ctx, innerType);
+      // The typeclass by identity: an instance of another module's
+      // same-named typeclass is not one of this one (PEP-060 item 13).
       let scopeResult = resolveInstance(
         ctx,
-        tcName,
+        typeclass,
         forType,
         undefined,
         initializedDeclarationName(errorNode),
@@ -2946,7 +2939,7 @@ export function summonInstanceExpression(
       // Then the typeclass's own package (`Ord` imported from `typesugar` is
       // `@typesugar/std`'s, whose instances the file doesn't import).
       if (!scopeResult && typeclass.symbol) {
-        scopeResult = resolveFromTypeclassHome(ctx, typeclass.symbol, tcName, forType).result;
+        scopeResult = resolveFromTypeclassHome(ctx, typeclass.symbol, typeclass, forType).result;
       }
       if (scopeResult && scopeResult.kind === "resolved") {
         return buildInstanceReferenceAt(ctx, scopeResult, errorNode);
@@ -2989,7 +2982,7 @@ export function summonInstanceExpression(
       ts.isTypeReferenceNode(innerType) && (innerType.typeArguments?.length ?? 0) > 0;
     derivationResult = tryDeriveViaGeneric(
       ctx,
-      tcName,
+      typeclass,
       typeName,
       undefined,
       defaultedGenericType(ctx, innerType),
@@ -3190,7 +3183,7 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
       !subject ||
       tryDeriveViaGeneric(
         ctx,
-        typeclassNameOf(ctx, typeArg.typeName),
+        typeclassOf(ctx, typeArg.typeName),
         subject.typeName,
         undefined,
         subject.concrete,
@@ -3457,7 +3450,8 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  const tcName = typeclassNameOf(ctx, typeArg.typeName);
+  const typeclass = typeclassOf(ctx, typeArg.typeName);
+  const tcName = typeclass.name;
   const innerType = typeArg.typeArguments[0];
   const typeText = getNodeText(innerType).replace(/\s+/g, " ").trim();
   const withArgs = { typeclass: tcName, type: typeText };
@@ -3511,14 +3505,12 @@ function derivedInstanceExpression(
     // type, so `@impl Eq<number[]>` agrees with derived<Eq<Array<number>>>()
     // and an alias of the type agrees with the type.
     const tagArgs = parsed ? splitTypeArgs(parsed.args) : [];
-    let tagTc = parsed?.base;
-    if (parsed && /^[A-Za-z_$][\w$]*$/.test(parsed.base)) {
+    // The tag's typeclass is what its name means at the declaration, by
+    // identity; written as is when it means no type there.
+    let tagTc: TypeclassRef | undefined = parsed ? { name: parsed.base } : undefined;
+    if (parsed) {
       try {
-        const sym = ctx.typeChecker
-          .getSymbolsInScope(decl, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
-          .find((x) => x.name === parsed.base);
-        const tc = followTypeclassSymbol(ctx.typeChecker, sym);
-        if (tc) tagTc = typeclassKeyName(ctx.typeChecker, sym, tc);
+        tagTc = resolveTypeclassNameAt(ctx.typeChecker, parsed.base, decl) ?? tagTc;
       } catch (e) {
         ctx.reportWarning(
           decl,
@@ -3529,7 +3521,8 @@ function derivedInstanceExpression(
     }
     const same =
       parsed !== undefined &&
-      tagTc === tcName &&
+      tagTc !== undefined &&
+      sameTypeclassRef(tagTc, typeclass) &&
       tagArgs.length === 1 &&
       tagTypeMatches(ctx.typeChecker, tagArgs[0], innerType, decl, (m) =>
         ctx.reportWarning(decl, `couldn't compare @impl ${tag} with the type checker ${m}`)
@@ -3553,7 +3546,7 @@ function derivedInstanceExpression(
   // `T` resolves to at this reference.
   const result = tryDeriveViaGeneric(
     ctx,
-    tcName,
+    typeclass,
     subject.typeName,
     undefined,
     subject.concrete,

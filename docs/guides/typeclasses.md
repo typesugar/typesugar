@@ -105,7 +105,8 @@ though the file never imported that package. That includes instances the package
 inside a namespace: `Show` from `typesugar` is `@typesugar/fp`'s, whose instances are
 exported as `TC.ShowOps.showNumber`, so `summon<Show<number>>()` imports `TC`. The
 typeclass is compared by identity: a renamed import (`Eq as Equal`) or a re-export is the
-same typeclass.
+same typeclass, and another module's typeclass that is also called `Eq` is a different
+one, whose instances never fill this one's.
 
 ### Generic Functions: `= implicit()`
 
@@ -130,6 +131,20 @@ print(42, { show: (n: number) => `#${n}` }); // "#42"
 ```
 
 `= implicit()` is a default parameter marker — you can see from the signature which params are implicit, and override any of them by passing an argument explicitly. It's valid TypeScript even without the transformer (it just throws at runtime).
+
+Inside a function with `= implicit()` parameters, a nested call that needs the same
+typeclass for the same type gets that parameter, so a caller's instance flows through:
+
+```typescript
+function printTwice<A>(value: A, S: Show<A> = implicit()): void {
+  print(value); // compiles to print(value, S)
+  print(value);
+}
+```
+
+The typeclass and the type are compared through the checker, as for any instance. Where
+a local of the same name shadows the parameter (`const S = ...` in a nested callback),
+the parameter is not passed: the instance is resolved from scope instead, with a warning.
 
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
 

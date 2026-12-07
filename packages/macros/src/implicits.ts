@@ -55,8 +55,9 @@ import { getSuggestionsForTypeclass } from "@typesugar/core";
 import {
   resolveInstance,
   resolveFromTypeclassHome,
-  followTypeclassSymbol,
-  typeclassKeyName,
+  typeclassRefFromTypeName,
+  sameTypeclassRef,
+  type TypeclassRef,
   findEmittableInstanceByName,
   buildInstanceReferenceAt,
   buildModuleReferenceAt,
@@ -76,12 +77,42 @@ import {
 // ============================================================================
 
 /**
- * Implicit scope — tracks which implicit instances are available
- * at the current point in the code (for propagation through nested calls).
+ * An `= implicit()` parameter of an enclosing function, which nested calls
+ * receive instead of resolving their own instance (propagation).
+ */
+export interface ImplicitScopeEntry {
+  /** The typeclass the parameter's type names, by declaration when the checker resolved it. */
+  readonly typeclass: TypeclassRef;
+  /** The parameter's typeclass argument (`A` in `S: Show<A>`), when the checker gave one. */
+  readonly type?: ts.Type;
+  /** That argument as written: compared only when either side has no `type`. */
+  readonly typeText: string;
+  /** The parameter: a fill-in names it, and records it ({@link implicitFillInTarget}). */
+  readonly param: ts.ParameterDeclaration;
+  readonly name: string;
+}
+
+/**
+ * Implicit scope: the implicit parameters in scope at the current point in
+ * the code, innermost last (for propagation through nested calls). Matched by
+ * the typeclass's identity and the type through the checker, not by the text
+ * `"Show<A>"` (PEP-060 item 13 wave 1).
  */
 export interface ImplicitScope {
-  /** Map of "Typeclass<ConcreteType>" → variable name providing it */
-  available: Map<string, string>;
+  readonly entries: readonly ImplicitScopeEntry[];
+}
+
+/**
+ * The declaration each propagated `= implicit()` fill-in names: the fill-in
+ * is a synthetic identifier, so specialization reads its target here rather
+ * than resolving the name at the call (PEP-060 item 13, leftover c). Keyed by
+ * the node (weakly), so it never outlives the expansion.
+ */
+const fillInTargets = new WeakMap<ts.Node, ts.Symbol>();
+
+/** The declaration a propagated `= implicit()` fill-in names, if `node` is one. */
+export function implicitFillInTarget(node: ts.Node): ts.Symbol | undefined {
+  return fillInTargets.get(node);
 }
 
 // ============================================================================
@@ -140,30 +171,79 @@ export function getImplicitParamIndices(decl: ts.SignatureDeclaration): number[]
  *
  * Used for propagation: when inside a function with implicit params,
  * those params become available to nested calls so that caller-provided
- * instances flow through without re-resolution.
+ * instances flow through without re-resolution. With a checker, each entry
+ * records the typeclass by declaration and its argument as a type; without
+ * one (or on synthetic nodes), the names as written.
  */
-export function buildImplicitScopeFromDecl(decl: ts.SignatureDeclaration): ImplicitScope {
-  const available = new Map<string, string>();
+export function buildImplicitScopeFromDecl(
+  decl: ts.SignatureDeclaration,
+  checker?: ts.TypeChecker
+): ImplicitScope {
+  const entries: ImplicitScopeEntry[] = [];
 
   for (const param of decl.parameters) {
     if (!isImplicitDefault(param.initializer)) continue;
     if (!param.type || !ts.isTypeReferenceNode(param.type)) continue;
-
-    const typeName = param.type.typeName;
-    if (!ts.isIdentifier(typeName)) continue;
-
-    const typeclassName = typeName.text;
-    const paramName = ts.isIdentifier(param.name) ? param.name.text : "";
+    if (!ts.isIdentifier(param.name)) continue;
 
     const typeArgs = param.type.typeArguments;
     if (!typeArgs || typeArgs.length === 0) continue;
 
-    const typeArgText = typeArgs[0].getText();
-    const key = `${typeclassName}<${typeArgText}>`;
-    available.set(key, paramName);
+    let typeclass: TypeclassRef = {
+      name: ts.isIdentifier(param.type.typeName)
+        ? param.type.typeName.text
+        : param.type.typeName.right.text,
+    };
+    let type: ts.Type | undefined;
+    if (checker && !isSyntheticNode(param.type)) {
+      typeclass = typeclassRefFromTypeName(checker, param.type.typeName);
+      type = checker.getTypeFromTypeNode(typeArgs[0]);
+    }
+    entries.push({
+      typeclass,
+      type,
+      typeText: typeArgs[0].getText(),
+      param,
+      name: param.name.text,
+    });
   }
 
-  return { available };
+  return { entries };
+}
+
+/**
+ * The enclosing implicit parameter that provides `typeclass` for `type`
+ * (innermost first): the same typeclass by declaration, and the same type by
+ * the checker (identical, or assignable both ways). Text is compared only
+ * when the checker gave no type for a side.
+ */
+function findInImplicitScope(
+  checker: ts.TypeChecker,
+  scope: ImplicitScope,
+  typeclass: TypeclassRef,
+  type: ts.Type | undefined,
+  typeText: string
+): ImplicitScopeEntry | undefined {
+  for (let i = scope.entries.length - 1; i >= 0; i--) {
+    const entry = scope.entries[i];
+    if (!sameTypeclassRef(entry.typeclass, typeclass)) continue;
+    if (entry.type && type) {
+      // `any` is assignable both ways to everything: only identity for it.
+      const loose = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+      if (
+        entry.type === type ||
+        (!(entry.type.flags & loose) &&
+          !(type.flags & loose) &&
+          checker.isTypeAssignableTo(entry.type, type) &&
+          checker.isTypeAssignableTo(type, entry.type))
+      ) {
+        return entry;
+      }
+    } else if (entry.typeText === typeText) {
+      return entry;
+    }
+  }
+  return undefined;
 }
 
 // ============================================================================
@@ -265,6 +345,32 @@ export function functionCallTarget(
   }
 }
 
+/**
+ * The parameter `entry` names, when its name means that parameter at the
+ * call (by symbol); `"shadowed"` when the name means another binding there;
+ * undefined when the checker cannot say (a synthetic call or parameter).
+ */
+function implicitParamSymbol(
+  ctx: MacroContext,
+  entry: ImplicitScopeEntry,
+  at: ts.Node
+): ts.Symbol | "shadowed" | undefined {
+  if (isSyntheticNode(at) || isSyntheticNode(entry.param)) return undefined;
+  try {
+    const own = ctx.typeChecker.getSymbolAtLocation(entry.param.name);
+    const here = ctx.typeChecker.resolveName(entry.name, at, ts.SymbolFlags.Value, false);
+    if (!own) return undefined;
+    return here === own ? own : "shadowed";
+  } catch (e) {
+    ctx.reportWarning(
+      at,
+      `implicit(): couldn't check that '${entry.name}' means the enclosing implicit parameter ` +
+        `here (${e instanceof Error ? e.message : String(e)}); passing it by name.`
+    );
+    return undefined;
+  }
+}
+
 export function transformImplicitsCall(
   ctx: MacroContext,
   callExpr: ts.CallExpression,
@@ -324,6 +430,12 @@ export function transformImplicitsCall(
       for (let i = 0; i < callExpr.typeArguments.length; i++) {
         if (i < decl.typeParameters.length) {
           typeParamMap.set(decl.typeParameters[i].name.text, callExpr.typeArguments[i].getText());
+          if (!isSyntheticNode(callExpr.typeArguments[i])) {
+            typeParamTypeMap.set(
+              decl.typeParameters[i].name.text,
+              ctx.typeChecker.getTypeFromTypeNode(callExpr.typeArguments[i])
+            );
+          }
         }
       }
     }
@@ -446,15 +558,10 @@ export function transformImplicitsCall(
     // The typeclass by identity, not by its local spelling: a renamed import
     // (`Eq as Equal`) or a re-exported alias (`typesugar`'s `Eq`, which is
     // `@typesugar/std`'s) is the same typeclass (CLAUDE.md "by identity").
-    let typeclassSymbol: ts.Symbol | undefined;
-    let typeclassKeyed: string | undefined;
+    let typeclass: TypeclassRef = { name: typeName.text };
     if (!isSyntheticNode(typeName)) {
       try {
-        const start = ctx.typeChecker.getSymbolAtLocation(typeName);
-        typeclassSymbol = followTypeclassSymbol(ctx.typeChecker, start);
-        if (typeclassSymbol) {
-          typeclassKeyed = typeclassKeyName(ctx.typeChecker, start, typeclassSymbol);
-        }
+        typeclass = typeclassRefFromTypeName(ctx.typeChecker, typeName);
       } catch (e) {
         ctx.reportWarning(
           callExpr,
@@ -463,7 +570,8 @@ export function transformImplicitsCall(
         );
       }
     }
-    const typeclassName = typeclassKeyed ?? typeName.text;
+    const typeclassSymbol = typeclass.symbol;
+    const typeclassName = typeclass.name;
     const typeArgs = param.type.typeArguments;
     if (!typeArgs || typeArgs.length === 0) {
       newArgs.push(factory.createIdentifier("undefined"));
@@ -481,11 +589,34 @@ export function transformImplicitsCall(
 
     const scopeKey = `${typeclassName}<${concreteType}>`;
 
-    // 1. Check enclosing scope (propagation)
-    if (enclosingScope?.available.has(scopeKey)) {
-      const varName = enclosingScope.available.get(scopeKey)!;
-      newArgs.push(factory.createIdentifier(varName));
-      continue;
+    // 1. Check enclosing scope (propagation): the enclosing function's own
+    //    implicit parameter for this typeclass and type, named where the
+    //    call is. A local that shadows the parameter's name there would
+    //    capture the bare name, so then it is resolved as if not in scope.
+    const provided = enclosingScope
+      ? findInImplicitScope(
+          ctx.typeChecker,
+          enclosingScope,
+          typeclass,
+          concreteTsType,
+          concreteType
+        )
+      : undefined;
+    if (provided) {
+      const paramSymbol = implicitParamSymbol(ctx, provided, callExpr);
+      if (paramSymbol === "shadowed") {
+        ctx.reportWarning(
+          callExpr,
+          `implicit(): the enclosing implicit parameter '${provided.name}' ` +
+            `(${typeclassName}<${concreteType}>) is shadowed here, so it is not passed on; ` +
+            `the instance is resolved from scope instead. Rename the shadowing binding to pass it.`
+        );
+      } else {
+        const ref = factory.createIdentifier(provided.name);
+        if (paramSymbol) fillInTargets.set(ref, paramSymbol);
+        newArgs.push(ref);
+        continue;
+      }
     }
 
     // 2. Resolve the instance from scope (PEP-052): an imported/local `@impl`/
@@ -497,10 +628,10 @@ export function transformImplicitsCall(
     if (concreteTsType) {
       try {
         const lookUp = (t: ts.Type) => {
-          let found = resolveInstance(ctx, typeclassName, t, undefined, undefined, callExpr);
+          let found = resolveInstance(ctx, typeclass, t, undefined, undefined, callExpr);
           // Then the typeclass's own package (see resolveFromTypeclassHome).
           if (!found && typeclassSymbol) {
-            found = resolveFromTypeclassHome(ctx, typeclassSymbol, typeclassName, t).result;
+            found = resolveFromTypeclassHome(ctx, typeclassSymbol, typeclass, t).result;
           }
           return found;
         };
@@ -539,13 +670,7 @@ export function transformImplicitsCall(
     // by its type-constructor name. Still scope-based — no process-global registry —
     // and never another module's non-exported member (not referenceable from here).
     if (!instanceExpr) {
-      const hit = findEmittableInstanceByName(
-        ctx,
-        typeclassName,
-        concreteType,
-        undefined,
-        callExpr
-      );
+      const hit = findEmittableInstanceByName(ctx, typeclass, concreteType, undefined, callExpr);
       if (hit) {
         instanceExpr =
           hit.specifier && hit.modulePath
@@ -560,7 +685,7 @@ export function transformImplicitsCall(
 
     // 3. Try auto-derivation via Generic (Scala 3-style)
     // Deprecated (TS9009): implicit() will find instances only.
-    const derivationResult = tryDeriveViaGeneric(ctx, typeclassName, concreteType);
+    const derivationResult = tryDeriveViaGeneric(ctx, typeclass, concreteType);
     if (derivationResult.expression) {
       warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false);
       newArgs.push(derivationResult.expression);
