@@ -287,9 +287,14 @@ class MacroTransformer {
             );
       this.ctx.reportWarning(
         here ?? sf,
-        `The @${u.tag} ${u.name} tag of '${text}' activates nothing: '${u.name}' is not a ` +
-          `type in that module. The module must declare, import or re-export the typeclass ` +
-          `(\`export type { ${u.name} } from "..."\`).`
+        u.reason === "unresolved"
+          ? `The @${u.tag} ${u.name} tag of '${text}' activates nothing: '${u.name}' is not a ` +
+              `type in that module. The module must declare, import or re-export the typeclass ` +
+              `(\`export type { ${u.name} } from "..."\`).`
+          : `The @${u.tag} ${u.name} tag of '${text}' is on an \`export … from\` statement, ` +
+              `which a .d.ts bundler drops comments from: the published marker would activate ` +
+              `nothing. Put the tag on an exported declaration ` +
+              `(\`export const __syntax_${u.name} = true;\`).`
       );
     }
   }

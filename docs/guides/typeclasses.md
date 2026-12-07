@@ -496,14 +496,20 @@ references.
 ### Shipping a Marker Module
 
 A library that wants its users to opt in with one import ships a marker module:
-a file whose JSDoc tag names the typeclass, and which declares, imports or
-re-exports that typeclass so the name resolves there.
+an exported declaration carrying the JSDoc tag that names the typeclass, and a
+declaration, import or re-export of that typeclass so the name resolves there.
 
 ```typescript
 // my-lib/syntax/vec-ops.ts
 /** @syntax-operators VecOps */
+export const __syntax_operators_VecOps = true;
 export type { VecOps } from "../typeclasses";
 ```
+
+Put the tag on a declaration such as that `const`, not on the `export … from`
+statement: `.d.ts` bundlers drop comments on export statements, so the
+published marker would activate nothing. The transformer warns about a tag on
+an `export … from` statement.
 
 The tag's name is resolved in the marker module, so a user's own typeclass that
 is also called `VecOps` is not activated by it. A tag whose name resolves to

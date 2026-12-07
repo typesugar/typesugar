@@ -167,6 +167,57 @@ describe("scanImportsForScope — PEP-052 activation markers", () => {
     ).toEqual([["syntax-operators", "Eq"]]);
   });
 
+  // Review of PEP-060 item 13: `resolveName` falls through to globals, so a
+  // re-exported `Range` resolved to lib.dom's, and an unexported one did too.
+  it("prefers the marker module's export over a lib global of the same name", () => {
+    const { program, entryFile } = createProject(
+      {
+        "tc.ts": `export interface Range<A> { lo(a: A): number; }\n`,
+        "range-ops.ts": `/** @syntax-operators Range */\nexport const __m = true;\nexport type { Range } from "./tc";\n`,
+        "consumer.ts": `import "./range-ops";\nexport const x = 1;\n`,
+      },
+      "consumer.ts"
+    );
+    const tracker = new ResolutionScopeTracker();
+    scanImportsForScope(entryFile, tracker, program);
+    expect(activated(tracker, entryFile.fileName, "ops")).toEqual(["Range@tc.ts"]);
+  });
+
+  it("treats a tag naming only a lib global as unresolved", () => {
+    const { program, entryFile } = createProject(
+      {
+        "range-ops.ts": `/** @syntax-operators Range */\nexport const __m = true;\n`,
+        "consumer.ts": `import "./range-ops";\nexport const x = 1;\n`,
+      },
+      "consumer.ts"
+    );
+    const tracker = new ResolutionScopeTracker();
+    scanImportsForScope(entryFile, tracker, program);
+    expect(activated(tracker, entryFile.fileName, "ops")).toEqual([]);
+    expect(
+      tracker.getUnresolvedSyntaxMarkers(entryFile.fileName).map((u) => [u.name, u.reason])
+    ).toEqual([["Range", "unresolved"]]);
+  });
+
+  // A `.d.ts` bundler drops the comment on an `export … from` statement, so a
+  // tag there works in source and silently activates nothing once published.
+  it("records a tag on an export-from statement (it activates, with a warning)", () => {
+    const { program, entryFile } = createProject(
+      {
+        "typeclasses.ts": EQ_DECL,
+        "eq-ops.ts": `/** @syntax-operators Eq */\nexport type { Eq } from "./typeclasses";\n`,
+        "consumer.ts": `import "./eq-ops";\nexport const x = 1;\n`,
+      },
+      "consumer.ts"
+    );
+    const tracker = new ResolutionScopeTracker();
+    scanImportsForScope(entryFile, tracker, program);
+    expect(activated(tracker, entryFile.fileName, "ops")).toEqual(["Eq@typeclasses.ts"]);
+    expect(
+      tracker.getUnresolvedSyntaxMarkers(entryFile.fileName).map((u) => [u.name, u.reason])
+    ).toEqual([["Eq", "export-declaration"]]);
+  });
+
   it("activates nothing when no marker is imported", () => {
     const { program, entryFile } = createProject(
       {

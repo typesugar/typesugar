@@ -13,7 +13,12 @@ import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
 import { isSyntheticNode } from "./ast-utils.js";
-import { TypeclassRefSet, typeclassRefOfSymbol, type TypeclassRef } from "./typeclass-ref.js";
+import {
+  TypeclassRefSet,
+  isDeclaredOnlyInDefaultLib,
+  typeclassRefOfSymbol,
+  type TypeclassRef,
+} from "./typeclass-ref.js";
 import type { MacroDefinitionBase } from "./types.js";
 
 /**
@@ -49,6 +54,14 @@ export interface UnresolvedSyntaxMarker {
   readonly importDeclaration: ts.ImportDeclaration;
   readonly tag: "syntax-operators" | "syntax-methods";
   readonly name: string;
+  /**
+   * `"unresolved"`: the name means no type in the marker module, so the tag
+   * activates nothing. `"export-declaration"`: the tag is on an
+   * `export … from` statement of a source file; it activates here, but a
+   * `.d.ts` bundler drops comments on such statements, so the published
+   * marker would activate nothing.
+   */
+  readonly reason: "unresolved" | "export-declaration";
 }
 
 /**
@@ -300,7 +313,7 @@ interface SyntaxMarkers {
   methodTCs: TypeclassRef[];
   /** Macro names from `@syntax-labels <macroName>` tags (PEP-052 Part 2). */
   labelMacros: string[];
-  unresolved: Array<{ tag: "syntax-operators" | "syntax-methods"; name: string }>;
+  unresolved: Array<Omit<UnresolvedSyntaxMarker, "importDeclaration">>;
 }
 
 // Memoized per checker (symbols belong to one program's checker), then per
@@ -310,8 +323,12 @@ const markerCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, SyntaxMar
 
 /**
  * The typeclass `name` means in a marker module (the `<TC>` of a
- * `@syntax-operators <TC>` tag on `at`, a statement of that module): a local
- * or imported type, else an export, followed to its declaration.
+ * `@syntax-operators <TC>` tag on `at`, a statement of that module): the
+ * module's export of that name (a re-export binds no local name), else a local
+ * or imported type, followed to its declaration. Exports come first because
+ * `resolveName` falls through to globals: `export type { Range } from "./tc"`
+ * must not resolve to lib.dom's `Range`. A name that means only a default-lib
+ * global is unresolved.
  */
 export function resolveMarkerTypeclass(
   checker: ts.TypeChecker,
@@ -319,11 +336,11 @@ export function resolveMarkerTypeclass(
   at: ts.Node,
   name: string
 ): TypeclassRef | undefined {
-  const local = checker.resolveName(name, at, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
-  const exported = local
-    ? undefined
-    : checker.getExportsOfModule(moduleSymbol).find((e) => e.escapedName === name);
-  return typeclassRefOfSymbol(checker, local ?? exported);
+  const exported = checker.getExportsOfModule(moduleSymbol).find((e) => e.name === name);
+  const sym =
+    exported ?? checker.resolveName(name, at, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
+  const ref = typeclassRefOfSymbol(checker, sym);
+  return ref?.symbol && isDeclaredOnlyInDefaultLib(ref.symbol) ? undefined : ref;
 }
 
 function readSyntaxActivationMarkers(
@@ -370,8 +387,12 @@ function readSyntaxActivationMarkers(
         continue;
       }
       const tc = resolveMarkerTypeclass(checker, moduleSymbol, stmt, name);
-      if (!tc) result.unresolved.push({ tag: tagName, name });
-      else if (tagName === "syntax-operators") result.operatorTCs.push(tc);
+      if (!tc) result.unresolved.push({ tag: tagName, name, reason: "unresolved" });
+      else if (ts.isExportDeclaration(stmt) && !moduleFile.isDeclarationFile) {
+        result.unresolved.push({ tag: tagName, name, reason: "export-declaration" });
+      }
+      if (!tc) continue;
+      if (tagName === "syntax-operators") result.operatorTCs.push(tc);
       else result.methodTCs.push(tc);
     }
   }

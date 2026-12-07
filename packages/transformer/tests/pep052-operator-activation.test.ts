@@ -279,6 +279,42 @@ export const r = a === b;
     expect(result.code).toMatch(/eqPoint\.equals\(a, b\)|a\.x === b\.x && a\.y === b\.y/);
   });
 
+  // Review of PEP-060 item 13: the tag's name resolved through `resolveName`
+  // fell through to lib.dom's `Range`, so nothing was activated, no warning
+  // fired, and TS9804 suggested the marker the file already imports.
+  it("a marker re-exporting a typeclass named like a lib global activates it", () => {
+    const consumer = `
+import { Span, rangeSpan } from "./range-lib";
+import "./range-ops";
+
+declare const a: Span;
+declare const b: Span;
+export const r = a === b;
+`.trim();
+    const vfs = createVirtualFs({
+      "range-lib.ts": `
+/** @typeclass */
+export interface Range<A> {
+  /** @op === */
+  same(a: A, b: A): boolean;
+}
+export interface Span { lo: number; hi: number; }
+/** @instance */
+export const rangeSpan: Range<Span> = { same: (a, b) => a.lo === b.lo && a.hi === b.hi };
+`.trim(),
+      "range-ops.ts": `/** @syntax-operators Range */\nexport const __m = true;\nexport type { Range } from "./range-lib";\n`,
+      "consumer.ts": consumer,
+    });
+    const result = transformCode(consumer, {
+      fileName: "consumer.ts",
+      extraRootFiles: [path.resolve("range-lib.ts"), path.resolve("range-ops.ts")],
+      ...vfs,
+    });
+    expect(result.diagnostics.map((d) => d.message)).toEqual([]);
+    expect(result.code).not.toMatch(/a === b/);
+    expect(result.code).toMatch(/rangeSpan\.same\(a, b\)|a\.lo === b\.lo && a\.hi === b\.hi/);
+  });
+
   it("falls back to native when activated but no instance for the operand type", () => {
     const consumer = `
 import "./eq-ops";

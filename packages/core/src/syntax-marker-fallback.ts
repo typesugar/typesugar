@@ -40,9 +40,11 @@
  * declarations, which by construction cannot see anything in a host that
  * has no real module resolution — the exact hosts this fallback exists for.
  *
- * Consulted by `scanImportsForScope` for every import specifier, additive
- * only (like the do fallback): it can only ADD activations the
- * checker-based scan missed, never remove ones it found.
+ * Consulted by `scanImportsForScope` only for an import the checker could
+ * not resolve (PEP-060 item 13): where the marker module is in the program,
+ * its tags are read and resolved there, and this registry is not used. Its
+ * typeclasses are named `{ module, name }` and activate only the declaration
+ * of that module and name. (`resolveStdDoFallback` follows the same rule.)
  */
 
 /** A typeclass named outside any program: the package that declares it and its declared name. */
