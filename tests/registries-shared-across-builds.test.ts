@@ -21,13 +21,31 @@ const require = createRequire(import.meta.url);
 
 async function bothBuilds(pkg: "core" | "macros") {
   const dist = path.join(root, "packages", pkg, "dist");
-  const cjs = require(path.join(dist, "index.cjs"));
+  // ESM first, as in the transformer, which imports these before the macro
+  // loader require()s any ./macros entry.
   const esm = await import(pathToFileURL(path.join(dist, "index.js")).href);
-  expect(cjs).not.toBe(esm); // two module instances, as in a real install
+  const cjs = require(path.join(dist, "index.cjs"));
+  // Two module instances, as in a real install: each has its own functions.
+  expect(cjs.registerResultSource ?? cjs.registerSyntaxMarkerFallback).not.toBe(
+    esm.registerResultSource ?? esm.registerSyntaxMarkerFallback
+  );
   return { cjs, esm };
 }
 
 describe("registries a ./macros entry writes are shared by the CJS and ESM builds (F20)", () => {
+  // Runs first, so this file loads the ESM build before the CJS one.
+  // Review of #124: a strategy reads state private to the copy that defined
+  // it, so loading the CJS copy after the ESM one must not replace the ESM
+  // copy's built-in strategies (summon<Eq<Union>>() returned null).
+  it("loading the other build keeps the first build's built-in derivations", async () => {
+    const dist = path.join(root, "packages", "macros", "dist");
+    const esm = await import(pathToFileURL(path.join(dist, "index.js")).href);
+    const eq = esm.getGenericDerivation("Eq");
+    expect(eq).toBeDefined();
+    require(path.join(dist, "index.cjs"));
+    expect(esm.getGenericDerivation("Eq")).toBe(eq);
+  });
+
   it("result sources", async () => {
     const { cjs, esm } = await bothBuilds("macros");
     cjs.registerResultSource({
@@ -83,5 +101,26 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
       unregister();
     }
     expect(esm.hasTypeRewriteProviders()).toBe(before);
+  });
+
+  it("config loaded or set in one build is read by the other", async () => {
+    const { cjs, esm } = await bothBuilds("core");
+    const snapshot = esm.config.capture();
+    try {
+      esm.config.set({ f20: { mode: "shared" } });
+      expect(cjs.config.get("f20.mode")).toBe("shared");
+    } finally {
+      esm.config.runWith(snapshot, () => undefined);
+    }
+  });
+
+  it("the suppression audit mode", async () => {
+    const { cjs, esm } = await bothBuilds("core");
+    esm.setDiagnosticSuppressionAuditMode(true);
+    try {
+      expect(cjs.isDiagnosticSuppressionAuditEnabled()).toBe(true);
+    } finally {
+      esm.setDiagnosticSuppressionAuditMode(undefined);
+    }
   });
 });

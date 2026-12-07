@@ -212,7 +212,10 @@ export function clearDiagnosticSuppressionAuditLog(): void {
 // Audit mode detection
 // ---------------------------------------------------------------------------
 
-let auditModeOverride: boolean | undefined;
+// Shared with the audit log it controls (F20).
+const auditMode = sharedAcrossBuilds("diagnosticSuppressionAuditMode", () => ({
+  override: undefined as boolean | undefined,
+}));
 
 /**
  * Check whether diagnostic suppression audit mode is enabled.
@@ -223,7 +226,7 @@ let auditModeOverride: boolean | undefined;
  * - Programmatic override via `setDiagnosticSuppressionAuditMode()`
  */
 export function isDiagnosticSuppressionAuditEnabled(): boolean {
-  if (auditModeOverride !== undefined) return auditModeOverride;
+  if (auditMode.override !== undefined) return auditMode.override;
   if (typeof process !== "undefined" && process.env) {
     return process.env.TYPESUGAR_SHOW_SUPPRESSED_DIAGNOSTICS === "1";
   }
@@ -235,7 +238,7 @@ export function isDiagnosticSuppressionAuditEnabled(): boolean {
  * Pass `undefined` to revert to environment-variable detection.
  */
 export function setDiagnosticSuppressionAuditMode(enabled: boolean | undefined): void {
-  auditModeOverride = enabled;
+  auditMode.override = enabled;
 }
 
 // ---------------------------------------------------------------------------

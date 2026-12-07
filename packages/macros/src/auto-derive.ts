@@ -217,6 +217,20 @@ export function registerGenericDerivation(
 }
 
 /**
+ * Register one of this module's own strategies, unless a copy of this module
+ * already did. The registry is shared by the CJS and ESM builds (F20), and a
+ * strategy reads state private to the copy that defined it (`mirrorTypes`,
+ * the scope/structure dependence counters), so the copy that loads first
+ * (the transformer's) must keep its own: a later copy's identical-looking
+ * strategy would read its own, empty state and return null. Same first-writer
+ * rule as `globalRegistry`. `registerGenericDerivation` stays last-writer for
+ * a package overriding a strategy on purpose.
+ */
+function registerBuiltinDerivation(typeclassName: string, strategy: GenericDerivation): void {
+  if (!genericDerivations.has(typeclassName)) genericDerivations.set(typeclassName, strategy);
+}
+
+/**
  * Get the Generic derivation strategy for a typeclass.
  */
 export function getGenericDerivation(typeclassName: string): GenericDerivation | undefined {
@@ -1276,7 +1290,7 @@ export function makePrimitiveChecker(
 }
 
 // Show derivation via Generic
-registerGenericDerivation("Show", {
+registerBuiltinDerivation("Show", {
   typeclassName: "Show",
   fieldTypeclass: "Show",
 
@@ -1308,7 +1322,7 @@ registerGenericDerivation("Show", {
 });
 
 // Eq derivation via Generic
-registerGenericDerivation("Eq", {
+registerBuiltinDerivation("Eq", {
   typeclassName: "Eq",
   fieldTypeclass: "Eq",
 
@@ -1372,7 +1386,7 @@ registerGenericDerivation("Eq", {
 });
 
 // Ord derivation via Generic (lexicographic)
-registerGenericDerivation("Ord", {
+registerBuiltinDerivation("Ord", {
   typeclassName: "Ord",
   fieldTypeclass: "Ord",
 
@@ -1418,7 +1432,7 @@ registerGenericDerivation("Ord", {
 });
 
 // Hash derivation via Generic
-registerGenericDerivation("Hash", {
+registerBuiltinDerivation("Hash", {
   typeclassName: "Hash",
   fieldTypeclass: "Hash",
 
@@ -2170,7 +2184,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
   return code;
 }
 
-registerGenericDerivation("Clone", {
+registerBuiltinDerivation("Clone", {
   typeclassName: "Clone",
   fieldTypeclass: null,
 
@@ -2188,7 +2202,7 @@ registerGenericDerivation("Clone", {
 });
 
 // Debug derivation via Generic
-registerGenericDerivation("Debug", {
+registerBuiltinDerivation("Debug", {
   typeclassName: "Debug",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2212,7 +2226,7 @@ registerGenericDerivation("Debug", {
 });
 
 // Default derivation via Generic
-registerGenericDerivation("Default", {
+registerBuiltinDerivation("Default", {
   typeclassName: "Default",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2238,7 +2252,7 @@ registerGenericDerivation("Default", {
 });
 
 // Json derivation via Generic
-registerGenericDerivation("Json", {
+registerBuiltinDerivation("Json", {
   typeclassName: "Json",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2280,7 +2294,7 @@ registerGenericDerivation("Json", {
 });
 
 // TypeGuard derivation via Generic
-registerGenericDerivation("TypeGuard", {
+registerBuiltinDerivation("TypeGuard", {
   typeclassName: "TypeGuard",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2305,7 +2319,7 @@ registerGenericDerivation("TypeGuard", {
 });
 
 // Semigroup derivation via Generic
-registerGenericDerivation("Semigroup", {
+registerBuiltinDerivation("Semigroup", {
   typeclassName: "Semigroup",
   fieldTypeclass: "Semigroup",
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
@@ -2329,7 +2343,7 @@ registerGenericDerivation("Semigroup", {
 });
 
 // Monoid derivation via Generic
-registerGenericDerivation("Monoid", {
+registerBuiltinDerivation("Monoid", {
   typeclassName: "Monoid",
   fieldTypeclass: "Monoid",
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),

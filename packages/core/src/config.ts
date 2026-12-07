@@ -34,6 +34,7 @@
 
 import { evaluateConfigCondition } from "./config-condition.js";
 import { searchConfigFile, isNodeRuntime } from "./config-loader.js";
+import { sharedAcrossBuilds } from "./shared-state.js";
 
 // ============================================================================
 // Types
@@ -149,7 +150,10 @@ function newState(searchFromDir?: string): ConfigState {
   return { store: {}, loaded: false, filePath: undefined, loadError: undefined, searchFromDir };
 }
 
-let current: ConfigState = newState();
+// Shared by the CJS and ESM builds (F20): the transformer loads and swaps
+// configs in the ESM copy, while a ./macros entry (contracts') reads
+// `config.get` through the CJS copy.
+const holder = sharedAcrossBuilds("config", () => ({ current: newState() }));
 
 /**
  * A project's loaded configuration, from `config.capture()`; opaque. Pass
@@ -354,7 +358,7 @@ function warnOnce(message: string): void {
 
 function loadConfigFromFiles(): TypesugarConfig {
   const proc = (globalThis as { process?: { cwd?: () => string } }).process;
-  const from = current.searchFromDir ?? proc?.cwd?.();
+  const from = holder.current.searchFromDir ?? proc?.cwd?.();
   if (from === undefined) {
     // Browser bundle (playground): there is no file system to search.
     return {};
@@ -363,12 +367,12 @@ function loadConfigFromFiles(): TypesugarConfig {
   const result = searchConfigFile(from);
   switch (result.kind) {
     case "found":
-      current.filePath = result.filepath;
+      holder.current.filePath = result.filepath;
       return result.config as TypesugarConfig;
     case "none":
       return {};
     case "failed": {
-      current.loadError = {
+      holder.current.loadError = {
         kind: "failed",
         filepath: result.filepath,
         message: result.error.message,
@@ -383,7 +387,7 @@ function loadConfigFromFiles(): TypesugarConfig {
       return {};
     }
     case "unavailable":
-      current.loadError = { kind: "unavailable", message: result.reason };
+      holder.current.loadError = { kind: "unavailable", message: result.reason };
       // Only a real Node process can have a config file worth warning about.
       if (isNodeRuntime()) {
         warnOnce(
@@ -404,7 +408,7 @@ function loadConfigFromFiles(): TypesugarConfig {
  * Initialize configuration from all sources.
  */
 function initializeConfig(): void {
-  if (current.loaded) return;
+  if (holder.current.loaded) return;
 
   const defaults: TypesugarConfig = {
     debug: false,
@@ -420,8 +424,8 @@ function initializeConfig(): void {
   const envConfig = loadConfigFromEnv();
 
   // Merge: defaults < fileConfig < envConfig
-  current.store = deepMerge(deepMerge(defaults, fileConfig), envConfig) as TypesugarConfig;
-  current.loaded = true;
+  holder.current.store = deepMerge(deepMerge(defaults, fileConfig), envConfig) as TypesugarConfig;
+  holder.current.loaded = true;
 }
 
 // ============================================================================
@@ -433,7 +437,7 @@ function initializeConfig(): void {
  */
 function get<T = unknown>(path: string): T | undefined {
   initializeConfig();
-  return getNestedValue(current.store, path) as T | undefined;
+  return getNestedValue(holder.current.store, path) as T | undefined;
 }
 
 /**
@@ -441,7 +445,7 @@ function get<T = unknown>(path: string): T | undefined {
  */
 function set(values: Partial<TypesugarConfig>): void {
   initializeConfig();
-  current.store = deepMerge(current.store, values) as TypesugarConfig;
+  holder.current.store = deepMerge(holder.current.store, values) as TypesugarConfig;
 }
 
 /**
@@ -456,7 +460,7 @@ function has(path: string): boolean {
  */
 function getAll(): Readonly<TypesugarConfig> {
   initializeConfig();
-  return current.store;
+  return holder.current.store;
 }
 
 /**
@@ -464,7 +468,7 @@ function getAll(): Readonly<TypesugarConfig> {
  */
 function getConfigFilePath(): string | undefined {
   initializeConfig();
-  return current.filePath;
+  return holder.current.filePath;
 }
 
 /**
@@ -472,7 +476,7 @@ function getConfigFilePath(): string | undefined {
  */
 function reset(): void {
   // A new state, not a cleared one: a snapshot a host captured stays intact.
-  current = newState();
+  holder.current = newState();
 }
 
 /**
@@ -485,7 +489,7 @@ function reset(): void {
  * with it, so the config doesn't depend on the process's cwd.
  */
 function load(options: { searchFrom?: string } = {}): void {
-  current = newState(options.searchFrom);
+  holder.current = newState(options.searchFrom);
   initializeConfig();
 }
 
@@ -496,7 +500,7 @@ function load(options: { searchFrom?: string } = {}): void {
  */
 function capture(): ConfigSnapshot {
   initializeConfig();
-  return current as unknown as ConfigSnapshot;
+  return holder.current as unknown as ConfigSnapshot;
 }
 
 /**
@@ -505,12 +509,12 @@ function capture(): ConfigSnapshot {
  * expansion has no async boundary), so nothing else runs in between.
  */
 function runWith<T>(snapshot: ConfigSnapshot, fn: () => T): T {
-  const previous = current;
-  current = snapshot as unknown as ConfigState;
+  const previous = holder.current;
+  holder.current = snapshot as unknown as ConfigState;
   try {
     return fn();
   } finally {
-    current = previous;
+    holder.current = previous;
   }
 }
 
@@ -521,7 +525,7 @@ function runWith<T>(snapshot: ConfigSnapshot, fn: () => T): T {
  */
 function getLoadError(): ConfigLoadError | undefined {
   initializeConfig();
-  return current.loadError;
+  return holder.current.loadError;
 }
 
 /**
@@ -534,7 +538,7 @@ function getLoadError(): ConfigLoadError | undefined {
  */
 function evaluate(condition: string): boolean {
   initializeConfig();
-  return evaluateConfigCondition(condition, (p) => getNestedValue(current.store, p));
+  return evaluateConfigCondition(condition, (p) => getNestedValue(holder.current.store, p));
 }
 
 /**
