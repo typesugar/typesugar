@@ -252,3 +252,24 @@ export const result = viaVec({ x: 0, y: 0 }, { equals: () => true, from: "custom
     expect(mod.result).toBe("point,custom");
   });
 });
+
+describe("a typeclass name is not captured by a lib global (review of PEP-060 item 13)", () => {
+  it("an @impl tag naming a typeclass the file doesn't import is not lib.dom's Range", () => {
+    const { mod } = transformAndRun({
+      "tc.ts": `/** @typeclass */
+export interface Range<A> { span(a: A): number }
+`,
+      "span.ts": `export interface Span { from: number; to: number }
+/** @impl Range<Span> */
+export const rangeSpan = { span: (s: Span) => s.to - s.from };
+`,
+      "main.ts": `import { summon } from "typesugar";
+import type { Range } from "./tc.js";
+import { type Span, rangeSpan } from "./span.js";
+export const width = summon<Range<Span>>().span({ from: 2, to: 7 });
+export const used = rangeSpan;
+`,
+    });
+    expect(mod.width).toBe(5);
+  });
+});

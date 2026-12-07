@@ -126,7 +126,22 @@ export function resolveTypeclassNameAt(
   }
   const start = sym;
   const tc = followTypeclassSymbol(checker, start);
-  return tc ? { name: typeclassKeyName(checker, start, tc), symbol: tc } : undefined;
+  // `resolveName` falls through to globals: a tag naming a typeclass the file
+  // doesn't import (`@impl Range<Span>`) would otherwise resolve to lib.dom's
+  // `Range`. A type declared only by the default lib is not a typeclass the
+  // file names; it counts as unresolved.
+  if (!tc || isDeclaredOnlyInDefaultLib(tc)) return undefined;
+  return { name: typeclassKeyName(checker, start, tc), symbol: tc };
+}
+
+/**
+ * Whether every declaration of `symbol` is in a default lib file
+ * (`lib.dom.d.ts`, `lib.es5.d.ts`, …, which carry `no-default-lib`): a global
+ * a name in scope falls through to, never a typeclass.
+ */
+export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
+  const decls = symbol.declarations;
+  return !!decls?.length && decls.every((d) => d.getSourceFile().hasNoDefaultLib);
 }
 
 /**
