@@ -1025,6 +1025,51 @@ export const mkA = () => new CA();
     );
   });
 
+  // Review of #121, round 7: a setter-only field reads as undefined, a field
+  // without strictPropertyInitialization may be unset, and without
+  // strictNullChecks any field may be null.
+  it("keeps the object test for setter-only fields and unchecked initialization", () => {
+    const CASES = `
+export function f(s: S | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`;
+    const setter = transformAndRun(`${ACTIVATE}${CASES}
+class S { readonly k = "a" as const; set inner(v: { x: number }) {} }`);
+    expect(setter.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+    const unset = transformAndRun(
+      `${ACTIVATE}${CASES}
+class S { readonly k = "a" as const; inner: { x: number }; }`,
+      { compilerOptions: { strict: true, strictPropertyInitialization: false } }
+    );
+    expect(unset.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+    const loose = transformAndRun(
+      `${ACTIVATE}
+class C { constructor(public k: "a", public inner: { x: number }) {} }
+export function f(c: C): string {
+  match: switch (c) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    default:
+      return "other";
+  }
+}
+export const mk = (inner: unknown) => new C("a", inner as { x: number });
+`,
+      { strict: false }
+    );
+    expect(loose.errors).toEqual([]);
+    const mk = loose.exports.mk as (i: unknown) => unknown;
+    expect((loose.exports.f as (c: unknown) => string)(mk(null))).toBe("other");
+    expect((loose.exports.f as (c: unknown) => string)(mk({ x: 2 }))).toBe("x 2");
+  });
+
   // neverthrow case study F19 (the reverse nesting): Some/None inside a
   // field cover the field's type, so no default is needed.
   it("Some/None inside a field cover it, in both forms", () => {

@@ -1601,9 +1601,11 @@ function objectPatternsCoverMember(
  * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
  * `void`; a class implementing the type may leave it unset) unless it is
  * declared where it is always set (a parameter property, an initialized
- * field), or when it is a class field an instance may not have
- * (classFieldMayBeMissing). Shared by the fluent coverage check and
- * `match: switch`'s destructure-only fields (reviews of #121).
+ * field), when it is a class field an instance may not have
+ * (classFieldMayBeMissing), or when it has a setter and no getter (reading it
+ * gives `undefined`). Without strictNullChecks a type never rules out null or
+ * undefined, so every field may be missing. Shared by the fluent coverage
+ * check and `match: switch`'s destructure-only fields (reviews of #121).
  */
 export function fieldMayBeMissing(
   checker: ts.TypeChecker,
@@ -1611,7 +1613,11 @@ export function fieldMayBeMissing(
   t: ts.Type,
   options: ts.CompilerOptions
 ): boolean {
+  if (!(options.strictNullChecks ?? options.strict)) return true;
   const decls = prop.declarations ?? [];
+  if (decls.some(ts.isSetAccessorDeclaration) && !decls.some(ts.isGetAccessorDeclaration)) {
+    return true;
+  }
   const alwaysSet =
     decls.length > 0 &&
     decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
@@ -1621,15 +1627,21 @@ export function fieldMayBeMissing(
 
 /**
  * Is `decl` a class field that an instance may not have? One with no
- * initializer is created only under `useDefineForClassFields` (the default
- * from ES2022), and a `declare` field never is.
+ * initializer: a `declare` field is never created, and without
+ * strictPropertyInitialization the constructor need not assign it (and
+ * without `useDefineForClassFields` it isn't created either). An abstract
+ * field is the subclass's to set, and `x!: T` is the author's promise that it
+ * is set; both are trusted.
  */
 function classFieldMayBeMissing(decl: ts.Declaration, options: ts.CompilerOptions): boolean {
   if (!ts.isPropertyDeclaration(decl) || decl.initializer) return false;
-  if (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
-  const target = options.target ?? ts.ScriptTarget.ES5;
-  const defines = options.useDefineForClassFields ?? target >= ts.ScriptTarget.ES2022;
-  return !defines;
+  const has = (kind: ts.SyntaxKind) => decl.modifiers?.some((m) => m.kind === kind) ?? false;
+  if (has(ts.SyntaxKind.DeclareKeyword)) return true;
+  if (has(ts.SyntaxKind.AbstractKeyword) || decl.exclamationToken) return false;
+  // With strictPropertyInitialization the constructor assigns it (a type
+  // that admits undefined needn't be, which fieldMayBeMissing's type rule
+  // catches); without, nothing does.
+  return !(options.strictPropertyInitialization ?? options.strict);
 }
 
 /** Primitive type flags: a value of any of these fails `typeof v === "object"`. */

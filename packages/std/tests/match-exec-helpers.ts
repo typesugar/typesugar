@@ -36,7 +36,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
  * unions), transpile to CommonJS and run it. `@typesugar/std` and its do
  * marker resolve to the real built package.
  */
-export function transformAndRun(code: string, opts: { strict?: boolean } = {}): ExecResult {
+export function transformAndRun(
+  code: string,
+  opts: { strict?: boolean; compilerOptions?: ts.CompilerOptions } = {}
+): ExecResult {
   const fileName = path.resolve(here, `__match_exec_${counter++}.ts`);
   const pipeline = new TransformationPipeline(
     {
@@ -46,6 +49,7 @@ export function transformAndRun(code: string, opts: { strict?: boolean } = {}): 
       strict: opts.strict ?? true,
       skipLibCheck: true,
       lib: ["lib.es2023.d.ts"],
+      ...opts.compilerOptions,
     },
     [fileName],
     {

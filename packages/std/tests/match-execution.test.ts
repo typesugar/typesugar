@@ -757,8 +757,8 @@ export const f = (r: Result<number, PE>) =>
 
       // Round 5: the generated test checks `"x" in v`. A field whose type
       // admits undefined may be unset unless it is declared where it is
-      // always set; a class field with no initializer is not created
-      // without useDefineForClassFields.
+      // always set; a class field with no initializer need not be assigned
+      // without strictPropertyInitialization.
       it("a field that may be unset needs a catch-all; a parameter property doesn't", () => {
         const r = transformAndRun(`${RESULT}
 class C { readonly kind = "c" as const; x: unknown; }
