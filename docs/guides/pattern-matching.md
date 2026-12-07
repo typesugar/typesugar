@@ -661,6 +661,8 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing cases: "blue
 | `string`, `number`, arrays, etc.             | Requires `_` or `.else()`           |
 | `unknown` / `any`                            | Requires `_` or `.else()`           |
 
+Objects in extractors and fields count only under `strictNullChecks`, and only fields the type requires: a field typed `T | undefined` may be missing at run time (a class field with no initializer), so it needs a catch-all. A numeric enum counts as its members, as in TypeScript's own `switch` checks, although any `number` can be assigned to one.
+
 ### The `.else()` Escape Hatch
 
 `.else(value)` satisfies exhaustiveness for any type. Use it when you only care about a few cases:

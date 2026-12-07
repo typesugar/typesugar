@@ -868,13 +868,24 @@ function analyzeCase(
     const test = (s: () => ts.Expression, guardNullish: boolean): ts.Expression => {
       const parts: ts.Expression[] = [];
       if (guardNullish && literals.length === 0) {
-        parts.push(
+        // The same object test as the fluent form (match.ts buildCondition),
+        // which the coverage check assumes: a function with the pattern's
+        // fields matches it (review of #121).
+        const typeIs = (t: string) =>
           f.createBinaryExpression(
             f.createTypeOfExpression(s()),
             ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createStringLiteral("object")
-          ),
-          f.createBinaryExpression(s(), ts.SyntaxKind.ExclamationEqualsEqualsToken, f.createNull())
+            f.createStringLiteral(t)
+          );
+        parts.push(
+          f.createBinaryExpression(s(), ts.SyntaxKind.ExclamationEqualsToken, f.createNull()),
+          f.createParenthesizedExpression(
+            f.createBinaryExpression(
+              typeIs("object"),
+              ts.SyntaxKind.BarBarToken,
+              typeIs("function")
+            )
+          )
         );
       } else if (guardNullish) {
         parts.push(

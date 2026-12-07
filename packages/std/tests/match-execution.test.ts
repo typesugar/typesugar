@@ -730,6 +730,41 @@ export const g = (r: Result<number, V>) => match(r).case(Ok(n)).then(1).case(Err
         expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(6);
       });
 
+      // Round 4 of the #121 review: fields and members whose type doesn't
+      // promise what the generated test checks.
+      it("a field that may be missing, a mapped generic, or no strictNullChecks needs a catch-all", () => {
+        const r = transformAndRun(`${RESULT}
+class C { readonly kind = "c" as const; x: number | undefined; }
+type D = { kind: "d" };
+export const a = (r: Result<number, C | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "c", x })).then("c " + x).case(Err({ kind: "d" })).then("d");
+export function b<T>(r: Result<number, Readonly<T> & { tag: string }>) {
+  return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then("tag " + tag);
+}
+export function p<T>(r: Result<number, Partial<T> & { tag: string }>) {
+  return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then("tag " + tag);
+}`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(3);
+        const loose = transformAndRun(
+          `${RESULT}
+type PE = { kind: "parse" } | { kind: "range"; value: number };
+export const f = (r: Result<number, PE>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range");`,
+          { strict: false }
+        );
+        expect(loose.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+      });
+
+      it("a generic intersection keeps the object guard at the top level", () => {
+        const r = exec(`import { match } from "@typesugar/std";
+export function top<T>(x: T & { tag: string }) {
+  return match(x).case({ tag: "a" }).then("a").else("else");
+}`);
+        expect(r.errors).toEqual([]);
+        expect((r.exports.top as Fn)("brand")).toBe("else");
+        expect((r.exports.top as Fn)({ tag: "a" })).toBe("a");
+      });
+
       // A function with the pattern's fields has the type they test
       // (`Object.assign(() => 1, { kind: "parse" })`, a Redux action creator),
       // so it matches an object pattern in every form: the fluent test is
@@ -761,7 +796,12 @@ type S = Result<Result<number, string>, string> | { kind: "x"; n: N };
 export const f = (s: S) =>
   match(s).case(Ok(Ok(v))).then("oo " + v).case(Ok(Err(e))).then("oe " + e).case(Err(e)).then("e " + e)
     .case({ kind: "x", n: { kind: "p" } }).then("p").case({ kind: "x", n: { kind: "q", v } }).then("v " + v);`,
-          { fileName: path.resolve(here, "__match_f19_tree_strict.ts"), strictOutput: true }
+          {
+            fileName: path.resolve(here, "__match_f19_tree_strict.ts"),
+            strictOutput: true,
+            // Nested object patterns count only under strictNullChecks.
+            compilerOptions: { strict: true },
+          }
         );
         const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
         expect(msgs).toEqual([]);
@@ -776,7 +816,12 @@ export const f = (s: S) =>
 type T = { kind: "a"; n: 1 | 2 } | { kind: "b"; q: string };
 export const g = (t: T) =>
   match(t).case({ kind: "a", n: 1 }).then("1").case({ kind: "a", n: 2 }).then("2").case({ kind: "b", q }).then(q);`,
-          { fileName: path.resolve(here, "__match_f19_strict.ts"), strictOutput: true }
+          {
+            fileName: path.resolve(here, "__match_f19_strict.ts"),
+            strictOutput: true,
+            // Nested object patterns count only under strictNullChecks.
+            compilerOptions: { strict: true },
+          }
         );
         const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
         expect(msgs).toEqual([]);

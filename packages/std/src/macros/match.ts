@@ -1555,11 +1555,23 @@ function objectPatternsCoverMember(
   member: ts.Type
 ): boolean {
   const checker = ctx.typeChecker;
+  // Without strictNullChecks a field's type doesn't say it can't be null, so
+  // an object pattern never covers it (review of #121).
+  const options = ctx.program.getCompilerOptions();
+  if (!(options.strictNullChecks ?? options.strict)) return false;
   if (!alwaysPlainObject(checker, member)) return false;
   const fieldType = (key: string): ts.Type | undefined => {
     const prop = checker.getPropertyOfType(member, key);
     if (!prop || prop.flags & ts.SymbolFlags.Optional) return undefined;
-    return checker.getTypeOfSymbol(prop);
+    const t = checker.getTypeOfSymbol(prop);
+    // A required field typed `T | undefined` may be missing at run time (a
+    // class field with no initializer, without useDefineForClassFields), and
+    // the generated test checks `"k" in v`: count it as optional (review of
+    // #121).
+    if ((t.isUnion() ? t.types : [t]).some((m) => m.flags & ts.TypeFlags.Undefined)) {
+      return undefined;
+    }
+    return t;
   };
   // A field "holds" for this member when its pattern matches every value of
   // the field's type here: a catch-all, or a test the member's type already
@@ -1607,13 +1619,24 @@ const PRIMITIVE_FLAGS =
  */
 function alwaysPlainObject(checker: ts.TypeChecker, member: ts.Type): boolean {
   if (!(member.flags & ts.TypeFlags.Object) && !member.isIntersection()) return false;
-  if (
-    member.isIntersection() &&
-    member.types.some((t) => t.flags & (PRIMITIVE_FLAGS | ts.TypeFlags.Instantiable))
-  ) {
-    return false;
-  }
+  if (member.isIntersection() && member.types.some(mayBePrimitivePart)) return false;
   return !primitiveCanInhabit(checker, member);
+}
+
+/**
+ * Can this part of an intersection be a primitive at run time? A primitive
+ * part (a branded `string & { … }`), a type parameter or other instantiable
+ * part (`T & { tag }`), or a mapped type over one (`Readonly<T> & { tag }`,
+ * `Partial<T> & …`, which have no properties the checker can list) (reviews
+ * of #121).
+ */
+function mayBePrimitivePart(part: ts.Type): boolean {
+  if (part.flags & (PRIMITIVE_FLAGS | ts.TypeFlags.Instantiable)) return true;
+  return (
+    !!(part.flags & ts.TypeFlags.Object) &&
+    !!((part as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) &&
+    part.getProperties().length === 0
+  );
 }
 
 /**
@@ -3673,7 +3696,7 @@ function isGuaranteedObjectType(checker: ts.TypeChecker, type: ts.Type | undefin
     // A branded primitive (`string & { __brand }`) is a primitive at run
     // time: any primitive part makes the intersection one (review of #121).
     if (t.isIntersection()) {
-      return !t.types.some((p) => p.flags & PRIMITIVE_FLAGS) && t.types.some(checkSingleType);
+      return !t.types.some(mayBePrimitivePart) && t.types.some(checkSingleType);
     }
     return false;
   };

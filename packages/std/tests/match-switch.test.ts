@@ -912,6 +912,32 @@ export function f(s: Slot): string {
     expect(f({ kind: "empty" })).toBe("empty");
   });
 
+  // Review of #121, round 4: the switch's top-level object test accepts a
+  // function with the pattern's fields, as the fluent test and the coverage
+  // check do.
+  it("a function with the pattern's fields matches an object case", () => {
+    const r = transformAndRun(`${ACTIVATE}import { match } from "@typesugar/std";
+type In = { w: "x" } | { w: "y" };
+type B = (() => number) & { kind: "b"; v: In };
+type U = { kind: "a"; v: In } | B | null;
+export function f(u: U): string {
+  match: switch (u) {
+    case null:
+      return "null";
+    case { v: { w: "x" } }:
+      return "x";
+    case { v: { w: "y" } }:
+      return "y";
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (u: unknown) => string;
+    expect(f(Object.assign(() => 1, { kind: "b", v: { w: "x" } }))).toBe("x");
+    expect(f({ kind: "a", v: { w: "y" } })).toBe("y");
+    expect(f(null)).toBe("null");
+  });
+
   // neverthrow case study F19 (the reverse nesting): Some/None inside a
   // field cover the field's type, so no default is needed.
   it("Some/None inside a field cover it, in both forms", () => {

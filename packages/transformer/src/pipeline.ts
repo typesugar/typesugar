@@ -2487,7 +2487,12 @@ export function createPipeline(
  */
 export function transformCode(
   code: string,
-  options?: { fileName?: string; extraRootFiles?: string[] } & PipelineOptions
+  options?: {
+    fileName?: string;
+    extraRootFiles?: string[];
+    /** Overrides the default (non-strict) compiler options. */
+    compilerOptions?: ts.CompilerOptions;
+  } & PipelineOptions
 ): TransformResult {
   const fileName = path.resolve(options?.fileName ?? "input.ts");
   const callerReadFile = options?.readFile ?? ts.sys.readFile;
@@ -2503,6 +2508,7 @@ export function transformCode(
       noImplicitAny: false,
       skipLibCheck: true,
       skipDefaultLibCheck: true,
+      ...options?.compilerOptions,
     },
     rootFiles,
     {
