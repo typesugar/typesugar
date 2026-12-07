@@ -1202,7 +1202,15 @@ export type MatchCoverage =
 export function findMissingCases(
   ctx: MacroContext,
   scrutinee: ts.Expression,
-  patterns: readonly PatternInfo[]
+  patterns: readonly PatternInfo[],
+  /**
+   * Count object patterns below the top level (`Err({ kind: "a" })`,
+   * `{ kind: "slot", value: Some(v) }`, F19). On for TS9226; off when the
+   * answer decides which arm may drop its test (findCoveringArmIndex): those
+   * arms' tests are `&&` chains that don't narrow the scrutinee, so an
+   * untested arm after them wouldn't type-check (strictOutput).
+   */
+  nestedObjects = true
 ): MatchCoverage {
   if (patterns.some(patternCoversAll)) return { kind: "complete" };
   // A product extractor (`@destructure always -> x, y`) whose bindings bind
@@ -1232,7 +1240,7 @@ export function findMissingCases(
         (typeof p.def.test === "object" ||
           (p.def.discriminantField !== undefined && !p.bindings.every(patternCoversAll)))
     ) &&
-    coveredByExtractorTests(ctx, scrutinee, patterns)
+    coveredByExtractorTests(ctx, scrutinee, patterns, nestedObjects)
   ) {
     return { kind: "complete" };
   }
@@ -1284,6 +1292,12 @@ export function findMissingCases(
       const expected = [...analysis.variantValues, ...(analysis.nullishMembers ?? [])];
       const missing = expected.filter((m) => !covered.has(m));
       if (missing.length === 0) return { kind: "complete" };
+      // Patterns that test below the discriminant (`{ kind: "slot", value:
+      // Some(v) }` + `{ kind: "slot", value: None }`) cover a variant
+      // together; judge them member by member, recursively (F19).
+      if (nestedObjects && coveredByExtractorTests(ctx, scrutinee, patterns, true)) {
+        return { kind: "complete" };
+      }
       const notes = missing
         .filter((m) => optionalBound.has(m))
         .map((m) => {
@@ -1350,7 +1364,7 @@ function findCoveringArmIndex(
             : p
       )
     );
-    const coverage = findMissingCases(ctx, scrutinee, patterns);
+    const coverage = findMissingCases(ctx, scrutinee, patterns, false);
     if (coverage.kind === "complete" && !coverage.unanalysed) return i;
   }
   return -1;
@@ -1439,10 +1453,11 @@ function variantMembers(ctx: MacroContext, scrutinee: ts.Expression): ts.Type[] 
 function coveredByExtractorTests(
   ctx: MacroContext,
   scrutinee: ts.Expression,
-  patterns: readonly PatternInfo[]
+  patterns: readonly PatternInfo[],
+  objects: boolean
 ): boolean {
   try {
-    return patternsCoverType(ctx, getScrutineeType(ctx, scrutinee), patterns);
+    return patternsCoverType(ctx, getScrutineeType(ctx, scrutinee), patterns, objects);
   } catch (e) {
     ctx.reportWarning(
       scrutinee,
@@ -1474,7 +1489,9 @@ type ExtractorPattern = PatternInfo & { kind: "extractor" };
 function patternsCoverType(
   ctx: MacroContext,
   type: ts.Type | undefined,
-  patterns: readonly PatternInfo[]
+  patterns: readonly PatternInfo[],
+  /** Count object patterns (see findMissingCases' `nestedObjects`). */
+  objects = true
 ): boolean {
   if (patterns.some(patternCoversAll)) return true;
   if (!type || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
@@ -1498,17 +1515,277 @@ function patternsCoverType(
     groups.set(key, [...(groups.get(key) ?? []), p]);
   }
   return (type.isUnion() ? type.types : [type]).every((m) => {
+    // A `void` value may be anything (a `() => void` that returns 5), so
+    // only a catch-all covers it, never `undefined` (review of #121).
+    if (m.flags & ts.TypeFlags.Void) return false;
     const nk = nullishKeyOfType(m);
     if (nk) return literalKeys.has(nk) || plainTests.has("null");
     const lk = getLiteralValueFromType(m);
     if (lk !== undefined && literalKeys.has(lk)) return true;
     for (const group of groups.values()) {
-      if (testHoldsForMember(ctx.typeChecker, group[0].def, m) && payloadsCover(ctx, group, m)) {
+      if (
+        testHoldsForMember(ctx.typeChecker, group[0].def, m) &&
+        payloadsCover(ctx, group, m, objects)
+      ) {
         return true;
       }
     }
-    return false;
+    return objects && objectPatternsCoverMember(ctx, patterns, m);
   });
+}
+
+/**
+ * Do the object patterns among `patterns` cover every value of `member` (one
+ * non-nullish member of a union)? Field by field, as {@link payloadsCover}
+ * does for extractor payloads: a pattern whose every field binds with a
+ * catch-all, or with a test the member guarantees, covers it; otherwise some
+ * field must be covered by the patterns whose every OTHER field holds that
+ * way, judged recursively against that field's type. So `{ kind: "parse" }` + `{ kind: "range", value }`
+ * cover `{ kind: "parse"; … } | { kind: "range"; … }` member by member, inside
+ * an extractor too (`Err({ kind: "parse" })`, neverthrow case study F19).
+ *
+ * A pattern counts only if every field it names is a REQUIRED property of the
+ * member (read through the checker): the generated test checks `"k" in v` for
+ * a field it can't assume, so binding an optional field matches only the
+ * values that have it.
+ */
+function objectPatternsCoverMember(
+  ctx: MacroContext,
+  patterns: readonly PatternInfo[],
+  member: ts.Type
+): boolean {
+  const checker = ctx.typeChecker;
+  // Without strictNullChecks a field's type doesn't say it can't be null, so
+  // an object pattern never covers it (review of #121).
+  const options = ctx.program.getCompilerOptions();
+  if (!(options.strictNullChecks ?? options.strict)) return false;
+  if (!alwaysPlainObject(checker, member)) return false;
+  const fieldType = (key: string): ts.Type | undefined => {
+    const prop = checker.getPropertyOfType(member, key);
+    if (!prop || prop.flags & ts.SymbolFlags.Optional) return undefined;
+    const t = checker.getTypeOfSymbol(prop);
+    // The generated test checks `"k" in v`, so a field that may be missing
+    // at run time counts as optional (reviews of #121): one whose type admits
+    // `undefined` (`T | undefined`, `unknown`, `any`, `void`; a class
+    // implementing the type may leave it unset) unless it is declared where
+    // it is always set, or one declared without an initializer where nothing
+    // checks that it is assigned (fieldMayBeMissing).
+    return fieldMayBeMissing(checker, prop, t, options) ? undefined : t;
+  };
+  // A field "holds" for this member when its pattern matches every value of
+  // the field's type here: a catch-all, or a test the member's type already
+  // guarantees (the discriminant literal `kind: "slot"` on the slot member).
+  const holds = (prop: ObjectPropertyPattern): boolean =>
+    patternCoversAll(prop.pattern) ||
+    patternsCoverType(ctx, fieldType(prop.key), [prop.pattern], true);
+  const objects = patterns
+    .filter((p): p is PatternInfo & { kind: "object" } => p.kind === "object")
+    .map((p) => p.properties.filter((prop) => !prop.isRest))
+    .filter((props) => props.every((prop) => fieldType(prop.key) !== undefined));
+  if (objects.some((props) => props.every(holds))) return true;
+  const keys = new Set(objects.flatMap((props) => props.map((prop) => prop.key)));
+  for (const key of keys) {
+    const subs = objects
+      .filter((props) => props.every((prop) => prop.key === key || holds(prop)))
+      .map(
+        (props): PatternInfo =>
+          props.find((prop) => prop.key === key)?.pattern ?? { kind: "wildcard" }
+      );
+    if (subs.length > 0 && patternsCoverType(ctx, fieldType(key), subs, true)) return true;
+  }
+  return false;
+}
+
+/**
+ * May a required property `prop` (of type `t`) be missing at run time? When
+ * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
+ * `void`; a class implementing the type may leave it unset) unless it is
+ * declared where it is always set (a parameter property, an initialized
+ * field), when it is declared without an initializer where nothing checks
+ * that it is assigned (declarationMayBeUnset), or when it has a setter and no getter (reading it
+ * gives `undefined`). Without strictNullChecks a type never rules out null or
+ * undefined, so every field may be missing. Shared by the fluent coverage
+ * check and `match: switch`'s destructure-only fields (reviews of #121).
+ */
+export function fieldMayBeMissing(
+  checker: ts.TypeChecker,
+  prop: ts.Symbol,
+  t: ts.Type,
+  options: ts.CompilerOptions
+): boolean {
+  if (!(options.strictNullChecks ?? options.strict)) return true;
+  const decls = prop.declarations ?? [];
+  if (decls.some(ts.isSetAccessorDeclaration) && !decls.some(ts.isGetAccessorDeclaration)) {
+    return true;
+  }
+  const alwaysSet =
+    decls.length > 0 &&
+    decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
+  if (!alwaysSet && checker.isTypeAssignableTo(checker.getUndefinedType(), t)) return true;
+  return decls.some((d) => declarationMayBeUnset(d, options));
+}
+
+/**
+ * Is `decl` declared without an initializer where nothing checks that it is
+ * assigned? strictPropertyInitialization checks only instance fields named
+ * by an identifier, a private name or a computed key, in a type-checked
+ * file, so we trust exactly those (reviews of #121):
+ * - a JS declaration by JSDoc alone (`/** @type {T} *\/ this.x;`): unset;
+ * - an ambient declaration (a `.d.ts`, under `declare`): trusted, as its type
+ *   is all there is;
+ * - `x!: T` (the author's promise) or an abstract field (the subclass's to
+ *   set): trusted;
+ * - anything in a file that isn't type-checked (JS without checkJs,
+ *   `@ts-nocheck`): unset;
+ * - a `let`/`var` (a namespace or module export read as `N.x`): no
+ *   definite-assignment check reaches it;
+ * - a `declare`, static, or quoted/numeric-name field: never checked;
+ * - any other field: checked under strictPropertyInitialization (a type that
+ *   admits undefined needn't be assigned, which fieldMayBeMissing's type
+ *   rule catches).
+ *
+ * A value typed by an interface (`const v: I = new C()`) is trusted on the
+ * interface's declaration: where C left the field unset, a hand-written
+ * `v.x.y` would crash the same way.
+ */
+function declarationMayBeUnset(decl: ts.Declaration, options: ts.CompilerOptions): boolean {
+  // A JS declaration by JSDoc alone (`/** @type {T} */ this.x;`, an expando
+  // `S.x;`) declares a field nothing assigns there (review of #121).
+  if (ts.isPropertyAccessExpression(decl) || ts.isElementAccessExpression(decl)) {
+    const parent = decl.parent;
+    return !(
+      ts.isBinaryExpression(parent) &&
+      parent.left === decl &&
+      parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    );
+  }
+  const isField = ts.isPropertyDeclaration(decl);
+  if (!ts.isVariableDeclaration(decl) && !isField) return false;
+  if (decl.initializer) return false;
+  // An ambient declaration (`declare ...`, inside `declare namespace`, a
+  // `.d.ts`) has only its type, which is all there is to trust.
+  if (isAmbient(decl)) return false;
+  // `x!: T` is the author's promise that it is set.
+  if (decl.exclamationToken) return false;
+  // Nothing checks assignment in a file that isn't type-checked (JS without
+  // checkJs, `@ts-nocheck`).
+  if (!fileIsChecked(decl.getSourceFile(), options)) return true;
+  if (!isField) return true; // a `let`/`var`: no definite-assignment check reaches `N.x`
+  const has = (kind: ts.SyntaxKind) => decl.modifiers?.some((m) => m.kind === kind) ?? false;
+  if (has(ts.SyntaxKind.DeclareKeyword)) return true;
+  if (has(ts.SyntaxKind.AbstractKeyword)) return false;
+  if (has(ts.SyntaxKind.StaticKeyword)) return true;
+  const checked =
+    ts.isIdentifier(decl.name) ||
+    ts.isPrivateIdentifier(decl.name) ||
+    ts.isComputedPropertyName(decl.name);
+  if (!checked) return true;
+  return !(options.strictPropertyInitialization ?? options.strict);
+}
+
+/**
+ * Is `node` in an ambient context: a `.d.ts`, or under a `declare` modifier
+ * on itself or an enclosing declaration (`declare class`, `declare
+ * namespace`, `declare global`)? A `declare` FIELD in a real class is not
+ * ambient (it is never emitted), so a field's own modifier doesn't count.
+ */
+function isAmbient(node: ts.Node): boolean {
+  if (node.getSourceFile().isDeclarationFile) return true;
+  for (let n: ts.Node | undefined = node; n; n = n.parent) {
+    if (ts.isPropertyDeclaration(n) && n === node) continue;
+    if (ts.isVariableDeclaration(n) || ts.isVariableDeclarationList(n)) continue;
+    if (
+      ts.canHaveModifiers(n) &&
+      ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Is `sf` type-checked? TypeScript's own rule: a `@ts-check`/`@ts-nocheck`
+ * directive decides, otherwise a JS file only under checkJs. The directive is
+ * read from `checkJsDirective`, which the parser sets on every SourceFile
+ * but the public API doesn't declare.
+ */
+function fileIsChecked(sf: ts.SourceFile, options: ts.CompilerOptions): boolean {
+  const directive = (sf as ts.SourceFile & { checkJsDirective?: { enabled: boolean } })
+    .checkJsDirective;
+  if (directive) return directive.enabled;
+  const isJs = /\.(c|m)?jsx?$/i.test(sf.fileName);
+  return !isJs || !!options.checkJs;
+}
+
+/** Primitive type flags: a value of any of these fails `typeof v === "object"`. */
+const PRIMITIVE_FLAGS =
+  ts.TypeFlags.StringLike |
+  ts.TypeFlags.NumberLike |
+  ts.TypeFlags.BigIntLike |
+  ts.TypeFlags.BooleanLike |
+  ts.TypeFlags.ESSymbolLike |
+  ts.TypeFlags.Null |
+  ts.TypeFlags.Undefined |
+  ts.TypeFlags.Void;
+
+/**
+ * Does every value of `member` pass the object test the patterns compile to
+ * (`v != null && (typeof v === "object" || typeof v === "function")`, or
+ * no test where the type guarantees it)? Not when a primitive can have the
+ * type: an intersection with a primitive part (a branded `string & { … }`)
+ * or a type-parameter part (`T & { tag }`), or a type a primitive is
+ * assignable to, directly or through `{}` (primitiveCanInhabit). Decided
+ * through the checker (reviews of #121).
+ */
+function alwaysPlainObject(checker: ts.TypeChecker, member: ts.Type): boolean {
+  if (!(member.flags & ts.TypeFlags.Object) && !member.isIntersection()) return false;
+  if (member.isIntersection() && member.types.some(mayBePrimitivePart)) return false;
+  return !primitiveCanInhabit(checker, member);
+}
+
+/**
+ * Can this part of an intersection be a primitive at run time? A primitive
+ * part (a branded `string & { … }`), a type parameter or other instantiable
+ * part (`T & { tag }`), or a mapped type over one (`Readonly<T> & { tag }`,
+ * `Partial<T> & …`, which have no properties the checker can list) (reviews
+ * of #121).
+ */
+function mayBePrimitivePart(part: ts.Type): boolean {
+  if (part.flags & (PRIMITIVE_FLAGS | ts.TypeFlags.Instantiable)) return true;
+  return (
+    !!(part.flags & ts.TypeFlags.Object) &&
+    !!((part as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) &&
+    part.getProperties().length === 0
+  );
+}
+
+/**
+ * Can a primitive value have type `t`? When a primitive is assignable to it
+ * (`{ length: number }`), or when every property is optional: a weak type
+ * (`{ note?: string }`, `{}`) rejects a string directly but accepts one by
+ * way of `{}` (`const s: {} = "x"; const w: W = s;`). Through the checker.
+ */
+function primitiveCanInhabit(checker: ts.TypeChecker, t: ts.Type): boolean {
+  const primitives = [
+    checker.getStringType(),
+    checker.getNumberType(),
+    checker.getBooleanType(),
+    checker.getBigIntType(),
+    checker.getESSymbolType(),
+  ];
+  if (primitives.some((p) => checker.isTypeAssignableTo(p, t))) return true;
+  // The weak-type case is judged per member: a union's own properties are
+  // only those its members share (none for `Ok | Err`). A type with call or
+  // construct signatures is not weak (as in the checker's own weak-type
+  // check): no primitive is callable, and `() => void` has no properties.
+  return (t.isUnion() ? t.types : [t]).some(
+    (m) =>
+      (!!(m.flags & ts.TypeFlags.Object) || m.isIntersection()) &&
+      m.getCallSignatures().length === 0 &&
+      m.getConstructSignatures().length === 0 &&
+      checker.getPropertiesOfType(m).every((p) => (p.flags & ts.SymbolFlags.Optional) !== 0)
+  );
 }
 
 /** Does the extractor's `has k` / `field = value` test hold for every value of `member`? */
@@ -1534,7 +1811,12 @@ function testHoldsForMember(checker: ts.TypeChecker, def: ExtractorDef, member: 
  * OTHER position with a catch-all (a sound under-approximation for several
  * payload positions), its type read from the extractor's payload typing.
  */
-function payloadsCover(ctx: MacroContext, group: readonly ExtractorPattern[], member: ts.Type) {
+function payloadsCover(
+  ctx: MacroContext,
+  group: readonly ExtractorPattern[],
+  member: ts.Type,
+  objects: boolean
+) {
   if (group.some((p) => p.bindings.every(patternCoversAll))) return true;
   const types = group[0].def.payloadTyping?.(member)?.types;
   if (!types) return false;
@@ -1542,7 +1824,7 @@ function payloadsCover(ctx: MacroContext, group: readonly ExtractorPattern[], me
     const subs = group
       .filter((p) => p.bindings.every((b, j) => j === i || patternCoversAll(b)))
       .map((p) => p.bindings[i]);
-    return subs.length > 0 && patternsCoverType(ctx, t, subs);
+    return subs.length > 0 && patternsCoverType(ctx, t, subs, objects);
   });
 }
 
@@ -2799,16 +3081,28 @@ export function buildCondition(
       const nonRestProps = pattern.properties.filter((p) => !p.isRest);
 
       if (!skipObjectGuard) {
-        // typeof accessor === "object" && accessor !== null
-        parts.push(
+        // accessor != null && (typeof accessor === "object" || typeof accessor === "function")
+        // A function with the pattern's properties (`Object.assign(() => 1,
+        // { kind: "a" })`, a Redux action creator) has the type the
+        // pattern's fields test, so it matches, as in `match: switch` and the
+        // decision tree; coverage can then trust the types (review of #121).
+        const typeIs = (t: string) =>
           f.createBinaryExpression(
             f.createTypeOfExpression(accessor),
             ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createStringLiteral("object")
-          )
-        );
+            f.createStringLiteral(t)
+          );
         parts.push(
           f.createBinaryExpression(accessor, ts.SyntaxKind.ExclamationEqualsToken, f.createNull())
+        );
+        parts.push(
+          f.createParenthesizedExpression(
+            f.createBinaryExpression(
+              typeIs("object"),
+              ts.SyntaxKind.BarBarToken,
+              typeIs("function")
+            )
+          )
         );
       }
 
@@ -3495,12 +3789,17 @@ function generateArmStatements(
  */
 /** @internal shared with match-switch.ts */
 export function isGuaranteedObject(ctx: MacroContext, scrutinee: ts.Expression): boolean {
-  return isGuaranteedObjectType(getScrutineeType(ctx, scrutinee));
+  return isGuaranteedObjectType(ctx.typeChecker, getScrutineeType(ctx, scrutinee));
 }
 
 /** {@link isGuaranteedObject}, for a type (an extractor payload's, in the decision tree). */
-function isGuaranteedObjectType(type: ts.Type | undefined): boolean {
+export function isGuaranteedObjectType(
+  checker: ts.TypeChecker,
+  type: ts.Type | undefined
+): boolean {
   if (!type || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
+  // A string inhabits `{}` and `{ length: number }` (re-review of #121).
+  if (primitiveCanInhabit(checker, type)) return false;
 
   const checkSingleType = (t: ts.Type): boolean => {
     if (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return false;
@@ -3518,7 +3817,11 @@ function isGuaranteedObjectType(type: ts.Type | undefined): boolean {
       return false;
     if (t.flags & ts.TypeFlags.Object) return true;
     if (t.isUnion()) return t.types.every(checkSingleType);
-    if (t.isIntersection()) return t.types.some(checkSingleType);
+    // A branded primitive (`string & { __brand }`) is a primitive at run
+    // time: any primitive part makes the intersection one (review of #121).
+    if (t.isIntersection()) {
+      return !t.types.some(mayBePrimitivePart) && t.types.some(checkSingleType);
+    }
     return false;
   };
   return checkSingleType(type);
@@ -3945,7 +4248,9 @@ function treeLevelCovered(
 ): boolean {
   if (!type) return false;
   try {
-    return patternsCoverType(ctx, type, patterns);
+    // Object patterns don't count here: this drops a test, and an object
+    // pattern's test doesn't narrow (see findMissingCases' `nestedObjects`).
+    return patternsCoverType(ctx, type, patterns, false);
   } catch (e) {
     ctx.reportWarning(
       at,
@@ -3970,7 +4275,7 @@ function emitTreeLevel(
 ): { statements: ts.Statement[]; exits: boolean } {
   const f = ctx.factory;
   const { bind: type, proof } = level;
-  const skipObjectGuard = isGuaranteedObjectType(proof);
+  const skipObjectGuard = isGuaranteedObjectType(ctx.typeChecker, proof);
   const statements: ts.Statement[] = [];
   const covered: PatternInfo[] = [];
   for (const unit of formTreeUnits(arms)) {
@@ -4063,8 +4368,9 @@ function tryGenerateDecisionTree(
   const ref = () => f.createIdentifier(scrutineeName.text);
   const scrutineeType = getScrutineeType(ctx, scrutinee);
   const skipObjectGuard = isGuaranteedObject(ctx, scrutinee);
+  // Drops a test, so nested object patterns don't count (findMissingCases).
   const covers = (patterns: PatternInfo[]) => {
-    const c = findMissingCases(ctx, scrutinee, patterns);
+    const c = findMissingCases(ctx, scrutinee, patterns, false);
     return c.kind === "complete" && !c.unanalysed;
   };
 

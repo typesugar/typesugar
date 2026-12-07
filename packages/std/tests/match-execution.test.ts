@@ -657,6 +657,247 @@ export const f = (r: R<R<number, string>, boolean>) =>
       expect(missing.errors.join("\n")).toMatch(/Non-exhaustive/);
     });
 
+    // neverthrow case study F19: an object pattern inside an extractor
+    // (`Err({ kind: "parse" })`) counted for nothing, so arms covering every
+    // variant of the payload's union still reported TS9226.
+    describe("object patterns inside an extractor (neverthrow F19)", () => {
+      const PE = `${RESULT}
+type PE = { kind: "parse"; input: string } | { kind: "range"; value: number; note?: string };
+type R = Result<number, PE>;
+`;
+      it("Ok(v), Err({ kind: a }), Err({ kind: b, x }) is exhaustive and runs the right arm", () => {
+        const r = exec(`${PE}
+export const f = (r: R) =>
+  match(r).case(Ok(v)).then("ok " + v).case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range " + value);`);
+        expect(r.errors).toEqual([]);
+        const { ok, err } = r.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        const f = r.exports.f as Fn;
+        expect(f(ok(1))).toBe("ok 1");
+        expect(f(err({ kind: "parse", input: "q" }))).toBe("parse");
+        expect(f(err({ kind: "range", value: 9 }))).toBe("range 9");
+      });
+
+      it("the same arms in a match: switch", () => {
+        const r = exec(`import "@typesugar/std/syntax/match";
+${PE}
+export function f(r: R): string {
+  match: switch (r) {
+    case Err({ kind: "parse" }):
+      return "parse";
+    case Err({ kind: "range", value }):
+      return "range " + value;
+    case Ok(v):
+      return "ok " + v;
+  }
+}`);
+        expect(r.errors).toEqual([]);
+        const { ok, err } = r.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        const f = r.exports.f as Fn;
+        expect(f(ok(1))).toBe("ok 1");
+        expect(f(err({ kind: "parse", input: "q" }))).toBe("parse");
+        expect(f(err({ kind: "range", value: 9 }))).toBe("range 9");
+      });
+
+      it("a missing payload variant is still non-exhaustive", () => {
+        const r = transformAndRun(`${PE}
+export const f = (r: R) => match(r).case(Ok(v)).then(1).case(Err({ kind: "parse" })).then(2);`);
+        expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
+      });
+
+      it("a pattern that tests more than the variant covers nothing", () => {
+        const r = transformAndRun(`${PE}
+export const f = (r: R) =>
+  match(r).case(Ok(v)).then(1).case(Err({ kind: "parse" })).then(2).case(Err({ kind: "range", value: 3 })).then(3);`);
+        expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
+      });
+
+      // Reviews of #121. A primitive fails every object test, so an object
+      // pattern doesn't cover a member a primitive can have: a brand, a
+      // type-parameter part, `{ length: number }`, `{}`, a weak type (reached
+      // through `{}`), and a `void` field (any value). Each of these ran the
+      // wrong arm or threw MatchError with no compile error.
+      it("an object pattern doesn't cover a member a primitive can have", () => {
+        const r = transformAndRun(`${RESULT}
+type Brand = string & { readonly __brand: "B" };
+export const a = (r: Result<number, Brand>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
+export const b = (r: Result<number, { length: number }>) => match(r).case(Ok(v)).then(1).case(Err({ length })).then(length);
+export const c = (r: Result<number, {}>) => match(r).case(Ok(v)).then(1).case(Err({})).then(2);
+export function d<T>(r: Result<number, T & { tag: string }>) { return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then(tag); }
+type W = { note?: string };
+export const e = (r: Result<number, W>) => match(r).case(Ok(v)).then(1).case(Err({})).then(2);
+type V = { kind: "a"; v: void } | { kind: "b" };
+export const g = (r: Result<number, V>) => match(r).case(Ok(n)).then(1).case(Err({ kind: "a", v: undefined })).then(2).case(Err({ kind: "b" })).then(3);`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(6);
+      });
+
+      // Round 4 of the #121 review: fields and members whose type doesn't
+      // promise what the generated test checks.
+      it("a field that may be missing, a mapped generic, or no strictNullChecks needs a catch-all", () => {
+        const r = transformAndRun(`${RESULT}
+class C { readonly kind = "c" as const; x: number | undefined; }
+type D = { kind: "d" };
+export const a = (r: Result<number, C | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "c", x })).then("c " + x).case(Err({ kind: "d" })).then("d");
+export function b<T>(r: Result<number, Readonly<T> & { tag: string }>) {
+  return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then("tag " + tag);
+}
+export function p<T>(r: Result<number, Partial<T> & { tag: string }>) {
+  return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then("tag " + tag);
+}`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(3);
+        const loose = transformAndRun(
+          `${RESULT}
+type PE = { kind: "parse" } | { kind: "range"; value: number };
+export const f = (r: Result<number, PE>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range");`,
+          { strict: false }
+        );
+        expect(loose.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+      });
+
+      // Round 5: the generated test checks `"x" in v`. A field whose type
+      // admits undefined may be unset unless it is declared where it is
+      // always set; a class field with no initializer need not be assigned
+      // without strictPropertyInitialization.
+      it("a field that may be unset needs a catch-all; a parameter property doesn't", () => {
+        const r = transformAndRun(`${RESULT}
+class C { readonly kind = "c" as const; x: unknown; }
+class A { readonly kind = "a" as const; x: any; }
+type D = { kind: "d" };
+export const c = (r: Result<number, C | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "c", x })).then("c").case(Err({ kind: "d" })).then("d");
+export const a = (r: Result<number, A | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "a", x })).then("a").case(Err({ kind: "d" })).then("d");`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(2);
+        const p = exec(`${RESULT}
+class P { readonly kind = "p" as const; constructor(readonly cause: unknown) {} }
+type D = { kind: "d" };
+export const f = (r: Result<number, P | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "p", cause })).then("p " + String(cause)).case(Err({ kind: "d" })).then("d");
+export const mkP = (c: unknown) => new P(c);`);
+        expect(p.errors).toEqual([]);
+        const { err } = p.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        expect((p.exports.f as Fn)(err((p.exports.mkP as Fn)(5)))).toBe("p 5");
+        const old = transformCode(
+          `${RESULT}
+class C { readonly kind = "c" as const; x: number; }
+type D = { kind: "d" };
+export const f = (r: Result<number, C | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "c", x })).then("c").case(Err({ kind: "d" })).then("d");`,
+          {
+            fileName: path.resolve(here, "__match_f19_old_fields.ts"),
+            compilerOptions: { strictNullChecks: true, useDefineForClassFields: false },
+          }
+        );
+        const msgs = (old.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
+        expect(msgs.filter((m) => /Non-exhaustive/.test(m))).toHaveLength(1);
+      });
+
+      it("a generic intersection keeps the object guard at the top level", () => {
+        const r = exec(`import { match } from "@typesugar/std";
+export function top<T>(x: T & { tag: string }) {
+  return match(x).case({ tag: "a" }).then("a").else("else");
+}`);
+        expect(r.errors).toEqual([]);
+        expect((r.exports.top as Fn)("brand")).toBe("else");
+        expect((r.exports.top as Fn)({ tag: "a" })).toBe("a");
+      });
+
+      // A function with the pattern's fields has the type they test
+      // (`Object.assign(() => 1, { kind: "parse" })`, a Redux action creator),
+      // so it matches an object pattern in every form: the fluent test is
+      // `v != null && (typeof v === "object" || typeof v === "function")`.
+      it("a function with the pattern's fields matches it", () => {
+        const r = exec(`${RESULT}
+type PE = { kind: "parse" } | { kind: "range"; value: number };
+export const f = (r: Result<number, PE>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range " + value);
+type S = { kind: "a"; v: (() => void) | null } | { kind: "b"; q: string };
+export const g = (s: S) =>
+  match(s).case({ kind: "a", v: null }).then("null").case({ kind: "a", v: { name } }).then("a " + name).case({ kind: "b", q }).then("b " + q);
+export const h = (r: Result<number, Function>) => match(r).case(Ok(v)).then("ok").case(Err({ name })).then("named " + name);`);
+        expect(r.errors).toEqual([]);
+        const { err } = r.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        const tagged = Object.assign(() => 1, { kind: "parse" });
+        expect((r.exports.f as Fn)(err(tagged))).toBe("parse");
+        expect((r.exports.f as Fn)(err({ kind: "range", value: 2 }))).toBe("range 2");
+        expect((r.exports.g as Fn)({ kind: "a", v: function named() {} })).toBe("a named");
+        expect((r.exports.g as Fn)({ kind: "b", q: "x" })).toBe("b x");
+        expect((r.exports.h as Fn)(err(function foo() {}))).toBe("named foo");
+      });
+
+      it("the decision tree keeps a test after nested object arms (strictOutput)", () => {
+        const out = transformCode(
+          `${RESULT}
+type N = { kind: "p" } | { kind: "q"; v: number };
+type S = Result<Result<number, string>, string> | { kind: "x"; n: N };
+export const f = (s: S) =>
+  match(s).case(Ok(Ok(v))).then("oo " + v).case(Ok(Err(e))).then("oe " + e).case(Err(e)).then("e " + e)
+    .case({ kind: "x", n: { kind: "p" } }).then("p").case({ kind: "x", n: { kind: "q", v } }).then("v " + v);`,
+          {
+            fileName: path.resolve(here, "__match_f19_tree_strict.ts"),
+            strictOutput: true,
+            // Nested object patterns count only under strictNullChecks.
+            compilerOptions: { strict: true },
+          }
+        );
+        const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
+        expect(msgs).toEqual([]);
+      });
+
+      it("a covering arm after nested object tests keeps its test (strictOutput)", () => {
+        const out = transformCode(
+          `import { match } from "@typesugar/std";
+type S = { kind: "a"; n: { m: number } | null } | { kind: "b"; q: string };
+export const f = (s: S) =>
+  match(s).case({ kind: "a", n: null }).then("an").case({ kind: "a", n: { m } }).then("m " + m).case({ kind: "b", q }).then(q);
+type T = { kind: "a"; n: 1 | 2 } | { kind: "b"; q: string };
+export const g = (t: T) =>
+  match(t).case({ kind: "a", n: 1 }).then("1").case({ kind: "a", n: 2 }).then("2").case({ kind: "b", q }).then(q);`,
+          {
+            fileName: path.resolve(here, "__match_f19_strict.ts"),
+            strictOutput: true,
+            // Nested object patterns count only under strictNullChecks.
+            compilerOptions: { strict: true },
+          }
+        );
+        const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
+        expect(msgs).toEqual([]);
+      });
+
+      it("binding an optional field covers nothing (the field may be absent)", () => {
+        const r = transformAndRun(`${PE}
+export const f = (r: R) =>
+  match(r).case(Ok(v)).then(1).case(Err({ kind: "parse" })).then(2).case(Err({ kind: "range", note })).then(3);`);
+        expect(r.errors.join("\n")).toMatch(/TS9226|Non-exhaustive/);
+      });
+    });
+
+    // Review of #121 (pre-existing): an intersection with a primitive part
+    // (a branded string) was taken for a guaranteed object, so the object
+    // guard was dropped and `"x" in _s` threw on a string.
+    it("a branded primitive in the scrutinee keeps the object guard", () => {
+      const r = exec(`import { match } from "@typesugar/std";
+type Id = string & { readonly __brand: "Id" };
+export const f = (s: Id | { x: number }) => match(s).case({ x }).then("x " + x).else("other");`);
+      expect(r.errors).toEqual([]);
+      const f = r.exports.f as Fn;
+      expect(f("abc")).toBe("other");
+      expect(f({ x: 1 })).toBe("x 1");
+    });
+
+    // Re-review of #121 (pre-existing): a string inhabits `{}` and
+    // `{ length: number }`, so those aren't guaranteed objects either.
+    it("a structural type a primitive inhabits keeps the object guard", () => {
+      const r = exec(`import { match } from "@typesugar/std";
+export const f = (s: { length: number }) => match(s).case({ length: 0 }).then("empty").else("other");
+export const g = (s: {}) => match(s).case({ x: 1 }).then("x").else("other");`);
+      expect(r.errors).toEqual([]);
+      expect((r.exports.f as Fn)("")).toBe("other");
+      expect((r.exports.f as Fn)([])).toBe("empty");
+      expect((r.exports.g as Fn)("abc")).toBe("other");
+    });
+
     it("missing a nested arm is still non-exhaustive", () => {
       const r = transformAndRun(`${RESULT}
 export const f = (r: RR) => match(r).case(Ok(Ok(v))).then(v).case(Err(e)).then(0);`);

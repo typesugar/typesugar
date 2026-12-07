@@ -81,6 +81,8 @@ import {
   getScrutineeAnalysis,
   getScrutineeType,
   isGuaranteedObject,
+  isGuaranteedObjectType,
+  fieldMayBeMissing,
   literalCheck,
   nullishKeyOfType,
   reportMissingCases,
@@ -550,8 +552,11 @@ function isExactArray(p: PatternInfo & { kind: "array" }): boolean {
 
 /**
  * Does a sub-pattern test the value (PEP-065 D1-a)? A literal, a regex, a
- * type test or an extractor does; an object or array shape only through a
- * part that does, or an exact length (`[x, y, ...[]]`). Anything else
+ * type test or an extractor does, and so does an object shape: it tests that
+ * the value is an object (or a function), as the fluent form does, so
+ * `Err({ kind })` doesn't match a string error and `{ a: { b } }` doesn't
+ * destructure a null `a` (review of #121). An array shape tests only through
+ * a part that does, or an exact length (`[x, y, ...[]]`). Anything else
  * destructures.
  */
 function needsTest(p: PatternInfo): boolean {
@@ -562,7 +567,7 @@ function needsTest(p: PatternInfo): boolean {
     case "extractor":
       return true;
     case "object":
-      return p.properties.some((prop) => !prop.isRest && needsTest(prop.pattern));
+      return true;
     case "array":
       return isExactArray(p) || p.elements.some((el) => !el.isRest && needsTest(el.pattern));
     default:
@@ -598,6 +603,51 @@ function prune(p: PatternInfo): PatternInfo {
     default:
       return p;
   }
+}
+
+/**
+ * Can the object pattern on `prop` (a top-level case's field) destructure
+ * without testing that the field is an object? When it only binds names, and
+ * every scrutinee member the case's literal fields can select (a member
+ * without a literal field stays in) has the field, required and always set
+ * (fieldMayBeMissing), with a type that is always an object
+ * (isGuaranteedObjectType, the fluent form's rule for dropping its guard).
+ * Through the checker.
+ */
+function objectFieldGuaranteed(
+  ctx: MacroContext,
+  scrutineeType: ts.Type | undefined,
+  literalProps: readonly { key: string; pattern: PatternInfo }[],
+  prop: { key: string; pattern: PatternInfo }
+): boolean {
+  const p = prop.pattern;
+  if (p.kind !== "object" || !scrutineeType) return false;
+  if (p.properties.some((q) => !q.isRest && needsTest(q.pattern))) return false;
+  const checker = ctx.typeChecker;
+  const options = ctx.program.getCompilerOptions();
+  const members = (scrutineeType.isUnion() ? scrutineeType.types : [scrutineeType]).filter(
+    (m) => !(m.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void))
+  );
+  const selected = members.filter((m) =>
+    literalProps.every((lit) => {
+      const lp = checker.getPropertyOfType(m, lit.key);
+      // A member without the literal field may still have it at run time
+      // (an index signature, extra properties): it stays selected (review
+      // of #121).
+      if (!lp) return true;
+      const have = getLiteralValueFromType(checker.getTypeOfSymbol(lp));
+      return have === undefined || have === getPatternLiteralKey(lit.pattern);
+    })
+  );
+  return (
+    selected.length > 0 &&
+    selected.every((m) => {
+      const fp = checker.getPropertyOfType(m, prop.key);
+      if (!fp || fp.flags & ts.SymbolFlags.Optional) return false;
+      const t = checker.getTypeOfSymbol(fp);
+      return isGuaranteedObjectType(checker, t) && !fieldMayBeMissing(checker, fp, t, options);
+    })
+  );
 }
 
 /** `base?.key` (or `base?.["key"]`): a nested read in a test, which must not throw. */
@@ -678,13 +728,35 @@ function switchTests(
       }
       return undefined;
     }
-    case "object":
+    case "object": {
+      // The same object test as the fluent form and the top-level case.
+      const value = base();
+      const typeIs = (t: string) =>
+        f.createBinaryExpression(
+          f.createTypeOfExpression(base()),
+          ts.SyntaxKind.EqualsEqualsEqualsToken,
+          f.createStringLiteral(t)
+        );
+      out.push(
+        f.createBinaryExpression(
+          f.createBinaryExpression(value, ts.SyntaxKind.ExclamationEqualsToken, f.createNull()),
+          ts.SyntaxKind.AmpersandAmpersandToken,
+          f.createParenthesizedExpression(
+            f.createBinaryExpression(
+              typeIs("object"),
+              ts.SyntaxKind.BarBarToken,
+              typeIs("function")
+            )
+          )
+        )
+      );
       for (const prop of p.properties) {
         if (prop.isRest || !needsTest(prop.pattern)) continue;
         const problem = switchTests(f, prop.pattern, () => chainField(f, base(), prop.key), out);
         if (problem) return problem;
       }
       return undefined;
+    }
     case "array": {
       const plain = p.elements.filter((el) => !el.isRest);
       if (isExactArray(p)) {
@@ -803,6 +875,15 @@ function analyzeCase(
   const node = clause.expression;
 
   if (pattern.kind === "object") {
+    const literalProps = pattern.properties.filter(
+      (prop) => !prop.isRest && prop.pattern.kind === "literal"
+    );
+    // A nested object pattern tests that its value is an object, unless the
+    // type guarantees one: then it only destructures, as in the fluent form.
+    const tests = (prop: (typeof pattern.properties)[number]): boolean =>
+      !prop.isRest &&
+      needsTest(prop.pattern) &&
+      !objectFieldGuaranteed(ctx, scrutineeType, literalProps, prop);
     const literals: { key: string; node: ts.Expression }[] = [];
     const bindingProps: typeof pattern.properties = [];
     // Properties whose pattern tests below the top level (PEP-065 D1-a):
@@ -813,7 +894,7 @@ function analyzeCase(
         literals.push({ key: prop.key, node: prop.pattern.node });
         continue;
       }
-      if (!prop.isRest && needsTest(prop.pattern)) {
+      if (tests(prop)) {
         const problem = nestedProblem(prop.pattern);
         if (problem) {
           ctx.reportError(node, problem);
@@ -868,13 +949,24 @@ function analyzeCase(
     const test = (s: () => ts.Expression, guardNullish: boolean): ts.Expression => {
       const parts: ts.Expression[] = [];
       if (guardNullish && literals.length === 0) {
-        parts.push(
+        // The same object test as the fluent form (match.ts buildCondition),
+        // which the coverage check assumes: a function with the pattern's
+        // fields matches it (review of #121).
+        const typeIs = (t: string) =>
           f.createBinaryExpression(
             f.createTypeOfExpression(s()),
             ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createStringLiteral("object")
-          ),
-          f.createBinaryExpression(s(), ts.SyntaxKind.ExclamationEqualsEqualsToken, f.createNull())
+            f.createStringLiteral(t)
+          );
+        parts.push(
+          f.createBinaryExpression(s(), ts.SyntaxKind.ExclamationEqualsToken, f.createNull()),
+          f.createParenthesizedExpression(
+            f.createBinaryExpression(
+              typeIs("object"),
+              ts.SyntaxKind.BarBarToken,
+              typeIs("function")
+            )
+          )
         );
       } else if (guardNullish) {
         parts.push(
@@ -906,7 +998,7 @@ function analyzeCase(
       coverage: {
         kind: "object",
         properties: pattern.properties.flatMap((p) =>
-          !p.isRest && needsTest(p.pattern) ? [{ ...p, pattern: prune(p.pattern) }] : []
+          tests(p) ? [{ ...p, pattern: prune(p.pattern) }] : []
         ),
         hasRest: pattern.hasRest,
       },
