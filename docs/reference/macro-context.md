@@ -385,6 +385,29 @@ Report a catalogued diagnostic (a `TS9xxx` code with notes and help text) instea
 of a plain `reportError` string. `ctx.getDiagnostics()` returns everything reported
 so far in this context.
 
+## File Dependencies
+
+### addDependency
+
+```typescript
+ctx.addDependency(absolutePath: string): void
+```
+
+Record that the expansion read a file other than TypeScript source, such as a schema
+or a data file. The host then re-expands the calling file when that file changes or
+is created: the transform cache checks its content, the bundler plugin adds it to the
+watch list, `typesugar watch` polls it, and the language service checks its
+modification time and size. Record the path before reading, so a file that doesn't
+exist yet is tracked too. TypeScript files the source imports are tracked already.
+
+```typescript
+const absolutePath = path.resolve(path.dirname(ctx.sourceFile.fileName), relativePath);
+ctx.addDependency(absolutePath);
+const text = fs.readFileSync(absolutePath, "utf8");
+```
+
+`includeStr`, `includeBytes`, `includeJson`, `includeText` and comptime's `fs.readFileSync` call it for you.
+
 ## Example Usage
 
 ```typescript

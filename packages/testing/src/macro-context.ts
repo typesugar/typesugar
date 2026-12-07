@@ -20,6 +20,9 @@ export interface TestMacroContext extends MacroContext {
   /** Collected warnings during expansion */
   warnings: string[];
 
+  /** Files the macro reported reading (`ctx.addDependency`) */
+  dependencies: string[];
+
   /**
    * Import declarations that `ensureImport` / aliased `safeRef` calls have
    * requested so far (what the real transformer would add to the file).
@@ -37,6 +40,7 @@ export function createMacroTestContext(source: string): TestMacroContext {
 
   const errors: string[] = [];
   const warnings: string[] = [];
+  const dependencies: string[] = [];
   const diagnostics: MacroDiagnostic[] = [];
 
   let uniqueIdCounter = 0;
@@ -55,6 +59,7 @@ export function createMacroTestContext(source: string): TestMacroContext {
     hygiene,
     errors,
     warnings,
+    dependencies,
 
     // Node creation utilities
     createIdentifier(name: string): ts.Identifier {
@@ -158,6 +163,10 @@ export function createMacroTestContext(source: string): TestMacroContext {
 
     getDiagnostics(): MacroDiagnostic[] {
       return [...diagnostics];
+    },
+
+    addDependency(absolutePath: string): void {
+      dependencies.push(absolutePath);
     },
 
     // Compile-time evaluation

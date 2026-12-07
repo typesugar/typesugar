@@ -36,8 +36,9 @@ import { TS9205, TS9212, TS9213 } from "@typesugar/core";
 // =============================================================================
 
 /**
- * Set of file paths that macros have read during the current compilation.
- * Used by watch mode and incremental builds to know when to re-expand.
+ * Every file the include macros have read in this process, kept for callers
+ * of `getFileDependencies()`. Hosts don't read it: re-expansion uses the
+ * per-transform record that `ctx.addDependency` feeds (PEP-067 Wave 1).
  */
 const fileDependencies = new Set<string>();
 
@@ -51,9 +52,14 @@ export function clearFileDependencies(): void {
   fileDependencies.clear();
 }
 
-/** Record a file dependency */
-function recordDependency(absolutePath: string): void {
+/**
+ * Record a file dependency: in the module-wide set above, and for the
+ * transform in progress, so the host re-expands this call when the file
+ * changes (PEP-067 Wave 1).
+ */
+function recordDependency(ctx: MacroContext, absolutePath: string): void {
   fileDependencies.add(absolutePath);
+  ctx.addDependency(absolutePath);
 }
 
 // =============================================================================
@@ -183,7 +189,7 @@ export const includeStrMacro = defineExpressionMacro({
     if (!relativePath) return callExpr;
 
     const absolutePath = resolveRelativePath(ctx, relativePath);
-    recordDependency(absolutePath);
+    recordDependency(ctx, absolutePath);
 
     try {
       const contents = fs.readFileSync(absolutePath, "utf-8");
@@ -225,7 +231,7 @@ export const includeBytesMacro = defineExpressionMacro({
     if (!relativePath) return callExpr;
 
     const absolutePath = resolveRelativePath(ctx, relativePath);
-    recordDependency(absolutePath);
+    recordDependency(ctx, absolutePath);
 
     try {
       const buffer = fs.readFileSync(absolutePath);
@@ -277,7 +283,7 @@ export const includeJsonMacro = defineExpressionMacro({
     if (!relativePath) return callExpr;
 
     const absolutePath = resolveRelativePath(ctx, relativePath);
-    recordDependency(absolutePath);
+    recordDependency(ctx, absolutePath);
 
     try {
       const contents = fs.readFileSync(absolutePath, "utf-8");
