@@ -135,13 +135,26 @@ export function resolveTypeclassNameAt(
 }
 
 /**
- * Whether every declaration of `symbol` is in a default lib file
- * (`lib.dom.d.ts`, `lib.es5.d.ts`, …, which carry `no-default-lib`): a global
- * a name in scope falls through to, never a typeclass.
+ * Whether every declaration of `symbol` is in a default lib file: a global a
+ * name in scope falls through to, never a typeclass.
  */
 export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
   const decls = symbol.declarations;
-  return !!decls?.length && decls.every((d) => d.getSourceFile().hasNoDefaultLib);
+  return !!decls?.length && decls.every((d) => isDefaultLibFile(d.getSourceFile()));
+}
+
+/**
+ * A TypeScript lib file (`lib.dom.d.ts`, `lib.es5.d.ts`, …). TypeScript 5
+ * marks them `no-default-lib`; TypeScript 6 dropped that directive, so a lib
+ * file is also recognised as what it is: a global declaration script (no
+ * imports or exports) named `lib.<name>.d.ts`. The program isn't at hand
+ * here (`program.isSourceFileDefaultLibrary` only knows the root lib file
+ * anyway), and in the playground there is no lib directory to compare with.
+ */
+function isDefaultLibFile(sf: ts.SourceFile): boolean {
+  if (sf.hasNoDefaultLib) return true;
+  if (!sf.isDeclarationFile || ts.isExternalModule(sf)) return false;
+  return /(?:^|[\\/])lib(?:\.[\w-]+)*\.d\.ts$/.test(sf.fileName);
 }
 
 /**
