@@ -755,6 +755,44 @@ export const f = (r: Result<number, PE>) =>
         expect(loose.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
       });
 
+      // Round 5: the generated test checks `"x" in v`. A field whose type
+      // admits undefined may be unset unless it is declared where it is
+      // always set; a class field with no initializer is not created
+      // without useDefineForClassFields.
+      it("a field that may be unset needs a catch-all; a parameter property doesn't", () => {
+        const r = transformAndRun(`${RESULT}
+class C { readonly kind = "c" as const; x: unknown; }
+class A { readonly kind = "a" as const; x: any; }
+type D = { kind: "d" };
+export const c = (r: Result<number, C | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "c", x })).then("c").case(Err({ kind: "d" })).then("d");
+export const a = (r: Result<number, A | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "a", x })).then("a").case(Err({ kind: "d" })).then("d");`);
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(2);
+        const p = exec(`${RESULT}
+class P { readonly kind = "p" as const; constructor(readonly cause: unknown) {} }
+type D = { kind: "d" };
+export const f = (r: Result<number, P | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "p", cause })).then("p " + String(cause)).case(Err({ kind: "d" })).then("d");
+export const mkP = (c: unknown) => new P(c);`);
+        expect(p.errors).toEqual([]);
+        const { err } = p.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        expect((p.exports.f as Fn)(err((p.exports.mkP as Fn)(5)))).toBe("p 5");
+        const old = transformCode(
+          `${RESULT}
+class C { readonly kind = "c" as const; x: number; }
+type D = { kind: "d" };
+export const f = (r: Result<number, C | D>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "c", x })).then("c").case(Err({ kind: "d" })).then("d");`,
+          {
+            fileName: path.resolve(here, "__match_f19_old_fields.ts"),
+            compilerOptions: { strictNullChecks: true, useDefineForClassFields: false },
+          }
+        );
+        const msgs = (old.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
+        expect(msgs.filter((m) => /Non-exhaustive/.test(m))).toHaveLength(1);
+      });
+
       it("a generic intersection keeps the object guard at the top level", () => {
         const r = exec(`import { match } from "@typesugar/std";
 export function top<T>(x: T & { tag: string }) {

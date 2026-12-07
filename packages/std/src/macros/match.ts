@@ -1564,13 +1564,19 @@ function objectPatternsCoverMember(
     const prop = checker.getPropertyOfType(member, key);
     if (!prop || prop.flags & ts.SymbolFlags.Optional) return undefined;
     const t = checker.getTypeOfSymbol(prop);
-    // A required field typed `T | undefined` may be missing at run time (a
-    // class field with no initializer, without useDefineForClassFields), and
-    // the generated test checks `"k" in v`: count it as optional (review of
-    // #121).
-    if ((t.isUnion() ? t.types : [t]).some((m) => m.flags & ts.TypeFlags.Undefined)) {
-      return undefined;
-    }
+    // The generated test checks `"k" in v`, so a field that may be missing
+    // at run time counts as optional (reviews of #121): one whose type admits
+    // `undefined` (`T | undefined`, `unknown`, `any`, `void`; a class
+    // implementing the type may leave it unset) unless it is declared where
+    // it is always set, or a class field with no initializer that isn't
+    // defined on construction.
+    const decls = prop.declarations ?? [];
+    // A parameter property or an initialized field is always on the instance.
+    const alwaysSet =
+      decls.length > 0 &&
+      decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
+    if (!alwaysSet && checker.isTypeAssignableTo(checker.getUndefinedType(), t)) return undefined;
+    if (decls.some((d) => classFieldMayBeMissing(d, options))) return undefined;
     return t;
   };
   // A field "holds" for this member when its pattern matches every value of
@@ -1595,6 +1601,19 @@ function objectPatternsCoverMember(
     if (subs.length > 0 && patternsCoverType(ctx, fieldType(key), subs, true)) return true;
   }
   return false;
+}
+
+/**
+ * Is `decl` a class field that an instance may not have? One with no
+ * initializer is created only under `useDefineForClassFields` (the default
+ * from ES2022), and a `declare` field never is.
+ */
+function classFieldMayBeMissing(decl: ts.Declaration, options: ts.CompilerOptions): boolean {
+  if (!ts.isPropertyDeclaration(decl) || decl.initializer) return false;
+  if (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
+  const target = options.target ?? ts.ScriptTarget.ES5;
+  const defines = options.useDefineForClassFields ?? target >= ts.ScriptTarget.ES2022;
+  return !defines;
 }
 
 /** Primitive type flags: a value of any of these fails `typeof v === "object"`. */
@@ -3672,7 +3691,7 @@ export function isGuaranteedObject(ctx: MacroContext, scrutinee: ts.Expression):
 }
 
 /** {@link isGuaranteedObject}, for a type (an extractor payload's, in the decision tree). */
-function isGuaranteedObjectType(checker: ts.TypeChecker, type: ts.Type | undefined): boolean {
+export function isGuaranteedObjectType(checker: ts.TypeChecker, type: ts.Type | undefined): boolean {
   if (!type || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
   // A string inhabits `{}` and `{ length: number }` (re-review of #121).
   if (primitiveCanInhabit(checker, type)) return false;

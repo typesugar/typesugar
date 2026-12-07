@@ -938,6 +938,60 @@ export function f(u: U): string {
     expect(f(null)).toBe("null");
   });
 
+  // Review of #121, round 5: a nested object pattern tests that the value
+  // is an object, as in the fluent form, so it neither binds a string's
+  // fields nor destructures null.
+  it("a nested object pattern only matches an object", () => {
+    const R = `class Ok<T, E> { constructor(readonly value: T) {} }
+class Err<T, E> { constructor(readonly error: E) {} }
+type Result<T, E> = Ok<T, E> | Err<T, E>;
+/** @impl Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+ *  @destructure has value -> value */
+const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
+/** @impl Destructure<typeof Err, Result<unknown, unknown>, unknown>
+ *  @destructure has error -> error */
+const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
+export const err = (e: unknown) => new Err(e);
+`;
+    const r = transformAndRun(`${ACTIVATE}${R}
+export function f(r: Result<number, string | { kind: string }>): string {
+  match: switch (r) {
+    case Ok(v):
+      return "ok " + v;
+    case Err({ kind }):
+      return "obj " + kind;
+    case Err(s):
+      return "str " + String(s);
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (x: unknown) => string;
+    const err = r.exports.err as (e: unknown) => unknown;
+    expect(f(err("x"))).toBe("str x");
+    expect(f(err({ kind: "k" }))).toBe("obj k");
+    const missing = transformAndRun(`${ACTIVATE}${R}
+export function g(r: Result<number, string | { kind: "k" }>): string {
+  match: switch (r) {
+    case Ok(v):
+      return "ok";
+    case Err({ kind }):
+      return "obj " + kind;
+  }
+}
+type S = { kind: "a"; a: { b: number } | null } | { kind: "z" };
+export function h(s: S): string {
+  match: switch (s) {
+    case { kind: "a", a: { b } }:
+      return "b " + b;
+    case { kind: "z" }:
+      return "z";
+  }
+}
+`);
+    expect(missing.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(2);
+  });
+
   // neverthrow case study F19 (the reverse nesting): Some/None inside a
   // field cover the field's type, so no default is needed.
   it("Some/None inside a field cover it, in both forms", () => {
