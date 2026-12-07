@@ -162,29 +162,32 @@ describe("buildImplicitScopeFromDecl", () => {
     );
     const fn = findFunctionDecl(sf)!;
     const scope = buildImplicitScopeFromDecl(fn);
-    expect(scope.available.size).toBe(2);
-    expect(scope.available.get("Show<A>")).toBe("S");
-    expect(scope.available.get("Eq<A>")).toBe("E");
+    expect(
+      scope.entries.map((e) => [e.typeclass.name, e.typeText, e.name, e.typeclass.symbol])
+    ).toEqual([
+      ["Show", "A", "S", undefined],
+      ["Eq", "A", "E", undefined],
+    ]);
   });
 
   it("ignores non-implicit params", () => {
     const sf = parseSource(`function f(a: number, b: string = "default") {}`);
     const fn = findFunctionDecl(sf)!;
     const scope = buildImplicitScopeFromDecl(fn);
-    expect(scope.available.size).toBe(0);
+    expect(scope.entries).toHaveLength(0);
   });
 
   it("ignores params without type reference", () => {
     const sf = parseSource(`function f(a = implicit()) {}`);
     const fn = findFunctionDecl(sf)!;
     const scope = buildImplicitScopeFromDecl(fn);
-    expect(scope.available.size).toBe(0);
+    expect(scope.entries).toHaveLength(0);
   });
 
   it("ignores type references without type arguments", () => {
     const sf = parseSource(`function f(S: Show = implicit()) {}`);
     const fn = findFunctionDecl(sf)!;
     const scope = buildImplicitScopeFromDecl(fn);
-    expect(scope.available.size).toBe(0);
+    expect(scope.entries).toHaveLength(0);
   });
 });

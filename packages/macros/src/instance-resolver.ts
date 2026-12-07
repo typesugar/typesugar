@@ -25,6 +25,27 @@ import type { MacroContext } from "@typesugar/core";
 import { getOrCreateWeak, isSyntheticNode } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
+  followTypeclassSymbol,
+  isSameTypeclass,
+  typeclassKeyName,
+  typeclassRefOf,
+  type TypeclassArg,
+  type TypeclassRef,
+} from "./typeclass-identity.js";
+
+export {
+  followTypeclassSymbol,
+  resolveTypeclassSymbol,
+  resolveTypeclassNameAt,
+  typeclassKeyName,
+  typeclassRefOf,
+  typeclassRefFromTypeName,
+  isSameTypeclass,
+  sameTypeclassRef,
+  type TypeclassArg,
+  type TypeclassRef,
+} from "./typeclass-identity.js";
+import {
   InstanceScanner,
   instanceScanner as defaultScanner,
   type ScannedInstance,
@@ -311,12 +332,14 @@ export function isDefaultInstantiation(
  */
 export function resolveInstance(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassArg,
   forType: ts.Type,
   scanner: InstanceScanner = defaultScanner,
   excludeLocal?: string,
   useSite?: ts.Node
 ): ResolutionResult {
+  const ref = typeclassRefOf(tc);
+  const tcName = ref.name;
   const typeChecker = ctx.typeChecker;
 
   // An enum, or a member of one (`Color.Green`, a `c: Color` narrowed to
@@ -329,7 +352,7 @@ export function resolveInstance(
   // primitive's.
   const enumType = enumTypeOf(typeChecker, forType);
   if (enumType) {
-    const own = resolveInStages(ctx, tcName, enumType, scanner, excludeLocal, true, useSite);
+    const own = resolveInStages(ctx, ref, enumType, scanner, excludeLocal, true, useSite);
     if (own) return own;
   }
   // The same holds for any named type: an instance declared for the type
@@ -347,10 +370,10 @@ export function resolveInstance(
     own &&
     !(own.flags & (ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral))
   ) {
-    const exact = resolveInStages(ctx, tcName, forType, scanner, excludeLocal, true, useSite);
+    const exact = resolveInStages(ctx, ref, forType, scanner, excludeLocal, true, useSite);
     if (exact) return exact;
   }
-  return resolveInStages(ctx, tcName, forType, scanner, excludeLocal, false, useSite);
+  return resolveInStages(ctx, ref, forType, scanner, excludeLocal, false, useSite);
 }
 
 /**
@@ -362,15 +385,17 @@ export function resolveInstance(
  */
 export function resolveOperatorInstance(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassArg,
   forType: ts.Type,
   useSite: ts.Node
 ): ResolutionResult {
+  const ref = typeclassRefOf(tc);
+  const tcName = ref.name;
   if (forType.flags & ts.TypeFlags.TypeParameter) {
-    const dict = resolveDictionaryInScope(ctx, tcName, forType, useSite);
+    const dict = resolveDictionaryInScope(ctx, ref, forType, useSite);
     if (dict) return dict;
   }
-  return resolveInstance(ctx, tcName, forType, undefined, undefined, useSite);
+  return resolveInstance(ctx, ref, forType, undefined, undefined, useSite);
 }
 
 /**
@@ -407,7 +432,7 @@ function scopeNodeOf(node: ts.Node): ts.Node {
  * whose type is `TC<typeParam>` (`c: Calc<A>`, an enclosing function's
  * `calculator: Calc<A>`, `const { calculator } = holder`, or through an alias
  * `type MyCalc<T> = Calc<T>`). The typeclass by identity
- * ({@link followTypeclassSymbol}), keyed by name like every instance; the
+ * ({@link followTypeclassSymbol}, compared as {@link isSameTypeclass}); the
  * type argument by identity (the same type parameter).
  *
  * Visibility is the checker's (`getSymbolsInScope`), so a binding an inner
@@ -419,10 +444,12 @@ function scopeNodeOf(node: ts.Node): ts.Node {
  */
 export function resolveDictionaryInScope(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassArg,
   typeParam: ts.Type,
   useSite: ts.Node
 ): ResolutionResult {
+  const ref = typeclassRefOf(tc);
+  const tcName = ref.name;
   if (isSyntheticNode(useSite)) return undefined;
   const checker = ctx.typeChecker;
   const sourceFile = useSite.getSourceFile();
@@ -459,12 +486,7 @@ export function resolveDictionaryInScope(
     }
     if (!ts.isParameter(whole) && whole.getEnd() > start) continue;
     if (
-      isDictionaryType(
-        checker,
-        checker.getTypeOfSymbolAtLocation(symbol, useSite),
-        tcName,
-        typeParam
-      )
+      isDictionaryType(checker, checker.getTypeOfSymbolAtLocation(symbol, useSite), ref, typeParam)
     ) {
       found.push({ symbol, decl });
     }
@@ -499,12 +521,19 @@ export function resolveDictionaryInScope(
 function isDictionaryType(
   checker: ts.TypeChecker,
   t: ts.Type,
-  tcName: string,
+  ref: TypeclassRef,
   typeParam: ts.Type
 ): boolean {
   const typeclassOf = (start: ts.Symbol | undefined): ts.Symbol | undefined => {
     const tc = followTypeclassSymbol(checker, start);
-    return tc && typeclassKeyName(checker, start, tc) === tcName ? tc : undefined;
+    if (!tc) return undefined;
+    // By identity when the caller knows the typeclass's declaration.
+    return isSameTypeclass(
+      { typeclassName: typeclassKeyName(checker, start, tc), typeclass: tc },
+      ref
+    )
+      ? tc
+      : undefined;
   };
   if (
     t.flags & ts.TypeFlags.Object &&
@@ -552,7 +581,7 @@ function aliasArgumentForTypeclass(
 
 function resolveInStages(
   ctx: MacroContext,
-  tcName: string,
+  ref: TypeclassRef,
   forType: ts.Type,
   scanner: InstanceScanner,
   excludeLocal: string | undefined,
@@ -564,7 +593,7 @@ function resolveInStages(
   // Stage 1: Local scope
   const localResult = resolveFromLocalScope(
     ctx,
-    tcName,
+    ref,
     forType,
     forTypeString,
     scanner,
@@ -575,7 +604,7 @@ function resolveInStages(
   if (localResult) return localResult;
 
   // Stage 2 & 3: Imports (explicit and module-level)
-  return resolveFromImports(ctx, tcName, forType, forTypeString, scanner, identityOnly);
+  return resolveFromImports(ctx, ref, forType, forTypeString, scanner, identityOnly);
 }
 
 /**
@@ -643,7 +672,7 @@ function dropFailedDerivations(
 
 function resolveFromLocalScope(
   ctx: MacroContext,
-  tcName: string,
+  ref: TypeclassRef,
   forType: ts.Type,
   forTypeString: string,
   scanner: InstanceScanner,
@@ -679,9 +708,11 @@ function resolveFromLocalScope(
         .scanLocalDeriveCompanions(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
         .filter(
           (inst) =>
-            inst.typeclassName === tcName &&
+            isSameTypeclass(inst, ref) &&
             !synthesized.some(
-              (s) => s.typeclassName === inst.typeclassName && s.exportName === inst.exportName
+              (s) =>
+                s.exportName === inst.exportName &&
+                isSameTypeclass(s, { name: inst.typeclassName, symbol: inst.typeclass })
             ) &&
             (!inst.origin ||
               companionAssignedBefore(useSite, inst.origin, typeChecker, scanWarnings(ctx)))
@@ -694,7 +725,7 @@ function resolveFromLocalScope(
   const matches = filterMatches(
     typeChecker,
     candidates,
-    tcName,
+    ref,
     forType,
     forTypeString,
     sourceFile.fileName,
@@ -704,7 +735,7 @@ function resolveFromLocalScope(
     identityOnly
   );
 
-  return pickResult(matches, tcName, forType);
+  return pickResult(matches, ref.name, forType);
 }
 
 /**
@@ -1147,7 +1178,7 @@ function isStaticModifier(m: ts.ModifierLike): boolean {
 
 function resolveFromImports(
   ctx: MacroContext,
-  tcName: string,
+  ref: TypeclassRef,
   forType: ts.Type,
   forTypeString: string,
   scanner: InstanceScanner,
@@ -1181,7 +1212,7 @@ function resolveFromImports(
     const allMatches = filterMatches(
       typeChecker,
       scanned,
-      tcName,
+      ref,
       forType,
       forTypeString,
       entry.resolvedPath,
@@ -1211,95 +1242,16 @@ function resolveFromImports(
   }
 
   // Stage 2 result
-  const explicitResult = pickResult(explicitMatches, tcName, forType);
+  const explicitResult = pickResult(explicitMatches, ref.name, forType);
   if (explicitResult) return explicitResult;
 
   // Stage 3 result
-  return pickResult(moduleMatches, tcName, forType);
+  return pickResult(moduleMatches, ref.name, forType);
 }
 
 // ============================================================================
 // The typeclass's own package (implicit scope of the typeclass)
 // ============================================================================
-
-/**
- * The typeclass a type reference's name denotes, by identity: the checker
- * follows imports, renames (`Eq as Equal`) and type aliases that forward to
- * another type (`typesugar`'s `type Ord<A> = import("@typesugar/std").Ord<A>`)
- * to the typeclass's own declaration. Undefined when the name is not a type
- * here. Throws when the checker does (callers warn and degrade); the caller
- * skips synthetic nodes (CLAUDE.md).
- */
-export function resolveTypeclassSymbol(
-  checker: ts.TypeChecker,
-  typeName: ts.EntityName
-): ts.Symbol | undefined {
-  return followTypeclassSymbol(checker, checker.getSymbolAtLocation(typeName));
-}
-
-/** {@link resolveTypeclassSymbol} from a symbol already looked up (import aliases followed). */
-export function followTypeclassSymbol(
-  checker: ts.TypeChecker,
-  symbol: ts.Symbol | undefined
-): ts.Symbol | undefined {
-  let sym = symbol;
-  if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-  if (!sym || !(sym.flags & ts.SymbolFlags.Type)) return undefined;
-  // `type Clone<A> = std.Clone<A>` → std's `Clone` (bounded: aliases of aliases).
-  for (let i = 0; i < 8 && sym.flags & ts.SymbolFlags.TypeAlias; i++) {
-    const t = checker.getDeclaredTypeOfSymbol(sym);
-    const next: ts.Symbol | undefined =
-      t.aliasSymbol && t.aliasSymbol !== sym ? t.aliasSymbol : t.symbol;
-    const named = ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.TypeAlias;
-    if (!next || next === sym || !(next.flags & named)) break;
-    sym = next;
-  }
-  return sym;
-}
-
-/**
- * The name a typeclass is keyed by (instances, derivations and `@impl` tags
- * name it), for the typeclass {@link followTypeclassSymbol} resolved from
- * `start`: its declaration's own name, except when a `.d.ts` bundler renamed
- * the declaration to avoid a clash and re-exported it under the real name.
- * @typesugar/sql's dist declares `interface Read$1<A>` and exports
- * `Read$1 as Read` (its legacy `meta.ts` also declares a `Read`), so
- * `summon<Read<User>>()` looked for `Read$1` instances and found none for
- * every consumer of the published package. The renamed name is recognised
- * only through the export specifier on the alias chain from `start` that
- * really is this declaration (`Read$1 as Read`, in a declaration file), not
- * by the spelling alone. Instances are still keyed by name (module-qualified
- * identity is PEP-060 item 13).
- */
-export function typeclassKeyName(
-  checker: ts.TypeChecker,
-  start: ts.Symbol | undefined,
-  resolved: ts.Symbol
-): string {
-  const own = resolved.name;
-  const renamed = /^(.+)\$\d+$/.exec(own);
-  if (!renamed) return own;
-  if (!resolved.declarations?.length) return own;
-  if (!resolved.declarations.every((d) => d.getSourceFile().isDeclarationFile)) return own;
-  let sym = start;
-  for (let i = 0; i < 16 && sym && sym.flags & ts.SymbolFlags.Alias; i++) {
-    for (const d of sym.declarations ?? []) {
-      if (
-        ts.isExportSpecifier(d) &&
-        d.getSourceFile().isDeclarationFile &&
-        d.propertyName &&
-        ts.isIdentifier(d.propertyName) &&
-        d.propertyName.text === own &&
-        ts.isIdentifier(d.name) &&
-        d.name.text === renamed[1]
-      ) {
-        return renamed[1];
-      }
-    }
-    sym = checker.getImmediateAliasedSymbol(sym);
-  }
-  return own;
-}
 
 const packageNameCache = new Map<string, string | null>();
 
@@ -1352,10 +1304,13 @@ function packageNameAt(dir: string): string | undefined {
 export function resolveFromTypeclassHome(
   ctx: MacroContext,
   typeclass: ts.Symbol,
-  tcName: string,
+  tc: TypeclassArg,
   forType: ts.Type,
   scanner: InstanceScanner = defaultScanner
 ): { result: ResolutionResult; homePackage?: string } {
+  // The home's instances are of exactly this typeclass (by identity).
+  const ref: TypeclassRef = { name: typeclassRefOf(tc).name, symbol: typeclass };
+  const tcName = ref.name;
   const decl = typeclass.declarations?.[0];
   if (!decl) return { result: undefined };
   const declFile = decl.getSourceFile();
@@ -1390,8 +1345,7 @@ export function resolveFromTypeclassHome(
   );
   if (
     !scanned.some(
-      (i) =>
-        i.typeclassName === tcName && isTypeMatch(checker, forType, i.forType, scanWarnings(ctx))
+      (i) => isSameTypeclass(i, ref) && isTypeMatch(checker, forType, i.forType, scanWarnings(ctx))
     )
   ) {
     try {
@@ -1413,7 +1367,7 @@ export function resolveFromTypeclassHome(
   const matches = filterMatches(
     checker,
     scanned,
-    tcName,
+    ref,
     forType,
     checker.typeToString(forType),
     entry.fileName,
@@ -1431,7 +1385,7 @@ export function resolveFromTypeclassHome(
 function filterMatches(
   typeChecker: ts.TypeChecker,
   scanned: ScannedInstance[],
-  tcName: string,
+  ref: TypeclassRef,
   forType: ts.Type,
   forTypeString: string,
   sourceModule: string,
@@ -1443,7 +1397,7 @@ function filterMatches(
   const results: ResolvedInstance[] = [];
 
   for (const inst of scanned) {
-    if (inst.typeclassName !== tcName) continue;
+    if (!isSameTypeclass(inst, ref)) continue;
 
     // Type-based matching: use ts.Type directly from scanner
     if (!isTypeMatch(typeChecker, forType, inst.forType, onFailure)) continue;
@@ -1455,7 +1409,7 @@ function filterMatches(
 
     results.push({
       kind: "resolved",
-      typeclassName: tcName,
+      typeclassName: ref.name,
       forType,
       forTypeString,
       exportName: inst.exportName,
@@ -1483,10 +1437,12 @@ function filterMatches(
  */
 export function resolveInstanceInScopeByName(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassArg,
   typeName: string,
   scanner: InstanceScanner = defaultScanner
 ): string | undefined {
+  const ref = typeclassRefOf(tc);
+  const tcName = ref.name;
   return findInstanceInScopeByName(ctx, tcName, typeName, scanner)?.exportName;
 }
 
@@ -1506,14 +1462,16 @@ export function resolveInstanceInScopeByName(
  */
 export function findEmittableInstanceByName(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassArg,
   typeName: string,
   scanner: InstanceScanner = defaultScanner,
   /** Where to report two in-scope instances as ambiguous (then none is returned). */
   at?: ts.Node
 ): { exportName: string; modulePath?: string; specifier?: string } | undefined {
+  const ref = typeclassRefOf(tc);
+  const tcName = ref.name;
   const match = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName && baseTypeName(inst.forTypeString) === typeName;
+    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
   const hit = findScannedInScope(ctx, match, scanner, /* includeNonExportedImports */ false);
   if (isAmbiguous(hit)) {
     reportAmbiguousScopeHits(ctx, at, tcName, typeName, hit.ambiguous);
@@ -1633,12 +1591,14 @@ export function buildDottedReference(factory: ts.NodeFactory, name: string): ts.
  */
 export function findInstanceInScopeByName(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassArg,
   typeName: string,
   scanner: InstanceScanner = defaultScanner
 ): { exportName: string; modulePath?: string } | undefined {
+  const ref = typeclassRefOf(tc);
+  const tcName = ref.name;
   const match = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName && baseTypeName(inst.forTypeString) === typeName;
+    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
   const hit = findScannedInScope(ctx, match, scanner);
   // Two in-scope instances: none is meant more than the other.
   if (!hit || isAmbiguous(hit)) return undefined;
@@ -2017,15 +1977,17 @@ function instanceCoversType(
  */
 export function hasInstanceInScopeByName(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassArg,
   typeName: string,
   scanner: InstanceScanner = defaultScanner
 ): boolean {
+  const ref = typeclassRefOf(tc);
+  const tcName = ref.name;
   // Two in-scope instances count: the planner only needs to know that the
   // type has one, so it doesn't derive another; a use of it reports the
   // ambiguity.
   const match = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName && baseTypeName(inst.forTypeString) === typeName;
+    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
   return findScannedInScope(ctx, match, scanner) !== undefined;
 }
 
