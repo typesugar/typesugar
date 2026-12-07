@@ -734,3 +734,29 @@ export const out = Effect.provideService(prog, DatabaseTag, {
     expect(Effect.runSync(m.out)).toBe(2);
   });
 });
+
+// ============================================================================
+// PEP-060 item 13 review: the published instances are std's FlatMap/ParCombine
+// ============================================================================
+
+describe("Effect's do-notation instances through the published package", () => {
+  it("std's do marker plus an import of @typesugar/effect resolves Effect's FlatMap", () => {
+    // `@typesugar/effect` resolves to its built `dist/index.d.ts`, where the
+    // bundler puts this package's own HKT `FlatMap` next to the instances: the
+    // `@impl FlatMap<Effect>` tag must still name std's FlatMap.
+    const { code, errors } = expand(`
+import "@typesugar/std/syntax/do";
+import { Effect } from "effect";
+import { flatMapEffect, parCombineEffect } from "@typesugar/effect";
+export const used = [flatMapEffect, parCombineEffect];
+export const prog = let: {
+  x << Effect.succeed(1);
+  y << Effect.succeed(2);
+}
+yield: { x + y }
+`);
+    expect(errors).toEqual([]);
+    expect(code).toContain("Effect.flatMap(");
+    expect(Effect.runSync(run(code).prog)).toBe(3);
+  });
+});

@@ -746,13 +746,20 @@ const DO_FALLBACK_BY_SPECIFIER: ReadonlyMap<string, DoFallbackTable[]> = new Map
   ["@typesugar/effect/syntax/do", [STD_BRANDS, EFFECT_BRANDS]],
 ]);
 
+/**
+ * The builtin instance a do marker import serves for `brand`, read from the
+ * tables above, for imports the checker could not resolve only: where the
+ * marker module is in the program, its instances are found by scope and by
+ * typeclass identity, and this table is not consulted (PEP-060 item 13).
+ */
 export function resolveStdDoFallback(
-  sourceFile: ts.SourceFile,
+  ctx: MacroContext,
   tcName: "FlatMap" | "ParCombine",
   brand: string
 ): DoFallbackEntry | undefined {
-  for (const stmt of sourceFile.statements) {
+  for (const stmt of ctx.sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    if (moduleResolves(ctx, stmt.moduleSpecifier)) continue;
     const tables = DO_FALLBACK_BY_SPECIFIER.get(stmt.moduleSpecifier.text);
     if (!tables) continue;
     for (const table of tables) {
@@ -761,6 +768,16 @@ export function resolveStdDoFallback(
     }
   }
   return undefined;
+}
+
+/** Whether the checker resolves an import's module (a synthetic import: no). */
+function moduleResolves(ctx: MacroContext, specifier: ts.StringLiteral): boolean {
+  if (isSyntheticNode(specifier)) return false;
+  try {
+    return ctx.typeChecker.getSymbolAtLocation(specifier) !== undefined;
+  } catch {
+    return false; // the fallback serves what the checker can't answer for
+  }
 }
 
 /**

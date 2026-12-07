@@ -71,16 +71,19 @@ export interface Applicative<F> extends Apply<F> {
 }
 
 /**
- * FlatMap typeclass interface (Apply + flatMap).
+ * FlatMap typeclass interface (Apply + flatMap), for this package's HKT
+ * instances. Named `MonadFlatMap`, not `FlatMap`: std's do-notation
+ * `FlatMap` shares the bundled `index.d.ts` with it, and the
+ * `@impl FlatMap<Effect>` tag there must name std's (PEP-060 item 13).
  */
-export interface FlatMap<F> extends Apply<F> {
+export interface MonadFlatMap<F> extends Apply<F> {
   readonly flatMap: <A, B>(fa: any, f: (a: A) => any) => any;
 }
 
 /**
  * Monad typeclass interface (FlatMap + Applicative).
  */
-export interface Monad<F> extends FlatMap<F>, Applicative<F> {}
+export interface Monad<F> extends MonadFlatMap<F>, Applicative<F> {}
 
 /**
  * MonadError typeclass interface (Monad + error handling).

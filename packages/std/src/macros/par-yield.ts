@@ -219,7 +219,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (isAmbiguousDoNotationInstance(found)) return mainBlock;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
-    const scoped = found ?? resolveStdDoFallback(ctx.sourceFile, "ParCombine", typeConstructorName);
+    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
     if (!scoped) {
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
@@ -235,8 +235,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       );
       if (isAmbiguousDoNotationInstance(flatMapFound)) return mainBlock;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
-      const flatMap =
-        flatMapFound ?? resolveStdDoFallback(ctx.sourceFile, "FlatMap", typeConstructorName);
+      const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
         const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
         const result = buildFlatMapParCombine(ctx, steps, returnExpr, meta);
