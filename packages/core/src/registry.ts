@@ -233,8 +233,10 @@ import {
   TaggedTemplateMacroDef,
   TypeMacro,
   LabeledBlockMacro,
+  type LabelMacro,
+  labelsOfMacro,
 } from "./types.js";
-import { registerSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
+import { packageOfSpecifier } from "./module-package.js";
 
 type MacroKind = MacroDefinition["kind"];
 
@@ -268,6 +270,29 @@ function labelsOf(macro: LabeledBlockMacro): string[] {
   return Array.isArray(macro.label) ? [...macro.label] : [macro.label];
 }
 
+/** A labeled-block macro, or an attribute macro with trigger labels. */
+function asLabelMacro(macro: MacroDefinition): LabelMacro | undefined {
+  if (macro.kind === "labeled-block") return macro;
+  if (macro.kind === "attribute" && macro.triggerLabels?.length) return macro;
+  return undefined;
+}
+
+/**
+ * The package that exports a label macro's labels: the package of its
+ * `syntaxModule` (else of its `module`). Labels are exported by the syntax
+ * module, and a reference resolved through the checker can only be traced to
+ * a package (`packageOfFile`), so (package, label) is a label's identity.
+ */
+function labelPackageOf(macro: LabelMacro): string | undefined {
+  const spec = macro.syntaxModule ?? macro.module;
+  return spec ? packageOfSpecifier(spec) : undefined;
+}
+
+/** Identity key of a label: the package exporting it + the label. */
+function labelKey(pkg: string, label: string): string {
+  return `${pkg}::${label}`;
+}
+
 function describeMacro(macro: MacroDefinition): string {
   return macro.module ? `module '${macro.module}'` : "no module (legacy, matched by name)";
 }
@@ -290,9 +315,13 @@ function describeMacro(macro: MacroDefinition): string {
  * a name; the bare-name getters return the legacy one, and module-qualified
  * resolution never sees it shadow theirs.
  *
- * Labeled blocks are keyed by label alone: a label is file-wide syntax (gated
- * by `@syntax-labels` activation), with no import binding to tell two macros
- * apart, so one label maps to one macro.
+ * A label (a labeled-block macro's label, or an attribute macro's trigger
+ * label) is identified by **(package of the macro's `syntaxModule`, label)**:
+ * the syntax module exports each label under its own name, and a file brings
+ * a label into scope by importing it (PEP-066 §6). Two packages may offer the
+ * same label; the file's imports decide which one `foo:` means there
+ * (`resolution-scope.ts` builds each file's label table). There is no
+ * build-wide label → macro table.
  *
  * ## Re-registration and conflicts
  *
@@ -324,8 +353,11 @@ class MacroRegistryImpl implements MacroRegistry {
   /** Legacy (module-less) identities: {@link legacyKey} → macro. */
   private legacy = new Map<string, MacroDefinition>();
 
-  /** Labeled blocks: label → macro (labels are globally unique). */
-  private labels = new Map<string, LabeledBlockMacro>();
+  /** Label identities: {@link labelKey} (package, label) → macro. */
+  private labelIdentities = new Map<string, LabelMacro>();
+
+  /** Label macros by exact `syntaxModule` specifier, for hosts that cannot resolve imports. */
+  private bySyntaxModule = new Map<string, LabelMacro[]>();
 
   /**
    * Bumped whenever {@link getAll}'s contents change (a macro is added, or
@@ -348,6 +380,8 @@ class MacroRegistryImpl implements MacroRegistry {
         m.module ?? null,
         m.exportName ?? null,
         m.kind === "labeled-block" ? labelsOf(m) : null,
+        m.kind === "attribute" ? (m.triggerLabels ?? null) : null,
+        "syntaxModule" in m ? (m.syntaxModule ?? null) : null,
         m.description ?? null,
       ]);
     return fingerprint(existing) === fingerprint(incoming);
@@ -376,26 +410,44 @@ class MacroRegistryImpl implements MacroRegistry {
       throw new Error(`Unknown macro kind: ${(macro as MacroDefinition).kind}`);
     }
 
-    if (macro.kind === "labeled-block") {
-      const labels = labelsOf(macro);
-      const fresh: string[] = [];
-      for (const label of labels) {
-        const existing = this.labels.get(label);
-        if (!existing) {
-          fresh.push(label);
-        } else if (!this.isSameMacro(existing, macro)) {
-          throw this.conflict(`Labeled block macro for label '${label}'`, existing, macro);
+    // Label identities (package of the syntax module, label), for both kinds
+    // that have labels. Checked before anything is recorded, so a conflict
+    // leaves the registry unchanged.
+    const labelMacro = asLabelMacro(macro);
+    let labelKeys: string[] = [];
+    if (labelMacro) {
+      const pkg = labelPackageOf(labelMacro);
+      if (!pkg) {
+        throw new Error(
+          `Label macro '${macro.name}' offers the labels ${labelsOfMacro(labelMacro)
+            .map((l) => `'${l}'`)
+            .join(", ")} but declares no \`syntaxModule\`. A file brings a label into ` +
+            `scope by importing it from the syntax module that exports it (PEP-066 §6), so ` +
+            `the macro needs one.`
+        );
+      }
+      labelKeys = labelsOfMacro(labelMacro).map((label) => labelKey(pkg, label));
+      for (const key of labelKeys) {
+        const existing = this.labelIdentities.get(key);
+        if (existing && !this.isSameMacro(existing, macro)) {
+          throw this.conflict(
+            `Label '${key.slice(pkg.length + 2)}' of package '${pkg}'`,
+            existing,
+            macro
+          );
         }
       }
+    }
+
+    if (macro.kind === "labeled-block") {
+      const fresh = labelKeys.filter((key) => !this.labelIdentities.has(key));
       if (fresh.length === 0) return;
-      for (const label of fresh) {
-        this.labels.set(label, macro);
-        this.index("labeled-block", label, macro);
-      }
+      for (const key of fresh) this.labelIdentities.set(key, macro);
+      for (const label of labelsOf(macro)) this.index("labeled-block", label, macro);
       // Some labels were already held by this same macro (it gained labels
-      // since it was registered): it is already in `macros` and its syntax
-      // module already registered — only the new labels needed adding.
-      if (fresh.length < labels.length) return;
+      // since it was registered): it is already in `macros` and indexed by
+      // its syntax module — only the new labels needed adding.
+      if (fresh.length < labelKeys.length) return;
     } else {
       const kindLabel = `${macro.kind[0].toUpperCase()}${macro.kind.slice(1)} macro`;
       if (macro.module !== undefined) {
@@ -421,19 +473,18 @@ class MacroRegistryImpl implements MacroRegistry {
         for (const name of names) this.legacy.set(legacyKey(macro.kind, name), macro);
       }
       for (const name of namesOf(macro)) this.index(macro.kind, name, macro);
+      if (labelMacro) for (const key of labelKeys) this.labelIdentities.set(key, labelMacro);
     }
 
     this.macros.push(macro);
     this.version++;
 
-    // PEP-052 Wave 2/6 unification: a macro's `syntaxModule` (attribute or
-    // labeled-block macros only) names the module whose import activates its
-    // label syntax without needing checker-based module resolution. Fold
-    // this into the shared marker-fallback registry (see
-    // syntax-marker-fallback.ts) at registration time instead of rebuilding
-    // a separate index from `globalRegistry.getAll()` on every scan.
-    if ("syntaxModule" in macro && macro.syntaxModule) {
-      registerSyntaxMarkerFallback(macro.syntaxModule, { labels: [macro.name] });
+    // The exact syntax-module specifier, for hosts that cannot resolve the
+    // import to the module's exports (in-memory/playground hosts).
+    if (labelMacro?.syntaxModule) {
+      const list = this.bySyntaxModule.get(labelMacro.syntaxModule);
+      if (list) list.push(labelMacro);
+      else this.bySyntaxModule.set(labelMacro.syntaxModule, [labelMacro]);
     }
   }
 
@@ -458,25 +509,6 @@ class MacroRegistryImpl implements MacroRegistry {
     return this.byBareName(name, "attribute") as AttributeMacro | undefined;
   }
 
-  /**
-   * Find a registered attribute macro that declares `label` in its
-   * `triggerLabels`. Used to implicitly apply attribute macros (e.g.
-   * `@contract`) to functions containing matching labeled blocks
-   * (`requires:` / `ensures:`) without an explicit decorator.
-   *
-   * Trigger labels are syntax, like labeled blocks: the first registered
-   * attribute macro declaring the label is returned, and dispatch is gated by
-   * that macro's `@syntax-labels` activation.
-   */
-  getAttributeByTriggerLabel(label: string): AttributeMacro | undefined {
-    for (const macro of this.macros) {
-      if (macro.kind === "attribute" && macro.triggerLabels?.includes(label)) {
-        return macro;
-      }
-    }
-    return undefined;
-  }
-
   getDerive(name: string): DeriveMacro | undefined {
     return this.byBareName(name, "derive") as DeriveMacro | undefined;
   }
@@ -489,15 +521,21 @@ class MacroRegistryImpl implements MacroRegistry {
     return this.byBareName(name, "type") as TypeMacro | undefined;
   }
 
-  /**
-   * Raw registry lookup — NOT activation-aware. Label dispatch must go
-   * through the PEP-052 gate (`getActivatedLabeledBlock` in
-   * `@typesugar/transformer-core`), which wraps this lookup with the
-   * per-file `@syntax-labels` activation check. Calling this directly from a
-   * dispatch site silently bypasses import-scoped activation.
-   */
-  getLabeledBlock(label: string): LabeledBlockMacro | undefined {
-    return this.labels.get(label);
+  getLabelMacro(pkg: string, exportName: string): LabelMacro | undefined {
+    return this.labelIdentities.get(labelKey(pkg, exportName));
+  }
+
+  getLabelMacrosForSyntaxModule(specifier: string): readonly LabelMacro[] {
+    return this.bySyntaxModule.get(specifier) ?? [];
+  }
+
+  findLabelMacros(label: string): readonly LabelMacro[] {
+    const out: LabelMacro[] = [];
+    for (const macro of this.macros) {
+      const labelMacro = asLabelMacro(macro);
+      if (labelMacro && labelsOfMacro(labelMacro).includes(label)) out.push(labelMacro);
+    }
+    return out;
   }
 
   /**
@@ -538,7 +576,8 @@ class MacroRegistryImpl implements MacroRegistry {
     this.byName.clear();
     this.byModule.clear();
     this.legacy.clear();
-    this.labels.clear();
+    this.labelIdentities.clear();
+    this.bySyntaxModule.clear();
     this.version++;
   }
 }

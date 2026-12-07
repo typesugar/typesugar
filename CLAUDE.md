@@ -184,6 +184,16 @@ If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label,
 operator), either resolve it through the file's imports or add it here as a further
 exception with its reason.
 
+Label lookups keyed by bare name that remain, each for a stated reason:
+
+- `MacroRegistry.findLabelMacros(label)`: only to word the TS9224 hint for a label the
+  file does NOT import (which packages offer it). It never decides what a label means;
+  the file's label table (`@typesugar/core` `label-scope.ts`) does.
+- The expression-position text preprocessor (`arrow-comprehension-preprocess.ts`,
+  gated by `comprehension-gate.ts`) matches the literal labels `let`/`seq`/`par`/`all`,
+  because it rewrites text before there is an AST to resolve. The gate requires the
+  file's imports to bind one of those names; PEP-066 Wave 1 replaces the rewrite.
+
 ## Calling the type checker on macro-generated nodes
 
 A synthesized AST node (`pos`/`end` of `-1`, never part of the `Program`

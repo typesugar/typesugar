@@ -301,7 +301,7 @@ describe("Typesugar Umbrella Edge Cases", () => {
       expect(typeof globalRegistry.getDerive).toBe("function");
       expect(typeof globalRegistry.getTaggedTemplate).toBe("function");
       expect(typeof globalRegistry.getType).toBe("function");
-      expect(typeof globalRegistry.getLabeledBlock).toBe("function");
+      expect(typeof globalRegistry.getLabelMacro).toBe("function");
       expect(typeof globalRegistry.getAll).toBe("function");
     });
   });

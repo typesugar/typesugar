@@ -56,12 +56,58 @@ export interface EnsuresBlock {
 }
 
 /**
+ * Which contract block a label is in the file being expanded: `"requires"`,
+ * `"ensures"`, or undefined for an ordinary label. A file may import the
+ * labels under other names (PEP-066 §6), so a macro passes one built from
+ * `MacroContext.labelBinding` ({@link contractLabelKindIn}).
+ */
+export type ContractLabelKind = (label: string) => "requires" | "ensures" | undefined;
+
+/** The labels under their own names (a file that imports them unrenamed). */
+export const contractLabelsByOwnName: ContractLabelKind = (label) =>
+  label === "requires" || label === "ensures" ? label : undefined;
+
+/**
+ * The contract label kinds as `ctx`'s file imports them: a label is a
+ * contract block when the file's imports bind it to the `contract` macro;
+ * its kind is the name `@typesugar/contracts/syntax` exports it under.
+ *
+ * A file that imports none of the contract labels uses them under their own
+ * names: an explicit `@contract` needs no label import (importing `contract`
+ * is the opt-in), and inside it `requires:`/`ensures:` are its blocks.
+ * `labels` are the labels to check for a binding (the body's own labels).
+ */
+export function contractLabelKindIn(
+  ctx: {
+    labelBinding(label: string): { macro: { name: string }; exportName: string } | undefined;
+  },
+  labels: Iterable<string> = ["requires", "ensures"]
+): ContractLabelKind {
+  const bound: ContractLabelKind = (label) => {
+    const binding = ctx.labelBinding(label);
+    if (binding?.macro.name !== "contract") return undefined;
+    return binding.exportName === "requires" || binding.exportName === "ensures"
+      ? binding.exportName
+      : undefined;
+  };
+  for (const label of labels) if (bound(label)) return bound;
+  return (label) => (ctx.labelBinding(label) ? undefined : contractLabelsByOwnName(label));
+}
+
+/** The labels of the labeled statements directly in `body`. */
+export function bodyLabels(body: ts.Block | undefined): string[] {
+  return (body?.statements ?? []).flatMap((s) => (ts.isLabeledStatement(s) ? [s.label.text] : []));
+}
+
+/**
  * Parse a function body to extract requires:/ensures: labeled blocks.
  * Returns the contract conditions and the remaining body statements.
+ * `kindOf` says which labels are contract blocks in this file.
  */
 export function parseContractBlocks(
   body: ts.Block | undefined,
-  onDiagnostic?: ContractBlockDiagnostic
+  onDiagnostic?: ContractBlockDiagnostic,
+  kindOf: ContractLabelKind = contractLabelsByOwnName
 ): ParsedContractBlocks {
   if (!body) {
     return { requires: [], ensures: [], body: [] };
@@ -73,7 +119,7 @@ export function parseContractBlocks(
 
   for (const stmt of body.statements) {
     if (ts.isLabeledStatement(stmt)) {
-      const label = stmt.label.text;
+      const label = kindOf(stmt.label.text);
 
       if (label === "requires") {
         const conditions = parseLabeledConditions(stmt.statement, onDiagnostic);

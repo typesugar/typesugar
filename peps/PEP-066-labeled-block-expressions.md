@@ -1,6 +1,6 @@
 # PEP-066: Labeled-Block Macros in Expression Position
 
-**Status:** Draft
+**Status:** Accepted (D1–D4 decided); Wave 0 implemented
 **Date:** 2026-11-15
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-052](PEP-052-import-scoped-macro-activation.md) (`@syntax-labels` activation),
@@ -232,6 +232,40 @@ The design:
   and go-to-definition on the label goes to the import.
 - **Same rule for every label kind:** do-notation, `match: switch` (PEP-065) and the
   contract trigger labels.
+
+#### Wave 0 as built (2026-12-07)
+
+- **What a label export is.** The syntax module exports a small frozen value under the label
+  name (`export { letLabel as let }`, `export const par = ...`), not the macro definition:
+  the macro lives in the package's compile-time entry (`@typesugar/std/macros`), and the
+  syntax module is what user code imports at runtime. A label's identity is (package of the
+  macro's `syntaxModule`, export name); `syntaxModule` is now required for every label macro
+  (registration throws without it). The registry indexes labels by that key
+  (`getLabelMacro`) and by syntax module (`getLabelMacrosForSyntaxModule`, for hosts that
+  cannot resolve modules). `findLabelMacros(label)` exists only for the TS9224 hint.
+- **Resolution** (`@typesugar/core` `label-scope.ts`): each import is followed along its
+  alias chain through the checker, re-exports included, to the first export whose (package,
+  name) is a registered label, so `@typesugar/effect/syntax/do` re-exporting std's labels is
+  the same macro. A side-effect import brings in every label its module exports when the
+  module carries `@syntax-labels`. Without a checker, the exact specifier is matched. The
+  table is rebuilt per file scan, with each module's export list cached by module
+  SourceFile and registry version.
+- **Errors:** TS9227 (new) for a label two side-effect imports offer and for a continuation
+  that another bound macro uses as its label; TS9224's text now says the file does not
+  import the label.
+- **Label-only imports:** removed from the output by `removeLabelImports`
+  (`transformer-core`), left as a side-effect import of the module when no specifier
+  remains (which `erasableSyntaxModule` may then remove); TS6133/TS6192 suppressed by the
+  `LabelImport` rule.
+- **Macros reading label text** now ask `MacroContext.labelBinding(label)`: let-yield's
+  nested `par:`, par-yield's suggestion text, contracts' `parseContractBlocks` and
+  `@invariant`. The diagnostic suppression rules for `match:`, contracts and comprehensions
+  read the file's label table.
+- **Left for later waves:** the expression-position text preprocessor still matches the
+  literal labels `let`/`seq`/`par`/`all` (Wave 1 replaces it), so a renamed label works
+  only in statement position; the ESLint processor still recognises contract and `match`
+  labels by text; go-to-definition from a label to its import is not built (needs a
+  language-service hook).
 
 ### 7. Docs
 

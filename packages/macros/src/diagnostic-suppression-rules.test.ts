@@ -12,7 +12,50 @@ import {
   createExtensionImportRule,
 } from "./diagnostic-suppression-rules.js";
 import { registerTypeclassMacros } from "./typeclass.js";
-import { globalResolutionScope } from "@typesugar/core";
+import {
+  globalRegistry,
+  globalResolutionScope,
+  defineLabeledBlockMacro,
+  defineAttributeMacro,
+} from "@typesugar/core";
+
+// PEP-066 §6: a label means a macro only through the file's imports, resolved
+// to a REGISTERED label macro (by package and export name). @typesugar/macros
+// can't import @typesugar/std or @typesugar/contracts (they depend on it), so
+// register stand-ins with the real macros' names, labels and syntax modules;
+// the rules key on those, never on expansion.
+for (const def of [
+  defineLabeledBlockMacro({
+    name: "matchSwitch",
+    label: "match",
+    statement: "switch",
+    syntaxModule: "@typesugar/std/syntax/match",
+    expand: (_ctx, main) => main,
+  }),
+  defineLabeledBlockMacro({
+    name: "letYield",
+    label: ["let", "seq"],
+    continuationLabels: ["yield", "pure", "return"],
+    syntaxModule: "@typesugar/std/syntax/do",
+    expand: (_ctx, main) => main,
+  }),
+  defineLabeledBlockMacro({
+    name: "parYield",
+    label: ["par", "all"],
+    continuationLabels: ["yield", "pure"],
+    syntaxModule: "@typesugar/std/syntax/do",
+    expand: (_ctx, main) => main,
+  }),
+  defineAttributeMacro({
+    name: "contract",
+    validTargets: ["function", "method"],
+    triggerLabels: ["requires", "ensures"],
+    syntaxModule: "@typesugar/contracts/syntax",
+    expand: (_ctx, _decorator, target) => target,
+  }),
+]) {
+  globalRegistry.register(def);
+}
 
 /**
  * Build an in-memory Program for `code` and return its semantic diagnostics.

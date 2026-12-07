@@ -19,6 +19,7 @@ import {
   createDerivedDeclarationReferenceRule,
   createExtensionMethodCallRule,
   createJSDocDeriveImportRule,
+  createLabelImportRule,
   createExtensionImportRule,
   createMacroCallChainRule,
   createMacroDecoratorRule,
@@ -99,6 +100,9 @@ export function registerAllDiagnosticSuppressionRules(
   if (registerDiagnosticSuppressionRuleOnce(createExtensionImportRule())) {
     registered.push("ExtensionImport");
   }
+  if (registerDiagnosticSuppressionRuleOnce(createLabelImportRule())) {
+    registered.push("LabelImport");
+  }
 
   return registered;
 }
@@ -122,4 +126,5 @@ export const ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES = [
   "DerivedDeclarationReference",
   "JSDocDeriveImport",
   "ExtensionImport",
+  "LabelImport",
 ] as const;

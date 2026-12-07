@@ -14,6 +14,13 @@ import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
 import { isSyntheticNode } from "./ast-utils.js";
 import type { MacroDefinitionBase } from "./types.js";
+import {
+  computeFileLabelScope,
+  EMPTY_LABEL_SCOPE,
+  type FileLabelScope,
+  type LabelBinding,
+  type LabelScopeProblem,
+} from "./label-scope.js";
 
 /**
  * The features a `"use no typesugar <feature>"` directive or a
@@ -74,14 +81,11 @@ export interface FileResolutionScope {
    */
   activatedMethodSyntax: Set<string>;
   /**
-   * Labeled-block / trigger-label macros whose LABEL syntax is activated in
-   * this file, via a side-effect import of a module carrying a
-   * `@syntax-labels <macroName>` marker (PEP-052 Part 2). Keyed by MACRO name
-   * (e.g. "letYield", "contract"), not label text, so one marker activates all
-   * of a macro's label aliases (`let:`/`seq:`). A `let: { ... }` block only
-   * expands when its macro is in this set.
+   * The labels in scope in this file and the macro each means, built from the
+   * file's imports (PEP-066 §6, `label-scope.ts`). A `let: { ... }` block only
+   * expands when `let` is bound here.
    */
-  activatedLabelSyntax: Set<string>;
+  labels: FileLabelScope;
 }
 
 /**
@@ -104,7 +108,7 @@ export class ResolutionScopeTracker {
         hasUseExtension: false,
         activatedOperatorSyntax: new Set(),
         activatedMethodSyntax: new Set(),
-        activatedLabelSyntax: new Set(),
+        labels: EMPTY_LABEL_SCOPE,
       });
     }
     return this.fileScopes.get(fileName)!;
@@ -139,13 +143,9 @@ export class ResolutionScopeTracker {
     scope.activatedMethodSyntax.add(typeclassName);
   }
 
-  /**
-   * Activate label syntax for a labeled-block / trigger-label macro in a file
-   * (PEP-052 Part 2). Keyed by macro name.
-   */
-  activateLabelSyntax(fileName: string, macroName: string): void {
-    const scope = this.getScope(fileName);
-    scope.activatedLabelSyntax.add(macroName);
+  /** Record a file's label table (built by {@link scanImportsForScope}). */
+  setLabelScope(fileName: string, labels: FileLabelScope): void {
+    this.getScope(fileName).labels = labels;
   }
 
   /**
@@ -169,13 +169,26 @@ export class ResolutionScopeTracker {
   }
 
   /**
-   * Whether a labeled-block / trigger-label macro's label syntax is activated
-   * in a file. Respects file-level opt-out.
+   * The macro `label` means in a file, as the file's imports bind it
+   * (PEP-066 §6); undefined when the file does not import that label, or
+   * opted out of typesugar.
    */
-  isLabelSyntaxActivated(fileName: string, macroName: string): boolean {
+  getLabelBinding(fileName: string, label: string): LabelBinding | undefined {
     const scope = this.getScope(fileName);
-    if (scope.optedOut) return false;
-    return scope.activatedLabelSyntax.has(macroName);
+    if (scope.optedOut) return undefined;
+    return scope.labels.bindings.get(label);
+  }
+
+  /** Every label in scope in a file (empty when the file opted out). */
+  getLabelBindings(fileName: string): ReadonlyMap<string, LabelBinding> {
+    const scope = this.getScope(fileName);
+    return scope.optedOut ? EMPTY_LABEL_SCOPE.bindings : scope.labels.bindings;
+  }
+
+  /** Problems with a file's label imports (two offers of one label, ...). */
+  getLabelProblems(fileName: string): readonly LabelScopeProblem[] {
+    const scope = this.getScope(fileName);
+    return scope.optedOut ? [] : scope.labels.problems;
   }
 
   /** Typeclasses defined in a file (via `@typeclass`) — always activated locally. */
@@ -255,8 +268,8 @@ export class ResolutionScopeTracker {
 export const globalResolutionScope = new ResolutionScopeTracker();
 
 /**
- * Read PEP-052 syntax-activation markers from a module imported by a side-effect
- * (or any) import. A marker module is a tiny file whose first statement carries a
+ * Read PEP-052 operator/method syntax-activation markers from a module imported
+ * by a side-effect (or any) import. A marker module is a tiny file whose first statement carries a
  * module-level JSDoc tag naming the typeclass it activates, e.g.:
  *
  * ```ts
@@ -265,16 +278,14 @@ export const globalResolutionScope = new ResolutionScopeTracker();
  * export {};
  * ```
  *
- * Returns the typeclass names activated for operator and method syntax, plus the
- * macro names activated for label syntax (`@syntax-labels <macroName>`). Requires
+ * Returns the typeclass names activated for operator and method syntax. Label
+ * syntax (`@syntax-labels`) is read by `label-scope.ts` instead. Requires
  * a `program` to resolve the module specifier to its source file; without one,
  * no markers are discovered (callers in registry-only paths pass none).
  */
 interface SyntaxMarkers {
   operatorTCs: string[];
   methodTCs: string[];
-  /** Macro names from `@syntax-labels <macroName>` tags (PEP-052 Part 2). */
-  labelMacros: string[];
 }
 
 // Memoize marker results per resolved module SourceFile. Marker modules are
@@ -287,7 +298,7 @@ function readSyntaxActivationMarkers(
   checker: ts.TypeChecker,
   moduleSpecifier: ts.Expression
 ): SyntaxMarkers {
-  const empty: SyntaxMarkers = { operatorTCs: [], methodTCs: [], labelMacros: [] };
+  const empty: SyntaxMarkers = { operatorTCs: [], methodTCs: [] };
 
   // Resolve the imported module via the checker (respects the program's module
   // resolution — works for on-disk and virtual/in-memory hosts alike).
@@ -306,28 +317,20 @@ function readSyntaxActivationMarkers(
   // the generated declaration file.
   const operatorTCs: string[] = [];
   const methodTCs: string[] = [];
-  const labelMacros: string[] = [];
   for (const stmt of moduleFile.statements) {
     for (const tag of ts.getJSDocTags(stmt)) {
       const tagName = tag.tagName.text;
-      if (
-        tagName !== "syntax-operators" &&
-        tagName !== "syntax-methods" &&
-        tagName !== "syntax-labels"
-      ) {
-        continue;
-      }
+      if (tagName !== "syntax-operators" && tagName !== "syntax-methods") continue;
       const name =
         typeof tag.comment === "string"
           ? tag.comment.trim()
           : ts.getTextOfJSDocComment(tag.comment)?.trim();
       if (!name) continue;
       if (tagName === "syntax-operators") operatorTCs.push(name);
-      else if (tagName === "syntax-methods") methodTCs.push(name);
-      else labelMacros.push(name);
+      else methodTCs.push(name);
     }
   }
-  const result: SyntaxMarkers = { operatorTCs, methodTCs, labelMacros };
+  const result: SyntaxMarkers = { operatorTCs, methodTCs };
   markerCache.set(moduleFile, result);
   return result;
 }
@@ -372,30 +375,24 @@ export function scanImportsForScope(
       // This runs for every import — including side-effect imports
       // (`import "@typesugar/std/syntax/eq/ops"`), which have no import clause.
       if (checker) {
-        const { operatorTCs, methodTCs, labelMacros } = readSyntaxActivationMarkers(
-          checker,
-          moduleSpecifier
-        );
+        const { operatorTCs, methodTCs } = readSyntaxActivationMarkers(checker, moduleSpecifier);
         for (const tc of operatorTCs) tracker.activateOperatorSyntax(fileName, tc);
         for (const tc of methodTCs) tracker.activateMethodSyntax(fileName, tc);
-        for (const m of labelMacros) tracker.activateLabelSyntax(fileName, m);
       }
-      // PEP-052 Wave 6 (unified with Wave 2's syntaxModule index in a later
-      // pass): resolution-free fallback for operator/method/label syntax
-      // markers, keyed by exact import specifier — see
-      // syntax-marker-fallback.ts. Populated at macro-registration time
-      // (labels, from each macro's `syntaxModule`) and by provider packages
-      // directly (operators/methods, for typeclasses, which have no
-      // `MacroDefinition`/`syntaxModule` to key off).
+      // PEP-052 Wave 6: resolution-free fallback for operator/method syntax
+      // markers, keyed by exact import specifier and registered by the
+      // provider packages (see syntax-marker-fallback.ts).
       const markerFallback = getSyntaxMarkerFallback(moduleName);
       if (markerFallback) {
         for (const tc of markerFallback.operators ?? [])
           tracker.activateOperatorSyntax(fileName, tc);
         for (const tc of markerFallback.methods ?? []) tracker.activateMethodSyntax(fileName, tc);
-        for (const m of markerFallback.labels ?? []) tracker.activateLabelSyntax(fileName, m);
       }
     }
   });
+
+  // PEP-066 §6: the labels this file imports, and what each one means.
+  tracker.setLabelScope(fileName, computeFileLabelScope(importScanFile, checker));
 
   // PEP-052: pre-register typeclasses DEFINED in this file (interfaces carrying a
   // `@typeclass` JSDoc tag). A defined typeclass activates its own operator/method

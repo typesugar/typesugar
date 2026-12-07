@@ -1,0 +1,216 @@
+/**
+ * PEP-066 Wave 0 (§6): labels are imported names.
+ *
+ * A label means a macro only in a file that imports it: by name (renameable)
+ * or with a side-effect import of its syntax module, which brings in all of
+ * that module's labels under their own names. A named import beats a
+ * side-effect one; two side-effect imports offering one label conflict in
+ * that file only (TS9227); a continuation label that is also another
+ * package's label conflicts too. Label-only named imports are removed from
+ * the output.
+ */
+import { describe, it, expect, beforeAll } from "vitest";
+import * as ts from "typescript";
+
+import "@typesugar/macros";
+import "@typesugar/std/macros";
+import "@typesugar/contracts/macros";
+
+import { transformCode } from "@typesugar/transformer";
+import { defineLabeledBlockMacro, globalRegistry, type MacroContext } from "@typesugar/core";
+
+const OTHER_MODULE = "@pep066-test/other/syntax";
+const OTHER_MARKER = "__pep066_other_par__";
+const YIELD_MODULE = "@pep066-test/yield/syntax";
+
+beforeAll(() => {
+  // Another package offering `par:`: a different macro under the same label.
+  globalRegistry.register(
+    defineLabeledBlockMacro({
+      name: "pep066OtherPar",
+      label: "par",
+      syntaxModule: OTHER_MODULE,
+      expand(ctx: MacroContext) {
+        return ctx.factory.createExpressionStatement(ctx.factory.createIdentifier(OTHER_MARKER));
+      },
+    })
+  );
+  // A package whose label is std's continuation `yield:`.
+  globalRegistry.register(
+    defineLabeledBlockMacro({
+      name: "pep066YieldLabel",
+      label: "yield",
+      syntaxModule: YIELD_MODULE,
+      expand(ctx: MacroContext) {
+        return ctx.factory.createEmptyStatement();
+      },
+    })
+  );
+});
+
+const errors = (r: { diagnostics: { severity: string }[] }) =>
+  r.diagnostics.filter((d) => d.severity === "error");
+
+describe("PEP-066 §6: labels are imported names", () => {
+  it("expands a label imported under another name, and removes the import", () => {
+    const code = `
+import { let as doLet } from "@typesugar/std/syntax/do";
+doLet: {
+  x << [1, 2, 3];
+}
+yield: { x * 2 }
+`;
+    const result = transformCode(code, { fileName: "pep066-renamed.ts" });
+    expect(errors(result)).toEqual([]);
+    expect(result.code).toContain(".map(");
+    expect(result.code).not.toContain("doLet");
+    // The label-only specifier is gone from the output.
+    expect(result.code).not.toMatch(/import\s*\{[^}]*\blet\b/);
+  });
+
+  it("leaves the label's own name unbound after a renaming import", () => {
+    const code = `
+import { let as doLet } from "@typesugar/std/syntax/do";
+let: {
+  x << [1, 2, 3];
+}
+yield: { x }
+`;
+    const result = transformCode(code, { fileName: "pep066-own-name.ts" });
+    expect(result.code).toContain("let: {");
+    expect(result.diagnostics.some((d) => d.code === 9224)).toBe(true);
+  });
+
+  it("brings in only the labels a file names", () => {
+    const code = `
+import { par } from "@typesugar/std/syntax/do";
+let: {
+  x << [1, 2, 3];
+}
+yield: { x }
+`;
+    const result = transformCode(code, { fileName: "pep066-only-par.ts" });
+    expect(result.code).toContain("let: {");
+    const hint = result.diagnostics.find((d) => d.code === 9224);
+    expect(hint?.message).toContain("letYield");
+  });
+
+  it("expands contract labels imported under other names", () => {
+    const code = `
+import { requires as pre } from "@typesugar/contracts/syntax";
+export function sqrt(x: number): number {
+  pre: {
+    x >= 0;
+  }
+  return Math.sqrt(x);
+}
+`;
+    const result = transformCode(code, { fileName: "pep066-contract.ts" });
+    expect(errors(result)).toEqual([]);
+    expect(result.code).not.toContain("pre:");
+    expect(result.code).toContain("x >= 0");
+  });
+
+  it("a named import beats a side-effect import of the same label", () => {
+    const code = `
+import "@typesugar/std/syntax/do";
+import { par } from "${OTHER_MODULE}";
+par: {
+  a << [1];
+}
+`;
+    const result = transformCode(code, { fileName: "pep066-named-wins.ts" });
+    expect(result.diagnostics.filter((d) => d.code === 9227)).toEqual([]);
+    expect(result.code).toContain(OTHER_MARKER);
+  });
+
+  it("two side-effect imports offering one label conflict (TS9227) and leave it alone", () => {
+    const code = `
+import "@typesugar/std/syntax/do";
+import "${OTHER_MODULE}";
+par: {
+  a << [1];
+}
+`;
+    const result = transformCode(code, { fileName: "pep066-conflict.ts" });
+    const conflict = result.diagnostics.find((d) => d.code === 9227);
+    expect(conflict?.message).toContain("'par:'");
+    expect(result.code).not.toContain(OTHER_MARKER);
+    expect(result.code).toContain("par: {");
+  });
+
+  it("the same label from two packages is fine in files that import one each", () => {
+    const std = transformCode(
+      `import "@typesugar/std/syntax/do";\npar: {\n  a << [1];\n  b << [2];\n}\nyield: { a + b }\n`,
+      { fileName: "pep066-std-only.ts" }
+    );
+    expect(std.diagnostics.filter((d) => d.code === 9227)).toEqual([]);
+    expect(std.code).not.toContain(OTHER_MARKER);
+    const other = transformCode(`import "${OTHER_MODULE}";\npar: {\n  a << [1];\n}\n`, {
+      fileName: "pep066-other-only.ts",
+    });
+    expect(other.code).toContain(OTHER_MARKER);
+  });
+
+  it("a label that is another label's continuation conflicts (TS9227)", () => {
+    const code = `
+import "@typesugar/std/syntax/do";
+import "${YIELD_MODULE}";
+let: {
+  x << [1];
+}
+yield: { x }
+`;
+    const result = transformCode(code, { fileName: "pep066-continuation.ts" });
+    const conflict = result.diagnostics.find((d) => d.code === 9227);
+    expect(conflict?.message).toContain("'yield:'");
+  });
+
+  it("follows a re-export: effect's do module offers std's labels", () => {
+    const code = `
+import { let as effLet } from "@typesugar/effect/syntax/do";
+effLet: {
+  x << [1, 2];
+}
+yield: { x }
+`;
+    const result = transformCode(code, { fileName: "pep066-effect.ts" });
+    expect(errors(result)).toEqual([]);
+    expect(result.code).toContain(".map(");
+    expect(result.code).not.toContain("effLet");
+  });
+
+  it("does not report a label-only import as unused (TS6133)", async () => {
+    const { createLabelImportRule } = await import("@typesugar/macros");
+    const code = `import { let as doLet } from "@typesugar/std/syntax/do";\ndoLet: {\n  x << [1];\n}\nyield: { x }\n`;
+    // Inside the package, so `@typesugar/std/syntax/do` resolves from it.
+    const fileName = new URL("./pep066-unused.virtual.ts", import.meta.url).pathname;
+    const host = ts.createCompilerHost({ noUnusedLocals: true, module: ts.ModuleKind.ESNext });
+    const realGet = host.getSourceFile.bind(host);
+    host.getSourceFile = (name, lang, ...rest) =>
+      name === fileName
+        ? ts.createSourceFile(name, code, lang, true)
+        : realGet(name, lang, ...rest);
+    const realExists = host.fileExists.bind(host);
+    host.fileExists = (name) => name === fileName || realExists(name);
+    const program = ts.createProgram(
+      [fileName],
+      {
+        noUnusedLocals: true,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        target: ts.ScriptTarget.ES2022,
+      },
+      host
+    );
+    const sf = program.getSourceFile(fileName)!;
+    const unused = program
+      .getSemanticDiagnostics(sf)
+      .filter((d) => d.code === 6133 || d.code === 6192);
+    expect(unused.length).toBeGreaterThan(0);
+    const rule = createLabelImportRule();
+    for (const d of unused) {
+      expect(rule.shouldSuppress(d, program.getTypeChecker(), sf, { program })).toBe(true);
+    }
+  });
+});

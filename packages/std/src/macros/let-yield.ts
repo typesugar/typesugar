@@ -392,10 +392,11 @@ function extractSteps(
       continue;
     }
 
-    // Nested parallel group: par: { ... } or all: { ... }
+    // Nested parallel group: par: { ... } or all: { ... }, under whatever
+    // name the file imports them (PEP-066 §6).
     if (ts.isLabeledStatement(stmt)) {
       const parLabel = stmt.label.text;
-      if (parLabel === "par" || parLabel === "all") {
+      if (ctx.labelBinding(parLabel)?.macro.name === "parYield") {
         if (!ts.isBlock(stmt.statement)) {
           ctx.reportError(stmt, `${parLabel}: must be followed by a block { ... }`);
           return undefined;

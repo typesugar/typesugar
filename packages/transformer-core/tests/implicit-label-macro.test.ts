@@ -24,9 +24,7 @@ beforeAll(() => {
   // `syntax-marker-fallback.ts`), so activation in these tests goes through
   // the real `scanImportsForScope` mechanism via a plain side-effect import
   // rather than a manual bypass — `scanImportsForScope` unconditionally
-  // clears and rebuilds each file's scope on every transform, so directly
-  // calling `globalResolutionScope.activateLabelSyntax()` before
-  // `transformCode()` would just get wiped before dispatch ever runs.
+  // clears and rebuilds each file's label table on every transform.
   globalRegistry.register(
     defineAttributeMacro({
       name: "__testTriggerLabelMacro",
@@ -80,7 +78,7 @@ describe("implicit trigger-label attribute macro dispatch", () => {
 
   it("does not apply the macro and emits TS9224 when label syntax is not activated", () => {
     const fileName = "implicit-label-2.ts";
-    // Deliberately not calling activateLabelSyntax for this fileName.
+    // Deliberately not importing the syntax module in this file.
 
     const result = transformCode(
       `
