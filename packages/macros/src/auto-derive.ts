@@ -259,7 +259,11 @@ function registerBuiltinDerivation(typeclassName: string, strategy: GenericDeriv
  * through the disk cache: its key names the typeclass and the type, not the
  * strategy, so output from a strategy a package registered (or another
  * version's built-in) would outlive an upgrade or removal of that package.
- * Per copy on purpose (review of #124).
+ * Per copy on purpose (review of #124). The cost: only the copy that loaded
+ * first owns the built-ins, so when the OTHER copy derives (a `./macros`
+ * entry calling into derivation through the CJS build, or a host that
+ * require()s this package before the ESM transformer imports it) its
+ * derivations skip the disk cache. Speed only; the output is the same.
  */
 const ownBuiltins = new WeakSet<GenericDerivation>();
 

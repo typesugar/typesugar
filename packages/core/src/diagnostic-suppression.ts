@@ -122,19 +122,19 @@ export interface DiagnosticSuppressionEvalResult {
 // ---------------------------------------------------------------------------
 
 // Shared by the CJS and ESM builds: `./macros` entries register rules (F20).
-const diagnosticSuppressionRules = sharedAcrossBuilds(
-  "diagnosticSuppressionRules@1",
-  (): DiagnosticSuppressionRule[] => []
-);
-const auditLog = sharedAcrossBuilds(
-  "diagnosticSuppressionAuditLog@1",
-  (): DiagnosticSuppressionAuditEntry[] => []
-);
-/** Rule names whose evaluation threw and that have already been warned about. */
-const warnedThrowingRules = sharedAcrossBuilds(
-  "diagnosticSuppressionWarnedRules@1",
-  () => new Set<string>()
-);
+// One key for the whole subsystem: the audit mode decides what goes in the
+// audit log, so the parts can't be versioned apart (shared-state.ts).
+const suppressionState = sharedAcrossBuilds("diagnosticSuppression@1", () => ({
+  rules: [] as DiagnosticSuppressionRule[],
+  auditLog: [] as DiagnosticSuppressionAuditEntry[],
+  /** Rule names whose evaluation threw and that have already been warned about. */
+  warnedThrowingRules: new Set<string>(),
+  /** The audit-mode override (setDiagnosticSuppressionAuditMode). */
+  auditMode: { override: undefined as boolean | undefined },
+}));
+const diagnosticSuppressionRules = suppressionState.rules;
+const auditLog = suppressionState.auditLog;
+const warnedThrowingRules = suppressionState.warnedThrowingRules;
 
 /**
  * Register a diagnostic suppression rule. Rules are evaluated in registration order;
@@ -212,10 +212,7 @@ export function clearDiagnosticSuppressionAuditLog(): void {
 // Audit mode detection
 // ---------------------------------------------------------------------------
 
-// Shared with the audit log it controls (F20).
-const auditMode = sharedAcrossBuilds("diagnosticSuppressionAuditMode@1", () => ({
-  override: undefined as boolean | undefined,
-}));
+const auditMode = suppressionState.auditMode;
 
 /**
  * Check whether diagnostic suppression audit mode is enabled.
