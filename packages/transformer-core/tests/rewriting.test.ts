@@ -34,8 +34,8 @@ import {
   tryRewriteOpaqueMethodCall,
   tryEraseOpaqueConstructorCall,
   tryEraseOpaqueConstantRef,
-  tryEraseOpaqueAccessor,
 } from "../src/rewriting.js";
+import { tryEraseOpaqueAccessor } from "../src/opaque-accessor.js";
 import { scanImportsForScope, globalResolutionScope } from "@typesugar/core";
 import type { VisitFn } from "../src/transformer-utils.js";
 import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";

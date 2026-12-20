@@ -1154,6 +1154,33 @@ exhaustiveness-checked; a missing handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
 };
 
+export const TS9227: DiagnosticDescriptor = {
+  code: 9227,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
+  explanation: `A value of an @opaque type is its underlying value at run time: the members
+its interface declares don't exist on it. typesugar rewrites each use of one
+(b.value becomes b, o.map(f) becomes a call of the companion function). The
+same goes for the methods of an @adt type's variants. This use was left in
+the generated code, where it reads undefined or throws.
+
+Reported when the expanded code is checked (typesugar check --check=expanded,
+and the checks that use it).
+
+The uses typesugar doesn't rewrite:
+1. Inside the module that declares the type. Convert there instead:
+     export const double = (b: Box<number>) => Box((b as unknown as number) * 2);
+2. Destructuring, or a key in brackets: const { value } = b, b["value"].
+   Write b.value.
+3. A member with no companion function exported from the declaring module.
+   Export one: export function plus(a: Meters, b: Meters): Meters { ... }
+4. A value whose type is a union of an @opaque type and another type. Narrow
+   it first.`,
+  seeAlso: "https://typesugar.org/errors/TS9227",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -1620,6 +1647,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9224, TS9224],
   [9225, TS9225],
   [9226, TS9226],
+  [9227, TS9227],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

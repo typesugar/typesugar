@@ -41,6 +41,7 @@ import * as ts from "typescript";
 import { appliedDeriveTagNames, isSyntheticNode, type RawSourceMap } from "@typesugar/core";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
+import { survivingMemberDiagnostics } from "./surviving-members.js";
 
 /** One expanded file: its printed text and how to map it back. */
 export interface ExpandedCheckFile {
@@ -339,6 +340,11 @@ export function checkExpandedProgram(
       );
     }
   }
+
+  // Accessors and methods of erased types still in the expanded code, which
+  // B's declared types accept. Not filtered: no suppression rule is for them.
+  const unbroken = (fileName: string) => inScope(fileName) && !syntaxBroken.has(key(fileName));
+  raw.push(...survivingMemberDiagnostics(A, B, unbroken, raw));
 
   if (!mapPositions) {
     // B's own diagnostics in the expanded text (strictOutput), nothing of A's.

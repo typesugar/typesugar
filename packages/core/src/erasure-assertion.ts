@@ -85,17 +85,72 @@ export function declaredTypeNodeAt(
   if (isSyntheticNode(location) || !location.parent) return undefined;
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
   const node = typeToPortableTypeNode(site.program, site.checker, site.sourceFile, type, location);
-  return node && isTypeNodeNameableAt(site.checker, node, location) ? node : undefined;
+  if (node && isTypeNodeNameableAt(site.checker, node, location)) return node;
+  // `Box(class Q {})`: the class expression's constructor has no name outside
+  // it (`typeof Q`), but its shape can be written: `{ new (): Q; … }`.
+  if (!mentionsWritableClassExpression(site.checker, type)) return undefined;
+  const spelled = typeToPortableTypeNode(
+    site.program,
+    site.checker,
+    site.sourceFile,
+    type,
+    location,
+    ts.NodeBuilderFlags.WriteClassExpressionAsTypeLiteral
+  );
+  return spelled && isTypeNodeNameableAt(site.checker, spelled, location) ? spelled : undefined;
 }
 
 /**
- * Each assertion made here, with the value it wraps. Keyed by the generated
- * node (live, same-pass state: only the pass that made the assertion reads
- * it), shared by the package's CJS and ESM builds.
+ * Is `type`, or one of its type arguments, the constructor of a class
+ * EXPRESSION with only public members? A type literal can't carry a
+ * `private`, `protected` or `#private` member, and leaving one out would make
+ * the written type accept values the class doesn't.
  */
-const erasedValues = sharedAcrossBuilds(
-  "erasedValues",
-  () => new WeakMap<ts.Expression, ts.Expression>()
+function mentionsWritableClassExpression(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const args = [
+    ...(type.aliasTypeArguments ?? []),
+    ...((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+      ? checker.getTypeArguments(type as ts.TypeReference)
+      : []),
+  ];
+  return [type, ...args].some((t) => {
+    const declaration = t.symbol?.valueDeclaration;
+    if (!declaration || !ts.isClassExpression(declaration)) return false;
+    const hidden = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
+    const isPublic = (d: ts.Declaration): boolean =>
+      !(ts.getCombinedModifierFlags(d) & hidden) &&
+      !(
+        (d as ts.NamedDeclaration).name && ts.isPrivateIdentifier((d as ts.NamedDeclaration).name!)
+      );
+    // The statics, the constructor, and each instance member (inherited too).
+    const properties = [
+      ...checker.getPropertiesOfType(t),
+      ...t.getConstructSignatures().flatMap((s) => checker.getPropertiesOfType(s.getReturnType())),
+    ];
+    return (
+      declaration.members.every(isPublic) &&
+      properties.every((p) => (p.declarations ?? []).every(isPublic))
+    );
+  });
+}
+
+/** An assertion made here: the value it wraps and the types it names. */
+interface ErasureAssertion {
+  readonly value: ts.Expression;
+  readonly declared: ts.TypeNode;
+  readonly underlying?: ts.TypeNode;
+  /** `(value as T)`: one step, for a narrowed type of the value's own type. */
+  readonly narrowing?: true;
+}
+
+/**
+ * Each assertion made here. Keyed by the generated node (live, same-pass
+ * state: only the pass that made the assertion reads it), shared by the
+ * package's CJS and ESM builds.
+ */
+const erasureAssertions = sharedAcrossBuilds(
+  "erasureAssertions@2",
+  () => new WeakMap<ts.Expression, ErasureAssertion>()
 );
 
 /**
@@ -106,7 +161,8 @@ const erasedValues = sharedAcrossBuilds(
 export function skipErasureAssertions(e: ts.Expression): ts.Expression {
   for (;;) {
     const value =
-      erasedValues.get(e) ?? (ts.isParenthesizedExpression(e) ? e.expression : undefined);
+      erasureAssertions.get(e)?.value ??
+      (ts.isParenthesizedExpression(e) ? e.expression : undefined);
     if (!value) return e;
     e = value;
   }
@@ -114,7 +170,35 @@ export function skipErasureAssertions(e: ts.Expression): ts.Expression {
 
 /** The value inside an assertion made here, or `e` itself. */
 export function erasedValueOf(e: ts.Expression): ts.Expression {
-  return erasedValues.get(e) ?? e;
+  return erasureAssertions.get(e)?.value ?? e;
+}
+
+/** Was `e` made by {@link assertErased}, {@link assertAs} or {@link assertNarrowed}? */
+export function isErasureAssertion(e: ts.Expression): boolean {
+  return erasureAssertions.has(e);
+}
+
+/**
+ * Does reading `e` go through an erasure: `(b as unknown as T)`, and any
+ * property, element or call on it? TypeScript doesn't narrow such a
+ * reference.
+ */
+export function readsThroughErasure(e: ts.Expression): boolean {
+  for (;;) {
+    if (erasureAssertions.has(e)) return true;
+    if (
+      ts.isPropertyAccessExpression(e) ||
+      ts.isElementAccessExpression(e) ||
+      ts.isNonNullExpression(e) ||
+      ts.isParenthesizedExpression(e) ||
+      ts.isAsExpression(e) ||
+      ts.isSatisfiesExpression(e)
+    ) {
+      e = e.expression;
+      continue;
+    }
+    return false;
+  }
 }
 
 /**
@@ -141,7 +225,7 @@ export function assertErased(
       declared
     )
   );
-  erasedValues.set(out, erased);
+  erasureAssertions.set(out, { value: erased, declared, underlying });
   return out;
 }
 
@@ -152,6 +236,118 @@ export function assertAs(
   type: ts.TypeNode
 ): ts.Expression {
   return assertErased(factory, value, type);
+}
+
+/**
+ * `(value as T)`, for a reference through an erasure that the source
+ * narrowed to `T`. One step, not through `unknown`: `T` must still be
+ * comparable to the reference's own type.
+ */
+export function assertNarrowed(
+  factory: ts.NodeFactory,
+  value: ts.Expression,
+  type: ts.TypeNode
+): ts.Expression {
+  const out = factory.createParenthesizedExpression(
+    factory.createAsExpression(operandOf(factory, value), type)
+  );
+  erasureAssertions.set(out, { value, declared: type, narrowing: true });
+  return out;
+}
+
+/** The assertion `e` is, made again around `value`. */
+function reassert(
+  factory: ts.NodeFactory,
+  assertion: ErasureAssertion,
+  value: ts.Expression
+): ts.Expression {
+  return assertion.narrowing
+    ? assertNarrowed(factory, value, assertion.declared)
+    : assertErased(factory, value, assertion.declared, assertion.underlying);
+}
+
+/**
+ * The source's own parentheses `node`, whose content became `inner`. Around
+ * an assertion they go inside it, `((b) as unknown as T)`: TypeScript's emit
+ * drops every parenthesis that directly wraps an assertion, and these may
+ * hold a comment with a line break (`return (/* why … *\/ b.value)`), which
+ * would end the `return`.
+ */
+export function parenthesizedErasure(
+  factory: ts.NodeFactory,
+  node: ts.ParenthesizedExpression,
+  inner: ts.Expression
+): ts.Expression | undefined {
+  const assertion = erasureAssertions.get(inner);
+  if (!assertion) return undefined;
+  return reassert(factory, assertion, factory.updateParenthesizedExpression(node, assertion.value));
+}
+
+/**
+ * `left` as the left operand of `**`. An erasure can put a unary operator
+ * there (`Box(await p).value ** 2`), which the grammar doesn't allow without
+ * parentheses, and TypeScript's emit drops the assertion's own. So the
+ * operand inside the assertions gets its own pair. Anything the source wrote
+ * itself, with no erasure around it, is returned as it is.
+ */
+export function exponentBase(factory: ts.NodeFactory, left: ts.Expression): ts.Expression {
+  const unary = (e: ts.Expression): boolean =>
+    ts.isPrefixUnaryExpression(e) ||
+    ts.isAwaitExpression(e) ||
+    ts.isTypeOfExpression(e) ||
+    ts.isVoidExpression(e) ||
+    ts.isDeleteExpression(e);
+  return parenthesizeValue(factory, left, (e, erased) => erased && unary(e)) ?? left;
+}
+
+/**
+ * `e` with the value inside its assertions parenthesized, when `needs` it.
+ * Parentheses that directly wrap an assertion don't reach the JavaScript;
+ * those around the value itself do. `erased`: the value is inside an
+ * assertion made here.
+ */
+function parenthesizeValue(
+  factory: ts.NodeFactory,
+  e: ts.Expression,
+  needs: (value: ts.Expression, erased: boolean) => boolean,
+  erased = false
+): ts.Expression | undefined {
+  const assertion = erasureAssertions.get(e);
+  if (assertion) {
+    const value = parenthesizeValue(factory, assertion.value, needs, true);
+    return value && reassert(factory, assertion, value);
+  }
+  if (ts.isParenthesizedExpression(e)) {
+    let content = e.expression;
+    while (ts.isParenthesizedExpression(content) && !erasureAssertions.has(content)) {
+      content = content.expression;
+    }
+    if (!isAssertionNode(content) && !erasureAssertions.has(content)) return undefined;
+    const inner = parenthesizeValue(factory, e.expression, needs, erased);
+    return inner && factory.updateParenthesizedExpression(e, inner);
+  }
+  if (ts.isAsExpression(e)) {
+    const inner = parenthesizeValue(factory, e.expression, needs, erased);
+    return inner && factory.updateAsExpression(e, inner, e.type);
+  }
+  if (ts.isSatisfiesExpression(e)) {
+    const inner = parenthesizeValue(factory, e.expression, needs, erased);
+    return inner && factory.updateSatisfiesExpression(e, inner, e.type);
+  }
+  if (ts.isNonNullExpression(e)) {
+    const inner = parenthesizeValue(factory, e.expression, needs, erased);
+    return inner && factory.updateNonNullExpression(e, inner);
+  }
+  return needs(e, erased) ? factory.createParenthesizedExpression(e) : undefined;
+}
+
+function isAssertionNode(e: ts.Expression): boolean {
+  return (
+    ts.isAsExpression(e) ||
+    ts.isSatisfiesExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isTypeAssertionExpression(e)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -165,9 +361,8 @@ export function assertAs(
  * plugin, the expanded check and `.d.ts` emit.
  */
 function operandOf(factory: ts.NodeFactory, e: ts.Expression): ts.Expression {
-  return bindsLooserThanAs(e) || isSigned(e) || endsWithComment(e)
-    ? factory.createParenthesizedExpression(e)
-    : e;
+  if (bindsLooserThanAs(e) || endsWithComment(e)) return factory.createParenthesizedExpression(e);
+  return parenthesizeValue(factory, e, isSigned) ?? e;
 }
 
 /** `x => y`, `a ? b : c`, `a || b`: `as` would apply to the last part only. */
@@ -205,20 +400,11 @@ function bindsLooserThanAs(e: ts.Expression): boolean {
 }
 
 /**
- * `-1`, `+x`, `--x`. TypeScript's emit drops the assertion's parentheses
- * without a space, so `-((-1) as T)` needs its own or becomes `--1`.
+ * `-1`, `+x`, `--x`, `-a * b`. TypeScript's emit drops the assertion's
+ * parentheses without a space, so `-((-1) as T)` needs its own or becomes
+ * `--1`.
  */
 function isSigned(e: ts.Expression): boolean {
-  // Emit drops the parentheses around an assertion too.
-  const inner = ts.isParenthesizedExpression(e) ? e.expression : e;
-  if (
-    ts.isAsExpression(inner) ||
-    ts.isSatisfiesExpression(inner) ||
-    ts.isTypeAssertionExpression(inner)
-  ) {
-    return isSigned(inner.expression);
-  }
-  if (ts.isNonNullExpression(e)) return isSigned(e.expression);
   if (ts.isBinaryExpression(e)) return isSigned(e.left);
   return (
     ts.isPrefixUnaryExpression(e) &&
@@ -271,7 +457,7 @@ const parsedUnderlying = new WeakMap<TypeRewriteEntry, ts.TypeNode | null>();
  * anywhere to start from, so it is parsed once, as a type, here (CLAUDE.md,
  * exception list).
  */
-function underlyingTypeOf(entry: TypeRewriteEntry): ts.TypeNode | undefined {
+export function underlyingTypeOf(entry: TypeRewriteEntry): ts.TypeNode | undefined {
   let node = parsedUnderlying.get(entry);
   if (node === undefined) {
     node = parseTypeText(entry.underlyingTypeText) ?? null;

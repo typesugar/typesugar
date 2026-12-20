@@ -51,6 +51,8 @@ import {
   cloneNodeDeep,
   isSyntheticNode,
   skipErasureAssertions,
+  getProgramTypeRewrites,
+  getTypeRewritesWithin,
 } from "@typesugar/core";
 import { HygieneContext } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
@@ -2006,7 +2008,61 @@ export function inlineMethod(
   options?: InlineOptions
 ): ts.Expression | undefined {
   if (!method.node) return undefined;
+  if (readsOpaqueMember(ctx, method.declaration ?? method.node)) return undefined;
   return inlineFromNode(ctx, method.node, callArgs, options);
+}
+
+/** Per program: the method bodies {@link readsOpaqueMember} has looked at. */
+const opaqueMemberReads = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
+
+/**
+ * Does a method body read an accessor or call a method of an `@opaque`/`@adt`
+ * type (`(a) => Box(a.value * 2)`)? Those don't exist on the erased value;
+ * the transformer erases the read where the method is declared, by the type
+ * its receiver has there. A copy at a call site has the argument as its
+ * receiver and no position to ask the checker about, so it stayed
+ * (`21..value`). Such a method is called instead.
+ *
+ * The receiver's type is matched by its declaration (core's type-rewrite
+ * index), not by name.
+ */
+function readsOpaqueMember(ctx: MacroContext, method: ts.Node): boolean {
+  if (isSyntheticNode(method) || !method.parent || !ctx.program) return false;
+  const rewrites = getProgramTypeRewrites(ctx.program);
+  if (rewrites.length === 0) return false;
+  let cache = opaqueMemberReads.get(ctx.program);
+  if (!cache) opaqueMemberReads.set(ctx.program, (cache = new WeakMap()));
+  const cached = cache.get(method);
+  if (cached !== undefined) return cached;
+
+  const isMember = (receiver: ts.Type, name: string): boolean =>
+    getTypeRewritesWithin(ctx.program, receiver).some(
+      (e) => e.accessors?.has(name) || e.methods?.has(name)
+    );
+  const isCandidate = (name: string): boolean =>
+    rewrites.some((e) => e.accessors?.has(name) || e.methods?.has(name));
+  const visit = (n: ts.Node): boolean => {
+    if (ts.isPropertyAccessExpression(n) && !isSyntheticNode(n) && n.expression.parent) {
+      const name = n.name.text;
+      if (isCandidate(name) && isMember(ctx.typeChecker.getTypeAtLocation(n.expression), name)) {
+        return true;
+      }
+    }
+    return ts.forEachChild(n, (c) => visit(c) || undefined) ?? false;
+  };
+  let reads: boolean;
+  try {
+    reads = visit(method);
+  } catch (error) {
+    // Not inlining is always correct; say why (CLAUDE.md).
+    ctx.reportWarning(
+      method,
+      `typesugar did not inline this method: its use of @opaque values could not be checked (${error}).`
+    );
+    reads = true;
+  }
+  cache.set(method, reads);
+  return reads;
 }
 
 /**
@@ -2053,6 +2109,7 @@ export function inlineMethodAsStatements(
   callArgs: readonly ts.Expression[],
   enclosing: { bindings: ReadonlySet<string> }
 ): ts.Statement[] | undefined {
+  if (method.node && readsOpaqueMember(ctx, method.declaration ?? method.node)) return undefined;
   const fn = method.node ? asInlineableFunction(method.node) : undefined;
   if (!fn || !fn.body || !ts.isBlock(fn.body) || fn.asteriskToken) return undefined;
   if (typeof (ctx as Partial<MacroContext>).generateUniqueName !== "function") return undefined;

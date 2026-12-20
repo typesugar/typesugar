@@ -1490,13 +1490,13 @@ function stripScriptExtension(p: string): string {
 }
 
 /** The program's type rewrites (the built-in providers registered first). */
-function programTypeRewrites(ctx: MacroContextImpl): readonly TypeRewriteEntry[] {
+export function programTypeRewrites(ctx: MacroContextImpl): readonly TypeRewriteEntry[] {
   ensureTypeRewriteProviders();
   return getProgramTypeRewrites(ctx.program);
 }
 
 /** Is the file being transformed the entry's own defining module (transparent scope)? */
-function isInDefiningModule(ctx: MacroContextImpl, entry: TypeRewriteEntry): boolean {
+export function isInDefiningModule(ctx: MacroContextImpl, entry: TypeRewriteEntry): boolean {
   return (
     stripScriptExtension(normalizeSlashes(entry.declarationFile)) ===
     stripScriptExtension(normalizeSlashes(ctx.sourceFile.fileName))
@@ -1512,7 +1512,7 @@ function skipAlias(checker: ts.TypeChecker, sym: ts.Symbol): ts.Symbol {
 }
 
 /** A node that is part of the parsed program (safe to hand to the checker). */
-function isProgramNode(node: ts.Node): boolean {
+export function isProgramNode(node: ts.Node): boolean {
   return !isSyntheticNode(node) && node.parent !== undefined;
 }
 
@@ -1730,7 +1730,7 @@ function resolveImportBinding(ctx: MacroContextImpl, ident: ts.Identifier): ts.S
  * replace)? Declaration names, property names/keys, enum members, labels,
  * import/export specifiers, shorthand properties and type positions are not.
  */
-function isValueReferencePosition(node: ts.Identifier): boolean {
+export function isValueReferencePosition(node: ts.Identifier): boolean {
   const parent = node.parent;
   if (!parent) return true; // synthetic expression node
   if ((parent as { name?: ts.Node }).name === node) {
@@ -1822,7 +1822,7 @@ function companionModuleSpecifier(
 // B types the site as A did. Where a type can't be written at the site, no
 // assertion is made and B reports the error (visible, the safe direction).
 
-function erasureSite(ctx: MacroContextImpl): ErasureSite {
+export function erasureSite(ctx: MacroContextImpl): ErasureSite {
   return {
     program: ctx.program,
     checker: ctx.typeChecker,
@@ -1846,7 +1846,12 @@ function erasureTypesOf(
   }
 }
 
-function warnUnasserted(ctx: MacroContextImpl, node: ts.Node, what: string, error: unknown): void {
+export function warnUnasserted(
+  ctx: MacroContextImpl,
+  node: ts.Node,
+  what: string,
+  error: unknown
+): void {
   ctx.reportWarning(
     node,
     `typesugar could not write the type of ${what} (${
@@ -1988,188 +1993,6 @@ export function tryRewriteOpaqueMethodCall(
     ctx.reportError(node, `Type rewrite method erasure failed: ${error}`);
     return undefined;
   }
-}
-
-/**
- * Erase a registered @opaque type's accessor property access (e.g. `money.value`)
- * to either the receiver itself (an identity accessor, the common case for a
- * newtype-shaped wrapper) or a custom expression (PEP-056 Wave 4 -- ported from
- * legacy's `tryEraseAccessor`; core previously had no accessor-erasure dispatch
- * at all, only method/constructor/constant-ref erasure).
- *
- * Dispatched on a bare (non-call) PropertyAccessExpression -- distinct from
- * `tryRewriteOpaqueMethodCall`, which requires the property access to be the
- * callee of a CallExpression.
- */
-export function tryEraseOpaqueAccessor(
-  ctx: MacroContextImpl,
-  verbose: boolean,
-  visit: VisitFn,
-  node: ts.PropertyAccessExpression
-): ts.Expression | undefined {
-  const propName = node.name.text;
-  const receiver = node.expression;
-
-  // Cheap pre-filter: no checker call unless some entry has this accessor.
-  if (!programTypeRewrites(ctx).some((e) => e.accessors?.has(propName))) return undefined;
-  if (!isProgramNode(receiver)) return undefined;
-
-  let receiverType: ts.Type;
-  try {
-    receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
-  } catch (error) {
-    ctx.reportWarning(
-      node,
-      `typesugar skipped @opaque accessor erasure of '.${propName}': the receiver type could not be resolved (${error}).`
-    );
-    return undefined;
-  }
-  if (!ctx.isTypeReliable(receiverType)) return undefined;
-
-  const resolvedEntry = resolveTypeRewriteEntry(ctx, receiverType);
-  if (!resolvedEntry) return undefined;
-  const { entry, typeName } = resolvedEntry;
-  if (!entry.accessors) return undefined;
-
-  const accessor = entry.accessors.get(propName);
-  if (!accessor) return undefined;
-
-  // Transparent scope: skip erasure inside the defining module
-  if (entry.transparent && isInDefiningModule(ctx, entry)) {
-    return undefined;
-  }
-
-  // Q1 (b): the erased read is asserted to the accessor's type, as A typed it.
-  // A write to it assigns the receiver: asserted, `(b as unknown as T) = x`
-  // would hide that `b` can't be assigned (a `const`, TS2588), so only a
-  // receiver that can be is asserted there.
-  const accessorType = (): ts.TypeNode | undefined => {
-    try {
-      if (isWriteTarget(node) && !isAssignable(ctx.typeChecker, receiver)) return undefined;
-      return declaredTypeNodeAt(erasureSite(ctx), ctx.typeChecker.getTypeAtLocation(node), node);
-    } catch (error) {
-      warnUnasserted(ctx, node, `'.${propName}'`, error);
-      return undefined;
-    }
-  };
-
-  if (accessor.kind === "identity") {
-    if (verbose) {
-      console.log(`[typesugar] Accessor erasure: ${typeName}.${propName} -> receiver`);
-    }
-    const visited = preserveSourceMap(
-      erasedValueOf(ts.visitNode(receiver, visit) as ts.Expression),
-      receiver
-    );
-    return preserveSourceMap(asserted(ctx, visited, accessorType()), node);
-  }
-
-  if (accessor.kind === "custom" && accessor.value) {
-    if (verbose) {
-      console.log(`[typesugar] Accessor erasure: ${typeName}.${propName} -> ${accessor.value}`);
-    }
-    const custom = ctx.factory.createIdentifier(accessor.value);
-    return preserveSourceMap(asserted(ctx, custom, accessorType()), node);
-  }
-
-  return undefined;
-}
-
-/** Is the source expression `node` assigned to (`x = 1`, `x++`, `[x] = a`, `for (x of a)`)? */
-function isWriteTarget(node: ts.Expression): boolean {
-  let child: ts.Node = node;
-  for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
-    if (ts.isBinaryExpression(parent)) {
-      const op = parent.operatorToken.kind;
-      if (op < ts.SyntaxKind.FirstAssignment || op > ts.SyntaxKind.LastAssignment) return false;
-      return parent.left === child;
-    }
-    if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
-      return (
-        parent.operator === ts.SyntaxKind.PlusPlusToken ||
-        parent.operator === ts.SyntaxKind.MinusMinusToken
-      );
-    }
-    if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) {
-      return parent.initializer === child;
-    }
-    if (ts.isPropertyAssignment(parent)) {
-      if (parent.initializer !== child) return false;
-      continue;
-    }
-    // A pattern's parts, when what encloses them is a target itself.
-    if (
-      ts.isParenthesizedExpression(parent) ||
-      ts.isNonNullExpression(parent) ||
-      ts.isArrayLiteralExpression(parent) ||
-      ts.isObjectLiteralExpression(parent) ||
-      ts.isSpreadElement(parent) ||
-      ts.isSpreadAssignment(parent)
-    ) {
-      continue;
-    }
-    return false;
-  }
-  return false;
-}
-
-/**
- * Can the source expression `target` be assigned: a `let`, `var` or
- * parameter, or a property or element that isn't read-only? By the checker's
- * symbol, so a getter, `as const`, `readonly T[]` and a module's exports count
- * as read-only whatever the declaration says.
- */
-function isAssignable(checker: ts.TypeChecker, target: ts.Expression): boolean {
-  while (
-    ts.isParenthesizedExpression(target) ||
-    ts.isNonNullExpression(target) ||
-    ts.isAsExpression(target) ||
-    ts.isSatisfiesExpression(target) ||
-    ts.isTypeAssertionExpression(target)
-  ) {
-    target = target.expression;
-  }
-  if (ts.isElementAccessExpression(target)) {
-    const property = checker.getSymbolAtLocation(target.argumentExpression);
-    if (property && property.flags & ts.SymbolFlags.Property) return !isReadonlySymbol(property);
-    return checker
-      .getIndexInfosOfType(checker.getTypeAtLocation(target.expression))
-      .every((info) => !info.isReadonly);
-  }
-  if (!ts.isIdentifier(target) && !ts.isPropertyAccessExpression(target)) return false;
-  const symbol = checker.getSymbolAtLocation(target);
-  if (!symbol) return false;
-  if (ts.isIdentifier(target)) {
-    const declaration = symbol.valueDeclaration;
-    return (
-      !!declaration &&
-      (symbol.flags & ts.SymbolFlags.Variable) !== 0 &&
-      (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Constant) === 0
-    );
-  }
-  // `ns.x`: a module's export, whose symbol isn't a property.
-  return (
-    (symbol.flags & (ts.SymbolFlags.Property | ts.SymbolFlags.Accessor)) !== 0 &&
-    !isReadonlySymbol(symbol)
-  );
-}
-
-/** `readonly`, a getter with no setter, or read-only by its type (`as const`, `Readonly<T>`). */
-function isReadonlySymbol(symbol: ts.Symbol): boolean {
-  if (symbol.flags & ts.SymbolFlags.Accessor && !(symbol.flags & ts.SymbolFlags.SetAccessor)) {
-    return true;
-  }
-  const declaration = symbol.valueDeclaration;
-  if (declaration && ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly) {
-    return true;
-  }
-  // The checker's own flag on a property it made (TypeScript has no public
-  // reader for it): CheckFlags.Readonly.
-  const { getCheckFlags, CheckFlags } = ts as unknown as {
-    getCheckFlags?: (symbol: ts.Symbol) => number;
-    CheckFlags?: { Readonly: number };
-  };
-  return !!getCheckFlags && !!CheckFlags && (getCheckFlags(symbol) & CheckFlags.Readonly) !== 0;
 }
 
 function isNullLiteral(node: ts.Expression): boolean {
@@ -2473,6 +2296,9 @@ export function tryEraseOpaqueConstructorCall(
     }
 
     if (ctor.kind === "identity") {
+      // `Box(...pair)`: which argument is the value isn't known here. The
+      // constructor is a function that returns it, so the call stays.
+      if (node.arguments.some((a) => ts.isSpreadElement(a))) return undefined;
       if (node.arguments.length !== 1) {
         ctx.reportWarning(
           node,

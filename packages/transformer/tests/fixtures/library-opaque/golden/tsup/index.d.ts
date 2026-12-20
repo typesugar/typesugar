@@ -1,3 +1,4 @@
+import * as _typesugar_fp from '@typesugar/fp';
 import { Option } from '@typesugar/fp';
 
 /**
@@ -23,4 +24,18 @@ declare const inKm: (m: Meters) => number;
 declare const firstLeg: Option<Meters>;
 declare const legs: Option<Meters>[];
 
-export { Meters, add, firstLeg, halfMarathon, inKm, legs, marathon, parse, scale, total, zero };
+declare const _default: _typesugar_fp.Option<{
+    new (): {
+        width: number;
+    };
+    count: number;
+}>;
+
+declare const Split: _typesugar_fp.Option<{
+    new (seconds: number): {
+        readonly seconds: number;
+        label(): string;
+    };
+}>;
+
+export { _default as Lane, Meters, Split, add, firstLeg, halfMarathon, inKm, legs, marathon, parse, scale, total, zero };

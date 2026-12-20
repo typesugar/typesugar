@@ -103,8 +103,13 @@ import {
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
-  tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
 } from "./rewriting.js";
+import {
+  tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
+  enterLink,
+  finishErasure,
+  finishExponent,
+} from "./opaque-accessor.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
 import { tagMacroOutput } from "./origin-tags.js";
@@ -646,7 +651,10 @@ class MacroTransformer {
     for (let i = spine.length - 1; i >= 0; i--) {
       const level = spine[i];
       const right = ts.visitNode(level.right, visitor, ts.isExpression)!;
-      result = this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right);
+      result = finishExponent(
+        this.ctx.factory,
+        this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
+      );
     }
     return result;
   }
@@ -676,7 +684,9 @@ class MacroTransformer {
       return transformed;
     }
 
-    return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+    enterLink(node);
+    const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+    return finishErasure(this.ctx, node, visited);
   }
 
   /**
@@ -1700,31 +1710,25 @@ class MacroTransformer {
       }
     }
 
-    // Accessor erasure -- `x.value` -> `x` (non-call property access). Skip when
-    // the property access is the callee of a call expression (that's a method
-    // call, handled by tryRewriteExtensionMethodFn/tryRewriteOpaqueMethodCallFn
-    // above). node.parent may be undefined on synthetic nodes.
+    // Accessor erasure -- `x.value` -> `x`, also where the value is called
+    // (`x.value(1)` -> `x(1)`). A method call was handled above.
     if (ts.isPropertyAccessExpression(node)) {
-      const isCallCallee =
-        node.parent != null && ts.isCallExpression(node.parent) && node.parent.expression === node;
-      if (!isCallCallee) {
-        const accessorResult = tryEraseOpaqueAccessorFn(
-          this.ctx,
-          this.verbose,
-          this.visit.bind(this),
-          node
-        );
-        if (accessorResult !== undefined) {
-          if (this.expansionTracker) {
-            this.expansionTracker.recordExpansion(
-              node.name.text,
-              node,
-              this.ctx.sourceFile,
-              "(accessor erasure)"
-            );
-          }
-          return accessorResult;
+      const accessorResult = tryEraseOpaqueAccessorFn(
+        this.ctx,
+        this.verbose,
+        this.visit.bind(this),
+        node
+      );
+      if (accessorResult !== undefined) {
+        if (this.expansionTracker) {
+          this.expansionTracker.recordExpansion(
+            node.name.text,
+            node,
+            this.ctx.sourceFile,
+            "(accessor erasure)"
+          );
         }
+        return accessorResult;
       }
     }
 

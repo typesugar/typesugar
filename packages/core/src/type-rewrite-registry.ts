@@ -416,6 +416,13 @@ export function getTypeRewritesDeclaredIn(
   return indexFor(program).byFile.get(sourceFile) ?? [];
 }
 
+/** Every declaration of `program` that makes a rewrite, with the rewrite. */
+export function getTypeRewriteDeclarations(
+  program: ts.Program
+): ReadonlyMap<ts.Node, TypeRewriteEntry> {
+  return indexFor(program).byDeclaration;
+}
+
 /** The rewrite `declaration` makes, if any. */
 export function getTypeRewriteForDeclaration(
   program: ts.Program,
@@ -467,4 +474,50 @@ export function getTypeRewriteForType(
     if (entry) return { entry, symbol };
   }
   return undefined;
+}
+
+/**
+ * Every type a value of `type` may be under: itself, or for a union, an
+ * intersection, a type parameter or an interface that extends others, its
+ * parts, its constraint and its bases. Stops below a type `visit` answers
+ * `true` for.
+ */
+export function forEachTypeWithin(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  visit: (type: ts.Type) => boolean
+): void {
+  const seen = new Set<ts.Type>();
+  const walk = (t: ts.Type): void => {
+    if (seen.has(t)) return;
+    seen.add(t);
+    if (visit(t)) return;
+    if (t.isUnionOrIntersection()) {
+      t.types.forEach(walk);
+    } else if (t.flags & ts.TypeFlags.Instantiable) {
+      const constraint = checker.getBaseConstraintOfType(t);
+      if (constraint) walk(constraint);
+    } else if (t.symbol && t.symbol.flags & ts.SymbolFlags.Interface) {
+      const declared = checker.getDeclaredTypeOfSymbol(t.symbol);
+      if (declared.isClassOrInterface()) checker.getBaseTypes(declared).forEach(walk);
+    }
+  };
+  walk(type);
+}
+
+/**
+ * The rewrites a value of `type` may be under (see {@link forEachTypeWithin}),
+ * each by declaration identity, like {@link getTypeRewriteForType}.
+ */
+export function getTypeRewritesWithin(
+  program: ts.Program,
+  type: ts.Type
+): readonly TypeRewriteEntry[] {
+  const found = new Set<TypeRewriteEntry>();
+  forEachTypeWithin(program.getTypeChecker(), type, (t) => {
+    const entry = getTypeRewriteForType(program, t)?.entry;
+    if (entry) found.add(entry);
+    return entry !== undefined;
+  });
+  return [...found];
 }

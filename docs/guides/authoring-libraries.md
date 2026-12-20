@@ -195,6 +195,11 @@ anything the file imports, nor from a source file of the project) gets no conver
 `typesugar check --check=expanded` reports the error there; annotate or convert it
 yourself.
 
+Nothing is erased inside the module that declares the `@opaque` type, so `m.value` or
+`m.add(n)` there reads a member the number doesn't have. Convert explicitly in that file
+(`m as unknown as number`). `typesugar check --check=expanded` reports each such use, and any
+other member the expansion left in the code, as [TS9227](../errors/TS9227.md).
+
 tsup bundles the declarations into one `.d.ts` per entry. That works for instances,
 derives, extractors and `@opaque` types, as long as each `@opaque` type's companions are
 exported under the method names from the entry that declares the type: see rule 1 under
