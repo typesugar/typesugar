@@ -125,6 +125,7 @@ export {
   getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
+  readsOpaqueMember,
   collectMethodFreeNames,
   collectMethodLocalBindings,
   forEachMethodFreeReference,

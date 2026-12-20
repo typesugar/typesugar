@@ -56,6 +56,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `opaque-erasures.ts`     | none; every erasure point (helper modules `meters.ts`, `shapes.ts`) | new (W2)                     |
 | `opaque-narrowing.ts`    | none; narrowing and optional chains through an erased accessor (helper module `boxes.ts`) | W2 review |
 | `opaque-missed.ts`       | none; members the expansion doesn't erase (TS9227), also marked in `boxes.ts` | W2 review |
+| `opaque-nocheck.ts`      | none; a `@ts-nocheck` file gives no TS9227                 | W2 review                               |
 | `comprehension-block.ts` | ComprehensionBlock                                         | `check-build-agreement.test.ts`         |
 | `match-chain.ts`         | MacroCallChain                                             | `check-build-agreement.test.ts`         |
 | `match-switch.ts`        | MatchSwitch                                                | `check-build-agreement.test.ts`         |

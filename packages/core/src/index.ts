@@ -340,6 +340,7 @@ export {
   assertAs,
   assertNarrowed,
   erasedValueOf,
+  checkedAgainst,
   isErasureAssertion,
   readsThroughErasure,
   parenthesizedErasure,

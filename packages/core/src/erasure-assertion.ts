@@ -16,15 +16,21 @@
  * arguments, so the erased value is still checked against it. The assertions
  * are erased from the JavaScript.
  *
- * Where `T` can't be written at the site (a name not in scope there, a type
- * the file can't import), nothing is asserted and the expanded program
+ * Where the site has no name for `T` (its module doesn't export it), it is
+ * written through the erased expression itself (expression-type-node.ts). Where
+ * that isn't possible either, nothing is asserted and the expanded program
  * reports the error, so the gap is visible. Where only `U` can't be, the
  * conversion is written without its `satisfies`.
  */
 
 import * as ts from "typescript";
 import { cloneNodeDeep, isSyntheticNode } from "./ast-utils.js";
-import { typeToPortableTypeNode } from "./portable-type-node.js";
+import { typeNodeThroughExpression } from "./expression-type-node.js";
+import {
+  PORTABLE_NODE_BUILDER_FLAGS,
+  portableTypeNode,
+  typeToPortableTypeNode,
+} from "./portable-type-node.js";
 import { getTypeRewriteForType, type TypeRewriteEntry } from "./type-rewrite-registry.js";
 import { sharedAcrossBuilds } from "./shared-state.js";
 import { canonicalSymbol, isTypeNodeNameableAt } from "./type-node-scope.js";
@@ -84,54 +90,177 @@ export function declaredTypeNodeAt(
 ): ts.TypeNode | undefined {
   if (isSyntheticNode(location) || !location.parent) return undefined;
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
+  const throughExpression = (t: ts.Type): ts.TypeNode | undefined =>
+    typeNodeThroughExpression(site.program, site.checker, t, location);
+  // Each read of a big object's inferred type would repeat it.
+  const short = longTypes.has(type) ? throughExpression(type) : undefined;
+  if (short) return short;
   const node = typeToPortableTypeNode(site.program, site.checker, site.sourceFile, type, location);
-  if (node && isTypeNodeNameableAt(site.checker, node, location)) return node;
+  if (node && isTypeNodeNameableAt(site.checker, node, location)) {
+    if (!isLong(node)) return node;
+    const found = longTypes.has(type) ? undefined : throughExpression(type);
+    longTypes.add(type);
+    return found ?? shortenArguments(site, type, node, throughExpression);
+  }
   // `Box(class Q {})`: the class expression's constructor has no name outside
   // it (`typeof Q`), but its shape can be written: `{ new (): Q; … }`.
-  if (!mentionsWritableClassExpression(site.checker, type)) return undefined;
-  const spelled = typeToPortableTypeNode(
-    site.program,
-    site.checker,
-    site.sourceFile,
-    type,
-    location,
-    ts.NodeBuilderFlags.WriteClassExpressionAsTypeLiteral
+  const ofClassExpression = classExpressionIn(site.checker, type);
+  if (ofClassExpression === "hidden") return undefined;
+  if (ofClassExpression === "public") {
+    const spelled = typeToPortableTypeNode(
+      site.program,
+      site.checker,
+      site.sourceFile,
+      type,
+      location,
+      ts.NodeBuilderFlags.WriteClassExpressionAsTypeLiteral
+    );
+    if (spelled && isTypeNodeNameableAt(site.checker, spelled, location)) return spelled;
+  }
+  // `Box<Inner>`, where `Inner`'s module doesn't export it: written through
+  // the value that has it, `Box<ReturnType<typeof make>>`.
+  return throughNamedParts(site, type, location, throughExpression) ?? throughExpression(type);
+}
+
+/**
+ * The types found to take more than {@link LONG_TYPE_NODES} nodes to write.
+ * Only remembers that; a type belongs to one program's checker.
+ */
+const longTypes = new WeakSet<ts.Type>();
+const LONG_TYPE_NODES = 80;
+
+/** `Box<{ … }>` as `Box<ReturnType<typeof make>>`, for each long argument of `node`. */
+function shortenArguments(
+  site: ErasureSite,
+  type: ts.Type,
+  node: ts.TypeNode,
+  throughExpression: (type: ts.Type) => ts.TypeNode | undefined
+): ts.TypeNode {
+  const { factory, checker } = site;
+  if (!ts.isTypeReferenceNode(node) && !ts.isImportTypeNode(node)) return node;
+  const args =
+    type.aliasTypeArguments ??
+    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+      ? checker.getTypeArguments(type as ts.TypeReference)
+      : []);
+  if (!node.typeArguments || node.typeArguments.length !== args.length) return node;
+  const shortened = factory.createNodeArray(
+    node.typeArguments.map((a, i) => (isLong(a) ? (throughExpression(args[i]) ?? a) : a))
   );
-  return spelled && isTypeNodeNameableAt(site.checker, spelled, location) ? spelled : undefined;
+  return ts.isTypeReferenceNode(node)
+    ? factory.updateTypeReferenceNode(node, node.typeName, shortened)
+    : factory.updateImportTypeNode(
+        node,
+        node.argument,
+        node.attributes,
+        node.qualifier,
+        shortened,
+        node.isTypeOf
+      );
+}
+
+function isLong(node: ts.TypeNode): boolean {
+  let count = 0;
+  const visit = (n: ts.Node): boolean =>
+    ++count > LONG_TYPE_NODES || (ts.forEachChild(n, (c) => visit(c) || undefined) ?? false);
+  return visit(node);
+}
+
+/**
+ * `type` as the checker writes it, with each name the site can't write
+ * replaced by a type written through an expression at the site. Undefined
+ * when one of them has none.
+ */
+function throughNamedParts(
+  site: ErasureSite,
+  type: ts.Type,
+  location: ts.Node,
+  throughExpression: (type: ts.Type) => ts.TypeNode | undefined
+): ts.TypeNode | undefined {
+  const { checker } = site;
+  const written = checker.typeToTypeNode(type, location, PORTABLE_NODE_BUILDER_FLAGS);
+  if (!written) return undefined;
+  let ok = true;
+  const visit = (n: ts.Node): ts.Node => {
+    if (!ok) return n;
+    const name = ts.isImportTypeNode(n)
+      ? n.isTypeOf
+        ? undefined
+        : n.qualifier
+      : ts.isTypeReferenceNode(n)
+        ? n.typeName
+        : undefined;
+    if (name) {
+      // The name alone: its type arguments are looked at on their own.
+      const alone = ts.isImportTypeNode(n)
+        ? ts.factory.createImportTypeNode(n.argument, n.attributes, n.qualifier)
+        : ts.factory.createTypeReferenceNode(name);
+      const portable = portableTypeNode(site.program, checker, site.sourceFile, alone);
+      if (!portable || !isTypeNodeNameableAt(checker, portable, location)) {
+        // The symbol the builder wrote (an internal property of its identifiers).
+        const last = ts.isIdentifier(name) ? name : name.right;
+        const symbol = (last as { symbol?: ts.Symbol }).symbol;
+        const generic = (n as ts.TypeReferenceNode | ts.ImportTypeNode).typeArguments?.length;
+        const replacement =
+          symbol && !generic
+            ? throughExpression(checker.getDeclaredTypeOfSymbol(canonicalSymbol(checker, symbol)))
+            : undefined;
+        if (!replacement) ok = false;
+        return replacement ?? n;
+      }
+    }
+    return ts.visitEachChild(n, visit, undefined);
+  };
+  const result = ts.visitNode(written, visit) as ts.TypeNode;
+  if (!ok) return undefined;
+  const portable = portableTypeNode(site.program, checker, site.sourceFile, result);
+  return portable && isTypeNodeNameableAt(checker, portable, location) ? portable : undefined;
 }
 
 /**
  * Is `type`, or one of its type arguments, the constructor of a class
- * EXPRESSION with only public members? A type literal can't carry a
- * `private`, `protected` or `#private` member, and leaving one out would make
- * the written type accept values the class doesn't.
+ * EXPRESSION, and does the class have only public members? A type literal
+ * can't carry a `private`, `protected` or `#private` one, and leaving it out
+ * would make the written type accept values the class doesn't. Where the
+ * class was erased (`Box(class { private x })`) it couldn't be asserted
+ * either, so the expanded code has the class itself there, and a read of it
+ * needs no assertion.
  */
-function mentionsWritableClassExpression(checker: ts.TypeChecker, type: ts.Type): boolean {
+function classExpressionIn(
+  checker: ts.TypeChecker,
+  type: ts.Type
+): "public" | "hidden" | undefined {
   const args = [
     ...(type.aliasTypeArguments ?? []),
     ...((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
       ? checker.getTypeArguments(type as ts.TypeReference)
       : []),
   ];
-  return [type, ...args].some((t) => {
+  const hidden = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
+  const isPublic = (d: ts.Declaration): boolean => {
+    const { name } = d as ts.NamedDeclaration;
+    return !(ts.getCombinedModifierFlags(d) & hidden) && !(name && ts.isPrivateIdentifier(name));
+  };
+  let found: "public" | undefined;
+  for (const t of [type, ...args]) {
     const declaration = t.symbol?.valueDeclaration;
-    if (!declaration || !ts.isClassExpression(declaration)) return false;
-    const hidden = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
-    const isPublic = (d: ts.Declaration): boolean =>
-      !(ts.getCombinedModifierFlags(d) & hidden) &&
-      !(
-        (d as ts.NamedDeclaration).name && ts.isPrivateIdentifier((d as ts.NamedDeclaration).name!)
-      );
+    // Its constructor, not an instance of it.
+    if (!declaration || !ts.isClassExpression(declaration)) continue;
+    if (t.getConstructSignatures().length === 0) continue;
     // The statics, the constructor, and each instance member (inherited too).
     const properties = [
       ...checker.getPropertiesOfType(t),
       ...t.getConstructSignatures().flatMap((s) => checker.getPropertiesOfType(s.getReturnType())),
     ];
-    return (
-      declaration.members.every(isPublic) &&
-      properties.every((p) => (p.declarations ?? []).every(isPublic))
-    );
-  });
+    if (
+      !declaration.members.every(isPublic) ||
+      !properties.every((p) => (p.declarations ?? []).every(isPublic))
+    ) {
+      return "hidden";
+    }
+    found = "public";
+  }
+  return found;
 }
 
 /** An assertion made here: the value it wraps and the types it names. */
@@ -171,6 +300,11 @@ export function skipErasureAssertions(e: ts.Expression): ts.Expression {
 /** The value inside an assertion made here, or `e` itself. */
 export function erasedValueOf(e: ts.Expression): ts.Expression {
   return erasureAssertions.get(e)?.value ?? e;
+}
+
+/** The underlying type an assertion made here checks its value against (`satisfies U`). */
+export function checkedAgainst(e: ts.Expression): ts.TypeNode | undefined {
+  return erasureAssertions.get(e)?.underlying;
 }
 
 /** Was `e` made by {@link assertErased}, {@link assertAs} or {@link assertNarrowed}? */

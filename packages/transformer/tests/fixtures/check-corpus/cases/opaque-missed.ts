@@ -22,11 +22,19 @@ export const read = () => target;
 /*!TS2578@source*/// @ts-expect-error
 export const expected = b["value"];
 
+// A mapped view of a Box accepts one.
+export const view = (v: Readonly<Box<number>>) => v./*!TS9227@expanded*/value;
+
 // Not a Box, or there at run time.
-export const partial: Partial<Box<number>> = { value: 1 };
-export const ofPartial = partial.value;
 export class Own implements Pick<Box<number>, "value"> {
   value = 3;
 }
 export const ofClass = new Own().value;
 export const length = Name("abc").length;
+export function local() {
+  interface Box {
+    value: string;
+  }
+  const own: Box = { value: "a" };
+  return own.value;
+}

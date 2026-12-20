@@ -1176,8 +1176,11 @@ The uses typesugar doesn't rewrite:
    Write b.value.
 3. A member with no companion function exported from the declaring module.
    Export one: export function plus(a: Meters, b: Meters): Meters { ... }
-4. A value whose type is a union of an @opaque type and another type. Narrow
-   it first.`,
+4. A value whose type is a union of an @opaque type and another type, or a
+   mapped view of one (Readonly<Box<number>>). Narrow it, or use the type
+   itself.
+5. A method call after a ?. (o?.total.plus(m)). Test the value first:
+     o && o.total.plus(m)`,
   seeAlso: "https://typesugar.org/errors/TS9227",
 };
 

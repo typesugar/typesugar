@@ -23,6 +23,9 @@ import {
 } from "@typesugar/core";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 
+/** TypeScript's "is possibly 'null'", "'undefined'" and both, for a name and for an expression. */
+const POSSIBLY_NULLISH: ReadonlySet<number> = new Set([18047, 18048, 18049, 2531, 2532, 2533]);
+
 /** An erased type of A. */
 interface ErasedType {
   readonly entry: TypeRewriteEntry;
@@ -55,6 +58,7 @@ export function survivingMemberDiagnostics(
       continue;
     }
     if (![...erased.names].some((n) => sf.text.includes(n))) continue;
+    if (isUnchecked(A.getSourceFile(sf.fileName) ?? sf)) continue;
     const errors = reported.filter(
       (d) => d.file === sf && d.start !== undefined && d.category === ts.DiagnosticCategory.Error
     );
@@ -66,6 +70,13 @@ export function survivingMemberDiagnostics(
       try {
         forEachTypeWithin(checker, type(), (t) => {
           if (found) return true;
+          if (isMappedType(t)) {
+            // `Readonly<Box<number>>` accepts a Box, whose members it has.
+            found = (checker.getPropertyOfType(t, name)?.declarations ?? [])
+              .map((d) => typeOfDeclaration(d.parent))
+              .find((owner) => owner?.members.has(name));
+            return true;
+          }
           const declaration = [t.aliasSymbol, t.symbol]
             .flatMap((s) => s?.declarations ?? [])
             .find((d) => typeOfDeclaration(d) !== undefined);
@@ -88,14 +99,30 @@ export function survivingMemberDiagnostics(
         return;
       }
       if (!found) return;
-      const start = at.getStart(sf);
-      if (errors.some((d) => d.start! >= start && d.start! < at.end)) return;
       const nameNode = ts.isPropertyAccessExpression(at)
         ? at.name
         : ts.isElementAccessExpression(at)
           ? at.argumentExpression
           : at;
-      if (suppressedInPlace(sf, nameNode.getStart(sf))) return;
+      const start = nameNode.getStart(sf);
+      // What is wrong with the read is said already: the member isn't there, or
+      // it or its receiver may be `null` (which is why it wasn't erased).
+      const isOn = (n: ts.Node, d: ts.Diagnostic): boolean =>
+        d.start === n.getStart(sf) && d.start + (d.length ?? 0) === n.end;
+      const receiver =
+        ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)
+          ? at.expression
+          : undefined;
+      if (
+        errors.some(
+          (d) =>
+            isOn(nameNode, d) ||
+            (POSSIBLY_NULLISH.has(d.code) && (isOn(at, d) || (receiver && isOn(receiver, d))))
+        )
+      ) {
+        return;
+      }
+      if (suppressedInPlace(sf, start)) return;
       out.push(diagnosticAt(sf, nameNode, name, found));
     };
 
@@ -209,7 +236,8 @@ function erasedTypesOf(A: ts.Program): {
       let target = checker.getSymbolAtLocation(variant.typeName);
       if (target && target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
       for (const d of target?.declarations ?? []) {
-        if (!ts.isInterfaceDeclaration(d)) continue;
+        // A library's own interface (`Date`) has its methods at run time.
+        if (!ts.isInterfaceDeclaration(d) || d.getSourceFile().isDeclarationFile) continue;
         const own = new Map(methodNames(d).map((m) => [m, "rewritten" as const]));
         if (own.size > 0) add([d], { entry, declaration, kind: "@adt", members: own });
       }
@@ -222,15 +250,20 @@ function erasedTypesOf(A: ts.Program): {
  * A declaration of B → the erased type it declares in A. A file the
  * expansion didn't change is the same SourceFile in both. In one it did, the
  * two trees are different parses of the same file, so a declaration is found
- * at the same place: the same file and the same enclosing namespaces and
- * functions. That is which declaration it is, not a lookup by type name.
+ * at the same place: the same file, inside the same functions, blocks and
+ * namespaces, and the same one in order where a place has several. That is
+ * which declaration it is, not a lookup by type name.
  */
 function matchDeclarations(
   A: ts.Program,
   erased: ReadonlyMap<ts.Node, ErasedType>
 ): (declaration: ts.Node) => ErasedType | undefined {
-  const byPlace = new Map<string, ErasedType>();
-  for (const [node, type] of erased) byPlace.set(placeOf(node), type);
+  const places = new Map<ts.SourceFile, Places>();
+  const placesOf = (file: ts.SourceFile): Places => {
+    let found = places.get(file);
+    if (!found) places.set(file, (found = typeDeclarationPlaces(file)));
+    return found;
+  };
   const cache = new Map<ts.Node, ErasedType | undefined>();
   return (declaration) => {
     if (cache.has(declaration)) return cache.get(declaration);
@@ -240,20 +273,66 @@ function matchDeclarations(
       (ts.isInterfaceDeclaration(declaration) || ts.isTypeAliasDeclaration(declaration))
     ) {
       const file = declaration.getSourceFile();
-      if (A.getSourceFile(file.fileName) !== file) found = byPlace.get(placeOf(declaration));
+      const inA = A.getSourceFile(file.fileName);
+      if (inA && inA !== file) {
+        const place = placesOf(file).placeOf.get(declaration);
+        const here = place === undefined ? undefined : placesOf(file).at.get(place);
+        const there = place === undefined ? undefined : placesOf(inA).at.get(place);
+        // A different number of them there: no telling which this one is.
+        if (here && there && here.length === there.length) {
+          found = erased.get(there[here.indexOf(declaration)]);
+        }
+      }
     }
     cache.set(declaration, found);
     return found;
   };
 }
 
-function placeOf(declaration: ts.Node): string {
-  const path: string[] = [];
-  for (let n: ts.Node | undefined = declaration; n && !ts.isSourceFile(n); n = n.parent) {
+/** A file's interfaces and type aliases, by where they are declared. */
+interface Places {
+  readonly at: ReadonlyMap<string, readonly ts.Node[]>;
+  readonly placeOf: ReadonlyMap<ts.Node, string>;
+}
+
+function typeDeclarationPlaces(file: ts.SourceFile): Places {
+  const at = new Map<string, ts.Node[]>();
+  const placeOf = new Map<ts.Node, string>();
+  const visit = (n: ts.Node, path: string): void => {
     const name = (n as ts.NamedDeclaration).name;
-    if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) path.unshift(name.text);
-  }
-  return `${declaration.getSourceFile().fileName}\0${path.join("\0")}`;
+    const named = name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? name.text : "";
+    if (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) {
+      const place = `${path}\0${named}`;
+      placeOf.set(n, place);
+      at.set(place, [...(at.get(place) ?? []), n]);
+      return;
+    }
+    // What has a scope of its own, named or not.
+    const isScope =
+      ts.isModuleDeclaration(n) ||
+      ts.isFunctionLike(n) ||
+      ts.isClassLike(n) ||
+      ts.isBlock(n) ||
+      ts.isCaseBlock(n);
+    const inner = isScope ? `${path}\0${ts.SyntaxKind[n.kind]} ${named}` : path;
+    ts.forEachChild(n, (c) => visit(c, inner));
+  };
+  visit(file, "");
+  return { at, placeOf };
+}
+
+function isMappedType(t: ts.Type): boolean {
+  return (
+    (t.flags & ts.TypeFlags.Object) !== 0 &&
+    ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0
+  );
+}
+
+/** `// @ts-nocheck` in the source as written. */
+function isUnchecked(file: ts.SourceFile): boolean {
+  const directive = (file as unknown as { checkJsDirective?: { enabled: boolean } })
+    .checkJsDirective;
+  return directive?.enabled === false;
 }
 
 // ---------------------------------------------------------------------------

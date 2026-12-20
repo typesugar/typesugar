@@ -18,6 +18,7 @@ import {
   getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
+  readsOpaqueMember,
   getResultAlgebras,
   getResultSources,
   resultAlgebraKey,
@@ -2095,6 +2096,21 @@ export function tryAutoSpecialize(
       )
     )
   ) {
+    return undefined;
+  }
+
+  // The copy has no positions to ask the checker about, so `n.value` on an
+  // @opaque `n` would stay in it.
+  if (readsOpaqueMember(ctx, fnBody)) {
+    if (!suppressWarnings) {
+      skippedSpecialization(
+        ctx,
+        node,
+        fnName,
+        `its body reads a member of an @opaque or @adt type, which is erased only in the ` +
+          `original; falling back to dictionary passing.`
+      );
+    }
     return undefined;
   }
 

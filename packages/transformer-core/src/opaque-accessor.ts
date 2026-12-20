@@ -25,6 +25,7 @@ import {
   type TypeRewriteEntry,
   assertErased,
   assertNarrowed,
+  checkedAgainst,
   declaredTypeNodeAt,
   erasedValueOf,
   exponentBase,
@@ -308,6 +309,8 @@ export function tryEraseOpaqueAccessor(
   if (continuesInPlace(node)) return receiver;
 
   let erased = erasedValueOf(receiver);
+  // A constructor's argument stays checked: `Box<string>(1).value`.
+  const checked = checkedAgainst(receiver);
   // A write assigns the receiver: asserted, `(c as unknown as T) = x` would
   // hide that `c` can't be assigned. Left as it is, B reports that; without
   // the source's casts, which would hide it as well.
@@ -316,7 +319,8 @@ export function tryEraseOpaqueAccessor(
   }
   if (isJsxTagName(node)) return preserveSourceMap(withoutCasts(erased), node);
   erased = preserveSourceMap(erased, node.expression);
-  if (shortCircuitsOnNull(ctx, node)) {
+  const nullAsUndefined = shortCircuitsOnNull(ctx, node);
+  if (nullAsUndefined) {
     // `b?.value` is `undefined` for a `null` b.
     erased = ctx.factory.createBinaryExpression(
       erased,
@@ -325,7 +329,10 @@ export function tryEraseOpaqueAccessor(
     );
   }
   const type = accessTypeNode(ctx, node);
-  return preserveSourceMap(type ? assertErased(ctx.factory, erased, type) : erased, node);
+  return preserveSourceMap(
+    type ? assertErased(ctx.factory, erased, type, nullAsUndefined ? undefined : checked) : erased,
+    node
+  );
 }
 
 /** `b?.value` where `b` can be `null` and the value can't: `b` alone would give `null`. */
@@ -458,14 +465,15 @@ function finishErasedAccess(
   const parent = node.parent;
   if (ts.isDeleteExpression(parent) || isJsxTagName(node)) return visited;
   if (isWriteTarget(node) && !isAssignable(ctx.typeChecker, node)) return visited;
-  const narrowed = narrowedTypeOf(ctx.typeChecker, node);
+  const narrowed = narrowedTypeOf(ctx, node);
   if (!narrowed) return visited;
   const type = declaredTypeNodeAt(erasureSite(ctx), narrowed, node);
   return type ? preserveSourceMap(assertNarrowed(ctx.factory, visited, type), node) : visited;
 }
 
 /** The type at `node`, when it differs from the one its receiver's type declares. */
-function narrowedTypeOf(checker: ts.TypeChecker, node: ts.AccessExpression): ts.Type | undefined {
+function narrowedTypeOf(ctx: MacroContextImpl, node: ts.AccessExpression): ts.Type | undefined {
+  const checker = ctx.typeChecker;
   const at = withoutShortCircuit(checker, checker.getTypeAtLocation(node));
   if (at.flags & ts.TypeFlags.Any) return undefined;
   const receiver = checker.getNonNullableType(checker.getTypeAtLocation(node.expression));
@@ -490,11 +498,31 @@ function narrowedTypeOf(checker: ts.TypeChecker, node: ts.AccessExpression): ts.
     ? checker.getTypeOfSymbol(property)
     : indexTypeOf(checker, receiver, name);
   if (!declared) return undefined;
-  if (at === declared) return undefined;
   // A chain's own `undefined`, or an optional property's.
   const plain = (t: ts.Type): ts.Type => checker.getNonNullableType(t);
   const nullish = (t: ts.Type): number => nullishOf(checker, t, true).length;
+  // `noUncheckedIndexedAccess` adds the `undefined` a checked read no longer has.
+  if (
+    !property &&
+    ctx.program.getCompilerOptions().noUncheckedIndexedAccess &&
+    !isPlainAssignmentTarget(node) &&
+    !constituents(at).some((t) => t.flags & ts.TypeFlags.Undefined)
+  ) {
+    return at;
+  }
   return nullish(at) >= nullish(declared) && plain(at) === plain(declared) ? undefined : at;
+}
+
+/** `node = x`: the target isn't read. */
+function isPlainAssignmentTarget(node: ts.Expression): boolean {
+  let child: ts.Expression = node;
+  while (isCast(child.parent)) child = child.parent;
+  const { parent } = child;
+  return ts.isBinaryExpression(parent)
+    ? parent.left === child && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    : isWriteTarget(node) &&
+        !ts.isPrefixUnaryExpression(parent) &&
+        !ts.isPostfixUnaryExpression(parent);
 }
 
 function indexTypeOf(
@@ -514,7 +542,29 @@ function applicableIndex(
   const numeric = String(Number(name)) === name;
   return (
     (numeric ? checker.getIndexInfoOfType(receiver, ts.IndexKind.Number) : undefined) ??
-    checker.getIndexInfoOfType(receiver, ts.IndexKind.String)
+    indexInfoFor(checker, receiver, checker.getStringLiteralType(name))
+  );
+}
+
+/** The index signature of `object` whose keys include `key` (`string`, `symbol`, `\`a${string}\``). */
+function indexInfoFor(
+  checker: ts.TypeChecker,
+  object: ts.Type,
+  key: ts.Type
+): ts.IndexInfo | undefined {
+  const all = checker.getIndexInfosOfType(object);
+  return (
+    all.find((i) => i.keyType.flags & ts.TypeFlags.TemplateLiteral && takes(checker, i, key)) ??
+    all.find((i) => takes(checker, i, key))
+  );
+}
+
+function takes(checker: ts.TypeChecker, info: ts.IndexInfo, key: ts.Type): boolean {
+  return (
+    checker.isTypeAssignableTo(key, info.keyType) ||
+    // A `string` index signature takes numbers.
+    ((info.keyType.flags & ts.TypeFlags.String) !== 0 &&
+      (key.flags & ts.TypeFlags.NumberLike) !== 0)
   );
 }
 
@@ -725,7 +775,7 @@ function finishChainHead(ctx: MacroContextImpl, node: Link, visited: Link): Link
     if (erased[i]) {
       crossed = true;
       last = i;
-    } else if (crossed && !ts.isCallExpression(step) && narrowedTypeOf(ctx.typeChecker, step)) {
+    } else if (crossed && !ts.isCallExpression(step) && narrowedTypeOf(ctx, step)) {
       last = i;
     }
   }
@@ -733,7 +783,10 @@ function finishChainHead(ctx: MacroContextImpl, node: Link, visited: Link): Link
 
   const type = baseTypeNode(ctx, base, steps.slice(0, last + 1), erased);
   const head = type
-    ? preserveSourceMap(assertErased(ctx.factory, erasedValueOf(visitedBase), type), base)
+    ? preserveSourceMap(
+        assertErased(ctx.factory, erasedValueOf(visitedBase), type, checkedAgainst(visitedBase)),
+        base
+      )
     : visitedBase;
   const questionDot =
     visited.questionDotToken ?? ctx.factory.createToken(ts.SyntaxKind.QuestionDotToken);
@@ -864,7 +917,15 @@ function holderTypeNode(
     ctx.program,
     checker,
     ctx.sourceFile,
-    f.updateFunctionTypeNode(written, undefined, written.parameters, value)
+    // Called on the object type made here, not on the `this` the source declares.
+    f.updateFunctionTypeNode(
+      written,
+      undefined,
+      f.createNodeArray(
+        written.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this"))
+      ),
+      value
+    )
   );
   return fn && isTypeNodeNameableAt(checker, fn, step) ? fn : undefined;
 }
@@ -956,9 +1017,13 @@ function isAssignable(checker: ts.TypeChecker, target: ts.Expression): boolean {
         ? symbol
         : undefined;
     if (property) return !isReadonlySymbol(property) || inOwnConstructor(property);
-    return !symbol && isKeyWritable(checker, receiverType, name);
+    // Through an index signature, whose own symbol may be given here.
+    return isKeyWritable(checker, receiverType, name);
   }
 
+  // `ns["x"]`: a module's or namespace's own variable, as in `ns.x`.
+  const holder = ts.isIdentifier(receiver) ? checker.getSymbolAtLocation(receiver) : undefined;
+  if (isModuleNamespace(checker, holder)) return false;
   const object =
     receiverType.flags & ts.TypeFlags.Instantiable
       ? checker.getBaseConstraintOfType(receiverType)
@@ -968,16 +1033,10 @@ function isAssignable(checker: ts.TypeChecker, target: ts.Expression): boolean {
   return (
     keys.length > 0 &&
     keys.every((key) => {
-      if (typeof key === "string") {
-        const property = checker.getPropertyOfType(object, key);
-        if (property && inOwnConstructor(property)) return true;
-        return isKeyWritable(checker, object, key);
-      }
-      const info =
-        (key === ts.IndexKind.Number
-          ? checker.getIndexInfoOfType(object, ts.IndexKind.Number)
-          : undefined) ?? checker.getIndexInfoOfType(object, ts.IndexKind.String);
-      return !!info && !info.isReadonly;
+      const property = propertyOfKey(checker, object, key);
+      if (property && property.flags & ts.SymbolFlags.Variable) return isVariable(property);
+      if (property && inOwnConstructor(property)) return true;
+      return isTypeKeyWritable(checker, object, key);
     })
   );
 }
@@ -1006,19 +1065,39 @@ function isKeyWritable(checker: ts.TypeChecker, object: ts.Type, name: string): 
   return !!info && !info.isReadonly;
 }
 
-/** The property names `key` can be, or the kind of index signature it reads. */
-function keysOf(checker: ts.TypeChecker, key: ts.Type): Array<string | ts.IndexKind> {
+/** The property a literal or unique-symbol key names. */
+function propertyOfKey(
+  checker: ts.TypeChecker,
+  object: ts.Type,
+  key: ts.Type
+): ts.Symbol | undefined {
+  if (key.isStringLiteral() || key.isNumberLiteral()) {
+    return checker.getPropertyOfType(object, String(key.value));
+  }
+  if (!(key.flags & ts.TypeFlags.UniqueESSymbol)) return undefined;
+  const { escapedName } = key as ts.UniqueESSymbolType;
+  return checker.getPropertiesOfType(object).find((p) => p.escapedName === escapedName);
+}
+
+function isTypeKeyWritable(checker: ts.TypeChecker, object: ts.Type, key: ts.Type): boolean {
+  if (object.isUnion()) return object.types.every((t) => isTypeKeyWritable(checker, t, key));
+  const property = propertyOfKey(checker, object, key);
+  if (property) return !isReadonlySymbol(property);
+  const info =
+    (key.flags & ts.TypeFlags.NumberLike
+      ? checker.getIndexInfoOfType(object, ts.IndexKind.Number)
+      : undefined) ?? indexInfoFor(checker, object, key);
+  return !!info && !info.isReadonly;
+}
+
+/** The single keys `key` can be: its union's members, and its constraint's for a type parameter. */
+function keysOf(checker: ts.TypeChecker, key: ts.Type): ts.Type[] {
   if (key.isUnion()) return key.types.flatMap((t) => keysOf(checker, t));
-  if (key.isStringLiteral() || key.isNumberLiteral()) return [String(key.value)];
-  if (key.flags & ts.TypeFlags.UniqueESSymbol) {
-    return [String((key as ts.UniqueESSymbolType).escapedName)];
-  }
-  if (key.flags & ts.TypeFlags.NumberLike) return [ts.IndexKind.Number];
-  if (key.flags & ts.TypeFlags.Instantiable) {
+  if (key.flags & ts.TypeFlags.Instantiable && !(key.flags & ts.TypeFlags.TemplateLiteral)) {
     const constraint = checker.getBaseConstraintOfType(key);
-    if (constraint && constraint !== key) return keysOf(checker, constraint);
+    return constraint && constraint !== key ? keysOf(checker, constraint) : [];
   }
-  return key.flags & ts.TypeFlags.StringLike ? [ts.IndexKind.String] : [];
+  return [key];
 }
 
 /**

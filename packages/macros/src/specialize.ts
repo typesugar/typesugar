@@ -2016,7 +2016,7 @@ export function inlineMethod(
 const opaqueMemberReads = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
 
 /**
- * Does a method body read an accessor or call a method of an `@opaque`/`@adt`
+ * Does a method or function body read an accessor or call a method of an `@opaque`/`@adt`
  * type (`(a) => Box(a.value * 2)`)? Those don't exist on the erased value;
  * the transformer erases the read where the method is declared, by the type
  * its receiver has there. A copy at a call site has the argument as its
@@ -2026,7 +2026,7 @@ const opaqueMemberReads = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
  * The receiver's type is matched by its declaration (core's type-rewrite
  * index), not by name.
  */
-function readsOpaqueMember(ctx: MacroContext, method: ts.Node): boolean {
+export function readsOpaqueMember(ctx: MacroContext, method: ts.Node): boolean {
   if (isSyntheticNode(method) || !method.parent || !ctx.program) return false;
   const rewrites = getProgramTypeRewrites(ctx.program);
   if (rewrites.length === 0) return false;

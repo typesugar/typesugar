@@ -30,3 +30,12 @@ export function shout(n: Name): Name {
 }
 export const size = Name("ab").length;
 export const loud = () => Name("ab")./*!TS9227@expanded*/shout();
+
+/** Another type of the same name: its members are its own. */
+export function label(text: string) {
+  interface Name {
+    shout: string;
+  }
+  const own: Name = { shout: text };
+  return own.shout;
+}

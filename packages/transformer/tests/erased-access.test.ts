@@ -34,6 +34,26 @@ export interface Fixed { readonly value: number }
 export function Fixed(n: number): Fixed { return n as unknown as Fixed; }
 `
   );
+  // Values whose types their module doesn't export.
+  fs.writeFileSync(
+    path.join(dir, "hidden.ts"),
+    `import { Box } from "./box.js";
+interface Inner { k: number }
+interface A { t: 1; a: number }
+interface B { t: 2; b: string }
+class Own { private n = 1; k = 2; self(): Own { return this; } }
+export function inner(): Inner { return { k: 4 }; }
+export function make(): Box<Inner> { return Box({ k: 4 }); }
+export const own = (): Box<Own> => Box(new Own());
+export function either(): Box<A | B> { return Box({ t: 1, a: 7 } as A | B); }
+export const holder: { b: Box<Inner>; o?: { b: Box<Inner> } } = { b: Box({ k: 9 }), o: { b: Box({ k: 8 }) } };
+export async function later(): Promise<Box<Inner>> { return Box({ k: 3 }); }
+`
+  );
+  fs.writeFileSync(
+    path.join(dir, "vars.ts"),
+    `import { Box } from "./box.js";\nexport let m = Box(1);\n`
+  );
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -47,7 +67,7 @@ interface Expansion {
   expanded: string[];
 }
 
-function expand(body: string, strict = true): Expansion {
+function expand(body: string, strict = true, extra: ts.CompilerOptions = {}): Expansion {
   const file = path.join(dir, "use.ts");
   const text = `import { Box, Fixed } from "./box.js";\n${body}\n`;
   fs.writeFileSync(file, text);
@@ -59,6 +79,7 @@ function expand(body: string, strict = true): Expansion {
     noEmit: true,
     skipLibCheck: true,
     types: [],
+    ...extra,
   };
   const host = ts.createCompilerHost(options, true);
   const parse = host.getSourceFile;
@@ -145,6 +166,16 @@ describe("an erased read gives the source's value and the source's types", () =>
       `${DBL}function f<A>(a: A, n: Box<number>, D: Dbl<A>): number { return D.peek(D.twice(a)) + n.value; }
 export const r = f(Box(1), Box(5), dblBox);`,
       9,
+    ],
+    [
+      "a function that would be specialised for an inlinable instance",
+      `/** @typeclass */
+interface Num<A> { add(a: A, b: A): A }
+/** @impl Num<number> */
+const numN: Num<number> = { add: (a, b) => a + b };
+function f<A>(a: A, n: Box<number>, N: Num<A>): number { N.add(a, a); return n.value; }
+export const r = f(2, Box(5), numN);`,
+      5,
     ],
     ["a called value", `const b = Box((n: number) => n * 2);\nexport const r = b.value(21);`, 42],
     [
@@ -303,6 +334,20 @@ export const r = [f(), g()];`,
       [5, 6],
     ],
     ["a spread argument", `const a: [number] = [5];\nexport const r = Box(...a).value;`, 5],
+    [
+      "a constructor's argument, typed by its type argument",
+      `export const r = [Box<(n: number) => number>((n) => n * 2).value(3), Box<{ k: number } | undefined>({ k: 2 }).value?.k, Box(Box(1)).value.value];`,
+      [6, 2, 1],
+    ],
+    [
+      "a class with no name at the read",
+      `function mk() { class L { private z = 2; k = 1; } return Box(new L()); }
+class C { b = mk(); k() { return this.b.value.k; } }
+const P = class { private x = 1; y = 2; };
+const m = mk();
+export const r = [mk().value.k, m.value.k, new C().k(), [mk()].map((x) => x.value.k), Box(new P()).value.y, new (Box(P).value)().y];`,
+      [1, 1, 1, [1], 2, 2],
+    ],
   ];
 
   it.each(cases)("%s", async (_name, body, value) => {
@@ -326,6 +371,62 @@ export const r = [f(), g()];`,
       expect(code).toMatch(/\(bx as unknown as [^)]*\)\?\.k;/);
       expect(code).not.toContain("?.b as");
     }
+  });
+
+  it("a type its module doesn't export", () => {
+    const imports = `import { inner, make, own, either, holder, later } from "./hidden.js";\n`;
+    for (const strict of [true, false]) {
+      const { code, source, expanded } = expand(
+        `${imports}const b = make();
+const boxed = Box({ q: inner() });
+const u = either();
+export const a = [make().value.k, b.value.k, own().value.self().k, boxed.value.q.k, holder.b.value.k, holder.o?.b.value.k];
+export const c = u.value.t === 1 ? u.value.a : u.value.b.length;
+export const d = (x?: ReturnType<typeof make>) => (x ? x.value.k : 0);
+export const e = async () => (await later()).value.k;`,
+        strict
+      );
+      expect(source).toEqual([]);
+      expect(expanded, code).toEqual([]);
+      const bad = expand(`${imports}export const a = make().value.nope;`, strict);
+      expect(bad.expanded, bad.code).toEqual(["TS2339"]);
+    }
+  });
+
+  it("a long inferred type is written through the value that has it", () => {
+    const fields = Array.from({ length: 60 }, (_, i) => `p${i}: { a: ${i}, b: "x" }`).join(", ");
+    const { code, expanded } = expand(
+      `const big = () => ({ ${fields} });
+const b = Box(big());
+const o = [{ b }].at(0);
+export const r = b.value.p1.a + (o?.b.value.p2.a ?? 0);`
+    );
+    expect(expanded, code).toEqual([]);
+    expect(code).toContain("typeof b.value");
+    expect(code.length).toBeLessThan(8000);
+  });
+
+  it("a checked element under noUncheckedIndexedAccess", async () => {
+    const body = `const b = Box({ xs: ["abc"], d: { a: { z: 3 } } as Record<string, { z: number }> });
+b.value.xs[1] = "de";
+export const r = [b.value.xs[0] ? b.value.xs[0].length : 0, b.value.d.a ? b.value.d.a.z : 0, b.value.d["a"] === undefined ? 0 : b.value.d["a"].z];`;
+    const { code, source, expanded } = expand(body, true, { noUncheckedIndexedAccess: true });
+    expect(await sameResult(body, code)).toEqual([3, 3, 3]);
+    expect(source).toEqual([]);
+    expect(expanded, code).toEqual([]);
+    const bad = expand(`export const f = (b: Box<string[]>) => b.value[0].length;`, true, {
+      noUncheckedIndexedAccess: true,
+    });
+    expect(bad.expanded, bad.code).toEqual(["TS2532"]);
+  });
+
+  it("a method with a declared `this` in a chain", () => {
+    const { code, source, expanded } = expand(
+      `interface Rp { get(this: Rp): Box<{ k: number }>; }
+export const f = (p?: Rp) => p?.get().value.k;`
+    );
+    expect(source).toEqual([]);
+    expect(expanded, code).toEqual([]);
   });
 
   it("keeps the source's parentheses inside the assertion, with their comment", () => {
@@ -370,6 +471,11 @@ export const f = (b: Box<{ u: U }>) => b.value.u.t === 1 ? b.value.u.c : 0;`,
       `export const f = (b?: Box<{ k: number } | null>) => b?.value.k;`,
       ["TS18047"],
     ],
+    [
+      "a constructor's argument, read at once",
+      `export const r = [Box<string>(1).value, Box<{ k: number; s: string }>({ k: "x" }).value.k, Box<{ k: number }>({ k: 1, zz: 2 }).value];`,
+      ["TS1360", "TS2322", "TS2353"],
+    ],
     // Finding 4: writes the checker refuses for the receiver.
     ["a const", `const b = Box(1);\nb.value = 5;`, ["TS2588"]],
     ["a const behind a cast", `const b = Box(1);\n(b as Box<number>).value = 5;`, ["TS2588"]],
@@ -393,6 +499,21 @@ export function f<K extends keyof typeof ro>(k: K) { ro[k].value = 5; }`,
       ["TS2322"],
     ],
     ["a read-only tuple", `declare const t: readonly [Box<number>];\nt[0].value = 2;`, ["TS2540"]],
+    [
+      "read-only index signatures and symbol keys",
+      "declare const key: unique symbol;\n" +
+        "declare const a: { readonly [x: `a${string}`]: Box<number> };\n" +
+        "declare const b: { readonly [key]: Box<number> };\n" +
+        'a["ab"].value = 5; b[key].value = 5;',
+      ["TS2322", "TS2540", "TS2542"],
+    ],
+    [
+      "a module's export, under a key",
+      `import * as ns from "./vars.js";
+namespace N { export const c = Box(2); }
+ns["m"].value = 5; N["c"].value = 5;`,
+      ["TS2540", "TS2540"],
+    ],
     ["a getter", `class C { get b() { return Box(1); } }\nnew C().b.value = 2;`, ["TS2540"]],
     [
       "a readonly field outside its constructor",
@@ -432,6 +553,16 @@ export const r = [before, b.value, o.b.value, o.xs[0].value, f(Box(1))];`,
 rec.a.value = 5; rec["b"] = Box(1); rec["b"].value = 6;
 export const r = [rec.a.value, rec.b.value];`,
       [5, 6],
+    ],
+    [
+      "template, symbol and unique-symbol keys",
+      "const key: unique symbol = Symbol(), k: symbol = Symbol();\n" +
+        "const t: { [x: `a${string}`]: Box<number> } = { ab: Box(1) };\n" +
+        "const s: { [key]: Box<number> } = { [key]: Box(1) };\n" +
+        "const y: { [x: symbol]: Box<number> } = { [k]: Box(1) };\n" +
+        't.ab.value = 2; t["ab"].value += 3; s[key].value = 6; y[k].value = 7;\n' +
+        "export const r = [t.ab.value, s[key].value, y[k].value];",
+      [5, 6, 7],
     ],
     [
       "a readonly field in its own constructor",
