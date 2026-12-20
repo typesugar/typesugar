@@ -174,7 +174,7 @@ export function Point(x: number, y: number): Point {
     return { x, y };
 }
 /**
- * @impl Destructure<typeof Point, Point, [number, number]>
+ * @impl import("@typesugar/std").Destructure<typeof Point, Point, [number, number]>
  * @destructure always -> x, y
  */
 export const destructurePoint = { extract: (v: Point): [number, number] => [v.x, v.y] };
@@ -311,17 +311,17 @@ export function Empty(): {
     return { kind: "empty" };
 }
 /**
- * @impl Destructure<typeof Circle, Shape, number>
+ * @impl import("@typesugar/std").Destructure<typeof Circle, Shape, number>
  * @destructure kind = "circle" -> r
  */
 export const destructureCircle = { extract: (v: Shape): number | undefined => v.kind === "circle" ? v.r : undefined };
 /**
- * @impl Destructure<typeof Rect, Shape, [number, number]>
+ * @impl import("@typesugar/std").Destructure<typeof Rect, Shape, [number, number]>
  * @destructure kind = "rect" -> w, h
  */
 export const destructureRect = { extract: (v: Shape): [number, number] | undefined => v.kind === "rect" ? [v.w, v.h] : undefined };
 /**
- * @impl Destructure<typeof Empty, Shape, true>
+ * @impl import("@typesugar/std").Destructure<typeof Empty, Shape, true>
  * @destructure kind = "empty"
  */
 export const destructureEmpty = { extract: (v: Shape): true | undefined => v.kind === "empty" ? true : undefined };

@@ -24,11 +24,13 @@
  * for `Show<Money>` to type-check — unrelated to Wave 6, since it never
  * touches `@typesugar/fp/syntax/show`.
  *
- * The fallback names fp's typeclass as `(module, name)` (PEP-060 item 13), so
- * `show-decl.ts` sits in a directory whose package.json (served by the same
- * virtual host, which is what the typeclass's module is read through) names
- * it `@typesugar/fp`: that declaration is fp's `Show`. A same-named `Show`
- * declared anywhere else is not activated by fp's marker.
+ * The fallback names the typeclass as `(module, name)` (PEP-060 item 13).
+ * fp's `Show` is std's (fp re-exports it, wave 3), so the marker names
+ * `("@typesugar/std", "Show")`, and `show-decl.ts` sits in a directory whose
+ * package.json (served by the same virtual host, which is what the
+ * typeclass's module is read through) names it `@typesugar/std`: that
+ * declaration is std's `Show`. A same-named `Show` declared anywhere else is
+ * not activated by fp's marker.
  */
 import { describe, it, expect, afterAll } from "vitest";
 import * as fs from "fs";
@@ -37,12 +39,13 @@ import * as path from "path";
 import { transformCode } from "@typesugar/transformer/pipeline";
 import "@typesugar/fp/macros"; // registers the @typesugar/fp/syntax/show fallback
 
-// A directory that is the `@typesugar/fp` package as far as the typeclass's
-// module is concerned: the virtual host serves its package.json.
+// A directory that is the `@typesugar/std` package (the home of the `Show`
+// fp's marker activates) as far as the typeclass's module is concerned: the
+// virtual host serves its package.json.
 const fpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pep052-wave6-fp-")));
 afterAll(() => fs.rmSync(fpDir, { recursive: true, force: true }));
 const FP_PACKAGE_JSON = {
-  [path.join(fpDir, "package.json")]: JSON.stringify({ name: "@typesugar/fp" }),
+  [path.join(fpDir, "package.json")]: JSON.stringify({ name: "@typesugar/std" }),
 };
 
 function twoFileHost(files: Record<string, string>) {

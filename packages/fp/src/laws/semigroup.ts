@@ -65,14 +65,14 @@ export function monoidLaws<A>(M: Monoid<A>, E: Eq<A>): LawSet {
       arity: 1,
       proofHint: "identity-left",
       description: "empty is a left identity: combine(empty, x) === x",
-      check: (x: A): boolean => E.equals(M.combine(M.empty, x), x),
+      check: (x: A): boolean => E.equals(M.combine(M.empty(), x), x),
     },
     {
       name: "right identity",
       arity: 1,
       proofHint: "identity-right",
       description: "empty is a right identity: combine(x, empty) === x",
-      check: (x: A): boolean => E.equals(M.combine(x, M.empty), x),
+      check: (x: A): boolean => E.equals(M.combine(x, M.empty()), x),
     },
   ] as unknown as LawSet;
 }

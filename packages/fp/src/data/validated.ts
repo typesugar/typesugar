@@ -124,7 +124,7 @@ export function Invalid<E, A = never>(error: E): Validated<E, A> {
 /**
  * `Valid(a)` in a pattern: matches a Valid and binds its value.
  *
- * @impl Destructure<typeof Valid, Validated<unknown, unknown>, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof Valid, Validated<unknown, unknown>, unknown>
  * @destructure has value -> value
  */
 export const destructureValid = {
@@ -134,7 +134,7 @@ export const destructureValid = {
 /**
  * `Invalid(e)` in a pattern: matches an Invalid and binds its errors.
  *
- * @impl Destructure<typeof Invalid, Validated<unknown, unknown>, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof Invalid, Validated<unknown, unknown>, unknown>
  * @destructure has error -> error
  */
 export const destructureInvalid = {

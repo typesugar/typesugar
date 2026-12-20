@@ -1,17 +1,19 @@
 //! specialize
 //! Eliminate typeclass dictionaries at compile time
 
+import type { Monoid } from "@typesugar/std";
+
 // A generic fold that works with any Monoid dictionary.
 // The dictionary parameter (M) is runtime overhead we want to eliminate.
 function fold(
-  M: { empty: () => number; combine: (a: number, b: number) => number },
+  M: Monoid<number>,
   items: number[]
 ): number {
   return items.reduce((acc, item) => M.combine(acc, item), M.empty());
 }
 
 function foldStr(
-  M: { empty: () => string; combine: (a: string, b: string) => string },
+  M: Monoid<string>,
   items: string[]
 ): string {
   return items.reduce((acc, item) => M.combine(acc, item), M.empty());

@@ -10,7 +10,7 @@
  * Standard typeclasses with primitive instances:
  * - Eq, Hash, Ord, Semigroup, Monoid, Group
  * - Bounded, Enum, Numeric, Integral, Fractional, Floating
- * - Clone, Debug, Json
+ * - Clone, Debug, Show, Json
  *
  * ## Extension Methods
  *

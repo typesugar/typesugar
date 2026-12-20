@@ -32,7 +32,7 @@ import { brandMatchesForType } from "./instance-resolver.js";
 import {
   STD_FLATMAP,
   STD_PAR_COMBINE,
-  isSameTypeclass,
+  sameTypeclassRef,
   resolveTypeclassNameAt,
   type TypeclassRef,
 } from "./typeclass-identity.js";
@@ -42,18 +42,21 @@ const indexCache = new WeakMap<ts.Program, Map<string, string>>();
 /**
  * Whether an `@impl` tag's typeclass name, resolved at the tagged statement,
  * is std's `FlatMap` or `ParCombine` (by identity, PEP-060 item 13). A name
- * the checker can't resolve there matches by name, as the instance resolver
- * does until wave 3.
+ * that is no type there is neither (the instance scanner reports it).
  */
-function isDoTypeclass(checker: ts.TypeChecker, name: string, at: ts.Statement): boolean {
+function isDoTypeclass(
+  checker: ts.TypeChecker,
+  program: ts.Program,
+  name: string,
+  at: ts.Statement
+): boolean {
   let ref: TypeclassRef | undefined;
   try {
-    ref = resolveTypeclassNameAt(checker, name, at);
+    ref = resolveTypeclassNameAt(checker, name, at, program);
   } catch {
     ref = undefined; // a hint index: a checker failure reads as "not resolved"
   }
-  const instance = { typeclassName: ref?.name ?? name, typeclass: ref?.symbol };
-  return isSameTypeclass(instance, STD_FLATMAP) || isSameTypeclass(instance, STD_PAR_COMBINE);
+  return !!ref && (sameTypeclassRef(ref, STD_FLATMAP) || sameTypeclassRef(ref, STD_PAR_COMBINE));
 }
 
 /**
@@ -87,7 +90,7 @@ function buildIndex(program: ts.Program): Map<string, string> {
         } else {
           const text = comment.replace(/^["'()\s]+|["'()\s]+$/g, "").trim();
           const parsed = parseTypeInstantiation(text);
-          if (parsed && isDoTypeclass(checker, parsed.base, stmt)) {
+          if (parsed && isDoTypeclass(checker, program, parsed.base, stmt)) {
             forTypeName = parsed.args.trim();
           }
         }

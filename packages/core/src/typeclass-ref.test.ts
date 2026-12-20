@@ -15,9 +15,12 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import {
+  packageNameOfSpecifier,
   registerProgramHost,
+  resolveModuleInProgram,
   sameTypeclassRef,
   typeclassModuleOf,
+  unresolvedImportRef,
   type TypeclassRef,
 } from "./typeclass-ref.js";
 
@@ -165,5 +168,99 @@ describe("one package's dual build is one typeclass", () => {
     const foreign = importedRef(program, file("foreign.cts"), "Eq");
     expect(sameTypeclassRef(esm, sameFormat)).toBe(false);
     expect(sameTypeclassRef(esm, foreign)).toBe(false);
+  });
+});
+
+describe("resolveModuleInProgram resolves through the program's host (PEP-060 item 13, wave 3)", () => {
+  const files = {
+    "/virtual/node_modules/virtual-pkg/package.json": JSON.stringify({
+      name: "virtual-pkg",
+      types: "index.d.ts",
+    }),
+    "/virtual/node_modules/virtual-pkg/index.d.ts":
+      "export interface Eq<A> { equals(a: A, b: A): boolean }\n",
+    "/virtual/main.ts": 'import type { Eq } from "virtual-pkg";\nexport type X = Eq<number>;\n',
+  };
+
+  it("finds a package that exists only in a registered virtual host", () => {
+    const { program, host } = virtualProgram(files, "/virtual/main.ts");
+    registerProgramHost(program, host);
+    const main = program.getSourceFile("/virtual/main.ts")!;
+    expect(resolveModuleInProgram(program, "virtual-pkg", main)?.fileName).toBe(
+      "/virtual/node_modules/virtual-pkg/index.d.ts"
+    );
+    expect(resolveModuleInProgram(program, "no-such-pkg", main)).toBeUndefined();
+  });
+
+  it("uses the host's own resolveModuleNames when it has one", () => {
+    const { program, host } = virtualProgram(files, "/virtual/main.ts");
+    const asked: string[] = [];
+    registerProgramHost(program, {
+      ...host,
+      resolveModuleNames: (names: string[]) =>
+        names.map((n) => {
+          asked.push(n);
+          return { resolvedFileName: "/virtual/node_modules/virtual-pkg/index.d.ts" };
+        }),
+    } as ts.CompilerHost);
+    const main = program.getSourceFile("/virtual/main.ts")!;
+    expect(resolveModuleInProgram(program, "any-name", main)?.fileName).toBe(
+      "/virtual/node_modules/virtual-pkg/index.d.ts"
+    );
+    expect(asked).toEqual(["any-name"]);
+  });
+});
+
+describe("unresolvedImportRef: an import from a module the host can't resolve", () => {
+  it("names (package, name) from the import, following a rename", () => {
+    const { program } = virtualProgram(
+      {
+        "/virtual/main.ts":
+          'import type { Eq as Equal } from "@missing/pkg/sub";\nexport type X = Equal<number>;\n',
+      },
+      "/virtual/main.ts"
+    );
+    const checker = program.getTypeChecker();
+    const sf = program.getSourceFile("/virtual/main.ts")!;
+    const spec = (sf.statements[0] as ts.ImportDeclaration).importClause!
+      .namedBindings as ts.NamedImports;
+    const local = checker.getSymbolAtLocation(spec.elements[0].name);
+    expect(unresolvedImportRef(checker, local)).toEqual({ name: "Eq", module: "@missing/pkg" });
+  });
+
+  it("is undefined for a resolved import and for a relative specifier", () => {
+    const { program } = virtualProgram(
+      {
+        ...VIRTUAL("virtual-lib"),
+        "/virtual/rel.ts": 'import type { Eq } from "./missing";\nexport type X = Eq<number>;\n',
+      },
+      "/virtual/main.ts"
+    );
+    const checker = program.getTypeChecker();
+    const sf = program.getSourceFile("/virtual/main.ts")!;
+    const spec = (sf.statements[0] as ts.ImportDeclaration).importClause!
+      .namedBindings as ts.NamedImports;
+    expect(
+      unresolvedImportRef(checker, checker.getSymbolAtLocation(spec.elements[0].name))
+    ).toBeUndefined();
+    const rel = ts.createProgram(
+      ["/virtual/rel.ts"],
+      options,
+      virtualProgram(
+        {
+          "/virtual/rel.ts": 'import type { Eq } from "./missing";\nexport type X = Eq<number>;\n',
+        },
+        "/virtual/rel.ts"
+      ).host
+    );
+    const relSpec = (rel.getSourceFile("/virtual/rel.ts")!.statements[0] as ts.ImportDeclaration)
+      .importClause!.namedBindings as ts.NamedImports;
+    const relChecker = rel.getTypeChecker();
+    expect(
+      unresolvedImportRef(relChecker, relChecker.getSymbolAtLocation(relSpec.elements[0].name))
+    ).toBeUndefined();
+    expect(packageNameOfSpecifier("./missing")).toBeUndefined();
+    expect(packageNameOfSpecifier("@typesugar/std/typeclasses")).toBe("@typesugar/std");
+    expect(packageNameOfSpecifier("typesugar")).toBe("typesugar");
   });
 });

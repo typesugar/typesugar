@@ -63,7 +63,8 @@ function transformAndRun(code: string): {
 
 describe("#1 @impl companion type-checks", () => {
   it("custom-Box let: example from the std README: no strictOutput errors, runs", () => {
-    const r = transformAndRun(`interface Box<A> {
+    const r = transformAndRun(`import type { FlatMap } from "@typesugar/std";
+interface Box<A> {
   value: A;
 }
 const box = <A>(value: A): Box<A> => ({ value });
@@ -120,11 +121,12 @@ console.log(User.Eq.equals(alice, { id: 1, name: "Alice" }), User.Ord.compare(al
 `);
     expect(r.errors).toEqual([]);
     const generated = r.code.slice(r.code.indexOf("namespace User"));
-    // Each companion carries its own `/** @impl TC<User> */` tag (for a
-    // library's .d.ts); no other comment belongs there.
+    // Each companion carries its own `/** @impl import("…").TC<User> */` tag
+    // (for a library's .d.ts); no other comment belongs there.
     const companions = generated.slice(0, generated.indexOf("const alice"));
-    expect(companions.match(/\/\*\* @impl \w+<User> \*\//g)).toHaveLength(4);
-    expect(companions.replace(/\/\*\* @impl \w+<User> \*\//g, "")).not.toMatch(/\/\/|\/\*/);
+    const tag = /\/\*\* @impl import\("@typesugar\/derive"\)\.\w+<User> \*\//g;
+    expect(companions.match(tag)).toHaveLength(4);
+    expect(companions.replace(tag, "")).not.toMatch(/\/\/|\/\*/);
     expect(r.logs).toEqual([true]);
   });
 

@@ -14,7 +14,12 @@
  * W must be a Monoid for proper composition
  */
 
-import { Monoid, combineAll as combineAllMonoid } from "../typeclasses/semigroup.js";
+import {
+  Monoid,
+  combineAll as combineAllMonoid,
+  monoidSum as SumWriterMonoid,
+  monoidProduct as ProductWriterMonoid,
+} from "../typeclasses/semigroup.js";
 
 // ============================================================================
 // Writer Type Definition
@@ -97,7 +102,7 @@ export class Writer<W, A> {
    * Clear the log
    */
   reset(W: Monoid<W>): Writer<W, A> {
-    return new Writer(this._value, W.empty);
+    return new Writer(this._value, W.empty());
   }
 
   /**
@@ -174,7 +179,7 @@ export namespace Writer {
    * Create a Writer with a value and empty log
    */
   export function pure<W, A>(a: A, W: Monoid<W>): Writer<W, A> {
-    return new Writer(a, W.empty);
+    return new Writer(a, W.empty());
   }
 
   /**
@@ -202,7 +207,7 @@ export namespace Writer {
    * Create a Writer from a value with empty log
    */
   export function value<W, A>(a: A, W: Monoid<W>): Writer<W, A> {
-    return new Writer(a, W.empty);
+    return new Writer(a, W.empty());
   }
 
   /**
@@ -341,12 +346,12 @@ export function combineAll<W, A>(
   A: Monoid<A>
 ): Writer<W, A> {
   if (writers.length === 0) {
-    return Writer.pure(A.empty, W);
+    return Writer.pure(A.empty(), W);
   }
 
   return writers.reduce(
     (acc, w) => acc.flatMap((a) => w.map((b) => A.combine(a, b)), W),
-    Writer.pure(A.empty, W)
+    Writer.pure(A.empty(), W)
   );
 }
 
@@ -396,7 +401,7 @@ export function let_<N extends string, W, A extends object, B>(
 export type LogWriter<A> = Writer<string[], A>;
 
 export const LogWriterMonoid: Monoid<string[]> = {
-  empty: [],
+  empty: () => [],
   combine: (a, b) => [...a, ...b],
 };
 
@@ -456,10 +461,11 @@ export namespace LogWriter {
  */
 export type SumWriter<A> = Writer<number, A>;
 
-export const SumWriterMonoid: Monoid<number> = {
-  empty: 0,
-  combine: (a, b) => a + b,
-};
+/**
+ * The sum monoid: std's `monoidNumber` itself (through fp's `monoidSum`), so a
+ * program that sees both has one `Monoid<number>` instance, not two.
+ */
+export { SumWriterMonoid };
 
 export namespace SumWriter {
   /**
@@ -489,10 +495,11 @@ export namespace SumWriter {
  */
 export type ProductWriter<A> = Writer<number, A>;
 
-export const ProductWriterMonoid: Monoid<number> = {
-  empty: 1,
-  combine: (a, b) => a * b,
-};
+/**
+ * The product monoid: fp's `monoidProduct`, which is not an instance (it
+ * would make `Monoid<number>` ambiguous beside the sum); pass it explicitly.
+ */
+export { ProductWriterMonoid };
 
 export namespace ProductWriter {
   /**

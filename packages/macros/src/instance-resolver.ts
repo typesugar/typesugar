@@ -22,10 +22,17 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { getOrCreateWeak, isSyntheticNode, packageNameOfSourceFile } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  isSyntheticNode,
+  packageNameOfSourceFile,
+  resolveModuleInProgram,
+} from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
+  firstUnresolvedTagReport,
   followTypeclassSymbol,
+  instanceTypeclassRef,
   isSameTypeclass,
   typeclassCacheKey,
   typeclassKeyName,
@@ -149,23 +156,16 @@ function getImportMap(
     const specifier = (stmt.moduleSpecifier as ts.StringLiteral).text;
 
     // Resolve via the checker (respects the program's module resolution — works
-    // for on-disk and virtual/in-memory hosts alike). Fall back to ts.sys-based
-    // resolution only if the symbol can't be resolved.
-    let resolvedPath: string | undefined;
+    // for on-disk and virtual/in-memory hosts alike). A module the checker has
+    // no symbol for (a script with no exports) is resolved through the
+    // program's own host, never the disk behind the program's back.
     const moduleSymbol = checker.getSymbolAtLocation(stmt.moduleSpecifier);
     const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
       ts.isSourceFile(d)
     );
-    resolvedPath = moduleFile?.fileName;
-    if (!resolvedPath) {
-      const resolved = ts.resolveModuleName(
-        specifier,
-        ctx.sourceFile.fileName,
-        ctx.program.getCompilerOptions(),
-        ts.sys
-      );
-      resolvedPath = resolved.resolvedModule?.resolvedFileName;
-    }
+    const resolvedPath =
+      moduleFile?.fileName ??
+      resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile)?.fileName;
     if (!resolvedPath) continue;
 
     const namedImports: NamedImportBinding[] = [];
@@ -638,7 +638,7 @@ const reportedScanFailures = new WeakMap<ts.SourceFile, Set<string>>();
  * other file. The scanner reports each failure once.
  */
 export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
-  return (node, error, what) => {
+  return (node, error, what, kind) => {
     const sf = isSyntheticNode(node) ? undefined : node.getSourceFile?.();
     // Once per (node, what) per file: one resolution asks again for every
     // candidate, and every resolution in the file builds its own callback.
@@ -648,10 +648,14 @@ export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
     if (seen.has(key)) return;
     seen.add(key);
     const here = sf === ctx.sourceFile && !isSyntheticNode(node);
+    // This file's own tag may already have been reported by the `@impl` macro.
+    if (kind === "unresolved" && here && !firstUnresolvedTagReport(ctx.program, node)) return;
     ctx.reportWarning(
       here ? node : ctx.sourceFile,
       `typesugar skipped ${what}${here || !sf ? "" : ` (in ${sf.fileName})`} while looking for ` +
-        `typeclass instances: the type checker failed (${error}).`
+        (kind === "unresolved"
+          ? `typeclass instances: ${error}.`
+          : `typeclass instances: the type checker failed (${error}).`)
     );
   };
 }
@@ -712,8 +716,7 @@ function resolveFromLocalScope(
             isSameTypeclass(inst, ref) &&
             !synthesized.some(
               (s) =>
-                s.exportName === inst.exportName &&
-                isSameTypeclass(s, { name: inst.typeclassName, symbol: inst.typeclass })
+                s.exportName === inst.exportName && isSameTypeclass(s, instanceTypeclassRef(inst))
             ) &&
             (!inst.origin ||
               companionAssignedBefore(useSite, inst.origin, typeChecker, scanWarnings(ctx)))
@@ -1284,13 +1287,9 @@ export function resolveFromTypeclassHome(
   if (declFile === ctx.sourceFile) return { result: undefined };
   const homePackage = packageNameOfSourceFile(declFile);
   if (!homePackage) return { result: undefined };
-  const resolved = ts.resolveModuleName(
-    homePackage,
-    ctx.sourceFile.fileName,
-    ctx.program.getCompilerOptions(),
-    ts.sys
-  ).resolvedModule?.resolvedFileName;
-  const entry = resolved ? ctx.program.getSourceFile(resolved) : undefined;
+  // Resolved from this file through the program's own host (so an emitted
+  // import of it resolves the same way, in a virtual host too).
+  const entry = resolveModuleInProgram(ctx.program, homePackage, ctx.sourceFile);
   if (!entry || entry === ctx.sourceFile) return { result: undefined, homePackage };
   // Already searched: the file imports the package itself.
   if (getImportMap(ctx).some((e) => e.resolvedPath === entry.fileName)) {

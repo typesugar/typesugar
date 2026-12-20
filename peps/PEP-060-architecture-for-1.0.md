@@ -636,7 +636,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
     _Status (2026-12-07):_ fp already re-exports std's `Eq`/`Ord` (`eqv` is gone), and the
     runtime companions global is gone (item 6). What remains is in the wave plan below.
-    Waves 1 and 2 are implemented (stacked PRs, in review); waves 3 and 4 are not started.
+    Waves 1 and 2 are merged (PRs #126, #127). Wave 3 is partly implemented (2026-12-20,
+    branch `typeclass-identity-w3`): the `@impl` name fallback is gone, std declares
+    `Show`, and fp re-exports std's `Show`, `Semigroup` and `Monoid` (moved forward from
+    wave 4 once the shape was decided). The rest of wave 3 (derivation by identity, the
+    marker as companion) and wave 4's aliases are not started. Details under each wave.
 
     **Wave plan (2026-12-07).** Inside a program, a typeclass is the declaration a
     reference resolves to through the checker (imports, renames and forwarding type
@@ -707,10 +711,44 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
       `registerGenericDerivation({ module: "<your package>", name: "Eq" }, …)`; import
       markers from `@typesugar/std` or `typesugar`; import (or `import type`) the
       typeclass an `@impl` tag names.
+
+      _Done (2026-12-20):_ the `@impl` part, `Show` in std, and fp's re-exports from
+      wave 4.
+      - An `@impl`/`@instance` tag's typeclass is the declaration its name resolves to at
+        the instance; a name that is no type there is skipped with a warning, in the
+        instance scanner, the `@impl` macro, do-notation's instance-module index, `match`'s
+        `Destructure` reader and `derived()`'s tag check. So is a `: TC<T>` annotation or
+        `derived<TC<T>>()` whose `TC` resolves to nothing. A library `.d.ts` whose tag
+        type is used only in the tag (declaration emit drops that import) names it by
+        module: `@impl import("@typesugar/std").Destructure<…>`, which fp's extractor
+        and FlatMap instances and `@derive(Destructure)`'s output now use, as does every
+        `@derive` companion's tag when the derive's file imports the typeclass
+        (`@impl import("typesugar").Eq<Point>`). In a host that
+        can't resolve modules (the playground), an import from an unresolved package
+        names `(package, name)`, as the marker fallbacks do, never a bare name.
+      - Module specifiers are resolved through the host the program was created with
+        (`resolveModuleInProgram` in `@typesugar/core`, using `registerProgramHost`'s
+        host and its `resolveModuleNames`), not `ts.sys`: the instance resolver's
+        import map and typeclass-home lookup, specialization's module lookup, and
+        `import("…")` tag names.
+      - `@typesugar/macros`' 28 primitive dictionaries (`primitives.ts`) and fusion's
+        three `LazyPipeline` dictionaries lost their `@impl` tags: they named typeclasses
+        their packages neither declare nor import, so they only ever matched by name.
+        std's instances serve those types.
+      - std declares `Show` (`show(a)`, a method) with primitive instances, `makeShow`,
+        `showArray` and a `@typesugar/std/syntax/show` marker; fp re-exports std's
+        `Show`, `Semigroup` and `Monoid` and their primitive instances (`semigroupSum` and
+        `monoidSum` are std's `semigroupNumber`/`monoidNumber`), keeping its combinators.
+
+      _Not started:_ derivation by identity (`registerGenericDerivation({ module, name })`,
+      `@derive(X)` resolved through the checker, the derive companions and their
+      name-keyed `Type.TC` paths), std's companion values, macros' marker values,
+      `companionPathFallback`/`PRIMITIVE_TYPES`, and the other name tables listed above.
+
     - **Wave 4, no name aliases; fp re-exports std.** Drop the `typesugar` family wildcard
       and the `typemacro`/`ttfx`/`macrots` aliases (macro fallback lookup, `typemacro.X`
       type references, eslint-plugin's import filter). fp re-exports std's `Show`,
-      `Semigroup` and `Monoid`. The transformer manifest's method-to-typeclass table
+      `Semigroup` and `Monoid` (done in wave 3, above). The transformer manifest's method-to-typeclass table
       (editor metadata, with stale method names) is derived from the declarations or
       removed; the dead name-based helpers the inventory found
       (`getFieldInstanceRef`, the transitive-derivation planner) are deleted. _Breaks:_ a macro reached only through the wildcard (a
@@ -727,9 +765,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
     retires, and adds tests that fail on `main`: two unrelated typeclasses of one name in
     different modules, a renamed import, a re-export.
 
-    _Open decision (wave 4):_ fp's `Monoid.empty` is a value (`empty: A`), std's a thunk
-    (`empty(): A`); one must change. fp's `Show` is a property (`readonly show`), std has
-    no `Show` until wave 3 adds one.
+    _Decided (Dean, 2026-12):_ std's shape wins. `Monoid.empty` is a method
+    (`empty(): A`, so fp's `M.empty` is now `M.empty()`), and `show(a)` is a method.
 
 14. **One config schema, one reader, closed** — BLOCKS 1.0; M. Four surfaces exist
     (config file + `TYPESUGAR_*`, tsconfig plugin entry read only by ts-patch, unplugin

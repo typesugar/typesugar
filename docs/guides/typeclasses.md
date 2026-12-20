@@ -85,6 +85,12 @@ Show<boolean>`); with neither a tag argument nor such an annotation it is an
 error. A `const` whose type annotation is `Show<number>` also counts as a
 `Show<number>` instance for resolution, tagged or not.
 
+The typeclass a tag names must be a type in scope where the instance is
+declared (declared there or imported, `import type` included), or written as
+`import("module").Name`. The tag means that declaration, not any typeclass of
+that name: a tag naming a typeclass that isn't in scope is reported, and the
+`const` is not an instance.
+
 ## Using Typeclasses
 
 ### Summoning Instances
@@ -101,9 +107,9 @@ An instance is found in this file, in what the file imports (by name, then any e
 an imported module), and last in the package that declares the typeclass. So with
 `import type { Ord } from "typesugar"`, which is `@typesugar/std`'s `Ord`,
 `summon<Ord<number>>()` finds std's `ordNumber` and imports it from `@typesugar/std`,
-though the file never imported that package. That includes instances the package exports
-inside a namespace: `Show` from `typesugar` is `@typesugar/fp`'s, whose instances are
-exported as `TC.ShowOps.showNumber`, so `summon<Show<number>>()` imports `TC`. The
+though the file never imported that package. That includes instances a package exports
+inside a namespace (`@typesugar/fp` exports its instances as `TC.ShowOps.showNumber`
+and so on); `summon` then imports the namespace. The
 typeclass is compared by identity: a renamed import (`Eq as Equal`) or a re-export is the
 same typeclass, and another module's typeclass that is also called `Eq` is a different
 one, whose instances never fill this one's.
@@ -415,13 +421,13 @@ Semigroup with identity.
 ```typescript
 @typeclass
 interface Monoid<A> extends Semigroup<A> {
-  empty: A;
+  empty(): A;
 }
 
 /** @impl Monoid<string> */
 const MonoidString: Monoid<string> = {
   combine: (a, b) => a + b,
-  empty: "",
+  empty: () => "",
 };
 ```
 
