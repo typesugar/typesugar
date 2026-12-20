@@ -113,7 +113,12 @@ class Speller {
     // True of the type as declared and as narrowed, so of anything between.
     const both = (is: (t: ts.Type) => boolean): boolean =>
       is(s.type) && (!s.narrowed || is(s.narrowed));
-    if (both((t) => t === wanted)) return s.node();
+    // `ReturnType<typeof weight>` for `weight(s)`: the signature's `2 | 1` and
+    // the call's are the same type, though not always the same object.
+    const same = (t: ts.Type): boolean =>
+      t === wanted ||
+      (this.checker.isTypeAssignableTo(t, wanted) && this.checker.isTypeAssignableTo(wanted, t));
+    if (both(same)) return s.node();
     const nonNull = (t: ts.Type): ts.Type => this.checker.getNonNullableType(t);
     if (both((t) => nonNull(t) === wanted)) return this.global("NonNullable", s.node());
     const declared = nonNull(s.type);

@@ -302,6 +302,14 @@ function isTest(e: ts.Expression): boolean {
       ts.isPropertyAccessExpression(p.expression) &&
       p.expression.name.text === "if") ||
     (ts.isConditionalExpression(p) && p.condition === n) ||
+    // `invariant(x === y)`, an assertion function; `(log(), x === y)`.
+    (ts.isCallExpression(p) &&
+      p.arguments.some((a) => a === n) &&
+      ts.isExpressionStatement(p.parent)) ||
+    (ts.isBinaryExpression(p) &&
+      p.operatorToken.kind === ts.SyntaxKind.CommaToken &&
+      p.right === n &&
+      isTest(p)) ||
     (ts.isBinaryExpression(p) &&
       (p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
         p.operatorToken.kind === ts.SyntaxKind.BarBarToken ||

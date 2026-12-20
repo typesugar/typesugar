@@ -237,6 +237,15 @@ export function firstOf(m: Msg, cur: number | undefined): Box<number> {
   }
 }
 
+// An assertion function's argument is a test.
+declare function invariant(c: unknown): asserts c;
+export function asserted(m: Msg, sel: string | number): Box<number> {
+  match: switch (m) {
+    case { t: "row", n }: invariant(sel === n); return Box(sel);
+    case { t: "none" }: return Box(0);
+  }
+}
+
 // A `const` of a property is no test of it: the property is still checked.
 export function wrongNumber(m: Msg): Box<string> {
   match: switch (m) {

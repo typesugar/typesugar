@@ -659,6 +659,24 @@ export function plan(tasks: Task[]) {
       ["TS2322"],
     ],
     [
+      "a match that ends in .else, inline and through the function that returns it",
+      `${MATCH}const weight = (s: S) => match(s).case({ kind: "x" }).then(2).else(1);
+const w: Box<number> = Box(weight({ kind: "y" })), twice: Box<number> = Box(weight({ kind: "y" }) * 2);
+const inline = (s: S): Box<string> => Box(match(s).case({ kind: "x" }).then("ex").else("other"));
+const bad: Box<string> = Box(weight({ kind: "y" }));
+const bad2 = (s: S): Box<number> => Box(match(s).case({ kind: "x" }).then("ex").else("other"));`,
+      ["TS2322", "TS2322"],
+    ],
+    [
+      "a callback's parameter takes its type from a generic call's other arguments",
+      `${OPS}function each<T>(xs: T[], f: (x: T) => void) { xs.forEach(f); }
+function apply<T, R>(v: T, f: (x: T) => R): R { return f(v); }
+export function r() { const out: Box<Rational>[] = []; each([a * b], (x) => { out.push(Box(x)); }); return out; }
+export const ok: Box<Rational> = apply(a * b, (x) => Box(x));
+export const bad: Box<string> = apply(a * b, (x) => Box(x));`,
+      ["TS2322"],
+    ],
+    [
       "an operator's result behind ?. and a getter",
       `${OPS}const maybe = (n: number) => (n ? Box(a * b) : undefined);
 class C { private r = a * b; get m() { return Box(this.r); } }

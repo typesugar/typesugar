@@ -175,7 +175,15 @@ function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
   } else if (ts.isParameter(d)) {
     let fn: ts.Node = d.parent;
     while (ts.isParenthesizedExpression(fn.parent)) fn = fn.parent;
-    from = ts.isCallExpression(fn.parent) ? fn.parent.expression : undefined;
+    const call = fn.parent;
+    // `each([a * b], (x) => …)`: a generic callee infers `x` from the others.
+    if (ts.isCallExpression(call) && isProgramNode(call) && isInferred(ctx, call)) {
+      const others = call.arguments.filter((a) => a !== fn);
+      const typed = (e: ts.Expression): boolean =>
+        generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e));
+      if (!others.every(typed)) return false;
+    }
+    from = ts.isCallExpression(call) ? call.expression : undefined;
   }
   while (from && ts.isExpression(from) && ts.isParenthesizedExpression(from)) {
     from = from.expression;
@@ -687,8 +695,16 @@ function typeNodeAt(
     isStandardType(ctx.program, ctx.typeChecker, name, location)
       ? f.createTypeReferenceNode(name, args)
       : undefined;
-  const union = (parts: ReadonlyArray<ts.TypeNode | undefined>): ts.TypeNode | undefined => {
-    if (!parts.every((p) => p !== undefined)) return undefined;
+  const union = (written: ReadonlyArray<ts.TypeNode | undefined>): ts.TypeNode | undefined => {
+    if (!written.every((p) => p !== undefined)) return undefined;
+    // `number | number`: one keyword once.
+    const kinds = new Set<ts.SyntaxKind>();
+    const parts = (written as readonly ts.TypeNode[]).filter((p) => {
+      if (!ts.isToken(p)) return true;
+      if (kinds.has(p.kind)) return false;
+      kinds.add(p.kind);
+      return true;
+    });
     if (parts.length === 1) return parts[0];
     // TypeScript gives `c ? { a } : { a, b }` a `b?: undefined` in the first.
     const shapes = new Set(parts.map(shapeOf).filter((shape) => shape !== ""));
@@ -816,6 +832,12 @@ function typeNodeAt(
     return element && f.createArrayTypeNode(f.createParenthesizedType(element));
   }
   if (ts.isObjectLiteralExpression(e)) return ofObjectLiteral(ctx, e, source, recur, site);
+  // `match(s).case(…).then(2).else(1)`: what its arms give, as for `c ? 2 : 1`.
+  const arms =
+    source && ts.isCallExpression(source) && isProgramNode(source) && isMacroChain(ctx, source)
+      ? armsOfChain(source)
+      : undefined;
+  if (arms) return union(arms.map((arm) => typeInSource(ctx, arm, wanted)));
   if (ts.isCallExpression(e)) return ofCall(ctx, e, location);
   if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
     return keyword(ts.SyntaxKind.BooleanKeyword);
