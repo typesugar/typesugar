@@ -460,10 +460,19 @@ function isAssertionNode(e: ts.Expression): boolean {
  * plugin, the expanded check and `.d.ts` emit.
  */
 function operandOf(factory: ts.NodeFactory, e: ts.Expression): ts.Expression {
-  if (bindsLooserThanAs(e) || endsWithComment(e) || usesIn(e)) {
+  if (bindsLooserThanAs(e) || endsWithComment(e) || usesIn(e) || isModifierName(e)) {
     return factory.createParenthesizedExpression(e);
   }
   return parenthesizeValue(factory, e, isSigned) ?? e;
+}
+
+/**
+ * A variable called `out`, `declare` or another modifier's name: TypeScript
+ * parses `(out satisfies T)` as the parameters of an arrow function.
+ */
+function isModifierName(e: ts.Expression): boolean {
+  const kind = ts.isIdentifier(e) ? ts.identifierToKeywordKind(e) : undefined;
+  return kind !== undefined && ts.isModifier(ts.factory.createToken(kind));
 }
 
 /** `x => y`, `a ? b : c`, `a || b`: `as` would apply to the last part only. */

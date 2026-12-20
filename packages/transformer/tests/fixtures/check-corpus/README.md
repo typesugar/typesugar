@@ -59,6 +59,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `opaque-macro-types.ts`  | none; `@opaque` values of names a macro binds              | W2 review                               |
 | `opaque-shadowed-names.ts` | none; `@opaque` values of a macro-bound name that shadows another | W2 review |
 | `opaque-literals.ts`     | none; literals and narrowing in `@opaque` values inside a macro | W2 review                          |
+| `opaque-imported.ts`, `priced.ts` | none; operator and `match` results that another file exports, in `@opaque` values | W2 review |
 | `opaque-operator-values.ts` | none; `@opaque` values of rewritten operators           | W2 review                               |
 | `opaque-arguments.ts` | none; what an erased constructor's argument is checked against (helper module `opaque-records.ts`) | W2 review |
 | `opaque-nocheck.ts`      | none; a `@ts-nocheck` file gives no TS9227                 | W2 review                               |

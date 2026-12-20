@@ -255,6 +255,7 @@ const SOURCE_KNOWN_FAILURES: Record<string, string> = {
     "an imported @adt null variant has no value until its macro runs, so A reports TS2693 at each use (and TS6133 on the import)",
   "opaque-operator-values.ts":
     "A types `a * b` as `number`, so `Box(a * b)` is a `Box<number>` (TS2322, TS2345)",
+  "opaque-imported.ts": "the same, for operator results that another file exports (TS2322)",
   "opaque-literals.ts":
     'A widens a literal inside `match`\'s arguments, so `Box("low")` is a `Box<string>` (TS2322)',
 };

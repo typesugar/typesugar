@@ -40,7 +40,6 @@ import {
 import { comparedWith, isWiderInTypeof } from "./narrowing-tests.js";
 import {
   erasureSite,
-  hasOperatorTypeclass,
   isProgramNode,
   isValueReferencePosition,
   rewrittenOperatorType,
@@ -92,6 +91,9 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     return !isComparedWithUnknown(ctx, n) && isDeclaredAsTyped(ctx, symbol);
   }
   if (ts.isPropertyAccessExpression(n)) {
+    if (n.expression.kind === ts.SyntaxKind.ThisKeyword && isComparedWithUnknown(ctx, n)) {
+      return false;
+    }
     if (!isTypedAsWritten(ctx, n.expression)) return false;
     const symbol = checker.getSymbolAtLocation(n);
     if (symbol) return isDeclaredAsTyped(ctx, symbol);
@@ -111,11 +113,13 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     // Down the left side in a loop: a long sum is as deep as it has terms.
     let left: ts.Expression = n;
     for (; ts.isBinaryExpression(left); left = left.left) {
-      if (rewrittenOperatorType(ctx, left) || !isTypedAsWritten(ctx, left.right)) return false;
+      if (startsArithmetic(left) && isReplacedOperator(ctx, left)) return false;
+      if (!isTypedAsWritten(ctx, left.right)) return false;
     }
     return isTypedAsWritten(ctx, left);
   }
-  if (ts.isPrefixUnaryExpression(n) && isRewrittenUnary(ctx, n)) return false;
+  if (ts.isPrefixUnaryExpression(n) && isReplacedUnary(ctx, n)) return false;
+  if (ts.isSpreadAssignment(n) && hasMistypedProperty(ctx, n.expression)) return false;
   return !ts.forEachChild(n, (c) => !isTypedAsWritten(ctx, c));
 }
 
@@ -124,10 +128,11 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
  * no type for? `Box(cur)` after `cur?.id === u.id`: `cur` isn't undefined
  * there in the expanded program only. `typeof cur` is right in both.
  */
-function isComparedWithUnknown(ctx: MacroContextImpl, name: ts.Identifier): boolean {
-  return comparedWith(name).some(
-    (e) => !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e))
-  );
+function isComparedWithUnknown(
+  ctx: MacroContextImpl,
+  e: ts.Identifier | ts.PropertyAccessExpression
+): boolean {
+  return comparedWith(e).some((e) => !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e)));
 }
 
 /**
@@ -136,8 +141,14 @@ function isComparedWithUnknown(ctx: MacroContextImpl, name: ts.Identifier): bool
  * the callback is passed to. A function's type has what it returns.
  */
 function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
+  if (symbol.flags & ts.SymbolFlags.Alias) symbol = ctx.typeChecker.getAliasedSymbol(symbol);
   let d: ts.Node | undefined = symbol.valueDeclaration;
-  while (d && ts.isBindingElement(d)) d = d.parent.parent;
+  while (d && ts.isBindingElement(d)) {
+    // `{ total }: Line`: what `total` is in the class.
+    const property = propertyTakenBy(ctx, d);
+    if (property && property !== symbol && !isDeclaredAsTyped(ctx, property)) return false;
+    d = d.parent.parent;
+  }
   if (!d || d.getSourceFile().isDeclarationFile) return true;
   let from: ts.Node | undefined;
   if (ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d)) {
@@ -146,6 +157,8 @@ function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
     from = d.initializer ?? (ts.isForOfStatement(loop) ? loop.expression : undefined);
   } else if (ts.isParameter(d) && d.type) {
     return isTypeAsWritten(ctx, d.type);
+  } else if (ts.isPropertyAssignment(d)) {
+    from = d.initializer;
   } else if (ts.isPropertySignature(d)) {
     return !d.type || isTypeAsWritten(ctx, d.type);
   } else if (ts.isParameter(d) && d.initializer) {
@@ -169,13 +182,22 @@ function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
   return generatedScopesOf(ctx).at(source, () => isTypedAsWritten(ctx, source));
 }
 
+function propertyTakenBy(ctx: MacroContextImpl, b: ts.BindingElement): ts.Symbol | undefined {
+  const name = b.propertyName ?? b.name;
+  if (!ts.isObjectBindingPattern(b.parent) || b.dotDotDotToken) return undefined;
+  if (!ts.isIdentifier(name) && !ts.isStringLiteral(name)) return undefined;
+  const checker = ctx.typeChecker;
+  return checker.getPropertyOfType(checker.getTypeAtLocation(b.parent), name.text);
+}
+
 /** The type declarations {@link isTypeAsWritten} has followed, with its answers. */
 const typesAsWritten = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
 
 /**
  * Does `type` mean in the source what it does after expansion? Not when it,
  * or a type declared in the program that it names, has a type query on a value
- * with another type there: `type State = typeof init`.
+ * with another type there (`type State = typeof init`), or is a class with
+ * such a member (`get total() { return this.price * this.qty; }`).
  */
 function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
   if (type.getSourceFile()?.isDeclarationFile) return true;
@@ -202,15 +224,26 @@ function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
     } else if (ts.isTypeReferenceNode(n) || ts.isExpressionWithTypeArguments(n)) {
       const name = ts.isTypeReferenceNode(n) ? n.typeName : n.expression;
       for (const d of symbolOf(name)?.declarations ?? []) {
-        if (!ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)) continue;
+        const isClass = ts.isClassLike(d);
+        if (!isClass && !ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)) continue;
         if (d.getSourceFile().isDeclarationFile || followed.has(d)) continue;
         followed.add(d);
         if (answers.get(d) === true) continue;
-        if (answers.get(d) === false || visit(d)) return true;
+        if (answers.get(d) === false || (isClass ? visitClass(d) : visit(d))) return true;
       }
     }
     return ts.forEachChild(n, visit) === true;
   };
+  const visitClass = (d: ts.ClassLikeDeclaration): boolean =>
+    d.heritageClauses?.some(visit) === true ||
+    d.members.some((m) => {
+      if (ts.isConstructorDeclaration(m)) return m.parameters.some((p) => p.type && visit(p.type));
+      if (!m.name || ts.isSemicolonClassElement(m) || ts.isClassStaticBlockDeclaration(m)) {
+        return false;
+      }
+      const member = checker.getSymbolAtLocation(m.name);
+      return !!member && !generatedScopesOf(ctx).at(m, () => isDeclaredAsTyped(ctx, member));
+    });
   const mistyped = visit(type);
   // None of those followed has such a query; or one does, and which isn't known.
   if (!mistyped) for (const d of followed) answers.set(d, true);
@@ -271,7 +304,7 @@ function returnsTyped(ctx: MacroContextImpl, body: ts.ConciseBody): boolean {
   const visit = (n: ts.Node): boolean =>
     ts.isFunctionLike(n) || ts.isClassLike(n)
       ? false
-      : ts.isReturnStatement(n)
+      : ts.isReturnStatement(n) || ts.isYieldExpression(n)
         ? !!n.expression && !isTypedAsWritten(ctx, n.expression)
         : ts.forEachChild(n, visit) === true;
   return !visit(body);
@@ -298,12 +331,65 @@ function isIndexed(checker: ts.TypeChecker, e: ts.Expression): boolean {
   return checker.getIndexInfosOfType(type).length > 0;
 }
 
-/** `-r`, where a typeclass active in the file may have an operator for `r`'s type. */
-function isRewrittenUnary(ctx: MacroContextImpl, n: ts.PrefixUnaryExpression): boolean {
-  if (n.operator === ts.SyntaxKind.ExclamationToken || !hasOperatorTypeclass(ctx)) return false;
+/** `a * b + c`, not the `a * b` in it: {@link isReplacedOperator} reads the whole. */
+function startsArithmetic(e: ts.BinaryExpression): boolean {
+  const { parent } = e;
+  return (
+    isArithmetic(e.operatorToken.kind) &&
+    !(ts.isBinaryExpression(parent) && parent.left === e && isArithmetic(parent.operatorToken.kind))
+  );
+}
+
+/**
+ * Does a typeclass replace an operator in `a * b + c`? TypeScript allows
+ * arithmetic on primitives only, so one on an object is a typeclass's. Decided
+ * by the operands' types alone, so the answer is the same for a declaration in
+ * another file, whose operator typeclasses this one may not have imported.
+ */
+function isReplacedOperator(ctx: MacroContextImpl, e: ts.BinaryExpression): boolean {
+  const { typeChecker: checker } = ctx;
+  let onObject = false;
+  let adds = true;
+  // Down the left side in a loop: a long sum is as deep as it has terms. The
+  // checker's type of a binary expression isn't cached, so none is asked for.
+  let left: ts.Expression | undefined = e;
+  while (left) {
+    const at: ts.Expression = withoutParentheses(left);
+    let operand = at;
+    left = undefined;
+    if (ts.isBinaryExpression(at) && isArithmetic(at.operatorToken.kind)) {
+      if (at.operatorToken.kind !== ts.SyntaxKind.PlusToken) adds = false;
+      operand = withoutParentheses(at.right);
+      left = at.left;
+    }
+    if (!(ts.isBinaryExpression(operand) && isArithmetic(operand.operatorToken.kind))) {
+      const type = checker.getTypeAtLocation(operand);
+      const base = checker.getBaseConstraintOfType(type) ?? type;
+      // `"total: " + r` is a string.
+      if (adds && base.flags & ts.TypeFlags.StringLike) return false;
+      if (!(base.flags & ts.TypeFlags.Any) && !isPrimitiveByFlags(base)) onObject = true;
+    }
+  }
+  return onObject;
+}
+
+/** `-r`, where `r` isn't a primitive, nor an object of the language's (`+date`). */
+function isReplacedUnary(ctx: MacroContextImpl, n: ts.PrefixUnaryExpression): boolean {
+  if (n.operator === ts.SyntaxKind.ExclamationToken) return false;
   const checker = ctx.typeChecker;
   const type = checker.getTypeAtLocation(n.operand);
-  return !isPrimitiveByFlags(checker.getBaseConstraintOfType(type) ?? type);
+  const base = checker.getBaseConstraintOfType(type) ?? type;
+  if (base.flags & ts.TypeFlags.Any || isPrimitiveByFlags(base)) return false;
+  return !base.symbol?.declarations?.some((d) =>
+    ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
+  );
+}
+
+/** Has `...e` a property whose type differs after expansion, as a class's own can? */
+function hasMistypedProperty(ctx: MacroContextImpl, e: ts.Expression): boolean {
+  const checker = ctx.typeChecker;
+  const properties = checker.getPropertiesOfType(checker.getTypeAtLocation(e));
+  return properties.some((p) => !isDeclaredAsTyped(ctx, p));
 }
 
 function isArithmetic(op: ts.SyntaxKind): boolean {
@@ -439,8 +525,10 @@ function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     const decides = isOverloaded(checker, n) || isInferred(ctx, n);
     if (decides && n.arguments?.some((a) => !isTypedAsWritten(ctx, a))) return true;
   } else if (ts.isBinaryExpression(n)) {
-    if (rewrittenOperatorType(ctx, n)) return true;
-  } else if (ts.isPrefixUnaryExpression(n) && isRewrittenUnary(ctx, n)) {
+    if (startsArithmetic(n) && isReplacedOperator(ctx, n)) return true;
+  } else if (ts.isPrefixUnaryExpression(n) && isReplacedUnary(ctx, n)) {
+    return true;
+  } else if (ts.isSpreadAssignment(n) && hasMistypedProperty(ctx, n.expression)) {
     return true;
   }
   return ts.forEachChild(n, (c) => isMistyped(ctx, c)) === true;
@@ -505,7 +593,7 @@ function typeNodeAt(
     if (type) return declaredTypeNodeAt(erasureSite(ctx), type, source);
   }
   const root = rootNameOf(e);
-  if (root && narrowed.has(root.text)) return any();
+  if (narrowed.has(root ? root.text : readsThis(e) ? "this" : "")) return any();
   if (source && isProgramNode(source) && isReadThroughName(source) && !isOfBoundName(ctx, source)) {
     // `g()`, `this.r`: through the function or class, whose own type the
     // expanded program works out.
@@ -628,9 +716,18 @@ function isStrictNull(ctx: MacroContextImpl): boolean {
  */
 function isOfBoundName(ctx: MacroContextImpl, e: ts.Expression): boolean {
   const root = rootNameOf(e);
-  if (!root) return false;
+  if (!root) return readsThis(e) && !!firstOfThis(e) && isComparedWithUnknown(ctx, firstOfThis(e)!);
   const symbol = ctx.typeChecker.getSymbolAtLocation(root);
   return generatedScopesOf(ctx).binds(root, symbol) || isComparedWithUnknown(ctx, root);
+}
+
+/** `this.cur` in `this.cur.id`. */
+function firstOfThis(e: ts.Expression): ts.PropertyAccessExpression | undefined {
+  let first: ts.PropertyAccessExpression | undefined;
+  for (let x = e; "expression" in x; x = x.expression as ts.Expression) {
+    if (ts.isPropertyAccessExpression(x)) first = x;
+  }
+  return first?.expression.kind === ts.SyntaxKind.ThisKeyword ? first : undefined;
 }
 
 /** Can a type parameter be in scope at `n`? A conditional type on one is never resolved. */
@@ -811,6 +908,15 @@ function genericOf(
 
 /** `u` in `u.name`, `u!.xs[0]`, `u.f()`. */
 function rootNameOf(e: ts.Expression): ts.Identifier | undefined {
+  e = rootOf(e);
+  return ts.isIdentifier(e) ? e : undefined;
+}
+
+function readsThis(e: ts.Expression): boolean {
+  return rootOf(e).kind === ts.SyntaxKind.ThisKeyword;
+}
+
+function rootOf(e: ts.Expression): ts.Expression {
   while (
     ts.isPropertyAccessExpression(e) ||
     ts.isElementAccessExpression(e) ||
@@ -820,7 +926,7 @@ function rootNameOf(e: ts.Expression): ts.Identifier | undefined {
   ) {
     e = e.expression;
   }
-  return ts.isIdentifier(e) ? e : undefined;
+  return e;
 }
 
 /**
@@ -835,6 +941,7 @@ function narrowedBy(
   const names = new Set(around);
   const visit = (n: ts.Node): void => {
     if (ts.isIdentifier(n)) names.add(n.text);
+    else if (n.kind === ts.SyntaxKind.ThisKeyword) names.add("this");
     else if (!(ts.isBinaryExpression(n) && comparesOnly(n))) ts.forEachChild(n, visit);
   };
   visit(condition);
@@ -927,6 +1034,7 @@ function hasMissingMember(ctx: MacroContextImpl, e: ts.Expression): boolean {
 /** `a.b.c`, as a name a type query can hold. */
 function entityNameOf(f: ts.NodeFactory, e: ts.Expression): ts.EntityName | undefined {
   if (ts.isIdentifier(e)) return f.createIdentifier(e.text);
+  if (e.kind === ts.SyntaxKind.ThisKeyword) return f.createIdentifier("this");
   if (!ts.isPropertyAccessExpression(e) || e.questionDotToken || !ts.isIdentifier(e.name)) {
     return undefined;
   }
@@ -980,7 +1088,8 @@ function isLiteral(ctx: MacroContextImpl, e: ts.Expression): boolean {
     const symbol = ts.isShorthandPropertyAssignment(e.parent)
       ? ctx.typeChecker.getShorthandAssignmentValueSymbol(e.parent)
       : ctx.typeChecker.getSymbolAtLocation(e);
-    const d = symbol?.valueDeclaration;
+    const isAlias = symbol && symbol.flags & ts.SymbolFlags.Alias;
+    const d = (isAlias ? ctx.typeChecker.getAliasedSymbol(symbol) : symbol)?.valueDeclaration;
     if (!d || !ts.isVariableDeclaration(d) || d.type || !d.initializer) return false;
     return isLiteral(ctx, d.initializer);
   }

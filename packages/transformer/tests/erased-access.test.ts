@@ -470,6 +470,18 @@ export const f = (p?: Rp) => p?.get().value.k;`
     expect(expanded, code).toEqual([]);
   });
 
+  // `(out satisfies number)` parses as the parameters of an arrow function.
+  it("a variable with a modifier's name", async () => {
+    const body = `const f = (out: number, declare: string, override: number[]) => [Box(out).value, Box(declare).value, Box(override).value.length];
+let accessor = Box(1);
+accessor.value = 5;
+export const r = [f(2, "x", [1]), accessor.value];`;
+    const { code, source, expanded } = expand(body);
+    expect(code).toContain("((out) satisfies number)");
+    expect([source, expanded]).toEqual([[], []]);
+    expect(await sameResult(body, code)).toEqual([[2, "x", 1], 5]);
+  });
+
   it("keeps the source's parentheses inside the assertion, with their comment", () => {
     const { code } = expand(`const b = Box(5);\nexport const r = (/* why */ b.value);`);
     expect(code).toMatch(/\(\( ?\/\* why \*\/ ?b\) as unknown as number\)/);

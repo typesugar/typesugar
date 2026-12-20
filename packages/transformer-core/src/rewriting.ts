@@ -60,6 +60,9 @@ import {
   rewrittenArgumentCount,
   erasureTypesAt,
   declaredTypeNodeAt,
+  isTypeNodeNameableAt,
+  portableTypeNode,
+  PORTABLE_NODE_BUILDER_FLAGS,
   assertErased,
   assertAs,
   erasedValueOf,
@@ -763,16 +766,13 @@ function activatedOperatorTypeclasses(fileName: string): TypeclassRefSet {
   return defined.size === 0 ? activated : new TypeclassRefSet([...activated, ...defined]);
 }
 
-/** Can any operator in the file be a typeclass's? */
-export function hasOperatorTypeclass(ctx: MacroContextImpl): boolean {
-  return activatedOperatorTypeclasses(ctx.sourceFile.fileName).size > 0;
-}
-
 /** The type `a * b` has once a typeclass's operator replaced it, if one does. */
 export function rewrittenOperatorType(
   ctx: MacroContextImpl,
   e: ts.Expression
 ): ts.Type | undefined {
+  // What another file activated isn't known here.
+  if (isProgramNode(e) && e.getSourceFile().fileName !== ctx.sourceFile.fileName) return undefined;
   const activated = activatedOperatorTypeclasses(ctx.sourceFile.fileName);
   return rewrittenOperandType(ctx, e, activated, chainHooks(ctx));
 }
@@ -2348,7 +2348,8 @@ export function tryEraseOpaqueConstructorCall(
       const visited = ts.visitNode(arg, visit) as ts.Expression;
       // Q1 (b): `(x satisfies number | null) as unknown as Option<number>`.
       const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
-      const expanded = types && constructedFromExpansion(ctx, node, visited, types);
+      const declared = types?.declared ?? constructedTypeOf(ctx, node);
+      const expanded = declared && constructedFromExpansion(ctx, node, visited, declared);
       const erased = preserveSourceMap(visited, node);
       const out = expanded
         ? assertErased(ctx.factory, erased, expanded.declared, expanded.context)
@@ -2419,6 +2420,43 @@ function parameterTypeOf(ctx: MacroContextImpl, node: ts.CallExpression): ts.Typ
 }
 
 /**
+ * `Option<any>` for `Some(label(s))`, whose argument has a type in the source
+ * that can't be written here: `any` is where {@link constructedFromExpansion}
+ * puts the argument's type after expansion.
+ */
+function constructedTypeOf(
+  ctx: MacroContextImpl,
+  node: ts.CallExpression
+): ts.TypeNode | undefined {
+  const { program, typeChecker: checker, factory: f } = ctx;
+  if (!isProgramNode(node) || isTypedAsWritten(ctx, node.arguments[0])) return undefined;
+  const index = argumentOfResult(checker, node)?.index;
+  const written = checker.typeToTypeNode(
+    checker.getTypeAtLocation(node),
+    node,
+    PORTABLE_NODE_BUILDER_FLAGS
+  );
+  if (index === undefined || !written) return undefined;
+  if (!ts.isTypeReferenceNode(written) && !ts.isImportTypeNode(written)) return undefined;
+  const args = written.typeArguments?.map((a, i) =>
+    i === index ? f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword) : a
+  );
+  if (!args || index >= args.length) return undefined;
+  const type = portableTypeNode(program, checker, ctx.sourceFile, withArguments(f, written, args));
+  return type && isTypeNodeNameableAt(checker, type, node) ? type : undefined;
+}
+
+function withArguments(
+  f: ts.NodeFactory,
+  type: ts.TypeReferenceNode | ts.ImportTypeNode,
+  args: readonly ts.TypeNode[]
+): ts.TypeNode {
+  return ts.isTypeReferenceNode(type)
+    ? f.createTypeReferenceNode(type.typeName, args)
+    : f.createImportTypeNode(type.argument, type.attributes, type.qualifier, args, type.isTypeOf);
+}
+
+/**
  * The constructor calls asserted to a type written from their expanded
  * argument, because the source's checker doesn't know it. Live, same-pass
  * state, read by the accessor erasure around them (`Box(n).value`).
@@ -2441,9 +2479,8 @@ function constructedFromExpansion(
   ctx: MacroContextImpl,
   node: ts.CallExpression,
   visited: ts.Expression,
-  types: ErasureTypes
+  declared: ts.TypeNode
 ): { declared: ts.TypeNode; context?: ts.TypeNode } | undefined {
-  const { declared } = types;
   if (node.typeArguments || !isProgramNode(node)) return undefined;
   if (!ts.isTypeReferenceNode(declared) && !ts.isImportTypeNode(declared)) return undefined;
   if (!declared.typeArguments) return undefined;
@@ -2463,17 +2500,8 @@ function constructedFromExpansion(
     const wanted = wantedArgument(ctx, node, beyond);
     const value = typeNodeOfExpanded(ctx, visited, argument, node, wanted);
     const args = declared.typeArguments.map((a, i) => (i === index ? value : a));
-    const f = ctx.factory;
     return {
-      declared: ts.isTypeReferenceNode(declared)
-        ? f.createTypeReferenceNode(declared.typeName, args)
-        : f.createImportTypeNode(
-            declared.argument,
-            declared.attributes,
-            declared.qualifier,
-            args,
-            declared.isTypeOf
-          ),
+      declared: withArguments(ctx.factory, declared, args),
       // `(x) => …` in it takes the type of `x` from what it is checked against.
       context: takesParameterTypes(argument) ? cloneNodeDeep(value) : undefined,
     };

@@ -220,6 +220,23 @@ export function lastOf(m: Msg, sel: string | number): Box<number> {
   }
 }
 
+// Through `this`, and by a logical assignment.
+export class Picker {
+  cur: User | null = null;
+  #last?: User;
+  role: string | number = "";
+  same = (): Promise<Box<User> | null> => let: { u << getUser(1); } yield: this.cur?.id === u.id ? Box(this.cur) : null;
+  held = (): Promise<Box<{ cur: User }> | null> => let: { u << getUser(1); } yield: this.cur?.id === u.id ? Box({ cur: this.cur }) : null;
+  last = (): Promise<Box<User> | null> => let: { u << getUser(1); } yield: this.#last?.id === u.id ? Box(this.#last) : null;
+  roles = (): Promise<Box<number> | null> => let: { u << getUser(1); } yield: this.role === u.id ? Box(this.role) : null;
+}
+export function firstOf(m: Msg, cur: number | undefined): Box<number> {
+  match: switch (m) {
+    case { t: "row", n }: cur ??= n; return Box(cur);
+    case { t: "none" }: return Box(0);
+  }
+}
+
 // A `const` of a property is no test of it: the property is still checked.
 export function wrongNumber(m: Msg): Box<string> {
   match: switch (m) {

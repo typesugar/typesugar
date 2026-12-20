@@ -28,9 +28,12 @@ interface Tests {
 
 const testsOf = new WeakMap<ts.Node, Tests>();
 
-/** What the source compares `name`, or a property of it, with around it. */
-export function comparedWith(name: ts.Identifier): readonly ts.Expression[] {
-  return testsAround(name).compared.get(name.text) ?? [];
+/** What the source compares `e` (`cur`, `this.cur`), or a property of it, with around it. */
+export function comparedWith(
+  e: ts.Identifier | ts.PropertyAccessExpression
+): readonly ts.Expression[] {
+  const root = rootOf(e);
+  return (root !== undefined && testsAround(e).compared.get(root)) || [];
 }
 
 /**
@@ -123,7 +126,12 @@ function collect(region: ts.Node): Tests {
       } else if (op === ts.SyntaxKind.InKeyword) {
         compare(n.left, n.right);
         compare(n.right, n.left);
-      } else if (op === ts.SyntaxKind.EqualsToken) {
+      } else if (
+        op === ts.SyntaxKind.EqualsToken ||
+        op === ts.SyntaxKind.QuestionQuestionEqualsToken ||
+        op === ts.SyntaxKind.BarBarEqualsToken ||
+        op === ts.SyntaxKind.AmpersandAmpersandEqualsToken
+      ) {
         for (const target of targetsOf(n.left)) compare(target, n.right);
       }
     } else if (ts.isForOfStatement(n) && !ts.isVariableDeclarationList(n.initializer)) {
@@ -158,7 +166,8 @@ function collect(region: ts.Node): Tests {
       n.flags & ts.NodeFlags.OptionalChain
     ) {
       const path = pathOf(n.expression);
-      if (path?.includes(".")) addPath(path);
+      const test = path?.includes(".") ? testReading(n) : undefined;
+      if (path && test) addPath(path, test === "condition" ? undefined : test);
     }
     ts.forEachChild(n, (c) => {
       pending.push(c);
@@ -230,6 +239,41 @@ function isTest(e: ts.Expression): boolean {
   );
 }
 
+/**
+ * What tests the optional chain that `n` is in: a condition
+ * (`u.address?.kind === "home"`, `!u.address?.zip`), or a call that does if it
+ * is a type predicate (`isHome(u.address?.kind)`). Nothing for a plain read,
+ * such as `u.address?.city ?? ""`.
+ */
+function testReading(n: ts.Expression): "condition" | ts.CallExpression | undefined {
+  let e = n;
+  for (;;) {
+    const p = e.parent;
+    const isPart =
+      ((ts.isPropertyAccessExpression(p) ||
+        ts.isElementAccessExpression(p) ||
+        ts.isCallExpression(p)) &&
+        p.expression === e) ||
+      ts.isParenthesizedExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isTypeOfExpression(p) ||
+      (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken);
+    if (!isPart) break;
+    e = p as ts.Expression;
+  }
+  const p = e.parent;
+  if (ts.isSwitchStatement(p)) return "condition";
+  if (ts.isCallExpression(p)) return isTest(p) ? p : undefined;
+  const op = ts.isBinaryExpression(p) ? p.operatorToken.kind : undefined;
+  const compares =
+    op !== undefined &&
+    (isEquality(op) || op === ts.SyntaxKind.InstanceOfKeyword || op === ts.SyntaxKind.InKeyword);
+  const test = compares ? (p as ts.Expression) : e;
+  // `yield: u.address?.city`
+  if (ts.isExpressionStatement(test.parent)) return undefined;
+  return isTest(test) ? "condition" : undefined;
+}
+
 /** `u.address.city`, with or without `?.` and `!`; undefined for anything but names. */
 function pathOf(e: ts.Expression): string | undefined {
   const steps: string[] = [];
@@ -240,12 +284,15 @@ function pathOf(e: ts.Expression): string | undefined {
       e = e.expression;
     } else break;
   }
-  if (!ts.isIdentifier(e)) return undefined;
-  steps.unshift(e.text);
+  if (!ts.isIdentifier(e) && e.kind !== ts.SyntaxKind.ThisKeyword) return undefined;
+  steps.unshift(ts.isIdentifier(e) ? e.text : "this");
   return steps.join(".");
 }
 
-/** `cur` in `cur?.id`, `cur.xs[0]!`, `typeof cur`; undefined where a call is read. */
+/**
+ * `cur` in `cur?.id`, `cur.xs[0]!`, `typeof cur`, and `this.cur` in
+ * `this.cur.id`; undefined where a call is read.
+ */
 function rootOf(e: ts.Expression): string | undefined {
   while (
     ts.isPropertyAccessExpression(e) ||
@@ -256,6 +303,9 @@ function rootOf(e: ts.Expression): string | undefined {
     ts.isAsExpression(e) ||
     ts.isSatisfiesExpression(e)
   ) {
+    if (ts.isPropertyAccessExpression(e) && e.expression.kind === ts.SyntaxKind.ThisKeyword) {
+      return `this.${e.name.text}`;
+    }
     e = e.expression;
   }
   return ts.isIdentifier(e) ? e.text : undefined;

@@ -680,13 +680,15 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        object literal's `this`), an ES-private `#p`, a private member reached through a chain, and
        a callback parameter inferred from a generic call (TS2339, TS2741), and a generic
        function's result that depends on a class field whose initializer has a rewritten operator
-       (`get(tax, "rate")`), which the source check misreads too. So is a destructuring
+       (`get(tax, "rate")`), which the source check misreads too. Also a variable declared
+       outside a `match: switch` whose arm assigns or pushes a pattern name to it that shadows an
+       outer one, read after the switch. So is a destructuring
        assignment after a test, `({ user } = b.value)`. A component read from a `Box` in a tag,
        `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
        has no type for it. The expanded check reports it (TS9227).
      - A constructor's argument is checked as far as its type can be written from its parts, when it
-       reads a name a macro binds, a name that a test around it compares with such a one
+       reads a name a macro binds, a name or a `this` property that a test around it compares with such a one
        (`sel === u.id ? Some(sel) : None`), or a rewritten operator's result. Written are: such a
        name and its properties (`Some(xs.length)`), `name!`, literals, object and array literals
        without a spread or a computed key, `c ? a : b`, `a ?? b`, `a || b`, comparisons and
