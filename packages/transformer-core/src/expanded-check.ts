@@ -485,7 +485,11 @@ export function checkExpandedProgram(
     for (const dir of commentDirectives(sf) ?? []) {
       if (aUnused.has(dir.range.pos)) continue;
       const covered = lineCoveredBy(sf.text, dir.range.end);
-      if (covered !== undefined && spans.some(([s, e]) => s <= covered && covered < e)) {
+      if (covered === undefined) continue;
+      const nl = sf.text.indexOf("\n", covered);
+      const lineEnd = nl < 0 ? sf.text.length : nl;
+      // The line it covers overlaps discarded code (an argument is part of a line).
+      if (spans.some(([s, e]) => s < lineEnd && covered < e)) {
         usedInDiscarded.push({ aFile: sf, pos: dir.range.pos });
       }
     }

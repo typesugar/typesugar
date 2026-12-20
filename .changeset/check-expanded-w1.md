@@ -10,3 +10,7 @@ information; an error a macro's own error caused is not repeated; `@ts-expect-er
 `--verbose` lists every error not reported, with the reason. `--strict` and `--strict=incremental` are now aliases of
 it, and `build --emit-expanded <dir>` writes the expanded text of every source file. The default check is unchanged.
 `--strict` errors in generated code used to be reported in the expanded code; they are now at the macro call.
+
+`build` on a project whose tsconfig sets `noEmit` now expands and checks the project as `check` does; it used to run no
+macros and report only the source's own errors. With `noEmitOnError`, `build --check=expanded` writes nothing while it
+reports an error and writes the JS once it reports none.

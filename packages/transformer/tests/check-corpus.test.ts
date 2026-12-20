@@ -383,6 +383,17 @@ describe.skipIf(!hasBuild)("check corpus: the expanded-program check (--check=ex
       );
     }, 180_000);
 
+    it("build under a tsconfig with noEmit reports what check reports, in both models", () => {
+      const d = makeProject(sources(), {}, { noEmit: true });
+      for (const mode of [[], ["--check=expanded"]]) {
+        const check = cli(d, "check", ...mode);
+        const build = cli(d, "build", ...mode);
+        expect(errors(check), check.output).toEqual(["src/extension-methods.ts:TS2339@11:29"]);
+        expect(errors(build), build.output).toEqual(errors(check));
+        expect(build.status).not.toBe(0);
+      }
+    }, 180_000);
+
     it("watch reports what check reports under noEmit", async () => {
       const d = makeProject(sources(), {}, { noEmit: true });
       const output = await watchOnce(d, "--check=expanded");

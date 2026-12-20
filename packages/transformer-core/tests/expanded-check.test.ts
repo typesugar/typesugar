@@ -479,6 +479,21 @@ describe("checkExpandedProgram: policy 7 keeps distinct errors at one place", ()
 });
 
 describe("checkExpandedProgram: policy 8, discarded code", () => {
+  it("a directive over discarded code A finds an error in counts as used", () => {
+    const a =
+      DECL +
+      "declare const u: { name: string };\n// @ts-expect-error\nexport const v = mac(u.zzz);\n";
+    const b =
+      DECL + "declare const u: { name: string };\n// @ts-expect-error\nexport const v = 42;\n";
+    const { reported } = run({
+      a,
+      b,
+      pairs: same(b, a, "mac", "n:", "u:", "// @ts", "v ="),
+      origins: [origin(a, "mac(u.zzz)", b, "42")],
+    });
+    expect(reported).toEqual([]);
+  });
+
   it("reports A's errors in an argument the macro dropped, through the filter", () => {
     const a = DECL + "declare const u: { name: string };\nexport const v = mac(u.zzz);\n";
     const b = DECL + "declare const u: { name: string };\nexport const v = 42;\n";
