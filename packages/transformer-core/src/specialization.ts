@@ -29,6 +29,7 @@ import {
   forEachMethodFreeReference,
   getOpMapForTypeclass,
   isImplicitDefault,
+  implicitFillInTarget,
   valueParameters,
   dictionaryOperatorDispatch,
   activatedOperatorTypeclasses,
@@ -2002,11 +2003,18 @@ export function tryAutoSpecialize(
     // import or a module-level alias const). So: the alias's target, or the
     // name resolved in scope at the call, to a declaration, and extract from
     // that (never a table keyed by the name; tc#8 / core#4).
+    // A propagated fill-in (the enclosing function's own implicit parameter)
+    // records the parameter it names; it is read here, not resolved by name
+    // (PEP-060 item 13, leftover c). A parameter is a run-time dictionary:
+    // nothing to inline.
     if (!methods && isSyntheticNode(arg)) {
       let e: ts.Expression = arg;
       while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
+      const target = implicitFillInTarget(e);
       const location = realLocation(node);
-      if (ts.isIdentifier(e) && location) {
+      if (target) {
+        methods = methodsForResolvedDeclaration(ctx, target);
+      } else if (ts.isIdentifier(e) && location) {
         methods = resolveDictForIdentifier(ctx, e, location, false);
       }
     }

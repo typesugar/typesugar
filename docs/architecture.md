@@ -201,7 +201,7 @@ After expansion, the transformer removes import specifiers that resolved to macr
 
 ### Implicit Parameter Resolution
 
-Parameters marked with `= implicit()` are resolved at compile time. The transformer detects `implicit()` default parameter markers and replaces them with the resolved typeclass instances. Resolved instances propagate to nested calls via an `implicitScopeStack`.
+Parameters marked with `= implicit()` are resolved at compile time. The transformer detects `implicit()` default parameter markers and replaces them with the resolved typeclass instances. An enclosing function's own `= implicit()` parameters propagate to nested calls via an `implicitScopeStack`, matched by the typeclass's declaration and the type (through the checker), not by their spelling.
 
 ---
 
