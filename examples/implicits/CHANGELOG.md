@@ -1,5 +1,12 @@
 # typesugar-example-implicits
 
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [e91b2d9]
+  - typesugar@0.3.0
+
 ## 0.0.2
 
 ### Patch Changes

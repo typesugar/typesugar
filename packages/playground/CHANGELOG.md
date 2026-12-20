@@ -1,5 +1,46 @@
 # @typesugar/playground
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [7ecb469]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [37c8744]
+- Updated dependencies [4226c9b]
+- Updated dependencies [b722c99]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [56218cb]
+- Updated dependencies [fbd2c2e]
+- Updated dependencies [914eeb4]
+- Updated dependencies [914eeb4]
+- Updated dependencies [7b0d998]
+- Updated dependencies [12e2681]
+- Updated dependencies [11bee67]
+- Updated dependencies [b2d8aa4]
+- Updated dependencies [b91b946]
+  - @typesugar/core@0.3.0
+  - @typesugar/effect@0.3.0
+  - @typesugar/macros@0.3.0
+  - @typesugar/transformer-core@0.3.0
+  - @typesugar/std@0.3.0
+  - @typesugar/testing@0.2.0
+  - @typesugar/contracts@0.3.0
+  - @typesugar/codec@0.2.0
+  - @typesugar/collections@0.2.0
+  - @typesugar/fp@0.3.0
+  - @typesugar/graph@0.2.0
+  - @typesugar/mapper@0.2.0
+  - @typesugar/math@0.2.0
+  - @typesugar/parser@0.2.0
+  - @typesugar/type-system@0.2.0
+  - @typesugar/typeclass@0.3.0
+  - @typesugar/units@0.2.0
+  - @typesugar/validate@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
