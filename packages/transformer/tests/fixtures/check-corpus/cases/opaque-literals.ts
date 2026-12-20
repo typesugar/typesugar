@@ -175,6 +175,34 @@ export function tupled(p: Pair): Box<[number, "x" | "y"]> {
   }
 }
 
+// A test that narrows a property through a `?.`, or through a const that holds
+// it, which a `typeof` query on the property doesn't show.
+type Place = { id: number; readonly note?: string; address?: { kind: "home" | "work"; city: string } };
+declare function place(): Promise<Place>;
+export const city = (): Promise<Box<string>> => let: { p << place(); } yield: p.address?.kind === "home" ? Box(p.address.city) : Box("");
+export function addressOf(m: { t: "at"; p: Place } | { t: "none" }): Box<string | { city: string }> {
+  match: switch (m) {
+    case { t: "at", p }:
+      const noted = p.note !== undefined;
+      if (noted) return Box(p.note);
+      if (p.address?.kind !== "work") return Box("");
+      return Box(p.address);
+    case { t: "none" }: return Box("");
+  }
+}
+
+// One that compares a variable the source's checker knows with what it doesn't.
+export const chosen = (cur: User | undefined): Promise<Box<User>> => let: { u << getUser(1); } yield: Box(cur?.id === u.id ? cur : u);
+export const chosenOutside = (sel: string | number): Promise<Box<number>> => let: { u << getUser(1); } yield: sel === u.id ? Box(sel) : Box(0);
+export const chosenWrong = (sel: string | number): Promise<Box<string>> => /*!TS2322@expanded*/let: { u << getUser(1); } yield: sel === u.id ? Box(sel) : Box("");
+
+// Arithmetic on a type parameter, and a `??` or `||` whose left side is always there.
+export const tagged = <K extends string>(key: K): Promise<Box<string>> => let: { u << getUser(1); } yield: Box(key + u.id);
+export const scaled = <N extends number>(n: N): Promise<Box<number>> => let: { u << getUser(1); } yield: Box(n * u.id - 1);
+export const listed = (): Promise<Box<{ id: number; city: string }>> => let: { p << place(); } yield: Box({ id: p.id ?? null, city: p.address?.city || "" });
+export const always = (): Promise<Box<User>> => let: { u << getUser(1); } yield: Box(u || null);
+export const adders = (): Promise<Box<((x: number) => number)[]>> => let: { u << getUser(1); } yield: Box([(x) => x + u.id]);
+
 // An error after a written type that has a property of the same name as the
 // value returned is reported at its own `return`, not in the interface.
 interface Chain { id: number; b?: Chain }

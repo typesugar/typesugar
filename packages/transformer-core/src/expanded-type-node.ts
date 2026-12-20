@@ -35,6 +35,7 @@ import {
   wantsTuple,
   type Wanted,
 } from "./literal-context.js";
+import { comparedWith, isWiderInTypeof } from "./narrowing-tests.js";
 import {
   erasureSite,
   hasOperatorTypeclass,
@@ -76,6 +77,7 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
   if (ts.isShorthandPropertyAssignment(n)) {
     const symbol = checker.getShorthandAssignmentValueSymbol(n);
     if (generatedScopesOf(ctx).binds(n.name, symbol)) return false;
+    if (isComparedWithUnknown(ctx, n.name)) return false;
     return symbol !== undefined && isDeclaredAsTyped(ctx, symbol);
   }
   const isAny = (e: ts.Expression): boolean =>
@@ -85,7 +87,7 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     const symbol = checker.getSymbolAtLocation(n);
     if (generatedScopesOf(ctx).binds(n, symbol)) return false;
     if (!symbol) return !isAny(n);
-    return isDeclaredAsTyped(ctx, symbol);
+    return !isComparedWithUnknown(ctx, n) && isDeclaredAsTyped(ctx, symbol);
   }
   if (ts.isPropertyAccessExpression(n)) {
     if (!isTypedAsWritten(ctx, n.expression)) return false;
@@ -112,6 +114,17 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
   }
   if (ts.isPrefixUnaryExpression(n) && isRewrittenUnary(ctx, n)) return false;
   return !ts.forEachChild(n, (c) => !isTypedAsWritten(ctx, c));
+}
+
+/**
+ * Does a test around `name` compare it with something the source's checker has
+ * no type for? `Box(cur)` after `cur?.id === u.id`: `cur` isn't undefined
+ * there in the expanded program only. `typeof cur` is right in both.
+ */
+function isComparedWithUnknown(ctx: MacroContextImpl, name: ts.Identifier): boolean {
+  return comparedWith(name).some(
+    (e) => !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e))
+  );
 }
 
 /**
@@ -305,7 +318,11 @@ function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
       ? checker.getShorthandAssignmentValueSymbol(n.parent)
       : checker.getSymbolAtLocation(n);
     if (!symbol) return false;
-    return generatedScopesOf(ctx).binds(n, symbol) || !isDeclaredAsTyped(ctx, symbol);
+    return (
+      generatedScopesOf(ctx).binds(n, symbol) ||
+      isComparedWithUnknown(ctx, n) ||
+      !isDeclaredAsTyped(ctx, symbol)
+    );
   }
   if (ts.isPropertyAccessExpression(n)) {
     const symbol = checker.getSymbolAtLocation(n);
@@ -395,6 +412,7 @@ function typeNodeAt(
       if (type) return declaredTypeNodeAt(erasureSite(ctx), type, source);
     }
   }
+  if (isWiderInTypeof(withoutNonNull(e), location)) return any();
   if (ts.isNonNullExpression(e)) {
     const inner = entityNameOf(f, withoutParentheses(e.expression));
     return inner && utility("NonNullable", f.createTypeQueryNode(inner));
@@ -419,7 +437,11 @@ function typeNodeAt(
       ? keyword(ts.SyntaxKind.UndefinedKeyword)
       : f.createLiteralTypeNode(f.createNull());
   }
-  if (name) return f.createTypeQueryNode(name);
+  if (name) {
+    // `typeof k` is `"a"` for a `const k = "a"`, which is inferred as `string`.
+    const isWidened = source && isProgramNode(source) && isLiteral(ctx, source);
+    return isWidened ? any() : f.createTypeQueryNode(name);
+  }
   if (ts.isTemplateExpression(e)) {
     // `a${string}`, where that is wanted.
     const asWritten = wantsLiteral(ctx, wanted, ts.TypeFlags.StringLike);
@@ -461,7 +483,12 @@ function typeNodeAt(
           x,
           from(ts.isArrayLiteralExpression, (n) => n.elements[i]),
           { wanted: wantedElement(ctx, wanted, i) }
-        ) ?? any()
+        ) ??
+        typeInSource(
+          ctx,
+          from(ts.isArrayLiteralExpression, (n) => n.elements[i]),
+          wantedElement(ctx, wanted, i)
+        )
     );
     if (asTuple) return f.createTupleTypeNode(elements);
     const element = union(elements);
@@ -484,10 +511,23 @@ function isStrictNull(ctx: MacroContextImpl): boolean {
   return strictNullChecks === true;
 }
 
-/** Is the name that `e` reads through (`u` in `u.f().x`) one a macro binds? */
+/**
+ * Is the name that `e` reads through (`u` in `u.f().x`) one a macro binds, or
+ * narrowed by one?
+ */
 function isOfBoundName(ctx: MacroContextImpl, e: ts.Expression): boolean {
   const root = rootNameOf(e);
-  return !!root && generatedScopesOf(ctx).binds(root, ctx.typeChecker.getSymbolAtLocation(root));
+  if (!root) return false;
+  const symbol = ctx.typeChecker.getSymbolAtLocation(root);
+  return generatedScopesOf(ctx).binds(root, symbol) || isComparedWithUnknown(ctx, root);
+}
+
+/** Can a type parameter be in scope at `n`? A conditional type on one is never resolved. */
+function isInGeneric(n: ts.Node): boolean {
+  for (let p: ts.Node | undefined = n; p; p = p.parent) {
+    if ((ts.isFunctionLike(p) || ts.isClassLike(p)) && p.typeParameters?.length) return true;
+  }
+  return false;
 }
 
 /** The property names in an object type, at every depth; `""` for another type. */
@@ -851,6 +891,29 @@ function isLarge(type: ts.TypeNode): boolean {
   return visit(type);
 }
 
+/** For `key` of a type `K extends string`: an operator's result goes by the `string`. */
+function constraintKeyword(
+  ctx: MacroContextImpl,
+  e: ts.Expression | undefined
+): ts.TypeNode | undefined {
+  if (!e || !isProgramNode(e) || !isTypedAsWritten(ctx, e)) return undefined;
+  const type = ctx.typeChecker.getTypeAtLocation(e);
+  if (!(type.flags & ts.TypeFlags.Instantiable)) return undefined;
+  const constraint = ctx.typeChecker.getBaseConstraintOfType(type);
+  if (!constraint) return undefined;
+  const all = (flags: ts.TypeFlags): boolean =>
+    (constraint.isUnion() ? constraint.types : [constraint]).every((t) => t.flags & flags);
+  const { NumberKeyword, StringKeyword, BigIntKeyword } = ts.SyntaxKind;
+  const kind = all(ts.TypeFlags.NumberLike)
+    ? NumberKeyword
+    : all(ts.TypeFlags.StringLike)
+      ? StringKeyword
+      : all(ts.TypeFlags.BigIntLike)
+        ? BigIntKeyword
+        : undefined;
+  return kind && ctx.factory.createKeywordTypeNode(kind);
+}
+
 /** The type of an operator that no typeclass replaced. */
 function ofOperator(
   ctx: MacroContextImpl,
@@ -898,7 +961,8 @@ function ofOperator(
       const of = written && ts.isPrefixUnaryExpression(written) ? written.operand : undefined;
       pending.push({ e: e.operand, source: of, plus: false });
     } else {
-      const type = recur(x, written, { operators: site.operators + 1 });
+      const type =
+        constraintKeyword(ctx, written) ?? recur(x, written, { operators: site.operators + 1 });
       if (type && isLarge(type)) return f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
       if (!type || type.kind === ts.SyntaxKind.AnyKeyword) return type;
       operands.push(type);
@@ -928,6 +992,7 @@ function ofOperator(
         );
   const some = notNumbers(operands);
   if (some.length > 0 && !utility("Extract")) return undefined;
+  if (some.length > 0 && isInGeneric(site.location)) return keyword(AnyKeyword);
   const type = ifAny(
     notNumbers(maybeText),
     StringKeyword,
@@ -976,24 +1041,55 @@ function ofLogical(
     left = withoutParentheses(left.left);
   }
   operands.unshift({ e: left, source: from });
-  const falsy = (): ts.TypeNode =>
+  const isNullish = op === ts.SyntaxKind.QuestionQuestionToken;
+  const { target = ts.ScriptTarget.ES5 } = ctx.program.getCompilerOptions();
+  /** What makes `??` or `||` give its right side. */
+  const passed = (): ts.TypeNode =>
     f.createUnionTypeNode([
       f.createLiteralTypeNode(f.createNull()),
       f.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
-      f.createLiteralTypeNode(f.createFalse()),
-      f.createLiteralTypeNode(f.createNumericLiteral(0)),
-      f.createLiteralTypeNode(f.createStringLiteral("")),
+      ...(isNullish
+        ? []
+        : [
+            f.createLiteralTypeNode(f.createFalse()),
+            f.createLiteralTypeNode(f.createNumericLiteral(0)),
+            f.createLiteralTypeNode(f.createStringLiteral("")),
+            ...(target >= ts.ScriptTarget.ES2020
+              ? [f.createLiteralTypeNode(f.createBigIntLiteral("0n"))]
+              : []),
+          ]),
     ]);
   let { narrowed } = site;
-  const parts = operands.map((operand, i) => {
-    const type = recur(operand.e, operand.source, { narrowed, operators: site.operators + 1 });
+  let type: ts.TypeNode | undefined;
+  for (const operand of operands) {
+    const right = recur(operand.e, operand.source, { narrowed, operators: site.operators + 1 });
+    if (!right) return undefined;
     narrowed = narrowedBy(operand.e, narrowed);
-    if (!type || i === operands.length - 1) return type;
-    return op === ts.SyntaxKind.QuestionQuestionToken
-      ? utility("NonNullable", type)
-      : utility("Exclude", type, falsy());
-  });
-  return union(parts);
+    if (!type) {
+      type = right;
+      continue;
+    }
+    const kept = isNullish ? utility("NonNullable", type) : utility("Exclude", type, passed());
+    const either = kept && union([kept, right]);
+    // `tags ?? null` is `tags` when that is never null, without the `null`:
+    // `[Extract<null | undefined, T>] extends [never] ? T : either`.
+    const passes = utility("Extract", passed(), type);
+    if (!either || !passes) return undefined;
+    if (either.kind === ts.SyntaxKind.AnyKeyword || isInGeneric(site.location) || isLarge(type)) {
+      return f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
+    }
+    type = isStrictNull(ctx)
+      ? f.createParenthesizedType(
+          f.createConditionalTypeNode(
+            f.createTupleTypeNode([passes]),
+            f.createTupleTypeNode([f.createKeywordTypeNode(ts.SyntaxKind.NeverKeyword)]),
+            type,
+            either
+          )
+        )
+      : either;
+  }
+  return type;
 }
 
 function leftOf(e: ts.Expression | undefined): ts.Expression | undefined {
@@ -1002,6 +1098,11 @@ function leftOf(e: ts.Expression | undefined): ts.Expression | undefined {
 
 function rightOf(e: ts.Expression | undefined): ts.Expression | undefined {
   return e && ts.isBinaryExpression(e) ? withoutParentheses(e.right) : undefined;
+}
+
+function withoutNonNull(e: ts.Expression): ts.Expression {
+  while (ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
 }
 
 function withoutParentheses(e: ts.Expression): ts.Expression {

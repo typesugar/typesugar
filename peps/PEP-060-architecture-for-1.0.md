@@ -683,14 +683,22 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
        has no type for it. The expanded check reports it (TS9227).
-     - A constructor's argument that reads a name a macro binds, or a rewritten operator's result, is
-       checked as far as its type can be written from its parts. Written are: such a name and its
-       properties (`Some(xs.length)`), `name!`, literals, object and array literals without a spread
-       or a computed key, `c ? a : b`, `a ?? b`, `a || b`, comparisons and arithmetic, at most three
-       operators deep, calls of functions that aren't generic or overloaded, and casts. Any other part is
-       `any` and goes unchecked: `Some(xs.map(f))`, `Some(xs[0])`, `Some(u.opt?.n)`,
+     - A constructor's argument is checked as far as its type can be written from its parts, when it
+       reads a name a macro binds, a name that a test around it compares with such a one
+       (`sel === u.id ? Some(sel) : None`), or a rewritten operator's result. Written are: such a
+       name and its properties (`Some(xs.length)`), `name!`, literals, object and array literals
+       without a spread or a computed key, `c ? a : b`, `a ?? b`, `a || b`, comparisons and
+       arithmetic, at most three operators deep, calls of plain functions that aren't generic or
+       overloaded, and casts. Any other part is `any` and goes unchecked: a method call
+       (`Some(xs.map(f))`, `Some(u.date.getTime())`), `Some(xs[0])`, `Some(u.opt?.n)`,
        `Some({ ...u })`, `Some(u && u.name)`. So are, also where A knows every name in it:
-       - a name that a test in the same argument may narrow (`Some(s !== null ? s : "none")`);
+       - a name that a test in the same argument may narrow (`Some(s !== null ? s : "none")`,
+         `Some(u.nick ?? u.name)`);
+       - a property that the code around tests through a `?.`
+         (`u.address?.kind === "home" ? Some(u.address.city) : None`), or that a `const` test there
+         reads: TypeScript doesn't narrow `typeof u.address.city` by those;
+       - in a generic function or class, `a ?? b`, `a || b`, and arithmetic on a name whose type
+         only B has;
        - a literal whose context past the macro can't be followed, behind an ordinary call or a
          spread, where the code around the macro wants a literal somewhere;
        - a call whose type argument only that context gives (`yield: Box(new Set())`);
