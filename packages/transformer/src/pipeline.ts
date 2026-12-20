@@ -767,6 +767,9 @@ function stackOverflowHint(error: unknown): string {
   );
 }
 
+/** How many output leaves ahead a generated leaf is looked for (generateASTSourceMap). */
+const GENERATED_LEAF_LOOKAHEAD = 8;
+
 /**
  * Generate a source map by walking the transformed AST and reading
  * `getSourceMapRange()` from each node. Correlates AST nodes with output
@@ -857,8 +860,13 @@ export function generateASTSourceMap(
   // Token cursor — advances as we match AST nodes to output tokens
   let tokenCursor = 0;
 
-  function findNextToken(kind: LeafKind, text: string): { pos: number } | null {
-    for (let i = tokenCursor; i < outputTokens.length; i++) {
+  function findNextToken(
+    kind: LeafKind,
+    text: string,
+    within = outputTokens.length
+  ): { pos: number } | null {
+    const end = Math.min(outputTokens.length, tokenCursor + within);
+    for (let i = tokenCursor; i < end; i++) {
       if (outputTokens[i].kind === kind && outputTokens[i].text === text) {
         tokenCursor = i + 1;
         return outputTokens[i];
@@ -921,8 +929,15 @@ export function generateASTSourceMap(
 
     const leaf = leafOf(node);
     if (leaf) {
-      // Only map nodes that have a valid source position
-      if (range.pos < 0 || range.end < 0) return false;
+      // Only map nodes that have a valid source position. A generated leaf
+      // still takes its own output token: else the next source leaf with the
+      // same text was matched to it (the `b` of a written type `{ b?: U }`
+      // for the user's `b` after it). Looked for only nearby, so that one
+      // that prints as something else can't skip over the source's leaves.
+      if (range.pos < 0 || range.end < 0) {
+        findNextToken(leaf.kind, leaf.text, GENERATED_LEAF_LOOKAHEAD);
+        return false;
+      }
 
       // Skip leading trivia to get the actual token start in the original
       const origPos = skipTrivia(range.pos);

@@ -507,7 +507,7 @@ const bad: Box<string> = f({ kind: "y" });`,
     ],
     [
       "a value read at once, and expressions of such names",
-      `${MATCH}const f = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box({ n, m: xs[0], o: n + 1, p: [n], q: n > 1 ? "a" : null }).value).case({ kind: "y" }).then({ n: 1, m: "", o: 1, p: [1], q: null });
+      `${MATCH}const f = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box({ n, m: xs.length + "", o: n + 1, p: [n], q: n > 1 ? "a" : null }).value).case({ kind: "y" }).then({ n: 1, m: "", o: 1, p: [1], q: null });
 const ok: { n: number; m: string; o: number; p: number[]; q: string | null } = f({ kind: "y" });
 const bad: { m: number } = f({ kind: "y" });`,
       ["TS2322"],
@@ -561,9 +561,9 @@ export type Own = [Extract<1, 2>, NonNullable<1>];`,
     ],
     [
       "a logical operator over names a match pattern binds",
-      `${MATCH}const or = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(n || xs[0])).case({ kind: "y" }).then(Box(1));
-const nullish = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(xs[1] ?? n)).case({ kind: "y" }).then(Box(1));
-const ok: [Box<number | string>, Box<number | string>] = [or({ kind: "y" }), nullish({ kind: "y" })];
+      `${MATCH}const or = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(n || xs)).case({ kind: "y" }).then(Box(1));
+const nullish = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(xs ?? n)).case({ kind: "y" }).then(Box(1));
+const ok: [Box<number | string[]>, Box<number | string[]>] = [or({ kind: "y" }), nullish({ kind: "y" })];
 const bad1: Box<string> = or({ kind: "y" });
 const bad2: Box<string> = nullish({ kind: "y" });`,
       ["TS2322", "TS2322"],
@@ -596,6 +596,24 @@ export const b = (s: S): Box<{ n: number; next: (x: number) => "lo" | "hi" }> =>
       `${OPS}const ok: Rational[] = Box([a].map((x) => x * b)).value;
 const fn: () => Rational = Box(() => a * b).value;`,
       [],
+    ],
+    [
+      "an operator's result behind a function in what isn't written",
+      `${OPS}const mul = (x: Rational, y: Rational) => x * y;
+class Line { constructor(private p: Rational) {} total() { return this.p * a; } }
+export const f = (l: Line, xs: Rational[]): Box<Rational[]> => Box([...xs, mul(a, b)]);
+export const g = (l: Line): Box<() => Rational> => Box(() => l.total());
+export const h = (l?: Line): Box<Rational | null> => Box(l?.total() ?? null);`,
+      [],
+    ],
+    [
+      "a callback takes its parameters' types from the code around the macro",
+      `import "@typesugar/std/syntax/match";
+import { match } from "@typesugar/std";
+type S = { kind: "x"; n: number } | { kind: "y" };
+export const ok = (s: S): Box<(x: number) => string> => match(s).case({ kind: "x", n }).then(Box((x) => (x + n).toFixed())).case({ kind: "y" }).then(Box((x) => x.toFixed()));
+export const bad = (s: S): Box<(x: number) => string> => match(s).case({ kind: "x", n }).then(Box((x) => x.nope)).case({ kind: "y" }).then(Box((x) => x.toFixed()));`,
+      ["TS2339"],
     ],
     [
       "a misspelt name or member is reported where it is",

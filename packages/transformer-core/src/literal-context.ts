@@ -23,14 +23,27 @@ type Types = readonly ts.Type[];
 export interface Wanted {
   /** What the source's checker inferred for it. */
   readonly inferred: Types;
+  /**
+   * What that checker sees it go to. `inferred` follows from it, but is `any`
+   * for the whole of `[u.level, "low"]` where `u` is.
+   */
+  readonly context: Types;
   /** The types it goes to past the macros around it, which that checker didn't see. */
   readonly beyond: Types;
-  /** A literal or a tuple may be wanted here, and which can't be told. */
+  /** It goes somewhere past those macros that can't be told. */
+  readonly untold: boolean;
+  /** A literal or a tuple may be wanted there. */
   readonly maybe: boolean;
 }
 
 /** Nothing that the source's checker didn't know. */
-export const NOTHING: Wanted = { inferred: [], beyond: [], maybe: false };
+export const NOTHING: Wanted = {
+  inferred: [],
+  context: [],
+  beyond: [],
+  untold: false,
+  maybe: false,
+};
 
 /**
  * From the types of an outer value to those of one inside it; undefined where
@@ -80,7 +93,14 @@ export function wantedArgument(
   node: ts.CallExpression,
   beyond: Wanted
 ): Wanted {
-  return { ...beyond, inferred: inferredArgument(ctx, node) };
+  const type = ctx.typeChecker.getContextualType(node);
+  const seen = type ? follow(ctx, [type], [argumentStep(ctx.typeChecker, node, 0)]) : NOTHING;
+  return {
+    ...beyond,
+    inferred: inferredArgument(ctx, node),
+    context: seen.beyond,
+    maybe: beyond.maybe || seen.maybe,
+  };
 }
 
 /** What the argument of `node` is wanted as on the other side of the macros around it. */
@@ -94,8 +114,9 @@ export function wantedThroughMacros(ctx: MacroContextImpl, node: ts.CallExpressi
     if (!type) return;
     const found = follow(ctx, [type], path);
     wanted = {
-      inferred: [],
+      ...NOTHING,
       beyond: [...wanted.beyond, ...found.beyond],
+      untold: wanted.untold || found.untold,
       maybe: wanted.maybe || found.maybe,
     };
   };
@@ -227,7 +248,7 @@ function follow(ctx: MacroContextImpl, types: Types, path: readonly Step[]): Wan
   let at = types;
   for (const step of path) {
     const next = step(at);
-    if (!next) return { ...NOTHING, maybe: holdsLiteralType(ctx, at) };
+    if (!next) return { ...NOTHING, untold: at.length > 0, maybe: holdsLiteralType(ctx, at) };
     at = next;
   }
   return { ...NOTHING, beyond: at };
@@ -248,8 +269,8 @@ function argumentStep(checker: ts.TypeChecker, call: ts.CallExpression, position
   const argument = argumentOfResult(checker, call, position);
   if (!argument) return untold;
   return (types) => {
-    const found = [...types, ...membersOf(types)].flatMap((t) => argument.of(t) ?? []);
-    return found.length > 0 ? found : undefined;
+    const found = new Set([...types, ...membersOf(types)].flatMap((t) => argument.of(t) ?? []));
+    return found.size > 0 ? [...found] : undefined;
   };
 }
 
@@ -284,6 +305,7 @@ function propertyStep(checker: ts.TypeChecker, name: ts.PropertyName): Step {
 
 function propertyOf(checker: ts.TypeChecker, types: Types, name: string): Types {
   return membersOf(types).flatMap((t) => {
+    if (t.flags & ts.TypeFlags.Any) return t;
     const property = checker.getPropertyOfType(t, name);
     return property
       ? checker.getTypeOfSymbol(property)
@@ -293,21 +315,28 @@ function propertyOf(checker: ts.TypeChecker, types: Types, name: string): Types 
 
 /** Undefined for what isn't an array, like an `Iterable`. */
 function elementOf(checker: ts.TypeChecker, types: Types, index: number): Types | undefined {
+  const any = types.filter((t) => t.flags & ts.TypeFlags.Any);
   const objects = membersOf(types).filter((t) => t.flags & ts.TypeFlags.Object);
   const arrays = objects.filter((t) => checker.isArrayType(t) || checker.isTupleType(t));
   if (arrays.length < objects.length) return undefined;
-  return arrays.flatMap((t) => {
+  const elements = arrays.flatMap((t) => {
     const at = checker.isTupleType(t) && checker.getPropertyOfType(t, String(index));
     return at
       ? checker.getTypeOfSymbol(at)
       : (checker.getIndexTypeOfType(t, ts.IndexKind.Number) ?? []);
   });
+  return [...any, ...elements];
 }
 
 /** What the property `name` of an object literal wanted as `wanted` is wanted as. */
 export function wantedProperty(ctx: MacroContextImpl, wanted: Wanted, name: string): Wanted {
   const of = (types: Types): Types => propertyOf(ctx.typeChecker, types, name);
-  return { ...wanted, inferred: of(wanted.inferred), beyond: of(wanted.beyond) };
+  return {
+    ...wanted,
+    inferred: of(wanted.inferred),
+    context: of(wanted.context),
+    beyond: of(wanted.beyond),
+  };
 }
 
 /** What the element at `index` of an array literal wanted as `wanted` is wanted as. */
@@ -316,17 +345,35 @@ export function wantedElement(ctx: MacroContextImpl, wanted: Wanted, index: numb
   const beyond = of(wanted.beyond);
   return {
     inferred: of(wanted.inferred) ?? [],
+    context: of(wanted.context) ?? [],
     beyond: beyond ?? [],
+    untold: wanted.untold || !beyond,
     maybe: wanted.maybe || (!beyond && holdsLiteralType(ctx, wanted.beyond)),
   };
 }
 
+/** The types that decide whether a literal in the value stays one. */
+function goesTo({ inferred, context, beyond }: Wanted): Types {
+  const isAny = inferred.some((t) => t.flags & ts.TypeFlags.Any);
+  return [...inferred, ...(isAny ? context : []), ...beyond];
+}
+
+/** Does the code past the macros say, or may it, what the value is wanted as? */
+export function hasContext({ beyond, untold }: Wanted): boolean {
+  return untold || beyond.some((t) => !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)));
+}
+
+/** The one function type a function is wanted as past the macros, if that is clear. */
+export function wantedFunction({ beyond }: Wanted): ts.Type | undefined {
+  const functions = new Set(membersOf(beyond).filter((t) => t.getCallSignatures().length > 0));
+  const [only] = functions;
+  return functions.size === 1 && only.getCallSignatures().length === 1 ? only : undefined;
+}
+
 /** Is an array literal wanted as a tuple? */
-export function wantsTuple(
-  ctx: MacroContextImpl,
-  { inferred, beyond, maybe }: Wanted
-): boolean | "maybe" {
-  const types = membersOf([...inferred, ...beyond]);
+export function wantsTuple(ctx: MacroContextImpl, wanted: Wanted): boolean | "maybe" {
+  const types = membersOf(goesTo(wanted));
+  const { maybe } = wanted;
   return types.some((t) => ctx.typeChecker.isTupleType(t)) || (maybe && "maybe");
 }
 
@@ -344,14 +391,14 @@ const KINDS = [
 /** Is a literal of the type kind `like` (`StringLike`) wanted as a literal? */
 export function wantsLiteral(
   ctx: MacroContextImpl,
-  { inferred, beyond, maybe }: Wanted,
+  wanted: Wanted,
   like: ts.TypeFlags
 ): boolean | "maybe" {
-  const types = [...inferred, ...beyond];
-  const wanted = KINDS.some(
+  const types = goesTo(wanted);
+  const asLiteral = KINDS.some(
     (kind) => (kind.like & like) !== 0 && types.some((t) => hasLiteral(ctx, t, kind))
   );
-  return wanted || (maybe && "maybe");
+  return asLiteral || (wanted.maybe && "maybe");
 }
 
 function hasLiteral(

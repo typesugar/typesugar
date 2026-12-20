@@ -129,3 +129,57 @@ export function handler(m: Msg): Box<{ id: number; on: (x: number) => "lo" | "hi
     case { t: "none" }: return Box({ id: 0, on: (x) => (x.toFixed() ? "hi" : "lo") });
   }
 }
+
+// What a test around the constructor narrowed, read by index or past a `!`.
+type Row = { id: number; email: string | null; tags?: string[] };
+declare function rows(): Promise<Row[]>;
+export const firstEmail = (): Promise<Box<string>> => let: { rs << rows(); } yield: rs[0].email ? Box(rs[0].email) : Box("");
+export function tagsOf(m: Msg, row: { email: string }): Box<string[] | string> {
+  match: switch (m) {
+    case { t: "row", row }: return row!.email ? Box(row!.email) : Box([row.id + ""]);
+    case { t: "none" }: return Box(row.email);
+  }
+}
+
+// A type argument that only the context gives, and the normalised union of two
+// object literals.
+export const seen = (): Promise<Box<{ id: number; seen: Set<string> }>> => let: { u << getUser(1); } yield: Box({ id: u.id, seen: new Set() });
+export const fresh = (): Promise<Box<() => Set<string>>> => let: { u << getUser(1); } yield: Box(() => (u.id, new Set()));
+export function noteOf(m: Msg): string {
+  match: switch (m) {
+    case { t: "row", n }:
+      const b = Box(n > 1 ? { id: n } : { id: n, note: "x" });
+      return b.value.note ?? "";
+    case { t: "none" }: return "";
+  }
+}
+export const named = <T extends { name: string }>(p: Partial<T>): Promise<Box<Partial<T> & { id: number }>> => let: { u << getUser(1); } yield: Box({ ...p, id: u.id });
+
+// An overloaded function chooses by a type the source's checker doesn't know,
+// so its result isn't written; a literal beside a value a macro binds stays one
+// where the code around the macro wants it; a tuple spread stays a tuple.
+declare function pick(x: string): "s";
+declare function pick(x: number): { n: number };
+export const picked = (): Promise<{ n: number }> => let: { u << getUser(1); } yield: Box(pick(u.id)).value;
+type Pair = { t: "pair"; lv: "lo" | "hi"; tup: [number, "x" | "y"] } | { t: "none" };
+export function levels(p: Pair): Box<("lo" | "hi")[]> {
+  match: switch (p) {
+    case { t: "pair", lv }: return Box([lv, "hi"]);
+    case { t: "none" }: return Box([]);
+  }
+}
+export function tupled(p: Pair): Box<[number, "x" | "y"]> {
+  match: switch (p) {
+    case { t: "pair", tup }: return Box([...tup]);
+    case { t: "none" }: return Box([0, "x"]);
+  }
+}
+
+// An error after a written type that has a property of the same name as the
+// value returned is reported at its own `return`, not in the interface.
+interface Chain { id: number; b?: Chain }
+export function renamed(u: Chain): Chain { const b = Box({ ...u, id: "x" }); /*!TS2322*/return b.value; }
+export function renamedToo(u: Chain): Chain {
+  const b = Box({ ...u, id: "y" });
+  /*!TS2322*/return b.value;
+}

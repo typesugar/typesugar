@@ -683,19 +683,22 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
        has no type for it. The expanded check reports it (TS9227).
-     - A constructor argument, or the part of one, whose type can't be written from its expansion is
-       `any`, so it goes unchecked. W1's check reported a wrong type there, in the default check too,
-       because its underlying view compared the bare expression. `Some(xs.length)` is still checked in
-       a `match` arm that binds `xs`; these are not:
-       - a method call on a macro-bound name (`Some(xs.map(f))`), and a call to a generic function
-         with one (`Some(id(n))`);
-       - a name that a test in the same argument may narrow (`Some(s !== null ? s : "none")`,
-         `Some(u && u.name)`);
-       - a literal whose context is behind an ordinary call, a spread or a computed key, where the
-         code around the macro wants a literal somewhere (`yield: Box([...xs, { id, state: "new" }])`);
-       - an indexed read under `noUncheckedIndexedAccess`, a generic extension call, and a function
-         or a spread that holds a rewritten operator;
-       - more than three operators nested in each other around a macro-bound name.
+     - A constructor's argument that reads a name a macro binds, or a rewritten operator's result, is
+       checked as far as its type can be written from its parts. Written are: such a name and its
+       properties (`Some(xs.length)`), `name!`, literals, object and array literals without a spread
+       or a computed key, `c ? a : b`, `a ?? b`, `a || b`, comparisons and arithmetic, at most three
+       operators deep, calls of functions that aren't generic or overloaded, and casts. Any other part is
+       `any` and goes unchecked: `Some(xs.map(f))`, `Some(xs[0])`, `Some(u.opt?.n)`,
+       `Some({ ...u })`, `Some(u && u.name)`. So are, also where A knows every name in it:
+       - a name that a test in the same argument may narrow (`Some(s !== null ? s : "none")`);
+       - a literal whose context past the macro can't be followed, behind an ordinary call or a
+         spread, where the code around the macro wants a literal somewhere;
+       - a call whose type argument only that context gives (`yield: Box(new Set())`);
+       - two object literals with different properties (`c ? { id } : { id, note }`).
+
+       W1's check reported a wrong type in these, in the default check too, because its
+       underlying view compared the bare expression.
+
      - An excess property in a constructor's argument (`return Box({ id, noet: 1 })`) is not reported,
        as plain TypeScript doesn't for a generic `Box`. W1 reported it.
      - An inferred type is written in full at every read, so a long one makes the expanded text

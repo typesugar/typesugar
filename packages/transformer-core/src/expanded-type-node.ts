@@ -26,7 +26,9 @@ import {
 import { isPrimitiveByFlags } from "@typesugar/macros";
 import { generatedScopesOf } from "./generated-scope.js";
 import {
+  hasContext,
   shapesLiterals,
+  wantedFunction,
   wantedElement,
   wantedProperty,
   wantsLiteral,
@@ -36,7 +38,6 @@ import {
 import {
   erasureSite,
   hasOperatorTypeclass,
-  hasRewrittenOperator,
   isProgramNode,
   isValueReferencePosition,
   rewrittenOperatorType,
@@ -224,8 +225,8 @@ type Utility = (name: string, ...args: ts.TypeNode[]) => ts.TypeNode | undefined
  *
  * The rule is never to write a type that can be wrong: that would be a false
  * error on valid code. What only the expanded program's checker can tell (a
- * generic call on a macro-bound name, a value narrowed by a test beside it, a
- * literal whose context is an ordinary call's argument) is `any`.
+ * call or an indexed read on a macro-bound name, a value narrowed by a test
+ * beside it, a literal whose context is an ordinary call's argument) is `any`.
  *
  * `wanted` decides whether `"loaded"` has the type `"loaded"` or `string`, and
  * `[a, b]` is a tuple (see literal-context.ts).
@@ -257,11 +258,9 @@ function typeInSource(
 ): ts.TypeNode {
   const any = ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
   if (!part || !isProgramNode(part)) return any;
-  const right =
-    !hasRewrittenOperator(ctx, part) &&
-    !holdsShadowingName(ctx, part) &&
-    !shapesLiterals(ctx, wanted);
-  if (!right) return returningAny(ctx, part) ?? any;
+  if (dependsOnContext(ctx, part, wanted) || isMistyped(ctx, part)) {
+    return withParameterTypes(ctx, part, wanted) ?? any;
+  }
   return (
     (ts.isExpression(part)
       ? writtenType(ctx, part, part, wanted)
@@ -270,17 +269,21 @@ function typeInSource(
 }
 
 /**
- * `(x: number) => any` for `(x) => …`: the parameters have the types its
- * context gives, which an `any` for the whole would take away from its body.
+ * For `(x) => …`, the function type it is wanted as, or `(x: number) => any`:
+ * its parameters have the types its context gives, which an `any` for the
+ * whole would take away from its body.
  */
-function returningAny(
+function withParameterTypes(
   ctx: MacroContextImpl,
-  part: ts.Expression | Method
+  part: ts.Expression | Method,
+  wanted: Wanted
 ): ts.TypeNode | undefined {
   if (ts.isExpression(part) && ts.isParenthesizedExpression(part)) {
-    return returningAny(ctx, part.expression);
+    return withParameterTypes(ctx, part.expression, wanted);
   }
   if (!(ts.isExpression(part) ? isFunction(part) : ts.isMethodDeclaration(part))) return undefined;
+  const as = hasUntypedParameter(part as ts.SignatureDeclaration) && wantedFunction(wanted);
+  if (as) return declaredTypeNodeAt(erasureSite(ctx), as, part);
   const type = declaredTypeNodeAt(erasureSite(ctx), ctx.typeChecker.getTypeAtLocation(part), part);
   if (!type || !ts.isFunctionTypeNode(type)) return undefined;
   const f = ctx.factory;
@@ -288,16 +291,44 @@ function returningAny(
   return f.createFunctionTypeNode(type.typeParameters, type.parameters, any);
 }
 
-/** Is there a name in `n` that a macro binds, and that the source's checker takes for another? */
-function holdsShadowingName(ctx: MacroContextImpl, n: ts.Node): boolean {
+/**
+ * Has the source's checker a wrong type, and not just `any`, for something in
+ * `n`: an operator a typeclass replaces, a name that a macro binds and that
+ * another variable has, or one whose declaration leads to such?
+ */
+function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
   if (ts.isTypeNode(n)) return false;
-  if (ts.isIdentifier(n) && isValueReferencePosition(n)) {
+  const checker = ctx.typeChecker;
+  if (ts.isIdentifier(n)) {
+    if (!isValueReferencePosition(n)) return false;
     const symbol = ts.isShorthandPropertyAssignment(n.parent)
-      ? ctx.typeChecker.getShorthandAssignmentValueSymbol(n.parent)
-      : ctx.typeChecker.getSymbolAtLocation(n);
-    return symbol !== undefined && generatedScopesOf(ctx).binds(n, symbol);
+      ? checker.getShorthandAssignmentValueSymbol(n.parent)
+      : checker.getSymbolAtLocation(n);
+    if (!symbol) return false;
+    return generatedScopesOf(ctx).binds(n, symbol) || !isDeclaredAsTyped(ctx, symbol);
   }
-  return ts.forEachChild(n, (c) => holdsShadowingName(ctx, c)) === true;
+  if (ts.isPropertyAccessExpression(n)) {
+    const symbol = checker.getSymbolAtLocation(n);
+    if (symbol && !isDeclaredAsTyped(ctx, symbol)) return true;
+  } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+    if (!isReturnTyped(ctx, checker.getResolvedSignature(n)?.declaration)) return true;
+    // Which overload, or what type argument, an `any` for `u.id` can't tell.
+    const decides = isOverloaded(checker, n) || isInferred(ctx, n);
+    if (decides && n.arguments?.some((a) => !isTypedAsWritten(ctx, a))) return true;
+  } else if (ts.isBinaryExpression(n)) {
+    if (rewrittenOperatorType(ctx, n)) return true;
+  } else if (ts.isPrefixUnaryExpression(n) && isRewrittenUnary(ctx, n)) {
+    return true;
+  }
+  return ts.forEachChild(n, (c) => isMistyped(ctx, c)) === true;
+}
+
+function isOverloaded(checker: ts.TypeChecker, e: ts.CallExpression | ts.NewExpression): boolean {
+  const type = checker.getTypeAtLocation(e.expression);
+  const signatures = ts.isNewExpression(e)
+    ? type.getConstructSignatures()
+    : type.getCallSignatures();
+  return signatures.length > 1;
 }
 
 /** Undefined for what can't be written from its parts. */
@@ -323,12 +354,13 @@ function typeNodeAt(
     isStandardType(ctx.program, ctx.typeChecker, name, location)
       ? f.createTypeReferenceNode(name, args)
       : undefined;
-  const union = (parts: ReadonlyArray<ts.TypeNode | undefined>): ts.TypeNode | undefined =>
-    parts.every((p) => p !== undefined)
-      ? parts.length === 1
-        ? parts[0]
-        : f.createUnionTypeNode(parts as ts.TypeNode[])
-      : undefined;
+  const union = (parts: ReadonlyArray<ts.TypeNode | undefined>): ts.TypeNode | undefined => {
+    if (!parts.every((p) => p !== undefined)) return undefined;
+    if (parts.length === 1) return parts[0];
+    // TypeScript gives `c ? { a } : { a, b }` a `b?: undefined` in the first.
+    const shapes = new Set(parts.map(shapeOf).filter((shape) => shape !== ""));
+    return shapes.size > 1 ? any() : f.createUnionTypeNode(parts);
+  };
 
   const declared = assertedType(e);
   if (declared) return cloneNodeDeep(declared);
@@ -339,10 +371,10 @@ function typeNodeAt(
     return ts.isConstTypeReference(e.type) ? undefined : cloneNodeDeep(e.type);
   for (const written of [source, e]) {
     if (!written || !isProgramNode(written)) continue;
-    if (isComposite(written) && shapesLiterals(ctx, wanted)) continue;
-    if (!isTypedAsWritten(ctx, written)) continue;
-    return isInferred(ctx, written) && shapesLiterals(ctx, wanted)
-      ? (returningAny(ctx, written) ?? any())
+    const depends = dependsOnContext(ctx, written, wanted);
+    if ((depends && isComposite(written)) || !isTypedAsWritten(ctx, written)) continue;
+    return depends && !isLiteral(ctx, written)
+      ? (withParameterTypes(ctx, written, wanted) ?? any())
       : writtenType(ctx, written, written, wanted);
   }
   if (source && ts.isBinaryExpression(source) && isProgramNode(source)) {
@@ -351,7 +383,7 @@ function typeNodeAt(
   }
   const root = rootNameOf(e);
   if (root && narrowed.has(root.text)) return any();
-  if (source && isProgramNode(source) && isReadThroughName(source)) {
+  if (source && isProgramNode(source) && isReadThroughName(source) && !isOfBoundName(ctx, source)) {
     // `g()`, `this.r`: through the function or class, whose own type the
     // expanded program works out.
     const read = typeNodeOfExpression(ctx.program, checker, source);
@@ -364,11 +396,8 @@ function typeNodeAt(
     }
   }
   if (ts.isNonNullExpression(e)) {
-    const inner = recur(
-      e.expression,
-      from(ts.isNonNullExpression, (n) => n.expression)
-    );
-    return inner && utility("NonNullable", inner);
+    const inner = entityNameOf(f, withoutParentheses(e.expression));
+    return inner && utility("NonNullable", f.createTypeQueryNode(inner));
   }
   if (ts.isAwaitExpression(e)) {
     const inner = recur(
@@ -379,13 +408,18 @@ function typeNodeAt(
   }
   if (hasMissingMember(ctx, e)) return any();
   // `typeof row.email`, not `(typeof row)["email"]`: what a check around the
-  // constructor call narrowed is in the first only.
+  // constructor call narrowed is in the first only. `row[0]` and `row!.email`
+  // have no such form, so their types aren't written.
   const name = entityNameOf(f, e);
-  if (name) {
-    return ts.isIdentifier(name) && name.text === "undefined"
+  const isUndefined = name && ts.isIdentifier(name) && name.text === "undefined";
+  if (isUndefined || e.kind === ts.SyntaxKind.NullKeyword) {
+    // TypeScript widens both to `any` without strictNullChecks.
+    if (!isStrictNull(ctx)) return any();
+    return isUndefined
       ? keyword(ts.SyntaxKind.UndefinedKeyword)
-      : f.createTypeQueryNode(name);
+      : f.createLiteralTypeNode(f.createNull());
   }
+  if (name) return f.createTypeQueryNode(name);
   if (ts.isTemplateExpression(e)) {
     // `a${string}`, where that is wanted.
     const asWritten = wantsLiteral(ctx, wanted, ts.TypeFlags.StringLike);
@@ -399,7 +433,6 @@ function typeNodeAt(
       ? f.createLiteralTypeNode(cloneNodeDeep(e) as ts.LiteralTypeNode["literal"])
       : keyword(literal.keyword);
   }
-  if (e.kind === ts.SyntaxKind.NullKeyword) return f.createLiteralTypeNode(f.createNull());
   if (ts.isConditionalExpression(e)) {
     const inBranch = { narrowed: narrowedBy(e.condition, narrowed) };
     return union([
@@ -416,7 +449,10 @@ function typeNodeAt(
     ]);
   }
   if (ts.isArrayLiteralExpression(e)) {
-    if (e.elements.length === 0 || e.elements.some((x) => ts.isSpreadElement(x))) return undefined;
+    const spreads = e.elements.filter(ts.isSpreadElement);
+    // `[...pair]` is a tuple or an array, as `pair` is.
+    if (spreads.some((x) => !isTypedAsWritten(ctx, x.expression))) return any();
+    if (e.elements.length === 0 || spreads.length > 0) return undefined;
     const asTuple = wantsTuple(ctx, wanted);
     if (asTuple === "maybe") return any();
     const elements = e.elements.map(
@@ -432,39 +468,6 @@ function typeNodeAt(
     return element && f.createArrayTypeNode(f.createParenthesizedType(element));
   }
   if (ts.isObjectLiteralExpression(e)) return ofObjectLiteral(ctx, e, source, recur, site);
-  if (ts.isPropertyAccessExpression(e)) {
-    if (e.questionDotToken || !ts.isIdentifier(e.name)) return undefined;
-    const object = recur(
-      e.expression,
-      from(ts.isPropertyAccessExpression, (n) => n.expression)
-    );
-    return (
-      object &&
-      f.createIndexedAccessTypeNode(
-        object,
-        f.createLiteralTypeNode(f.createStringLiteral(e.name.text))
-      )
-    );
-  }
-  if (ts.isElementAccessExpression(e)) {
-    // The `undefined` this option adds to a read isn't in the indexed type.
-    if (e.questionDotToken || ctx.program.getCompilerOptions().noUncheckedIndexedAccess) {
-      return undefined;
-    }
-    const object = recur(
-      e.expression,
-      from(ts.isElementAccessExpression, (n) => n.expression)
-    );
-    const { argumentExpression: key } = e;
-    const index =
-      ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)
-        ? f.createLiteralTypeNode(cloneNodeDeep(key))
-        : recur(
-            key,
-            from(ts.isElementAccessExpression, (n) => n.argumentExpression)
-          );
-    return object && index && f.createIndexedAccessTypeNode(object, index);
-  }
   if (ts.isCallExpression(e)) return ofCall(ctx, e, location);
   if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
     return keyword(ts.SyntaxKind.BooleanKeyword);
@@ -474,6 +477,36 @@ function typeNodeAt(
     return ofOperator(ctx, e, source, recur, union, utility, site);
   }
   return undefined;
+}
+
+function isStrictNull(ctx: MacroContextImpl): boolean {
+  const { strict, strictNullChecks = strict } = ctx.program.getCompilerOptions();
+  return strictNullChecks === true;
+}
+
+/** Is the name that `e` reads through (`u` in `u.f().x`) one a macro binds? */
+function isOfBoundName(ctx: MacroContextImpl, e: ts.Expression): boolean {
+  const root = rootNameOf(e);
+  return !!root && generatedScopesOf(ctx).binds(root, ctx.typeChecker.getSymbolAtLocation(root));
+}
+
+/** The property names in an object type, at every depth; `""` for another type. */
+function shapeOf(type: ts.TypeNode): string {
+  if (ts.isParenthesizedTypeNode(type)) return shapeOf(type.type);
+  const all = (parts: readonly ts.TypeNode[]): string => {
+    const shapes = parts.map(shapeOf);
+    return shapes.some((shape) => shape !== "") ? `[${shapes.join()}]` : "";
+  };
+  if (ts.isArrayTypeNode(type)) return all([type.elementType]);
+  if (ts.isTupleTypeNode(type)) return all(type.elements);
+  if (ts.isUnionTypeNode(type)) return all(type.types);
+  if (!ts.isTypeLiteralNode(type)) return "";
+  const members = type.members.map((m) => {
+    const name = m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) && m.name.text;
+    const of = ts.isPropertySignature(m) && m.type ? shapeOf(m.type) : "";
+    return `${JSON.stringify(name)}${m.questionToken ? "?" : ""}:${of}`;
+  });
+  return `{${members.sort().join()}}`;
 }
 
 function literalKindOf(
@@ -509,40 +542,120 @@ function isFunction(e: ts.Expression): boolean {
   return ts.isArrowFunction(e) || ts.isFunctionExpression(e);
 }
 
+/** The parts of `e` that give its value. */
+function valuesOf(e: ts.Expression): readonly ts.Expression[] {
+  e = withoutParentheses(e);
+  if (ts.isConditionalExpression(e)) return [e.whenTrue, e.whenFalse];
+  if (isLogical(e)) return [e.left, e.right];
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.CommaToken) {
+    return [e.right];
+  }
+  if (ts.isArrayLiteralExpression(e)) return e.elements;
+  if (ts.isSpreadElement(e) || ts.isAwaitExpression(e) || ts.isNonNullExpression(e)) {
+    return [e.expression];
+  }
+  return ts.isObjectLiteralExpression(e)
+    ? e.properties.flatMap((p) =>
+        ts.isPropertyAssignment(p) ? p.initializer : ts.isSpreadAssignment(p) ? p.expression : []
+      )
+    : [];
+}
+
+function hasUntypedParameter(fn: ts.SignatureDeclaration): boolean {
+  return fn.parameters.some((p) => !p.type);
+}
+
 /** Is there a function in `e` whose parameters have the types its context gives? */
 export function takesParameterTypes(e: ts.Expression): boolean {
   e = withoutParentheses(e);
-  if (ts.isConditionalExpression(e)) {
-    return takesParameterTypes(e.whenTrue) || takesParameterTypes(e.whenFalse);
-  }
-  if (isLogical(e)) return takesParameterTypes(e.left) || takesParameterTypes(e.right);
-  if (ts.isArrayLiteralExpression(e)) return e.elements.some(takesParameterTypes);
-  const untyped = (fn: ts.SignatureDeclaration): boolean => fn.parameters.some((p) => !p.type);
-  if (ts.isObjectLiteralExpression(e)) {
-    return e.properties.some((p) =>
-      ts.isPropertyAssignment(p)
-        ? takesParameterTypes(p.initializer)
-        : ts.isMethodDeclaration(p) && untyped(p)
-    );
-  }
-  return (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) && untyped(e);
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return hasUntypedParameter(e);
+  return (
+    (ts.isObjectLiteralExpression(e) &&
+      e.properties.some((p) => ts.isMethodDeclaration(p) && hasUntypedParameter(p))) ||
+    valuesOf(e).some(takesParameterTypes)
+  );
 }
 
 /**
- * A function, or a generic call with a literal or a function in its arguments
- * (`xs.map((x) => ({ ...x, st: "old" }))`): its type depends on what it is
- * wanted as, and not by its parts alone.
+ * Is there something in `e` that its context completes, whatever it wants: a
+ * callback's parameters, or a type argument that nothing in the call gives
+ * (`new Set()`, `empty()`)?
  */
-function isInferred(ctx: MacroContextImpl, e: ts.Expression): boolean {
+function isOpen(ctx: MacroContextImpl, e: ts.Expression): boolean {
   e = withoutParentheses(e);
-  if (ts.isAwaitExpression(e) || ts.isNonNullExpression(e)) return isInferred(ctx, e.expression);
-  if (isFunction(e)) return true;
-  if (!ts.isCallExpression(e) && !ts.isNewExpression(e)) return false;
-  if (!isProgramNode(e) || !e.arguments?.some((a) => holdsLiteral(ctx, a))) return false;
-  const declaration = ctx.typeChecker.getResolvedSignature(e)?.declaration;
-  if (!declaration) return ts.isNewExpression(e);
-  const generic = ts.isConstructorDeclaration(declaration) ? declaration.parent : declaration;
-  return !ts.isJSDocSignature(generic) && !!generic.typeParameters?.length;
+  if (takesParameterTypes(e)) return true;
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return isOpenFunction(ctx, e);
+  if (
+    ts.isObjectLiteralExpression(e) &&
+    e.properties.some((p) => ts.isMethodDeclaration(p) && isOpenFunction(ctx, p))
+  ) {
+    return true;
+  }
+  if (!ts.isCallExpression(e) && !ts.isNewExpression(e)) {
+    return valuesOf(e).some((x) => isOpen(ctx, x));
+  }
+  if (!isProgramNode(e) || !isInferred(ctx, e)) return false;
+  const args = e.arguments ?? [];
+  const generic = genericOf(ctx, e);
+  if (!generic) return true;
+  const given = new Set<ts.Symbol>();
+  const collect = (n: ts.Node): void => {
+    const symbol = ts.isIdentifier(n) ? ctx.typeChecker.getSymbolAtLocation(n) : undefined;
+    if (symbol) given.add(symbol);
+    ts.forEachChild(n, collect);
+  };
+  const parameters = generic.signature?.parameters.filter((p) => p.name.getText() !== "this") ?? [];
+  for (const [i, p] of parameters.entries()) if (p.type && i < args.length) collect(p.type);
+  const isGiven = (t: ts.TypeParameterDeclaration): boolean => {
+    const symbol = ctx.typeChecker.getSymbolAtLocation(t.name);
+    return !!symbol && given.has(symbol);
+  };
+  return (
+    !generic.typeParameters.every(isGiven) || args.some((a) => !isFunction(a) && isOpen(ctx, a))
+  );
+}
+
+function isOpenFunction(ctx: MacroContextImpl, fn: ts.FunctionLikeDeclaration): boolean {
+  if (hasUntypedParameter(fn)) return true;
+  if (fn.type || !fn.body) return false;
+  if (!ts.isBlock(fn.body)) return isOpen(ctx, fn.body);
+  const visit = (n: ts.Node): boolean =>
+    ts.isReturnStatement(n)
+      ? !!n.expression && isOpen(ctx, n.expression)
+      : !ts.isFunctionLike(n) && ts.forEachChild(n, visit) === true;
+  return visit(fn.body);
+}
+
+/** A call that infers type arguments. */
+function isInferred(ctx: MacroContextImpl, e: ts.CallExpression | ts.NewExpression): boolean {
+  if (e.typeArguments || !isProgramNode(e)) return false;
+  const generic = genericOf(ctx, e);
+  return !generic || generic.typeParameters.length > 0;
+}
+
+/** What a call's type arguments are for; undefined where it isn't known. */
+function genericOf(
+  ctx: MacroContextImpl,
+  e: ts.CallExpression | ts.NewExpression
+):
+  | {
+      signature?: ts.SignatureDeclaration;
+      typeParameters: readonly ts.TypeParameterDeclaration[];
+    }
+  | undefined {
+  const checker = ctx.typeChecker;
+  const signature = checker.getResolvedSignature(e)?.declaration;
+  if (signature && ts.isJSDocSignature(signature)) return undefined;
+  if (signature && !ts.isConstructorDeclaration(signature)) {
+    return { signature, typeParameters: signature.typeParameters ?? [] };
+  }
+  if (ts.isCallExpression(e)) return { typeParameters: [] };
+  // `class C<T> { constructor(t: T) }`, or a class without a constructor.
+  const type = checker.getTypeAtLocation(e);
+  const owner = signature?.parent ?? type.symbol?.declarations?.find(ts.isClassLike);
+  return owner && ts.isClassLike(owner)
+    ? { signature, typeParameters: owner.typeParameters ?? [] }
+    : undefined;
 }
 
 /** `u` in `u.name`, `u!.xs[0]`, `u.f()`. */
@@ -600,15 +713,40 @@ function isLogical(e: ts.Expression): e is ts.BinaryExpression {
   );
 }
 
-/** Does `e`'s type depend on what it is wanted as: is a literal, an array or a function in it? */
-export function holdsLiteral(ctx: MacroContextImpl, e: ts.Expression): boolean {
+/**
+ * May `part` have another type in the expanded program, for being wanted as
+ * `wanted` there, than the source's checker gives it?
+ */
+export function dependsOnContext(
+  ctx: MacroContextImpl,
+  part: ts.Expression | Method,
+  wanted: Wanted
+): boolean {
+  if (!hasContext(wanted)) return false;
+  if (!ts.isExpression(part)) {
+    return shapesLiterals(ctx, wanted) || isOpenFunction(ctx, part);
+  }
+  return (shapesLiterals(ctx, wanted) && holdsLiteral(ctx, part)) || isOpen(ctx, part);
+}
+
+/** Is there anything in `e` whose type can depend on its context? */
+export function mayDependOnContext(ctx: MacroContextImpl, e: ts.Expression): boolean {
+  return holdsLiteral(ctx, e) || isOpen(ctx, e);
+}
+
+/** Is a literal, an array or a function that may return one in `e`? */
+function holdsLiteral(ctx: MacroContextImpl, e: ts.Expression): boolean {
   e = withoutParentheses(e);
   if (ts.isConditionalExpression(e)) {
     return holdsLiteral(ctx, e.whenTrue) || holdsLiteral(ctx, e.whenFalse);
   }
   if (isLogical(e)) return holdsLiteral(ctx, e.left) || holdsLiteral(ctx, e.right);
   if (ts.isArrayLiteralExpression(e) || ts.isTemplateExpression(e)) return true;
-  if (isInferred(ctx, e)) return true;
+  if (isFunction(e)) return true;
+  if (ts.isAwaitExpression(e) || ts.isNonNullExpression(e)) return holdsLiteral(ctx, e.expression);
+  if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
+    return isInferred(ctx, e) && !!e.arguments?.some((a) => holdsLiteral(ctx, a));
+  }
   if (ts.isObjectLiteralExpression(e)) {
     return e.properties.some((p) =>
       ts.isPropertyAssignment(p)
@@ -706,6 +844,13 @@ function isLiteral(ctx: MacroContextImpl, e: ts.Expression): boolean {
   );
 }
 
+/** Too long to write once more for each operator around it: `Box(Box(a + b).value + c)`. */
+function isLarge(type: ts.TypeNode): boolean {
+  let left = 200;
+  const visit = (n: ts.Node): boolean => --left < 0 || ts.forEachChild(n, visit) === true;
+  return visit(type);
+}
+
 /** The type of an operator that no typeclass replaced. */
 function ofOperator(
   ctx: MacroContextImpl,
@@ -754,6 +899,7 @@ function ofOperator(
       pending.push({ e: e.operand, source: of, plus: false });
     } else {
       const type = recur(x, written, { operators: site.operators + 1 });
+      if (type && isLarge(type)) return f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
       if (!type || type.kind === ts.SyntaxKind.AnyKeyword) return type;
       operands.push(type);
       if (plus) maybeText.push(type);
@@ -932,7 +1078,12 @@ function spreadMembers(
   if (!isProgramNode(e) || !isTypedAsWritten(ctx, e)) return undefined;
   const { typeChecker: checker, factory: f } = ctx;
   const type = checker.getTypeAtLocation(e);
-  if (!(type.flags & ts.TypeFlags.Object) || checker.getIndexInfosOfType(type).length > 0) {
+  // Of a `Partial<T>` the checker shows only what `T`'s constraint has.
+  if (
+    !(type.flags & ts.TypeFlags.Object) ||
+    (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped ||
+    checker.getIndexInfosOfType(type).length > 0
+  ) {
     return undefined;
   }
   const members = new Map<string, ts.PropertySignature>();

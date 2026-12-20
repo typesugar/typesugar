@@ -73,8 +73,9 @@ import {
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import {
-  holdsLiteral,
+  dependsOnContext,
   isTypedAsWritten,
+  mayDependOnContext,
   takesParameterTypes,
   typeNodeOfExpanded,
 } from "./expanded-type-node.js";
@@ -82,7 +83,6 @@ import { generatedScopesOf } from "./generated-scope.js";
 import {
   argumentOfResult,
   NOTHING,
-  shapesLiterals,
   wantedArgument,
   wantedThroughMacros,
   type Wanted,
@@ -766,16 +766,6 @@ function activatedOperatorTypeclasses(fileName: string): TypeclassRefSet {
 /** Can any operator in the file be a typeclass's? */
 export function hasOperatorTypeclass(ctx: MacroContextImpl): boolean {
   return activatedOperatorTypeclasses(ctx.sourceFile.fileName).size > 0;
-}
-
-/** Does `e` contain an operator a typeclass replaces, or a const bound to one? */
-export function hasRewrittenOperator(ctx: MacroContextImpl, e: ts.Node): boolean {
-  if (ts.isTypeNode(e)) return false;
-  return (
-    ((ts.isBinaryExpression(e) || (ts.isIdentifier(e) && isValueReferencePosition(e))) &&
-      rewrittenOperatorType(ctx, e) !== undefined) ||
-    ts.forEachChild(e, (c) => hasRewrittenOperator(ctx, c)) === true
-  );
 }
 
 /** The type `a * b` has once a typeclass's operator replaced it, if one does. */
@@ -2462,10 +2452,12 @@ function constructedFromExpansion(
     // Inside a macro the source's checker widens a literal that the code
     // around the macro wants as it is.
     const beyond: Wanted =
-      generatedScopesOf(ctx).current !== undefined && holdsLiteral(ctx, argument)
+      generatedScopesOf(ctx).current !== undefined && mayDependOnContext(ctx, argument)
         ? wantedThroughMacros(ctx, node)
         : NOTHING;
-    if (isTypedAsWritten(ctx, argument) && !shapesLiterals(ctx, beyond)) return undefined;
+    if (isTypedAsWritten(ctx, argument) && !dependsOnContext(ctx, argument, beyond)) {
+      return undefined;
+    }
     const index = argumentOfResult(ctx.typeChecker, node)?.index;
     if (index === undefined || index >= declared.typeArguments.length) return undefined;
     const wanted = wantedArgument(ctx, node, beyond);

@@ -289,6 +289,15 @@ export function readsThroughErasure(e: ts.Expression): boolean {
 }
 
 /**
+ * `type` with no positions. The checker's node builder reuses the nodes of the
+ * declaration a type comes from, positions included, and the printer maps
+ * those: an error on the assertion would be reported at that declaration.
+ */
+function unplaced(type: ts.TypeNode): ts.TypeNode {
+  return cloneNodeDeep(type);
+}
+
+/**
  * `((erased satisfies U) as unknown as T)`, or `(erased as unknown as T)`
  * without `U`. The JavaScript is `erased`, in the parentheses `operandOf`
  * gives it, if any.
@@ -299,6 +308,8 @@ export function assertErased(
   declared: ts.TypeNode,
   underlying?: ts.TypeNode
 ): ts.Expression {
+  declared = unplaced(declared);
+  underlying = underlying && unplaced(underlying);
   const operand = operandOf(factory, erased);
   const checked = underlying
     ? factory.createParenthesizedExpression(factory.createSatisfiesExpression(operand, underlying))
@@ -335,6 +346,7 @@ export function assertNarrowed(
   value: ts.Expression,
   type: ts.TypeNode
 ): ts.Expression {
+  type = unplaced(type);
   const out = factory.createParenthesizedExpression(
     factory.createAsExpression(operandOf(factory, value), type)
   );
