@@ -101,7 +101,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    ts-patch as a program transformer through the Engine host, or drop it (D3). This
    supersedes PEP-059 P0 #8 ("CLI preprocessing parity"), which as a patch would add a
    sixth preprocessing call site. (E R2)
-3. **One type-checking and emit model: check the expanded program** — BLOCKS 1.0; L.
+3. **One type-checking and emit model: check the expanded program** — BLOCKS 1.0; XL.
    `typesugar build`/`check` check the pre-expansion program and hide errors with
    suppression heuristics; the editor checks the expanded program. They report different
    errors for the same file by construction, `.d.ts` never contains generated members
@@ -112,6 +112,329 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    `MacroGenerated` rule; `strict` becomes what `check` means. Cost about 1.5–2× check
    time, which the editor already pays. Supersedes PEP-059 P0 #4. Under TS 7 this is
    also the only type-check that can work (D1). (E R1)
+
+   _Status (2026-12-20):_ the paragraph above is out of date on `.d.ts`: `build` already
+   emits it from the expanded program (`declarations.ts`, Turf case study F5), though
+   `watch` still emits it from the unexpanded one. `check` and `build` already type-check
+   the expansion, but report only inside the constructs whose bound names a suppression
+   rule hid and inside `@impl` instances (`strict-check.ts`, "blind-spot regions");
+   `--strict` reports everywhere. Seven checkers of expanded code exist, with different views
+   of `@opaque` types and different position mapping:
+
+   | Checker                                  | Used by                       | `@opaque` view                                                 | Positions       |
+   | ---------------------------------------- | ----------------------------- | -------------------------------------------------------------- | --------------- |
+   | `strict-check.ts`                        | CLI `check`, `build`, `watch` | underlying (`opaqueTypesAsUnderlying`)                         | mapped          |
+   | `TransformationPipeline.strictTypecheck` | unplugin `strict`             | declared                                                       | not mapped      |
+   | `pipeline.ts` `typecheckOutput`          | `strictOutput` option (tests) | underlying                                                     | mapped          |
+   | `transformer-core` `typecheckOutputCode` | `transformCode`               | declared, `strictNullChecks` off                               | own mapping     |
+   | tsserver plugin                          | editors                       | declared, 13 rules plus `MacroGenerated` on B                  | own mapping     |
+   | `worker-entry.ts`                        | in-browser playground         | declared; drops TS2304, TS2552, TS2503 and anything unmappable | position mapper |
+   | `api/compile.ts`, `api/ls.ts`            | docs playground server        | declared, `strictNullChecks` off                               | own mapping     |
+
+   A `build` creates up to four programs: the one the macros query, its rebuild after the
+   comprehension rewrite, the expanded check and the declaration program. tsup's
+   `withTypesugar` (`emitDeclarations`) runs its own source-level check with the rules but
+   without the comprehension rewrite or the blind-spot check.
+
+   **Decided (Dean, 2026-12-20):** the expanded check is the default for `check` and
+   `build` in 1.0, and JS and `.d.ts` are emitted from the program it checks. Suppression
+   shrinks to the `MacroGenerated` rule. Test case: neverthrow case study F21. Return-type
+   specialisation rewrites `const o: Option<number> = half(4)` (`half` returns a
+   neverthrow `Result`) correctly, but the source-level check reports TS2322 there.
+
+   **Plan (2026-12-20).** _Program A_ is the program over the preprocessed source that
+   macros query; _program B_ is the program over the expanded text. The flow, today and
+   proposed, with a panel for each step: [`PEP-060-item3-flow.html`](PEP-060-item3-flow.html)
+   (open the file in a browser).
+
+   _What checks what._
+
+   | Host                                                 | Today                                                                                                              | Proposed                                                                                                                                                                        |
+   | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `typesugar check`                                    | A fully checked, filtered by the rules; B checked, reported inside blind-spot regions (everywhere with `--strict`) | A: syntax errors, macro diagnostics, and errors in code a macro discarded (policy 8). B: every other semantic, global and option diagnostic, through the policy below           |
+   | `typesugar build`                                    | As `check`; JS from A's emit with `before` transformers; `.d.ts` from a declaration program                        | As `check`; JS, source maps and `.d.ts` emitted from B                                                                                                                          |
+   | `typesugar watch`                                    | Watch program over A, the rules, a blind-spot check each cycle; `.d.ts` from A                                     | As `build`; each cycle's B built from the previous B                                                                                                                            |
+   | `typesugar expand`, `preprocess`, `run`              | Single-file expansion through the pipeline; no type check                                                          | `expand` prints the same expansion `build` makes; `build --emit-expanded <dir>` (W1) writes it for a project                                                                    |
+   | unplugin (Vite, Rollup, esbuild, webpack, Rolldown)  | Per-file expansion, no type check; `strict: true` runs `strictTypecheck` at build end                              | The bundler compiles the same expanded text B checks; `typecheck: true` (renamed from `strict`) runs the same checker at build end, off by default as bundlers don't type-check |
+   | tsup `withTypesugar`                                 | Its own source check; `.d.ts` from a declaration program                                                           | The `build` code path: B's diagnostics and `.d.ts`                                                                                                                              |
+   | tsserver plugin, VS Code Show Transformed            | tsserver's program is B; 13 rules plus `MacroGenerated`; own mapping                                               | Same B; the shared policy; no rules                                                                                                                                             |
+   | Playgrounds (in-browser worker, docs server `api/*`) | Language service over expanded text with their own filters                                                         | The shared policy and options                                                                                                                                                   |
+   | ESLint processor, Node loader                        | No type check                                                                                                      | Unchanged (typed lint rules build their own program over the source; out of scope)                                                                                              |
+   | ts-patch                                             | Program transformer                                                                                                | Dropped at 1.0 (D3)                                                                                                                                                             |
+
+   Plain `tsc --noEmit` checks the unexpanded source and stays unsupported; the docs point
+   CI and tools such as `vite-plugin-checker` at `typesugar check`.
+
+   _Diagnostic policy._ One implementation in `@typesugar/transformer-core` (`@internal`,
+   so `transformCode`, the CLI, the plugin and `api/*` can all call it), used by every
+   host. This is item 5's documented unmappable-position policy.
+   - **(1) One map.** A B position goes to the source as written through one map per file,
+     composed once from the preprocessing layers (HKT rewrite, comprehension rewrite)
+     and the expansion. The CLI maps through the HKT layer for the first time.
+   - **(2) Generated code.** Every macro output root is tagged with the invocation that
+     produced it (a side table keyed by node, new in W1: today's `ExpansionRecord` holds
+     only an offset and text, and the CLI doesn't record expansions). A span containing a
+     source token from inside the invocation being expanded is placed at that token; a
+     source node a macro copied elsewhere (specialisation reuses `fn.parameters`) counts
+     as generated, so its errors don't land on the user's correct declaration. A
+     generated span goes to the nearest enclosing source node (today's
+     `enclosingSourceSite`), else to the tagged invocation, with the expanded snippet as
+     related information. Nothing is dropped or placed at offset 0 (today `check` without
+     `--strict` drops these, and the comprehension layer sends unmappable positions to
+     offset 0).
+   - **(3) Cascades.** A B diagnostic in generated code inside a macro call that reported its
+     own error is dropped, and the macro's error stands. Diagnostics on the user's own
+     tokens inside that call are kept.
+   - **(4) Directives.** `@ts-expect-error`, `@ts-ignore` and `@ts-nocheck` apply to the
+     source as written, after mapping, because the printer can move a statement to
+     another line. TypeScript has no option to stop B applying the ones it sees, so the
+     expansion leaves them out of the printed text, through AST comment handling (CLAUDE.md
+     rules out regex on generated text). JS loses those comments; the plugin's snapshot
+     and the bundlers' text are the same printed text, so every host agrees. Unused
+     directives (TS2578) are computed on the source.
+   - **(5) Unused bindings.** B's unused-binding errors (TS6133, TS6192, TS6196, TS6198) are
+     dropped for any binding the source as written references, resolved through A's
+     checker: a binding used only in `comptime`, an inactive `cfg` branch, a
+     `staticAssert` or a `summon<Show<Foo>>()` type argument is used, and the user
+     can't remove it.
+   - **(6) Syntax errors** come from A, positioned in the text as written; a file with one
+     gets no B diagnostics.
+   - **(7) Duplicates** (same code, same mapped span) collapse to one.
+   - **(8) Discarded code.** Where a macro drops part of its arguments from the output
+     (`cfg`'s inactive branch, `@cfgAttr`, `comptime` bodies, `staticAssert`, stripped
+     contracts), B never sees that code, so A's semantic diagnostics inside those spans
+     are reported, as they are today. A's full check runs only for files where a macro
+     discarded code.
+
+   Under Q2 (a) `MacroGenerated` no longer suppresses anything: policy 2 is what it
+   becomes, and the `DiagnosticSuppressionRule` API is deleted in W6.
+
+   _Decisions._ **Decided (Dean, 2026-12-20): Q1 (b), Q2 (a), Q3 (b)**, as recommended below.
+   - **Q1. Which view of `@opaque` and `@adt` types does B check against, and what
+     happens to implicit conversions?** The expansion erases `Some(x)` to `x`, so
+     expanded code holds underlying values where declarations say
+     `interface Option<A>`. Today two things are typed loosely on purpose: implicit conversions
+     between an opaque type and its underlying type in user code
+     (`const o: Option<number> = maybeNull`, arrays and conditionals mixing the two;
+     hidden by `TypeRewriteAssignment`), and transparent scope, where the defining file
+     treats the type as its representation (`return o === null ? null : f(o)`; erasure is
+     skipped there, `rewriting.ts` `isInDefiningModule`).
+     - (a) _Underlying view_ (today's `strict-check.ts`): B's host rewrites every
+       `@opaque` interface, `node_modules` included, to `type Option<A> = A | null`.
+       Conversions and transparent scope keep working. But with A no longer checked,
+       opacity is checked nowhere: `email.toUpperCase()` on an `@opaque string` passes,
+       and errors in the interface's own method signatures vanish. `.d.ts` needs a second,
+       declared-view program; the editor can't use the view (completions after `opt.`
+       would list `number`'s members); under TS 7 typesugar can't rewrite the `.d.ts`
+       files tsgo reads.
+     - (b) _Declared view, explicit conversions._ B sees the real interfaces. The
+       expansion asserts where it erases: constructors (`Some(x)`), constants (`None`),
+       accessors (`m.value` → `m`), payload access after narrowing (match already emits
+       `o as unknown as number`), `@adt` null-represented variants, and specialisation
+       results (F21's `__half_Option(4)`; result algebras erase `ok(v)` to `v`). Each is
+       `(e satisfies U) as unknown as T`, so the underlying type is still checked.
+       Implicit conversions in user code end: users write `fromNullable`/`toNullable`, and
+       defining files use the same helpers or explicit assertions. Breaking for code that
+       relies on either; PHILOSOPHY.md's "Implicit conversions" and transparent-scope
+       sections are rewritten in W6. One B serves check, emit and the editor; the expanded
+       text type-checks under plain `tsc` and tsgo.
+     - (c) _Declared view, conversions kept:_ as (b), plus a B-side
+       `TypeRewriteAssignment` rule for user conversions and transparent scope. No
+       breaking change, but suppression doesn't shrink to `MacroGenerated`, and the rule
+       can't run under tsgo.
+
+     _Recommended: (b)._ It is the only option where B is sound for opaque types and
+     works under TS 7. (c) is the fallback if the breaking change costs too much; W0
+     counts the conversions in the examples and forks to size it.
+
+   - **Q2. Errors only in generated code.** (a) Report them at the macro invocation
+     (policy 2), or (b) drop them, as `check` does today. _Recommended: (a)._ Such an
+     error is a macro bug or a user type the generated code can't serve (`@derive(Eq)` on
+     a type with a function field); dropping it ships code that doesn't type-check. W0
+     counts them across the corpus before W1 lands.
+   - **Q3. Keep the source-level check as an opt-out?** (a) No. (b) As `--legacy-check`
+     in the one 0.x release that flips the default, removed before the 1.0 release
+     candidate. (c) Through 1.x. _Recommended: (b)._ Users get one release with a working
+     fallback while they report regressions, and the 13 rules (3,742 lines) and about
+     5,400 lines of tests that pin them don't freeze into 1.0. (c) keeps them alive
+     although they can't run under TS 7.
+
+   _Waves._ Each wave is one PR into `main` with a changeset, and sweeps the docs,
+   examples, READMEs and playground it affects.
+   - **W0, baseline and corpus (M).** A measurement script (below) run over the examples
+     and the four forks. For each project it records four diagnostic sets: A raw, A
+     after the rules, B raw (no rules registered, every file) and B after the rules, and
+     classifies each difference between A-after-rules and B-raw: phantom error removed,
+     real error found, error only in generated code, mapping failure, `@opaque` view,
+     implicit conversion (Q1), error in code a macro discarded. A switch that skips A's
+     `getPreEmitDiagnostics` gives a first measure of the cost without A's full check.
+     One fixture corpus collects the cases of today's suppression and agreement suites as
+     source plus the diagnostics expected as written (code and position), with
+     host-dependent cases marked (`comptime` is unexpanded in the editor unless
+     `comptimeInEditor` is on; `cfg` reads per-host configuration until item 14). F21
+     joins it as an `it.fails` case: a class-based `Result` registered with
+     `registerResultSource`, no neverthrow dependency (re-pointed when PEP-062 Wave 4
+     replaces `registerResultSource` with `ApplicativeError` instances).
+     _Success:_ the report gives per-project time and memory for each mode and a class for
+     every difference; the corpus passes on today's model apart from its `it.fails`
+     cases.
+     _Risks:_ the forks vendor different typesugar commits (re-vendor one commit first);
+     timing noise on a shared machine (five runs, median and range, load recorded); rule
+     tests that build rule inputs by hand (`provideTypeRewrite`, custom
+     `matchesUnderlying`) have no source form and are rewritten as source cases or dropped
+     with their rule.
+   - **W1, one expanded-program checker, opt-in (L).** `checkExpandedProgram` and the
+     policy in `@typesugar/transformer-core` (`@internal`): takes program A, its host and
+     the expansion with its map layers and origin tags; returns B and the mapped
+     diagnostics. A gets no semantic check outside policy 8. Wired into `check`, `build`
+     and `watch` behind `--check=expanded`, with `build --emit-expanded <dir>`. The
+     blind-spot logic, `strictTypecheck`, `typecheckOutput` and `typecheckOutputCode`
+     become calls to it, their flags kept as aliases. B keeps today's underlying view
+     until W2.
+     _Success:_ F21 passes with no suppression rule registered; every must-report corpus
+     case is reported with the same code at the same source position; every case today's
+     rules hide yields no diagnostic; every B diagnostic is reported or counted as a
+     cascade drop (listed under `--verbose`); `check` and `build` report the same set; an
+     error in an HKT-rewritten file lands where it was written; an error in a specialised
+     copy of a function is placed at the call, not on the original declaration.
+     _Risks:_ until W2 the opt-in check misses opacity errors (Q1 (a)'s gap), so W1's
+     corpus marks them `it.fails`; the cascade rule hiding a real error (limited to generated positions);
+     programs A and B alive at once (peak memory measured against W0).
+   - **W2, expanded code typed against the declared types (XL).** Q1 (b) (or (c)): every
+     erasure point listed under Q1 asserts its boundary; where the target type can't be
+     named at the site (`declaration-annotations.ts`'s `nameableAt` decides), no
+     assertion is written and B reports the error, so the gap is visible. B is served
+     unmodified text; `opaqueTypesAsUnderlying` leaves the check path; the half of
+     `annotateInferredOpaqueTypes` that inference now covers goes, the inlined-call half
+     stays. The 74 `strictOutput` uses in 14 test files move to the declared view.
+     _Success:_ F21 still passes; the corpus's `@opaque` and `@adt` cases check with
+     `TypeRewriteAssignment` unregistered; a library fixture with its own `@opaque` type,
+     built by `typesugar build` and by `withTypesugar`, matches golden `.d.ts` files; JS is
+     byte-identical apart from the conversions Q1 (b) makes explicit; the
+     `build --emit-expanded` output of the corpus, checked by plain `tsc --noEmit` with no
+     typesugar in the loop, gives the diagnostics W1 reports before mapping (the TS 7
+     readiness check).
+     _Risks:_ a missed erasure point shows as a false error (visible, so the safe
+     direction); `as unknown as` checks nothing beyond its `satisfies`; third-party
+     `ResultAlgebra`s get the assertion from specialisation, not from their own
+     `rewriteOk`/`rewriteErr`, which receive no target type.
+   - **W3, JS, maps and `.d.ts` emitted from B (L).** Needs D6's 1.0 slice first:
+     `build`, `watch` and the unplugin on one expansion path, so the unplugin's text can
+     equal B's (today the CLI expands through `captureExpandedSource` and the unplugin
+     through `TransformationPipeline`). `build` emits from B: the declaration program and
+     A's emit go, with `keepMacroReferencedImports` and `withoutMacroReferencedImports`.
+     JS source maps and `declarationMap` are B's maps composed with the W1 map,
+     `sourcesContent` the text as written. `noEmitOnError` reads the mapped diagnostics.
+     Macro imports are removed by declaration (today `cleanupMacroImports` matches by
+     name).
+     _Success:_ across the corpus and the forks, B's JS differs from today's only in the
+     differences the PR lists; the source-map and positioning suites pass; each fork's
+     own tests pass against the new build; a `@derive` companion's members appear in the
+     `.d.ts`; the unplugin's text for a file equals B's.
+     _Risks:_ comments on synthesized nodes, `/*#__PURE__*/` annotations (core and
+     specialisation emit them, and bundlers tree-shake on them), `"use client"`
+     directives and shebangs must survive the print; import elision changes where A kept
+     an import its checker saw used only inside a macro argument and B, without that use,
+     elides it (a runtime side effect lost; `verbatimModuleSyntax` keeps it);
+     `emitDecoratorMetadata` now reads B's types. `incremental` and `composite` builds
+     stay unsupported in 1.0, as today, and the docs say so.
+   - **W4, watch, incremental and bundlers (M).** `watch` stops reporting through
+     `ts.createWatchProgram`'s A-side diagnostics; B is a builder program built from the
+     previous cycle's B, and files whose expanded text didn't change keep their
+     SourceFile. `build` honours TypeScript's `noCheck` (emit from B without checking
+     it). The unplugin's `strict` becomes `typecheck`, running the W1 checker at build
+     end. Needs item 19's one-Program-per-build fix first.
+     _Success:_ the one-file edit cycle and peak memory meet the W0 budget on every
+     project; a test asserts unchanged files keep their SourceFile identity.
+     _Risks:_ a dependent whose expansion reads a changed type must re-expand (the
+     plugin's dependency versions already track this; the CLI needs the same).
+   - **W5, editor and playgrounds on the same policy (M).** The tsserver plugin keeps
+     tsserver's program as B, maps through the shared policy and registers no rules; the
+     playground worker and `api/*` drop their filters and use the CLI's options. A parity
+     test runs every corpus case through the CLI, the plugin (integration suite) and the
+     playground and expects the same diagnostics, except cases marked host-dependent.
+     _Success:_ the parity test passes; no host calls `filterDiagnostics` (a CI grep).
+     _Risks:_ the plugin expands file by file, the CLI the whole program; a difference
+     there is order-dependent expansion, an item 6 bug, recorded and fixed there.
+   - **W6, flip the default and delete the source check (M).** `check`, `build` and
+     `watch` check B by default; `--strict`, `--strict=incremental`, `strictOutput` and
+     the unplugin's `strict` warn as deprecated aliases until 1.0; `--legacy-check` per
+     Q3. The 13 rules, `registerAllDiagnosticSuppressionRules`, the blind-spot code,
+     `--show-suppressed-diagnostics`, audit mode and core's `DiagnosticSuppressionRule`
+     API are deleted (if Q3 is (b), they go in a follow-up S PR before the release
+     candidate). PHILOSOPHY.md's suppression, implicit-conversion and transparent-scope
+     sections are rewritten and Safety Guarantee 1 becomes true; the macro-author guide
+     says expansions must type-check. The changeset carries a **Breaking:** note (errors
+     the rules hid now show; Q1's conversions; `.d.ts` gains members; flags renamed).
+     _Success:_ no suppression rule remains (`git grep -I DiagnosticSuppressionRule`
+     finds nothing in `packages/`); the exit-code and check/build agreement suites pass in
+     their rewritten form; each fork builds clean, or each new error is one W0 classified
+     as real.
+
+   Order: W0, W1, W2, then W3 and W5 in either order, then W4, then W6. W3 and W5 wait
+   for W2: emitting `.d.ts` from an underlying-view B would declare
+   `type Option<A> = A | null`, and the editor without `TypeRewriteAssignment` before W2 would flag every
+   `Some(x)`. Item size: XL (W0 M, W1 L, W2 XL, W3 L, W4–W6 M).
+
+   _Suppression rules: when each goes._ Every rule in `@typesugar/macros` hides an error
+   the expansion removes, so B never reports it. Any rule added before W6 joins this
+   list.
+
+   | Rule                                                                   | What it hides in A                                                    | Why B doesn't report it                                             | Deleted                                |
+   | ---------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------- |
+   | `ExtensionMethodCall`, `ExtensionImport`                               | The missing method (TS2339, TS2551); the import only the rewrite uses | The call is rewritten to a function call that uses the import       | W6                                     |
+   | `DerivedCompanionAccess`, `DerivedDeclarationReference`                | References to generated companions                                    | The companion exists in B                                           | W6                                     |
+   | `MacroDecorator`, `JSDocDeriveImport`                                  | Decorators TypeScript rejects; imports used only by a JSDoc tag       | The expansion removes the decorator; policy 5 covers the import     | W6                                     |
+   | `MacroCallChain`, `MatchSwitch`, `ComprehensionBlock`, `ContractBlock` | "Cannot find name" for names the construct binds                      | The expansion declares them                                         | W6                                     |
+   | `OperatorOverload`, `RewrittenOperatorResult`                          | Operators on non-numeric types and their results                      | The operator is rewritten to the instance call                      | W6                                     |
+   | `TypeRewriteAssignment`                                                | Assignments between an `@opaque` type and its underlying type         | Q1 (b): the expansion asserts erasures and users convert explicitly | W6, after W2 (stays on B under Q1 (c)) |
+   | `MacroGenerated` (core)                                                | Errors in generated code                                              | Becomes policy 2 under Q2 (a)                                       | W6, as a rule                          |
+
+   _Test suites._ The rule unit tests (`diagnostic-suppression-rules.test.ts`,
+   `diagnostic-suppression-registration.test.ts`, core's `diagnostic-suppression.test.ts`,
+   `tests/diagnostic-parity.test.ts`) are deleted with their rules in W6; W0 has already
+   moved each case's source into the corpus, where it is checked against B. The behaviour
+   suites (`tests/diagnostic-suppression-*.test.ts`, `opaque-assignment-suppression`,
+   `opaque-annotation-erasure`, `check-build-agreement.test.ts`, `cli-exit-codes.test.ts`,
+   `strict-check.test.ts`, `strict-output`, `match-fp-strict-output`,
+   `operator-check-diagnostics.test.ts`, `cli-companion-access.test.ts`,
+   `language-service-generated-diagnostics`, `playground-examples`) become corpus cases or
+   move to the W1 checker, run against both models until W6 and against B after it. The
+   must-report suite keeps its expectations: it is the floor B must meet. The position
+   suites (`tests/diagnostic-positioning.test.ts`, `tests/red-team-source-map.test.ts`)
+   run through the composed map from W1 and W3.
+
+   _Measuring the cost._ The PEP's 1.5–2× is an estimate. Under this plan nothing asks A
+   for its semantic diagnostics, but the checker work macros trigger stays, so how much
+   that saves is unknown until measured. A script in the repo
+   (`scripts/measure-check-models.mjs`, its report under `peps/reviews/`) runs on
+   `examples/basic`, `examples/implicits`, `examples/standalone/hello-world`, the six
+   `examples/dry-runs/*` projects, and the consumer projects of the four case-study forks
+   (typesugar/turf-typesugar, dinero-typesugar, remeda-typesugar, neverthrow-typesugar)
+   at their latest stage branches, re-vendored to one typesugar commit.
+   - `check` and `build` in each mode (today's; `--strict`; W0's switch that skips A's
+     full check; from W1 `--check=expanded`): five cold runs, median and range of wall
+     time; peak memory (`/usr/bin/time -l` on macOS, `-v` on Linux); the phase split from
+     `TYPESUGAR_PROFILE=1`; the four diagnostic sets.
+   - `watch`: ten rewrites each of a leaf file and of a widely imported file, timed from
+     the write to the end-of-cycle report.
+   - Editor: the integration suite's time for semantic diagnostics after one edit. This
+     is per open file, so it is a reference for edit latency, not comparable with a
+     whole-project `check`.
+
+   Budget for W6: median `check` time and watch cycle at most 2× today's on every
+   project, peak memory at most 1.5×. Above it, W4 optimises until the budget is met or
+   Dean accepts the numbers. The report is refreshed at W4 and W6.
+
+   _Item 2 does not need to land first._ D6 moves the Engine and Session to 1.1, so item 3
+   can't wait for them. W0–W2 need nothing from item 2. W3 needs D6's 1.0 slice, one
+   expansion path for `build`, `watch` and the unplugin. The checker is `@internal`, so the
+   Engine can own it later with no public change. The map is a list of layers, so moving
+   preprocessing into `VirtualCompilerHost` changes who supplies the layers, not the map.
+   At 1.0 the checker is item 5's "only producer" of user-visible type diagnostics.
+   Item 19's unplugin cold-build fix comes before W4. PEP-066 Wave 1 removes the
+   comprehension text layer; W1 doesn't wait for it.
+
 4. **Editor engine** — BLOCKS 1.0 as a decision; M. VS Code runs the LSP server and the
    tsserver plugin together, so every feature is served twice and the two have drifted.
    The reviewers split (see D5). (E R6, S D6)
@@ -392,6 +715,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   TS 7 (b) cannot work at all because suppression can't run inside tsgo.
   **Decided (Dean, 2026-12-06):** checking the expanded program ships in 1.0, at least as an
   option (a strict check mode). Whether it becomes the default is open.
+  **Decided (Dean, 2026-12-20):** it is the default for `check` and `build` in 1.0, and JS
+  and `.d.ts` are emitted from the checked program; the plan is under item 3.
 - **D2. Scoping of `@extension` and `@opaque`.** (a) keep "no import needed" via a
   Program-wide declaration index, or (b) make user `@extension` import-scoped like
   PEP-052 typeclasses. _Recommended: (b) for `@extension`, (a) for `@opaque`._
@@ -489,5 +814,6 @@ after D1–D6 are decided, since it should describe the target, not today's drif
    registry (11), runtime fallback classification (12), config schema (14), runtime
    kernel (10).
 4. Engine: one engine (2), expanded-program checking (3), diagnostics model (5), per-file
-   purity (6), Session API (7).
+   purity (6), Session API (7). Item 3's W0–W2 need none of the others and can start
+   first.
 5. Release candidate (18), then 1.0.
