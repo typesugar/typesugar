@@ -81,6 +81,11 @@ function accessorErasureOf(ctx: MacroContextImpl, node: ts.Node): AccessorErasur
   // Cheap pre-filter: no checker call unless some entry has this accessor.
   if (!rewrites.some((e) => e.accessors?.has(node.name.text))) return undefined;
   if (!isProgramNode(node.expression)) return undefined;
+  // Whether `b?.value` is `undefined` or the value's own `null` depends on what
+  // `b` is, and the checker's `b` is another variable. Left, it is a TS9227.
+  if (node.flags & ts.NodeFlags.OptionalChain && isOfMacroBoundName(ctx, node.expression)) {
+    return undefined;
+  }
   let cache = decisions.get(ctx.program);
   if (!cache || cache.rewrites !== rewrites) {
     cache = { rewrites, byNode: new WeakMap() };
@@ -339,8 +344,7 @@ export function tryEraseOpaqueAccessor(
   }
   if (isJsxTagName(node)) return preserveSourceMap(withoutCasts(erased), node);
   erased = preserveSourceMap(erased, node.expression);
-  const macroBound = isOfMacroBoundName(ctx, node.expression);
-  const nullAsUndefined = shortCircuitsOnNull(ctx, node, macroBound);
+  const nullAsUndefined = shortCircuitsOnNull(ctx, node);
   if (nullAsUndefined) {
     // `b?.value` is `undefined` for a `null` b.
     erased = ctx.factory.createBinaryExpression(
@@ -351,7 +355,7 @@ export function tryEraseOpaqueAccessor(
   }
   // A macro binds the name the source's checker took for another: the type it
   // gives is that one's. With no assertion the check sees the value as it is.
-  if (macroBound) return preserveSourceMap(erased, node);
+  if (isOfMacroBoundName(ctx, node.expression)) return preserveSourceMap(erased, node);
   const type =
     typeFromExpansion(ctx, node, receiver) ??
     withNarrowedBindings(ctx, node, accessTypeNode(ctx, node));
@@ -361,7 +365,10 @@ export function tryEraseOpaqueAccessor(
   );
 }
 
-/** Does generated code bind the name `price` in `price.value`, `price.a[0].value`? */
+/**
+ * Does generated code bind the name `price` in `price.value`, `price.a[0].value`,
+ * where the source's checker takes it for another variable?
+ */
 function isOfMacroBoundName(ctx: MacroContextImpl, receiver: ts.Expression): boolean {
   let e = receiver;
   while (
@@ -493,22 +500,14 @@ function narrowedProperties(
   return parts.length > 1 ? f.createIntersectionTypeNode(parts) : parts[0];
 }
 
-/**
- * `b?.value` where `b` can be `null` and the value can't: `b` alone would give
- * `null`. With `unknownType`, the checker's type for `b` is another variable's,
- * so `b` might be.
- */
-function shortCircuitsOnNull(
-  ctx: MacroContextImpl,
-  node: ts.PropertyAccessExpression,
-  unknownType: boolean
-): boolean {
+/** `b?.value` where `b` can be `null` and the value can't: `b` alone would give `null`. */
+function shortCircuitsOnNull(ctx: MacroContextImpl, node: ts.PropertyAccessExpression): boolean {
   let n: ts.Expression = node;
   while (ts.isPropertyAccessExpression(n) && accessorErasureOf(ctx, n)) {
     if (n.questionDotToken) {
       const isNull = (e: ts.Expression): boolean =>
         constituents(ctx.typeChecker.getTypeAtLocation(e)).some((t) => t.flags & ts.TypeFlags.Null);
-      return unknownType || (isNull(n.expression) && !isNull(node));
+      return isNull(n.expression) && !isNull(node);
     }
     n = skipNonNull(n.expression);
   }

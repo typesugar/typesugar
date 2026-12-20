@@ -4,6 +4,7 @@
 // binds (PEP-060 item 3 W2).
 import "typesugar";
 import "@typesugar/std/syntax/do";
+import "@typesugar/std/syntax/match";
 import { match } from "@typesugar/std";
 import { Box, Ref } from "./boxes";
 
@@ -69,3 +70,34 @@ export const ref = (m: Msg): Ref<number> =>
 
 export const wrong = (m: Msg): Box<State> =>
   match(/*!TS2322@expanded*/m).case({ t: "row", n }).then(Box({ type: "nope", user: { id: n } })).case({ t: "none" }).then(Box({ type: "failed" }));
+
+// Wanted by a type parameter's argument, an assignment or a default: the
+// source's checker sees those, also inside a macro's block.
+export function collect(m: Msg, into: { list: Box<State>[]; last?: Box<State> }) {
+  match: switch (m) {
+    case { t: "row", row }: {
+      into.last ??= Box({ type: "loaded", user: { id: row.id } });
+      into.list.push(Box({ type: "loaded", user: { id: row.id } }));
+      const byId = new Map<number, Box<State>>();
+      byId.set(row.id, Box({ type: "loaded", user: { id: row.id } }));
+      into.last = byId.get(1) ?? Box({ type: "loaded", user: { id: row.id } });
+      into.list.push(Box(/*!TS2345@expanded*/{ type: "lost", user: { id: row.id } }));
+      return new Promise<Box<State>>((resolve) => resolve(Box({ type: "loaded", user: { id: row.id } })));
+    }
+    case { t: "none" }: return undefined;
+  }
+}
+// Only the part that wants a literal keeps one: the sum's `Box(0)` doesn't.
+export const summed = (m: Msg, xs: number[]): Box<{ state: "ok" | "bad"; sum: Box<number> }> =>
+  match(m)
+    .case({ t: "row", n }).then(Box({ state: "ok", sum: xs.reduce((a, x) => Box(a.value + x + n), Box(0)) }))
+    .case({ t: "none" }).then(Box({ state: "bad", sum: Box(0) }));
+export const reset = (m: Msg): Box<{ state: "ok"; cell: Cell<number> }> =>
+  match(m)
+    .case({ t: "row", n }).then(Box({ state: "ok", cell: new Cell(Box(0 + n)) }))
+    .case({ t: "none" }).then(Box({ state: "ok", cell: new Cell(Box(0)) }));
+export const either = (m: Msg, low: boolean): Box<false | "lo"> =>
+  match(m).case({ t: "row" }).then(Box(low && "lo")).case({ t: "none" }).then(Box(false));
+export const point: Promise<Box<[number, "x" | "y"]>> = let: { u << getUser(1); } yield: Box([u.id, "x"]);
+export const pointWrong = (m: Msg): Box<[number, "x" | "y"]> =>
+  match(/*!TS2322@expanded*/m).case({ t: "row", n }).then(Box([n, "z"])).case({ t: "none" }).then(Box([0, "x"]));

@@ -601,11 +601,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        a `Box<Rational>`. The transformer keeps the names that generated code binds as it visits it
        (`generated-scope.ts`). A user's own variable in a block that a macro makes (`@contract`,
        `@tailrec`, a `match: switch` arm) is told from those by its declaration.
-     - A literal inside a macro keeps its type (`Box({ type: "failed" })`) where the declared type its
-       value ends up in, on the other side of the macro, has literals in it, and widens elsewhere, as
-       TypeScript's inference does (`literal-context.ts`).
+     - A literal inside a macro keeps its type, or an array literal is a tuple
+       (`Box({ type: "failed" })`, `Box([id, "x"])`), where that part of the value is wanted as one,
+       and widens elsewhere, as TypeScript's inference does (`literal-context.ts`). Two things say
+       what is wanted: the argument type A inferred for the call, and, where a macro stands between
+       the call and its context, the contextual type of the whole macro expression.
      - An accessor on a macro-bound name that shadows an `@opaque` variable is erased with no
-       assertion, so the check compares what the code really reads: in
+       assertion (`price?.value` is left, and reported as TS9227), so the check compares what the code really reads: in
        `match(line).case({ price }).then(price.value)`, with a `price: Box<number>` outside and a
        plain record in the pattern, the wrong value is a TS2322 (see the bug below).
      - A pattern that takes a narrowed property (`const { user } = b.value` after testing
@@ -673,10 +675,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
        has no type for it. The expanded check reports it (TS9227).
      - A constructor argument whose type can't be written from its expansion is `any`, so it goes
-       unchecked: a method call on a macro-bound name, a generic extension call, a function or a
-       spread that holds a rewritten operator.
-     - An array literal of macro-bound names is an array, not the tuple the code around it wants:
-       `yield: Box([x, y])` for a `Box<[number, string]>` is a false TS2322, as it was before W2.
+       unchecked: a method call on a macro-bound name (`Some(xs.map(f))`, `Some(d.getTime())`), a
+       call to a generic function with one (`Some(id(n))`, `Some(new Map([["a", n]]))`) or to a
+       function written in place, a generic extension call, and a function or a spread that holds a
+       rewritten operator. So `const x: Option<string> = match(e).case({ xs }).then(Some(xs.length))…`
+       is an error and `Some(xs.map(f))` there is not; W1's underlying view reported both, in the
+       default check too, because its `Option<A>` was plain `A | null`. Only B has the type of such
+       an expression.
      - An inferred type is written in full at every read, so a long one makes the expanded text
        long. Arithmetic on a macro-bound name is written as a conditional type over its operands,
        also in the `.d.ts`.

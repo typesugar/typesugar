@@ -560,6 +560,17 @@ export type Own = [Extract<1, 2>, NonNullable<1>];`,
       [],
     ],
     [
+      "a logical operator over names a match pattern binds",
+      `${MATCH}const or = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(n || xs[0])).case({ kind: "y" }).then(Box(1));
+const and = (s: S) => match(s).case({ kind: "x", n }).then(Box(n > 1 && n)).case({ kind: "y" }).then(Box(1));
+const nullish = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(xs[1] ?? n)).case({ kind: "y" }).then(Box(1));
+const ok: [Box<number | string>, Box<number | false>, Box<number | string>] = [or({ kind: "y" }), and({ kind: "y" }), nullish({ kind: "y" })];
+const bad1: Box<string> = or({ kind: "y" });
+const bad2: Box<string> = and({ kind: "y" });
+const bad3: Box<string> = nullish({ kind: "y" });`,
+      ["TS2322", "TS2322", "TS2322"],
+    ],
+    [
       "a value whose type can't be written from its parts is unchecked, not wrong",
       `${OPS}const ok: Rational[] = Box([a].map((x) => x * b)).value;
 const fn: () => Rational = Box(() => a * b).value;`,
@@ -582,10 +593,8 @@ const fn: () => Rational = Box(() => a * b).value;`,
 });
 
 describe("a null before ?. in a macro's block", () => {
-  it.each([
-    [
-      "the user's own variable",
-      `import "@typesugar/std/syntax/match";
+  it("gives undefined for the user's own variable", async () => {
+    const { code } = expand(`import "@typesugar/std/syntax/match";
 type E = { t: "a"; n: number } | { t: "n" };
 const f = (e: E): boolean => {
   match: switch (e) {
@@ -595,23 +604,16 @@ const f = (e: E): boolean => {
     case { t: "n" }: return true;
   }
 };
-export const r = [f({ t: "a", n: 1 }), f({ t: "a", n: 2 })];`,
-      [true, false],
-    ],
-    [
-      "a name the pattern binds, as another variable is called",
-      `import { match } from "@typesugar/std";
+export const r = [f({ t: "a", n: 1 }), f({ t: "a", n: 2 })];`);
+    expect(await run(code, (a) => a), code).toEqual([true, false]);
+  });
+
+  // Erasing it would give `null`, which nothing says isn't the source's `undefined`.
+  it("is reported for a name the pattern binds that another variable has", () => {
+    const { code, expanded } = expand(`import { match } from "@typesugar/std";
 type E = { t: "a"; hit: Box<number> | null } | { t: "n" };
-const f = (hit: Box<number> | null, e: E): boolean[] => [hit?.value === undefined, match(e).case({ t: "a", hit }).then(hit?.value === undefined).case({ t: "n" }).then(false)];
-export const r = [f(Box(1), { t: "a", hit: null }), f(null, { t: "a", hit: Box(1) })];`,
-      [
-        [false, true],
-        [true, false],
-      ],
-    ],
-  ])("%s gives undefined", async (_name, body, expected) => {
-    const { code } = expand(body);
-    expect(await run(code, (a) => a), code).toEqual(expected);
+export const f = (hit: Box<number> | null, e: E): boolean => match(e).case({ t: "a", hit }).then(hit?.value === undefined).case({ t: "n" }).then(false);`);
+    expect(expanded, code).toEqual(["TS9227"]);
   });
 });
 

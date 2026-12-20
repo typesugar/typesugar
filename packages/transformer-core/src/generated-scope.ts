@@ -53,6 +53,11 @@ export class GeneratedScopes {
     this.generated = this.frames.pop()!.outerGenerated;
   }
 
+  /** Is `node` what a macro was given, with the visit now inside it? */
+  isGivenToMacro(node: ts.Node): boolean {
+    return this.frames.some((f) => f.source === node);
+  }
+
   /** The innermost frame: the same object for as long as the same names are bound. */
   get current(): object | undefined {
     return this.frames[this.frames.length - 1];
