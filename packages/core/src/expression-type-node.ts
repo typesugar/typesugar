@@ -50,7 +50,7 @@ export function typeNodeOfExpression(
   if (!s || s.narrowed) return undefined;
   // `o.p` declared nullable and tested: `NonNullable<(typeof o)["p"]>`.
   const at = checker.getTypeAtLocation(e);
-  return at.flags & ts.TypeFlags.Any ? s.node() : speller.match(s, at);
+  return at.flags & ts.TypeFlags.Any ? s.node() : speller.match(s, at, true);
 }
 
 /**
@@ -108,16 +108,26 @@ class Speller {
     return out;
   }
 
-  /** `s`'s type as `wanted`: itself, without `null`/`undefined`, or one member of its union. */
-  match(s: Spelled, wanted: ts.Type): ts.TypeNode | undefined {
+  /**
+   * `s`'s type as `wanted`: itself, without `null`/`undefined`, or one member
+   * of its union. `own` when `s` is the expression whose type `wanted` is.
+   */
+  match(s: Spelled, wanted: ts.Type, own = false): ts.TypeNode | undefined {
     // True of the type as declared and as narrowed, so of anything between.
     const both = (is: (t: ts.Type) => boolean): boolean =>
       is(s.type) && (!s.narrowed || is(s.narrowed));
     // `ReturnType<typeof weight>` for `weight(s)`: the signature's `2 | 1` and
-    // the call's are the same type, though not always the same object.
+    // the call's are the same type, though not always the same object. Only
+    // for the expression's own type: another value typed `any`, `{}` or
+    // `Readonly<P>` is no stand-in for a `P`.
+    const loose = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
     const same = (t: ts.Type): boolean =>
       t === wanted ||
-      (this.checker.isTypeAssignableTo(t, wanted) && this.checker.isTypeAssignableTo(wanted, t));
+      (own &&
+        !(t.flags & loose) &&
+        !(wanted.flags & loose) &&
+        this.checker.isTypeAssignableTo(t, wanted) &&
+        this.checker.isTypeAssignableTo(wanted, t));
     if (both(same)) return s.node();
     const nonNull = (t: ts.Type): ts.Type => this.checker.getNonNullableType(t);
     if (both((t) => nonNull(t) === wanted)) return this.global("NonNullable", s.node());

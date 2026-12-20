@@ -677,6 +677,21 @@ export const bad: Box<string> = apply(a * b, (x) => Box(x));`,
       ["TS2322"],
     ],
     [
+      "a type with no name here is never written through a value of another type",
+      `function mk() {
+  class P { x?: number; y = 2 }
+  const frozen: Readonly<P> = new P();
+  return { raw: JSON.parse("{}"), meta: {}, frozen, p: new P() };
+}
+export function g() {
+  const b = Box(mk());
+  b.value.p.x = 5;
+  const bad: string = b.value.p.y;
+  return b.value.p.x;
+}`,
+      ["TS2322"],
+    ],
+    [
       "an operator's result behind ?. and a getter",
       `${OPS}const maybe = (n: number) => (n ? Box(a * b) : undefined);
 class C { private r = a * b; get m() { return Box(this.r); } }
