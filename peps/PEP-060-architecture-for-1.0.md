@@ -707,7 +707,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        - a literal whose context past the macro can't be followed, behind an ordinary call or a
          spread, where the code around the macro wants a literal somewhere;
        - a call whose type argument only that context gives (`yield: Box(new Set())`);
-       - two object literals with different properties (`c ? { id } : { id, note }`).
+       - two object literals with different properties (`c ? { id } : { id, note }`);
+       - in a function with no written return type, a parameter or an outer variable that B narrows
+         (a `match: switch` scrutinee in `Box({ w, s })`): a declaration file would keep
+         `typeof s` in the inferred return type, where it means `s` as declared.
 
        W1's check reported a wrong type in these, in the default check too, because its
        underlying view compared the bare expression.

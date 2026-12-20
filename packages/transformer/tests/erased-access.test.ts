@@ -783,6 +783,76 @@ export const bad = (s: S): Box<(x: number) => string> => match(s).case({ kind: "
   });
 });
 
+describe("what the source's checker has right is written as it says", () => {
+  it("a chainable macro with no arms", () => {
+    const { code, expanded } = expand(`import { extend } from "@typesugar/typeclass";
+import { clamp } from "@typesugar/std";
+export const b = Box(extend(150).clamp(0, 100));
+export const c = Box([extend(150).clamp(0, 100)]);
+const bad: Box<string> = Box(extend(150).clamp(0, 100));`);
+    expect(code).not.toContain("Box<>");
+    expect(code).toContain("Box<number>");
+    expect(code).toContain("Box<(number)[]>");
+    expect(expanded, code).toEqual(["TS2322"]);
+  });
+});
+
+describe("a name the expanded program narrows", () => {
+  const SHAPE = `import "@typesugar/std/syntax/match";
+type Shape = { kind: "c"; r: number } | { kind: "s"; w: number };
+`;
+  it("isn't written as typeof where a declaration file would keep it wider", () => {
+    const { code, expanded } = expand(`${SHAPE}export function onlySquare(s: Shape) {
+  match: switch (s) {
+    case { kind: "s", w }: return Box({ w, s });
+    case { kind: "c" }: throw new Error("no");
+  }
+}`);
+    // In an inferred return type, `typeof s` would mean `Shape`.
+    expect(code).not.toContain("typeof s");
+    expect(code).toMatch(/s: any;/);
+    expect(code).toContain("typeof w");
+    expect(expanded, code).toEqual([]);
+  });
+
+  it("is written as typeof where the return type is written", () => {
+    const { code, expanded } =
+      expand(`${SHAPE}export function onlySquare(s: Shape): Box<{ w: number; s: { kind: "s"; w: number } }> {
+  match: switch (s) {
+    case { kind: "s", w }: return Box({ w, s });
+    case { kind: "c" }: throw new Error("no");
+  }
+}
+export function wrong(s: Shape): Box<{ s: { kind: "c" } }> {
+  match: switch (s) {
+    case { kind: "s", w }: return Box({ s });
+    case { kind: "c" }: throw new Error("no");
+  }
+}`);
+    expect(code).toContain("typeof s");
+    expect(expanded, code).toEqual(["TS2322"]);
+  });
+});
+
+describe("a match arm without strictNullChecks", () => {
+  it("an empty array isn't written as undefined[]", () => {
+    const { code, source, expanded } = expand(
+      `import { match } from "@typesugar/std";
+export const f = (k: string) => {
+  const b = Box(match(k).case("a").then(["x"]).else([]));
+  const c = Box(match(k).case("a").then({ list: ["x"] }).else({ list: [] }));
+  b.value.push("y");
+  c.value.list.push("y");
+  return b;
+};`,
+      false
+    );
+    expect(code).not.toContain("undefined[]");
+    expect(source).toEqual([]);
+    expect(expanded, code).toEqual([]);
+  });
+});
+
 describe("a null before ?. in a macro's block", () => {
   it("gives undefined for the user's own variable", async () => {
     const { code } = expand(`import "@typesugar/std/syntax/match";

@@ -271,9 +271,10 @@ function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
 const chainMacros = new WeakMap<MacroContextImpl, Map<string, MacroDefinition | null>>();
 
 /**
- * Does `call` end a fluent macro chain, `match(x).case(…).then(…)`? The
- * source's type of one still has the chain's methods
- * (`number & FluentMatch<…>`). By the macro the root's symbol names.
+ * Does `call` end a fluent macro chain, `match(x).case(…).then(…)` or
+ * `extend(x).clamp(0, 1)`? The source's type of one still has the chain's
+ * methods (`number & FluentMatch<…>`), or is the `any` of `extend`'s stub. By
+ * the macro the root's symbol names.
  */
 function isMacroChain(ctx: MacroContextImpl, call: ts.Expression): boolean {
   let root: ts.Expression = call;
@@ -364,7 +365,10 @@ function matchArmsOf(ctx: MacroContextImpl, e: ts.Expression): ts.Expression[] |
   return arms;
 }
 
-/** By syntax: the macro's own method names. */
+/**
+ * By syntax: the macro's own method names. Undefined for a chain with no arms
+ * (`extend(x).clamp(0, 1)`), whose value the expanded call gives.
+ */
 function armsOfChain(chain: ts.CallExpression): ts.Expression[] | undefined {
   const arms: ts.Expression[] = [];
   const bound = new Set<string>();
@@ -387,7 +391,7 @@ function armsOfChain(chain: ts.CallExpression): ts.Expression[] | undefined {
   }
   const readsBound = (n: ts.Node): boolean =>
     (ts.isIdentifier(n) && bound.has(n.text)) || ts.forEachChild(n, readsBound) === true;
-  return arms.some(readsBound) ? undefined : arms;
+  return arms.length === 0 || arms.some(readsBound) ? undefined : arms;
 }
 
 function hasTypedDefault(ctx: MacroContextImpl, p: ts.ParameterDeclaration): boolean {
@@ -777,7 +781,8 @@ function typeNodeAt(
   if (name) {
     // `typeof k` is `"a"` for a `const k = "a"`, which is inferred as `string`.
     const isWidened = source && isProgramNode(source) && isLiteral(ctx, source);
-    return isWidened ? any() : f.createTypeQueryNode(name);
+    if (isWidened || (source && isNarrowedForDeclarationFile(ctx, source))) return any();
+    return f.createTypeQueryNode(name);
   }
   if (ts.isTemplateExpression(e)) {
     // `a${string}`, where that is wanted.
@@ -1050,6 +1055,34 @@ function genericOf(
     : undefined;
 }
 
+/**
+ * Is `e` (`s`, `s.w`) read through a name the expanded program narrows here, in
+ * a function whose signature can see that name: a parameter, or one declared
+ * outside it? A declaration file keeps `typeof s` in the function's inferred
+ * return type, where it means `s` as declared, so what reads the result gets
+ * the wider type (`onlySquare(x).value.s.w` with `s: Shape`). Its declared
+ * type is right, so it can only be narrowed. Not in a function whose return
+ * type is written, nor for a name a macro binds, which a signature can't see.
+ * By declaration identity.
+ */
+function isNarrowedForDeclarationFile(ctx: MacroContextImpl, e: ts.Expression): boolean {
+  const root = isProgramNode(e) ? rootNameOf(e) : undefined;
+  if (!root) return false;
+  const checker = ctx.typeChecker;
+  const symbol = ts.isShorthandPropertyAssignment(root.parent)
+    ? checker.getShorthandAssignmentValueSymbol(root.parent)
+    : checker.getSymbolAtLocation(root);
+  const declaration = symbol?.valueDeclaration;
+  if (!symbol || !declaration || generatedScopesOf(ctx).binds(root, symbol)) return false;
+  if (!isDeclaredAsTyped(ctx, symbol)) return false;
+  let fn: ts.Node | undefined = root.parent;
+  while (fn && !ts.isFunctionLike(fn) && !ts.isSourceFile(fn)) fn = fn.parent;
+  if (!fn || ts.isSourceFile(fn) || (fn as ts.SignatureDeclaration).type) return false;
+  if (ts.isParameter(declaration)) return true;
+  for (let p: ts.Node | undefined = declaration; p; p = p.parent) if (p === fn) return false;
+  return true;
+}
+
 /** `u` in `u.name`, `u!.xs[0]`, `u.f()`. */
 function rootNameOf(e: ts.Expression): ts.Identifier | undefined {
   e = rootOf(e);
@@ -1202,13 +1235,18 @@ function writtenType(
   location: ts.Node,
   wanted: Wanted
 ): ts.TypeNode | undefined {
-  const type = ctx.typeChecker.getTypeAtLocation(e);
+  const checker = ctx.typeChecker;
+  // Without strictNullChecks the checker's `[]` is `undefined[]` and its
+  // `null` is `null`, which inferring the constructor's type argument widens
+  // to `any[]` and `any`.
+  const shown = checker.getTypeAtLocation(e);
+  const type = isStrictNull(ctx) ? shown : checker.getWidenedType(shown);
   if (type.flags & ts.TypeFlags.Any) {
     return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
   }
   const asWritten = isLiteral(ctx, e) ? wantsLiteral(ctx, wanted, likeOf(type)) : true;
   if (asWritten === "maybe") return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
-  const inferred = asWritten ? type : ctx.typeChecker.getBaseTypeOfLiteralType(type);
+  const inferred = asWritten ? type : checker.getBaseTypeOfLiteralType(type);
   return declaredTypeNodeAt(erasureSite(ctx), inferred, location);
 }
 
@@ -1531,7 +1569,9 @@ function ofShorthand(
   const value =
     isProgramNode(p) && isTypedAsWritten(ctx, p)
       ? writtenType(ctx, p.name, p, wanted)
-      : recur(ctx.factory.createIdentifier(p.name.text), undefined, { wanted });
+      : isProgramNode(p) && isNarrowedForDeclarationFile(ctx, p.name)
+        ? undefined
+        : recur(ctx.factory.createIdentifier(p.name.text), undefined, { wanted });
   return value ?? ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
 }
 
