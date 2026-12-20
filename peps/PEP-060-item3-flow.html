@@ -403,7 +403,7 @@
         {
           id: "checkers",
           label: "Other B checkers",
-          sub: "unplugin, editor, playground",
+          sub: "six more, see panel",
           x: 575,
           y: 400,
           kind: "today",
@@ -495,7 +495,7 @@
         },
         {
           id: "playground",
-          label: "Playground",
+          label: "Playgrounds",
           sub: "",
           x: 740,
           y: 540,
@@ -531,7 +531,7 @@
         ["expand", "progB", "prop"],
         ["progB", "policy", "prop"],
         ["map", "policy", "prop"],
-        ["progA", "policy", "prop", "syntax, macro errors"],
+        ["progA", "policy", "prop", "syntax, macro, discarded-code errors"],
         ["policy", "diag", "prop"],
         ["progB", "js", "prop"],
         ["progB", "dts", "prop"],
@@ -573,7 +573,7 @@
           kind: "TypeScript program over the preprocessed source",
           today:
             "<p>The program macros query for types. It is also fully type-checked (<code>getPreEmitDiagnostics</code>), and those diagnostics are what <code>check</code> mainly reports, after the suppression rules filter them.</p>",
-          prop: "<p>Only macros query it; nothing asks for its semantic diagnostics, so its checker resolves only what macros touch. It still supplies syntax errors (about the text as written) and macro diagnostics. Skipping A's full check is why the total cost may be nearer 1× than the PEP's 1.5–2×; W0 measures it.</p>",
+          prop: "<p>Only macros query it; nothing asks for its semantic diagnostics, so its checker resolves only what macros touch. It still supplies syntax errors (about the text as written), macro diagnostics, and errors in code a macro discarded (<code>cfg</code> branches, <code>comptime</code>, <code>staticAssert</code>; policy 8), for which it fully checks only the files concerned. Skipping A's full check elsewhere puts the total between 1× and the PEP's 2×; W0 measures it.</p>",
           inputs: ["Preprocessed text", "Compiler options (declaration emit off)"],
           outputs: ["Checker answers for macros", "Syntax errors", "Macro diagnostics (TS9xxx)"],
           decisions: ["A file with a syntax error gets no B diagnostics (policy 6)"],
@@ -584,7 +584,7 @@
           kind: "Transformer + printer",
           today:
             "<p>The macro transformer rewrites each file's AST using A's checker; the result is printed to text for the declaration program and the blind-spot check, and also fed to A's own emit as <code>before</code> transformers. <code>@opaque</code> constructors are erased (<code>Some(x)</code> → <code>x</code>), so the text holds underlying values.</p>",
-          prop: "<p>The same transformer, printed once. Under Q1 (b) it also writes an assertion wherever it erases or crosses an <code>@opaque</code>/<code>@adt</code> type, <code>(e satisfies U) as unknown as T</code>, so the text type-checks against the declared interfaces. It removes the import specifiers of macros and markers it consumed (policy 5).</p>",
+          prop: "<p>The same transformer, printed once. Under Q1 (b) it also writes an assertion wherever it erases or crosses an <code>@opaque</code>/<code>@adt</code> type, <code>(e satisfies U) as unknown as T</code>, so the text type-checks against the declared interfaces; user code converts explicitly (<code>fromNullable</code>/<code>toNullable</code>). It tags every output root with the invocation that produced it (policy 2), leaves <code>@ts-expect-error</code>-style directives out of the printed text (policy 4), and from W3 removes consumed macro imports by declaration.</p>",
           inputs: ["Program A and its checker", "Macro set from the file's imports"],
           outputs: [
             "Expanded text per changed file",
@@ -593,7 +593,7 @@
           ],
           decisions: [
             "Q1: declared view (recommended) vs underlying view",
-            "Policy 5: consumed macro imports are removed by declaration, not by name",
+            "Q1 (c) fallback: keep implicit conversions through a B-side rule",
           ],
           checks: [
             "W2: the corpus's <code>@opaque</code> cases check with <code>TypeRewriteAssignment</code> unregistered; JS byte-identical",
@@ -617,14 +617,14 @@
           title: "13 suppression rules",
           kind: "Today only",
           today:
-            "<p>Heuristics in <code>@typesugar/macros</code> (3,788 lines) that guess which of A's errors the expansion will fix, plus core's <code>MacroGenerated</code>. Each must mirror a transformer decision; review rounds keep finding where they drift (check-build agreement suite).</p>",
-          prop: "<p>Deleted in W6 (after W2 for <code>TypeRewriteAssignment</code>). Only <code>MacroGenerated</code> stays, changed from dropping to attributing (Q2). If Q3 is (b), they survive one 0.x release behind <code>--legacy-check</code>.</p>",
+            "<p>Heuristics in <code>@typesugar/macros</code> (3,742 lines) that guess which of A's errors the expansion will fix, plus core's <code>MacroGenerated</code>. Each must mirror a transformer decision; review rounds keep finding where they drift (check-build agreement suite).</p>",
+          prop: "<p>Deleted in W6 (after W2 for <code>TypeRewriteAssignment</code>). <code>MacroGenerated</code> becomes policy 2 (attribution, not dropping) under Q2 (a), and the rule API goes. Under Q1 (c), <code>TypeRewriteAssignment</code> stays on B. If Q3 is (b), they survive one 0.x release behind <code>--legacy-check</code>.</p>",
           inputs: ["A's diagnostics", "A's checker"],
           outputs: ["Filtered diagnostics", "Which rule hid what (feeds blind-spot regions)"],
           decisions: ["Q3: opt-out for one release (recommended), none, or through 1.x"],
           checks: [
-            'W6: <code>ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES</code> is <code>["MacroGenerated"]</code>',
-            "W5: CI grep — no host calls <code>filterDiagnostics</code> with another rule",
+            "W6: <code>git grep -I DiagnosticSuppressionRule</code> finds nothing in <code>packages/</code>",
+            "W5: CI grep — no host calls <code>filterDiagnostics</code>",
           ],
         },
         blind: {
@@ -660,14 +660,16 @@
           decisions: [
             "Q1 (a) would need this program to stay, since the underlying view can't emit the declared interfaces",
           ],
-          checks: ["W2: fp's and std's <code>.d.ts</code> unchanged"],
+          checks: [
+            "W2: a library fixture with its own <code>@opaque</code> type matches golden <code>.d.ts</code> from <code>build</code> and <code>withTypesugar</code>",
+          ],
         },
         checkers: {
           title: "Other expanded-code checkers",
           kind: "Today only",
           today:
-            "<ul><li><code>TransformationPipeline.strictTypecheck</code> (unplugin <code>strict</code>): no position mapping, no view rewrite.</li><li>The tsserver plugin: tsserver's own program over expanded snapshots, declared view, all 13 rules, its own mapping.</li><li>The playground: a language service over expanded text that drops TS2304, TS2552 and TS2503 everywhere.</li></ul>",
-          prop: "<p>All use program B's diagnostics through the one policy (W1 for the unplugin, W5 for the editor and playground).</p>",
+            "<ul><li><code>TransformationPipeline.strictTypecheck</code> (unplugin <code>strict</code>): no position mapping, no view rewrite.</li><li><code>typecheckOutput</code> (<code>strictOutput</code>, used by tests): underlying view.</li><li><code>typecheckOutputCode</code> in transformer-core (<code>transformCode</code>): declared view, <code>strictNullChecks</code> off.</li><li>The tsserver plugin: tsserver's own program over expanded snapshots, declared view, 13 rules plus <code>MacroGenerated</code>, its own mapping.</li><li>The in-browser playground worker: drops TS2304, TS2552, TS2503 and anything unmappable.</li><li>The docs playground server (<code>api/compile.ts</code>, <code>api/ls.ts</code>): declared view, <code>strictNullChecks</code> off.</li></ul>",
+          prop: "<p>All use program B's diagnostics through the one policy (W1 for the CLI, unplugin and <code>transformCode</code>; W5 for the editor and both playgrounds).</p>",
           inputs: ["Expanded text"],
           outputs: ["Host-specific diagnostics"],
           decisions: [],
@@ -699,7 +701,7 @@
           inputs: ["Expanded text", "A's unchanged SourceFiles", "Previous B (watch)"],
           outputs: ["Semantic, global and option diagnostics", "JS, maps, .d.ts"],
           decisions: [
-            "Q1: declared view",
+            "Q1: declared view (recommended)",
             "Honours TypeScript's <code>noCheck</code> (W4)",
             "<code>incremental</code>/<code>composite</code> stay unsupported in 1.0",
           ],
@@ -713,7 +715,7 @@
           kind: "Proposed",
           today:
             "<p>Each host has its own: the CLI drops generated-only errors (or shows them in expanded text with <code>--strict</code>), the comprehension layer uses offset 0, the plugin and playground filter differently.</p>",
-          prop: '<ol style="padding-left:18px;margin:0"><li>Map through the composed map.</li><li>Generated-only spans go to the nearest source node, else to the macro invocation, with the expanded snippet attached. Never dropped, never offset 0.</li><li>Cascades: generated-code errors inside a macro call that reported its own error are dropped.</li><li>Directives apply on the source as written.</li><li>Unused-import errors are the user\'s (consumed macro imports removed).</li><li>Syntax errors from A.</li><li>Duplicates collapse.</li></ol>',
+          prop: '<ol style="padding-left:18px;margin:0"><li>Map through the composed map.</li><li>Every output root is tagged with its invocation; generated spans (including source nodes a macro copied) go to the nearest source node, else to the invocation, with the expanded snippet attached. Never dropped, never offset 0.</li><li>Cascades: generated-code errors inside a macro call that reported its own error are dropped.</li><li>Directives apply on the source as written.</li><li>Unused-binding errors are dropped for bindings the source as written references.</li><li>Syntax errors from A.</li><li>Duplicates collapse.</li><li>Errors in code a macro discarded come from A.</li></ol>',
           inputs: [
             "B's diagnostics",
             "Composed map",
@@ -776,8 +778,8 @@
           title: "CLI check / build / watch",
           kind: "Host",
           today:
-            "<p>Checks A with the rules, plus blind-spot regions of B (all of B with <code>--strict</code>); <code>build</code> emits JS from A and <code>.d.ts</code> from a third program; <code>watch</code> repeats it per cycle.</p>",
-          prop: "<p>B by default (W6). <code>--strict</code> and <code>--strict=incremental</code> become deprecated aliases; <code>--legacy-check</code> for one release if Q3 is (b). Watch keeps B across cycles (W4).</p>",
+            "<p>Checks A with the rules, plus blind-spot regions of B (all of B with <code>--strict</code>); <code>build</code> emits JS from A and <code>.d.ts</code> from a third program; <code>watch</code> repeats the check per cycle and emits <code>.d.ts</code> from A.</p>",
+          prop: "<p>B by default (W6). <code>--strict</code> and <code>--strict=incremental</code> become deprecated aliases; <code>--legacy-check</code> for one release if Q3 is (b). Watch keeps B across cycles and stops reporting A's diagnostics (W4).</p>",
           inputs: ["tsconfig"],
           outputs: ["Diagnostics, exit code, emitted files"],
           decisions: ["Dean, 2026-12-20: default in 1.0", "Q3: opt-out"],
@@ -800,8 +802,8 @@
           title: "Editor (tsserver plugin)",
           kind: "Host",
           today:
-            "<p>tsserver's program is already B: the plugin serves expanded snapshots. It runs all 13 rules on B's diagnostics and maps positions with its own code.</p>",
-          prop: "<p>Same B, now the declared view everywhere (Q1 (b)), so completions and hover keep the <code>@opaque</code> methods. Diagnostics go through the shared policy with <code>MacroGenerated</code> only (W5).</p>",
+            "<p>tsserver's program is already B: the plugin serves expanded snapshots. It runs the 13 rules plus <code>MacroGenerated</code> on B's diagnostics and maps positions with its own code.</p>",
+          prop: "<p>Same B, now the declared view everywhere (Q1 (b)), so completions and hover keep the <code>@opaque</code> methods. Diagnostics go through the shared policy with no rules (W5).</p>",
           inputs: ["Open buffers"],
           outputs: ["Squiggles, hovers, completions, quick fixes"],
           decisions: ["D5: the plugin is the single editor engine for 1.0"],
@@ -811,22 +813,22 @@
           ],
         },
         playground: {
-          title: "Playground",
+          title: "Playgrounds",
           kind: "Host",
           today:
-            "<p>A language service in a worker over expanded text; drops TS2304, TS2552 and TS2503 wherever they occur and anything the position mapper can't map.</p>",
-          prop: "<p>The shared policy; the code filter goes (W5).</p>",
+            "<p>Two: the in-browser worker (a language service over expanded text that drops TS2304, TS2552, TS2503 and anything the position mapper can't map) and the docs playground server (<code>api/compile.ts</code>, <code>api/ls.ts</code>, <code>strictNullChecks</code> off).</p>",
+          prop: "<p>The shared policy and the CLI's options; their filters go (W5).</p>",
           inputs: ["Editor buffer"],
           outputs: ["Markers"],
           decisions: [],
           checks: ["W5 parity test"],
         },
         other: {
-          title: "ESLint processor, Node loader",
+          title: "ESLint, Node loader, other commands",
           kind: "Host",
           today:
-            "<p>The ESLint processor lints expanded text with mapped positions; the Node loader expands at run time. Neither type-checks. ts-patch is dropped at 1.0 (D3).</p>",
-          prop: "<p>Unchanged. Typed lint rules build their own program over the source and are out of scope. Plain <code>tsc --noEmit</code> stays unsupported; the docs point CI at <code>typesugar check</code>.</p>",
+            "<p>The ESLint processor lints expanded text with mapped positions; the Node loader expands at run time. Neither type-checks. <code>typesugar expand</code>, <code>preprocess</code> and <code>run</code> expand single files through the pipeline. ts-patch is dropped at 1.0 (D3).</p>",
+          prop: "<p><code>expand</code> prints the expansion <code>build</code> makes, and <code>build --emit-expanded &lt;dir&gt;</code> (W1) writes it for a project. The rest is unchanged. Typed lint rules build their own program over the source and are out of scope. Plain <code>tsc --noEmit</code> stays unsupported; the docs point CI at <code>typesugar check</code>.</p>",
           inputs: [],
           outputs: [],
           decisions: [],
