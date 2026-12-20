@@ -12,14 +12,13 @@ import * as fs from "fs";
 import * as path from "path";
 
 import "@typesugar/macros";
-
-import { registerTypeRewrite } from "@typesugar/core";
+import { provideTypeRewriteForFile } from "../../../tests/helpers/type-rewrites.js";
 
 function methodMap(names: string[]): ReadonlyMap<string, string> {
   return new Map(names.map((n) => [n, n]));
 }
 
-registerTypeRewrite({
+provideTypeRewriteForFile({
   typeName: "Option",
   underlyingTypeText: "A | null",
   sourceModule: "@typesugar/fp/data/option",

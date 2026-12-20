@@ -12,6 +12,7 @@ import {
   tryExpandGenericDerive,
   tryExtractSumType,
   instanceScanner,
+  resolveTypeclassNameAt,
   companionPath,
   reportGenericDeriveFailure,
 } from "@typesugar/macros";
@@ -715,8 +716,23 @@ export function expandDeriveDecorator(
         // Registering it here makes it visible to a LATER use site in the same
         // file (e.g. `p1 === p2` after `@derive(Eq) class Point`).
         if (typeInfo.type) {
+          // The typeclass by declaration: what `deriveName` means as a type at
+          // the derived type (PEP-060 item 13); by name only when no type of
+          // that name is in scope there (a marker-only import, until wave 3).
+          let typeclass: ts.Symbol | undefined;
+          try {
+            typeclass = resolveTypeclassNameAt(ctx.typeChecker, deriveName, node)?.symbol;
+          } catch (error) {
+            ctx.reportWarning(
+              arg,
+              `@derive(${deriveName}): couldn't resolve the typeclass with the type checker ` +
+                `(${error instanceof Error ? error.message : String(error)}); its instance is ` +
+                `matched by name.`
+            );
+          }
           instanceScanner.registerSynthesized(ctx.program, ctx.sourceFile.fileName, {
             typeclassName: deriveName,
+            typeclass,
             forType: typeInfo.type,
             forTypeString: typeName,
             exportName: companionPath(deriveName, typeName),

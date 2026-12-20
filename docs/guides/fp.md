@@ -15,7 +15,7 @@ function findUser(id: number): Option<User> {
   return user ? Some(user) : None;
 }
 
-// Dot syntax — methods resolve via type rewrite registry
+// Dot syntax — methods resolve from the value's @opaque type
 const result = findUser(42)
   .map((user) => user.name)
   .getOrElse(() => "Unknown");

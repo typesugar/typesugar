@@ -13,8 +13,6 @@ import {
   clearDiagnosticSuppressionRules,
   evaluateDiagnosticSuppression,
   filterDiagnostics,
-  registerStandaloneExtensionEntry,
-  standaloneExtensionRegistry,
 } from "@typesugar/core";
 import { createExtensionMethodCallRule } from "@typesugar/macros";
 
@@ -95,7 +93,6 @@ function getTS2339Diagnostics(
 describe("ExtensionMethodCall diagnostic suppression rule", () => {
   beforeEach(() => {
     clearDiagnosticSuppressionRules();
-    standaloneExtensionRegistry.length = 0;
   });
 
   describe("rule creation", () => {
@@ -107,21 +104,15 @@ describe("ExtensionMethodCall diagnostic suppression rule", () => {
     });
   });
 
-  describe("standalone registry suppression", () => {
-    it("suppresses TS2339 when extension is in the standalone registry", () => {
-      // Register an extension: clamp(n: number, min: number, max: number)
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: "NumberExt",
-      });
-
+  describe("same-file @extension declaration suppression", () => {
+    it("suppresses TS2339 when the file declares an @extension namespace", () => {
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
-      // The rewrite emits `NumberExt.clamp(42, 0, 100)`, so NumberExt must be in scope.
+      // The rewrite emits `NumberExt.clamp(42, 0, 100)` from the file's own declaration.
       const { checker, diagnostics } = createProgram({
-        "/test.ts": `declare const NumberExt: { clamp(n: number, lo: number, hi: number): number };
+        "/test.ts": `/** @extension */
+declare namespace NumberExt { export function clamp(n: number, lo: number, hi: number): number; }
 const result = (42).clamp(0, 100);`,
       });
 
@@ -134,18 +125,13 @@ const result = (42).clamp(0, 100);`,
       expect(evaluateDiagnosticSuppression(ts2339[0], checker, sourceFile)).toBe(true);
     });
 
-    it("suppresses TS2339 for extensions registered without qualifier", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: undefined,
-      });
-
+    it("suppresses TS2339 for an @extension function declared in the file", () => {
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { checker, diagnostics } = createProgram({
-        "/test.ts": `declare function clamp(n: number, lo: number, hi: number): number;
+        "/test.ts": `/** @extension */
+declare function clamp(n: number, lo: number, hi: number): number;
 const result = (42).clamp(0, 100);`,
       });
 
@@ -156,13 +142,21 @@ const result = (42).clamp(0, 100);`,
       expect(evaluateDiagnosticSuppression(ts2339[0], checker, sourceFile)).toBe(true);
     });
 
-    it("does NOT suppress a registered extension whose callee is not in scope (the rewrite skips it)", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: undefined,
+    it("does NOT suppress an unmarked same-file function named after the method", () => {
+      const rule = createExtensionMethodCallRule();
+      registerDiagnosticSuppressionRule(rule);
+
+      const { checker, diagnostics } = createProgram({
+        "/test.ts": `declare function clamp(n: number, lo: number, hi: number): number;
+const result = (42).clamp(0, 100);`,
       });
 
+      const ts2339 = getTS2339Diagnostics(diagnostics, "/test.ts");
+      expect(ts2339.length).toBeGreaterThan(0);
+      expect(evaluateDiagnosticSuppression(ts2339[0], checker, ts2339[0].file!)).toBe(false);
+    });
+
+    it("does NOT suppress when the file has no declaration for the method at all", () => {
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
@@ -175,19 +169,29 @@ const result = (42).clamp(0, 100);`,
       expect(evaluateDiagnosticSuppression(ts2339[0], checker, ts2339[0].file!)).toBe(false);
     });
 
-    it("does NOT suppress when only a parameter of the registering file has the name", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: undefined,
-        declaringFile: "/test.ts",
-      });
-
+    it("does NOT suppress when an @extension declaration lives in a different, unimported file", () => {
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { checker, diagnostics } = createProgram({
-        "/test.ts": `export function f(clamp: (n: number) => number, n: number) {
+        "/other.ts": `/** @extension */
+export function clamp(n: number, lo: number, hi: number): number { return n; }`,
+        "/test.ts": `const result = (42).clamp(0, 100);`,
+      });
+
+      const ts2339 = getTS2339Diagnostics(diagnostics, "/test.ts");
+      expect(ts2339.length).toBeGreaterThan(0);
+      expect(evaluateDiagnosticSuppression(ts2339[0], checker, ts2339[0].file!)).toBe(false);
+    });
+
+    it("does NOT suppress when only a parameter of the declaring file has the name", () => {
+      const rule = createExtensionMethodCallRule();
+      registerDiagnosticSuppressionRule(rule);
+
+      const { checker, diagnostics } = createProgram({
+        "/test.ts": `/** @extension */
+declare function clamp(n: number, lo: number, hi: number): number;
+export function f(clamp: (n: number) => number, n: number) {
   return n.clamp(0, 1);
 }`,
       });
@@ -197,14 +201,9 @@ const result = (42).clamp(0, 100);`,
       expect(evaluateDiagnosticSuppression(ts2339[0], checker, ts2339[0].file!)).toBe(false);
     });
 
-    it("does NOT suppress a qualified registered extension reached through an untagged import", () => {
+    it("does NOT suppress an object reached through an untagged import", () => {
       // PEP-064: an imported object supplies members only through the import
-      // decision; a registry entry for its name doesn't make it a provider.
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: "NumberExt",
-      });
+      // decision (the `@extension` tag on the import).
 
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
@@ -220,19 +219,14 @@ const result = (42).clamp(0, 100);`,
       expect(evaluateDiagnosticSuppression(ts2339[0], checker, ts2339[0].file!)).toBe(false);
     });
 
-    it("does NOT suppress TS2339 for unregistered methods (no false positives)", () => {
-      // Register "clamp" but NOT "nonExistent"
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: "NumberExt",
-      });
-
+    it("does NOT suppress TS2339 for undeclared methods (no false positives)", () => {
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { checker, diagnostics } = createProgram({
-        "/test.ts": `const result = (42).nonExistent();`,
+        "/test.ts": `/** @extension */
+declare function clamp(n: number, lo: number, hi: number): number;
+const result = (42).nonExistent();`,
       });
 
       const ts2339 = getTS2339Diagnostics(diagnostics, "/test.ts");
@@ -242,19 +236,14 @@ const result = (42).clamp(0, 100);`,
       expect(evaluateDiagnosticSuppression(ts2339[0], checker, sourceFile)).toBe(false);
     });
 
-    it("does NOT suppress TS2339 for wrong type", () => {
-      // Register "clamp" for "string", not "number"
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "string",
-        qualifier: undefined,
-      });
-
+    it("does NOT suppress TS2339 when the first parameter type does not accept the receiver", () => {
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { checker, diagnostics } = createProgram({
-        "/test.ts": `const result = (42).clamp(0, 100);`,
+        "/test.ts": `/** @extension */
+declare function clamp(s: string, lo: number, hi: number): string;
+const result = (42).clamp(0, 100);`,
       });
 
       const ts2339 = getTS2339Diagnostics(diagnostics, "/test.ts");
@@ -392,17 +381,12 @@ const result = (42).clamp(0, 100);`,
 
   describe("filterDiagnostics integration", () => {
     it("filters TS2339 from diagnostics array when extension resolves", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: undefined,
-      });
-
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { program, checker, diagnostics } = createProgram({
-        "/test.ts": `declare function clamp(n: number, lo: number, hi: number): number;
+        "/test.ts": `/** @extension */
+declare function clamp(n: number, lo: number, hi: number): number;
 const result = (42).clamp(0, 100);`,
       });
 
@@ -418,18 +402,14 @@ const result = (42).clamp(0, 100);`,
     });
 
     it("preserves non-TS2339 diagnostics", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "clamp",
-        forType: "number",
-        qualifier: undefined,
-      });
-
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { program, checker, diagnostics } = createProgram({
         // Two errors: TS2339 for .clamp and TS2304/other for undeclaredVar
-        "/test.ts": `const result = (42).clamp(0, 100);
+        "/test.ts": `/** @extension */
+declare function clamp(n: number, lo: number, hi: number): number;
+const result = (42).clamp(0, 100);
 const bad: string = undeclaredVar;`,
       });
 
@@ -465,17 +445,12 @@ const bad: string = undeclaredVar;`,
     });
 
     it("handles string extensions", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "capitalize",
-        forType: "string",
-        qualifier: undefined,
-      });
-
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { checker, diagnostics } = createProgram({
-        "/test.ts": `declare function capitalize(s: string): string;
+        "/test.ts": `/** @extension */
+declare function capitalize(s: string): string;
 const result = "hello".capitalize();`,
       });
 
@@ -488,17 +463,12 @@ const result = "hello".capitalize();`,
     });
 
     it("handles method calls with no arguments", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "isEven",
-        forType: "number",
-        qualifier: undefined,
-      });
-
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { checker, diagnostics } = createProgram({
-        "/test.ts": `declare function isEven(n: number): boolean;
+        "/test.ts": `/** @extension */
+declare function isEven(n: number): boolean;
 const result = (42).isEven();`,
       });
 
@@ -510,18 +480,13 @@ const result = (42).isEven();`,
     });
 
     it("does NOT suppress a property read: the rewrite handles calls only", () => {
-      registerStandaloneExtensionEntry({
-        methodName: "doubled",
-        forType: "number",
-        qualifier: undefined,
-      });
-
       const rule = createExtensionMethodCallRule();
       registerDiagnosticSuppressionRule(rule);
 
       const { checker, diagnostics } = createProgram({
         // Property access without call: the build leaves it, so TS2339 stands
-        "/test.ts": `declare function doubled(n: number): number;
+        "/test.ts": `/** @extension */
+declare function doubled(n: number): number;
 const fn = (42).doubled;`,
       });
 

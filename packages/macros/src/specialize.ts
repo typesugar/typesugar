@@ -46,12 +46,7 @@
 
 import * as ts from "typescript";
 import { MacroContext } from "@typesugar/core";
-import {
-  stripCommentsDeep,
-  getOrCreateWeak,
-  cloneNodeDeep,
-  isSyntheticNode,
-} from "@typesugar/core";
+import { stripCommentsDeep, cloneNodeDeep, isSyntheticNode } from "@typesugar/core";
 import { HygieneContext } from "@typesugar/core";
 import * as primitives from "./primitives.js";
 
@@ -300,17 +295,50 @@ export interface ResultAlgebra {
   preservesError: boolean;
 }
 
-/** Registered Result algebras, keyed by algebra name (re-registering replaces). */
+/**
+ * The registration key of a declaration reference: the module specifier plus
+ * export name (or the global name), the same pair `resolveDeclarationRef`
+ * resolves through the checker. Not a name lookup: two algebras or sources
+ * that share a `name` but target different declarations are distinct.
+ */
+function declarationRefKey(ref: DeclarationRef): string {
+  return "global" in ref ? `global:${ref.global}` : `module:${ref.module}#${ref.name}`;
+}
+
+/**
+ * The key a Result algebra is registered under: the declarations it targets
+ * (sorted, so the order they are listed in doesn't matter). Re-registering an
+ * algebra for the same target declarations replaces it; its `name` is only a
+ * label for diagnostics. Also the algebra's identity in specialization cache
+ * keys.
+ */
+export function resultAlgebraKey(algebra: ResultAlgebra): string {
+  return algebra.targetTypes.map(declarationRefKey).sort().join("|");
+}
+
+/** The key a Result source is registered under: its Result type's declaration. */
+export function resultSourceKey(source: ResultSource): string {
+  return declarationRefKey(source.type);
+}
+
+/**
+ * Registered Result algebras, keyed by the declarations they target
+ * ({@link resultAlgebraKey}). Filled at package load (fp's and std's
+ * `./macros` entries) and by third-party macro packages, never while a file
+ * is transformed, and matched against a call by declaration identity
+ * (`refIsAmong` in transformer-core), so transform order doesn't matter.
+ */
 const resultAlgebraRegistry = new Map<string, ResultAlgebra>();
 
-/** Registered Result sources, keyed by source name (re-registering replaces). */
+/** Registered Result sources, keyed by their Result type's declaration ({@link resultSourceKey}). */
 const resultSourceRegistry = new Map<string, ResultSource>();
 
 /**
  * Register a Result algebra for use in return-type-driven specialization.
+ * An algebra already registered for the same target declarations is replaced.
  */
 export function registerResultAlgebra(algebra: ResultAlgebra): void {
-  resultAlgebraRegistry.set(algebra.name, algebra);
+  resultAlgebraRegistry.set(resultAlgebraKey(algebra), algebra);
 }
 
 /** Every registered Result algebra. */
@@ -320,10 +348,11 @@ export function getResultAlgebras(): readonly ResultAlgebra[] {
 
 /**
  * Register a Result type whose functions return-type-driven specialization
- * may rewrite. A Result type that isn't registered is never rewritten.
+ * may rewrite. A Result type that isn't registered is never rewritten. A
+ * source already registered for the same Result type declaration is replaced.
  */
 export function registerResultSource(source: ResultSource): void {
-  resultSourceRegistry.set(source.name, source);
+  resultSourceRegistry.set(resultSourceKey(source), source);
 }
 
 /** Every registered Result source. */
@@ -390,39 +419,23 @@ export interface DictMethod {
 }
 
 /**
- * Registry of known typeclass instances and their method implementations.
- * This is the compile-time knowledge base that enables specialization.
+ * The methods of known typeclass instances, keyed by the instance's
+ * declaration: two unrelated instances that share a name (different files)
+ * are distinct. Keyed by the ORIGINAL declaration node
+ * (`ts.getOriginalNode`), so a visited/updated copy of a declaration finds
+ * the same entry. No per-Program partitioning is needed: a fresh Program has
+ * fresh nodes, and the WeakMap lets old ones go.
  *
- * Keyed per `ts.Program` (like `instance-resolver.ts`'s `importMapCache`) so
- * watch/LSP rebuilds — which produce a fresh program — invalidate
- * automatically and never serve a stale entry from an old compilation.
- * Callers that can't supply a program (e.g. `diagnostic-suppression-rules.ts`,
- * which only has a bare `ts.TypeChecker`/`ts.SourceFile` via the
- * `DiagnosticSuppressionRule` interface) fall back to one shared bucket,
- * preserving the exact pre-partitioning behavior for that path rather than
- * forcing a public cross-package interface change for a low-severity gap
- * (PEP-056 Wave 5 item 2).
- */
-const instanceMethodRegistryByProgram = new WeakMap<ts.Program, Map<string, DictMethodMap>>();
-const legacyInstanceMethodRegistry = new Map<string, DictMethodMap>();
-
-function instanceRegistryFor(program?: ts.Program): Map<string, DictMethodMap> {
-  if (!program) return legacyInstanceMethodRegistry;
-  return getOrCreateWeak(instanceMethodRegistryByProgram, program, () => new Map());
-}
-
-/**
- * Declaration-keyed view of the same registrations: two unrelated instances
- * that share a name (different files) are distinct here, unlike the
- * name-keyed map above, where the last registration wins. Keyed by the
- * ORIGINAL declaration node (`ts.getOriginalNode`), so a visited/updated copy
- * of a declaration finds the same entry. No per-Program partitioning is
- * needed: a fresh Program has fresh nodes, and the WeakMap lets old ones go.
+ * There is no lookup by name: a reference is resolved through the checker to
+ * its declaration first (transformer-core's `resolveDictForIdentifier`).
  *
- * Shape (CLAUDE.md "Resolving things a macro just generated"): a LIVE keyed
- * registry written by `@impl` during the transform pass and read
- * within the same pass — not a scan of a pass-start snapshot. The usual
- * declare-before-use constraint of a single top-down pass applies.
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): written by
+ * `@impl` while its file is transformed, and by source extraction
+ * (`tryExtractInstanceFromSource`) when it reads an instance's declaration.
+ * It is a cache, not the source of truth: every consumer extracts from the
+ * declaration first and reads this only when that fails, so the order files
+ * are transformed in doesn't change what is found for a declaration that can
+ * be read.
  */
 const instanceMethodsByDeclaration = new WeakMap<ts.Node, DictMethodMap>();
 
@@ -430,27 +443,21 @@ const instanceMethodsByDeclaration = new WeakMap<ts.Node, DictMethodMap>();
  * Register a typeclass instance's methods for specialization using AST nodes.
  * This is the preferred registration method as it avoids source string parsing.
  *
- * Called by @instance macros when processing declarations at compile time.
- * Pass `declaration` (the instance's `VariableDeclaration`) whenever it is
- * known, so {@link getInstanceMethodsForDeclaration} can find the entry by
- * declaration identity rather than by bare name.
+ * Called by `@impl` when processing declarations at compile time, keyed by
+ * the instance's `VariableDeclaration` ({@link getInstanceMethodsForDeclaration}).
  */
 export function registerInstanceMethodsFromAST(
-  dictName: string,
+  declaration: ts.Node,
   brand: string,
-  methods: Map<string, DictMethod>,
-  program?: ts.Program,
-  declaration?: ts.Node
+  methods: Map<string, DictMethod>
 ): void {
-  const entry: DictMethodMap = { brand, methods };
-  instanceRegistryFor(program).set(dictName, entry);
-  if (declaration) instanceMethodsByDeclaration.set(ts.getOriginalNode(declaration), entry);
+  instanceMethodsByDeclaration.set(ts.getOriginalNode(declaration), { brand, methods });
 }
 
 /**
  * The methods registered for exactly this instance declaration (see
- * {@link registerInstanceMethodsFromAST}'s `declaration` parameter), or
- * undefined if it was registered by name only / not at all.
+ * {@link registerInstanceMethodsFromAST}), or undefined if it was not
+ * registered.
  */
 export function getInstanceMethodsForDeclaration(declaration: ts.Node): DictMethodMap | undefined {
   return instanceMethodsByDeclaration.get(ts.getOriginalNode(declaration));
@@ -559,64 +566,21 @@ export function extractMethodsFromObjectLiteral(
   return methods;
 }
 
-/**
- * Get the method map for a known dictionary.
- *
- * NAME-KEYED: two unrelated declarations with the same name in different
- * files share one entry. Callers must not use this for an identifier that
- * resolves (via the checker) to a declaration — resolve that declaration and
- * extract from source instead (deep review 1.0, tc#8 / core#4). It remains
- * the lookup for references the checker cannot resolve at all.
- */
-export function getInstanceMethods(
-  dictName: string,
-  program?: ts.Program
-): DictMethodMap | undefined {
-  return instanceRegistryFor(program).get(dictName);
-}
-
-/**
- * Check if a name is a registered instance dictionary.
- */
-export function isRegisteredInstance(name: string, program?: ts.Program): boolean {
-  return instanceRegistryFor(program).has(name);
-}
-
-/**
- * Get all registered instance dictionary names.
- */
-export function getRegisteredInstanceNames(program?: ts.Program): string[] {
-  return Array.from(instanceRegistryFor(program).keys());
-}
-
 // ---------------------------------------------------------------------------
-// Primitive intrinsic registry — separate from instanceMethodRegistry so
-// tryAutoSpecialize doesn't pick up primitives as specializable instances.
-// Only tryInlineDerivedInstanceCall consults this registry.
+// Primitive intrinsic registry — separate from the declaration-keyed instance
+// map above so tryAutoSpecialize doesn't pick up primitives as specializable
+// instances. Only tryInlineDerivedInstanceCall consults this registry.
 //
-// Deliberately NOT WeakMap<ts.Program>-partitioned like instanceMethodRegistry
-// above: this registry's contents aren't per-compilation state at all — it's
+// Keyed by the export name of a fixed typesugar primitive, not by declaration:
+// this registry's contents aren't per-compilation state at all — it's
 // populated exactly once, at module load, by reflecting primitives.ts's fixed,
 // unchanging exports (loadPrimitiveIntrinsicsFromReflection, below). The same
 // 16 entries are correct for every ts.Program that will ever exist in this
-// process, so partitioning would only add WeakMap indirection for identical
-// content in every partition — a real registry needing per-Program isolation
-// looks like instanceMethodRegistry; a process-lifetime reflection cache of
-// immutable source looks like this one, and the two shouldn't be conflated.
+// process, and callers check that the name resolves to the typesugar
+// primitive (`isTypesugarPrimitive`) before using an entry.
 // ---------------------------------------------------------------------------
 
 const primitiveIntrinsicRegistry = new Map<string, DictMethodMap>();
-
-/**
- * Look up instance methods from either the main registry or primitive intrinsics.
- * Used by tryInlineDerivedInstanceCall which should inline both derived and primitive calls.
- */
-export function getInstanceOrIntrinsicMethods(
-  dictName: string,
-  program?: ts.Program
-): DictMethodMap | undefined {
-  return instanceRegistryFor(program).get(dictName) ?? primitiveIntrinsicRegistry.get(dictName);
-}
 
 /**
  * Look up instance methods from the primitive intrinsic registry only —

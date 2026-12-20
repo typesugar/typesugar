@@ -20,10 +20,6 @@ import {
   tryAlgebraicProof,
   registerAlgebraicRule,
 } from "../packages/contracts/src/prover/algebra.js";
-import {
-  extractTypeFacts,
-  registerRefinementPredicate,
-} from "../packages/contracts/src/prover/type-facts.js";
 
 describe("Linear Arithmetic Prover Edge Cases", () => {
   // ==========================================================================
@@ -368,26 +364,6 @@ describe("Algebraic Prover Edge Cases", () => {
 
       const result = tryAlgebraicProof("a > c", facts);
       // a == b and b > c should imply a > c
-    });
-  });
-});
-
-describe("Type Facts Edge Cases", () => {
-  describe("Refinement predicate registration", () => {
-    it("Registering overlapping predicates", () => {
-      // What if two refinements have the same brand?
-      registerRefinementPredicate("Positive", (v) => `${v} > 0`);
-
-      // Register again with different predicate
-      registerRefinementPredicate("Positive", (v) => `${v} >= 1`);
-
-      // Which one wins?
-      // Depends on implementation - could be last-wins or first-wins
-    });
-
-    it("Predicate with invalid characters", () => {
-      registerRefinementPredicate("Weird<Type>", (v) => `${v} > 0`);
-      // Type name with < > might break things
     });
   });
 });

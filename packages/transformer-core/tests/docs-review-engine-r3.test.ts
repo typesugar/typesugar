@@ -26,23 +26,17 @@
  * runtime failure, EXECUTES the output.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import {
-  clearTypeRewrites,
-  standaloneExtensionRegistry,
-  defineAttributeMacro,
-  globalRegistry,
-} from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
 import { hasJSDocMacroTags } from "../src/macro-helpers.js";
-import { resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 function makeProject(
   main: string,
@@ -113,18 +107,6 @@ function run(code: string, modules: Record<string, unknown> = {}): unknown[] {
 }
 
 const errors = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.severity === "error");
-
-beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
 
 // ---------------------------------------------------------------------------
 // 1 + 2. @op operand types and prefix-unary dispatch

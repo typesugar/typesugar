@@ -33,7 +33,6 @@ import {
   formatSuggestionsMessage,
   type ExportedSymbol,
   CoherenceChecker,
-  globalCoherenceChecker,
   SOURCE_PRIORITY,
   type InstanceLocation,
   type InstanceSource,

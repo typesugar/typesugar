@@ -13,23 +13,17 @@
  * a fake runtime for the imported package.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import {
-  clearTypeRewrites,
-  standaloneExtensionRegistry,
-  defineTypeMacro,
-  globalRegistry,
-} from "@typesugar/core";
+import { defineTypeMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
 import { hasJSDocMacroTags } from "../src/macro-helpers.js";
-import { discoverOpaqueTypesFromImports, resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 /** A minimal stand-in for @typesugar/std: standalone functions + a global augmentation. */
 const FAKE_STD_DTS = [
@@ -111,7 +105,6 @@ function transform(main: string, extraFiles: Record<string, string> = {}): Trans
   const project = makeProject(main, extraFiles);
   try {
     const sf = project.program.getSourceFile(project.fileName)!;
-    discoverOpaqueTypesFromImports(sf, project.program);
     return transformCode(sf.text, { program: project.program, fileName: project.fileName });
   } finally {
     project.cleanup();
@@ -132,18 +125,6 @@ function run(code: string, modules: Record<string, unknown> = {}): unknown[] {
   new Function("exports", "require", "log", js)({}, req, (v: unknown) => logged.push(v));
   return logged;
 }
-
-beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("extensions with a generic first parameter (docs B#2, S#3, W#7)", () => {
   it("rewrites arr.head() / arr.chunk(2) / [..].head() and the output runs", () => {

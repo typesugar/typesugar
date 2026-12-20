@@ -427,12 +427,11 @@ function debug() {
 
 ### Type Safety & Contracts
 
-| Package                                                               | Description                                |
-| --------------------------------------------------------------------- | ------------------------------------------ |
-| [@typesugar/type-system](/reference/packages#type-system)             | Refined types, newtype, HKT, phantom types |
-| [@typesugar/contracts](/reference/packages#contracts)                 | `requires:`, `ensures:`, `@invariant`      |
-| [@typesugar/contracts-refined](/reference/packages#contracts-refined) | Refinement type integration                |
-| [@typesugar/validate](/reference/packages#validate)                   | Schema validation macros                   |
+| Package                                                   | Description                                |
+| --------------------------------------------------------- | ------------------------------------------ |
+| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types |
+| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `@invariant`      |
+| [@typesugar/validate](/reference/packages#validate)       | Schema validation macros                   |
 
 ### Data Structures & Algorithms
 
@@ -480,14 +479,14 @@ Not under active development ([PEP-048](https://github.com/typesugar/typesugar/b
 
 typesugar draws from the best ideas across language ecosystems:
 
-| Language      | What it brings                                             | Packages                                           |
-| ------------- | ---------------------------------------------------------- | -------------------------------------------------- |
-| Scala 3       | Typeclasses, extension methods, do-notation                | typeclass, std, fp, effect                         |
-| Rust          | Derive macros, zero-cost specialization, serde             | derive, validate                                   |
-| Zig           | Compile-time evaluation and reflection                     | macros (comptime), reflect                         |
-| C++ / Boost   | Expression templates, graph algorithms                     | fusion, graph                                      |
-| Lisp / Racket | Quasi-quotation for building generated code                | macros (`quote`)                                   |
-| Haskell / ML  | Refinement types, type-level programming, property testing | contracts, contracts-refined, type-system, testing |
+| Language      | What it brings                                             | Packages                        |
+| ------------- | ---------------------------------------------------------- | ------------------------------- |
+| Scala 3       | Typeclasses, extension methods, do-notation                | typeclass, std, fp, effect      |
+| Rust          | Derive macros, zero-cost specialization, serde             | derive, validate                |
+| Zig           | Compile-time evaluation and reflection                     | macros (comptime), reflect      |
+| C++ / Boost   | Expression templates, graph algorithms                     | fusion, graph                   |
+| Lisp / Racket | Quasi-quotation for building generated code                | macros (`quote`)                |
+| Haskell / ML  | Refinement types, type-level programming, property testing | contracts, type-system, testing |
 
 ---
 

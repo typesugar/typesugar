@@ -79,7 +79,7 @@ export const EFFECT001: EffectDiagnosticDescriptor = {
   severity: "error",
   category: EffectDiagnosticCategory.ServiceResolution,
   messageTemplate: "No layer provides `{service}`",
-  explanation: `The Effect requires a service that is not provided by any registered layer.
+  explanation: `The Effect requires a service that no layer in scope provides.
 
 Effect<{successType}, {errorType}, {requirements}> needs:
 - {service} (no layer found)
@@ -92,7 +92,8 @@ To fix:
 2. Or provide the service directly:
    Effect.provideService(program, {service}, impl)
 
-If the service is from a library, ensure you import its layer.`,
+resolveLayer<R>() only uses @layer consts declared in this file or imported
+into it. If the layer is in another module, import it.`,
   seeAlso: "https://typesugar.org/errors/EFFECT001",
 };
 
@@ -124,21 +125,28 @@ Ensure the layer implementation matches the @service interface exactly.`,
 /**
  * EFFECT003: Ambiguous layer resolution
  *
- * Emitted when multiple layers provide the same service.
+ * Emitted when more than one candidate layer provides a service that
+ * `resolveLayer<R>()` needs (among the layers this file can name), or when
+ * two arguments of `layerMake<R>(...)` provide the same service.
  */
 export const EFFECT003: EffectDiagnosticDescriptor = {
   code: "EFFECT003",
   numericCode: 9903,
-  severity: "warning",
+  severity: "error",
   category: EffectDiagnosticCategory.ServiceResolution,
   messageTemplate: "Multiple layers provide `{service}`",
-  explanation: `More than one layer is registered as providing {service}:
-{layers}
+  explanation: `More than one layer provides {service}, and nothing says which one is meant.
 
-The first registered layer will be used. To resolve:
-1. Remove duplicate layer definitions
-2. Use explicit Layer.provide() instead of resolveLayer()
-3. Rename one layer to provide a different service`,
+resolveLayer<R>() considers every @layer const this file declares or imports. A layer declared
+in this file wins over imported ones, as a local declaration shadows an import. Between imported
+layers (or several declared in this file) it does not pick: no order between them (program file
+order, import order) reflects a choice you made, so it reports this error and lists the
+candidates instead.
+
+To resolve:
+1. Import only the layer you want into this file (keep the others in files this one doesn't import)
+2. Wire the layers explicitly with layerMake<R>(theLayerYouWant, ...)
+3. In layerMake<R>(...), pass only one layer for each service`,
   seeAlso: "https://typesugar.org/errors/EFFECT003",
 };
 

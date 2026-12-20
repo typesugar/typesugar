@@ -323,6 +323,10 @@ registerStandaloneExtensionEntry({
 
 The developer would see `obj.toString()` in their source but the compiled output would call a different function entirely.
 
+> **Status (2026-12, PEP-060 D2):** this registry no longer exists. An extension reaches a file only
+> through that file's own imports or its own `@extension` declarations, and a receiver's own callable
+> method (`toString`) is never replaced.
+
 **Recommendation:** Emit an `INFO` diagnostic when extension methods shadow built-in methods. Provide `--typesugar-verbose` flag that shows all rewrites.
 
 ---

@@ -43,4 +43,4 @@ labels: the checks don't run, and the compiler only warns (TS9224).
 ## Documentation
 
 - [Design by Contract guide](https://typesugar.org/guides/contracts) — full reference
-- [Refined Contracts guide](https://typesugar.org/guides/contracts-refined) — bridging contracts with refined types
+- [Refined Contracts guide](https://typesugar.org/guides/contracts-refined) — refined types in proofs; the `@typesugar/contracts/refined` subpath (`widen`, `Vec` helpers)

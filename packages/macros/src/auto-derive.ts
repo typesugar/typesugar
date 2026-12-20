@@ -40,9 +40,8 @@
  * summon<Show<Point>>() // auto-derived at compile time!
  * ```
  *
- * No `@derive(Generic)` is needed — the TypeChecker provides the Mirror.
- * (`@derive(Generic)` can still be used to pre-cache the metadata, but
- * summon will synthesize it on demand if absent.)
+ * No `@derive(Generic)` is needed — the TypeChecker provides the Mirror,
+ * read from the type's declaration (found by identity, never by name).
  *
  * The same derivation backs `@derive(TC)` and `derived<TC<T>>()` (an
  * instance declared once, for a type you don't own). `summon`'s and
@@ -74,11 +73,17 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, appliedDeriveTagNames } from "@typesugar/core";
-import { getGenericMeta, type GenericMeta } from "./generic.js";
+import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
 // cycle (a lazy require() of it doesn't resolve when tests run the sources).
 import { resolveInstance, buildInstanceReference } from "./instance-resolver.js";
+import {
+  typeclassCacheKey,
+  typeclassRefOf,
+  type TypeclassArg,
+  type TypeclassRef,
+} from "./typeclass-identity.js";
 import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
@@ -375,7 +380,7 @@ function declKey(sym: ts.Symbol | undefined, typeName: string): string {
  *   name and declaring file; only scope-INDEPENDENT output is stored
  *
  * @param ctx - The macro context
- * @param typeclassName - The typeclass to derive (e.g., "Show", "Read")
+ * @param typeclass - The typeclass to derive, by identity when the caller resolved it ("Show" is a bare name)
  * @param typeName - The type to derive for (e.g., "User")
  * @param node - The type's declaration, when deriving for one (`@derive`)
  * @param concreteType - The type `typeName` denotes at the request site, when
@@ -394,11 +399,43 @@ function declKey(sym: ts.Symbol | undefined, typeName: string): string {
  */
 export function tryDeriveViaGeneric(
   ctx: MacroContext,
-  typeclassName: string,
+  typeclass: TypeclassArg,
   typeName: string,
   node?: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
   concreteType?: ts.Type,
   knownSymbol?: ts.Symbol
+): DerivationResult {
+  const outer = derivingTypeclass;
+  derivingTypeclass = typeclassRefOf(typeclass);
+  try {
+    return deriveViaGeneric(ctx, derivingTypeclass.name, typeName, node, concreteType, knownSymbol);
+  } finally {
+    derivingTypeclass = outer;
+  }
+}
+
+/**
+ * The typeclass {@link tryDeriveViaGeneric} is deriving, by identity when the
+ * caller resolved it (`@derive`, `summon`, `derived`): a field lookup for the
+ * same typeclass ({@link fieldInstanceRef}) finds only instances of that
+ * declaration, not of a same-named typeclass of another module. Strategies
+ * name the typeclasses they need by name until PEP-060 item 13 wave 3, so a
+ * lookup of another typeclass (Ord's strategy needing Eq) is by name.
+ */
+let derivingTypeclass: TypeclassRef | undefined;
+
+/** The reference a field lookup of `tc` uses: the derived typeclass's own when it is `tc`. */
+function fieldTypeclassRef(tc: string): TypeclassArg {
+  return derivingTypeclass && derivingTypeclass.name === tc ? derivingTypeclass : tc;
+}
+
+function deriveViaGeneric(
+  ctx: MacroContext,
+  typeclassName: string,
+  typeName: string,
+  node: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration | undefined,
+  concreteType: ts.Type | undefined,
+  knownSymbol: ts.Symbol | undefined
 ): DerivationResult {
   const trace: ResolutionAttempt[] = [];
 
@@ -421,11 +458,14 @@ export function tryDeriveViaGeneric(
   });
 
   const caches = cachesFor(ctx.program);
-  const registeredMeta = getGenericMeta(typeName);
+  // The type's structure always comes from its declaration, through the
+  // checker (the mirror below, cached per program by declaration identity).
+  // There is no table of structures keyed by type name: one would serve a
+  // same-named type from another module, and depend on transform order.
   let typeSymbol: ts.Symbol | undefined;
-  if (!registeredMeta && knownSymbol) {
+  if (knownSymbol) {
     typeSymbol = knownSymbol;
-  } else if (!registeredMeta) {
+  } else {
     try {
       // `Feature<Point>` with its concrete type (derived<Clone<Feature<Point>>>()):
       // the symbol is `Feature`'s; the mirror reads the instantiation.
@@ -476,8 +516,11 @@ export function tryDeriveViaGeneric(
   }
 
   // L1 fast path: return in-memory cached derivation
+  // The typeclass by identity: a same-named typeclass of another module
+  // derives through its own instances.
+  const tcKey = derivingTypeclass ? typeclassCacheKey(derivingTypeclass) : typeclassName;
   const memKey =
-    `${ctx.sourceFile.fileName}\0${typeclassName}\0${declKey(typeSymbol, typeName)}` +
+    `${ctx.sourceFile.fileName}\0${tcKey}\0${declKey(typeSymbol, typeName)}` +
     (concreteType ? "\0concrete" : "");
   const memCached = caches.derivation.get(memKey);
   if (memCached !== undefined) {
@@ -491,8 +534,8 @@ export function tryDeriveViaGeneric(
   }
 
   // Step 2: Obtain GenericMeta
-  let meta: GenericMeta | undefined | null = registeredMeta;
-  if (!meta) {
+  let meta: GenericMeta | undefined | null;
+  {
     const mirrorKey = concreteType ?? typeSymbol;
     const mirrorCached = mirrorKey ? caches.mirror.get(mirrorKey) : undefined;
     if (mirrorCached === false || !typeSymbol) {
@@ -730,30 +773,6 @@ function generateDerivationCode(
     return strategy.deriveSum(ctx, typeName, meta);
   }
   return null;
-}
-
-/**
- * Check whether a typeclass instance can be derived for a type.
- * Does not generate code — just checks feasibility against REGISTERED
- * Generic metadata (`@derive(Generic)` / `registerGenericMeta`); without a
- * MacroContext there is no type checker to synthesize a mirror from.
- */
-export function canDeriveViaGeneric(typeclassName: string, typeName: string): boolean {
-  const strategy = genericDerivations.get(typeclassName);
-  if (!strategy) return false;
-
-  const meta = getGenericMeta(typeName);
-  if (!meta) return false;
-
-  if (strategy.fieldTypeclass && meta.fieldTypes) {
-    for (const fieldType of meta.fieldTypes) {
-      if (!strategy.hasFieldInstance(fieldType)) {
-        return false;
-      }
-    }
-  }
-
-  return true;
 }
 
 // ============================================================================
@@ -1025,7 +1044,7 @@ function fieldInstanceRef(
 ): string | undefined {
   const base = exact ? t : splitNullable(ctx, t).base;
   try {
-    const r = resolveInstance(ctx, tc, base);
+    const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
       if (probe) return r.localName ?? r.exportName;
       scopeDependence++;
@@ -1136,7 +1155,7 @@ function arrayLikeElementTypes(ctx: MacroContext, t: ts.Type): ts.Type[] | undef
   return out.length > 0 ? out : undefined;
 }
 
-/** String fallback (registered GenericMeta without ts.Types). */
+/** String fallback (a GenericMeta without ts.Types: a strategy called directly). */
 function stripNullableText(ft: string): string {
   return ft
     .replace(/\s*\|\s*null\s*/g, "")
@@ -1156,7 +1175,7 @@ const PRIMITIVE_NAMES = new Set([
   "undefined",
 ]);
 
-/** Field equality from a type STRING (registered meta) — primitives/arrays only. */
+/** Field equality from a type STRING (a GenericMeta without ts.Types) — primitives/arrays only. */
 function eqExprFromText(ft: string, x: string, y: string): string | null {
   const stripped = stripNullableText(ft);
   if (PRIMITIVE_NAMES.has(stripped)) return `${x} === ${y}`;
@@ -2117,7 +2136,7 @@ function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): str
   return `{ ${parts.join(", ")} }`;
 }
 
-/** Field-wise clone from type STRINGS (registered GenericMeta without ts.Types). */
+/** Field-wise clone from type STRINGS (a GenericMeta without ts.Types: a strategy called directly). */
 function cloneFromText(ft: string, x: string, depth: number): string | undefined {
   const stripped = stripNullableText(ft);
   if (PRIMITIVE_NAMES.has(stripped)) return undefined;

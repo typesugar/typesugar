@@ -2,14 +2,16 @@
  * Tests for Coq-inspired improvements to @typesugar/contracts
  *
  * - Linear arithmetic solver (Fourier-Motzkin)
- * - Decidability annotations and warnings
+ * - Decidability warnings
  * - Vec<T, N> length-indexed arrays
- * - Subtyping coercions
  * - Proof certificates
+ *
+ * Refinement facts, widening and decidability read from refined type
+ * declarations are tested in refinement-facts.test.ts.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import type { TypeFact, DecidabilityInfo } from "@typesugar/contracts";
+import type { TypeFact } from "@typesugar/contracts";
 
 // ============================================================================
 // Linear Arithmetic Solver Tests
@@ -112,76 +114,6 @@ describe("decidability annotations", () => {
     vi.restoreAllMocks();
   });
 
-  it("should register decidability info", async () => {
-    const { registerDecidability, getDecidability } = await import("@typesugar/contracts");
-
-    const info: DecidabilityInfo = {
-      brand: "TestBrand",
-      decidability: "compile-time",
-      preferredStrategy: "constant",
-    };
-
-    registerDecidability(info);
-
-    const retrieved = getDecidability("TestBrand");
-    expect(retrieved).toBeDefined();
-    expect(retrieved?.decidability).toBe("compile-time");
-    expect(retrieved?.preferredStrategy).toBe("constant");
-  });
-
-  it("should get preferred strategy with default", async () => {
-    const { getPreferredStrategy } = await import("@typesugar/contracts");
-
-    // Unknown brand should default to "algebra"
-    const strategy = getPreferredStrategy("UnknownBrand123");
-    expect(strategy).toBe("algebra");
-  });
-
-  it("should check if compile-time decidable", async () => {
-    const { registerDecidability, isCompileTimeDecidable } = await import("@typesugar/contracts");
-
-    registerDecidability({
-      brand: "CompileTimeTest",
-      decidability: "compile-time",
-      preferredStrategy: "constant",
-    });
-
-    registerDecidability({
-      brand: "RuntimeOnlyTest",
-      decidability: "runtime",
-      preferredStrategy: "algebra",
-    });
-
-    expect(isCompileTimeDecidable("CompileTimeTest")).toBe(true);
-    expect(isCompileTimeDecidable("RuntimeOnlyTest")).toBe(false);
-  });
-
-  it("should check if requires runtime check", async () => {
-    const { registerDecidability, requiresRuntimeCheck } = await import("@typesugar/contracts");
-
-    registerDecidability({
-      brand: "RuntimeRequiredTest",
-      decidability: "runtime",
-      preferredStrategy: "algebra",
-    });
-
-    registerDecidability({
-      brand: "UndecidableTest",
-      decidability: "undecidable",
-      preferredStrategy: "algebra",
-    });
-
-    registerDecidability({
-      brand: "DecidableTest",
-      decidability: "decidable",
-      preferredStrategy: "algebra",
-    });
-
-    expect(requiresRuntimeCheck("RuntimeRequiredTest")).toBe(true);
-    expect(requiresRuntimeCheck("UndecidableTest")).toBe(true);
-    expect(requiresRuntimeCheck("DecidableTest")).toBe(false);
-  });
-
   it("should emit decidability warnings", async () => {
     const { emitDecidabilityWarning, setContractConfig, getContractConfig } =
       await import("@typesugar/contracts");
@@ -226,22 +158,6 @@ describe("decidability annotations", () => {
     });
 
     expect(console.warn).not.toHaveBeenCalled();
-  });
-
-  it("should get all decidability info", async () => {
-    const { registerDecidability, getAllDecidabilityInfo } = await import("@typesugar/contracts");
-
-    registerDecidability({
-      brand: "InfoTest1",
-      decidability: "compile-time",
-      preferredStrategy: "constant",
-    });
-
-    const allInfo = getAllDecidabilityInfo();
-    expect(Array.isArray(allInfo)).toBe(true);
-
-    const brands = allInfo.map((i) => i.brand);
-    expect(brands).toContain("InfoTest1");
   });
 });
 
@@ -452,110 +368,6 @@ describe("Vec<T, N> length-indexed arrays", () => {
 });
 
 // ============================================================================
-// Dynamic Predicate Generator Tests
-// ============================================================================
-
-describe("dynamic predicate generators", () => {
-  it("should generate Vec predicates dynamically", async () => {
-    const { getRefinementPredicate } = await import("@typesugar/contracts");
-
-    // Vec predicates are generated on-the-fly based on the brand pattern
-    const pred5 = getRefinementPredicate("Vec<5>");
-    expect(pred5).toBe("$.length === 5");
-
-    const pred0 = getRefinementPredicate("Vec<0>");
-    expect(pred0).toBe("$.length === 0");
-
-    const pred100 = getRefinementPredicate("Vec<100>");
-    expect(pred100).toBe("$.length === 100");
-  });
-
-  it("should allow registering custom dynamic generators", async () => {
-    const { registerDynamicPredicateGenerator, getRefinementPredicate } =
-      await import("@typesugar/contracts");
-
-    // Register a custom pattern for Matrix<R,C>
-    registerDynamicPredicateGenerator(
-      /^Matrix<(\d+),(\d+)>$/,
-      (match) => `$.rows === ${match[1]} && $.cols === ${match[2]}`
-    );
-
-    const matrixPred = getRefinementPredicate("Matrix<3,4>");
-    expect(matrixPred).toBe("$.rows === 3 && $.cols === 4");
-  });
-
-  it("should fall back to undefined for unknown brands", async () => {
-    const { getRefinementPredicate } = await import("@typesugar/contracts");
-
-    const unknown = getRefinementPredicate("CompletelyUnknownType123456");
-    expect(unknown).toBeUndefined();
-  });
-});
-
-// ============================================================================
-// Subtyping Coercions Tests
-// ============================================================================
-
-describe("subtyping coercions", () => {
-  it("should register subtyping rules", async () => {
-    const { registerSubtypingRule, getSubtypingRule, canWiden } =
-      await import("@typesugar/contracts");
-
-    registerSubtypingRule({
-      from: "StrictPositive",
-      to: "NonNegativeTest",
-      proof: "strict_positive_implies_non_negative",
-      justification: "x > 0 implies x >= 0",
-    });
-
-    expect(canWiden("StrictPositive", "NonNegativeTest")).toBe(true);
-
-    const rule = getSubtypingRule("StrictPositive", "NonNegativeTest");
-    expect(rule).toBeDefined();
-    expect(rule?.justification).toContain("x > 0");
-  });
-
-  it("should allow identity widening", async () => {
-    const { canWiden } = await import("@typesugar/contracts");
-
-    // Same type should always be wideneable to itself
-    expect(canWiden("Positive", "Positive")).toBe(true);
-    expect(canWiden("NonEmpty", "NonEmpty")).toBe(true);
-  });
-
-  it("should get all widen targets", async () => {
-    const { registerSubtypingRule, getWidenTargets } = await import("@typesugar/contracts");
-
-    registerSubtypingRule({
-      from: "WidenSource",
-      to: "WidenTarget1",
-      proof: "test",
-      justification: "test",
-    });
-
-    registerSubtypingRule({
-      from: "WidenSource",
-      to: "WidenTarget2",
-      proof: "test",
-      justification: "test",
-    });
-
-    const targets = getWidenTargets("WidenSource");
-    expect(targets.length).toBe(2);
-    expect(targets.map((t) => t.to)).toContain("WidenTarget1");
-    expect(targets.map((t) => t.to)).toContain("WidenTarget2");
-  });
-
-  it("should get all subtyping rules", async () => {
-    const { getAllSubtypingRules } = await import("@typesugar/contracts");
-
-    const rules = getAllSubtypingRules();
-    expect(Array.isArray(rules)).toBe(true);
-    // Should have at least some built-in rules from contracts-refined
-  });
-});
-
-// ============================================================================
 // Proof Certificates Tests
 // ============================================================================
 
@@ -668,19 +480,14 @@ describe("proof certificates", () => {
 // ============================================================================
 
 describe("@decidable macro", () => {
-  it("should export decidable function", async () => {
+  it("exports a runtime stub that registers nothing", async () => {
     const { decidable } = await import("@typesugar/contracts");
 
     expect(typeof decidable).toBe("function");
-
-    // Should register decidability
-    decidable("CustomDecidableType", "compile-time", "constant");
-
-    const { getDecidability } = await import("@typesugar/contracts");
-    const info = getDecidability("CustomDecidableType");
-    expect(info).toBeDefined();
-    expect(info?.decidability).toBe("compile-time");
-    expect(info?.preferredStrategy).toBe("constant");
+    // The decidability is read from the type alias's declaration at build
+    // time; at runtime the decorator is an identity.
+    const target = { a: 1 };
+    expect(decidable("compile-time", "constant")(target)).toBe(target);
   });
 
   it("should export decidableAttribute", async () => {
@@ -688,7 +495,7 @@ describe("@decidable macro", () => {
 
     expect(decidableAttribute).toBeDefined();
     expect(decidableAttribute.name).toBe("decidable");
-    expect(decidableAttribute.validTargets).toContain("typeAlias");
+    expect(decidableAttribute.validTargets).toEqual(["type"]);
   });
 });
 
@@ -697,46 +504,15 @@ describe("@decidable macro", () => {
 // ============================================================================
 
 describe("check elision with decidability", () => {
-  it("should prove goals matching type facts without emitting warnings", async () => {
-    const { tryLinearArithmetic, isCompileTimeDecidable, registerDecidability } =
-      await import("@typesugar/contracts");
+  it("should prove goals matching type facts", async () => {
+    const { tryLinearArithmetic } = await import("@typesugar/contracts");
 
-    // Register a decidable type
-    registerDecidability({
-      brand: "AlwaysPositive",
-      predicate: "$ > 0",
-      description: "A value known to be positive at compile time",
-      decidability: "compile-time",
-      preferredStrategy: "algebra",
-    });
-
-    // Proof should succeed via algebraic rules
-    // (Numeric goals are proven by the linear engine, not algebraic rules.)
+    // Numeric goals are proven by the linear engine, not algebraic rules.
     const facts: TypeFact[] = [{ variable: "x", predicate: "x > 0" }];
     const result = tryLinearArithmetic("x > 0", facts);
 
     expect(result.proven).toBe(true);
     expect(result.method).toBe("linear");
-  });
-
-  it("should provide subtyping-based proof hints", async () => {
-    const { canWiden, getSubtypingRule, registerSubtypingRule } =
-      await import("@typesugar/contracts");
-
-    // Clear any prior state and register fresh rules
-    registerSubtypingRule({
-      from: "StrictlyPositive",
-      to: "NonNegativeValue",
-      proof: "strictly_positive_implies_nonnegative",
-      justification: "x > 0 => x >= 0",
-    });
-
-    // Subtyping should work
-    expect(canWiden("StrictlyPositive", "NonNegativeValue")).toBe(true);
-    expect(canWiden("NonNegativeValue", "StrictlyPositive")).toBe(false);
-
-    const rule = getSubtypingRule("StrictlyPositive", "NonNegativeValue");
-    expect(rule?.justification).toBe("x > 0 => x >= 0");
   });
 
   it("should use linear solver for numerical bounds", async () => {
@@ -749,40 +525,13 @@ describe("check elision with decidability", () => {
     expect(result.method).toBe("linear");
   });
 
-  it("should track decidability for check elision decisions", async () => {
-    const { getDecidability, canProveAtCompileTime, mustCheckAtRuntime, registerDecidability } =
-      await import("@typesugar/contracts");
+  it("classifies decidability levels", async () => {
+    const { canProveAtCompileTime, mustCheckAtRuntime } = await import("@typesugar/contracts");
 
-    // Register types with different decidability
-    registerDecidability({
-      brand: "CompileTimeKnown",
-      predicate: "$ === 42",
-      description: "Known at compile time",
-      decidability: "compile-time",
-      preferredStrategy: "constant",
-    });
-
-    registerDecidability({
-      brand: "RuntimeOnly",
-      predicate: "isValid($)",
-      description: "Requires runtime validation",
-      decidability: "runtime",
-      preferredStrategy: "algebra",
-    });
-
-    // Check decidability classification
-    const compileTime = getDecidability("CompileTimeKnown");
-    const runtime = getDecidability("RuntimeOnly");
-
-    expect(compileTime).toBeDefined();
-    expect(runtime).toBeDefined();
-
-    // Use the value-level decidability checkers
-    expect(canProveAtCompileTime(compileTime!.decidability)).toBe(true);
-    expect(canProveAtCompileTime(runtime!.decidability)).toBe(false);
-
-    expect(mustCheckAtRuntime(compileTime!.decidability)).toBe(false);
-    expect(mustCheckAtRuntime(runtime!.decidability)).toBe(true);
+    expect(canProveAtCompileTime("compile-time")).toBe(true);
+    expect(canProveAtCompileTime("runtime")).toBe(false);
+    expect(mustCheckAtRuntime("compile-time")).toBe(false);
+    expect(mustCheckAtRuntime("runtime")).toBe(true);
   });
 
   it("should elide checks when proof succeeds for compound expressions", async () => {
