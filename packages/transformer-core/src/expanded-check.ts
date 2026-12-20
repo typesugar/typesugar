@@ -1208,9 +1208,9 @@ function discardedSpans(
     const fm = fileMapOf(k, sf.text);
     if (!fm) continue;
     const origins = entry.origins?.() ?? [];
-    const invocationStarts = new Set(
-      origins.filter((o) => !o.keepsArgument).map((o) => `${o.start}:${o.end}`)
-    );
+    const spanOf = (o: { start: number; end: number }): string => `${o.start}:${o.end}`;
+    const invocationStarts = new Set(origins.filter((o) => !o.keepsArgument).map(spanOf));
+    const keepsArgument = new Set(origins.filter((o) => o.keepsArgument).map(spanOf));
     const labeledStarts = new Set(origins.map((o) => o.start));
     const covered = (s: number, e: number) => {
       const i = lowerBound(fm.covered, s);
@@ -1220,6 +1220,17 @@ function discardedSpans(
     const hasIdentifier = (n: ts.Node): boolean =>
       (ts.isIdentifier(n) && writtenIdentifier(sf, n)) ||
       (n.forEachChild((c) => (hasIdentifier(c) ? true : undefined)) ?? false);
+    // Holds an operator a typeclass replaced (`return a * b;`), outside any
+    // macro that may have dropped it: the call it became is printed, though
+    // none of its tokens has a place in the map.
+    const holdsOperator = (n: ts.Node): boolean => {
+      const span = spanOf({ start: n.getStart(sf), end: n.end });
+      if (invocationStarts.has(span)) {
+        return ts.isBinaryExpression(n) || ts.isPrefixUnaryExpression(n);
+      }
+      if (keepsArgument.size > 0 && keepsArgument.has(span)) return true;
+      return n.forEachChild((c) => (holdsOperator(c) ? true : undefined)) ?? false;
+    };
     const spans: DiscardedSpan[] = [];
     const consider = (n: ts.Node, plain = false) => {
       const s = n.getStart(sf);
@@ -1246,7 +1257,7 @@ function discardedSpans(
             continue;
           }
           const s = st.getStart(sf);
-          if (!covered(s, st.end) && hasIdentifier(st)) {
+          if (!covered(s, st.end) && hasIdentifier(st) && !holdsOperator(st)) {
             spans.push([s, st.end, false]);
             continue;
           }

@@ -142,11 +142,13 @@ describe("an erasure's operand, from the printed text", () => {
     });
   }
 
-  it("keeps the declared type where the representation can't be written", () => {
+  it("checks against the constructor's parameter where the representation can't be written", () => {
     const { code } = expand(
       `declare const c: boolean;\nexport const p = Pick2(c ? { k: 1 } : { k: 2 });`
     );
-    expect(code).toContain("(c ? { k: 1 } : { k: 2 }) as unknown as Pick2");
+    expect(code).toContain(
+      "((c ? { k: 1 } : { k: 2 }) satisfies Parameters<typeof Pick2>[0]) as unknown as Pick2"
+    );
   });
 
   it("a write through a const is reported (TS2588), not hidden by the assertion", () => {

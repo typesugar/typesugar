@@ -362,22 +362,47 @@ function isMissing(
   }
   const representation = underlyingTypeOf(type.entry);
   if (!representation) return member === "rewritten";
-  const has = representationHas(checker, declaration, representation, name, receiver);
+  const argument = (i: number): ts.Type | undefined =>
+    (receiver.aliasTypeArguments ??
+      ((receiver as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+        ? checker.getTypeArguments(receiver as ts.TypeReference)
+        : []))[i];
+  const has = representationHas(checker, representation, name, {
+    declaration,
+    has: (i) => {
+      const type = argument(i);
+      return type && typeHas(checker, type, name);
+    },
+    isKey: () => undefined,
+  });
   return member === "rewritten" ? has !== true : has === false;
+}
+
+/** Where a type node is read: what its names mean, and what its type parameters stand for. */
+interface TypeScope {
+  readonly declaration: ts.Node;
+  /** Does a value of type parameter `i`'s argument have the property? */
+  has(i: number): boolean | undefined;
+  /** Is the property's name in type parameter `i`'s argument (`Record<"a" | "b", V>`)? */
+  isKey(i: number): boolean | undefined;
+}
+
+function typeHas(checker: ts.TypeChecker, t: ts.Type, name: string): boolean | undefined {
+  return t.flags & ts.TypeFlags.Any ? undefined : checker.getPropertyOfType(t, name) !== undefined;
 }
 
 /** Whether a value of the type `node` has a property `name`; undefined when that isn't known. */
 function representationHas(
   checker: ts.TypeChecker,
-  declaration: ts.Node,
   node: ts.TypeNode,
   name: string,
-  receiver: ts.Type
+  scope: TypeScope,
+  depth = 0
 ): boolean | undefined {
+  if (depth > 20) return undefined;
   const recur = (n: ts.TypeNode): boolean | undefined =>
-    representationHas(checker, declaration, n, name, receiver);
-  const inType = (t: ts.Type): boolean | undefined =>
-    t.flags & ts.TypeFlags.Any ? undefined : checker.getPropertyOfType(t, name) !== undefined;
+    representationHas(checker, n, name, scope, depth + 1);
+  const inType = (t: ts.Type): boolean | undefined => typeHas(checker, t, name);
   const inGlobal = (global: string): boolean | undefined => {
     const symbol = checker.resolveName(global, undefined, ts.SymbolFlags.Type, false);
     return symbol && inType(checker.getDeclaredTypeOfSymbol(symbol));
@@ -427,25 +452,63 @@ function representationHas(
     case ts.SyntaxKind.UnknownKeyword:
       return false;
   }
+  if (ts.isMappedTypeNode(node)) {
+    const keys = node.typeParameter.constraint;
+    if (node.nameType || !keys) return undefined;
+    return ts.isTypeOperatorNode(keys) && keys.operator === ts.SyntaxKind.KeyOfKeyword
+      ? recur(keys.type)
+      : namesKey(keys, name, scope);
+  }
   if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
-    const typeName = node.typeName.text;
-    const parameters = (declaration as ts.InterfaceDeclaration).typeParameters ?? [];
-    const index = parameters.findIndex((p) => p.name.text === typeName);
-    if (index >= 0) {
-      const args =
-        receiver.aliasTypeArguments ??
-        ((receiver as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
-          ? checker.getTypeArguments(receiver as ts.TypeReference)
-          : []);
-      return args[index] && inType(args[index]);
-    }
+    const index = parameterIndex(node, scope);
+    if (index >= 0) return scope.has(index);
     // The names the tag uses mean what they do at the declaration.
-    const symbol = checker.resolveName(typeName, declaration, ts.SymbolFlags.Type, false);
+    const { text } = node.typeName;
+    const symbol = checker.resolveName(text, scope.declaration, ts.SymbolFlags.Type, false);
     if (!symbol) return undefined;
     const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+    const alias = target.declarations?.find(ts.isTypeAliasDeclaration);
+    if (alias?.typeParameters && node.typeArguments) {
+      // `Readonly<Point>`: the alias's own type, with its argument's members.
+      const args = node.typeArguments;
+      return representationHas(
+        checker,
+        alias.type,
+        name,
+        {
+          declaration: alias,
+          has: (i) => args[i] && recur(args[i]),
+          isKey: (i) => args[i] && namesKey(args[i], name, scope),
+        },
+        depth + 1
+      );
+    }
     return inType(checker.getDeclaredTypeOfSymbol(target));
   }
   return undefined;
+}
+
+/** Which of the scope's type parameters `node` is, or -1. */
+function parameterIndex(node: ts.TypeReferenceNode, scope: TypeScope): number {
+  const { typeName } = node;
+  const { typeParameters } = scope.declaration as ts.InterfaceDeclaration;
+  return ts.isIdentifier(typeName)
+    ? (typeParameters ?? []).findIndex((p) => p.name.text === typeName.text)
+    : -1;
+}
+
+/** Is `name` in the type of keys `node`? Undefined when that isn't known. */
+function namesKey(node: ts.TypeNode, name: string, scope: TypeScope): boolean | undefined {
+  if (ts.isParenthesizedTypeNode(node)) return namesKey(node.type, name, scope);
+  if (ts.isUnionTypeNode(node)) {
+    const parts = node.types.map((t) => namesKey(t, name, scope));
+    return parts.includes(true) ? true : parts.includes(undefined) ? undefined : false;
+  }
+  if (ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)) {
+    return node.literal.text === name;
+  }
+  const index = ts.isTypeReferenceNode(node) ? parameterIndex(node, scope) : -1;
+  return index >= 0 ? scope.isKey(index) : undefined;
 }
 
 // ---------------------------------------------------------------------------

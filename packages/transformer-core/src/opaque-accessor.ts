@@ -220,18 +220,23 @@ function continues(n: ts.Node): boolean {
 /**
  * The chain links whose parts are being visited where they stand. An
  * extension call's rewrite takes the receiver out of its chain
- * (`o?.b.value.m()` → `m(o?.b.value)`), and there the receiver ends it.
+ * (`o?.b.value.m()` → `m(o?.b.value)`), and there the receiver ends it. Keyed
+ * by program too: a watch rebuild reuses the nodes of an unchanged file, and
+ * the extension may have come or gone with another one.
  */
-const visitedInPlace = new WeakSet<ts.Node>();
+const visitedInPlace = new WeakMap<ts.Program, WeakSet<ts.Node>>();
 
 /** Called before `node`'s children are visited as its children. */
-export function enterLink(node: ts.Node): void {
-  if (isLink(node) && node.flags & ts.NodeFlags.OptionalChain) visitedInPlace.add(node);
+export function enterLink(ctx: MacroContextImpl, node: ts.Node): void {
+  if (!isLink(node) || !(node.flags & ts.NodeFlags.OptionalChain)) return;
+  let links = visitedInPlace.get(ctx.program);
+  if (!links) visitedInPlace.set(ctx.program, (links = new WeakSet()));
+  links.add(node);
 }
 
-function continuesInPlace(n: ts.Node): boolean {
+function continuesInPlace(ctx: MacroContextImpl, n: ts.Node): boolean {
   const next = nextLink(n);
-  return next !== undefined && visitedInPlace.has(next);
+  return next !== undefined && visitedInPlace.get(ctx.program)?.has(next) === true;
 }
 
 /**
@@ -315,11 +320,11 @@ export function tryEraseOpaqueAccessor(
   if (verbose) {
     console.log(`[typesugar] Accessor erasure: ${entry.typeName}.${name} -> receiver`);
   }
-  enterLink(node);
+  enterLink(ctx, node);
   const receiver = ts.visitNode(node.expression, visit) as ts.Expression;
   // The chain goes on (`o?.b.value.k`): an assertion here would end it, so
   // its head is asserted instead (finishChainHead).
-  if (continuesInPlace(node)) return receiver;
+  if (continuesInPlace(ctx, node)) return receiver;
 
   let erased = erasedValueOf(receiver);
   // A constructor's argument stays checked: `Box<string>(1).value`.
@@ -576,7 +581,7 @@ function finishErasedAccess(
   node: ts.AccessExpression,
   visited: ts.Expression
 ): ts.Expression {
-  if (!readsThroughErasure(visited) || continuesInPlace(node)) return visited;
+  if (!readsThroughErasure(visited) || continuesInPlace(ctx, node)) return visited;
   const parent = node.parent;
   if (ts.isDeleteExpression(parent) || isJsxTagName(node)) return visited;
   if (isWriteTarget(node) && !isAssignable(ctx.typeChecker, node)) return visited;

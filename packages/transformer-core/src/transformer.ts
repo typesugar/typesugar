@@ -684,7 +684,7 @@ class MacroTransformer {
       return transformed;
     }
 
-    enterLink(node);
+    enterLink(this.ctx, node);
     const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
     return finishErasure(this.ctx, node, visited);
   }

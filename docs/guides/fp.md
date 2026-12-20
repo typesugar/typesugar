@@ -199,6 +199,7 @@ export interface Option<A> {
 - **Runtime**: `A | null` (zero allocations)
 - **Transformer**: Rewrites `x.map(f)` → `map(x, f)`
 - **Conversion**: `Option<T>` and `T | null` are not assignable to each other; use `fromNullable` / `toNullable`
+- **In your own code**: the module that declares an `@opaque` type must `import "typesugar"`; without it the tag does nothing
 
 ### Publishing @opaque Types in Libraries
 

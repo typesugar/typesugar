@@ -586,8 +586,9 @@ function parseTypeText(text: string): ts.TypeNode | undefined {
 /**
  * The entry's underlying type with the declaration's type parameters
  * replaced by `declared`'s type arguments, written as `location` can: every
- * other name in it must resolve at `location` to what it resolves to in the
- * declaration (compared by symbol), or there is no node.
+ * other name in it resolves at `location` to what it resolves to in the
+ * declaration (compared by symbol), or is written as an import type, or there
+ * is no node.
  */
 function underlyingTypeNode(
   site: ErasureSite,
@@ -615,6 +616,25 @@ function underlyingTypeNode(
   const checker = site.checker;
   const canonical = (symbol: ts.Symbol): ts.Symbol => canonicalSymbol(checker, symbol);
   let ok = true;
+  /** `import("./conf.js").Cfg`, for a name of the declaration's module the site doesn't have. */
+  const writtenElsewhere = (symbol: ts.Symbol, n: ts.TypeReferenceNode): ts.Node | undefined => {
+    const node = declaredTypeNodeAt(site, checker.getDeclaredTypeOfSymbol(symbol), location);
+    const typeArguments = n.typeArguments?.map((a) => ts.visitNode(a, visit) as ts.TypeNode);
+    if (!node || !typeArguments) return node;
+    const { factory } = site;
+    if (ts.isTypeReferenceNode(node)) {
+      return factory.createTypeReferenceNode(node.typeName, typeArguments);
+    }
+    return ts.isImportTypeNode(node)
+      ? factory.createImportTypeNode(
+          node.argument,
+          node.attributes,
+          node.qualifier,
+          typeArguments,
+          node.isTypeOf
+        )
+      : undefined;
+  };
   const visit = (n: ts.Node): ts.Node => {
     if (!ok) return n;
     // `<A>(a: A) => A` rebinds `A`: not the declaration's parameter.
@@ -638,8 +658,12 @@ function underlyingTypeNode(
       const inDeclaration = checker.resolveName(first.text, declaration, meaning, false);
       const atSite = checker.resolveName(first.text, location, meaning, false);
       if (!inDeclaration || !atSite || canonical(inDeclaration) !== canonical(atSite)) {
-        ok = false;
-        return n;
+        const written =
+          inDeclaration && ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)
+            ? writtenElsewhere(canonical(inDeclaration), n)
+            : undefined;
+        if (!written) ok = false;
+        return written ?? n;
       }
     }
     if (ts.isImportTypeNode(n)) {

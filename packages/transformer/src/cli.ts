@@ -30,6 +30,7 @@ import {
 } from "./declarations.js";
 import { VirtualCompilerHost } from "./virtual-host.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
+import { bareErasedWriteTargets } from "./erased-write-targets.js";
 import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
@@ -935,6 +936,7 @@ function build(options: CliOptions): void {
           transformerFactory,
           captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
           captureMacroReferencedImports(program, macroReferenced),
+          bareErasedWriteTargets(),
           keepMacroReferencedImports(program),
         ],
       }
@@ -1487,6 +1489,7 @@ function watch(options: CliOptions): void {
           transformerFactory,
           captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
           captureMacroReferencedImports(program, macroReferenced),
+          bareErasedWriteTargets(),
           keepMacroReferencedImports(program),
           ...(customTransformers?.before ?? []),
         ],

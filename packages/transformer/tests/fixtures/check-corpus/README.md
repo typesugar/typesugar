@@ -58,6 +58,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `opaque-missed.ts`       | none; members the expansion doesn't erase (TS9227), also marked in `boxes.ts` | W2 review |
 | `opaque-macro-types.ts`  | none; `@opaque` values of names a macro binds              | W2 review                               |
 | `opaque-operator-values.ts` | none; `@opaque` values of rewritten operators           | W2 review                               |
+| `opaque-arguments.ts` | none; what an erased constructor's argument is checked against (helper module `opaque-records.ts`) | W2 review |
 | `opaque-nocheck.ts`      | none; a `@ts-nocheck` file gives no TS9227                 | W2 review                               |
 | `comprehension-block.ts` | ComprehensionBlock                                         | `check-build-agreement.test.ts`         |
 | `match-chain.ts`         | MacroCallChain                                             | `check-build-agreement.test.ts`         |

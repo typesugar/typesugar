@@ -747,8 +747,13 @@ function activatedOperatorTypeclasses(fileName: string): TypeclassRefSet {
   return defined.size === 0 ? activated : new TypeclassRefSet([...activated, ...defined]);
 }
 
+/** Can any operator in the file be a typeclass's? */
+export function hasOperatorTypeclass(ctx: MacroContextImpl): boolean {
+  return activatedOperatorTypeclasses(ctx.sourceFile.fileName).size > 0;
+}
+
 /** Does `e` contain an operator a typeclass replaces, or a const bound to one? */
-function hasRewrittenOperator(ctx: MacroContextImpl, e: ts.Node): boolean {
+export function hasRewrittenOperator(ctx: MacroContextImpl, e: ts.Node): boolean {
   if (ts.isTypeNode(e)) return false;
   return (
     ((ts.isBinaryExpression(e) || (ts.isIdentifier(e) && isValueReferencePosition(e))) &&
@@ -2341,7 +2346,12 @@ export function tryEraseOpaqueConstructorCall(
       const erased = preserveSourceMap(visited, node);
       const out = expanded
         ? assertErased(ctx.factory, erased, expanded)
-        : asserted(ctx, erased, types?.declared, types?.underlying);
+        : asserted(
+            ctx,
+            erased,
+            types?.declared,
+            types?.underlying ?? (types && parameterTypeOf(ctx, node))
+          );
       if (expanded) typedFromExpansion.add(out);
       // Before the transformer tags it: the argument is still there to check.
       tagMacroOutput(out, node, ctorName, undefined, true);
@@ -2381,6 +2391,24 @@ export function tryEraseOpaqueConstructorCall(
   }
 
   return undefined;
+}
+
+/**
+ * `Parameters<typeof Conf>[0]`, what the constructor takes, for a tag type the
+ * site can't write (its module doesn't export it). Not for a generic
+ * constructor, whose `Parameters` has `unknown` for its type parameters.
+ */
+function parameterTypeOf(ctx: MacroContextImpl, node: ts.CallExpression): ts.TypeNode | undefined {
+  if (!ts.isIdentifier(node.expression) || !isProgramNode(node)) return undefined;
+  const signatures = ctx.typeChecker.getTypeAtLocation(node.expression).getCallSignatures();
+  if (signatures.length !== 1 || signatures[0].typeParameters?.length) return undefined;
+  const f = ctx.factory;
+  return f.createIndexedAccessTypeNode(
+    f.createTypeReferenceNode("Parameters", [
+      f.createTypeQueryNode(f.createIdentifier(node.expression.text)),
+    ]),
+    f.createLiteralTypeNode(f.createNumericLiteral(0))
+  );
 }
 
 /**

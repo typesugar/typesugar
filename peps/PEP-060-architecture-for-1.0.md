@@ -580,6 +580,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        type for the reference than its declared one, the assertion states that type.
      - No assertion is written inside an optional chain that continues past it; the chain's head
        is asserted instead. esbuild keeps the parentheses, and `(o?.b).k` throws.
+     - A constructor's argument is checked against the tag's type also where the site doesn't import
+       it (`import("./conf.js").Settings`), or, when it isn't exported, against the constructor's
+       parameter.
+     - TypeScript's CommonJS and private-field transforms miss a write target inside an assertion
+       (`(q as unknown as number)++` with `export { q }`), so the tree that goes on to the emit has
+       the bare one (`erased-write-targets.ts`). Plain `tsc` over `build --emit-expanded` output
+       has no such step: emit ES modules at ES2022 or later from it.
      - Writes follow the checker's own rule for what can be assigned (index signatures, a readonly
        field in its constructor, an exported `let` of a namespace, casts, unions of keys).
      - A type with no name at the site (its module doesn't export it, or it is a class local to
@@ -629,23 +636,32 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      _Known limitations._
      - TS9227 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
        give it. It looks at members the code names: a `Box` passed where a structural
-       `{ value: number }` is expected, spread, or read through a computed key is not reported.
+       `{ value: number }` is expected, spread, taken with a rest (`const { ...r } = b`), or read
+       through a computed key is not reported.
        A mapped view (`Partial<Box<number>>`) is reported even where the value is a real object,
        since the type doesn't say which it is.
-     - False errors that remain, all visible: a type with no name at the site that no plain
-       reference or call there leads to (the result of a generic or overloaded call, a spread, a
-       shadowed `ReturnType`, an object literal's `this`), an ES-private `#p`, a private member
-       reached through a chain, and a callback parameter inferred from a generic call (TS2339,
-       TS2741). So is a destructuring assignment after a test, `({ user } = b.value)`. A
-       component read from a `Box` in a tag, `<o.Comp.value />`, is TS2604: a tag name can't
-       carry an assertion.
+     - An assertion function or one that never returns, called through an accessor
+       (`log.value.fail("…")`), doesn't narrow in the expanded code: TypeScript follows such a call
+       only when its callee is a plain name. The check then reports TS2776, TS18048 or TS2366.
+     - A tag has no effect in a module that doesn't import `typesugar`, as with every macro. Its
+       members then read `undefined` with nothing reported; the underlying view gave TS2551.
+     - Other false errors that remain, all visible: a type with no name at the site that no plain
+       reference or call there leads to (the result of a generic or overloaded call, also where an
+       operator that a typeclass rewrote gives it its type; a spread; a shadowed `ReturnType`; an
+       object literal's `this`), an ES-private `#p`, a private member reached through a chain, and
+       a callback parameter inferred from a generic call (TS2339, TS2741). So is a destructuring
+       assignment after a test, `({ user } = b.value)`. A component read from a `Box` in a tag,
+       `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
        has no type for it. The expanded check reports it (TS9227).
      - A constructor argument whose type can't be written from its expansion is `any`, so it goes
        unchecked: a method call on a macro-bound name, a generic extension call, a function or a
        spread that holds a rewritten operator.
      - An inferred type is written in full at every read, so a long one makes the expanded text
-       long.
+       long. Arithmetic on a macro-bound name is written as a conditional type over its operands,
+       also in the `.d.ts`.
+     - A rewritten operator has no entry in the source map, so an error on a line that holds
+       nothing else (`return a * b;`) is placed on the line before. Not new in W2.
      - A function that reads an erased member is not specialised and keeps dictionary passing
        (TS9602 says so).
      - The erased literal is what TypeScript sees in a condition: `Box(void 0).value ? a : b`

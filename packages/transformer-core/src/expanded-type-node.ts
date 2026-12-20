@@ -22,8 +22,11 @@ import {
   isSyntheticNode,
   typeNodeOfExpression,
 } from "@typesugar/core";
+import { isPrimitiveByFlags } from "@typesugar/macros";
 import {
   erasureSite,
+  hasOperatorTypeclass,
+  hasRewrittenOperator,
   isProgramNode,
   isValueReferencePosition,
   rewrittenOperatorType,
@@ -37,8 +40,8 @@ const typedAsWritten = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
 
 /**
  * Does the source's checker give `e` the type it has after expansion? Not when
- * a name in it has no declaration, a member isn't there, or an arithmetic
- * operator is applied to an object. A variable is as good as its initializer.
+ * a name in it has no declaration, a member isn't there, or a typeclass
+ * replaces an operator. A variable is as good as its initializer.
  */
 export function isTypedAsWritten(ctx: MacroContextImpl, e: ts.Node): boolean {
   if (!isProgramNode(e)) return false;
@@ -60,31 +63,33 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     const symbol = checker.getShorthandAssignmentValueSymbol(n);
     return symbol !== undefined && isDeclaredAsTyped(ctx, symbol);
   }
-  const isError = (e: ts.Expression): boolean =>
+  const isAny = (e: ts.Expression): boolean =>
     (checker.getTypeAtLocation(e).flags & ts.TypeFlags.Any) !== 0;
   if (ts.isIdentifier(n)) {
     if (!isValueReferencePosition(n)) return true;
     const symbol = checker.getSymbolAtLocation(n);
-    if (!symbol) return !isError(n);
+    if (!symbol) return !isAny(n);
     return isDeclaredAsTyped(ctx, symbol);
   }
   if (ts.isPropertyAccessExpression(n)) {
     if (!isTypedAsWritten(ctx, n.expression)) return false;
     const symbol = checker.getSymbolAtLocation(n);
     if (symbol) return isDeclaredAsTyped(ctx, symbol);
-    return !isError(n) || isError(n.expression);
+    // `any` from an index signature is the property's own type.
+    return !isAny(n) || isAny(n.expression) || isIndexed(checker, n.expression);
   }
   if (ts.isCallExpression(n)) {
     if (!isReturnTyped(ctx, checker.getResolvedSignature(n)?.declaration)) return false;
   }
-  if (ts.isBinaryExpression(n) && isArithmetic(n.operatorToken.kind)) {
-    const sides = [n.left, n.right].map((s) => checker.getTypeAtLocation(s));
-    const text = n.operatorToken.kind === ts.SyntaxKind.PlusToken && sides.some(isText);
-    if (!text && sides.some(isObject)) return false;
+  if (ts.isBinaryExpression(n)) {
+    // Down the left side in a loop: a long sum is as deep as it has terms.
+    let left: ts.Expression = n;
+    for (; ts.isBinaryExpression(left); left = left.left) {
+      if (rewrittenOperatorType(ctx, left) || !isTypedAsWritten(ctx, left.right)) return false;
+    }
+    return isTypedAsWritten(ctx, left);
   }
-  if (ts.isPrefixUnaryExpression(n) && n.operator !== ts.SyntaxKind.ExclamationToken) {
-    if (isObject(checker.getTypeAtLocation(n.operand))) return false;
-  }
+  if (ts.isPrefixUnaryExpression(n) && isRewrittenUnary(ctx, n)) return false;
   return !ts.forEachChild(n, (c) => !isTypedAsWritten(ctx, c));
 }
 
@@ -126,20 +131,24 @@ function isReturnTyped(ctx: MacroContextImpl, fn: ts.Signature["declaration"]): 
   return !visit(body);
 }
 
+function isIndexed(checker: ts.TypeChecker, e: ts.Expression): boolean {
+  const type = checker.getNonNullableType(checker.getTypeAtLocation(e));
+  return checker.getIndexInfosOfType(type).length > 0;
+}
+
+/** `-r`, where a typeclass active in the file may have an operator for `r`'s type. */
+function isRewrittenUnary(ctx: MacroContextImpl, n: ts.PrefixUnaryExpression): boolean {
+  if (n.operator === ts.SyntaxKind.ExclamationToken || !hasOperatorTypeclass(ctx)) return false;
+  const checker = ctx.typeChecker;
+  const type = checker.getTypeAtLocation(n.operand);
+  return !isPrimitiveByFlags(checker.getBaseConstraintOfType(type) ?? type);
+}
+
 function isArithmetic(op: ts.SyntaxKind): boolean {
   return (
     (op >= ts.SyntaxKind.PlusToken && op <= ts.SyntaxKind.PercentToken) ||
     (op >= ts.SyntaxKind.LessThanLessThanToken && op <= ts.SyntaxKind.CaretToken)
   );
-}
-
-function isText(t: ts.Type): boolean {
-  return (t.flags & ts.TypeFlags.StringLike) !== 0;
-}
-
-function isObject(t: ts.Type): boolean {
-  const object = ts.TypeFlags.Object | ts.TypeFlags.Intersection | ts.TypeFlags.TypeParameter;
-  return t.isUnion() ? t.types.some(isObject) : (t.flags & object) !== 0;
 }
 
 /** Reads the type of a part: the part expanded, and as the source has it. */
@@ -183,8 +192,10 @@ export function typeNodeOfExpanded(
   }
   if (ts.isAsExpression(e))
     return ts.isConstTypeReference(e.type) ? undefined : cloneNodeDeep(e.type);
-  if (isProgramNode(e) && isTypedAsWritten(ctx, e)) {
-    return writtenType(ctx, e, e);
+  for (const written of [source, e]) {
+    if (written && isProgramNode(written) && isTypedAsWritten(ctx, written)) {
+      return writtenType(ctx, written, written);
+    }
   }
   if (source && ts.isBinaryExpression(source) && isProgramNode(source)) {
     const type = rewrittenOperatorType(ctx, source);
@@ -294,24 +305,11 @@ export function typeNodeOfExpanded(
     return object && index && f.createIndexedAccessTypeNode(object, index);
   }
   if (ts.isCallExpression(e)) return ofCall(ctx, e, location);
-  if (ts.isPrefixUnaryExpression(e)) {
-    if (e.operator === ts.SyntaxKind.ExclamationToken) return keyword(ts.SyntaxKind.BooleanKeyword);
-    const operand = recur(
-      e.operand,
-      from(ts.isPrefixUnaryExpression, (n) => n.operand)
-    );
-    return operand && numeric(f, operand);
+  if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
+    return keyword(ts.SyntaxKind.BooleanKeyword);
   }
-  if (ts.isBinaryExpression(e)) {
-    const left = from(ts.isBinaryExpression, (n) => n.left);
-    const right = from(ts.isBinaryExpression, (n) => n.right);
-    return ofBinary(
-      f,
-      e.operatorToken.kind,
-      () => recur(e.left, left),
-      () => recur(e.right, right),
-      union
-    );
+  if (ts.isPrefixUnaryExpression(e) || ts.isBinaryExpression(e)) {
+    return ofOperator(ctx, e, source, recur, union);
   }
   return undefined;
 }
@@ -365,59 +363,111 @@ function isLiteral(ctx: MacroContextImpl, e: ts.Expression): boolean {
   );
 }
 
-/** `T` is `bigint` ? `bigint` : `number`. */
-function numeric(f: ts.NodeFactory, operand: ts.TypeNode): ts.TypeNode {
-  const number = f.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword);
-  if (operand.kind === ts.SyntaxKind.NumberKeyword) return number;
-  return ifExtends(f, operand, ts.SyntaxKind.BigIntKeyword, number);
-}
-
-/** `[T] extends [K] ? K : otherwise`: the brackets keep a union whole. */
-function ifExtends(
-  f: ts.NodeFactory,
-  type: ts.TypeNode,
-  kind: ts.KeywordTypeSyntaxKind,
-  otherwise: ts.TypeNode
-): ts.TypeNode {
+/** The type of an operator that no typeclass replaced. */
+function ofOperator(
+  ctx: MacroContextImpl,
+  e: ts.PrefixUnaryExpression | ts.BinaryExpression,
+  source: ts.Expression | undefined,
+  recur: Recur,
+  union: (parts: ReadonlyArray<ts.TypeNode | undefined>) => ts.TypeNode | undefined
+): ts.TypeNode | undefined {
+  const f = ctx.factory;
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (
+      (op >= ts.SyntaxKind.LessThanToken && op <= ts.SyntaxKind.ExclamationEqualsEqualsToken) ||
+      op === ts.SyntaxKind.InstanceOfKeyword ||
+      op === ts.SyntaxKind.InKeyword
+    ) {
+      return f.createKeywordTypeNode(ts.SyntaxKind.BooleanKeyword);
+    }
+    if (op === ts.SyntaxKind.QuestionQuestionToken) {
+      const from = source && ts.isBinaryExpression(source) ? source : undefined;
+      const left = recur(e.left, from?.left);
+      return union([
+        left && f.createTypeReferenceNode("NonNullable", [left]),
+        recur(e.right, from?.right),
+      ]);
+    }
+    if (!isArithmetic(op)) return undefined;
+  }
+  // The whole expression at once: each operand is written at most three times
+  // below, where a type made of its parts' types doubles with every operator.
+  const operands: ts.TypeNode[] = [];
+  const maybeText: ts.TypeNode[] = [];
+  const pending: Array<{ e: ts.Expression; source: ts.Expression | undefined; plus: boolean }> = [
+    { e, source, plus: true },
+  ];
+  while (pending.length > 0) {
+    const { source: from, plus, ...part } = pending.pop()!;
+    const x = withoutParentheses(part.e);
+    const written = from && withoutParentheses(from);
+    if (
+      ts.isBinaryExpression(x) &&
+      isArithmetic(x.operatorToken.kind) &&
+      !(written && rewrittenOperatorType(ctx, written))
+    ) {
+      const of = written && ts.isBinaryExpression(written) ? written : undefined;
+      const added = plus && x.operatorToken.kind === ts.SyntaxKind.PlusToken;
+      pending.push({ e: x.right, source: of?.right, plus: added });
+      pending.push({ e: x.left, source: of?.left, plus: added });
+    } else if (x === e && ts.isPrefixUnaryExpression(e)) {
+      const of = written && ts.isPrefixUnaryExpression(written) ? written.operand : undefined;
+      pending.push({ e: e.operand, source: of, plus: false });
+    } else {
+      const type = recur(x, written);
+      if (!type || type.kind === ts.SyntaxKind.AnyKeyword) return type;
+      operands.push(type);
+      if (plus) maybeText.push(type);
+    }
+  }
+  const { NumberKeyword, StringKeyword, BigIntKeyword, AnyKeyword } = ts.SyntaxKind;
+  const keyword = (kind: ts.KeywordTypeSyntaxKind): ts.TypeNode => f.createKeywordTypeNode(kind);
+  if (maybeText.some((t) => t.kind === StringKeyword)) return keyword(StringKeyword);
+  const notNumbers = (parts: ts.TypeNode[]): ts.TypeNode[] =>
+    parts.filter((t) => t.kind !== NumberKeyword);
+  // `[Extract<A | B, string>] extends [never] ? otherwise : string`
+  const ifAny = (
+    parts: ts.TypeNode[],
+    kind: ts.KeywordTypeSyntaxKind,
+    otherwise: ts.TypeNode
+  ): ts.TypeNode =>
+    parts.length === 0
+      ? otherwise
+      : f.createParenthesizedType(
+          f.createConditionalTypeNode(
+            f.createTupleTypeNode([
+              f.createTypeReferenceNode("Extract", [union(parts)!, keyword(kind)]),
+            ]),
+            f.createTupleTypeNode([keyword(ts.SyntaxKind.NeverKeyword)]),
+            otherwise,
+            keyword(kind)
+          )
+        );
+  const some = notNumbers(operands);
+  const type = ifAny(
+    notNumbers(maybeText),
+    StringKeyword,
+    ifAny(some, BigIntKeyword, keyword(NumberKeyword))
+  );
+  if (some.length === 0) return type;
+  // `any` in, `any` out: `0 extends 1 & T` holds for `any` only.
   return f.createParenthesizedType(
     f.createConditionalTypeNode(
-      f.createTupleTypeNode([type]),
-      f.createTupleTypeNode([f.createKeywordTypeNode(kind)]),
-      f.createKeywordTypeNode(kind),
-      otherwise
+      f.createLiteralTypeNode(f.createNumericLiteral(0)),
+      f.createIntersectionTypeNode([
+        f.createLiteralTypeNode(f.createNumericLiteral(1)),
+        f.createParenthesizedType(union(some)!),
+      ]),
+      keyword(AnyKeyword),
+      type
     )
   );
 }
 
-function ofBinary(
-  f: ts.NodeFactory,
-  op: ts.SyntaxKind,
-  typeOfLeft: () => ts.TypeNode | undefined,
-  typeOfRight: () => ts.TypeNode | undefined,
-  union: (parts: ReadonlyArray<ts.TypeNode | undefined>) => ts.TypeNode | undefined
-): ts.TypeNode | undefined {
-  if (op >= ts.SyntaxKind.LessThanToken && op <= ts.SyntaxKind.ExclamationEqualsEqualsToken) {
-    return f.createKeywordTypeNode(ts.SyntaxKind.BooleanKeyword);
-  }
-  if (op === ts.SyntaxKind.InstanceOfKeyword || op === ts.SyntaxKind.InKeyword) {
-    return f.createKeywordTypeNode(ts.SyntaxKind.BooleanKeyword);
-  }
-  if (op === ts.SyntaxKind.QuestionQuestionToken) {
-    const left = typeOfLeft();
-    return union([left && f.createTypeReferenceNode("NonNullable", [left]), typeOfRight()]);
-  }
-  if (!isArithmetic(op)) return undefined;
-  const left = typeOfLeft();
-  const right = typeOfRight();
-  if (!left || !right) return undefined;
-  if (op !== ts.SyntaxKind.PlusToken) return numeric(f, left);
-  const string = ts.SyntaxKind.StringKeyword;
-  const isPlain = (t: ts.TypeNode): boolean =>
-    t.kind === ts.SyntaxKind.NumberKeyword || t.kind === ts.SyntaxKind.BigIntKeyword;
-  if (left.kind === string || right.kind === string) return f.createKeywordTypeNode(string);
-  const number = isPlain(left) ? left : isPlain(right) ? right : numeric(f, left);
-  const unlessRight = isPlain(right) ? number : ifExtends(f, right, string, number);
-  return isPlain(left) ? unlessRight : ifExtends(f, left, string, unlessRight);
+function withoutParentheses(e: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(e) && !assertedType(e)) e = e.expression;
+  return e;
 }
 
 function ofObjectLiteral(
@@ -427,27 +477,30 @@ function ofObjectLiteral(
   recur: Recur
 ): ts.TypeNode | undefined {
   const f = ctx.factory;
-  // A part whose type can't be written doesn't cost the others theirs.
-  const any = f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
+  // A part whose type can't be written has the source's own, `any` where that
+  // is wrong, and doesn't cost the others theirs.
+  const fallback = (part: ts.Expression | undefined): ts.TypeNode =>
+    (part && isProgramNode(part) && !hasRewrittenOperator(ctx, part)
+      ? writtenType(ctx, part, part)
+      : undefined) ?? f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
   const members: ts.TypeElement[] = [];
   for (const [i, p] of e.properties.entries()) {
     let value: ts.TypeNode | undefined;
+    let from: ts.Expression | undefined;
     if (ts.isShorthandPropertyAssignment(p)) {
       value =
         isProgramNode(p) && isTypedAsWritten(ctx, p)
           ? writtenType(ctx, p.name, p)
           : f.createTypeQueryNode(f.createIdentifier(p.name.text));
     } else if (ts.isPropertyAssignment(p)) {
-      const from = source && ts.isObjectLiteralExpression(source) && source.properties[i];
-      value = recur(
-        p.initializer,
-        from && ts.isPropertyAssignment(from) ? from.initializer : undefined
-      );
+      const written = source && ts.isObjectLiteralExpression(source) && source.properties[i];
+      from = written && ts.isPropertyAssignment(written) ? written.initializer : undefined;
+      value = recur(p.initializer, from);
     }
     const name = p.name;
     if (!name || !(ts.isIdentifier(name) || ts.isStringLiteral(name))) return undefined;
     members.push(
-      f.createPropertySignature(undefined, cloneNodeDeep(name), undefined, value ?? any)
+      f.createPropertySignature(undefined, cloneNodeDeep(name), undefined, value ?? fallback(from))
     );
   }
   return f.createTypeLiteralNode(members);
