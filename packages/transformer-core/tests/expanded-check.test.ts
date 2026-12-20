@@ -274,6 +274,23 @@ describe("checkExpandedProgram: policy 4, directives as written", () => {
   });
 });
 
+describe("checkExpandedProgram: policy 4, a directive the printer moved", () => {
+  // The printer kept the comment but put the `else` on its own line, so in
+  // B the directive sits over the wrong line.
+  const a = "declare let v: string;\nif (v) v = 'x';\n// @ts-expect-error\nelse v = 1;\n";
+  const b = "declare let v: string;\nif (v)\n    v = 'x';\n// @ts-expect-error\nelse\n    v = 1;\n";
+
+  it("is applied where it was written, not where B has it", () => {
+    const { reported, dropped } = run({
+      a,
+      b,
+      pairs: same(b, a, "declare", "v:", "if", "v)", "v = 'x'", "// @ts", "else", "v = 1", "1;"),
+    });
+    expect(reported).toEqual([]);
+    expect(dropped).toEqual(["directive:TS2322@v"]);
+  });
+});
+
 describe("checkExpandedProgram: policy 5, unused bindings", () => {
   const a = DECL + "const keep = 1;\nexport const v = mac(keep);\n";
   const b = DECL + "const keep = 1;\nexport const v = 42;\n";

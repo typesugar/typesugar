@@ -22,8 +22,9 @@
  * 3. Cascades: a diagnostic only in generated code of an invocation that
  *    reported a macro error is dropped (listed in `dropped`).
  * 4. Directives: `@ts-expect-error`/`@ts-ignore` apply to the text as
- *    written, after mapping, in files whose printed text no longer carries
- *    them; TS2578 is computed on the text as written.
+ *    written, after mapping, in every expanded file (B's own copies are
+ *    cleared: the printer can move them off the line they cover); TS2578
+ *    is computed on the text as written.
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
  *    source as written references (resolved through A's checker).
  * 6. Syntax errors come from A; a file with one gets no B diagnostics.
@@ -274,7 +275,15 @@ export function checkExpandedProgram(
       }
       const old = reuse.getSourceFile(fileName);
       if (old && old.text === text) return old;
-      return ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+      const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+      // Policy 4: the printer keeps a directive comment but not always on
+      // the line above the code it was written over, so B would apply it to
+      // the wrong line. B's own directives are cleared (a SourceFile made
+      // here, never one A owns) and policy 4 applies them as written.
+      if (mapPositions && lookup(fileName) !== undefined && commentDirectives(sf)) {
+        (sf as unknown as { commentDirectives?: unknown }).commentDirectives = undefined;
+      }
+      return sf;
     },
   });
   const B = ts.createProgram(
