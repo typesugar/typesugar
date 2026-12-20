@@ -252,21 +252,29 @@ export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckE
     return text === undefined ? undefined : serve(fileName, text);
   };
   const reuse = params.reuse ?? A;
-  const host: ts.CompilerHost = {
-    ...base,
-    fileExists: (f) => lookup(f) !== undefined || base.fileExists(f),
+  // Inherits the rest of `base` (a class instance's methods too, which a
+  // spread would lose).
+  const host: ts.CompilerHost = Object.create(base);
+  Object.assign(host, {
+    fileExists: (f: string) => lookup(f) !== undefined || base.fileExists(f),
     readFile,
-    getSourceFile: (fileName, languageVersionOrOptions, onError) => {
+    getSourceFile: (
+      fileName: string,
+      languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
+      onError?: (message: string) => void,
+      shouldCreate?: boolean
+    ): ts.SourceFile | undefined => {
       const text = readFile(fileName);
       if (text === undefined) {
-        onError?.(`Cannot read file '${fileName}'.`);
-        return undefined;
+        // A host that makes SourceFiles it can't read as text (an in-memory
+        // host's empty lib files).
+        return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
       }
       const old = reuse.getSourceFile(fileName);
       if (old && old.text === text) return old;
       return ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
     },
-  };
+  });
   const B = ts.createProgram(
     params.rootNames ?? A.getRootFileNames(),
     { ...(params.options ?? A.getCompilerOptions()), noEmit: true },
@@ -319,7 +327,8 @@ export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckE
   }
 
   if (!mapPositions) {
-    const out = collapseDuplicates([...aSyntax, ...raw], dropped);
+    // B's own diagnostics in the expanded text (strictOutput), nothing of A's.
+    const out = collapseDuplicates(raw, dropped);
     return { program: B, diagnostics: out, generated, dropped };
   }
 
@@ -455,7 +464,9 @@ export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckE
     const targetIsWritten = entry.mapsTo === "written";
     const targetText = targetIsWritten ? (writtenOf(k).text?.text ?? aFile.text) : aFile.text;
     const fm = fileMapOf(k, targetText);
-    const placed = placeInSource(d, fm, targetIsWritten ? [] : originSpans(k), targetText);
+    const placed = targetIsWritten
+      ? placeInSource(d, fm, [], targetText)
+      : placeInSource(d, fm, originSpans(k), targetText, aFile);
 
     let aDiag: ts.Diagnostic;
     let result: ts.Diagnostic;
@@ -601,7 +612,9 @@ function placeInSource(
   d: ts.Diagnostic,
   fm: FileMap | null,
   origins: readonly OriginSpan[],
-  targetText: string
+  targetText: string,
+  /** The map's target as a SourceFile, when the caller has one. */
+  targetFile?: ts.SourceFile
 ): Placed {
   const bFile = d.file!;
   const start = d.start!;
@@ -634,31 +647,89 @@ function placeInSource(
     return { start: Math.min(start, targetText.length), length, generated: true, snippet: snippet() };
   }
 
-  // A source token from the invocation inside the span: the user's own code.
-  for (let i = lowerBound(fm.generated, start); i < fm.generated.length; i++) {
-    if (fm.generated[i] >= start + length) break;
-    const src = fm.original[i];
-    if (!inInvocation(src)) continue;
+  // A mapping is a token only where the expanded text has one: the map's
+  // line-start entries (column 0 of a line, usually indentation) are not.
+  const isToken = (i: number): boolean => {
+    const ch = bFile.text.charAt(fm.generated[i]);
+    return ch !== "" && !/\s/.test(ch);
+  };
+  const lengthAt = (i: number, src: number): number => {
     const spanText = bFile.text.slice(start, start + (d.length ?? 0));
-    let len = d.length ?? 0;
-    if (fm.generated[i] !== start || targetText.slice(src, src + spanText.length) !== spanText) {
-      len = tokenLength(targetText, src);
+    if (fm.generated[i] === start && targetText.slice(src, src + spanText.length) === spanText) {
+      return d.length ?? 0;
     }
-    return { start: src, length: len, generated: false, origin };
+    return tokenLength(targetText, src);
+  };
+
+  // Its own start is a source token (the usual case: the expansion reuses
+  // the user's node).
+  const at = lowerBound(fm.generated, start);
+  if (at < fm.generated.length && fm.generated[at] === start && isToken(at)) {
+    const src = fm.original[at];
+    if (inInvocation(src)) return { start: src, length: lengthAt(at, src), generated: false, origin };
   }
 
-  // A span with no token of its own in the map (a keyword: `return`, a
-  // `string` return type): the line's last mapped token at or before it,
-  // the same distance on, when the source has the same text there. Not a
-  // span the macro generated, unless the invocation is somewhere else.
-  const lineStart = start - bFile.getLineAndCharacterOfPosition(start).character;
-  const j = lowerBound(fm.generated, start + 1) - 1;
-  if (j >= 0 && fm.generated[j] >= lineStart && d.length) {
-    const src = fm.original[j] + (start - fm.generated[j]);
-    const spanText = bFile.text.slice(start, start + d.length);
-    if (inInvocation(src) && targetText.slice(src, src + spanText.length) === spanText) {
-      return { start: src, length: d.length, generated: false, origin };
+  /**
+   * A position with no token of its own in the map (a keyword, `return` or
+   * a `string` return type; a `{`): the line's last mapped token before it,
+   * the same distance on, when the source has the same text there (up to
+   * the end of the line, at most `len`).
+   */
+  const sameTextOnLine = (pos: number, len: number): number | undefined => {
+    const lineStart = pos - bFile.getLineAndCharacterOfPosition(pos).character;
+    const j = lowerBound(fm.generated, pos + 1) - 1;
+    if (j < 0 || fm.generated[j] < lineStart || !isToken(j)) return undefined;
+    const src = fm.original[j] + (pos - fm.generated[j]);
+    const firstLine = bFile.text.slice(pos, pos + Math.max(len, 1)).split("\n")[0];
+    if (firstLine.length === 0 || !inInvocation(src)) return undefined;
+    return targetText.slice(src, src + firstLine.length) === firstLine ? src : undefined;
+  };
+  {
+    const src = sameTextOnLine(start, length);
+    if (src !== undefined) {
+      const whole = bFile.text.slice(start, start + (d.length ?? 0));
+      const len =
+        targetText.slice(src, src + whole.length) === whole
+          ? (d.length ?? 0)
+          : tokenLength(targetText, src);
+      return { start: src, length: len, generated: false, origin };
     }
+  }
+
+  // The node that starts there is one the expansion kept (re-wrapped, so
+  // its first character moved: `= {` printed as `= ({`): the source node of
+  // the same kind around its first token.
+  if (targetFile) {
+    const bNode = nodesAt(bFile, start)
+      .reverse()
+      .find((n) => n.getStart(bFile) === start && !isStatementList(n));
+    if (bNode) {
+      for (let i = at; i < fm.generated.length && fm.generated[i] < bNode.end; i++) {
+        if (!isToken(i) || !inInvocation(fm.original[i])) continue;
+        const same = nodesAt(targetFile, fm.original[i])
+          .reverse()
+          .find((n) => n.kind === bNode.kind);
+        const src = same?.getStart(targetFile);
+        if (same && src !== undefined && inInvocation(src) && src <= fm.original[i]) {
+          return {
+            start: src,
+            length: Math.min(d.length ?? 0, same.end - src) || tokenLength(targetText, src),
+            generated: false,
+            origin,
+          };
+        }
+        break;
+      }
+    }
+  }
+
+  // A source token from the invocation inside the span: the user's own code.
+  for (let i = at; i < fm.generated.length; i++) {
+    if (fm.generated[i] >= start + length) break;
+    if (!isToken(i)) continue;
+    const src = fm.original[i];
+    if (!inInvocation(src)) continue;
+    return { start: src, length: lengthAt(i, src), generated: false, origin };
   }
 
   // A rebuilt statement's `return` keyword: the user's returned value.
@@ -674,9 +745,21 @@ function placeInSource(
     const n = nodes[k];
     if (isStatementList(n)) continue;
     const ns = n.getStart(bFile);
+    // The node's own start, where the source has it (the old placement:
+    // an `@impl` instance's `satisfies` error at its initializer's `{`).
+    const own = sameTextOnLine(ns, n.end - ns);
+    if (own !== undefined) {
+      return {
+        start: own,
+        length: tokenLength(targetText, own),
+        generated: true,
+        origin,
+        snippet: snippet(),
+      };
+    }
     for (let i = lowerBound(fm.generated, ns); i < fm.generated.length; i++) {
       if (fm.generated[i] >= n.end) break;
-      if (!inInvocation(fm.original[i])) continue;
+      if (!isToken(i) || !inInvocation(fm.original[i])) continue;
       const src = fm.original[i];
       return {
         start: src,
@@ -700,7 +783,8 @@ function placeInSource(
   }
   // Untagged and nothing around it came from the source: the last source
   // token before it, on any line (never offset 0 when there is one).
-  const i = lowerBound(fm.generated, start + 1) - 1;
+  let i = lowerBound(fm.generated, start + 1) - 1;
+  while (i >= 0 && !isToken(i)) i--;
   const src = i >= 0 ? fm.original[i] : 0;
   return { start: src, length: tokenLength(targetText, src), generated: true, snippet: snippet() };
 }

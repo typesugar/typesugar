@@ -1,0 +1,377 @@
+/**
+ * PEP-060 item 3 W1: the expanded-program check's policy, one rule at a time.
+ *
+ * Each test builds program A over a small source file and hands the checker
+ * an "expansion" written by hand: the expanded text, a source map from it
+ * back to A's text (token offsets), and the macro output spans
+ * (origin-tags.ts) the transformer would record. That pins the policy
+ * independently of any one macro; the CLI tests run it end to end.
+ */
+
+import { describe, it, expect } from "vitest";
+import * as ts from "typescript";
+import type { RawSourceMap } from "@typesugar/core";
+import {
+  checkExpandedProgram,
+  type CheckExpandedProgramParams,
+  type ExpandedCheckFile,
+} from "../src/expanded-check.js";
+import type { OriginSpan } from "../src/origin-tags.js";
+
+const FILE = "/p/a.ts";
+const OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  strict: true,
+  skipLibCheck: true,
+  types: [],
+};
+
+const VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function vlq(value: number): string {
+  let v = value < 0 ? (-value << 1) | 1 : value << 1;
+  let out = "";
+  do {
+    let digit = v & 31;
+    v >>>= 5;
+    if (v > 0) digit |= 32;
+    out += VLQ[digit];
+  } while (v > 0);
+  return out;
+}
+
+function lineCol(text: string, pos: number): [number, number] {
+  const before = text.slice(0, pos);
+  const line = before.split("\n").length - 1;
+  return [line, pos - (before.lastIndexOf("\n") + 1)];
+}
+
+/** A source map from `pairs` of (offset in `gen`, offset in `orig`). */
+function sourceMap(gen: string, orig: string, pairs: Array<[number, number]>): RawSourceMap {
+  const sorted = [...pairs].sort((a, b) => a[0] - b[0]);
+  let mappings = "";
+  let line = 0;
+  let prevCol = 0;
+  let prevOrigLine = 0;
+  let prevOrigCol = 0;
+  for (const [g, o] of sorted) {
+    const [gl, gc] = lineCol(gen, g);
+    const [ol, oc] = lineCol(orig, o);
+    while (line < gl) {
+      mappings += ";";
+      line++;
+      prevCol = 0;
+    }
+    if (mappings.length > 0 && !mappings.endsWith(";")) mappings += ",";
+    mappings += vlq(gc - prevCol) + vlq(0) + vlq(ol - prevOrigLine) + vlq(oc - prevOrigCol);
+    prevCol = gc;
+    prevOrigLine = ol;
+    prevOrigCol = oc;
+  }
+  return { version: 3, sources: [FILE], names: [], mappings, file: FILE } as RawSourceMap;
+}
+
+/** Each occurrence of `token` in `gen` (in order) mapped to the same occurrence in `orig`. */
+function same(gen: string, orig: string, ...tokens: string[]): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const t of tokens) {
+    let g = gen.indexOf(t);
+    let o = orig.indexOf(t);
+    while (g >= 0 && o >= 0) {
+      out.push([g, o]);
+      g = gen.indexOf(t, g + t.length);
+      o = orig.indexOf(t, o + t.length);
+    }
+  }
+  return out;
+}
+
+function hostFor(files: Record<string, string>): ts.CompilerHost {
+  const host = ts.createCompilerHost(OPTIONS);
+  const readFile = host.readFile.bind(host);
+  const fileExists = host.fileExists.bind(host);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.readFile = (f) => files[f] ?? readFile(f);
+  host.fileExists = (f) => f in files || fileExists(f);
+  host.getSourceFile = (f, v, onError, create) =>
+    f in files ? ts.createSourceFile(f, files[f], v, true) : getSourceFile(f, v, onError, create);
+  return host;
+}
+
+interface Run {
+  a: string;
+  b: string;
+  pairs: Array<[number, number]>;
+  origins?: OriginSpan[];
+  options?: ts.CompilerOptions;
+  extra?: Partial<CheckExpandedProgramParams>;
+}
+
+function run(r: Run) {
+  const options = { ...OPTIONS, ...r.options };
+  const host = hostFor({ [FILE]: r.a });
+  const program = ts.createProgram([FILE], options, host);
+  const entry: ExpandedCheckFile = {
+    text: r.b,
+    map: () => sourceMap(r.b, r.a, r.pairs),
+    origins: () => r.origins ?? [],
+  };
+  const result = checkExpandedProgram({
+    program,
+    host,
+    options,
+    expanded: new Map([[FILE, entry]]),
+    ...r.extra,
+  });
+  const at = (d: ts.Diagnostic) =>
+    `TS${d.code}@${d.file && d.start !== undefined ? d.file.text.slice(d.start, d.start + (d.length ?? 0)) : "-"}`;
+  return {
+    result,
+    reported: result.diagnostics.map(at),
+    dropped: result.dropped.map((x) => `${x.reason}:${at(x.diagnostic)}`),
+    program,
+  };
+}
+
+/** The origin span of `invocation` in `a`, whose output is `output` in `b`. */
+function origin(a: string, invocation: string, b: string, output: string): OriginSpan {
+  const start = a.indexOf(invocation);
+  const genStart = b.indexOf(output);
+  expect(start, invocation).toBeGreaterThanOrEqual(0);
+  expect(genStart, output).toBeGreaterThanOrEqual(0);
+  return {
+    start,
+    end: start + invocation.length,
+    macro: "mac",
+    genStart,
+    genEnd: genStart + output.length,
+  };
+}
+
+const DECL = "declare function mac(n: unknown): number;\n";
+
+describe("checkExpandedProgram: policy 2, generated code", () => {
+  const a = DECL + "export const v = mac(1);\n";
+  const out = '(() => { const q: number = "gen"; return 0; })()';
+  const b = DECL + `export const v = ${out};\n`;
+
+  it("an error only in a macro's output is reported at the invocation, as generated", () => {
+    const { result, reported } = run({
+      a,
+      b,
+      pairs: same(b, a, "mac", "n:", "v ="),
+      origins: [origin(a, "mac(1)", b, out)],
+    });
+    expect(reported).toEqual(["TS2322@mac"]);
+    const [d] = result.diagnostics;
+    expect(result.generated.has(d)).toBe(true);
+    // The expanded snippet comes with it.
+    expect(ts.flattenDiagnosticMessageText(d.relatedInformation![0].messageText, "")).toMatch(
+      /In the expansion of 'mac'/
+    );
+  });
+
+  it("an error on the user's own token inside the call is placed at that token", () => {
+    const a2 = DECL + "declare const u: { name: string };\nexport const v = mac(u.zzz);\n";
+    const b2 =
+      DECL +
+      "declare const u: { name: string };\nexport const v = wrap(u.zzz);\ndeclare function wrap(x: unknown): number;\n";
+    const { result, reported } = run({
+      a: a2,
+      b: b2,
+      pairs: same(b2, a2, "u.", "zzz", "v ="),
+      origins: [origin(a2, "mac(u.zzz)", b2, "wrap(u.zzz)")],
+    });
+    expect(reported).toEqual(["TS2339@zzz"]);
+    expect(result.generated.size).toBe(0);
+  });
+
+  it("a token a macro copied from outside the invocation counts as generated (placed at the call)", () => {
+    const a3 = "function orig(n: number) { return n; }\nexport const r = orig(2);\n";
+    const copy = "const __copy = (n: number) => n.nope;";
+    const b3 = `function orig(n: number) { return n; }\n${copy}\nexport const r = __copy(2);\n`;
+    // The copy's `n`s map to the original declaration's.
+    const nInA = a3.indexOf("n:");
+    const pairs: Array<[number, number]> = [
+      ...same(b3, a3, "orig(n", "return n", "r ="),
+      [b3.indexOf("(n:") + 1, nInA],
+      [b3.indexOf("=> n") + 3, nInA],
+      [b3.indexOf("__copy(2)") + 7, a3.indexOf("orig(2)") + 5],
+    ];
+    const { result, reported } = run({
+      a: a3,
+      b: b3,
+      pairs,
+      origins: [origin(a3, "orig(2)", b3, copy), origin(a3, "orig(2)", b3, "__copy(2)")],
+    });
+    expect(reported).toEqual(["TS2339@orig"]);
+    expect(result.generated.size).toBe(1);
+  });
+});
+
+describe("checkExpandedProgram: policy 3, cascades", () => {
+  const a = DECL + "declare const u: { name: string };\nexport const v = mac(u.zzz);\n";
+  const out = '(() => { const q: number = "gen"; return u.zzz.length; })()';
+  const b = DECL + `declare const u: { name: string };\nexport const v = ${out};\n`;
+  const macroError = (program: ts.Program): ts.Diagnostic => {
+    const sf = program.getSourceFile(FILE)!;
+    return {
+      category: ts.DiagnosticCategory.Error,
+      code: 9999,
+      file: sf,
+      start: a.indexOf("mac(u.zzz)"),
+      length: 3,
+      messageText: "mac failed",
+    };
+  };
+
+  it("drops a generated error inside a call that reported its own, keeps the user's", () => {
+    const host = hostFor({ [FILE]: a });
+    const program = ts.createProgram([FILE], OPTIONS, host);
+    const result = checkExpandedProgram({
+      program,
+      host,
+      options: OPTIONS,
+      expanded: new Map([
+        [
+          FILE,
+          {
+            text: b,
+            map: () => sourceMap(b, a, same(b, a, "mac", "n:", "u:", "u.", "zzz", "v =")),
+            origins: () => [origin(a, "mac(u.zzz)", b, out)],
+          },
+        ],
+      ]),
+      macroDiagnostics: [macroError(program)],
+    });
+    const codes = result.diagnostics.map((d) => d.code).sort();
+    // The macro's error, and the user's misspelt `zzz` (on their own token).
+    expect(codes).toEqual([2339, 9999]);
+    expect(result.dropped.map((x) => `${x.reason}:${x.diagnostic.code}`)).toEqual(["cascade:2322"]);
+  });
+});
+
+describe("checkExpandedProgram: policy 4, directives as written", () => {
+  const a =
+    "// @ts-expect-error\nexport const a: string = 1;\n// @ts-expect-error\nexport const b: string = 'ok';\n";
+  // The expansion left the directives out of the printed text.
+  const b = "export const a: string = 1;\nexport const b: string = 'ok';\n";
+
+  it("applies them after mapping, and reports the unused one on the text as written", () => {
+    const { result, reported, dropped } = run({
+      a,
+      b,
+      pairs: same(b, a, "a:", "1;", "b:", "'ok'"),
+    });
+    expect(dropped).toEqual(["directive:TS2322@a"]);
+    expect(reported).toEqual(["TS2578@// @ts-expect-error"]);
+    // The second directive, the one over the line with no error.
+    expect(result.diagnostics[0].start).toBe(a.lastIndexOf("// @ts-expect-error"));
+  });
+});
+
+describe("checkExpandedProgram: policy 5, unused bindings", () => {
+  const a = DECL + "const keep = 1;\nexport const v = mac(keep);\n";
+  const b = DECL + "const keep = 1;\nexport const v = 42;\n";
+
+  it("drops B's unused-binding error for a binding the source as written uses", () => {
+    const { reported, dropped } = run({
+      a,
+      b,
+      pairs: same(b, a, "mac", "keep =", "v ="),
+      origins: [origin(a, "mac(keep)", b, "42")],
+      options: { noUnusedLocals: true },
+    });
+    expect(reported).toEqual([]);
+    expect(dropped).toEqual(["unused-binding-used-as-written:TS6133@keep"]);
+  });
+});
+
+describe("checkExpandedProgram: policy 6, syntax errors", () => {
+  it("a file with a syntax error in A gets A's error and none of B's", () => {
+    const a = "export const x: string = 1;\nexport const y = (;\n";
+    const b = "export const x: string = 1;\nexport const y = 0;\n";
+    const { reported, dropped } = run({ a, b, pairs: same(b, a, "x:", "1;", "y =") });
+    expect(reported).toEqual(["TS1109@;"]);
+    expect(dropped).toEqual(["syntax-error-in-file:TS2322@x"]);
+  });
+});
+
+describe("checkExpandedProgram: policy 7, duplicates", () => {
+  it("two B errors at the same mapped place are one", () => {
+    const a =
+      "declare const u: { name: string };\nexport const z = twice(u.zzz);\ndeclare function twice(x: unknown): unknown;\n";
+    const b =
+      "declare const u: { name: string };\nexport const z = [u.zzz, u.zzz];\ndeclare function twice(x: unknown): unknown;\n";
+    const zzz = a.indexOf("zzz");
+    const pairs: Array<[number, number]> = [
+      ...same(b, a, "u:", "z =", "twice(x"),
+      [b.indexOf("zzz"), zzz],
+      [b.lastIndexOf("zzz"), zzz],
+    ];
+    const { reported, dropped } = run({ a, b, pairs });
+    expect(reported).toEqual(["TS2339@zzz"]);
+    expect(dropped).toEqual(["duplicate:TS2339@zzz"]);
+  });
+});
+
+describe("checkExpandedProgram: policy 8, discarded code", () => {
+  it("reports A's errors in an argument the macro dropped, through the filter", () => {
+    const a = DECL + "declare const u: { name: string };\nexport const v = mac(u.zzz);\n";
+    const b = DECL + "declare const u: { name: string };\nexport const v = 42;\n";
+    const filtered: number[] = [];
+    const { reported } = run({
+      a,
+      b,
+      pairs: same(b, a, "mac", "n:", "u:", "v ="),
+      origins: [origin(a, "mac(u.zzz)", b, "42")],
+      extra: {
+        filterDiscarded: (ds) => {
+          filtered.push(...ds.map((d) => d.code));
+          return ds;
+        },
+      },
+    });
+    expect(reported).toEqual(["TS2339@zzz"]);
+    expect(filtered).toEqual([2339]);
+  });
+
+  it("is off when the caller reports all of A itself", () => {
+    const a = DECL + "declare const u: { name: string };\nexport const v = mac(u.zzz);\n";
+    const b = DECL + "declare const u: { name: string };\nexport const v = 42;\n";
+    const { reported } = run({
+      a,
+      b,
+      pairs: same(b, a, "mac", "n:", "u:", "v ="),
+      origins: [origin(a, "mac(u.zzz)", b, "42")],
+      extra: { checkDiscarded: false },
+    });
+    expect(reported).toEqual([]);
+  });
+});
+
+describe("checkExpandedProgram: policy 1, one map through the preprocessing layers", () => {
+  it("an error in a file the macros left alone lands where it was written", () => {
+    // A's text has a line the preprocessor added (as the HKT rewrite adds
+    // an import); the text as written doesn't.
+    const prefix = "type __Added = 1;\n";
+    const written = "export const s: string = 1;\n";
+    const a = prefix + written;
+    const host = hostFor({ [FILE]: a });
+    const program = ts.createProgram([FILE], OPTIONS, host);
+    const result = checkExpandedProgram({
+      program,
+      host,
+      options: OPTIONS,
+      expanded: new Map(),
+      written: () => ({
+        text: written,
+        layers: [{ toOriginal: (p) => (p >= prefix.length ? p - prefix.length : null) }],
+      }),
+    });
+    expect(result.diagnostics.map((d) => d.code)).toEqual([2322]);
+    const [d] = result.diagnostics;
+    expect(d.file!.text).toBe(written);
+    expect(d.file!.getLineAndCharacterOfPosition(d.start!)).toEqual({ line: 0, character: 13 });
+  });
+});

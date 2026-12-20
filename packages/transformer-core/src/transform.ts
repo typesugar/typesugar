@@ -11,6 +11,7 @@
  */
 
 import * as ts from "typescript";
+import { checkExpandedProgram } from "./expanded-check.js";
 import { MacroTransformer } from "./transformer.js";
 import {
   createPositionMapper,
@@ -317,7 +318,7 @@ export function transformCode(
     };
 
     if (options.strictOutput && changed) {
-      const outputDiags = typecheckOutputCode(transformedCode, fileName, compilerOptions);
+      const outputDiags = typecheckOutputCode(transformedCode, fileName, compilerOptions, program);
       if (outputDiags.length > 0) {
         coreResult.diagnostics = [...coreResult.diagnostics, ...outputDiags];
       }
@@ -546,11 +547,16 @@ function createUnchangedResult(
 /**
  * Typecheck a transformed output string to verify it's valid TypeScript.
  * Browser-compatible: uses an in-memory host with no filesystem access.
+ *
+ * The expanded-program check (expanded-check.ts) over this one file, served
+ * in the runtime view of `@opaque` types; diagnostics stay in the expanded
+ * text (`mapPositions: false`), as `strictOutput` has always reported them.
  */
 function typecheckOutputCode(
   outputCode: string,
   fileName: string,
-  baseCompilerOptions: ts.CompilerOptions
+  baseCompilerOptions: ts.CompilerOptions,
+  program: ts.Program
 ): TransformDiagnostic[] {
   const checkOptions: ts.CompilerOptions = {
     ...baseCompilerOptions,
@@ -558,19 +564,17 @@ function typecheckOutputCode(
     skipLibCheck: true,
   };
 
-  // Expanded code is written against the runtime view of @opaque types.
-  const host = createInMemoryCompilerHost(
-    opaqueTypesAsUnderlying(fileName, outputCode),
-    fileName,
-    checkOptions
-  );
-  const program = ts.createProgram([fileName], checkOptions, host);
-  const sourceFile = program.getSourceFile(fileName);
-  if (!sourceFile) return [];
-
-  const syntactic = program.getSyntacticDiagnostics(sourceFile);
-  const semantic = program.getSemanticDiagnostics(sourceFile);
-  const allDiags = [...syntactic, ...semantic];
+  const host = createInMemoryCompilerHost(outputCode, fileName, checkOptions);
+  const { diagnostics: allDiags } = checkExpandedProgram({
+    program,
+    host,
+    rootNames: [fileName],
+    options: checkOptions,
+    expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
+    serve: opaqueTypesAsUnderlying,
+    files: new Set([fileName]),
+    mapPositions: false,
+  });
 
   return allDiags.map((d) => {
     const msgText = typeof d.messageText === "string" ? d.messageText : d.messageText.messageText;
