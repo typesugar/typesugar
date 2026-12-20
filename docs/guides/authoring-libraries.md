@@ -135,7 +135,9 @@ src/macros.ts   →  the `./macros` entry: regexMacro/htmlMacro/fmtMacro/rawMacr
 
 If your library has a lazy `pipe(data, ...steps)`, its `./macros` entry can declare the steps
 with `defineLazyPipe` from `@typesugar/fusion/macros`, and typesugar compiles each `pipe` call
-in your users' code (and your own) into one loop with your `pipe`'s semantics. See
+in your users' code (and your own) into one loop with your `pipe`'s semantics. Each step must
+also be callable data-first, `map(data, f)`, with the behaviour of `map(f)(data)` (remeda's
+`purry`): the compiled code uses that form where it runs a step on a whole array. See
 [Compiling a library's `pipe`](./fusion.md#compiling-a-librarys-pipe).
 
 For a library that publishes only `dist/` today, this `exports` and `files` shape passes

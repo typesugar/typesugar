@@ -158,7 +158,8 @@ export function sum(p: Point): number {
     });
     expect(r.errors).toEqual([]);
     expect(r.code["main.ts"]).toMatch(
-      /switch \(true\) \{\s*case true: \{\s*const x = p\.x;\s*const y = p\.y;/
+      // The one case covers the type, so it is the default (PEP-060 item 3: TypeScript sees the switch end).
+      /switch \(true\) \{\s*default: \{\s*const x = p\.x;\s*const y = p\.y;/
     );
     expect((r.exports.sum as Fn)({ x: 4, y: 5 } as never)).toBe(9);
   });

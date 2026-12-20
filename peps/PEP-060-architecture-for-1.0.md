@@ -357,6 +357,38 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        model. Its README lists the four missing (ExtensionImport, JSDocDeriveImport,
        MacroDecorator, DerivedDeclarationReference) and the suites still to move.
 
+     _Macro fixes after W0._ The macros behind the errors above were fixed, each with a test
+     that type-checks the expansion under `strict`. B's raw errors before and after:
+
+     | Project             | Before | After | Fix                                                                                                |
+     | ------------------- | ------ | ----- | -------------------------------------------------------------------------------------------------- |
+     | remeda/experiments  | 2      | 0     | compiled `pipe`: each callback's const declared with the type its step gives it                    |
+     | remeda/stage-1      | 71     | 0     | as above, and `fused()`: typed `reduce` accumulator, labels only where used, no extra arguments    |
+     | remeda/stage-2      | 71     | 1     | as above; steps run whole are called data-first; the item-by-item branch reads an un-narrowed name |
+     | neverthrow/consumer | 3      | 1     | `match: switch`: a covering last case is written `default:`                                        |
+     | turf/turf-meta      | 6      | 6     | none: policy 4, for W1                                                                             |
+
+     remeda `stage-2`'s remaining error is the `toReversed` one, which A reports too: B now
+     sees it, so it was never policy 8's case. The plain step `(xs) => xs.toReversed()` had
+     lost its contextual type, so `xs` was `any` in B. The compiled code still matches remeda's
+     `pipe` (the fork's 18 behaviour checks, its runtime and property suites).
+
+     The fixes also keep A's errors in B: a callback stays checked against its step, and a
+     compiled `pipe` call is left as written when its step can't type a callback (failed
+     overloads), when a step has type arguments, or when a callback's type names a type
+     declared inside another callback.
+
+     Known macro bugs left (W1 reports them):
+     - **`match: switch` with nested extractors before a binding last case** (neverthrow
+       `nestedSwitch`, TS2366). `case Ok(Ok(v))` compiles to an `&&` chain of `in`
+       tests whose failure doesn't narrow `r`, so the last case can't become `default:` (its
+       `r.error` read wouldn't type-check). The fix is a decision tree for the switch form,
+       as the fluent form has.
+     - **Turf's 7** are the printer reflowing statements (`else previousValue = …` printed on
+       a new line), so a directive no longer precedes its line. No printer change can keep
+       every directive in place; policy 4 (directives applied to the source after mapping,
+       left out of B) is W1's.
+
      _Changes for the later waves._ W1's success test adds: every B error on correct user code
      or only in generated code across the corpus and the forks is fixed in its macro or listed
      as a known macro bug. These 153 errors, nearly all remeda fusion, are the main risk for the

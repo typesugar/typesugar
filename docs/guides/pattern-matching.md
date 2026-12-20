@@ -610,8 +610,13 @@ match: switch (opt) {
     skip();
     break;
 }
-// switch (true) { case opt != null: { const v = opt as unknown as number; use(v); break; } case opt == null: skip(); break; }
+// switch (true) { case opt != null: { const v = opt as unknown as number; use(v); break; } default: skip(); break; }
 ```
+
+The cases cover `Option`, so the last one is written `default:`: TypeScript then sees the
+switch as exhaustive too, as it does for a discriminant switch. That happens only where
+TypeScript can narrow the value for the last case's reads: after a case like `Ok(Ok(v))`,
+whose test doesn't narrow, a last case that binds names keeps its test.
 
 fp's `Option` is `@opaque`: to the type checker it is an interface, which `opt != null`
 doesn't narrow, so `Some(v)` asserts `v` to the payload type that the instance's `extract`
