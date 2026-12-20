@@ -601,6 +601,7 @@ const bad = (xs: Cents[]): Box<string[]> => Box(xs.map((x) => x * 2));`,
       "a class with one member typed by a macro keeps the types of its others",
       `${OPS}${MATCH}class Line {
   constructor(readonly unit: Rational, readonly tags: string[], readonly s: S) {}
+  vat = a * b;
   get total() { return this.unit * a; }
   label() { return match(this.s).case({ kind: "x" }).then("x").case({ kind: "y" }).then("y"); }
 }
@@ -608,8 +609,30 @@ interface Page { lines: Line[] }
 const sizes = (l: Line): Box<number[]> => Box(l.tags.map((t) => t.length));
 const firsts = (p: Page): Box<string[]> => Box(p.lines.map((l) => l.tags[0] ?? ""));
 const totals = (p: Page): Box<Rational[]> => Box(p.lines.map((l) => l.total));
+const indexed = (t: Line["total"]): Box<Rational> => Box(t);
+const picked = (l: Pick<Line, "total">): Box<Rational> => Box(l.total);
+const spread = (l: Line): Box<{ vat: Rational; tags: string[] }> => Box({ ...l });
 const bad = (l: Line): Box<string[]> => Box(l.tags.map((t) => t.length));`,
       ["TS2322"],
+    ],
+    [
+      "a member read on a match's value, through the function that returns it",
+      `${MATCH}const label = (s: S) => match(s).case({ kind: "x" }).then("ex").case({ kind: "y" }).then("why");
+const ok: Box<string[]> = Box(label({ kind: "y" }).split("")), ok2: Box<number> = Box(label({ kind: "y" }).length);
+const bad: Box<number> = Box(label({ kind: "y" }).toUpperCase());`,
+      ["TS2322"],
+    ],
+    [
+      "a spread of an instance whose field a macro types has no getter or private member",
+      `${MATCH}const label = (s: S) => match(s).case({ kind: "x" }).then("ex").case({ kind: "y" }).then("why");
+class Item {
+  tag = label({ kind: "y" });
+  constructor(private secret: string) {}
+  get shown() { return this.tag.toUpperCase(); }
+}
+export const copy = (i: Item) => Box({ ...i });
+export const shown: string = copy(new Item("k")).value.shown;`,
+      ["TS2339"],
     ],
     [
       "an operator's result behind ?. and a getter",

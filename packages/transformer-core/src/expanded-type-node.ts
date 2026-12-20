@@ -94,7 +94,7 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     if (n.expression.kind === ts.SyntaxKind.ThisKeyword && isComparedWithUnknown(ctx, n)) {
       return false;
     }
-    if (!isTypedAsWritten(ctx, n.expression)) return false;
+    if (!isTypedAsWritten(ctx, n.expression) && !readsPastMatch(ctx, n)) return false;
     const symbol = checker.getSymbolAtLocation(n);
     if (symbol) return isDeclaredAsTyped(ctx, symbol);
     // `any` from an index signature is the property's own type.
@@ -142,7 +142,8 @@ function isComparedWithUnknown(
  */
 function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
   if (symbol.flags & ts.SymbolFlags.Alias) symbol = ctx.typeChecker.getAliasedSymbol(symbol);
-  let d: ts.Node | undefined = symbol.valueDeclaration;
+  // A mapped type's member (`Pick<Line, "total">`) has its declarations, not a value one.
+  let d: ts.Node | undefined = symbol.valueDeclaration ?? symbol.declarations?.[0];
   while (d && ts.isBindingElement(d)) {
     // `{ total }: Line`: what `total` is in the class.
     const property = propertyTakenBy(ctx, d);
@@ -159,6 +160,8 @@ function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
     return isTypeAsWritten(ctx, d.type);
   } else if (ts.isPropertyAssignment(d)) {
     from = d.initializer;
+  } else if (ts.isExportAssignment(d)) {
+    from = d.expression;
   } else if (ts.isPropertySignature(d)) {
     return !d.type || isTypeAsWritten(ctx, d.type);
   } else if (ts.isParameter(d) && d.initializer) {
@@ -198,8 +201,8 @@ const typesAsWritten = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
  * or a type declared in the program that it names, has a type query on a value
  * with another type there: `type State = typeof init`. A class is followed
  * no further: it has its own type after expansion, and a read of a member
- * whose type differs there (`get total() { return this.price * this.qty; }`)
- * is told by that member's declaration.
+ * whose type differs there (`get total() { return this.price * this.qty; }`),
+ * also as `Line["total"]`, is told by that member's declaration.
  */
 function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
   if (type.getSourceFile()?.isDeclarationFile) return true;
@@ -232,6 +235,15 @@ function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
         if (answers.get(d) === true) continue;
         if (answers.get(d) === false || visit(d)) return true;
       }
+    } else if (ts.isIndexedAccessTypeNode(n)) {
+      // `Line["total"]`: the member's own declaration says.
+      const object = checker.getTypeFromTypeNode(n.objectType);
+      const index = checker.getTypeFromTypeNode(n.indexType);
+      const keys = index.isUnion() ? index.types : [index];
+      const members = keys.every((k) => k.isStringLiteral())
+        ? keys.map((k) => checker.getPropertyOfType(object, (k as ts.StringLiteralType).value))
+        : checker.getPropertiesOfType(object);
+      if (members.some((m) => m && !isDeclaredAsTyped(ctx, m))) return true;
     }
     return ts.forEachChild(n, visit) === true;
   };
@@ -273,6 +285,95 @@ function isMacroChain(ctx: MacroContextImpl, call: ts.Expression): boolean {
     program
   );
   return !!macro && "chainable" in macro && macro.chainable === true;
+}
+
+/**
+ * `label(s).split("")`, where `label` returns a `match(…)`: the source's type
+ * of `label(s)` also has the chain's methods, but `split` is the same member
+ * as on every arm's value, whose types the source's checker has right. Not
+ * for a member that returns `this`, which would carry the chain's methods.
+ */
+function readsPastMatch(ctx: MacroContextImpl, n: ts.PropertyAccessExpression): boolean {
+  const checker = ctx.typeChecker;
+  const symbol = checker.getSymbolAtLocation(n);
+  const declaration = symbol?.declarations?.[0];
+  if (!symbol || !declaration || hasThisType(declaration)) return false;
+  const arms = matchArmsOf(ctx, n.expression);
+  return (
+    arms !== undefined &&
+    arms.length > 0 &&
+    arms.every((arm) => {
+      if (!generatedScopesOf(ctx).at(arm, () => isTypedAsWritten(ctx, arm))) return false;
+      const type = checker.getApparentType(checker.getTypeAtLocation(arm));
+      const member = checker.getPropertyOfType(type, n.name.text);
+      return member?.declarations?.[0] === declaration;
+    })
+  );
+}
+
+function hasThisType(n: ts.Node): boolean {
+  return n.kind === ts.SyntaxKind.ThisType || ts.forEachChild(n, hasThisType) === true;
+}
+
+/**
+ * The values of the arms (`.then(x)`, `.else(x)`) of the `match` chain that `e`
+ * is, or that the function `e` calls returns; none of which reads a name a
+ * pattern binds. Undefined when `e` is no such chain.
+ */
+function matchArmsOf(ctx: MacroContextImpl, e: ts.Expression): ts.Expression[] | undefined {
+  e = withoutParentheses(e);
+  if (!ts.isCallExpression(e)) return undefined;
+  if (isMacroChain(ctx, e)) return armsOfChain(e);
+  const fn = ctx.typeChecker.getResolvedSignature(e)?.declaration;
+  if (!fn || ts.isJSDocSignature(fn) || fn.type) return undefined;
+  const body = (fn as ts.FunctionLikeDeclaration).body;
+  if (!body || !isProgramNode(body)) return undefined;
+  const returned: ts.Expression[] = [];
+  if (ts.isBlock(body)) {
+    const visit = (n: ts.Node): void => {
+      if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+      if (ts.isReturnStatement(n) && n.expression) returned.push(n.expression);
+      else ts.forEachChild(n, visit);
+    };
+    visit(body);
+  } else {
+    returned.push(body);
+  }
+  const arms: ts.Expression[] = [];
+  for (const r of returned) {
+    const chain = withoutParentheses(r);
+    if (!ts.isCallExpression(chain) || !isMacroChain(ctx, chain)) return undefined;
+    const of = armsOfChain(chain);
+    if (!of) return undefined;
+    arms.push(...of);
+  }
+  return arms;
+}
+
+/** By syntax: the macro's own method names. */
+function armsOfChain(chain: ts.CallExpression): ts.Expression[] | undefined {
+  const arms: ts.Expression[] = [];
+  const bound = new Set<string>();
+  for (let c: ts.Expression = chain; ts.isCallExpression(c); ) {
+    if (!ts.isPropertyAccessExpression(c.expression)) break;
+    const method = c.expression.name.text;
+    if (method === "then" || method === "else") {
+      const arm = c.arguments[0];
+      if (!arm || c.arguments.length !== 1 || ts.isFunctionLike(arm)) return undefined;
+      arms.push(arm);
+    } else {
+      // `.case({ kind: "x", n })`: names a pattern can bind.
+      const visit = (n: ts.Node): void => {
+        if (ts.isIdentifier(n)) bound.add(n.text);
+        ts.forEachChild(n, visit);
+      };
+      c.arguments.forEach(visit);
+    }
+    c = c.expression.expression;
+  }
+  const readsBound = (n: ts.Node): boolean =>
+    (ts.isIdentifier(n) && bound.has(n.text)) || ts.forEachChild(n, readsBound) === true;
+  return arms.some(readsBound) ? undefined : arms;
 }
 
 function hasTypedDefault(ctx: MacroContextImpl, p: ts.ParameterDeclaration): boolean {
@@ -378,20 +479,25 @@ function isArithmeticOperand(checker: ts.TypeChecker, t: ts.Type): boolean {
 }
 
 /**
- * Does a typeclass replace `-r`? TypeScript allows `-` and `~` on numbers
- * only, and `+` on anything (`+date`), so `+r` is a typeclass's only where a
- * typeclass in the program has a unary `+`, and isn't a primitive.
+ * Does a typeclass replace `-r`? TypeScript allows `+`, `-` and `~` on any
+ * type (`-date` is a number), so only where a typeclass in the program has
+ * the operator, and `r` isn't a primitive.
  */
 function isReplacedUnary(ctx: MacroContextImpl, n: ts.PrefixUnaryExpression): boolean {
-  if (n.operator === ts.SyntaxKind.ExclamationToken) return false;
+  const op =
+    n.operator === ts.SyntaxKind.PlusToken
+      ? "+"
+      : n.operator === ts.SyntaxKind.MinusToken
+        ? "-"
+        : n.operator === ts.SyntaxKind.TildeToken
+          ? "~"
+          : undefined;
+  if (!op) return false;
   const checker = ctx.typeChecker;
   const type = checker.getTypeAtLocation(n.operand);
   const base = checker.getBaseConstraintOfType(type) ?? type;
   if (isArithmeticOperand(checker, base)) return false;
-  return (
-    n.operator !== ts.SyntaxKind.PlusToken ||
-    getInactiveOperatorCandidates(ctx.program, [], "+", "unary").length > 0
-  );
+  return getInactiveOperatorCandidates(ctx.program, [], op, "unary").length > 0;
 }
 
 /** Has `...e` a property whose type differs after expansion, as a class's own can? */
@@ -527,6 +633,7 @@ function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
   if (ts.isPropertyAccessExpression(n)) {
     const symbol = checker.getSymbolAtLocation(n);
     if (symbol && !isDeclaredAsTyped(ctx, symbol)) return true;
+    if (readsPastMatch(ctx, n)) return false;
   } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
     if (isMacroChain(ctx, n) || !isReturnTyped(ctx, checker.getResolvedSignature(n)?.declaration))
       return true;
@@ -1418,9 +1525,29 @@ function spreadMembers(
   }
   const members = new Map<string, ts.PropertySignature>();
   for (const p of checker.getPropertiesOfType(type)) {
-    // A class's methods are not its instances' own.
+    // As TypeScript's spread: a class's methods, accessors and private or
+    // protected members are not its instances' own, so not in the spread.
+    const inClass = p.declarations?.some((d) => ts.isClassLike(d.parent)) === true;
+    const isHidden =
+      p.declarations?.some(
+        (d) =>
+          ts.getCombinedModifierFlags(d) &
+            (ts.ModifierFlags.Private | ts.ModifierFlags.Protected) ||
+          ((ts.isPropertyDeclaration(d) || ts.isMethodDeclaration(d) || ts.isAccessor(d)) &&
+            ts.isPrivateIdentifier(d.name))
+      ) === true;
+    const isMember = (p.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Accessor)) !== 0;
+    if (isHidden || (inClass && isMember)) continue;
     if (p.flags & ts.SymbolFlags.Method || p.name.startsWith("__")) return undefined;
-    const node = declaredTypeNodeAt(erasureSite(ctx), checker.getTypeOfSymbolAtLocation(p, e), e);
+    // `(typeof i)["tag"]`, for a field whose type differs after expansion.
+    const name = isDeclaredAsTyped(ctx, p) ? undefined : entityNameOf(f, e);
+    const node = isDeclaredAsTyped(ctx, p)
+      ? declaredTypeNodeAt(erasureSite(ctx), checker.getTypeOfSymbolAtLocation(p, e), e)
+      : name &&
+        f.createIndexedAccessTypeNode(
+          f.createTypeQueryNode(name),
+          f.createLiteralTypeNode(f.createStringLiteral(p.name))
+        );
     if (!node) return undefined;
     const optional = p.flags & ts.SymbolFlags.Optional;
     members.set(
