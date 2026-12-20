@@ -200,7 +200,7 @@ type Utility = (name: string, ...args: ts.TypeNode[]) => ts.TypeNode | undefined
  *
  * `literals`: `"loaded"` has the type `"loaded"`, not `string`. Inference
  * decides that by the type the value is wanted as, which the source's checker
- * doesn't see through a macro (see {@link hasTargetType}).
+ * doesn't see through a macro (see literal-context.ts).
  */
 export function typeNodeOfExpanded(
   ctx: MacroContextImpl,
@@ -388,83 +388,6 @@ export function holdsLiteral(ctx: MacroContextImpl, e: ts.Expression): boolean {
   return isLiteral(ctx, e);
 }
 
-/**
- * Is a value of a known type wanted where `node`'s value goes: an annotation,
- * a declared return type, a parameter? Looked for through the macro calls
- * around it, whose own parameters (`then<R>(result: R)`) say nothing.
- */
-export function hasTargetType(ctx: MacroContextImpl, node: ts.Expression): boolean {
-  const checker = ctx.typeChecker;
-  for (let n: ts.Node = node; n.parent; n = n.parent) {
-    const { parent } = n;
-    if (ts.isExpression(n)) {
-      const wanted =
-        ts.isCallExpression(parent) && n !== parent.expression
-          ? parameterTypeFor(checker, parent, n)
-          : checker.getContextualType(n);
-      if (wanted && !saysNothing(wanted)) return true;
-    }
-    if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent)) return !!parent.type;
-    if (ts.isArrowFunction(parent) || ts.isReturnStatement(parent)) return returnsTarget(n);
-    if (ts.isStatement(parent)) {
-      // `yield: e` or `yield: { e }`
-      const outer = ts.isBlock(parent.parent) ? parent.parent.parent : parent.parent;
-      return ts.isLabeledStatement(outer) && labelHasTarget(outer);
-    }
-  }
-  return false;
-}
-
-function saysNothing(t: ts.Type): boolean {
-  const none = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter;
-  return t.isUnion() ? t.types.some(saysNothing) : (t.flags & none) !== 0;
-}
-
-/**
- * The declared type of the parameter `argument` is for. (The checker's
- * contextual type has the type parameters already replaced by what the
- * argument gave them.)
- */
-function parameterTypeFor(
-  checker: ts.TypeChecker,
-  call: ts.CallExpression,
-  argument: ts.Expression
-): ts.Type | undefined {
-  const parameters = checker.getResolvedSignature(call)?.declaration?.parameters ?? [];
-  const parameter = parameters[call.arguments.indexOf(argument)];
-  return parameter && checker.getTypeAtLocation(parameter);
-}
-
-/** Does the function around `n` declare what it returns? */
-function returnsTarget(n: ts.Node): boolean {
-  const fn = ts.findAncestor(n.parent, ts.isFunctionLike);
-  return !!fn?.type;
-}
-
-/** What the preprocessor puts where a comprehension was (arrow-comprehension-preprocess.ts). */
-const VALUE_SLOT = /^__letyield_\d+$/;
-
-/**
- * `const x: T = let: { … } yield: …` reaches the transformer as
- * `let: { … } yield: …; const x: T = __letyield_0`, and an arrow's body or a
- * `return` as `…; return __letyield_0`.
- */
-function labelHasTarget(label: ts.LabeledStatement): boolean {
-  const { parent } = label;
-  if (!ts.isBlock(parent) && !ts.isSourceFile(parent) && !ts.isModuleBlock(parent)) return false;
-  const reader = parent.statements
-    .slice(parent.statements.indexOf(label) + 1)
-    .find((s) => !ts.isEmptyStatement(s));
-  if (!reader) return false;
-  const isSlot = (e: ts.Expression | undefined): boolean =>
-    !!e && ts.isIdentifier(e) && VALUE_SLOT.test(e.text);
-  if (ts.isReturnStatement(reader)) return isSlot(reader.expression) && returnsTarget(reader);
-  return (
-    ts.isVariableStatement(reader) &&
-    reader.declarationList.declarations.some((d) => isSlot(d.initializer) && !!d.type)
-  );
-}
-
 /** `o.nope` in `o.nope.x`: the source has no such member, which is an error of its own. */
 function hasMissingMember(ctx: MacroContextImpl, e: ts.Expression): boolean {
   for (; ts.isPropertyAccessExpression(e); e = e.expression) {
@@ -532,6 +455,10 @@ function isLiteral(ctx: MacroContextImpl, e: ts.Expression): boolean {
     const d = symbol?.valueDeclaration;
     if (!d || !ts.isVariableDeclaration(d) || d.type || !d.initializer) return false;
     return isLiteral(ctx, d.initializer);
+  }
+  if (ts.isPropertyAccessExpression(e)) {
+    const symbol = ctx.typeChecker.getSymbolAtLocation(e);
+    return !!symbol && (symbol.flags & ts.SymbolFlags.EnumMember) !== 0;
   }
   return (
     ts.isLiteralExpression(e) ||

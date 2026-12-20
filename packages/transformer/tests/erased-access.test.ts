@@ -581,6 +581,40 @@ const fn: () => Rational = Box(() => a * b).value;`,
   });
 });
 
+describe("a null before ?. in a macro's block", () => {
+  it.each([
+    [
+      "the user's own variable",
+      `import "@typesugar/std/syntax/match";
+type E = { t: "a"; n: number } | { t: "n" };
+const f = (e: E): boolean => {
+  match: switch (e) {
+    case { t: "a", n }:
+      const hit = n > 1 ? Box(n) : null;
+      return hit?.value === undefined;
+    case { t: "n" }: return true;
+  }
+};
+export const r = [f({ t: "a", n: 1 }), f({ t: "a", n: 2 })];`,
+      [true, false],
+    ],
+    [
+      "a name the pattern binds, as another variable is called",
+      `import { match } from "@typesugar/std";
+type E = { t: "a"; hit: Box<number> | null } | { t: "n" };
+const f = (hit: Box<number> | null, e: E): boolean[] => [hit?.value === undefined, match(e).case({ t: "a", hit }).then(hit?.value === undefined).case({ t: "n" }).then(false)];
+export const r = [f(Box(1), { t: "a", hit: null }), f(null, { t: "a", hit: Box(1) })];`,
+      [
+        [false, true],
+        [true, false],
+      ],
+    ],
+  ])("%s gives undefined", async (_name, body, expected) => {
+    const { code } = expand(body);
+    expect(await run(code, (a) => a), code).toEqual(expected);
+  });
+});
+
 describe("errors an assertion must not hide", () => {
   const cases: Array<[name: string, body: string, expanded: string[]]> = [
     [

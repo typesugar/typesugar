@@ -16,8 +16,8 @@ import * as ts from "typescript";
 import type { MacroContextImpl } from "@typesugar/core";
 
 interface Frame {
-  /** Names a generated declaration binds here. */
-  names?: ReadonlySet<string>;
+  /** Names declared here in generated code, each with the nodes that spell it. */
+  names?: ReadonlyMap<string, readonly ts.Identifier[]>;
   /** The user's code that starts here, inside generated code. */
   source?: ts.Node;
   /** Was the node around this one generated? */
@@ -78,14 +78,23 @@ export class GeneratedScopes {
   }
 
   /**
-   * Does generated code bind `name` where it is written? `symbol` is what the
-   * source's checker takes it for: when that is declared in the user's code
-   * inside the macro's (a callback's own parameter), it is the nearer one.
+   * Is `name`, where it is written, another variable than `symbol`, which the
+   * source's checker takes it for? By declaration: a macro also keeps the
+   * user's own ones (the statements of a `@contract` function's body, the
+   * parameters `@tailrec` makes variables of), and their name is then the same
+   * node. A callback's parameter in the user's code inside the macro's is
+   * nearer than what is bound around it.
    */
   binds(name: ts.Identifier, symbol: ts.Symbol | undefined): boolean {
     for (let i = this.frames.length - 1; i >= 0; i--) {
       const { names, source } = this.frames[i];
-      if (names?.has(name.text)) return true;
+      const spelled = names?.get(name.text);
+      if (spelled) {
+        return !symbol?.declarations?.some((d) => {
+          const declared = ts.getNameOfDeclaration(d);
+          return spelled.some((s) => ts.getOriginalNode(s) === declared);
+        });
+      }
       if (source && symbol?.declarations?.some((d) => isWithin(d, source))) return false;
     }
     return false;
@@ -100,11 +109,11 @@ function isWithin(d: ts.Node, source: ts.Node): boolean {
   );
 }
 
-function namesBoundBy(node: ts.Node): ReadonlySet<string> | undefined {
-  const names = new Set<string>();
+function namesBoundBy(node: ts.Node): Frame["names"] {
+  const names = new Map<string, ts.Identifier[]>();
   const add = (name: ts.BindingName | undefined): void => {
     if (!name) return;
-    if (ts.isIdentifier(name)) names.add(name.text);
+    if (ts.isIdentifier(name)) names.set(name.text, [...(names.get(name.text) ?? []), name]);
     else for (const e of name.elements) if (!ts.isOmittedExpression(e)) add(e.name);
   };
   const addList = (list: ts.Node | undefined): void => {

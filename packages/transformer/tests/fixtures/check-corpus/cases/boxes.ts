@@ -13,6 +13,19 @@ export function Box<A>(a: A): Box<A> {
   return a as unknown as Box<A>;
 }
 
+/** @opaque A */
+export interface Ref<A> {
+  value: A;
+  /** A property, so `A` is invariant. */
+  readonly includes: (a: A) => boolean;
+}
+export function Ref<A>(a: A): Ref<A> {
+  return a as unknown as Ref<A>;
+}
+export function includes<A>(r: Ref<A>, a: A): boolean {
+  return (r as unknown as A) === a;
+}
+
 export const inside = Box(1)./*!TS9227@expanded*/value;
 export const converted = (b: Box<number>): number => b as unknown as number;
 

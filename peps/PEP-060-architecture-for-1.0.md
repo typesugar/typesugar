@@ -599,15 +599,15 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        type of another variable of that name in scope, and a rewritten `a * b` is `number`. So
        `match(job).case({ seconds }).then(Box(seconds))` is a `Box<number>`, and `Box(half * half)`
        a `Box<Rational>`. The transformer keeps the names that generated code binds as it visits it
-       (`generated-scope.ts`).
-     - A literal in such an argument keeps its type (`Box({ type: "failed" })`) where an annotation,
-       a parameter or a declared return type around the macro wants a value, and widens elsewhere, as
-       TypeScript's inference does.
+       (`generated-scope.ts`). A user's own variable in a block that a macro makes (`@contract`,
+       `@tailrec`, a `match: switch` arm) is told from those by its declaration.
+     - A literal inside a macro keeps its type (`Box({ type: "failed" })`) where the declared type its
+       value ends up in, on the other side of the macro, has literals in it, and widens elsewhere, as
+       TypeScript's inference does (`literal-context.ts`).
      - An accessor on a macro-bound name that shadows an `@opaque` variable is erased with no
        assertion, so the check compares what the code really reads: in
-       `match(line).case({ price }).then(price.value)`, with a `price: Box<number>` outside, the
-       wrong value is a TS2322. The erasure itself is wrong there and was before W2 (see the bug
-       below).
+       `match(line).case({ price }).then(price.value)`, with a `price: Box<number>` outside and a
+       plain record in the pattern, the wrong value is a TS2322 (see the bug below).
      - A pattern that takes a narrowed property (`const { user } = b.value` after testing
        `b.value.user`) gets the narrowed type.
      - A constructor read at once keeps its argument's check: `Box<string>(1).value` is an error.
@@ -647,8 +647,9 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
      _Bug to fix before 1.0 (M): a macro-bound name is resolved as the outer one._ A reads
      `price.value` inside `match(line).case({ price })` as the outer `price`'s accessor and erases
-     it, and reads a macro-bound `Box` as `any` and doesn't. Both are reported. `generated-scope.ts`
-     knows which names are bound; the rewrites need the types too, which only B has.
+     it, and reads a macro-bound `Box` as `any` and doesn't. Both are reported; so is the first where
+     the pattern's `price` is a `Box` as well and the erasure is right. `generated-scope.ts` knows
+     which names are bound; the rewrites need the types too, which only B has.
 
      _Known limitations._
      - TS9227 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not

@@ -71,13 +71,9 @@ import {
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
-import {
-  hasTargetType,
-  holdsLiteral,
-  isTypedAsWritten,
-  typeNodeOfExpanded,
-} from "./expanded-type-node.js";
+import { holdsLiteral, isTypedAsWritten, typeNodeOfExpanded } from "./expanded-type-node.js";
 import { generatedScopesOf } from "./generated-scope.js";
+import { literalContextOf } from "./literal-context.js";
 import { tagMacroOutput } from "./origin-tags.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
@@ -2455,8 +2451,9 @@ function constructedFromExpansion(
     // Inside a macro the source's checker widens a literal that the code
     // around the macro wants as it is.
     const inMacro = generatedScopesOf(ctx).current !== undefined;
-    const literals =
-      (!typed || (inMacro && holdsLiteral(ctx, argument))) && hasTargetType(ctx, node);
+    const literals = typed
+      ? inMacro && holdsLiteral(ctx, argument) && literalContextOf(ctx, node) === "unseen"
+      : literalContextOf(ctx, node) !== "no";
     if (typed && !literals) return undefined;
     const checker = ctx.typeChecker;
     const [signature] = checker.getTypeAtLocation(node.expression).getCallSignatures();

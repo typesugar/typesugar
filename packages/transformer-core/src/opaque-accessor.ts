@@ -339,10 +339,8 @@ export function tryEraseOpaqueAccessor(
   }
   if (isJsxTagName(node)) return preserveSourceMap(withoutCasts(erased), node);
   erased = preserveSourceMap(erased, node.expression);
-  // A macro binds the name the source's checker took for another: the type it
-  // gives is that one's. With no assertion the check sees the value as it is.
-  if (isOfMacroBoundName(ctx, node.expression)) return erased;
-  const nullAsUndefined = shortCircuitsOnNull(ctx, node);
+  const macroBound = isOfMacroBoundName(ctx, node.expression);
+  const nullAsUndefined = shortCircuitsOnNull(ctx, node, macroBound);
   if (nullAsUndefined) {
     // `b?.value` is `undefined` for a `null` b.
     erased = ctx.factory.createBinaryExpression(
@@ -351,6 +349,9 @@ export function tryEraseOpaqueAccessor(
       ctx.factory.createIdentifier("undefined")
     );
   }
+  // A macro binds the name the source's checker took for another: the type it
+  // gives is that one's. With no assertion the check sees the value as it is.
+  if (macroBound) return preserveSourceMap(erased, node);
   const type =
     typeFromExpansion(ctx, node, receiver) ??
     withNarrowedBindings(ctx, node, accessTypeNode(ctx, node));
@@ -492,14 +493,22 @@ function narrowedProperties(
   return parts.length > 1 ? f.createIntersectionTypeNode(parts) : parts[0];
 }
 
-/** `b?.value` where `b` can be `null` and the value can't: `b` alone would give `null`. */
-function shortCircuitsOnNull(ctx: MacroContextImpl, node: ts.PropertyAccessExpression): boolean {
+/**
+ * `b?.value` where `b` can be `null` and the value can't: `b` alone would give
+ * `null`. With `unknownType`, the checker's type for `b` is another variable's,
+ * so `b` might be.
+ */
+function shortCircuitsOnNull(
+  ctx: MacroContextImpl,
+  node: ts.PropertyAccessExpression,
+  unknownType: boolean
+): boolean {
   let n: ts.Expression = node;
   while (ts.isPropertyAccessExpression(n) && accessorErasureOf(ctx, n)) {
     if (n.questionDotToken) {
       const isNull = (e: ts.Expression): boolean =>
         constituents(ctx.typeChecker.getTypeAtLocation(e)).some((t) => t.flags & ts.TypeFlags.Null);
-      return isNull(n.expression) && !isNull(node);
+      return unknownType || (isNull(n.expression) && !isNull(node));
     }
     n = skipNonNull(n.expression);
   }
