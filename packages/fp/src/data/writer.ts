@@ -14,7 +14,12 @@
  * W must be a Monoid for proper composition
  */
 
-import { Monoid, combineAll as combineAllMonoid } from "../typeclasses/semigroup.js";
+import {
+  Monoid,
+  combineAll as combineAllMonoid,
+  monoidSum as SumWriterMonoid,
+  monoidProduct as ProductWriterMonoid,
+} from "../typeclasses/semigroup.js";
 
 // ============================================================================
 // Writer Type Definition
@@ -456,10 +461,11 @@ export namespace LogWriter {
  */
 export type SumWriter<A> = Writer<number, A>;
 
-export const SumWriterMonoid: Monoid<number> = {
-  empty: () => 0,
-  combine: (a, b) => a + b,
-};
+/**
+ * The sum monoid: std's `monoidNumber` itself (through fp's `monoidSum`), so a
+ * program that sees both has one `Monoid<number>` instance, not two.
+ */
+export { SumWriterMonoid };
 
 export namespace SumWriter {
   /**
@@ -489,10 +495,11 @@ export namespace SumWriter {
  */
 export type ProductWriter<A> = Writer<number, A>;
 
-export const ProductWriterMonoid: Monoid<number> = {
-  empty: () => 1,
-  combine: (a, b) => a * b,
-};
+/**
+ * The product monoid: fp's `monoidProduct`, which is not an instance (it
+ * would make `Monoid<number>` ambiguous beside the sum); pass it explicitly.
+ */
+export { ProductWriterMonoid };
 
 export namespace ProductWriter {
   /**

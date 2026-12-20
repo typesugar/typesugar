@@ -128,6 +128,8 @@ Instance resolution is scope-based (PEP-052) — there is no global registry. Th
 
 ```typescript
 // Declare in the using file, or export it and import the module
+import type { FlatMap } from "@typesugar/std";
+
 /** @impl FlatMap<Option> */
 export const flatMapOption = {
   map: (fa, f) => fa.map(f),
@@ -228,6 +230,7 @@ Any type with a `FlatMap` instance in scope works with both macros — declared 
 
 ```typescript
 import "@typesugar/std/syntax/do";
+import type { FlatMap } from "@typesugar/std";
 
 interface Box<A> {
   value: A;

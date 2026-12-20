@@ -141,46 +141,48 @@ export { semigroupString, monoidString };
 export { semigroupNumber as semigroupSum, monoidNumber as monoidSum };
 
 /**
- * Semigroup for number multiplication. Like the other alternatives below, it
- * is a `Semigroup<number>` instance by its annotation, so where `summon` sees
- * it beside `semigroupSum` the choice is ambiguous: pass the one you mean.
+ * Semigroup for number multiplication. This and the other alternatives below
+ * (product, boolean AND and OR) are dictionaries, not instances: they are
+ * checked with `satisfies`, not annotated, so `summon<Semigroup<number>>()`
+ * finds only the sum (std's) and `Monoid<boolean>` has no instance to be
+ * ambiguous between. Pass the one you mean.
  */
-export const semigroupProduct: Semigroup<number> = {
-  combine: (x, y) => x * y,
-};
+export const semigroupProduct = {
+  combine: (x: number, y: number): number => x * y,
+} satisfies Semigroup<number>;
 /**
  * Monoid for number multiplication.
  */
-export const monoidProduct: Monoid<number> = {
+export const monoidProduct = {
   ...semigroupProduct,
-  empty: () => 1,
-};
+  empty: (): number => 1,
+} satisfies Monoid<number>;
 /**
  * Semigroup for boolean AND.
  */
-export const semigroupAll: Semigroup<boolean> = {
-  combine: (x, y) => x && y,
-};
+export const semigroupAll = {
+  combine: (x: boolean, y: boolean): boolean => x && y,
+} satisfies Semigroup<boolean>;
 /**
  * Monoid for boolean AND.
  */
-export const monoidAll: Monoid<boolean> = {
+export const monoidAll = {
   ...semigroupAll,
-  empty: () => true,
-};
+  empty: (): boolean => true,
+} satisfies Monoid<boolean>;
 /**
  * Semigroup for boolean OR.
  */
-export const semigroupAny: Semigroup<boolean> = {
-  combine: (x, y) => x || y,
-};
+export const semigroupAny = {
+  combine: (x: boolean, y: boolean): boolean => x || y,
+} satisfies Semigroup<boolean>;
 /**
  * Monoid for boolean OR.
  */
-export const monoidAny: Monoid<boolean> = {
+export const monoidAny = {
   ...semigroupAny,
-  empty: () => false,
-};
+  empty: (): boolean => false,
+} satisfies Monoid<boolean>;
 /**
  * Semigroup for arrays (concatenation)
  */

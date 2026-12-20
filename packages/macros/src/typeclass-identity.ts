@@ -130,26 +130,26 @@ export function resolveTypeclassNameAt(
     // emit drops an import that only a JSDoc tag uses.
     const file = program && resolveModuleInProgram(program, imported[1], location.getSourceFile());
     rest = imported[2].split(".");
-    if (!file) {
+    if (file) {
+      const head = rest.shift()!;
+      const moduleSymbol = checker.getSymbolAtLocation(file);
+      sym = moduleSymbol && checker.getExportsOfModule(moduleSymbol).find((s) => s.name === head);
+    } else if (imported[1].startsWith(".")) {
+      // A relative module that isn't there: a bundled `.d.ts` (tsup,
+      // rollup-plugin-dts) merges the library's files into one and leaves
+      // specifiers in comments alone. The typeclass is then declared in the
+      // bundle itself, so the name is read in the tag's own scope, as a bare
+      // tag's is (by declaration, below).
+      sym = resolveFirstSegment(checker, rest, location);
+    } else {
       // A host that can't resolve the module (the playground): `(module,
       // name)`, as for an unresolved import ({@link unresolvedImportRef}).
       const module = rest.length === 1 ? packageNameOfSpecifier(imported[1]) : undefined;
       return module ? { name: rest[0], module } : undefined;
     }
-    const head = rest.shift()!;
-    const moduleSymbol = checker.getSymbolAtLocation(file);
-    sym = moduleSymbol && checker.getExportsOfModule(moduleSymbol).find((s) => s.name === head);
   } else {
-    const [first, ...tail] = name.split(".");
-    rest = tail;
-    sym = checker.resolveName(
-      first,
-      location,
-      rest.length > 0
-        ? ts.SymbolFlags.Namespace | ts.SymbolFlags.Alias
-        : ts.SymbolFlags.Type | ts.SymbolFlags.Alias,
-      false
-    );
+    rest = name.split(".");
+    sym = resolveFirstSegment(checker, rest, location);
   }
   for (const part of rest) {
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
@@ -165,6 +165,26 @@ export function resolveTypeclassNameAt(
   // file names; it counts as unresolved.
   if (isDeclaredOnlyInDefaultLib(tc)) return undefined;
   return { name: typeclassKeyName(checker, start, tc), symbol: tc };
+}
+
+/**
+ * The symbol the first of `parts` names in scope at `location` (a namespace
+ * when more parts follow, else a type), removing it from `parts`.
+ */
+function resolveFirstSegment(
+  checker: ts.TypeChecker,
+  parts: string[],
+  location: ts.Node
+): ts.Symbol | undefined {
+  const first = parts.shift()!;
+  return checker.resolveName(
+    first,
+    location,
+    parts.length > 0
+      ? ts.SymbolFlags.Namespace | ts.SymbolFlags.Alias
+      : ts.SymbolFlags.Type | ts.SymbolFlags.Alias,
+    false
+  );
 }
 
 /**
@@ -203,17 +223,24 @@ export function typeclassCacheKey(ref: TypeclassRef): string {
 }
 
 /**
- * `@impl`/`@instance` tags already reported as naming no typeclass in scope:
- * the `@impl` macro and the instance scanner both read a file's own tags, and
- * the user is told once. Weak, keyed by the tag's statement (a node, not a
- * SourceFile or program).
+ * `@impl`/`@instance` tags already reported as naming no typeclass in scope,
+ * per program: the `@impl` macro and the instance scanner both read a file's
+ * own tags, and the user is told once per build. Keyed by program, then by
+ * the tag's statement, both weakly: a watch or language-service rebuild that
+ * reuses an unchanged SourceFile (and so its nodes) has a new program, and
+ * warns again, as the instance is still skipped.
  */
-const reportedUnresolvedTags = new WeakSet<ts.Node>();
+const reportedUnresolvedTags = new WeakMap<ts.Program, WeakSet<ts.Node>>();
 
-/** True the first time `statement`'s unresolved tag is reported. */
-export function firstUnresolvedTagReport(statement: ts.Node): boolean {
-  if (reportedUnresolvedTags.has(statement)) return false;
-  reportedUnresolvedTags.add(statement);
+/** True the first time `statement`'s unresolved tag is reported in `program`. */
+export function firstUnresolvedTagReport(program: ts.Program, statement: ts.Node): boolean {
+  let reported = reportedUnresolvedTags.get(program);
+  if (!reported) {
+    reported = new WeakSet();
+    reportedUnresolvedTags.set(program, reported);
+  }
+  if (reported.has(statement)) return false;
+  reported.add(statement);
   return true;
 }
 

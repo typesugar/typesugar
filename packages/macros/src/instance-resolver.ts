@@ -649,7 +649,7 @@ export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
     seen.add(key);
     const here = sf === ctx.sourceFile && !isSyntheticNode(node);
     // This file's own tag may already have been reported by the `@impl` macro.
-    if (kind === "unresolved" && here && !firstUnresolvedTagReport(node)) return;
+    if (kind === "unresolved" && here && !firstUnresolvedTagReport(ctx.program, node)) return;
     ctx.reportWarning(
       here ? node : ctx.sourceFile,
       `typesugar skipped ${what}${here || !sf ? "" : ` (in ${sf.fileName})`} while looking for ` +

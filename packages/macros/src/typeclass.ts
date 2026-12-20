@@ -67,6 +67,7 @@ import {
   DeriveVariantInfo,
   parseTypeInstantiation,
   isSyntheticNode,
+  resolveModuleInProgram,
 } from "@typesugar/core";
 import {
   registerInstanceMethodsFromAST,
@@ -2000,6 +2001,21 @@ export const implAttribute = defineAttributeMacro({
       return target;
     }
 
+    // The typeclass the tag names, by declaration (PEP-060 item 13). A name
+    // that is no type here makes no instance (warned by implTypeclassAt), so
+    // no companion either. The companion is keyed by the typeclass's own
+    // name, not the tag's spelling: `@impl import("./tc.js").Range<Span>`
+    // gives `Span.Range`. A synthetic target (macro output) can't be asked of
+    // the checker; its tag's last name segment is used as written.
+    let tcRef: TypeclassRef | undefined;
+    if (isSyntheticNode(target)) {
+      tcName = tcName.slice(tcName.lastIndexOf(".") + 1);
+    } else {
+      tcRef = implTypeclassAt(ctx, tcName, target);
+      if (!tcRef) return target;
+      tcName = tcRef.name;
+    }
+
     // For HKT typeclasses, try implicit resolution then generate expanded type
     let updatedTarget: ts.Node = target;
     if (isHKTInstance && decl) {
@@ -2048,9 +2064,8 @@ export const implAttribute = defineAttributeMacro({
         ctx.diagnostic(TS9305).at(target).withArgs({ type: typeName }).emit();
       }
 
-      const expandedType = expandable
-        ? generateHKTExpandedType(ctx, implTypeclassAt(ctx, tcName, target)!, typeName)
-        : undefined;
+      const expandedType =
+        expandable && tcRef ? generateHKTExpandedType(ctx, tcRef, typeName) : undefined;
       if (expandedType) {
         // An unannotated instance keeps the type of its own initializer and
         // `satisfies` the expanded type instead of being annotated with it
@@ -2276,7 +2291,7 @@ function isHktImpl(ctx: MacroContext, tcName: string, at: ts.Node): boolean {
 function implTypeclassAt(ctx: MacroContext, tcName: string, at: ts.Node): TypeclassRef | undefined {
   try {
     const ref = resolveTypeclassNameAt(ctx.typeChecker, tcName, at, ctx.program);
-    if (!ref && !isSyntheticNode(at) && firstUnresolvedTagReport(at)) {
+    if (!ref && !isSyntheticNode(at) && firstUnresolvedTagReport(ctx.program, at)) {
       const name =
         ts.isVariableStatement(at) &&
         ts.isIdentifier(at.declarationList.declarations[0]?.name ?? at)
@@ -4300,8 +4315,16 @@ function withImplTag(
 /**
  * The module and exported name of an import that binds `name` as a type at
  * `site` (`import type { Eq as E } from "typesugar"` gives `typesugar`,
- * `Eq` for `E`), resolved through the checker's scope at `site`, or undefined
- * when `name` is declared in the file, unbound, or `site` is synthetic.
+ * `Eq` for `E`; a default import gives `default`), resolved through the
+ * checker's scope at `site`, or undefined when `name` is declared in the
+ * file, unbound, or `site` is synthetic. The module is written so that the
+ * `.d.ts` beside the emitted file resolves it the same way: a package
+ * (resolved to an external library) as written; a relative specifier as
+ * written (the `.d.ts` mirrors the source file's place); anything else that
+ * resolves into the project, such as a tsconfig `paths` alias (`@/tc`) that
+ * a consumer can't resolve, as a relative path to the file it resolves to.
+ * A bundled `.d.ts` can't resolve a relative tag either; the scanner then
+ * reads the name in the bundle's own scope (resolveTypeclassNameAt).
  */
 function importOfTypeName(
   ctx: MacroContext,
@@ -4309,19 +4332,53 @@ function importOfTypeName(
   site: ts.Node
 ): { module: string; name: string } | undefined {
   if (isSyntheticNode(site)) return undefined;
-  let sym: ts.Symbol | undefined;
+  let decl: ts.ImportSpecifier | ts.ImportClause | undefined;
   try {
-    sym = ctx.typeChecker
+    const sym = ctx.typeChecker
       .getSymbolsInScope(site, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
       .find((s) => s.name === name);
-  } catch {
+    decl = sym?.declarations?.find(
+      (d): d is ts.ImportSpecifier | ts.ImportClause =>
+        ts.isImportSpecifier(d) || (ts.isImportClause(d) && d.name !== undefined)
+    );
+  } catch (e) {
+    ctx.reportWarning(
+      site,
+      `@derive: couldn't resolve '${name}' with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); its companion's @impl tag names it ` +
+        `as written, which a library's .d.ts may not resolve.`
+    );
     return undefined;
   }
-  const decl = sym?.declarations?.find(ts.isImportSpecifier);
   if (!decl) return undefined;
-  const spec = decl.parent.parent.parent.moduleSpecifier;
+  const importDecl = ts.isImportSpecifier(decl) ? decl.parent.parent.parent : decl.parent;
+  const spec = importDecl.moduleSpecifier;
   if (!ts.isStringLiteral(spec)) return undefined;
-  return { module: spec.text, name: (decl.propertyName ?? decl.name).text };
+  const exported = ts.isImportSpecifier(decl) ? (decl.propertyName ?? decl.name).text : "default";
+  let module = spec.text;
+  if (!module.startsWith(".")) {
+    const file = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+    if (file && !ctx.program.isSourceFileFromExternalLibrary(file)) {
+      module = relativeModuleSpecifier(ctx.sourceFile.fileName, file.fileName);
+    }
+  }
+  return { module, name: exported };
+}
+
+/**
+ * `to` as a relative module specifier from `from`'s directory, with the
+ * extension the emitted JavaScript has (`./tc/index.js` for `tc/index.ts`).
+ * TypeScript file names use `/` on every platform; no `path` module, as this
+ * also runs in the browser playground.
+ */
+function relativeModuleSpecifier(from: string, to: string): string {
+  const fromDir = from.split("/").slice(0, -1);
+  const toParts = to.split("/");
+  let i = 0;
+  while (i < fromDir.length && i < toParts.length - 1 && fromDir[i] === toParts[i]) i++;
+  const up = fromDir.length - i;
+  const rel = [...(up === 0 ? ["."] : Array(up).fill("..")), ...toParts.slice(i)].join("/");
+  return rel.replace(/\.d\.([mc]?)ts$/, ".$1js").replace(/\.([mc]?)tsx?$/, ".$1js");
 }
 
 // ============================================================================

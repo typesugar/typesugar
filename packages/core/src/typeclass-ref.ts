@@ -143,9 +143,9 @@ export function followTypeclassSymbol(
  * playground's in-memory host has no packages): `import type { Eq } from
  * "@typesugar/std"` names `("@typesugar/std", "Eq")`, by the import, not by
  * the spelling at the use. `start` is the symbol a name resolved to in scope;
- * undefined unless it is an import binding (followed through local re-exports
- * of the binding) whose module didn't resolve, from a package specifier (a
- * relative one names no package). The module is the package name, without a
+ * undefined unless it is a named import binding (`import { Eq }`, not a
+ * default or namespace import) whose module didn't resolve, from a package
+ * specifier (a relative one names no package). The module is the package name, without a
  * subpath (`@typesugar/std/typeclasses` is `@typesugar/std`), as
  * {@link typeclassModuleOf} names a declaration's module.
  */

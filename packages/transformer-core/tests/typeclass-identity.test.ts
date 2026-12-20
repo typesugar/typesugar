@@ -298,7 +298,7 @@ export const rangeSpan = { span: (s: Span) => s.to - s.from };
   });
 
   it('a tag can name the typeclass by module: @impl import("./tc.js").Range<Span>', () => {
-    const { mod, warnings } = transformAndRun({
+    const { mod, warnings, code } = transformAndRun({
       "tc.ts": RANGE_TC,
       "span.ts": `export interface Span { from: number; to: number }
 /** @impl import("./tc.js").Range<Span> */
@@ -308,6 +308,45 @@ export const rangeSpan = { span: (s: Span) => s.to - s.from };
     });
     expect(mod.width).toBe(5);
     expect(warnings.join("\n")).not.toMatch(/skipped the instance/);
+    // The companion is keyed by the typeclass's name, not the tag's spelling.
+    expect(code["span.ts"]).toMatch(/export const Range = rangeSpan/);
+    const parsed = ts.transpileModule(code["span.ts"], { reportDiagnostics: true });
+    expect(parsed.diagnostics ?? []).toEqual([]);
+  });
+
+  it("a bundled .d.ts: a relative import() tag that doesn't resolve reads the name in the bundle", () => {
+    const t = transformProject({
+      // As rollup-plugin-dts leaves it: one file, the tag's specifier untouched.
+      "lib/index.d.ts": `/** @typeclass */
+export interface Range<A> { span(a: A): number }
+export interface Span { from: number; to: number }
+/** @impl import("./tc.js").Range<Span> */
+export declare const rangeSpan: { span: (s: Span) => number };
+`,
+      "main.ts": `import { summon } from "typesugar";
+import type { Range, Span } from "./lib/index.js";
+import { rangeSpan } from "./lib/index.js";
+export const width = summon<Range<Span>>().span({ from: 2, to: 7 });
+export const used = rangeSpan;
+`,
+    });
+    expect(t.errors).toEqual([]);
+    expect(t.warnings.join("\n")).not.toMatch(/skipped the instance/);
+    expect(t.code["main.ts"]).toMatch(/rangeSpan\.span\(/);
+  });
+
+  it("a @derive companion's tag names an imported typeclass by its module", () => {
+    const t = transformProject({
+      "tc.ts": `export type { Eq } from "typesugar";
+`,
+      "point.ts": `import { derive } from "typesugar";
+import type { Eq } from "./tc.js";
+/** @derive(Eq) */
+export interface Point { x: number }
+`,
+    });
+    expect(t.errors).toEqual([]);
+    expect(t.code["point.ts"]).toContain('/** @impl import("./tc.js").Eq<Point> */');
   });
 
   it("an instance of a same-named typeclass is not matched by name through an unresolved tag", () => {
@@ -348,5 +387,36 @@ export const sameEmpty = viaStd(M);
     expect(mod.joined).toBe("ab");
     expect(mod.shown).toBe("42");
     expect(mod.sameEmpty).toBe("!");
+  });
+
+  it("fp's alternative monoids don't make std's Monoid<number> or Semigroup<number> ambiguous", () => {
+    const t = transformProject({
+      "main.ts": `import { summon } from "typesugar";
+import type { Monoid, Semigroup } from "@typesugar/std";
+import { Writer, ProductWriterMonoid } from "@typesugar/fp/data";
+import { semigroupProduct, monoidAll, monoidAny } from "@typesugar/fp/typeclasses/semigroup";
+export const used = [Writer, ProductWriterMonoid, semigroupProduct, monoidAll, monoidAny];
+export const sum = summon<Monoid<number>>().combine(2, 3);
+export const add = summon<Semigroup<number>>().combine(2, 3);
+`,
+    });
+    expect(t.errors.join("\n")).not.toMatch(/Ambiguous/);
+    expect(t.errors).toEqual([]);
+    // The sum, std's: never one of the alternatives the file imports.
+    expect(t.code["main.ts"]).not.toMatch(/(ProductWriterMonoid|semigroupProduct)\.combine/);
+    expect(t.code["main.ts"]).toMatch(/monoidNumber/);
+    expect(t.code["main.ts"]).toMatch(/semigroupNumber/);
+  });
+
+  it("importing fp's root doesn't make std's Monoid<number> ambiguous (Writer's monoids)", () => {
+    const t = transformProject({
+      "main.ts": `import { summon } from "typesugar";
+import type { Monoid } from "@typesugar/std";
+import { Writer } from "@typesugar/fp";
+export const used = Writer;
+export const sum = summon<Monoid<number>>().combine(2, 3);
+`,
+    });
+    expect(t.errors).toEqual([]);
   });
 });
