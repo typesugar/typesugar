@@ -11,6 +11,7 @@ import { transformCode, TransformationPipeline } from "../src/pipeline.js";
 import { transformWithDecls, DECLS_FILE } from "./opaque-fixture.js";
 import { type TypeRewriteEntry } from "@typesugar/core";
 import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
+import { withoutErasureAssertions as shape } from "../../../tests/helpers/erasure.js";
 
 beforeEach(() => {});
 
@@ -57,8 +58,8 @@ const result = Some(5).map(n => n * 2);
     // The fixture's own `declare function map(...)` collides by name with the
     // imported standalone function, so ctx.ensureImport aliases it (conflict-safe
     // reference hygiene) rather than emitting a duplicate-identifier import.
-    expect(result.code).toContain("__map_ts0__(5,");
-    expect(result.code).not.toMatch(/\.map\(/);
+    expect(shape(result.code)).toContain("__map_ts0__(5,");
+    expect(shape(result.code)).not.toMatch(/\.map\(/);
   });
 
   it("rewrites chained method calls", () => {
@@ -81,9 +82,9 @@ const result = Some(5).map(n => n * 2).filter(n => n > 5);
     // Some(5) erased to 5 (Wave 4), methods erased to function calls (Wave 3).
     // Both `map` and `filter` collide with the fixture's own `declare function`s,
     // so ctx.ensureImport aliases both.
-    expect(result.code).toContain("__filter_ts0__(__map_ts1__(5,");
-    expect(result.code).not.toMatch(/\.map\(/);
-    expect(result.code).not.toMatch(/\.filter\(/);
+    expect(shape(result.code)).toContain("__filter_ts0__(__map_ts1__(5,");
+    expect(shape(result.code)).not.toMatch(/\.map\(/);
+    expect(shape(result.code)).not.toMatch(/\.filter\(/);
   });
 
   it("does not rewrite methods not in the registry methods map", () => {
@@ -101,7 +102,7 @@ const result = Some(5).toString();
 
     const result = transformWithDecls(code, "type-rewrite-no-match.ts");
     // toString is NOT in the methods map, so it should not be rewritten
-    expect(result.code).toContain(".toString()");
+    expect(shape(result.code)).toContain(".toString()");
   });
 
   it("does not rewrite when the type is not in the registry", () => {
@@ -116,7 +117,7 @@ x.doStuff();
     `.trim();
 
     const result = transformWithDecls(code, "type-rewrite-unregistered.ts");
-    expect(result.code).toContain(".doStuff()");
+    expect(shape(result.code)).toContain(".doStuff()");
   });
 
   it("handles generic type name stripping (Option<number> → Option)", () => {
@@ -135,8 +136,8 @@ const result = opt.map(n => n + 1);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // `map` collides with the fixture's own `declare function map`, so
     // ctx.ensureImport aliases it.
-    expect(result.code).toContain("__map_ts0__(opt");
-    expect(result.code).not.toMatch(/\.map\(/);
+    expect(shape(result.code)).toContain("__map_ts0__(opt");
+    expect(shape(result.code)).not.toMatch(/\.map\(/);
   });
 
   it("preserves existing extension method behavior for non-registry types", () => {
@@ -167,9 +168,9 @@ const result = Some(5).map(n => n * 2);
     const result = transformWithDecls(code, "type-rewrite-import-inject.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // Some(5) erased to 5, map injected as standalone call
-    expect(result.code).toContain("map(5,");
+    expect(shape(result.code)).toContain("map(5,");
     // In this test, map is not declared as a function, so the import should be injected
-    expect(result.code).toContain("@typesugar/fp/data/option");
+    expect(shape(result.code)).toContain("@typesugar/fp/data/option");
   });
 
   it("does not duplicate import when function is already imported", () => {
@@ -186,9 +187,9 @@ const result = Some(5).map(n => n * 2);
 
     const result = transformWithDecls(code, "type-rewrite-no-dup-import.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(result.code).toContain("map(5,");
+    expect(shape(result.code)).toContain("map(5,");
     // Count occurrences of the import — should be exactly 1
-    const importMatches = result.code.match(/@typesugar\/fp\/data\/option/g);
+    const importMatches = shape(result.code).match(/@typesugar\/fp\/data\/option/g);
     expect(importMatches?.length).toBe(1);
   });
 
@@ -208,10 +209,10 @@ const b = Some(10).filter(n => n > 3);
     const result = transformWithDecls(code, "type-rewrite-grouped-imports.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // Some() erased by constructor erasure
-    expect(result.code).toContain("map(5,");
-    expect(result.code).toContain("filter(10,");
+    expect(shape(result.code)).toContain("map(5,");
+    expect(shape(result.code)).toContain("filter(10,");
     // Both map and filter should be in one import from the same module
-    const importMatches = result.code.match(/@typesugar\/fp\/data\/option/g);
+    const importMatches = shape(result.code).match(/@typesugar\/fp\/data\/option/g);
     expect(importMatches?.length).toBe(1);
   });
 
@@ -237,8 +238,8 @@ const sum = xs.foldLeft(0, (acc, n) => acc + n);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // `foldLeft` collides with the fixture's own `declare function foldLeft`,
     // so ctx.ensureImport aliases it.
-    expect(result.code).toContain("__foldLeft_ts0__(xs, 0,");
-    expect(result.code).not.toMatch(/\.foldLeft\(/);
+    expect(shape(result.code)).toContain("__foldLeft_ts0__(xs, 0,");
+    expect(shape(result.code)).not.toMatch(/\.foldLeft\(/);
   });
 
   it("rewrites when method maps to a different function name", () => {
@@ -263,8 +264,8 @@ const value = io.run();
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // `unsafeRunSync` collides with the fixture's own `declare function
     // unsafeRunSync`, so ctx.ensureImport aliases it.
-    expect(result.code).toContain("__unsafeRunSync_ts0__(io)");
-    expect(result.code).not.toMatch(/\.run\(/);
+    expect(shape(result.code)).toContain("__unsafeRunSync_ts0__(io)");
+    expect(shape(result.code)).not.toMatch(/\.run\(/);
   });
 });
 
@@ -286,8 +287,12 @@ const result = Some(5);
 
     const result = transformWithDecls(code, "ctor-identity.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(result.code).toContain("const result = 5");
-    expect(result.code).not.toContain("Some(");
+    expect(shape(result.code)).toContain("const result = 5");
+    expect(shape(result.code)).not.toContain("Some(");
+    // The expanded code keeps the declared type (PEP-060 item 3 W2). The
+    // entry's `T | null` names no parameter of `Option<A>`, so there is no
+    // `satisfies` half.
+    expect(result.code).toContain("const result = (5 as unknown as Option<number>)");
   });
 
   it("erases identity constructor with expression argument: Some(x + 1) → x + 1", () => {
@@ -304,8 +309,8 @@ const result = Some(x + 1);
 
     const result = transformWithDecls(code, "ctor-identity-expr.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(result.code).toContain("x + 1");
-    expect(result.code).not.toContain("Some(");
+    expect(shape(result.code)).toContain("x + 1");
+    expect(shape(result.code)).not.toContain("Some(");
   });
 
   it("erases constant constructor reference: None → null", () => {
@@ -321,8 +326,8 @@ const result = None;
 
     const result = transformWithDecls(code, "ctor-constant.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(result.code).toContain("const result = null");
-    expect(result.code).not.toMatch(/\bNone\b.*=/);
+    expect(shape(result.code)).toContain("const result = null");
+    expect(shape(result.code)).not.toMatch(/\bNone\b.*=/);
   });
 
   it("does not erase constructors for unregistered types", () => {
@@ -334,7 +339,7 @@ const result = MyWrapper(42);
     `.trim();
 
     const result = transformWithDecls(code, "ctor-unregistered.ts");
-    expect(result.code).toContain("MyWrapper(42)");
+    expect(shape(result.code)).toContain("MyWrapper(42)");
   });
 });
 
@@ -357,8 +362,8 @@ const result = opt.value;
 
     const result = transformWithDecls(code, "accessor-identity.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(result.code).toContain("const result = opt");
-    expect(result.code).not.toContain(".value");
+    expect(shape(result.code)).toContain("const result = opt");
+    expect(shape(result.code)).not.toContain(".value");
   });
 
   it("does not erase unregistered property accesses", () => {
@@ -375,7 +380,7 @@ const result = opt.toString();
 
     const result = transformWithDecls(code, "accessor-unregistered.ts");
     // toString is not an accessor in the registry, so it should remain
-    expect(result.code).toContain(".toString()");
+    expect(shape(result.code)).toContain(".toString()");
   });
 
   it("does not erase accessor when used as method call callee", () => {
@@ -394,7 +399,7 @@ const result = opt.map(n => n + 1);
     // .map() is a method call, should be rewritten via method erasure not accessor
     // erasure. `map` collides with the fixture's own `declare function map`, so
     // ctx.ensureImport aliases it.
-    expect(result.code).toContain("__map_ts0__(opt");
+    expect(shape(result.code)).toContain("__map_ts0__(opt");
   });
 });
 
@@ -426,10 +431,10 @@ const result = Some(5).map(f).getOrElse(() => 0);
     // .getOrElse(() => 0) should become getOrElse(map(5, f), () => 0)
     // Both `map` and `getOrElse` collide with the fixture's own `declare
     // function`s, so ctx.ensureImport aliases both.
-    expect(result.code).toContain("__getOrElse_ts0__(__map_ts1__(5,");
-    expect(result.code).not.toContain("Some(");
-    expect(result.code).not.toMatch(/\.map\(/);
-    expect(result.code).not.toMatch(/\.getOrElse\(/);
+    expect(shape(result.code)).toContain("__getOrElse_ts0__(__map_ts1__(5,");
+    expect(shape(result.code)).not.toContain("Some(");
+    expect(shape(result.code)).not.toMatch(/\.map\(/);
+    expect(shape(result.code)).not.toMatch(/\.getOrElse\(/);
   });
 
   it("None propagates through pipeline: None should become null", () => {
@@ -448,7 +453,7 @@ const result = None;
 
     const result = transformWithDecls(code, "e2e-none.ts");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(result.code).toContain("const result = null");
+    expect(shape(result.code)).toContain("const result = null");
   });
 
   it("combined constructor + method erasure in complex expression", () => {
@@ -475,11 +480,11 @@ const result = Some(10).map(n => n * 2).filter(n => n > 5).getOrElse(() => 0);
     // Some(10) → 10, then chained method erasure. `map`/`filter`/`getOrElse`
     // all collide with the fixture's own `declare function`s, so
     // ctx.ensureImport aliases all three.
-    expect(result.code).toContain("__getOrElse_ts0__(__filter_ts1__(__map_ts2__(10,");
-    expect(result.code).not.toContain("Some(");
-    expect(result.code).not.toMatch(/\.map\(/);
-    expect(result.code).not.toMatch(/\.filter\(/);
-    expect(result.code).not.toMatch(/\.getOrElse\(/);
+    expect(shape(result.code)).toContain("__getOrElse_ts0__(__filter_ts1__(__map_ts2__(10,");
+    expect(shape(result.code)).not.toContain("Some(");
+    expect(shape(result.code)).not.toMatch(/\.map\(/);
+    expect(shape(result.code)).not.toMatch(/\.filter\(/);
+    expect(shape(result.code)).not.toMatch(/\.getOrElse\(/);
   });
 });
 
@@ -542,8 +547,8 @@ describe("PEP-030 Wave 1: type identity normalization", () => {
     // than the registered sourceModule), so ctx.ensureImport aliases the
     // type-rewrite import rather than emitting a same-name import from two
     // different modules (which would be a duplicate-identifier error).
-    expect(result.code).toContain("__map_ts0__(");
-    expect(result.code).not.toMatch(/\.map\(/);
+    expect(shape(result.code)).toContain("__map_ts0__(");
+    expect(shape(result.code)).not.toMatch(/\.map\(/);
   });
 
   it("rewrites accessor when type is imported from another module", () => {
@@ -589,8 +594,8 @@ describe("PEP-030 Wave 1: type identity normalization", () => {
 
     // The accessor should be erased to the receiver even when the type
     // is imported from another module
-    expect(result.code).toContain("const result = opt");
-    expect(result.code).not.toContain(".value");
+    expect(shape(result.code)).toContain("const result = opt");
+    expect(shape(result.code)).not.toContain(".value");
   });
 
   it("handles symbol name fallback for registered types", () => {
@@ -611,7 +616,7 @@ const result = opt.map(n => n + 1);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // `map` collides with the fixture's own `declare function map`, so
     // ctx.ensureImport aliases it.
-    expect(result.code).toContain("__map_ts0__(opt");
-    expect(result.code).not.toMatch(/\.map\(/);
+    expect(shape(result.code)).toContain("__map_ts0__(opt");
+    expect(shape(result.code)).not.toMatch(/\.map\(/);
   });
 });

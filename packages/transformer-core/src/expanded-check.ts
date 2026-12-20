@@ -38,12 +38,7 @@
  */
 
 import * as ts from "typescript";
-import {
-  appliedDeriveTagNames,
-  isSyntheticNode,
-  type RawSourceMap,
-  type ServedText,
-} from "@typesugar/core";
+import { appliedDeriveTagNames, isSyntheticNode, type RawSourceMap } from "@typesugar/core";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 
@@ -94,11 +89,6 @@ export interface CheckExpandedProgramParams {
   readonly written?: (key: string) => WrittenText | undefined;
   /** Macro diagnostics, positioned in A's text: reported (mapped) and read by policy 3. */
   readonly macroDiagnostics?: readonly ts.Diagnostic[];
-  /**
-   * The text B is served for each file (W1: `opaqueTypesAsUnderlyingServed`);
-   * a `ServedText` says how offsets moved, so positions map through it.
-   */
-  readonly serve?: (fileName: string, text: string) => string | ServedText;
   /** Keys of the files whose diagnostics are collected (default: all, with global ones). */
   readonly files?: ReadonlySet<string>;
   /**
@@ -258,27 +248,15 @@ export function checkExpandedProgram(
 ): CheckExpandedProgramResult {
   const A = params.program;
   const key = params.key ?? ((f: string) => f);
-  /** Per file name: the served view when it moved offsets. */
-  const servedMoves = new Map<string, ServedText>();
-  const serve = (fileName: string, text: string): string => {
-    const served = params.serve?.(fileName, text) ?? text;
-    if (typeof served === "string") return served;
-    if (served.toServed(text.length) !== text.length || served.text.length !== text.length) {
-      servedMoves.set(fileName, served);
-    } else {
-      servedMoves.delete(fileName);
-    }
-    return served.text;
-  };
   const mapPositions = params.mapPositions !== false;
 
   // --- Program B -----------------------------------------------------------
   const base = params.host;
   const lookup = (fileName: string) => params.expanded.get(key(fileName))?.text;
-  const readFile = (fileName: string): string | undefined => {
-    const text = lookup(fileName) ?? base.readFile(fileName);
-    return text === undefined ? undefined : serve(fileName, text);
-  };
+  // B is served the expanded text unmodified: `@opaque` types as declared
+  // (PEP-060 item 3 Q1 (b); the expansion asserts where it erases them).
+  const readFile = (fileName: string): string | undefined =>
+    lookup(fileName) ?? base.readFile(fileName);
   const reuse = params.reuse ?? A;
   // Inherits the rest of `base` (a class instance's methods too, which a
   // spread would lose).
@@ -369,9 +347,6 @@ export function checkExpandedProgram(
   }
 
   // --- Per-file state (local to this call; nothing outlives it) ------------
-  const movesByKey = new Map<string, ServedText>();
-  for (const [f, m] of servedMoves) movesByKey.set(key(f), m);
-  const movesOf = (k: string): ServedText | undefined => movesByKey.get(k);
   const fileMaps = new Map<string, FileMap | null>();
   const fileMapOf = (k: string, targetText: string): FileMap | null => {
     let fm = fileMaps.get(k);
@@ -379,9 +354,6 @@ export function checkExpandedProgram(
       const entry = params.expanded.get(k);
       const map = entry?.map();
       fm = entry && map ? buildFileMap(map, entry.text, targetText) : null;
-      // B reads the served text: the map's generated side moves with it.
-      const moved = movesOf(k);
-      if (fm && moved) fm = { ...fm, generated: fm.generated.map((g) => moved.toServed(g)) };
       fileMaps.set(k, fm);
     }
     return fm;
@@ -391,14 +363,6 @@ export function checkExpandedProgram(
     let o = originsOf.get(k);
     if (!o) {
       o = params.expanded.get(k)?.origins?.() ?? [];
-      const moved = movesOf(k);
-      if (moved) {
-        o = o.map((x) => ({
-          ...x,
-          genStart: moved.toServed(x.genStart),
-          genEnd: moved.toServed(x.genEnd),
-        }));
-      }
       originsOf.set(k, o);
     }
     return o;
@@ -547,14 +511,11 @@ export function checkExpandedProgram(
     const aFile = A.getSourceFile(d.file.fileName);
     const entry = params.expanded.get(k);
     if (!entry || !aFile) {
-      // Not a file the macros changed: B's SourceFile is A's (unless the
-      // served view rewrote it), so its positions are A's.
-      const moved = movesOf(k);
-      // A's text, or A's served (a same-length view keeps A's offsets).
-      if (aFile && (moved || aFile.text.length === d.file.text.length)) {
-        const start = moved ? moved.toOriginal(d.start) : d.start;
-        const end = moved ? moved.toOriginal(d.start + (d.length ?? 0)) : start + (d.length ?? 0);
-        const placed = atWritten(d, aFile, start, Math.max(end - start, 0));
+      // Not a file the macros changed: B's SourceFile is A's, so its
+      // positions are A's.
+      if (aFile && aFile.text.length === d.file.text.length) {
+        const start = d.start;
+        const placed = atWritten(d, aFile, start, d.length ?? 0);
         if (
           params.keepAtProgramPosition &&
           !params.keepAtProgramPosition({ ...placed, file: aFile, start })

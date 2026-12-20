@@ -193,9 +193,6 @@ export {
   isJSDocTagAtLineStart,
   deriveTagNames,
   parseDeriveList,
-  opaqueTypesAsUnderlying,
-  opaqueTypesAsUnderlyingServed,
-  type ServedText,
   type JsValueContext,
 } from "./ast-utils.js";
 export {
@@ -305,6 +302,20 @@ export {
   relativeImportStyleOf,
   type RelativeImportStyle,
 } from "./portable-type-node.js";
+
+// The type nodes generated code writes (declaration annotations, the
+// conversions an @opaque erasure asserts: PEP-060 item 3 W2)
+export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
+export {
+  erasureTypesAt,
+  declaredTypeNodeAt,
+  assertErased,
+  assertAs,
+  erasedValueOf,
+  skipErasureAssertions,
+  type ErasureSite,
+  type ErasureTypes,
+} from "./erasure-assertion.js";
 
 // Performance profiling (moved from @typesugar/transformer in PEP-056 Wave 3 --
 // shared by both the CLI/legacy pipeline and transformer-core, not just one)

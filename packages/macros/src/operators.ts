@@ -14,7 +14,7 @@
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
+import { defineExpressionMacro, globalRegistry, skipErasureAssertions } from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
 
 // ============================================================================
@@ -26,7 +26,7 @@ import { MacroContext } from "@typesugar/core";
  * repeat, so it can stay inline in the expansion.
  */
 function isTrivialArg(e: ts.Expression): boolean {
-  if (ts.isParenthesizedExpression(e)) return isTrivialArg(e.expression);
+  e = skipErasureAssertions(e);
   if (
     ts.isIdentifier(e) ||
     e.kind === ts.SyntaxKind.ThisKeyword ||

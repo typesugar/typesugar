@@ -74,7 +74,6 @@ import {
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
-  opaqueTypesAsUnderlyingServed,
   setDiagnosticSuppressionAuditMode,
   profiler,
   PROFILING_ENABLED,
@@ -1023,7 +1022,6 @@ function build(options: CliOptions): void {
       key: (f) => path.resolve(f),
       written: (k) => writtenText(k, true),
       macroDiagnostics,
-      serve: opaqueTypesAsUnderlyingServed,
       filterDiscarded: (ds) => rulesFilter(ds, program),
     });
     profiler.end("cli.build.expandedCheck");
@@ -1067,7 +1065,6 @@ function build(options: CliOptions): void {
         expanded: expandedCheckInput,
         key: (f) => path.resolve(f),
         written: (k) => writtenText(k, false),
-        serve: opaqueTypesAsUnderlyingServed,
         files: expandedCheckFiles,
         checkDiscarded: false,
         filterRaw: rulesFilter,
@@ -1326,7 +1323,6 @@ function watch(options: CliOptions): void {
         expanded: input,
         key: (f) => path.resolve(f),
         written: (k) => writtenText(k, expandedMode),
-        serve: opaqueTypesAsUnderlyingServed,
         ...(blindSpots
           ? {
               files,

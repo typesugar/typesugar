@@ -542,7 +542,7 @@ interface Option<A> {
 x.map(f); // Rewrites to map(x, f) if x's type is option.ts's Option
 ```
 
-There's one special scope: **transparent scope**. Inside the file that defines the `@opaque` type, method rewrites are suppressed — you work with the underlying representation directly. This is Scala 3's opaque type companion semantics. Outside the defining file, the type is opaque and methods are rewritten.
+There's one special scope: **transparent scope**. Inside the file that defines the `@opaque` type, method rewrites are suppressed — the companions there implement the methods on the underlying representation, converting to it explicitly. This is Scala 3's opaque type companion semantics. Outside the defining file, the type is opaque and methods are rewritten.
 
 ### Expression macros: resolved by name
 
@@ -676,28 +676,29 @@ The runtime representation is `A | null`. The methods exist only at author-time.
 
 ### Transparent scope
 
-Within the file that defines the `@opaque` type, the underlying representation is visible -- Scala 3 semantics. This lets implementations use natural patterns:
+Within the file that defines the `@opaque` type, its methods are not rewritten and its constructors are not erased -- Scala 3 semantics: the companions there implement the methods on the representation. The type checker sees the interface as declared everywhere, so an implementation converts to the representation explicitly:
 
 ```typescript
 // Inside option.ts -- transparent scope
 export function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B> {
-  return o === null ? null : f(o); // Just works -- Option<A> is A | null here
+  const v = o as unknown as A | null;
+  return (v === null ? null : f(v)) as unknown as Option<B>;
 }
 ```
 
 Outside the defining file, `Option<A>` is opaque -- you interact through its methods.
 
-### Implicit conversions
+### Conversions are explicit
 
-Assignment between an `@opaque` type and its underlying representation is free, handled by a diagnostic suppression rule:
+Where the expansion erases an opaque type, it converts explicitly, so the expanded code type-checks against the types as declared: `Some(5)` expands to `(5 satisfies number | null) as unknown as Option<number>`, and the JavaScript is `5`. Your own conversions between an opaque type and its representation are explicit too:
 
 ```typescript
 const nullable: number | null = fetchValue();
-const opt: Option<number> = nullable; // No error, no ceremony, no fromNullable()
-const back: number | null = opt; // Same in reverse
+const opt: Option<number> = fromNullable(nullable);
+const back: number | null = toNullable(opt);
 ```
 
-At runtime, all three variables hold the same value. The type boundary exists only in the type checker.
+At runtime, all three variables hold the same value: `toNullable` returns its argument, and `fromNullable` maps only `undefined` to `null`. `typesugar check --check=expanded` (the default from 1.0) reports `const opt: Option<number> = nullable` as an error; today's default check still accepts it, through the TypeRewriteAssignment suppression rule, which is removed when the expanded check becomes the default.
 
 ### Beyond Option
 

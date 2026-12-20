@@ -26,9 +26,9 @@
  * `@opaque`/`@adt` tag, the declaration and its companion functions are all in
  * the source before any pass starts.
  *
- * Consumers: the transformer (method/constructor/accessor erasure), the
- * TypeRewriteAssignment diagnostic suppression rule, declaration emit's
- * inferred-type annotations.
+ * Consumers: the transformer (method/constructor/accessor erasure, and the
+ * assertion each erasure writes: erasure-assertion.ts), the
+ * TypeRewriteAssignment diagnostic suppression rule.
  *
  * @see PEP-012 — Type Macros (@opaque)
  * @see PEP-060 item 6 / D2 — state and cross-file semantics

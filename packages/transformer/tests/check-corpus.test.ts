@@ -19,6 +19,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as ts from "typescript";
 import { spawn, spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
@@ -250,6 +251,8 @@ const SOURCE_KNOWN_FAILURES: Record<string, string> = {
     "a macro decorator on an interface is not a use of its import in A (TS6192)",
   "match-switch.ts":
     "known macro bug: `match: switch` output declares pattern bindings its guards don't read (TS6198, TS6133)",
+  "opaque-erasures.ts":
+    "an imported @adt null variant has no value until its macro runs, so A reports TS2693 at each use (and TS6133 on the import)",
 };
 
 describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
@@ -306,13 +309,10 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
 /**
  * The cases the expanded-program check does not pass yet, each with why. A
  * case listed here runs as `it.fails`, so it turns red the day it passes.
- * - Opacity (Q1 (a)'s gap): until W2, B reads `@opaque` types as their
- *   underlying type, so misusing one is not an error there.
  * - Known macro bugs (W0): errors B reports in code that is correct as
  *   written, fixed in their macros on the macro-fixes branch.
  */
 const EXPANDED_KNOWN_FAILURES: Record<string, string> = {
-  "opaque-violations.ts": "W2: B checks @opaque types in the underlying view until Q1 (b) lands",
   "match-switch.ts":
     "known macro bug: `match: switch` output lacks an ending return (TS2366) and declares bindings its guards don't read (TS6198, TS6133)",
 };
@@ -415,6 +415,39 @@ describe.skipIf(!hasBuild)("check corpus: the expanded-program check (--check=ex
     expect(build.status).not.toBe(0);
   }, 180_000);
 
+  // TS 7 readiness (W2): the expanded text is ordinary TypeScript, so a plain
+  // `tsc --noEmit` over it gives what B's check gives before the policies
+  // map or drop anything. Nothing in it depends on a view the checker is
+  // served (W1's runtime view of @opaque types needed one).
+  it("plain tsc over build --emit-expanded gives B's raw diagnostics", () => {
+    const build = cli(dir, "build", "--check=expanded", "--emit-expanded", ".expanded");
+    expect(build.status, build.output).not.toBe(0);
+    const sets = JSON.parse(fs.readFileSync(path.join(dir, "sets.json"), "utf-8"));
+    const key = (file: string, code: number, message: string) =>
+      `${path.basename(file)}:TS${code}:${message.split("\n")[0]}`;
+    const bRaw = (sets.bRaw as Array<SetsDiagnostic & { message: string }>)
+      .filter((d) => d.category === "error")
+      .map((d) => key(d.file ?? "", d.code, d.message))
+      .sort();
+
+    const expandedDir = path.join(dir, ".expanded", "src");
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf-8"));
+    const { options } = ts.convertCompilerOptionsFromJson(config.compilerOptions, dir);
+    const program = ts.createProgram(
+      fs.readdirSync(expandedDir).map((f) => path.join(expandedDir, f)),
+      { ...options, noEmit: true, rootDir: undefined, outDir: undefined }
+    );
+    const plain = ts
+      .getPreEmitDiagnostics(program)
+      .filter((d) => d.category === ts.DiagnosticCategory.Error)
+      .map((d) =>
+        key(d.file?.fileName ?? "", d.code, ts.flattenDiagnosticMessageText(d.messageText, "\n"))
+      )
+      .sort();
+    expect(plain.length).toBeGreaterThan(0);
+    expect(plain).toEqual(bRaw);
+  }, 180_000);
+
   for (const f of caseFiles) {
     const known = EXPANDED_KNOWN_FAILURES[f];
     (known ? it.fails : it)(
@@ -500,11 +533,13 @@ export const o: Option<number> = half(4);
     );
   }, 60_000);
 
+  // The copy returns `number | null`; the call is asserted to the type it is
+  // specialised for, checked against the Option's representation (Q1 (b)).
   it("the expansion specialises the call to return the Option's representation", () => {
     const r = cli(dir, "expand", "src/main.ts");
     expect(r.status, r.output).toBe(0);
     expect(r.output).toMatch(
-      /export const o: Option<number> = __typesugar___half_Option_\d+__\(4\)/
+      /export const o: Option<number> = \(\(__typesugar___half_Option_\d+__\(4\) satisfies number \| null\) as unknown as Option<number>\)/
     );
     expect(r.output).toMatch(/\(n % 2 \? null : n \/ 2\)/);
   });

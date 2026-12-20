@@ -52,6 +52,9 @@ import {
   extractTypeArgumentsContent,
   typeToPortableTypeNode,
   TS9602,
+  erasureTypesAt,
+  assertErased,
+  type ErasureTypes,
 } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
@@ -2646,6 +2649,33 @@ export function tryReturnTypeDrivenSpecialize(
       ? undefined
       : SpecializationCache.computeKey(fnSymbolId, [resultAlgebraKey(algebra)]);
 
+  // Q1 (b): the copy returns the target's representation (`number | null`);
+  // the call is asserted to the type it is specialised for (`Option<number>`),
+  // as A typed the site, when that is an @opaque/@adt type.
+  const toTarget = (call: ts.Expression): ts.Expression => {
+    let types: ErasureTypes | undefined;
+    try {
+      types = erasureTypesAt(
+        {
+          program: ctx.program,
+          checker: ctx.typeChecker,
+          sourceFile: ctx.sourceFile,
+          factory: ctx.factory,
+        },
+        contextualType,
+        node
+      );
+    } catch (error) {
+      warnCheckerFailure(
+        ctx,
+        node,
+        `asserting the specialised call to '${fnName}' to its target type`,
+        error
+      );
+    }
+    return types ? assertErased(ctx.factory, call, types.declared, types.underlying) : call;
+  };
+
   const cachedEntry = cacheKey === undefined ? undefined : specCache.get(cacheKey);
   if (cachedEntry) {
     if (verbose) {
@@ -2653,10 +2683,12 @@ export function tryReturnTypeDrivenSpecialize(
         `[typesugar] Reusing cached result-type specialization: ${cachedEntry.ident.text}`
       );
     }
-    return ctx.factory.createCallExpression(
-      cachedEntry.ident,
-      node.typeArguments,
-      Array.from(node.arguments)
+    return toTarget(
+      ctx.factory.createCallExpression(
+        cachedEntry.ident,
+        node.typeArguments,
+        Array.from(node.arguments)
+      )
     );
   }
 
@@ -2677,10 +2709,8 @@ export function tryReturnTypeDrivenSpecialize(
     console.log(`[typesugar] Created hoisted result-type specialization: ${hoistedIdent.text}`);
   }
 
-  return ctx.factory.createCallExpression(
-    hoistedIdent,
-    node.typeArguments,
-    Array.from(node.arguments)
+  return toTarget(
+    ctx.factory.createCallExpression(hoistedIdent, node.typeArguments, Array.from(node.arguments))
   );
 }
 

@@ -184,9 +184,15 @@ the expanded check needs no rules, so what it reports is what the emitted code g
 - **Code a macro discarded** (an argument it read at compile time, a decorator on an
   interface) is checked as written.
 
+- **`@opaque` and `@adt` types** are checked as declared. The expansion converts
+  explicitly where it erases one (`Some(42)` expands to
+  `(42 satisfies number | null) as unknown as Option<number>`), so a use of an opaque
+  type's hidden members is an error, and so is an implicit conversion in your own code
+  (`const o: Option<number> = maybeNull`): write `fromNullable(maybeNull)` or an
+  assertion. The default check still accepts implicit conversions.
+
 `--verbose` lists every error of the expanded program that was not reported, with the
-reason. `@opaque` types are checked as their underlying type for now, so a use of an
-opaque type's hidden methods is not yet an error.
+reason.
 
 ### expand
 

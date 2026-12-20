@@ -56,6 +56,14 @@ import {
   extractTypeArgumentsContent,
   cloneWithoutComments,
   rewrittenArgumentCount,
+  erasureTypesAt,
+  declaredTypeNodeAt,
+  assertErased,
+  assertAs,
+  erasedValueOf,
+  skipErasureAssertions,
+  type ErasureSite,
+  type ErasureTypes,
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
@@ -1650,13 +1658,14 @@ function constructorCandidateNames(ctx: MacroContextImpl, index: ConstructorInde
 function resolveConstructorRewrite(
   ctx: MacroContextImpl,
   ident: ts.Identifier
-): ConstructorMatch | undefined {
+): (ConstructorMatch & { readonly symbol: ts.Symbol }) | undefined {
   const index = constructorIndexFor(ctx);
   if (index.names.size === 0) return undefined;
   if (!constructorCandidateNames(ctx, index).has(ident.text)) return undefined;
   const sym =
     resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value) ?? resolveImportBinding(ctx, ident);
-  return sym ? index.bySymbol.get(sym) : undefined;
+  const match = sym ? index.bySymbol.get(sym) : undefined;
+  return match && sym ? { ...match, symbol: sym } : undefined;
 }
 
 /**
@@ -1776,6 +1785,60 @@ function companionModuleSpecifier(
   return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, entry.sourceModule);
 }
 
+// ---------------------------------------------------------------------------
+// Explicit conversions at erasure points (PEP-060 item 3 Q1 (b))
+// ---------------------------------------------------------------------------
+//
+// The expanded program is checked against @opaque/@adt types as declared, so
+// each erasure asserts its boundary (core's erasure-assertion.ts):
+// `Some(x)` → `(x satisfies number | null) as unknown as Option<number>`.
+// The types are read from A's checker at the node the erasure replaces, so
+// B types the site as A did. Where a type can't be written at the site, no
+// assertion is made and B reports the error (visible, the safe direction).
+
+function erasureSite(ctx: MacroContextImpl): ErasureSite {
+  return {
+    program: ctx.program,
+    checker: ctx.typeChecker,
+    sourceFile: ctx.sourceFile,
+    factory: ctx.factory,
+  };
+}
+
+/** {@link erasureTypesAt} for `node` (A's type there), or undefined with a visible warning on failure. */
+function erasureTypesOf(
+  ctx: MacroContextImpl,
+  node: ts.Expression,
+  what: string
+): ErasureTypes | undefined {
+  if (!isProgramNode(node)) return undefined;
+  try {
+    return erasureTypesAt(erasureSite(ctx), ctx.typeChecker.getTypeAtLocation(node), node);
+  } catch (error) {
+    warnUnasserted(ctx, node, what, error);
+    return undefined;
+  }
+}
+
+function warnUnasserted(ctx: MacroContextImpl, node: ts.Node, what: string, error: unknown): void {
+  ctx.reportWarning(
+    node,
+    `typesugar could not write the type of ${what} (${
+      error instanceof Error ? error.message : String(error)
+    }); the expanded code converts it without an explicit assertion, so its check may report an error here.`
+  );
+}
+
+/** `erased` asserted to `declared`, when there is one. */
+function asserted(
+  ctx: MacroContextImpl,
+  erased: ts.Expression,
+  declared: ts.TypeNode | undefined,
+  underlying?: ts.TypeNode
+): ts.Expression {
+  return declared ? assertErased(ctx.factory, erased, declared, underlying) : erased;
+}
+
 /**
  * Rewrite a method call on an @opaque type.
  *
@@ -1831,8 +1894,22 @@ export function tryRewriteOpaqueMethodCall(
 
   const inlinePattern = entry.methodInlines?.get(methodName);
   if (inlinePattern) {
-    const visitedReceiver = ts.visitNode(receiver, visit) as ts.Expression;
+    // An erased receiver (`Some(x).map(f)`) is decided on as the value it
+    // erased to, so a literal still folds and an identifier is still read twice.
+    const visitedReceiver = erasedValueOf(ts.visitNode(receiver, visit) as ts.Expression);
     const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
+    // Q1 (b): where the inlined code reads the receiver past its null test,
+    // it reads the payload (`f(x as unknown as number)`), and the result is
+    // asserted to the call's type (`Option<B>`), as A typed them.
+    let receiverTypes: ErasureTypes | undefined;
+    try {
+      receiverTypes = erasureTypesAt(erasureSite(ctx), receiverType, receiver);
+    } catch (error) {
+      warnUnasserted(ctx, receiver, `the receiver of '.${methodName}()'`, error);
+    }
+    const payload = receiverTypes?.payload;
+    const payloadOf = (e: ts.Expression): ts.Expression =>
+      payload ? assertAs(ctx.factory, e, payload) : e;
     const result = buildOpaqueInlineExpression(
       ctx.factory,
       (prefix) => ctx.generateUniqueName(prefix),
@@ -1841,9 +1918,16 @@ export function tryRewriteOpaqueMethodCall(
       visitedArgs,
       verbose,
       typeName,
-      methodName
+      methodName,
+      payloadOf
     );
-    if (result) return preserveSourceMap(result, node);
+    if (result) {
+      const callTypes = erasureTypesOf(ctx, node, `the result of '.${methodName}()'`);
+      return preserveSourceMap(
+        asserted(ctx, result, callTypes?.declared, callTypes?.underlying),
+        node
+      );
+    }
   }
 
   // Schedule an import if the standalone function comes from another module --
@@ -1929,12 +2013,29 @@ export function tryEraseOpaqueAccessor(
     return undefined;
   }
 
+  // Q1 (b): the erased read is asserted to the accessor's type, as A typed it.
+  // A write to it assigns the receiver: asserted, `(b as unknown as T) = x`
+  // would hide that `b` can't be assigned (a `const`, TS2588), so only a
+  // receiver that can be is asserted there.
+  const accessorType = (): ts.TypeNode | undefined => {
+    try {
+      if (isWriteTarget(node) && !isAssignable(ctx.typeChecker, receiver)) return undefined;
+      return declaredTypeNodeAt(erasureSite(ctx), ctx.typeChecker.getTypeAtLocation(node), node);
+    } catch (error) {
+      warnUnasserted(ctx, node, `'.${propName}'`, error);
+      return undefined;
+    }
+  };
+
   if (accessor.kind === "identity") {
     if (verbose) {
       console.log(`[typesugar] Accessor erasure: ${typeName}.${propName} -> receiver`);
     }
-    const visited = ts.visitNode(receiver, visit) as ts.Expression;
-    return preserveSourceMap(visited, node);
+    const visited = preserveSourceMap(
+      erasedValueOf(ts.visitNode(receiver, visit) as ts.Expression),
+      receiver
+    );
+    return preserveSourceMap(asserted(ctx, visited, accessorType()), node);
   }
 
   if (accessor.kind === "custom" && accessor.value) {
@@ -1942,10 +2043,107 @@ export function tryEraseOpaqueAccessor(
       console.log(`[typesugar] Accessor erasure: ${typeName}.${propName} -> ${accessor.value}`);
     }
     const custom = ctx.factory.createIdentifier(accessor.value);
-    return preserveSourceMap(custom, node);
+    return preserveSourceMap(asserted(ctx, custom, accessorType()), node);
   }
 
   return undefined;
+}
+
+/** Is the source expression `node` assigned to (`x = 1`, `x++`, `[x] = a`, `for (x of a)`)? */
+function isWriteTarget(node: ts.Expression): boolean {
+  let child: ts.Node = node;
+  for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (ts.isBinaryExpression(parent)) {
+      const op = parent.operatorToken.kind;
+      if (op < ts.SyntaxKind.FirstAssignment || op > ts.SyntaxKind.LastAssignment) return false;
+      return parent.left === child;
+    }
+    if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+      return (
+        parent.operator === ts.SyntaxKind.PlusPlusToken ||
+        parent.operator === ts.SyntaxKind.MinusMinusToken
+      );
+    }
+    if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) {
+      return parent.initializer === child;
+    }
+    if (ts.isPropertyAssignment(parent)) {
+      if (parent.initializer !== child) return false;
+      continue;
+    }
+    // A pattern's parts, when what encloses them is a target itself.
+    if (
+      ts.isParenthesizedExpression(parent) ||
+      ts.isNonNullExpression(parent) ||
+      ts.isArrayLiteralExpression(parent) ||
+      ts.isObjectLiteralExpression(parent) ||
+      ts.isSpreadElement(parent) ||
+      ts.isSpreadAssignment(parent)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Can the source expression `target` be assigned: a `let`, `var` or
+ * parameter, or a property or element that isn't read-only? By the checker's
+ * symbol, so a getter, `as const`, `readonly T[]` and a module's exports count
+ * as read-only whatever the declaration says.
+ */
+function isAssignable(checker: ts.TypeChecker, target: ts.Expression): boolean {
+  while (
+    ts.isParenthesizedExpression(target) ||
+    ts.isNonNullExpression(target) ||
+    ts.isAsExpression(target) ||
+    ts.isSatisfiesExpression(target) ||
+    ts.isTypeAssertionExpression(target)
+  ) {
+    target = target.expression;
+  }
+  if (ts.isElementAccessExpression(target)) {
+    const property = checker.getSymbolAtLocation(target.argumentExpression);
+    if (property && property.flags & ts.SymbolFlags.Property) return !isReadonlySymbol(property);
+    return checker
+      .getIndexInfosOfType(checker.getTypeAtLocation(target.expression))
+      .every((info) => !info.isReadonly);
+  }
+  if (!ts.isIdentifier(target) && !ts.isPropertyAccessExpression(target)) return false;
+  const symbol = checker.getSymbolAtLocation(target);
+  if (!symbol) return false;
+  if (ts.isIdentifier(target)) {
+    const declaration = symbol.valueDeclaration;
+    return (
+      !!declaration &&
+      (symbol.flags & ts.SymbolFlags.Variable) !== 0 &&
+      (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Constant) === 0
+    );
+  }
+  // `ns.x`: a module's export, whose symbol isn't a property.
+  return (
+    (symbol.flags & (ts.SymbolFlags.Property | ts.SymbolFlags.Accessor)) !== 0 &&
+    !isReadonlySymbol(symbol)
+  );
+}
+
+/** `readonly`, a getter with no setter, or read-only by its type (`as const`, `Readonly<T>`). */
+function isReadonlySymbol(symbol: ts.Symbol): boolean {
+  if (symbol.flags & ts.SymbolFlags.Accessor && !(symbol.flags & ts.SymbolFlags.SetAccessor)) {
+    return true;
+  }
+  const declaration = symbol.valueDeclaration;
+  if (declaration && ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly) {
+    return true;
+  }
+  // The checker's own flag on a property it made (TypeScript has no public
+  // reader for it): CheckFlags.Readonly.
+  const { getCheckFlags, CheckFlags } = ts as unknown as {
+    getCheckFlags?: (symbol: ts.Symbol) => number;
+    CheckFlags?: { Readonly: number };
+  };
+  return !!getCheckFlags && !!CheckFlags && (getCheckFlags(symbol) & CheckFlags.Readonly) !== 0;
 }
 
 function isNullLiteral(node: ts.Expression): boolean {
@@ -1972,7 +2170,7 @@ function isSimpleExpression(node: ts.Expression): boolean {
  * as in the original method call.
  */
 function isTriviallyEvaluable(node: ts.Expression): boolean {
-  if (ts.isParenthesizedExpression(node)) return isTriviallyEvaluable(node.expression);
+  node = skipErasureAssertions(node);
   return (
     isSimpleExpression(node) ||
     ts.isNoSubstitutionTemplateLiteral(node) ||
@@ -2003,7 +2201,8 @@ function buildOpaqueInlineExpression(
   args: ts.Expression[],
   verbose: boolean,
   typeName: string,
-  methodName: string
+  methodName: string,
+  payloadOf: (receiver: ts.Expression) => ts.Expression = (e) => e
 ): ts.Expression | undefined {
   const argsTrivial = args.every(isTriviallyEvaluable);
 
@@ -2020,7 +2219,7 @@ function buildOpaqueInlineExpression(
         `[typesugar] Opaque inline (constant-folded non-null): ${typeName}.${methodName}()`
       );
     }
-    return constantFoldNonNull(factory, pattern, receiver, args);
+    return constantFoldNonNull(factory, pattern, payloadOf(receiver), args);
   }
 
   if (verbose) {
@@ -2028,7 +2227,7 @@ function buildOpaqueInlineExpression(
   }
 
   if (argsTrivial && isSimpleExpression(receiver)) {
-    return buildInlineTernary(factory, pattern, receiver, args);
+    return buildInlineTernary(factory, pattern, receiver, args, payloadOf);
   }
 
   // Bind the receiver (unless it's a literal) and every non-trivial argument.
@@ -2054,7 +2253,7 @@ function buildOpaqueInlineExpression(
     isNullLiteral(receiver) || isKnownNonNullLiteral(receiver) ? receiver : bind(receiver, "opt");
   const argRefs = args.map((a, i) => (isTriviallyEvaluable(a) ? a : bind(a, `optArg${i}`)));
 
-  const body = buildInlineTernary(factory, pattern, receiverRef, argRefs);
+  const body = buildInlineTernary(factory, pattern, receiverRef, argRefs, payloadOf);
   if (!body) return undefined;
 
   const arrow = factory.createArrowFunction(
@@ -2144,8 +2343,11 @@ function buildInlineTernary(
   factory: ts.NodeFactory,
   pattern: MethodInlinePattern,
   receiver: ts.Expression,
-  args: ts.Expression[]
+  args: ts.Expression[],
+  payloadOf: (receiver: ts.Expression) => ts.Expression = (e) => e
 ): ts.Expression | undefined {
+  /** The receiver where it is read past the null test. */
+  const value = (): ts.Expression => payloadOf(receiver);
   const nullExpr = factory.createNull();
   const notNull = factory.createBinaryExpression(
     receiver,
@@ -2160,7 +2362,7 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        factory.createCallExpression(fn, undefined, [receiver]),
+        factory.createCallExpression(fn, undefined, [value()]),
         undefined,
         nullExpr
       );
@@ -2173,10 +2375,10 @@ function buildInlineTernary(
         factory.createBinaryExpression(
           notNull,
           ts.SyntaxKind.AmpersandAmpersandToken,
-          factory.createCallExpression(pred, undefined, [receiver])
+          factory.createCallExpression(pred, undefined, [value()])
         ),
         undefined,
-        receiver,
+        value(),
         undefined,
         nullExpr
       );
@@ -2188,7 +2390,7 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        receiver,
+        value(),
         undefined,
         factory.createCallExpression(defaultFn, undefined, [])
       );
@@ -2200,7 +2402,7 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        receiver,
+        value(),
         undefined,
         defaultVal
       );
@@ -2213,7 +2415,7 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        factory.createCallExpression(onSome, undefined, [receiver]),
+        factory.createCallExpression(onSome, undefined, [value()]),
         undefined,
         factory.createCallExpression(onNone, undefined, [])
       );
@@ -2259,15 +2461,26 @@ export function tryEraseOpaqueConstructorCall(
 
       const arg = node.arguments[0];
       const visited = ts.visitNode(arg, visit) as ts.Expression;
-      return preserveSourceMap(visited, node);
+      // Q1 (b): `(x satisfies number | null) as unknown as Option<number>`.
+      const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
+      return preserveSourceMap(
+        asserted(ctx, preserveSourceMap(visited, node), types?.declared, types?.underlying),
+        node
+      );
     }
 
     if (ctor.kind === "constant") {
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }
+      const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
       return preserveSourceMap(
-        buildConstantExpression(ctx.factory, ctor.value ?? "undefined"),
+        asserted(
+          ctx,
+          buildConstantExpression(ctx.factory, ctor.value ?? "undefined"),
+          types?.declared,
+          types?.underlying
+        ),
         node
       );
     }
@@ -2280,7 +2493,11 @@ export function tryEraseOpaqueConstructorCall(
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }
-      return preserveSourceMap(ctx.factory.createIdentifier(ctor.value), node);
+      const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
+      return preserveSourceMap(
+        asserted(ctx, ctx.factory.createIdentifier(ctor.value), types?.declared),
+        node
+      );
     }
   }
 
@@ -2311,5 +2528,47 @@ export function tryEraseOpaqueConstantRef(
     console.log(`[typesugar] Constant constructor ref erasure: ${name} → ${ctor.value}`);
   }
 
-  return preserveSourceMap(buildConstantExpression(ctx.factory, ctor.value ?? "undefined"), node);
+  const erased = buildConstantExpression(ctx.factory, ctor.value ?? "undefined");
+  // Q1 (b): `(null satisfies never | null) as unknown as Option<never>`. An
+  // `@adt` null variant (`Nil`) has no value in A until its macro generates
+  // one, so A types the reference as an error: it is asserted to the
+  // variant's own type, the declaration its import names.
+  const types = erasureTypesOf(ctx, node, `'${name}'`);
+  if (types)
+    return preserveSourceMap(asserted(ctx, erased, types.declared, types.underlying), node);
+  return preserveSourceMap(
+    asserted(ctx, erased, variantTypeNode(ctx, node, resolved.symbol)),
+    node
+  );
+}
+
+/**
+ * The declared type of an `@adt` variant a constant names (`Nil` for
+ * `@adt { Nil: null }`), when `symbol` is a type declaration and A has no
+ * value for the reference.
+ */
+function variantTypeNode(
+  ctx: MacroContextImpl,
+  node: ts.Identifier,
+  symbol: ts.Symbol
+): ts.TypeNode | undefined {
+  if (
+    !isProgramNode(node) ||
+    !(symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias))
+  )
+    return undefined;
+  try {
+    const checker = ctx.typeChecker;
+    const declared = checker.getDeclaredTypeOfSymbol(symbol);
+    const parameters = (symbol.declarations ?? []).find(
+      (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration =>
+        ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d)
+    )?.typeParameters;
+    // A generic variant (`Nil<A>`) can't be instantiated here: no assertion.
+    if (parameters && parameters.length > 0) return undefined;
+    return declaredTypeNodeAt(erasureSite(ctx), declared, node);
+  } catch (error) {
+    warnUnasserted(ctx, node, `'${node.text}'`, error);
+    return undefined;
+  }
 }

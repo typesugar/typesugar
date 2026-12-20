@@ -26,7 +26,6 @@ import * as path from "path";
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
-  opaqueTypesAsUnderlying,
   type RawSourceMap,
 } from "@typesugar/core";
 import { decodeSourceMap, ensureTypeRewriteProviders } from "@typesugar/transformer-core";
@@ -35,17 +34,17 @@ import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-s
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
- * each file the macros changed) in place of the source, every file served in
- * the runtime view of `@opaque` types (`opaqueTypesAsUnderlying`), the view
- * the expanded code is written against. Returns the diagnostics of `files`
- * (absolute paths; every file's, global and option diagnostics included,
- * when absent), suppression-filtered against THAT program: its checker and
- * its source files, the ones the diagnostics' positions refer to.
+ * each file the macros changed) in place of the source, `@opaque` types as
+ * declared (the expansion asserts where it erases them, PEP-060 item 3 Q1
+ * (b)). Returns the diagnostics of `files` (absolute paths; every file's,
+ * global and option diagnostics included, when absent), suppression-filtered
+ * against THAT program: its checker and its source files, the ones the
+ * diagnostics' positions refer to.
  *
- * `reuse` is the program the expansion was made from: a file whose served
- * text is the text of its SourceFile there is that SourceFile, not a fresh
- * parse (and `reuse` is the new program's `oldProgram`, so module
- * resolutions carry over too).
+ * `reuse` is the program the expansion was made from: a file whose text is
+ * the text of its SourceFile there is that SourceFile, not a fresh parse (and
+ * `reuse` is the new program's `oldProgram`, so module resolutions carry over
+ * too).
  */
 export function typecheckExpandedProgram(params: {
   rootNames: readonly string[];
@@ -60,20 +59,9 @@ export function typecheckExpandedProgram(params: {
    * registered ("B raw").
    */
   suppress?: boolean;
-  /**
-   * Measurement only (W0): `"declared"` serves `@opaque` interfaces as
-   * written instead of the runtime view, sizing what PEP-060 Q1 (b) makes
-   * the expansion assert.
-   */
-  opaqueView?: "underlying" | "declared";
 }): ts.Diagnostic[] {
   const base = createExpandedHost(params.host, params.expanded);
-  const declaredView = params.opaqueView === "declared";
-  const readFile = (fileName: string): string | undefined => {
-    const text = base.readFile(fileName);
-    if (text === undefined || declaredView) return text;
-    return opaqueTypesAsUnderlying(fileName, text);
-  };
+  const readFile = (fileName: string): string | undefined => base.readFile(fileName);
   const host: ts.CompilerHost = {
     ...base,
     readFile,

@@ -23,8 +23,6 @@ import {
   config,
   type ConfigSnapshot,
   assertSupportedTypeScript,
-  opaqueTypesAsUnderlying,
-  opaqueTypesAsUnderlyingServed,
   forEachDescendant,
   TS9704,
   TS9224,
@@ -1792,7 +1790,6 @@ export class TransformationPipeline {
         const text = input.written.get(k);
         return text === undefined ? undefined : { text, layers: [] };
       },
-      serve: opaqueTypesAsUnderlyingServed,
       files,
       reuse: this.strictCache.expandedProgram ?? program,
     });
@@ -2602,7 +2599,8 @@ const STRICT_OUTPUT_COMPILER_OPTIONS: ts.CompilerOptions = {
  *
  * The expanded-program check (transformer-core `checkExpandedProgram`):
  * program A over the input, program B over the output (sharing A's lib
- * SourceFiles), every file served in the runtime view of `@opaque` types.
+ * SourceFiles), `@opaque` types as declared (the expansion asserts where it
+ * erases them, PEP-060 item 3 Q1 (b)).
  * Reports only errors that are NEW (introduced by transformation): B's
  * messages that A doesn't also report for the input. Positions stay in the
  * expanded text, as `strictOutput` has always reported them.
@@ -2636,32 +2634,14 @@ function typecheckOutput(
     if (f.includes("lib.") && f.endsWith(".d.ts")) return origFileExists(f);
     return fileExists(f);
   };
-  // Every file in the runtime view of @opaque types, A's too, so the two
-  // programs agree on everything the transformation didn't change.
-  const serve = (f: string, text: string) => opaqueTypesAsUnderlying(f, text);
-  const servedHost: ts.CompilerHost = {
-    ...host,
-    readFile: (f) => {
-      const text = host.readFile(f);
-      return text === undefined ? undefined : serve(f, text);
-    },
-    getSourceFile: (f, languageVersion) => {
-      const text = host.readFile(f);
-      return text === undefined
-        ? undefined
-        : ts.createSourceFile(f, serve(f, text), languageVersion, true);
-    },
-  };
-
   const rootFiles = [fileName, ...(extraRootFiles ?? [])];
-  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, servedHost);
+  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, host);
   const { diagnostics } = checkExpandedProgram({
     program: programA,
     host,
     rootNames: rootFiles,
     options: STRICT_OUTPUT_COMPILER_OPTIONS,
     expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
-    serve,
     files: new Set([fileName]),
     mapPositions: false,
   });

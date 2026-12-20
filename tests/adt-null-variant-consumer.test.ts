@@ -19,6 +19,7 @@ import * as os from "os";
 import { createRequire } from "module";
 import macroTransformerFactory from "@typesugar/transformer";
 import "@typesugar/macros";
+import { withoutErasureAssertions as shape } from "./helpers/erasure.js";
 
 let tmpDir: string;
 let out: Record<string, string>;
@@ -105,17 +106,17 @@ function load(name: string): Record<string, unknown> {
 
 describe("@adt null variant imported into a consumer", () => {
   it("erases a value import of the variant to null, and the output runs", () => {
-    expect(out["use.ts"]).toMatch(/export const e: Shape = null/);
+    expect(shape(out["use.ts"])).toMatch(/export const e: Shape = null/);
     expect(load("use")).toMatchObject({ e: null, isNull: true, total: 3 });
   });
 
   it("erases a renamed import of the variant", () => {
-    expect(out["renamed.ts"]).toMatch(/export const e: Shape = null/);
+    expect(shape(out["renamed.ts"])).toMatch(/export const e: Shape = null/);
     expect(load("renamed")).toMatchObject({ e: null });
   });
 
   it("erases a type-only import of the variant used as a value", () => {
-    expect(out["type-only.ts"]).toMatch(/export const e: Shape = null/);
+    expect(shape(out["type-only.ts"])).toMatch(/export const e: Shape = null/);
     expect(load("type-only")).toMatchObject({ e: null });
   });
 

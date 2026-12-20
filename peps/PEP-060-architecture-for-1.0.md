@@ -457,10 +457,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        error (W0, Q1), gone in W2. Turf-meta's TS2578 is the real unused directive today's
        model also reports. remeda `stage-2`'s TS2550 (`toReversed`) is real, found by
        policy 8. The other 22 are the macro bugs below.
-     - **W0's errors on correct user code don't reproduce.** W0 found 84 (remeda's TS7006 and
-       TS2349) and 63 remeda errors only in generated code; this run has none of the first and
-       19 of the second. The macros haven't changed since W0, and the fork links W0 used
-       pointed at a worktree since removed, so W0 most likely ran a stale build. Not verified.
+     - **W0's errors on correct user code depend on the remeda tree.** W0 found 84 (remeda's
+       TS7006 and TS2349) and 63 remeda errors only in generated code; this run has none of
+       the first and 19 of the second. Rerun in W2: W0 was right for its layout. With the
+       case-study projects in remeda's stage-2 tree (which ships the macros entry and its
+       approval config), W1 alone gives 71 errors on `stage-1` (31 TS7006, 2 TS2349, 33 on
+       user code); in the stage-1 tree W1 measured, none. W1 with the macro fixes (#136)
+       gives none on correct user code in either tree; the one error left is `stage-2`'s real
+       TS2550.
      - **Rules registered.** None, except 13 on dinero: policy 8 runs A's errors in discarded
        code through the rules, and the generic operator rewrite (macro bug below) makes a
        statement look discarded. B checks that statement clean, so nothing is misreported.
@@ -480,7 +484,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
      _Known limitations, by the wave that removes them:_
      - W2: B keeps the underlying `@opaque` view (`ServedText` maps offsets where the view moves
-       them); opacity errors are `it.fails`.
+       them); opacity errors are `it.fails`. (Done in W2.)
      - W3: the unplugin pipeline (`mapsTo: written`) has no origin tags or policies 3, 5 and 8,
        and no HKT layer; it needs W3's single expansion path.
      - W4: `watch --check=expanded` expands each cycle twice (A's emit and the check), still
@@ -518,6 +522,71 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      direction); `as unknown as` checks nothing beyond its `satisfies`; third-party
      `ResultAlgebra`s get the assertion from specialisation, not from their own
      `rewriteOk`/`rewriteErr`, which receive no target type.
+
+     _Results (2026-12-20)._ Implemented on `pep-060-item3-w2`, stacked on W1 and the macro
+     fixes (#136). Each erasure point writes `((e satisfies U) as unknown as T)`: T is A's
+     type at the replaced node, written with `typeToPortableTypeNode` and kept only when
+     nameable at the site (`isTypeNodeNameableAt`, moved to core); U is the tag's underlying
+     type with T's type arguments substituted, kept only when every other name in it
+     resolves to the same symbol at the declaration and at the site. TypeScript's emit drops
+     both. A write through an accessor is asserted only where its receiver can be assigned, so
+     `b.value = x` on a `const b` stays TS2588. The points: constructors (identity, constant, custom), constant references
+     (`None`, an `@adt` null variant), accessors, `methodInlines` receivers and results, and
+     return-type specialisation (F21). `opaqueTypesAsUnderlying`, `ServedText` and the
+     offset mapping are deleted; B is served its text unmodified in every host.
+
+     | Success item                                                               | Result                    | Evidence                                                                                                                                                                                                                                                                                                                                                                        |
+     | -------------------------------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+     | F21 still passes                                                           | Pass                      | `check-corpus.test.ts`, F21 describe; the expansion now reads `((__half_…(4) satisfies number \| null) as unknown as Option<number>)`                                                                                                                                                                                                                                           |
+     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass                      | `opaque-conversions.ts`, `opaque-violations.ts` (no longer `it.fails`), new `opaque-erasures.ts` with `meters.ts` and `shapes.ts`                                                                                                                                                                                                                                               |
+     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass                      | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                                                                                                                                                                                                                                                            |
+     | JS byte-identical apart from explicit conversions                          | Pass, but for parentheses | `scripts/compare-build-output.mjs`: the 9 repo examples, the docs examples (33 files) and the forks below differ only in `comptime` timestamps and random IDs. An operand `as` would split or that ends in a comment is parenthesized, and the JS keeps those parentheses (`Some((x) => x)` → `((x) => x)`): 7 lines in the corpus's `opaque-erasures.ts`, none in the projects |
+     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass                      | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                                                                                                                                                                                                                                                                     |
+     - **Cost.** `check --check=expanded` against W1 with #136, five interleaved runs: the
+       docs examples 2.63 s against 2.58 s (675 MB against 677 MB), the corpus 1.33 s against
+       1.37 s (357 MB against 353 MB). Within run-to-run noise.
+     - **Operands.** `ts.factory` does not parenthesize the operand of `as`, and the bundler
+       plugin, B and `.d.ts` emit parse the printed text, so an arrow, `?:`, `??`, a signed
+       number or a trailing `//` comment needs its own parentheses there.
+       `erasure-operands.test.ts` parses and runs each shape from the text.
+     - **Editor.** The tsserver plugin's 7 false errors on `docs/examples/fp/option-either.ts`
+       (TODO) and the TS2740 on `getting-started/full-stack.ts` are gone: the expanded text
+       type-checks without a served view.
+     - **Library `.d.ts` accessors.** The `.d.ts` provider derived no accessors, so a
+       consumer's `m.value` on a library `@opaque` type was left as written and read
+       `undefined` at run time. It now derives `value` as the source provider does.
+     - **The playground's ambient stub** for `@typesugar/fp/data/option` declared the
+       companion functions on the representation (`map(self: A | null, …)`), a hand copy of
+       fp's types. It is deleted; the real module resolves.
+
+     _Q1 (b)'s break for user code._ `check --check=expanded` with W1 + #136 against W2: no new error
+     on the 9 repo examples, the 33 docs examples (which use fp's `Option` throughout), remeda's
+     three case-study projects, neverthrow's consumer or dinero's operators demo. JS is
+     byte-identical on the forks too (732 files). W2 removes one error: fp-domain's
+     `'d' is possibly 'null'`, the underlying view's false error. No project in reach
+     converts implicitly, so the break is zero on what exists; the conversions it breaks are
+     the ones `opaque-conversions.ts` marks (`@expanded`). Turf has no typesugar usage on its
+     main branch and was not run.
+
+     _Known limitations._
+     - Inside the defining module nothing is rewritten (transparent scope): `m.value` there
+       reads a property the representation doesn't have (`undefined` for a number), and a
+       method call there stays a method call and throws. Both type-check. The library
+       fixture and the corpus convert explicitly; making transparent-scope misuse an error
+       needs the declared view in A too (W6's PHILOSOPHY rewrite).
+     - An accessor called directly (`b.value(42)`) is not erased, so it throws; reading it
+       first (`const f = b.value`) is. W1 and today's model do the same.
+     - An `@adt` entry's underlying text is joined from its variant names when the index
+       builds the entry, and parsed back into a type node per entry (CLAUDE.md's exception
+       list). Carrying a type node on `TypeRewriteEntry` is the cleaner contract.
+     - `typesugar-dts-transform` still rewrites a library's `.d.ts` to the underlying view
+       (`export type Option<A> = A | null`). It is an opt-in tool for plain TypeScript
+       consumers and no check path uses it.
+
+     _Changes for the later waves._ W3: decide whether `typesugar-dts-transform` stays (B's
+     `.d.ts` declares the interface). W6: the TypeRewriteAssignment rule only guards today's
+     model now; it goes with the others.
+
    - **W3, JS, maps and `.d.ts` emitted from B (L).** Needs D6's 1.0 slice first:
      `build`, `watch` and the unplugin on one expansion path, so the unplugin's text can
      equal B's (today the CLI expands through `captureExpandedSource` and the unplugin

@@ -24,7 +24,7 @@ import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
-import { annotateInferredOpaqueTypes } from "./declaration-annotations.js";
+import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import { ensureTypeRewriteProviders, type OriginSpan } from "@typesugar/transformer-core";
 
 /** Does the parsed config ask for declarations at all? */
@@ -107,11 +107,11 @@ export function captureExpandedSource(
   return () => (sourceFile) => {
     const original = program.getSourceFile(sourceFile.fileName);
     if (sourceFile !== original) {
-      // Inferred @opaque types, erased by the expansion, are written as
-      // annotations on the printed copy (declaration-annotations.ts); the
+      // The source's types of declarations with an inlined call are written
+      // as annotations on the printed copy (declaration-annotations.ts); the
       // tree returned to the emit is unchanged.
       const printed = original
-        ? annotateInferredOpaqueTypes(program, original, sourceFile)
+        ? annotateInlinedCallTypes(program, original, sourceFile)
         : sourceFile;
       const text = printer.printFile(printed);
       const resolved = path.resolve(sourceFile.fileName);

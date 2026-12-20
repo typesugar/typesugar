@@ -46,7 +46,12 @@
 
 import * as ts from "typescript";
 import { MacroContext } from "@typesugar/core";
-import { stripCommentsDeep, cloneNodeDeep, isSyntheticNode } from "@typesugar/core";
+import {
+  stripCommentsDeep,
+  cloneNodeDeep,
+  isSyntheticNode,
+  skipErasureAssertions,
+} from "@typesugar/core";
 import { HygieneContext } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
 import * as primitives from "./primitives.js";
@@ -1211,7 +1216,11 @@ export function methodDependsOnReceiver(methodNode: ts.Node): boolean {
 
 type ArgClass = "literal" | "pure" | "stable" | "effectful";
 
-function unwrapParens(expr: ts.Expression): ts.Expression {
+/** The value `expr` is, for deciding on it: no parentheses, no `@opaque` erasure assertion. */
+const unwrapParens = skipErasureAssertions;
+
+/** `expr` without its parentheses, for copying it (an erasure assertion stays). */
+function withoutParens(expr: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   return expr;
 }
@@ -1769,7 +1778,7 @@ function projectObjectLiteralArguments(
   const replacementFor = (i: number, prop: string): ts.Expression => {
     const init = literalProps[i]!.get(prop)!;
     if ((reads[i].get(prop) ?? 0) <= 1 || isRereadableInitializer(init)) {
-      const copy = cloneNodeDeep(unwrapParens(init));
+      const copy = cloneNodeDeep(withoutParens(init));
       return needsParens(copy) ? f.createParenthesizedExpression(copy) : copy;
     }
     const key = `${i}:${prop}`;
@@ -1777,7 +1786,7 @@ function projectObjectLiteralArguments(
     if (!temp) {
       temp = ctx.generateUniqueName(`${names[i]}_${prop}`);
       tempOf.set(key, temp);
-      const value = cloneNodeDeep(unwrapParens(init));
+      const value = cloneNodeDeep(withoutParens(init));
       if (options?.hoistConst) options.hoistConst(temp, value);
       else temps.push({ name: temp, init: value });
     }
@@ -2443,7 +2452,7 @@ function hoistArguments(
     // A function argument stays (a `const` would give it a name).
     if (c === "literal" || c === "pure" || (c === "stable" && i > last)) return a;
     const name = ctx.generateUniqueName(`arg${i}`);
-    consts.push({ name, init: cloneNodeDeep(unwrapParens(a)) });
+    consts.push({ name, init: cloneNodeDeep(withoutParens(a)) });
     return ctx.factory.createIdentifier(name.text);
   });
   const names = checkInlineSafety(ctx, fn, body, args);

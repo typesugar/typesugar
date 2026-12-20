@@ -1,35 +1,23 @@
 /**
- * Keep `@opaque` types, and the types of inlined calls, in declarations
- * emitted from the expanded program.
+ * Keep the types of inlined calls in declarations emitted from the expanded
+ * program.
  *
- * Declarations come from the EXPANDED program (declarations.ts), where an
- * `@opaque` type is erased: `export const a = Some(3)` expands to `export
- * const a = 3`, and `function mk(n) { return n > 0 ? Some(n) : None }` to one
- * returning `n | null`. Their declarations said `declare const a = 3;` and
- * `mk(n: number): number | null`, not `Option<number>` (annotated
- * declarations were fine: annotations are kept).
+ * Declarations come from the EXPANDED program (declarations.ts). A
+ * declaration whose initializer (or a function's body) contains a call the
+ * pass inlined or specialized (transformer-core's `isInlinedCallSite`, live
+ * state the inliner wrote for this file) can be typed more precisely there
+ * than the call (`mapArr.map([1, 2], f)`, `unknown` as written, is
+ * `number[]` once inlined), and the declaration then said a type the source
+ * never declares (review 8). So before the expanded text is printed for the
+ * declaration emit, each such exported declaration with an INFERRED type gets
+ * the source's type as an explicit annotation, unless that is `any` (then
+ * the expansion's inference is kept, as for a fluent `match()`). The
+ * annotation is AST, from the checker's node builder (`typeToTypeNode`), on
+ * the copy that is printed for the declarations; the JavaScript is untouched.
  *
- * So before the expanded text is printed for the declaration emit, each
- * exported declaration whose type is INFERRED, and whose inferred type in the
- * source as written involves an `@opaque` type, gets that type as an explicit
- * annotation. Only those: everything else keeps the expanded program's
- * inference (a fluent `match()` is `any` as written and its real type only
- * after expansion). The annotation is AST, from the checker's node builder
- * (`typeToTypeNode`), on the copy that is printed for the declarations; the
- * JavaScript is untouched.
- *
- * Which types are `@opaque` is decided by identity: the type's own (alias)
- * symbol and its declaring file must match a registered type rewrite, as the
- * erasure itself decides (never by printed name).
- *
- * The same goes for a declaration whose initializer (or a function's body)
- * contains a call the pass inlined or specialized (transformer-core's
- * `isInlinedCallSite`, live state the inliner wrote for this file): the
- * inlined body can be typed more precisely than the call (`mapArr.map([1,
- * 2], f)`, `unknown` as written, is `number[]` once inlined), and the
- * declaration then said a type the source never declares (review 8). It gets
- * the source's type, unless that is `any` (then the expansion's inference is
- * kept, as for a fluent `match()`).
+ * `@opaque` types need no annotation: each erasure asserts the type the
+ * source had (`Some(3)` expands to `(3 satisfies number | null) as unknown as
+ * Option<number>`, PEP-060 item 3 Q1 (b)), so the expanded program infers it.
  *
  * An annotation is only added when every name it uses can be written at the
  * declaration (`nameableAt`): a local class (`function loc() { class L {...}
@@ -39,33 +27,21 @@
  */
 
 import * as ts from "typescript";
-import {
-  getProgramTypeRewrites,
-  getTypeRewriteForType,
-  isSyntheticNode,
-  typeToPortableTypeNode,
-} from "@typesugar/core";
-import {
-  ensureTypeRewriteProviders,
-  hasInlinedCallSites,
-  isInlinedCallSite,
-} from "@typesugar/transformer-core";
+import { isSyntheticNode, isTypeNodeNameableAt, typeToPortableTypeNode } from "@typesugar/core";
+import { hasInlinedCallSites, isInlinedCallSite } from "@typesugar/transformer-core";
 
 /**
  * `expanded` (the macro transformer's output for `original`, a file of
- * `program`) with source-inferred `@opaque` types annotated on its exported
- * declarations. Returns `expanded` itself when there is nothing to annotate.
+ * `program`) with the source's types annotated on its exported declarations
+ * that contain an inlined call. Returns `expanded` itself when there is
+ * nothing to annotate.
  */
-export function annotateInferredOpaqueTypes(
+export function annotateInlinedCallTypes(
   program: ts.Program,
   original: ts.SourceFile,
   expanded: ts.SourceFile
 ): ts.SourceFile {
-  if (original.isDeclarationFile) return expanded;
-  ensureTypeRewriteProviders();
-  if (getProgramTypeRewrites(program).length === 0 && !hasInlinedCallSites(original)) {
-    return expanded;
-  }
+  if (original.isDeclarationFile || !hasInlinedCallSites(original)) return expanded;
   const checker = program.getTypeChecker();
   const exported = exportedDeclarations(checker, original);
   if (exported.size === 0) return expanded;
@@ -281,8 +257,8 @@ class Annotator {
   ) {}
 
   /**
-   * The return type of a function-like `source`, as a type node, when it
-   * involves an @opaque type or (`inlined`) its body has an inlined call.
+   * The return type of a function-like `source`, as a type node, when its
+   * body has an inlined call (`inlined`).
    */
   returnTypeFor(source: ts.SignatureDeclaration, inlined: boolean): ts.TypeNode | undefined {
     return this.typeFor(
@@ -296,21 +272,19 @@ class Annotator {
   }
 
   /**
-   * `getType()` as a type node valid in `enclosing`'s file, when it involves
-   * an @opaque type, or when `inlined` (the declaration contains an inlined
-   * call) and it isn't `any`; undefined otherwise, or when it can't be
-   * written there.
+   * `getType()` as a type node valid in `enclosing`'s file, when `inlined`
+   * (the declaration contains an inlined call) and it isn't `any`; undefined
+   * otherwise, or when it can't be written there.
    */
   typeFor(
     getType: () => ts.Type | undefined,
     enclosing: ts.Node,
     inlined = false
   ): ts.TypeNode | undefined {
+    if (!inlined) return undefined;
     try {
       const type = getType();
-      if (!type) return undefined;
-      const keep = inlined && !(type.flags & ts.TypeFlags.Any);
-      if (!keep && !this.involvesOpaque(type, 0, new Set())) return undefined;
+      if (!type || type.flags & ts.TypeFlags.Any) return undefined;
       // Written as this file can name it (core's portable-type-node.ts).
       const node = typeToPortableTypeNode(this.program, this.checker, this.file, type, enclosing);
       return node && nameableAt(this.checker, node, enclosing) ? node : undefined;
@@ -324,71 +298,17 @@ class Annotator {
       return undefined;
     }
   }
-
-  /** Is `type`, or a type it is built from, a registered @opaque type (by identity)? */
-  private involvesOpaque(type: ts.Type, depth: number, seen: Set<ts.Type>): boolean {
-    if (depth > 6 || seen.has(type)) return false;
-    seen.add(type);
-    if (this.isOpaque(type)) return true;
-    const next = (t: ts.Type) => this.involvesOpaque(t, depth + 1, seen);
-    if (type.isUnionOrIntersection()) return type.types.some(next);
-    if (type.aliasTypeArguments?.some(next)) return true;
-    if (type.flags & ts.TypeFlags.Object) {
-      const object = type as ts.ObjectType;
-      if (object.objectFlags & ts.ObjectFlags.Reference) {
-        if (this.checker.getTypeArguments(type as ts.TypeReference).some(next)) return true;
-      }
-      for (const signature of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
-        if (next(this.checker.getReturnTypeOfSignature(signature))) return true;
-      }
-      if (object.objectFlags & ts.ObjectFlags.Anonymous) {
-        for (const property of type.getProperties().slice(0, 50)) {
-          const declaration = property.valueDeclaration ?? property.declarations?.[0];
-          if (!declaration) continue;
-          if (next(this.checker.getTypeOfSymbolAtLocation(property, declaration))) return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  /** Is `type` an @opaque/@adt type, by the declaration its symbol resolves to? */
-  private isOpaque(type: ts.Type): boolean {
-    return getTypeRewriteForType(this.program, type) !== undefined;
-  }
 }
 
 /**
- * Can every name `node` (a type node from the node builder) uses be written
- * in the annotation of `declaration`, meaning the name, resolved where that
- * annotation is, is the symbol the builder meant?
- *
- * The builder writes a symbol it can't reach from the declaration by its bare
- * name anyway (a class local to a function body is `L`; a class expression's
- * constructor is `typeof Cls`, the variable being declared). Such an
- * annotation is not valid there, so the caller keeps the expansion's own
- * inference instead.
- *
- * Each entity name's leftmost identifier is resolved by the checker
- * (`resolveName`) in the scope the annotation is in: outside a function's
- * body (its own type parameters are in scope, its locals aren't), the class
- * for a member (the class's type parameters), the file for a variable. The
- * result is compared by identity, after alias and export-symbol resolution,
- * with the symbol the builder wrote (`symbol` on the identifiers it creates,
- * an internal property: when it is absent, the name must at least resolve).
- * The declaration's own symbol is never accepted (`const Cls: typeof Cls` is
- * circular). Names the type node binds itself (type parameters of a function
- * type, mapped and `infer` types) are not looked up. `import("…")` types are
- * module-qualified and portable-type-node.ts has made them valid already.
+ * Can `node` be written as the annotation of `declaration`? Core's
+ * `isTypeNodeNameableAt`, resolved in the scope the annotation is in:
+ * outside a function's body (its own type parameters are in scope, its
+ * locals aren't), the class for a member (the class's type parameters), the
+ * file for a variable. The declaration's own symbol is never accepted
+ * (`const Cls: typeof Cls` is circular).
  */
 function nameableAt(checker: ts.TypeChecker, node: ts.TypeNode, declaration: ts.Node): boolean {
-  const bound = new Set<string>();
-  const collectBound = (n: ts.Node): void => {
-    if (ts.isTypeParameterDeclaration(n)) bound.add(n.name.text);
-    ts.forEachChild(n, collectBound);
-  };
-  collectBound(node);
-
   const ownTypeParameters = new Map<string, ts.Symbol>();
   const typeParameterHost = ts.isFunctionLike(declaration) ? declaration : undefined;
   for (const tp of typeParameterHost?.typeParameters ?? []) {
@@ -403,69 +323,11 @@ function nameableAt(checker: ts.TypeChecker, node: ts.TypeNode, declaration: ts.
       : ts.isVariableDeclaration(declaration)
         ? declaration.parent.parent.parent
         : declaration.parent;
-  const selfNames =
+  const self =
     (ts.isVariableDeclaration(declaration) || ts.isClassElement(declaration)) &&
     declaration.name &&
     !ts.isComputedPropertyName(declaration.name)
       ? checker.getSymbolAtLocation(declaration.name)
       : undefined;
-  const self = selfNames ? canonical(checker, selfNames) : undefined;
-
-  const resolves = (id: ts.Identifier, meaning: ts.SymbolFlags): boolean => {
-    const name = id.text;
-    if (bound.has(name)) return true;
-    const resolved =
-      ownTypeParameters.get(name) ?? checker.resolveName(name, scope, meaning, false);
-    if (!resolved) return false;
-    const actual = canonical(checker, resolved);
-    if (self && actual === self) return false;
-    const meant = (id as { symbol?: ts.Symbol }).symbol;
-    return !meant || canonical(checker, meant) === actual;
-  };
-
-  let ok = true;
-  const visit = (n: ts.Node): void => {
-    if (!ok) return;
-    if (ts.isImportTypeNode(n)) {
-      n.typeArguments?.forEach(visit);
-      return;
-    }
-    if (ts.isTypeReferenceNode(n)) {
-      const qualified = !ts.isIdentifier(n.typeName);
-      if (
-        !resolves(
-          leftmostIdentifier(n.typeName),
-          qualified ? ts.SymbolFlags.Namespace : ts.SymbolFlags.Type
-        )
-      ) {
-        ok = false;
-        return;
-      }
-    } else if (ts.isTypeQueryNode(n)) {
-      if (
-        !resolves(leftmostIdentifier(n.exprName), ts.SymbolFlags.Value | ts.SymbolFlags.Namespace)
-      ) {
-        ok = false;
-        return;
-      }
-    } else if (ts.isExpressionWithTypeArguments(n) && ts.isIdentifier(n.expression)) {
-      if (!resolves(n.expression, ts.SymbolFlags.Type | ts.SymbolFlags.Namespace)) {
-        ok = false;
-        return;
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(node);
-  return ok;
-}
-
-function leftmostIdentifier(name: ts.EntityName): ts.Identifier {
-  return ts.isIdentifier(name) ? name : leftmostIdentifier(name.left);
-}
-
-/** `symbol` with aliases followed and a local symbol mapped to its export. */
-function canonical(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
-  const aliased = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-  return checker.getExportSymbolOfSymbol(aliased);
+  return isTypeNodeNameableAt(checker, node, scope, { ownTypeParameters, self });
 }

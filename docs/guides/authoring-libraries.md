@@ -185,14 +185,15 @@ typesugar:
 | any other bundler | `typesugar build --emitDeclarationOnly --declarationDir dist` after it                                                                                      |
 | a script          | `emitDeclarations({ project, declarationDir })` from `@typesugar/transformer`                                                                               |
 
-An `@opaque` type is erased in the expanded code (`Some(3)` is `3`), so an exported
-declaration whose type is inferred is declared with the type the source infers when that
-type involves an `@opaque` type: `export const a = Some(3)` is `declare const a:
+An `@opaque` type is erased in the JavaScript (`Some(3)` is `3`), but the expanded code
+the declarations come from converts explicitly where it erases one (`(3 satisfies number |
+null) as unknown as Option<number>`), so an exported declaration whose type is inferred is
+declared with the type the source infers: `export const a = Some(3)` is `declare const a:
 Option<number>`, and `function mk(n: number) { return n > 0 ? Some(n) : None }` returns
-`Option<number>`. This covers exported variables, functions, `export default`, and the
-public members of exported classes. A type the module has no way to name (not exported
-from anything the file imports, nor from a source file of the project) keeps the expanded
-type; annotate such a declaration yourself.
+`Option<number>`. A type the module has no way to name at the erasure (not exported from
+anything the file imports, nor from a source file of the project) gets no conversion, and
+`typesugar check --check=expanded` reports the error there; annotate or convert it
+yourself.
 
 tsup bundles the declarations into one `.d.ts` per entry. That works for instances,
 derives, extractors and `@opaque` types, as long as each `@opaque` type's companions are

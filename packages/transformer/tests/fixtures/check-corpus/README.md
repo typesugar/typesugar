@@ -33,9 +33,12 @@ outside the CLI.
 - **Today's check** (A checked and filtered by the suppression rules, B checked in the blind-spot
   regions) passes every case but its known failures: the HKT case, the derived-value and
   macro-decorator cases (false or missed errors), and `match-switch.ts` (a macro bug).
-- **The expanded check** (`--check=expanded`, W1) passes every case but its known failures:
-  `opaque-violations.ts` until W2, and `match-switch.ts` (a macro bug). It registers no
-  suppression rule on the corpus, and `build --check=expanded` reports the same errors as `check`.
+- **The expanded check** (`--check=expanded`, W1) passes every case but `match-switch.ts` (a macro
+  bug). It registers no suppression rule on the corpus, and `build --check=expanded` reports the
+  same errors as `check`. Since W2 it reads `@opaque` and `@adt` types as declared: an implicit
+  conversion between a type and its representation is an error there (the `@expanded` markers in
+  `opaque-conversions.ts`), and every erasure the expansion makes asserts its boundary, so
+  `opaque-erasures.ts` checks clean.
 - **W6:** the rule unit tests are deleted with their rules; their cases live on here.
 
 neverthrow F21 is a separate case in the test file, not here: it needs a macro package in
@@ -48,6 +51,8 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | Case                     | Rules it exercises                                         | From                                    |
 | ------------------------ | ---------------------------------------------------------- | --------------------------------------- |
 | `opaque-conversions.ts`  | TypeRewriteAssignment                                      | `opaque-assignment-suppression.test.ts` |
+| `opaque-violations.ts`   | none; misuse of an `@opaque` type                          | W1                                      |
+| `opaque-erasures.ts`     | none; every erasure point (helper modules `meters.ts`, `shapes.ts`) | new (W2)                     |
 | `comprehension-block.ts` | ComprehensionBlock                                         | `check-build-agreement.test.ts`         |
 | `match-chain.ts`         | MacroCallChain                                             | `check-build-agreement.test.ts`         |
 | `match-switch.ts`        | MatchSwitch                                                | `check-build-agreement.test.ts`         |

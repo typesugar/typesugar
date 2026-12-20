@@ -27,7 +27,6 @@ import {
   globalResolutionScope,
   assertSupportedTypeScript,
   type RawSourceMap,
-  opaqueTypesAsUnderlying,
 } from "@typesugar/core";
 
 /**
@@ -548,9 +547,10 @@ function createUnchangedResult(
  * Typecheck a transformed output string to verify it's valid TypeScript.
  * Browser-compatible: uses an in-memory host with no filesystem access.
  *
- * The expanded-program check (expanded-check.ts) over this one file, served
- * in the runtime view of `@opaque` types; diagnostics stay in the expanded
- * text (`mapPositions: false`), as `strictOutput` has always reported them.
+ * The expanded-program check (expanded-check.ts) over this one file,
+ * `@opaque` types as declared (each erasure asserts its boundary, PEP-060
+ * item 3 Q1 (b)); diagnostics stay in the expanded text (`mapPositions:
+ * false`), as `strictOutput` has always reported them.
  */
 function typecheckOutputCode(
   outputCode: string,
@@ -571,7 +571,6 @@ function typecheckOutputCode(
     rootNames: [fileName],
     options: checkOptions,
     expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
-    serve: opaqueTypesAsUnderlying,
     files: new Set([fileName]),
     mapPositions: false,
   });

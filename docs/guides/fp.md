@@ -235,13 +235,20 @@ const name: Option<string> = findUser("1").map((u) => u.name);
 ```
 
 Type annotations are kept as written, in every position (variables, parameters, returns,
-properties, type arguments), for library and same-project opaque types alike:
-`const x: Option<number> = Some(42)` → `const x: Option<number> = 42`. Expanded code is written
-against the runtime view of an opaque type (`Option<number>` is `number | null`), which is how
-`typesugar build --check=expanded` and `strictOutput` check it, and the declarations emitted from the
-expanded program keep `Option<number>`. An exported declaration whose type is inferred keeps it
-too: `export const a = Some(3)` is declared `a: Option<number>`, not `a: 3` (see
+properties, type arguments), for library and same-project opaque types alike. Where the expansion
+erases an opaque type it converts explicitly, so the expanded code type-checks against the types as
+declared: `const x: Option<number> = Some(42)` expands to
+`const x: Option<number> = (42 satisfies number | null) as unknown as Option<number>`, and the
+JavaScript is `const x = 42`. `typesugar check --check=expanded`, the editor and `strictOutput`
+check that code, and the declarations emitted from it keep `Option<number>`. An exported
+declaration whose type is inferred keeps it too: `export const a = Some(3)` is declared
+`a: Option<number>`, not `a: 3` (see
 [Declarations for a library that uses macros](./authoring-libraries.md#declarations-for-a-library-that-uses-macros)).
+
+Converting between an opaque type and its representation is explicit:
+`fromNullable(x)` and `toNullable(o)` for `Option`, or `x as unknown as Option<number>`.
+`const o: Option<number> = maybeNull` is an error under `--check=expanded`, the 1.0 default;
+today's default check still accepts it.
 
 Add to your library's `package.json`:
 

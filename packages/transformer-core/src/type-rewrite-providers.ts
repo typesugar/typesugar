@@ -38,7 +38,11 @@ import {
   type TypeRewriteEntry,
   type TypeRewriteProvider,
 } from "@typesugar/core";
-import { deriveAdtTypeRewrite, deriveOpaqueInterfaceRewrite } from "@typesugar/macros";
+import {
+  collectInterfaceAccessors,
+  deriveAdtTypeRewrite,
+  deriveOpaqueInterfaceRewrite,
+} from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
 import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
 
@@ -214,6 +218,11 @@ function deriveDtsOpaqueRewrite(
     }
   }
 
+  // `value` reads the representation, as in the source (`m.value` → `m`).
+  const accessors = ts.isInterfaceDeclaration(declaration)
+    ? collectInterfaceAccessors(declaration)
+    : new Map();
+
   return {
     typeName: declaration.name.text,
     underlyingTypeText: underlying,
@@ -221,6 +230,7 @@ function deriveDtsOpaqueRewrite(
     declarationFile: dtsFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,
+    accessors: accessors.size > 0 ? accessors : undefined,
     // Consumers rewrite; the library's own compiled code is not ours to touch.
     transparent: false,
   };

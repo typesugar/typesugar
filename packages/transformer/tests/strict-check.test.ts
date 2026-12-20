@@ -19,7 +19,6 @@ import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import {
-  opaqueTypesAsUnderlying,
   registerDiagnosticSuppressionRule,
   getDiagnosticSuppressionRules,
   clearDiagnosticSuppressionRules,
@@ -39,26 +38,6 @@ afterEach(() => {
 });
 
 describe("--strict: the expanded program's diagnostics", () => {
-  it("the runtime view of @opaque types ignores '@opaque' in prose", () => {
-    // typesugar's own index.d.ts: its interface became `type
-    // MethodInlinePattern = type can be inlined ...;`, a syntax error every
-    // --strict run reported.
-    const text = `/**
- * How a call on an @opaque type can be inlined.
- */
-export interface MethodInlinePattern {
-    readonly kind: "fold";
-}
-/** @opaque A | null */
-export interface Option<A> {
-    map<B>(f: (a: A) => B): Option<B>;
-}
-`;
-    const out = opaqueTypesAsUnderlying("/x/index.d.ts", text);
-    expect(out).toContain("export interface MethodInlinePattern {");
-    expect(out).toContain("export type Option<A> = A | null;");
-  });
-
   it("are suppression-filtered against the expanded files their positions refer to", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-strict-"));
     try {

@@ -221,13 +221,14 @@ function findFunctionConstructors(
 }
 
 /**
- * Collect property signatures from an interface that should become accessors.
- *
- * A property named "value" on an opaque type is treated as an identity accessor
- * (the value IS the underlying representation). Other properties are noted but
- * not given automatic rewrite rules (they'd need explicit annotation).
+ * The accessors an `@opaque` interface declares: a property named `value` is
+ * the identity accessor (`m.value` erases to `m`; the value IS the underlying
+ * representation). Other properties get no rewrite. Shared by the source
+ * provider and the published-`.d.ts` provider, which reads the same interface.
  */
-function collectInterfaceAccessors(iface: ts.InterfaceDeclaration): Map<string, AccessorRewrite> {
+export function collectInterfaceAccessors(
+  iface: ts.InterfaceDeclaration
+): Map<string, AccessorRewrite> {
   const accessors = new Map<string, AccessorRewrite>();
   for (const member of iface.members) {
     if (ts.isPropertySignature(member) && member.name && ts.isIdentifier(member.name)) {

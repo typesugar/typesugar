@@ -690,8 +690,8 @@ describe("tryEraseOpaqueAccessor", () => {
       "money"
     );
     expect(result).toBeDefined();
-    expect(ts.isIdentifier(result!)).toBe(true);
-    expect((result as ts.Identifier).text).toBe("m");
+    // Asserted to the property's declared type (PEP-060 item 3 W2); emit drops it.
+    expect(printNode(result!)).toBe("(m as unknown as number)");
   });
 
   it("erases a custom accessor to its configured expression", () => {
@@ -707,8 +707,8 @@ describe("tryEraseOpaqueAccessor", () => {
       "money"
     );
     expect(result).toBeDefined();
-    expect(ts.isIdentifier(result!)).toBe(true);
-    expect((result as ts.Identifier).text).toBe("ZERO_MONEY");
+    // Asserted to the property's declared type (PEP-060 item 3 W2); emit drops it.
+    expect(printNode(result!)).toBe("(ZERO_MONEY as unknown as number)");
   });
 
   it("returns undefined for an unregistered property name", () => {
