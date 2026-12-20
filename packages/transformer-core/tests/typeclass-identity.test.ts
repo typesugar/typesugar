@@ -340,10 +340,51 @@ export const rangeSpan = { span: (s: Span) => s.to - s.from };
     });
     expect(mod.width).toBe(5);
     expect(warnings.join("\n")).not.toMatch(/skipped the instance/);
-    // The companion is keyed by the typeclass's name, not the tag's spelling.
+    // The companion takes the tag's last name segment.
     expect(code["span.ts"]).toMatch(/export const Range = rangeSpan/);
     const parsed = ts.transpileModule(code["span.ts"], { reportDiagnostics: true });
     expect(parsed.diagnostics ?? []).toEqual([]);
+  });
+
+  const ADD = `/** @typeclass */
+export interface Add<A> { add(a: A, b: A): A }
+`;
+  const V = `export interface V { n: number }
+const add = (a: V, b: V): V => ({ n: a.n + b.n });
+`;
+
+  it("same-named typeclasses of two modules each get a companion, under the names imported", () => {
+    const t = transformProject({
+      "a.ts": ADD,
+      "b.ts": ADD,
+      "v.ts": `import type { Add } from "./a.js";
+import type { Add as AddB } from "./b.js";
+${V}/** @impl Add<V> */
+export const addA = { add };
+/** @impl AddB<V> */
+export const addB = { add };
+`,
+    });
+    expect([...t.errors, ...t.warnings]).toEqual([]);
+    expect(t.code["v.ts"]).toMatch(/export const Add = addA/);
+    expect(t.code["v.ts"]).toMatch(/export const AddB = addB/);
+  });
+
+  it("two typeclasses written alike are not called ambiguous; two instances of one are", () => {
+    const warningsFor = (first: string, second: string) =>
+      transformProject({
+        "a.ts": ADD,
+        "b.ts": ADD,
+        "v.ts": `${V}/** @impl import("${first}").Add<V> */
+export const one = { add };
+/** @impl import("${second}").Add<V> */
+export const two = { add };
+`,
+      }).warnings.join("\n");
+    const different = warningsFor("./a.js", "./b.js");
+    expect(different).toMatch(/different typeclasses both written 'Add'/);
+    expect(different).not.toMatch(/ambiguous/);
+    expect(warningsFor("./a.js", "./a.js")).toMatch(/are ambiguous/);
   });
 
   it("a bundled .d.ts: a relative import() tag that doesn't resolve reads the name in the bundle", () => {
