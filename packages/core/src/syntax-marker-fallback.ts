@@ -45,8 +45,9 @@ export interface SyntaxMarkerFallbackEntry {
 }
 
 // Shared by the CJS and ESM builds: `./macros` entries register these (F20).
+// @2: entries no longer carry labels (PEP-066: the registry indexes label macros).
 const syntaxMarkerFallbackRegistry = sharedAcrossBuilds(
-  "syntaxMarkerFallbacks@1",
+  "syntaxMarkerFallbacks@2",
   () => new Map<string, SyntaxMarkerFallbackEntry>()
 );
 

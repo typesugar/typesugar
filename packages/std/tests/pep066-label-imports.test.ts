@@ -241,14 +241,19 @@ yield: { x }
     const problems = globalResolutionScope.getLabelProblems(fileName);
     expect(bindings.length).toBeGreaterThan(0);
     expect(problems.length).toBeGreaterThan(0);
-    // A ts.Node has a numeric `kind` and `pos`; nothing but the macro
-    // definition (long-lived anyway) may be an object reference.
-    const isNode = (v: unknown) =>
-      typeof v === "object" && v !== null && "kind" in v && "pos" in v && "end" in v;
+    // Only plain data may be held: strings, numbers, booleans and objects of
+    // them. The macro definition is long-lived anyway, so it is the one
+    // reference allowed; anything else (a node, a symbol, a checker) would
+    // keep its program alive.
+    const plain = (v: unknown, at: string): void => {
+      if (v === undefined || v === null) return;
+      if (["string", "number", "boolean"].includes(typeof v)) return;
+      expect(Object.getPrototypeOf(v), at).toBe(Object.prototype);
+      for (const [k, inner] of Object.entries(v as object)) plain(inner, `${at}.${k}`);
+    };
     for (const record of [...bindings, ...problems]) {
       for (const [key, value] of Object.entries(record)) {
-        if (key === "macro") continue;
-        expect(isNode(value), key).toBe(false);
+        if (key !== "macro") plain(value, key);
       }
     }
   });

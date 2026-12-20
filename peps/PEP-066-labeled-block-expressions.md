@@ -264,6 +264,11 @@ The design:
   nested `par:`, par-yield's suggestion text, contracts' `parseContractBlocks` and
   `@invariant`. The diagnostic suppression rules for `match:`, contracts and comprehensions
   read the file's label table.
+- **Known limits of the syntax-module check:** it reads the `@syntax-labels` JSDoc tag, so a
+  host that skips JSDoc parsing loses labels imported through a re-export (the
+  exact-specifier fallback covers only imports from the macro's own `syntaxModule`). And it
+  accepts an export from any syntax module of the macro's package, not only the macro's own;
+  nothing re-exports a non-label under a label's name from a syntax module today.
 - **Left for later waves:** the expression-position text preprocessor still matches the
   literal labels `let`/`seq`/`par`/`all` (Wave 1 replaces it), so a renamed label works
   only in statement position; the ESLint processor still recognises contract and `match`

@@ -273,7 +273,8 @@ export class ResolutionScopeTracker {
 export const globalResolutionScope = new ResolutionScopeTracker(
   // Only the data is shared, not the instance: each build keeps its own
   // methods, so a version that adds one doesn't depend on the other's.
-  sharedAcrossBuilds("resolutionFileScopes@1", () => new Map<string, FileResolutionScope>())
+  // @2: a file's labels are a label table (PEP-066 §6), not activated names.
+  sharedAcrossBuilds("resolutionFileScopes@2", () => new Map<string, FileResolutionScope>())
 );
 
 /**
