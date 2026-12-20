@@ -95,7 +95,7 @@ const POINT = `
 export interface Point { readonly x: number; readonly y: number }
 export function Point(x: number, y: number): Point { return { x, y }; }
 /**
- * @impl Destructure<typeof Point, Point, [number, number]>
+ * @impl import("@typesugar/std").Destructure<typeof Point, Point, [number, number]>
  * @destructure always -> x, y
  */
 export const destructurePoint = { extract: (p: Point): [number, number] => [p.x, p.y] };
@@ -105,7 +105,7 @@ export const destructurePoint = { extract: (p: Point): [number, number] => [p.x,
 const EMAIL = `
 export let calls = 0;
 export function Email(user: string, domain: string): string { return user + "@" + domain; }
-/** @impl Destructure<typeof Email, string, { user: string; domain: string }> */
+/** @impl import("@typesugar/std").Destructure<typeof Email, string, { user: string; domain: string }> */
 export const destructureEmail = {
   extract(s: string): { user: string; domain: string } | undefined {
     calls++;
@@ -169,10 +169,10 @@ export function sum(p: Point): number {
 type Shape = { kind: "circle"; r: number } | { kind: "square"; s: number };
 declare function Circle(r: number): Shape;
 declare function Square(s: number): Shape;
-/** @impl Destructure<typeof Circle, Shape, number>
+/** @impl import("@typesugar/std").Destructure<typeof Circle, Shape, number>
  * @destructure kind = "circle" -> r */
 export const destructureCircle = { extract: (s: Shape) => (s.kind === "circle" ? s.r : undefined) };
-/** @impl Destructure<typeof Square, Shape, number>
+/** @impl import("@typesugar/std").Destructure<typeof Square, Shape, number>
  * @destructure kind = "square" -> s */
 export const destructureSquare = { extract: (s: Shape) => (s.kind === "square" ? s.s : undefined) };
 export const area = (sh: Shape) => match(sh).case(Circle(r)).then(3 * r * r).case(Square(s)).then(s * s);
@@ -247,7 +247,7 @@ export const f = (p: unknown) => match(p).case(Point(q)).then(q).else(null);
     const r = run({
       "main.ts": `import { match } from "@typesugar/std";
 declare function Wrap(v: number): number;
-/** @impl Destructure<typeof Wrap, number, number>
+/** @impl import("@typesugar/std").Destructure<typeof Wrap, number, number>
  * @destructure maybe -> self */
 export const destructureWrap = { extract: (n: number) => n };
 export const f = (n: number) => match(n).case(Wrap(v)).then(v).else(0);

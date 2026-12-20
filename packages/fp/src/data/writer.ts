@@ -97,7 +97,7 @@ export class Writer<W, A> {
    * Clear the log
    */
   reset(W: Monoid<W>): Writer<W, A> {
-    return new Writer(this._value, W.empty);
+    return new Writer(this._value, W.empty());
   }
 
   /**
@@ -174,7 +174,7 @@ export namespace Writer {
    * Create a Writer with a value and empty log
    */
   export function pure<W, A>(a: A, W: Monoid<W>): Writer<W, A> {
-    return new Writer(a, W.empty);
+    return new Writer(a, W.empty());
   }
 
   /**
@@ -202,7 +202,7 @@ export namespace Writer {
    * Create a Writer from a value with empty log
    */
   export function value<W, A>(a: A, W: Monoid<W>): Writer<W, A> {
-    return new Writer(a, W.empty);
+    return new Writer(a, W.empty());
   }
 
   /**
@@ -341,12 +341,12 @@ export function combineAll<W, A>(
   A: Monoid<A>
 ): Writer<W, A> {
   if (writers.length === 0) {
-    return Writer.pure(A.empty, W);
+    return Writer.pure(A.empty(), W);
   }
 
   return writers.reduce(
     (acc, w) => acc.flatMap((a) => w.map((b) => A.combine(a, b)), W),
-    Writer.pure(A.empty, W)
+    Writer.pure(A.empty(), W)
   );
 }
 
@@ -396,7 +396,7 @@ export function let_<N extends string, W, A extends object, B>(
 export type LogWriter<A> = Writer<string[], A>;
 
 export const LogWriterMonoid: Monoid<string[]> = {
-  empty: [],
+  empty: () => [],
   combine: (a, b) => [...a, ...b],
 };
 
@@ -457,7 +457,7 @@ export namespace LogWriter {
 export type SumWriter<A> = Writer<number, A>;
 
 export const SumWriterMonoid: Monoid<number> = {
-  empty: 0,
+  empty: () => 0,
   combine: (a, b) => a + b,
 };
 
@@ -490,7 +490,7 @@ export namespace SumWriter {
 export type ProductWriter<A> = Writer<number, A>;
 
 export const ProductWriterMonoid: Monoid<number> = {
-  empty: 1,
+  empty: () => 1,
   combine: (a, b) => a * b,
 };
 

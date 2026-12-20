@@ -43,7 +43,7 @@ const debug = summon<Debug<User>>().debug(u1);
 - The `@derive` decorator, `summon` and `implicit`, and the markers `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Default`, `Json` and `TypeGuard` come from `typesugar`.
 - The markers `Show`, `Semigroup` and `Monoid` also come from `typesugar`; `Destructure` comes from `@typesugar/std`.
 - Both forms need the marker imported. The decorator form takes it as an argument. A JSDoc `/** @derive(Show) */` applies only to a name the file imports or declares: otherwise it is ignored (with a warning, if the file imports anything else from typesugar), so another tool's `@derive` tag is never taken for typesugar's. A type-only import is enough (`import type { Show } from "typesugar"`), and `typesugar check` and the editor don't report an import only a tag uses as unused.
-- Each marker is also its typeclass as a type, so one import serves `@derive(Clone)` and `summon<Clone<Point>>()`: `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Json`, `Semigroup` and `Monoid` are `@typesugar/std`'s, `Show` is `@typesugar/fp`'s. `Default` and `TypeGuard` have no typeclass interface yet, so they are values only.
+- Each marker is also its typeclass as a type, so one import serves `@derive(Clone)` and `summon<Clone<Point>>()`: `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Json`, `Show`, `Semigroup` and `Monoid` are `@typesugar/std`'s. `Default` and `TypeGuard` have no typeclass interface yet, so they are values only.
 - Operator and method sugar is import-scoped (PEP-052). Without the activation import, `u1 === u2` (and `u1 == u2`) stays reference equality and `u1 < u2` is a plain JavaScript comparison, and the transformer warns ([TS9804](../errors/TS9804.md)) with the import to add:
 
 | Sugar                      | Activation import                               |
@@ -61,11 +61,13 @@ Because the markers are types too, plain `tsc` types `summon<Clone<User>>()` as 
 The instances go wherever the type goes. A file that imports `User` (from another file of the
 project, or from a published library's `.d.ts`) gets `u1 === u2`, `summon<Eq<User>>()`,
 `= implicit()` and method syntax through `User.Eq`, with the same activation imports. In a
-library's `.d.ts`, each companion carries the tag that says what it is:
+library's `.d.ts`, each companion carries the tag that says what it is. The tag names the
+typeclass through the module the derive's file imports it from, because declaration emit drops
+an import that only a comment uses:
 
 ```typescript
 export declare namespace User {
-  /** @impl Eq<User> */
+  /** @impl import("typesugar").Eq<User> */
   const Eq: { equals: (a: User, b: User) => boolean; notEquals: (a: User, b: User) => boolean };
 }
 ```

@@ -325,6 +325,8 @@ describe("ExtensionMethodCall diagnostic suppression rule — typeclass method s
     globalResolutionScope.activateMethodSyntax(fileName, { name: "Eq" });
 
     const code = [
+      `/** @typeclass */`,
+      `interface Eq<A> { equals(a: A, b: A): boolean }`,
       `/** @impl Eq<number> */`,
       `const eqNum = { equals: (a: number, b: number) => a === b };`,
       `declare const n: number;`,

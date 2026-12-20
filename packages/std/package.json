@@ -261,6 +261,16 @@
         "default": "./dist/syntax/debug.cjs"
       }
     },
+    "./syntax/show": {
+      "import": {
+        "types": "./dist/syntax/show.d.ts",
+        "default": "./dist/syntax/show.js"
+      },
+      "require": {
+        "types": "./dist/syntax/show.d.cts",
+        "default": "./dist/syntax/show.cjs"
+      }
+    },
     "./syntax/default": {
       "import": {
         "types": "./dist/syntax/default.d.ts",

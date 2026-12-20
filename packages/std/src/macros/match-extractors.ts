@@ -44,8 +44,8 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext, type TypeclassRef } from "@typesugar/core";
 import {
-  isSameTypeclass,
   resolveTypeclassNameAt,
+  sameTypeclassRef,
   typeclassRefFromTypeName,
 } from "@typesugar/macros";
 import {
@@ -188,8 +188,13 @@ function resolveAlias(checker: ts.TypeChecker, sym: ts.Symbol): ts.Symbol {
  */
 const STD_DESTRUCTURE: TypeclassRef = { module: "@typesugar/std", name: "Destructure" };
 
-function asInstance(ref: TypeclassRef): { typeclassName: string; typeclass?: ts.Symbol } {
-  return { typeclassName: ref.name, typeclass: ref.symbol };
+/**
+ * Whether a typeclass reference is std's `Destructure`: by its declaration, or
+ * by `(module, name)` where the host resolves no module; a bare name with
+ * neither (a name that is no type where it is written) is not.
+ */
+function isStdDestructure(ref: TypeclassRef): boolean {
+  return (!!ref.symbol || !!ref.module) && sameTypeclassRef(ref, STD_DESTRUCTURE);
 }
 
 function jsDocTagText(tag: ts.JSDocTag): string {
@@ -197,9 +202,17 @@ function jsDocTagText(tag: ts.JSDocTag): string {
   return (c ?? "").trim();
 }
 
+/**
+ * `TC<typeof X, ...>` in an `@impl` tag: the typeclass as written (a name, a
+ * dotted name, or `import("module").Name`) and `X`.
+ */
+const IMPL_DESTRUCTURE_TAG =
+  /^((?:import\(\s*["'][^"']+["']\s*\)\.)?[A-Za-z_$][\w$.]*)\s*<\s*typeof\s+([A-Za-z_$][\w$]*)/;
+
 /** The `typeof X` symbol of a `Destructure<typeof X, ...>` annotation or `@impl` tag. */
 function instanceTarget(
   checker: ts.TypeChecker,
+  program: ts.Program,
   stmt: ts.VariableStatement,
   decl: ts.VariableDeclaration
 ): ts.Symbol | undefined {
@@ -209,20 +222,20 @@ function instanceTarget(
     ts.isTypeReferenceNode(t) &&
     t.typeArguments?.[0] &&
     ts.isTypeQueryNode(t.typeArguments[0]) &&
-    isSameTypeclass(asInstance(typeclassRefFromTypeName(checker, t.typeName)), STD_DESTRUCTURE)
+    isStdDestructure(typeclassRefFromTypeName(checker, t.typeName))
   ) {
     const sym = checker.getSymbolAtLocation(t.typeArguments[0].exprName);
     if (sym) return resolveAlias(checker, sym);
   }
   for (const tag of ts.getJSDocTags(stmt)) {
     if (tag.tagName.text !== "impl" && tag.tagName.text !== "instance") continue;
-    const m = /^([A-Za-z_$][\w$.]*)\s*<\s*typeof\s+([A-Za-z_$][\w$]*)/.exec(jsDocTagText(tag));
+    const m = IMPL_DESTRUCTURE_TAG.exec(jsDocTagText(tag));
     if (!m) continue;
-    // The tag's typeclass, resolved where the instance is declared; a name the
-    // checker can't resolve there matches by name until PEP-060 item 13 wave 3.
-    const named = resolveTypeclassNameAt(checker, m[1], decl);
-    const ref = named ? asInstance(named) : { typeclassName: m[1] };
-    if (!isSameTypeclass(ref, STD_DESTRUCTURE)) continue;
+    // The tag's typeclass, resolved where the instance is declared (a name in
+    // scope, or `import("@typesugar/std").Destructure`); a name that means no
+    // type there is no typeclass (PEP-060 item 13).
+    const named = resolveTypeclassNameAt(checker, m[1], decl, program);
+    if (!named || !isStdDestructure(named)) continue;
     const sym = checker
       .getSymbolsInScope(decl, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
       .find((s) => s.name === m[2]);
@@ -257,7 +270,7 @@ function instancesIn(ctx: MacroContext, file: ts.SourceFile, at: ts.Node): Destr
       if (!ts.isIdentifier(decl.name)) continue;
       let target: ts.Symbol | undefined;
       try {
-        target = instanceTarget(checker, stmt, decl);
+        target = instanceTarget(checker, ctx.program, stmt, decl);
       } catch (e) {
         // Degrade (the declaration is not used as an instance), visibly (CLAUDE.md).
         ctx.reportWarning(
