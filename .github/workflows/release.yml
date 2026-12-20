@@ -72,9 +72,11 @@ jobs:
           cache: pnpm
           registry-url: "https://registry.npmjs.org"
 
-      - name: Use the latest npm (trusted publishing)
+      # npm 11, not latest: pnpm passes `--git-checks` to `npm publish`, which
+      # npm 12 rejects as an unknown flag (npm 11 only warns).
+      - name: Use npm 11 (trusted publishing)
         if: steps.sha.outputs.current == 'true'
-        run: npm install -g npm@latest && npm --version
+        run: npm install -g "npm@>=11.5.1 <12" && npm --version
 
       - name: Install dependencies
         if: steps.sha.outputs.current == 'true'
