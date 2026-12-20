@@ -37,7 +37,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type RawSourceMap } from "@typesugar/core";
+import { appliedDeriveTagNames, isSyntheticNode, type RawSourceMap } from "@typesugar/core";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 
@@ -238,7 +238,9 @@ const EXPECT_ERROR = 0;
  * Type-check the expanded program and report its diagnostics at the source
  * as written, through the policy above.
  */
-export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckExpandedProgramResult {
+export function checkExpandedProgram(
+  params: CheckExpandedProgramParams
+): CheckExpandedProgramResult {
   const A = params.program;
   const key = params.key ?? ((f: string) => f);
   const serve = params.serve ?? ((_f: string, t: string) => t);
@@ -415,16 +417,20 @@ export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckE
   };
   const discarded =
     params.checkDiscarded === false
-      ? new Map<string, Array<[number, number]>>()
+      ? new Map<string, DiscardedSpan[]>()
       : discardedSpans(A, params, key, fileMapOf, writtenIdentifier);
-  const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: [number, number] }> = [];
+  const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: DiscardedSpan }> = [];
   for (const [k, spans] of discarded) {
     const sf = A.getSourceFiles().find((s) => key(s.fileName) === k);
     if (!sf || syntaxBroken.has(k)) continue;
-    let ds: readonly ts.Diagnostic[] = A.getSemanticDiagnostics(sf).filter(
-      (d) => d.start !== undefined && spans.some(([s, e]) => s <= d.start! && d.start! < e)
-    );
-    if (params.filterDiscarded) ds = params.filterDiscarded(ds);
+    const inSpan = (d: ts.Diagnostic, plain: boolean) =>
+      d.start !== undefined &&
+      spans.some(([s, e, p]) => p === plain && s <= d.start! && d.start! < e);
+    const all = A.getSemanticDiagnostics(sf);
+    let ds: readonly ts.Diagnostic[] = all.filter((d) => inSpan(d, false));
+    if (params.filterDiscarded && ds.length > 0) ds = params.filterDiscarded(ds);
+    // Plain code no macro touched needs no rule.
+    ds = [...ds, ...all.filter((d) => inSpan(d, true) && !inSpan(d, false))];
     for (const d of ds) {
       const span = spans.find(([s, e]) => s <= d.start! && d.start! < e)!;
       discardedDiagnostics.push({ d, k, span });
@@ -449,7 +455,8 @@ export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckE
       // served view rewrote it), so its positions are A's.
       if (aFile && aFile.text === d.file.text) {
         const placed = atWritten(d, aFile, d.start, d.length ?? 0);
-        if (params.keepAtProgramPosition && !params.keepAtProgramPosition({ ...d, file: aFile })) continue;
+        if (params.keepAtProgramPosition && !params.keepAtProgramPosition({ ...d, file: aFile }))
+          continue;
         mapped.push(placed);
       } else {
         mapped.push(d);
@@ -496,7 +503,10 @@ export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckE
         }
       }
       // Policy 5: unused bindings the source as written uses.
-      if (UNUSED_BINDING_CODES.has(d.code) && bindingUsedAsWritten(A, aFile, placed.start, placed.length)) {
+      if (
+        UNUSED_BINDING_CODES.has(d.code) &&
+        bindingUsedAsWritten(A, aFile, placed.start, placed.length)
+      ) {
         dropped.push({ diagnostic: aDiag, reason: "unused-binding-used-as-written" });
         continue;
       }
@@ -644,7 +654,12 @@ function placeInSource(
         snippet: snippet(),
       };
     }
-    return { start: Math.min(start, targetText.length), length, generated: true, snippet: snippet() };
+    return {
+      start: Math.min(start, targetText.length),
+      length,
+      generated: true,
+      snippet: snippet(),
+    };
   }
 
   // A mapping is a token only where the expanded text has one: the map's
@@ -666,7 +681,8 @@ function placeInSource(
   const at = lowerBound(fm.generated, start);
   if (at < fm.generated.length && fm.generated[at] === start && isToken(at)) {
     const src = fm.original[at];
-    if (inInvocation(src)) return { start: src, length: lengthAt(at, src), generated: false, origin };
+    if (inInvocation(src))
+      return { start: src, length: lengthAt(at, src), generated: false, origin };
   }
 
   /**
@@ -739,15 +755,17 @@ function placeInSource(
   }
 
   // Only generated code: the nearest enclosing node with a source token from
-  // the invocation (its first one), else the invocation.
+  // the invocation (its first one), else the invocation. A case clause
+  // counts by its label only (its statements are what the walk came from).
   const nodes = nodesAt(bFile, start);
   for (let k = nodes.length - 1; k >= 1; k--) {
     const n = nodes[k];
-    if (isStatementList(n)) continue;
+    const label = ts.isCaseClause(n) ? n.expression : undefined;
+    if (isStatementList(n) && !label) continue;
     const ns = n.getStart(bFile);
     // The node's own start, where the source has it (the old placement:
     // an `@impl` instance's `satisfies` error at its initializer's `{`).
-    const own = sameTextOnLine(ns, n.end - ns);
+    const own = label ? undefined : sameTextOnLine(ns, n.end - ns);
     if (own !== undefined) {
       return {
         start: own,
@@ -757,10 +775,15 @@ function placeInSource(
         snippet: snippet(),
       };
     }
+    const end = label ? label.end : n.end;
     for (let i = lowerBound(fm.generated, ns); i < fm.generated.length; i++) {
-      if (fm.generated[i] >= n.end) break;
+      if (fm.generated[i] >= end) break;
       if (!isToken(i) || !inInvocation(fm.original[i])) continue;
       const src = fm.original[i];
+      const named = targetFile && sameNameNear(bFile, start, targetFile, src, inInvocation);
+      if (named !== undefined) {
+        return { start: named.start, length: named.length, generated: false, origin };
+      }
       return {
         start: src,
         length: tokenLength(targetText, src),
@@ -787,6 +810,39 @@ function placeInSource(
   while (i >= 0 && !isToken(i)) i--;
   const src = i >= 0 ? fm.original[i] : 0;
   return { start: src, length: tokenLength(targetText, src), generated: true, snippet: snippet() };
+}
+
+/**
+ * For a diagnostic on an identifier the expansion made itself (a binding a
+ * pattern declares, printed as `const h = _s.h`): the identifier with the
+ * same text in the smallest source node around `site` (the user's token
+ * the walk found nearby) that has one, inside the invocation. Placement
+ * only, by the identifier's text: nothing is decided about a type.
+ */
+function sameNameNear(
+  bFile: ts.SourceFile,
+  pos: number,
+  targetFile: ts.SourceFile,
+  site: number,
+  inInvocation: (src: number) => boolean
+): { start: number; length: number } | undefined {
+  const id = deepestNodeAt(bFile, pos);
+  if (!ts.isIdentifier(id) || id.getStart(bFile) !== pos) return undefined;
+  const path = nodesAt(targetFile, site);
+  for (let k = path.length - 1; k >= 0; k--) {
+    const n = path[k];
+    const ns = n.getStart(targetFile);
+    if (!inInvocation(ns) || !inInvocation(Math.max(ns, n.end - 1))) return undefined;
+    let found: ts.Identifier | undefined;
+    const visit = (c: ts.Node): void => {
+      if (found) return;
+      if (ts.isIdentifier(c) && c.text === id.text) found = c;
+      else ts.forEachChild(c, visit);
+    };
+    visit(n);
+    if (found) return { start: found.getStart(targetFile), length: found.text.length };
+  }
+  return undefined;
 }
 
 /**
@@ -839,30 +895,73 @@ function bindingUsedAsWritten(
     n.forEachChild(collect);
   };
   collect(aFile);
-  if (names.length === 0) return false;
-  const symbols = new Set<ts.Symbol>();
+  if (names.length === 0 || names.some(isSyntheticNode)) return false;
+  // Each binding the diagnostic reports must be used: by an applied JSDoc
+  // `@derive` tag (an import the tag activates, F23: TypeScript doesn't count
+  // a comment as a use), or by a reference that resolves to its symbol.
+  const tagged = appliedJSDocDeriveNames(aFile);
+  const pending = new Map<ts.Symbol, ts.Identifier>();
   for (const n of names) {
-    if (isSyntheticNode(n)) continue;
+    if (tagged.has(n.text) && isNamedImportBinding(n)) continue;
     const s = checker.getSymbolAtLocation(n);
-    if (s) symbols.add(s);
+    if (!s) return false;
+    pending.set(s, n);
   }
-  if (symbols.size === 0) return false;
-  const texts = new Set(names.map((n) => n.text));
-  let used = false;
+  if (pending.size === 0) return true;
+  const texts = new Set([...pending.values()].map((n) => n.text));
   const search = (n: ts.Node): void => {
-    if (used) return;
+    if (pending.size === 0) return;
     if (ts.isIdentifier(n) && texts.has(n.text) && !names.includes(n)) {
       const s = checker.getSymbolAtLocation(n);
-      const shorthand =
-        n.parent && ts.isShorthandPropertyAssignment(n.parent)
-          ? checker.getShorthandAssignmentValueSymbol(n.parent)
-          : undefined;
-      if ((s && symbols.has(s)) || (shorthand && symbols.has(shorthand))) used = true;
+      if (s) pending.delete(s);
+      if (n.parent && ts.isShorthandPropertyAssignment(n.parent)) {
+        const v = checker.getShorthandAssignmentValueSymbol(n.parent);
+        if (v) pending.delete(v);
+      }
     }
     n.forEachChild(search);
   };
   search(aFile);
-  return used;
+  return pending.size === 0;
+}
+
+/** An import binding a JSDoc `@derive` tag can name (not a namespace import). */
+function isNamedImportBinding(id: ts.Identifier): boolean {
+  const p = id.parent;
+  return (
+    (ts.isImportSpecifier(p) && p.name === id) ||
+    (ts.isImportClause(p) && p.name === id) ||
+    (ts.isImportEqualsDeclaration(p) && p.name === id)
+  );
+}
+
+/**
+ * The names the file's applied `@derive` / `@deriving` JSDoc tags list
+ * (`appliedDeriveTagNames`, the activation every reader of the tag shares),
+ * on declarations at the top level or inside namespaces. The tag's syntax,
+ * not a type: which names a comment lists.
+ */
+const appliedDeriveNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
+function appliedJSDocDeriveNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
+  let names = appliedDeriveNamesByFile.get(sourceFile);
+  if (names) return names;
+  const found = new Set<string>();
+  const visit = (statements: readonly ts.Statement[]): void => {
+    for (const stmt of statements) {
+      if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
+        visit(stmt.body.statements);
+        continue;
+      }
+      for (const tag of ts.getJSDocTags(stmt)) {
+        const tagName = tag.tagName.text;
+        if (tagName !== "derive" && tagName !== "deriving") continue;
+        for (const n of appliedDeriveTagNames(tag)) found.add(n);
+      }
+    }
+  };
+  visit(sourceFile.statements);
+  appliedDeriveNamesByFile.set(sourceFile, (names = found));
+  return names;
 }
 
 function isBindingName(id: ts.Identifier): boolean {
@@ -908,7 +1007,12 @@ function directiveStateOf(
   st = {
     file,
     lines,
-    directives: dirs.map((d) => ({ range: d.range, type: d.type, line: lineOf(d.range.end), used: false })),
+    directives: dirs.map((d) => ({
+      range: d.range,
+      type: d.type,
+      line: lineOf(d.range.end),
+      used: false,
+    })),
   };
   cache.set(file.fileName, st);
   return st;
@@ -935,11 +1039,19 @@ function suppressedByDirective(st: DirectiveState, d: ts.Diagnostic): boolean {
 }
 
 /**
+ * A span of discarded code: `[start, end, plain]`. `plain`: code no macro
+ * touched (a decorator the printer drops), whose diagnostics skip
+ * `filterDiscarded`.
+ */
+type DiscardedSpan = [number, number, boolean];
+
+/**
  * Policy 8: per expanded file (keys), the spans of A's text a macro dropped
  * from its output: an argument or type argument of a tagged call, the body
  * of a tagged labeled statement, or a whole statement (not an import),
  * none of whose tokens the expansion's map covers and which holds an
- * identifier.
+ * identifier; and a decorator outside every invocation that the printer
+ * dropped (plain).
  */
 function discardedSpans(
   A: ts.Program,
@@ -947,8 +1059,8 @@ function discardedSpans(
   key: (f: string) => string,
   fileMapOf: (k: string, targetText: string) => FileMap | null,
   writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean
-): Map<string, Array<[number, number]>> {
-  const out = new Map<string, Array<[number, number]>>();
+): Map<string, DiscardedSpan[]> {
+  const out = new Map<string, DiscardedSpan[]>();
   for (const sf of A.getSourceFiles()) {
     if (sf.isDeclarationFile) continue;
     const k = key(sf.fileName);
@@ -968,20 +1080,34 @@ function discardedSpans(
     const hasIdentifier = (n: ts.Node): boolean =>
       (ts.isIdentifier(n) && writtenIdentifier(sf, n)) ||
       (n.forEachChild((c) => (hasIdentifier(c) ? true : undefined)) ?? false);
-    const spans: Array<[number, number]> = [];
-    const consider = (n: ts.Node) => {
+    const spans: DiscardedSpan[] = [];
+    const consider = (n: ts.Node, plain = false) => {
       const s = n.getStart(sf);
-      if (!covered(s, n.end) && hasIdentifier(n)) spans.push([s, n.end]);
+      if (!covered(s, n.end) && hasIdentifier(n)) spans.push([s, n.end, plain]);
+    };
+    // A decorator the printer dropped (the printer writes no decorator on
+    // an interface or type alias): A's diagnostics on it are the only ones
+    // it gets. One inside a macro's invocation is the macro's to consume.
+    const inInvocation = (s: number, e: number) => origins.some((o) => o.start <= s && e <= o.end);
+    const considerDecorators = (n: ts.Node) => {
+      const modifiers = (n as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers;
+      for (const m of modifiers ?? []) {
+        if (ts.isDecorator(m) && !inInvocation(m.getStart(sf), m.end)) consider(m, true);
+      }
     };
     const visit = (n: ts.Node): void => {
+      considerDecorators(n);
       if (isStatementList(n)) {
         const statements = (n as { statements?: ts.NodeArray<ts.Statement> }).statements ?? [];
         for (const st of statements) {
           if (ts.isImportDeclaration(st) || ts.isImportEqualsDeclaration(st)) continue;
-          if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) continue;
+          if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) {
+            considerDecorators(st);
+            continue;
+          }
           const s = st.getStart(sf);
           if (!covered(s, st.end) && hasIdentifier(st)) {
-            spans.push([s, st.end]);
+            spans.push([s, st.end, false]);
             continue;
           }
           visit(st);

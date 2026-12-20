@@ -4,13 +4,19 @@ Source cases for PEP-060 item 3 ("check the expanded program"). Each file in `ca
 user writes it, with the errors `typesugar check` must report marked where they start:
 
 ```ts
-export const /*!TS2322*/wrong: Option<number> = "text";
+export const /*!TS2322*/ wrong: Option<number> = "text";
 ```
 
 A marker `/*!TS<code>*/` sits immediately before the token the error starts at. A file reports
 exactly its marked errors (code, line and column as written) and nothing else; an unmarked file
-reports nothing. `../../check-corpus.test.ts` puts every case in one project, runs
-`typesugar check` on it and compares what it reports with the markers.
+reports nothing. `../../check-corpus.test.ts` puts every case in one project (with
+`noUnusedLocals`), runs `typesugar check` on it with each check model and compares what it reports
+with the markers.
+
+A marker for one model only is `/*!TS<code>@source*/` (today's check) or `/*!TS<code>@expanded*/`
+(`--check=expanded`). Use it only where the two models report the same mistake differently, as
+`derive-companion.ts` does; a case one model gets wrong is listed in that model's known failures in
+the test file instead, with the reason, and runs as `it.fails`.
 
 A case whose result depends on the host says so in its first lines:
 
@@ -24,37 +30,40 @@ outside the CLI.
 
 ## What the corpus is for
 
-- **Today (W0):** the corpus passes on today's check model (A checked and filtered by the
-  suppression rules, B checked in the blind-spot regions).
-- **W1:** the same files run on the expanded-program checker. Every marked error is the floor it
-  must meet; every case with no marker must stay clean with no suppression rule registered.
+- **Today's check** (A checked and filtered by the suppression rules, B checked in the blind-spot
+  regions) passes every case but its known failures: the HKT case, the derived-value and
+  macro-decorator cases (false or missed errors), and `match-switch.ts` (a macro bug).
+- **The expanded check** (`--check=expanded`, W1) passes every case but its known failures:
+  `opaque-violations.ts` until W2, and `match-switch.ts` (a macro bug). It registers no
+  suppression rule on the corpus, and `build --check=expanded` reports the same errors as `check`.
 - **W6:** the rule unit tests are deleted with their rules; their cases live on here.
 
 neverthrow F21 is a separate case in the test file, not here: it needs a macro package in
-`node_modules` (a class-based `Result` registered with `registerResultSource`). It is `it.fails`
-until W1.
+`node_modules` (a class-based `Result` registered with `registerResultSource`). The expanded check
+passes it; today's check fails it (`it.fails` until the expanded check is the default, W6). The
+same fixture checks that an error only in a specialised copy is reported at the call.
 
 ## Cases and where they came from
 
-| Case                     | Rules it exercises                                                             | From                                     |
-| ------------------------ | ------------------------------------------------------------------------------ | ---------------------------------------- |
-| `opaque-conversions.ts`  | TypeRewriteAssignment                                                          | `opaque-assignment-suppression.test.ts`  |
-| `comprehension-block.ts` | ComprehensionBlock                                                             | `check-build-agreement.test.ts`          |
-| `match-chain.ts`         | MacroCallChain                                                                 | `check-build-agreement.test.ts`          |
-| `match-switch.ts`        | MatchSwitch                                                                    | `check-build-agreement.test.ts`          |
-| `contract-block.ts`      | ContractBlock                                                                  | `check-build-agreement.test.ts`          |
-| `extension-methods.ts`   | ExtensionMethodCall (helper module `logger.ts`)                                | `check-build-agreement.test.ts`          |
-| `derive-companion.ts`    | DerivedCompanionAccess                                                         | `cli-companion-access.test.ts`           |
-| `operators.ts`           | OperatorOverload, RewrittenOperatorResult                                      | `operator-check-diagnostics.test.ts`     |
-| `plain-errors.ts`        | none (ordinary errors)                                                         | new                                      |
-| `comptime.ts`            | none; host-dependent                                                           | new                                      |
+| Case                     | Rules it exercises                                         | From                                    |
+| ------------------------ | ---------------------------------------------------------- | --------------------------------------- |
+| `opaque-conversions.ts`  | TypeRewriteAssignment                                      | `opaque-assignment-suppression.test.ts` |
+| `comprehension-block.ts` | ComprehensionBlock                                         | `check-build-agreement.test.ts`         |
+| `match-chain.ts`         | MacroCallChain                                             | `check-build-agreement.test.ts`         |
+| `match-switch.ts`        | MatchSwitch                                                | `check-build-agreement.test.ts`         |
+| `contract-block.ts`      | ContractBlock                                              | `check-build-agreement.test.ts`         |
+| `extension-methods.ts`   | ExtensionMethodCall (helper module `logger.ts`)            | `check-build-agreement.test.ts`         |
+| `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
+| `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
+| `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
+| `macro-decorator.ts`     | MacroDecorator                                             | new                                     |
+| `unused-imports.ts`      | ExtensionImport, JSDocDeriveImport                         | new                                     |
+| `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
+| `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
+| `comptime.ts`            | none; host-dependent                                       | new                                     |
 
-Four of the thirteen rules have no case yet, and the runner checks which rules hid something.
-ExtensionImport and JSDocDeriveImport hide unused-import errors, which need `noUnusedLocals`, so
-they need a second project. MacroDecorator hides TS1206, a decorator on an interface or type
-alias, which no case writes. DerivedDeclarationReference had nothing to hide in
-`derive-companion.ts`. W1 adds all four. The rest
-of the suites PEP-060 item 3 lists (the rule unit tests, `diagnostic-suppression-*.test.ts`,
+Every one of the thirteen rules hides something in today's check, and the runner checks that it
+does. The rest of the suites PEP-060 item 3 lists (the rule unit tests, `diagnostic-suppression-*.test.ts`,
 `strict-output`, `language-service-generated-diagnostics` and the others) move here in W1, case
 by case, as each runs against the new checker. Rule tests that build their input by hand
 (`provideTypeRewrite`, a custom `matchesUnderlying`) have no source form; they are rewritten as

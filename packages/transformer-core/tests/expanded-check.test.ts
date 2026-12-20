@@ -22,6 +22,7 @@ const FILE = "/p/a.ts";
 const OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
   module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
   strict: true,
   skipLibCheck: true,
   types: [],
@@ -93,6 +94,7 @@ function hostFor(files: Record<string, string>): ts.CompilerHost {
   const getSourceFile = host.getSourceFile.bind(host);
   host.readFile = (f) => files[f] ?? readFile(f);
   host.fileExists = (f) => f in files || fileExists(f);
+  host.directoryExists = (d) => d === "/p" || ts.sys.directoryExists(d);
   host.getSourceFile = (f, v, onError, create) =>
     f in files ? ts.createSourceFile(f, files[f], v, true) : getSourceFile(f, v, onError, create);
   return host;
@@ -105,11 +107,13 @@ interface Run {
   origins?: OriginSpan[];
   options?: ts.CompilerOptions;
   extra?: Partial<CheckExpandedProgramParams>;
+  /** Other files of the program. */
+  files?: Record<string, string>;
 }
 
 function run(r: Run) {
   const options = { ...OPTIONS, ...r.options };
-  const host = hostFor({ [FILE]: r.a });
+  const host = hostFor({ ...r.files, [FILE]: r.a });
   const program = ts.createProgram([FILE], options, host);
   const entry: ExpandedCheckFile = {
     text: r.b,
@@ -284,6 +288,101 @@ describe("checkExpandedProgram: policy 5, unused bindings", () => {
     });
     expect(reported).toEqual([]);
     expect(dropped).toEqual(["unused-binding-used-as-written:TS6133@keep"]);
+  });
+});
+
+describe("checkExpandedProgram: policy 5, an import a JSDoc @derive tag activates", () => {
+  it("is used as written (F23), though nothing in B references it", () => {
+    const a =
+      'import { Eq } from "./eq";\n/** @derive(Eq) */\nexport interface T {\n  x: number;\n}\n';
+    const b = a + "export namespace T {}\n";
+    const { reported, dropped } = run({
+      a,
+      b,
+      pairs: same(b, a, "import", "Eq", "T {", "x:"),
+      options: { noUnusedLocals: true },
+      files: { "/p/eq.ts": "export interface Eq<A> { equals(x: A, y: A): boolean }\n" },
+    });
+    expect(reported).toEqual([]);
+    expect(dropped.map((x) => x.split(":")[0])).toEqual(["unused-binding-used-as-written"]);
+  });
+
+  it("an import no tag names is still unused", () => {
+    const a =
+      'import { Eq } from "./eq";\n/** @derive(Ord) */\nexport interface T {\n  x: number;\n}\n';
+    const { reported } = run({
+      a,
+      b: a,
+      pairs: same(a, a, "import", "Eq", "T {", "x:"),
+      options: { noUnusedLocals: true },
+      files: { "/p/eq.ts": "export interface Eq<A> { equals(x: A, y: A): boolean }\n" },
+    });
+    expect(reported.map((r) => r.split("@")[0])).toEqual(["TS6133"]);
+  });
+});
+
+describe("checkExpandedProgram: policy 2, a binding the expansion made", () => {
+  it("is placed at the user's name in the pattern near the case label it came from", () => {
+    const a =
+      DECL +
+      'declare const s: { kind: "a"; h: number };\nexport const v = mac({ kind: "a", h });\n';
+    const out = '(() => { switch (s.kind) { case "a": { const h = s.h; return 0; } } })()';
+    const b = DECL + `declare const s: { kind: "a"; h: number };\nexport const v = ${out};\n`;
+    const pairs: Array<[number, number]> = [
+      ...same(b, a, "mac", "n:", "s:", "v ="),
+      [b.indexOf('"a": {'), a.indexOf('"a", h')],
+    ];
+    const { result, reported } = run({
+      a,
+      b,
+      pairs,
+      origins: [origin(a, 'mac({ kind: "a", h })', b, out)],
+      options: { noUnusedLocals: true },
+    });
+    expect(reported).toEqual(["TS6133@h"]);
+    expect(result.diagnostics[0].start).toBe(a.indexOf("h })"));
+    expect(result.generated.size).toBe(0);
+  });
+});
+
+describe("checkExpandedProgram: policy 8, a decorator the printer drops", () => {
+  const a =
+    "declare function deco(t: unknown): void;\n@deco\nexport interface I {\n  x: number;\n}\n";
+  const b = "declare function deco(t: unknown): void;\nexport interface I {\n  x: number;\n}\n";
+
+  it("gets A's error, without the rules", () => {
+    let filtered = 0;
+    const { reported } = run({
+      a,
+      b,
+      pairs: same(b, a, "declare", "deco(", "t:", "export", "I {", "x:"),
+      extra: {
+        filterDiscarded: (ds) => {
+          filtered += ds.length;
+          return [];
+        },
+      },
+    });
+    expect(reported).toEqual(["TS1206@@"]);
+    expect(filtered).toBe(0);
+  });
+
+  it("is the macro's inside its invocation", () => {
+    const { reported } = run({
+      a,
+      b,
+      pairs: same(b, a, "declare", "deco(", "t:", "export", "I {", "x:"),
+      origins: [
+        {
+          start: a.indexOf("@deco"),
+          end: a.indexOf("}\n", a.indexOf("@deco")) + 1,
+          macro: "deco",
+          genStart: b.indexOf("export interface"),
+          genEnd: b.length - 1,
+        },
+      ],
+    });
+    expect(reported).toEqual([]);
   });
 });
 

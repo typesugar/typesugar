@@ -34,10 +34,7 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
-import {
-  expandedCheckRegions,
-  inBlindSpot,
-} from "./strict-check.js";
+import { expandedCheckRegions, inBlindSpot } from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -947,7 +944,13 @@ function build(options: CliOptions): void {
   };
 
   if (options.emitExpanded) {
-    writeExpandedSources(options.emitExpanded, configDir, program, expandedSources, options.verbose);
+    writeExpandedSources(
+      options.emitExpanded,
+      configDir,
+      program,
+      expandedSources,
+      options.verbose
+    );
   }
 
   const comprehensionFileName = new Map(
@@ -1081,20 +1084,20 @@ function build(options: CliOptions): void {
   if (diagnosticSetsFile) {
     const rulesRegistered = getDiagnosticSuppressionRules().length;
     const sets = collectDiagnosticSets({
-        projectPath: options.project,
-        command: options.command,
-        rootNames: config.fileNames,
-        options: compilerOptions,
-        host,
-        program,
-        expanded: expandedSources,
-        maps: expandedMaps,
-        aRaw: aRawDiagnostics,
-        aAfterRules: tsDiagnostics,
-        aSuppressed: suppressed,
-        reported: allDiagnostics,
-        toWritten: (d) =>
-          mapRewrittenDiagnostic(d, comprehensionRewrites, (f) => path.resolve(f), originalFile),
+      projectPath: options.project,
+      command: options.command,
+      rootNames: config.fileNames,
+      options: compilerOptions,
+      host,
+      program,
+      expanded: expandedSources,
+      maps: expandedMaps,
+      aRaw: aRawDiagnostics,
+      aAfterRules: tsDiagnostics,
+      aSuppressed: suppressed,
+      reported: allDiagnostics,
+      toWritten: (d) =>
+        mapRewrittenDiagnostic(d, comprehensionRewrites, (f) => path.resolve(f), originalFile),
     });
     writeDiagnosticSets(diagnosticSetsFile, {
       ...sets,
@@ -1459,7 +1462,10 @@ function watch(options: CliOptions): void {
         for (const d of macroErrors) {
           if (!d.file) continue;
           const resolved = path.resolve(d.file.fileName);
-          macroDiagnosticsByFile.set(resolved, [...(macroDiagnosticsByFile.get(resolved) ?? []), d]);
+          macroDiagnosticsByFile.set(resolved, [
+            ...(macroDiagnosticsByFile.get(resolved) ?? []),
+            d,
+          ]);
         }
       }
       report(
