@@ -784,7 +784,25 @@ export function parseDeriveList(comment: string): string[] {
  * there is no `@opaque` interface.
  */
 export function opaqueTypesAsUnderlying(fileName: string, text: string): string {
-  if (!text.includes("@opaque")) return text;
+  return opaqueTypesAsUnderlyingServed(fileName, text).text;
+}
+
+/** A file's text as served to a program, and how its offsets moved. */
+export interface ServedText {
+  readonly text: string;
+  /** An offset in the original text → the served text (inside an edit: the edit's start). */
+  toServed(pos: number): number;
+  /** An offset in the served text → the original text (inside an edit: the edit's start). */
+  toOriginal(pos: number): number;
+}
+
+/**
+ * {@link opaqueTypesAsUnderlying}, with the offset translation: a
+ * replacement longer than the interface it replaces moves what follows.
+ */
+export function opaqueTypesAsUnderlyingServed(fileName: string, text: string): ServedText {
+  const identity: ServedText = { text, toServed: (p) => p, toOriginal: (p) => p };
+  if (!text.includes("@opaque")) return identity;
   const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
   const edits: { start: number; end: number; text: string }[] = [];
   const visitStatements = (statements: readonly ts.Statement[]): void => {
@@ -814,18 +832,48 @@ export function opaqueTypesAsUnderlying(fileName: string, text: string): string 
     }
   };
   visitStatements(sourceFile.statements);
-  if (edits.length === 0) return text;
+  if (edits.length === 0) return identity;
 
-  let out = text;
-  for (const edit of edits.reverse()) {
-    const original = out.slice(edit.start, edit.end);
+  // In ascending order: each edit's original span and its served length.
+  const applied: Array<{ start: number; end: number; length: number }> = [];
+  let out = "";
+  let at = 0;
+  for (const edit of edits) {
+    const original = text.slice(edit.start, edit.end);
     const lineBreaks = original.split("\n").length - 1;
     const room = original.length - edit.text.length - lineBreaks;
+    // Same length and line breaks where it fits, so nothing after it moves.
     const replacement =
       room >= 0 ? edit.text + " ".repeat(room) + "\n".repeat(lineBreaks) : edit.text;
-    out = out.slice(0, edit.start) + replacement + out.slice(edit.end);
+    out += text.slice(at, edit.start) + replacement;
+    at = edit.end;
+    applied.push({ start: edit.start, end: edit.end, length: replacement.length });
   }
-  return out;
+  out += text.slice(at);
+  if (applied.every((e) => e.length === e.end - e.start)) return { ...identity, text: out };
+  return {
+    text: out,
+    toServed(pos) {
+      let delta = 0;
+      for (const e of applied) {
+        if (pos < e.start) break;
+        if (pos < e.end) return e.start + delta + Math.min(pos - e.start, e.length);
+        delta += e.length - (e.end - e.start);
+      }
+      return pos + delta;
+    },
+    toOriginal(pos) {
+      let delta = 0;
+      for (const e of applied) {
+        const servedStart = e.start + delta;
+        if (pos < servedStart) break;
+        if (pos < servedStart + e.length)
+          return e.start + Math.min(pos - servedStart, e.end - e.start);
+        delta += e.length - (e.end - e.start);
+      }
+      return pos - delta;
+    },
+  };
 }
 
 /**

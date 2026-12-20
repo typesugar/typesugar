@@ -242,8 +242,13 @@ and with the same arguments, as the library's runtime `pipe`; where `pipe` decid
 whether its input is an array, so does the compiled code. A call is left as written when a step
 isn't one of the declared exports, a callback is passed in from elsewhere (a parameter, a
 mock), or an argument contains `await` or `yield`. `TYPESUGAR_VERBOSE=1` logs each call left as
-written and why. `"remeda"` is the only semantics implemented; the step kinds are `map`,
-`filter`, `take`, `find` and `first`.
+written and why, as is a call with a type error in a step's arguments (the compiled code would
+hide it). `"remeda"` is the only semantics implemented; the step kinds are `map`,
+`filter`, `take`, `find` and `first`. Under it every step is dual, as remeda's are: the
+data-first call `map(data, f)` runs what the data-last `map(f)(data)` runs. A step that runs
+over a whole array is compiled to the data-first call, the form TypeScript can type outside
+`pipe`. Each callback is declared with the type its step gave it in the `pipe` call, so the
+compiled code type-checks where the call did and still checks the callback against its step.
 
 ## Zero-Cost Guarantee
 

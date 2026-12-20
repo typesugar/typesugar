@@ -283,6 +283,124 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      tests that build rule inputs by hand (`provideTypeRewrite`, custom
      `matchesUnderlying`) have no source form and are rewritten as source cases or dropped
      with their rule.
+
+     _Results (2026-12-20)._ Checking B costs at most 1.42× today's `check` time and 1.27× its
+     peak memory on every project measured, inside the W6 budget. B reports none of the errors
+     the rules hide. It does report 84 errors on user code A checks clean and 69 only in
+     generated code, nearly all from remeda's fused pipes; the macros that cause them are fixed
+     before W6.
+
+     The measurement script is `scripts/measure-check-models.mjs`; the full report, with every
+     difference listed, is [`reviews/2026-12-pep-060-item3-w0/report.md`](reviews/2026-12-pep-060-item3-w0/report.md).
+     It covers the nine repo examples and seven consumer projects from the forks: Turf `stage-3` at
+     `147fdfd` (`turf-helpers` and `turf-meta`, `index.ts` only), dinero `stage-2-preview` at
+     `f4093b0` (`case-study/demo/operators`), remeda `stage-2` at `b405cc5`
+     (`case-study/experiments`, `stage-1`, `stage-2`) and neverthrow `stage-5b-macros-entry` at
+     `8b932ad` (`case-study/consumer`). Every project
+     used this branch's typesugar build: the forks' vendored packages were replaced by links to
+     it, rather than re-vendored. Five interleaved runs per mode on an 18-core, 64 GB Mac at a
+     load average of 8–13. Times are wall seconds (median); memory is the peak footprint (MB,
+     median). Skip A is `TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK=1`: no semantic check of A, all of
+     B checked.
+
+     | Project                         | `check` s: today / `--strict` / skip A | Peak MB: today / `--strict` / skip A | Errors A raw / after rules | B raw | B declared | Q2  |
+     | ------------------------------- | -------------------------------------- | ------------------------------------ | -------------------------- | ----- | ---------- | --- |
+     | examples/basic                  | 0.83 / 0.83 / 0.83                     | 319 / 319 / 318                      | 2 / 0                      | 0     | 0          | 0   |
+     | examples/implicits              | 0.81 / 0.83 / 0.81                     | 316 / 316 / 314                      | 0 / 0                      | 0     | 0          | 0   |
+     | examples/standalone/hello-world | 0.77 / 0.84 / 0.78                     | 308 / 316 / 316                      | 1 / 0                      | 0     | 0          | 0   |
+     | dry-runs/data-pipeline          | 0.99 / 1.00 / 1.01                     | 332 / 331 / 331                      | 4 / 0                      | 0     | 2          | 0   |
+     | dry-runs/effect-service         | 1.17 / 1.22 / 1.16                     | 429 / 445 / 447                      | 0 / 0                      | 0     | 0          | 0   |
+     | dry-runs/fp-domain              | 1.30 / 1.32 / 1.27                     | 341 / 341 / 340                      | 2 / 0                      | 1     | 4          | 0   |
+     | dry-runs/parser-compiler        | 0.57 / 0.59 / 0.60                     | 265 / 275 / 275                      | 0 / 0                      | 0     | 0          | 0   |
+     | dry-runs/rest-api               | 0.74 / 0.85 / 0.82                     | 317 / 336 / 335                      | 0 / 0                      | 0     | 5          | 0   |
+     | dry-runs/scientific-computing   | 0.73 / 0.75 / 0.83                     | 265 / 275 / 275                      | 0 / 0                      | 0     | 0          | 0   |
+     | turf/turf-helpers               | 0.88 / 0.92 / 0.92                     | 289 / 302 / 300                      | 0 / 0                      | 0     | 0          | 0   |
+     | turf/turf-meta                  | 0.83 / 1.00 / 0.95                     | 261 / 272 / 273                      | 1 / 1                      | 6     | 6          | 3   |
+     | dinero/demo-operators           | 1.08 / 1.09 / 1.02                     | 331 / 331 / 326                      | 18 / 0                     | 0     | 0          | 0   |
+     | remeda/experiments              | 1.78 / 2.44 / 2.43                     | 338 / 429 / 393                      | 36 / 0                     | 2     | 2          | 0   |
+     | remeda/stage-1                  | 1.89 / 2.69 / 2.48                     | 339 / 428 / 395                      | 0 / 0                      | 71    | 71         | 38  |
+     | remeda/stage-2                  | 1.88 / 2.58 / 2.36                     | 365 / 460 / 412                      | 1 / 1                      | 71    | 71         | 25  |
+     | neverthrow/consumer             | 1.09 / 1.09 / 1.11                     | 405 / 404 / 399                      | 90 / 0                     | 3     | 3          | 3   |
+     - **Cost.** Worst cases, all remeda: `--strict` 1.42× time and 1.27× memory, skip A 1.36×
+       and 1.17×; `build --strict` 1.37× and 1.27×. Skipping A's check buys little: remeda's
+       0.8–0.9 s of `getPreEmitDiagnostics` mostly reappears inside the expansion, whose checker
+       queries now do that work, so skip A is 0–0.2 s faster than `--strict`. Every project
+       finishes in under 2.7 s, about 0.5 s of it start-up, so none says what a large project
+       costs.
+     - **Rules.** A raw has 155 errors across the projects, 153 of them hidden by the rules; B
+       raw reports none of the 153. The rule table above holds on this corpus.
+     - **Q1.** TypeRewriteAssignment hid nothing in any project: none uses an implicit
+       conversion, so this corpus can't size Q1 (b)'s break for user code. The declared view
+       adds 11 errors in three examples, all erasure points W2 must assert: `Some(x)` erased to
+       `x` and `None` to `null`. The underlying view has its own false error: in
+       `dry-runs/fp-domain`, `const noDiscount: Option<Money> = None` narrows to `null`, so
+       `map`'s callback reports `'d' is possibly 'null'`.
+     - **Q2.** B has 69 errors only in generated code: remeda's fused pipes 63 (unused labels,
+       `never` iterated, wrong arity, untyped accumulators), neverthrow's `match: switch`
+       functions 3 (TS2366, no ending return), and Turf 3 (see Directives). Under Q2 (a) each
+       is reported at its macro call.
+     - **Errors on correct user code.** 84 B errors land on code A checks clean: remeda 81
+       (TS7006 and TS2349: a fused pipe's callbacks lose their contextual type) and Turf 3 (see
+       Directives). The
+       PEP's classes didn't name this case. A macro whose output types its user's code
+       differently produces it, and W1 reports it as an error.
+     - **Directives.** All 7 Turf differences come from `@ts-expect-error` comments the
+       expansion moves: B applies them to the wrong lines. This is policy 4's case.
+     - **Discarded code.** remeda `stage-2`'s `toReversed` (TS2550: not in `lib: ES2022`) is
+       reported by A, and B never sees it, because the fused pipe doesn't call it. That is
+       policy 8's case.
+     - **F21** is in the corpus as an `it.fails` case
+       (`packages/transformer/tests/check-corpus.test.ts`).
+     - **The corpus.** `packages/transformer/tests/fixtures/check-corpus/` holds 10 source cases
+       (and a helper module) with expected errors as written, from the agreement, opaque-assignment, operator and
+       companion-access suites. Nine of the thirteen rules have a case. It passes on today's
+       model. Its README lists the four missing (ExtensionImport, JSDocDeriveImport,
+       MacroDecorator, DerivedDeclarationReference) and the suites still to move.
+
+     _Macro fixes after W0._ The macros behind the errors above were fixed, each with a test
+     that type-checks the expansion under `strict`. B's raw errors before and after:
+
+     | Project             | Before | After | Fix                                                                                                |
+     | ------------------- | ------ | ----- | -------------------------------------------------------------------------------------------------- |
+     | remeda/experiments  | 2      | 0     | compiled `pipe`: each callback's const declared with the type its step gives it                    |
+     | remeda/stage-1      | 71     | 0     | as above, and `fused()`: typed `reduce` accumulator, labels only where used, no extra arguments    |
+     | remeda/stage-2      | 71     | 1     | as above; steps run whole are called data-first; the item-by-item branch reads an un-narrowed name |
+     | neverthrow/consumer | 3      | 1     | `match: switch`: a covering last case is written `default:`                                        |
+     | turf/turf-meta      | 6      | 6     | none: policy 4, for W1                                                                             |
+
+     remeda `stage-2`'s remaining error is the `toReversed` one, which A reports too: B now
+     sees it, so it was never policy 8's case. The plain step `(xs) => xs.toReversed()` had
+     lost its contextual type, so `xs` was `any` in B. The compiled code still matches remeda's
+     `pipe` (the fork's 18 behaviour checks, its runtime and property suites).
+
+     The fixes also keep A's errors in B: a callback stays checked against its step, and a
+     compiled `pipe` call is left as written when its step can't type a callback (failed
+     overloads), when a step has type arguments, or when a callback's type names a type
+     declared inside another callback.
+
+     Known macro bugs left (W1 reports them):
+     - **`match: switch` with nested extractors before a binding last case** (neverthrow
+       `nestedSwitch`, TS2366). `case Ok(Ok(v))` compiles to an `&&` chain of `in`
+       tests whose failure doesn't narrow `r`, so the last case can't become `default:` (its
+       `r.error` read wouldn't type-check). The fix is a decision tree for the switch form,
+       as the fluent form has.
+     - **Turf's 7** are the printer reflowing statements (`else previousValue = …` printed on
+       a new line), so a directive no longer precedes its line. No printer change can keep
+       every directive in place; policy 4 (directives applied to the source after mapping,
+       left out of B) is W1's.
+
+     _Changes for the later waves._ W1's success test adds: every B error on correct user code
+     or only in generated code across the corpus and the forks is fixed in its macro or listed
+     as a known macro bug. These 153 errors, nearly all remeda fusion, are the main risk for the
+     W6 flip, ahead of cost. W1 drops the expectation that removing A's check offsets B's cost.
+     W2's erasure-point list is confirmed by the 11 declared-view errors; Q1 (b)'s break for
+     user code is still unsized.
+
+     _Not measured:_ `build` with A skipped (A's JS emit makes TypeScript check all of A
+     anyway, so the switch would move the cost, not remove it; `build` gets the measure in W3,
+     when it emits from B); `watch` cycles; editor latency; the forks' own test suites; Turf
+     beyond the two packages' `index.ts`; a project large enough to tell start-up from checking.
+
    - **W1, one expanded-program checker, opt-in (L).** `checkExpandedProgram` and the
      policy in `@typesugar/transformer-core` (`@internal`): takes program A, its host and
      the expansion with its map layers and origin tags; returns B and the mapped
@@ -300,6 +418,88 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      _Risks:_ until W2 the opt-in check misses opacity errors (Q1 (a)'s gap), so W1's
      corpus marks them `it.fails`; the cascade rule hiding a real error (limited to generated positions);
      programs A and B alive at once (peak memory measured against W0).
+
+     _Results (2026-12-20)._ Implemented on `pep-060-item3-w1`, stacked on W0. `check`, `build`
+     and `watch --check=expanded` register no suppression rule, report B's errors where they
+     were written, and cost what W0 measured for `--strict`: at most 1.42× today's time and
+     1.27× its peak memory, both on remeda. Known macro bugs in remeda's fused pipes and neverthrow's `match: switch` still
+     report errors on correct code.
+
+     | Success item                                         | Result                 | Evidence                                                                                                     |
+     | ---------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+     | F21 passes with no rule registered                   | Pass                   | `check-corpus.test.ts`, F21 describe (no longer `it.fails`)                                                  |
+     | Every must-report case, same code and position       | Pass, 2 known failures | 15 of 17 corpus cases; `opaque-violations.ts` (W2) and `match-switch.ts` (macro bug below) run as `it.fails` |
+     | Every case today's rules hide yields no diagnostic   | Pass                   | the corpus covers all 13 rules; the rules test asserts each hides something in today's model                 |
+     | Every B diagnostic reported or dropped with a reason | Pass                   | `result.unaccounted` is empty on the corpus; `--verbose` lists the drops                                     |
+     | `check` and `build` report the same set              | Pass                   | the corpus, and under `noEmitOnError` and a `noEmit` tsconfig; `watch` agrees on one cycle                   |
+     | An error in an HKT-rewritten file lands as written   | Pass                   | `hkt.ts` (today's model misplaces it, so it is `it.fails` there)                                             |
+     | An error in a specialised copy is placed at the call | Pass                   | F21 describe, "an error in the specialised copy is reported at the call"                                     |
+
+     Cost, `--check=expanded` against today's model, five interleaved runs per mode on the
+     same 18-core, 64 GB Mac. The load average was 12–44 during the runs (other sessions),
+     against 8–13 for W0, so wall times run up to about twice W0's in both models; ratios
+     compare runs made at the same time. Full report:
+     [`reviews/2026-12-pep-060-item3-w1/report.md`](reviews/2026-12-pep-060-item3-w1/report.md).
+
+     | Project             | `check` time / peak MB ratio | `build` time / peak MB ratio | Reported | Only in generated code |
+     | ------------------- | ---------------------------- | ---------------------------- | -------- | ---------------------- |
+     | 9 repo examples     | 0.99–1.27 / 1.00–1.05        | 0.90–1.11 / 1.00–1.04        | 1        | 0                      |
+     | turf (2 packages)   | 1.20–1.22 / 1.05             | 1.02–1.12 / 1.02–1.03        | 1        | 0                      |
+     | dinero              | 0.96 / 0.98                  | 1.00 / 0.99                  | 0        | 0                      |
+     | remeda (3 projects) | 1.27–1.40 / 1.11–1.14        | 1.26–1.42 / 1.24–1.27        | 20       | 19                     |
+     | neverthrow          | 1.03 / 1.00                  | 0.97 / 0.99                  | 3        | 0                      |
+     - **Peak memory with both programs alive** rises most on remeda: `build` on `stage-2`
+       peaks at 463 MB against today's 372 MB (1.27× at most across remeda), the same ratios
+       as W0's `--strict`. The highest peak is effect-service's `build`, 715 MB (1.02×). The
+       times were measured before the last two fixes, which change only where diagnostics are
+       placed; the error columns come from the final build.
+     - **What it reports.** fp-domain's `'d' is possibly 'null'` is the underlying view's false
+       error (W0, Q1), gone in W2. Turf-meta's TS2578 is the real unused directive today's
+       model also reports. remeda `stage-2`'s TS2550 (`toReversed`) is real, found by
+       policy 8. The other 22 are the macro bugs below.
+     - **W0's errors on correct user code don't reproduce.** W0 found 84 (remeda's TS7006 and
+       TS2349) and 63 remeda errors only in generated code; this run has none of the first and
+       19 of the second. The macros haven't changed since W0, and the fork links W0 used
+       pointed at a worktree since removed, so W0 most likely ran a stale build. Not verified.
+     - **Rules registered.** None, except 13 on dinero: policy 8 runs A's errors in discarded
+       code through the rules, and the generic operator rewrite (macro bug below) makes a
+       statement look discarded. B checks that statement clean, so nothing is misreported.
+
+     _Known macro bugs_ (each reported by the expanded check, none fixed here; the macro-fix
+     branch had not landed):
+     - remeda's fused pipes: 19 errors only in generated code in `stage-1` (TS7028 unused
+       labels, TS7034/TS7005 untyped accumulators, TS2554 arity), placed at the pipe call.
+     - `match: switch`: TS2366 (no ending return) on the function's return type, 3 in
+       neverthrow's consumer; TS6198/TS6133 on bindings only its guards use (`match-switch.ts`).
+     - The specialiser keeps `r.value` on a bound `ok(...)` in a return-type-specialised copy
+       (TS2551, placed at the call; F21 describe).
+     - The operator rewrite in a generic function (`c.multiply(c.add(a, b), k)`) gives its
+       operands no source positions.
+     - Fluent `match` bindings are synthesized; their errors are placed on the name in the
+       pattern, by its text.
+
+     _Known limitations, by the wave that removes them:_
+     - W2: B keeps the underlying `@opaque` view (`ServedText` maps offsets where the view moves
+       them); opacity errors are `it.fails`.
+     - W3: the unplugin pipeline (`mapsTo: written`) has no origin tags or policies 3, 5 and 8,
+       and no HKT layer; it needs W3's single expansion path.
+     - W4: `watch --check=expanded` expands each cycle twice (A's emit and the check), still
+       computes A's semantic diagnostics through `createWatchProgram`, and leaves JS emit
+       under `noEmitOnError` to TypeScript.
+     - A specialised copy shared by several calls is tagged at its first call, so its errors
+       are placed there.
+     - Policy 8 skips import declarations, and treats a statement whose expansion has no
+       mapped token as discarded.
+
+     _Also fixed:_ `build` on a tsconfig with `noEmit` ran no macros (its emit is a no-op), so
+     it reported only the source's own errors; it now expands and checks as `check` does, in
+     both models.
+
+     _Changes for the later waves._ W2 deletes `ServedText` with the underlying view. W3 takes
+     the unplugin's missing policies. W4 adds the double expansion in `watch` to its cost
+     budget. W6 needs the macro bugs above fixed, and policy 8's "no mapped token" test
+     replaced by origin tags on every macro output, so no rule is registered anywhere.
+
    - **W2, expanded code typed against the declared types (XL).** Q1 (b) (or (c)): every
      erasure point listed under Q1 asserts its boundary; where the target type can't be
      named at the site (`declaration-annotations.ts`'s `nameableAt` decides), no

@@ -138,8 +138,8 @@ npx typesugar build
 # Build with disk cache (faster incremental builds)
 npx typesugar build --cache
 
-# Build with strict mode (typecheck expanded output)
-npx typesugar build --strict
+# Type-check the expanded program instead of the source
+npx typesugar build --check=expanded
 
 # Only the .d.ts files, from the expanded program (after a bundler built the JS)
 npx typesugar build --emitDeclarationOnly --declarationDir dist
@@ -162,13 +162,15 @@ npx typesugar run src/script.ts --cache
 
 ### CLI Options
 
-| Option            | Description                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------ |
-| `--cache [dir]`   | Enable disk cache for faster rebuilds (default: `.typesugar-cache/transforms`) [build/run] |
-| `--no-cache`      | Disable disk cache                                                                         |
-| `--strict`        | Typecheck expanded output (catches macro bugs) [build/check]                               |
-| `--verbose`, `-v` | Enable verbose logging                                                                     |
-| `--project`, `-p` | Path to tsconfig.json                                                                      |
+| Option                  | Description                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `--cache [dir]`         | Enable disk cache for faster rebuilds (default: `.typesugar-cache/transforms`) [build/run] |
+| `--no-cache`            | Disable disk cache                                                                         |
+| `--check=expanded`      | Type-check the expanded program; errors reported where written [build/check/watch]         |
+| `--strict`              | Alias of `--check=expanded`                                                                |
+| `--emit-expanded <dir>` | Also write the expanded text of every source file [build/check]                            |
+| `--verbose`, `-v`       | Enable verbose logging                                                                     |
+| `--project`, `-p`       | Path to tsconfig.json                                                                      |
 
 See [Performance Architecture](../../docs/PERFORMANCE.md) for details on caching and optimization.
 
