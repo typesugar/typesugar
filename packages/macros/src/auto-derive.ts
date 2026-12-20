@@ -78,6 +78,12 @@ import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
 // cycle (a lazy require() of it doesn't resolve when tests run the sources).
 import { resolveInstance, buildInstanceReference } from "./instance-resolver.js";
+import {
+  typeclassCacheKey,
+  typeclassRefOf,
+  type TypeclassArg,
+  type TypeclassRef,
+} from "./typeclass-identity.js";
 import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
@@ -374,7 +380,7 @@ function declKey(sym: ts.Symbol | undefined, typeName: string): string {
  *   name and declaring file; only scope-INDEPENDENT output is stored
  *
  * @param ctx - The macro context
- * @param typeclassName - The typeclass to derive (e.g., "Show", "Read")
+ * @param typeclass - The typeclass to derive, by identity when the caller resolved it ("Show" is a bare name)
  * @param typeName - The type to derive for (e.g., "User")
  * @param node - The type's declaration, when deriving for one (`@derive`)
  * @param concreteType - The type `typeName` denotes at the request site, when
@@ -393,11 +399,43 @@ function declKey(sym: ts.Symbol | undefined, typeName: string): string {
  */
 export function tryDeriveViaGeneric(
   ctx: MacroContext,
-  typeclassName: string,
+  typeclass: TypeclassArg,
   typeName: string,
   node?: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
   concreteType?: ts.Type,
   knownSymbol?: ts.Symbol
+): DerivationResult {
+  const outer = derivingTypeclass;
+  derivingTypeclass = typeclassRefOf(typeclass);
+  try {
+    return deriveViaGeneric(ctx, derivingTypeclass.name, typeName, node, concreteType, knownSymbol);
+  } finally {
+    derivingTypeclass = outer;
+  }
+}
+
+/**
+ * The typeclass {@link tryDeriveViaGeneric} is deriving, by identity when the
+ * caller resolved it (`@derive`, `summon`, `derived`): a field lookup for the
+ * same typeclass ({@link fieldInstanceRef}) finds only instances of that
+ * declaration, not of a same-named typeclass of another module. Strategies
+ * name the typeclasses they need by name until PEP-060 item 13 wave 3, so a
+ * lookup of another typeclass (Ord's strategy needing Eq) is by name.
+ */
+let derivingTypeclass: TypeclassRef | undefined;
+
+/** The reference a field lookup of `tc` uses: the derived typeclass's own when it is `tc`. */
+function fieldTypeclassRef(tc: string): TypeclassArg {
+  return derivingTypeclass && derivingTypeclass.name === tc ? derivingTypeclass : tc;
+}
+
+function deriveViaGeneric(
+  ctx: MacroContext,
+  typeclassName: string,
+  typeName: string,
+  node: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration | undefined,
+  concreteType: ts.Type | undefined,
+  knownSymbol: ts.Symbol | undefined
 ): DerivationResult {
   const trace: ResolutionAttempt[] = [];
 
@@ -478,8 +516,11 @@ export function tryDeriveViaGeneric(
   }
 
   // L1 fast path: return in-memory cached derivation
+  // The typeclass by identity: a same-named typeclass of another module
+  // derives through its own instances.
+  const tcKey = derivingTypeclass ? typeclassCacheKey(derivingTypeclass) : typeclassName;
   const memKey =
-    `${ctx.sourceFile.fileName}\0${typeclassName}\0${declKey(typeSymbol, typeName)}` +
+    `${ctx.sourceFile.fileName}\0${tcKey}\0${declKey(typeSymbol, typeName)}` +
     (concreteType ? "\0concrete" : "");
   const memCached = caches.derivation.get(memKey);
   if (memCached !== undefined) {
@@ -1003,7 +1044,7 @@ function fieldInstanceRef(
 ): string | undefined {
   const base = exact ? t : splitNullable(ctx, t).base;
   try {
-    const r = resolveInstance(ctx, tc, base);
+    const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
       if (probe) return r.localName ?? r.exportName;
       scopeDependence++;
