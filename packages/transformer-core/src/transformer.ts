@@ -274,15 +274,8 @@ class MacroTransformer {
 
   private getCurrentImplicitScope(): ImplicitScope | undefined {
     if (this.implicitScopeStack.length === 0) return undefined;
-
-    const combined = new Map<string, string>();
-    for (const scope of this.implicitScopeStack) {
-      for (const [key, value] of scope.available) {
-        combined.set(key, value);
-      }
-    }
-
-    return { available: combined };
+    // Outermost first, so a lookup from the end finds the innermost parameter.
+    return { entries: this.implicitScopeStack.flatMap((scope) => scope.entries) };
   }
 
   private visitImplicitParamsFunction(node: ts.FunctionLikeDeclaration): ts.Node | ts.Node[] {
@@ -294,7 +287,7 @@ class MacroTransformer {
       console.log(`[typesugar] Entering function with implicit params: ${name ?? "(anonymous)"}`);
     }
 
-    const scope = buildImplicitScopeFromDecl(node);
+    const scope = buildImplicitScopeFromDecl(node, this.ctx.typeChecker);
     this.implicitScopeStack.push(scope);
 
     try {
