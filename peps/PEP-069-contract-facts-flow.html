@@ -352,7 +352,7 @@
           inputs:
             "The callee's declaration, resolved through the checker; its summary cached per program by declaration; or <code>@ensures</code> tags in a <code>.d.ts</code>.",
           outputs: "Facts tagged <code>callee-ensures</code>.",
-          decisions: "D3: a stripped callee check gives no fact (recommended).",
+          decisions: "D3 (decided): a stripped callee check gives no fact.",
           checks:
             "Only when the callee's check is emitted or proven in its build (<code>@ensuresStatus</code>).",
         },
@@ -461,7 +461,8 @@
           prop: "<code>@ensures &lt;predicate&gt;</code> and <code>@ensuresStatus checked|proven|stripped</code> merged into the declaration's JSDoc.",
           inputs: "The callee summary and the build's <code>mode</code>.",
           outputs: "Facts for consumers in other packages.",
-          decisions: "D3.",
+          decisions:
+            "D3 (decided): <code>stripped</code> gives consumers no fact; <code>checked</code> and <code>proven</code> do.",
           checks:
             "Consumers trust <code>.d.ts</code> tags as they trust its types; the report names them.",
         },

@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Draft (D1, D2, D4–D6 decided 2026-12-20; D3 open)
+**Status:** Draft (D1–D6 decided 2026-12-20)
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -347,19 +347,16 @@ Decided by Dean, 2026-12-20:
 
 - **D1. The label is `assert:`**, throwing `AssertionError`.
 - **D2. Impure conditions are errors**; reads through an unannotated getter are warnings.
+- **D3. A stripped callee check gives no fact.** A fact crosses a function boundary only when
+  something guarantees it: the callee's check runs (`@ensuresStatus checked`) or was proven
+  (`proven`). A library built with `mode: "none"` or `"assertions"` says `stripped`, so its callers
+  keep their own checks and still catch a library bug. Stripping only removes runtime checks; it
+  never adds trust. The rejected option, a fact marked stripped in the report, would remove more
+  caller checks but leave a library bug caught nowhere.
 - **D4. Assumptions are reported, not gated.** PEP-055 already gates macro packages.
 - **D5. Refined values come from a check or `unsafeRefine`.** Casts to refined types and `any`
   flowing into refined positions are errors (Wave 2).
 - **D6. Waves run in order 1–6.** Wave 6 was added at Dean's request on 2026-12-20.
-
-Open:
-
-- **D3. Stripped callee checks.** A library built with `mode: "none"` or `"assertions"` ships no
-  `ensures` checks, and its `.d.ts` says `@ensuresStatus stripped`. Option A (recommended): no fact,
-  so the caller's own checks stay and catch a library bug. Option B: a `callee-ensures` fact marked
-  stripped in the report, which removes more caller checks but leaves a library bug caught nowhere.
-  Within one build it rarely matters, because `mode` strips the caller's checks too; it matters
-  when an app built with `"full"` consumes a library built with `"none"`.
 
 ## Worked example: the end state
 
