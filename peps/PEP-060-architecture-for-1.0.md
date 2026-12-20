@@ -209,7 +209,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    Under Q2 (a) `MacroGenerated` no longer suppresses anything: policy 2 is what it
    becomes, and the `DiagnosticSuppressionRule` API is deleted in W6.
 
-   _Open decisions for Dean._
+   _Decisions._ **Decided (Dean, 2026-12-20): Q1 (b), Q2 (a), Q3 (b)**, as recommended below.
    - **Q1. Which view of `@opaque` and `@adt` types does B check against, and what
      happens to implicit conversions?** The expansion erases `Some(x)` to `x`, so
      expanded code holds underlying values where declarations say
