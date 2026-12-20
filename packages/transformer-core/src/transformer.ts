@@ -107,6 +107,35 @@ import {
 } from "./rewriting.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import { tagMacroOutput } from "./origin-tags.js";
+
+/**
+ * A short name for the macro invocation `node`, for messages about errors in
+ * its output only (origin-tags.ts): the callee of a call, the tag of a
+ * tagged template, the operator of an operator rewrite, else the kind of
+ * node. Never used to decide what a node is.
+ */
+function invocationName(node: ts.Node): string {
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression;
+    if (ts.isIdentifier(callee)) return callee.text;
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  }
+  if (ts.isTaggedTemplateExpression(node) && ts.isIdentifier(node.tag)) return node.tag.text;
+  if (ts.isBinaryExpression(node)) return ts.tokenToString(node.operatorToken.kind) ?? "operator";
+  if (ts.isPrefixUnaryExpression(node)) return ts.tokenToString(node.operator) ?? "operator";
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isIdentifier(node)) return node.text;
+  const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) : undefined;
+  const first = decorators?.[0]?.expression;
+  if (first) {
+    const callee = ts.isCallExpression(first) ? first.expression : first;
+    if (ts.isIdentifier(callee)) return `@${callee.text}`;
+  }
+  const tag = ts.getJSDocTags(node)[0];
+  if (tag) return `@${tag.tagName.text}`;
+  return ts.SyntaxKind[node.kind] ?? "macro";
+}
 
 /** A directive-prologue statement (`"use strict";`, `"use client";`). */
 function isDirectiveStatement(s: ts.Statement): boolean {
@@ -289,6 +318,7 @@ class MacroTransformer {
     try {
       const transformed = this.tryTransform(node);
       if (transformed !== undefined) {
+        tagMacroOutput(transformed, node, invocationName(node));
         return transformed;
       }
 
@@ -570,6 +600,7 @@ class MacroTransformer {
       }
       const transformed = this.tryTransform(n);
       if (transformed !== undefined) {
+        tagMacroOutput(transformed, n, invocationName(n));
         bottom = ts.visitNode(n, () => transformed, ts.isExpression)!;
         break;
       }
@@ -604,6 +635,9 @@ class MacroTransformer {
 
     const transformed = this.tryTransform(node);
     if (transformed !== undefined) {
+      // PEP-060 item 3 policy 2: the expanded-program check places an error
+      // only in this output at `node` (origin-tags.ts).
+      tagMacroOutput(transformed, node, invocationName(node));
       return transformed;
     }
 
@@ -998,6 +1032,7 @@ class MacroTransformer {
             }
           }
 
+          const invocationFrom = pendingVarDecl?.stmt;
           try {
             const result = this.ctx.hygiene.withScope(() =>
               macro.expand(this.ctx, stmt, continuation)
@@ -1058,6 +1093,7 @@ class MacroTransformer {
                 .emit();
             }
 
+            const firstOut = newStatements.length;
             for (const s of expanded) {
               const visited = ts.visitNode(s, this.visit.bind(this));
               if (visited) {
@@ -1068,6 +1104,12 @@ class MacroTransformer {
                 }
               }
             }
+            // The invocation spans the labeled block, its continuation and a
+            // merged `const x = let` before it (origin-tags.ts).
+            tagMacroOutput(newStatements.slice(firstOut), stmt, `${labelName}:`, {
+              start: (invocationFrom ?? stmt).getStart(),
+              end: (continuation ?? stmt).end,
+            });
 
             if (this.expansionTracker) {
               this.expansionTracker.recordExpansion(

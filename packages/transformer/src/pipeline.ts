@@ -30,7 +30,13 @@ import {
   isInOptedOutScope,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
-import { MacroTransformer, ensureTypeRewriteProviders } from "@typesugar/transformer-core";
+import {
+  MacroTransformer,
+  ensureTypeRewriteProviders,
+  macroOriginOf,
+  type MacroOrigin,
+  type OriginSpan,
+} from "@typesugar/transformer-core";
 import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
 import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
 import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
@@ -788,25 +794,31 @@ export function generateASTSourceMap(
   originalCode: string,
   transformedSF: ts.SourceFile,
   outputCode: string,
-  fileName: string
+  fileName: string,
+  /**
+   * With `origins`, also the printed span of every macro output root the
+   * transformer tagged (origin-tags.ts), for the expanded-program check.
+   */
+  out?: { origins?: OriginSpan[] }
 ): RawSourceMap | null {
   if (originalCode === outputCode) return null;
 
   // The output's leaves, in document order. `text` is the cooked value
   // (identifier name, string contents), so matching doesn't depend on the
   // quote style or escapes the printer chose.
-  const outputTokens: Array<{ kind: LeafKind; text: string; pos: number }> = [];
+  const outputTokens: Array<{ kind: LeafKind; text: string; pos: number; end: number }> = [];
   const outputSF = ts.createSourceFile(fileName, outputCode, ts.ScriptTarget.Latest, false);
   // Iterative, in forEachChild (document) order: an expression in the output
   // can be thousands of levels deep (a long generated chain).
   forEachDescendant(outputSF, (node) => {
     const leaf = leafOf(node);
     if (!leaf) return;
-    outputTokens.push({ ...leaf, pos: node.getStart(outputSF) });
+    outputTokens.push({ ...leaf, pos: node.getStart(outputSF), end: node.end });
     return false;
   });
 
   if (outputTokens.length === 0) return null;
+  if (out?.origins) collectOriginSpans(transformedSF, outputTokens, out.origins);
 
   // Precompute line starts for both original and output
   function computeLineStarts(text: string): number[] {
@@ -992,6 +1004,69 @@ export function generateASTSourceMap(
     names: [],
     mappings: vlqMappings,
   };
+}
+
+/**
+ * The printed span of each tagged macro output root in `transformedSF`
+ * (origin-tags.ts), pushed onto `out`. A walk of its own, separate from the
+ * source map's: the map matches only the leaves that have a source position,
+ * while a generated subtree may have none, so this one matches every leaf to
+ * the next output leaf of the same kind and text, in document order. A
+ * tagged node's span runs from its first matched leaf to the end of its
+ * last; one whose leaves matched nothing (keyword-only output) has none.
+ */
+function collectOriginSpans(
+  transformedSF: ts.SourceFile,
+  outputTokens: ReadonlyArray<{ kind: LeafKind; text: string; pos: number; end: number }>,
+  out: OriginSpan[]
+): void {
+  interface Open {
+    origin: MacroOrigin;
+    first?: number;
+    last?: number;
+  }
+  let cursor = 0;
+  const open: Open[] = [];
+  // Iterative with exit markers: a generated expression can nest thousands
+  // of levels deep.
+  const stack: Array<ts.Node | Open> = [transformedSF];
+  const children: ts.Node[] = [];
+  while (stack.length > 0) {
+    const top = stack.pop()!;
+    if (!("kind" in top)) {
+      open.pop();
+      if (top.first !== undefined && top.last !== undefined) {
+        out.push({ ...top.origin, genStart: top.first, genEnd: top.last });
+      }
+      continue;
+    }
+    const node = top;
+    const leaf = leafOf(node);
+    if (leaf) {
+      for (let i = cursor; i < outputTokens.length; i++) {
+        const t = outputTokens[i];
+        if (t.kind !== leaf.kind || t.text !== leaf.text) continue;
+        cursor = i + 1;
+        for (const o of open) {
+          if (o.first === undefined) o.first = t.pos;
+          o.last = t.end;
+        }
+        break;
+      }
+      continue;
+    }
+    const origin = macroOriginOf(node);
+    if (origin) {
+      const frame: Open = { origin };
+      open.push(frame);
+      stack.push(frame);
+    }
+    children.length = 0;
+    ts.forEachChild(node, (child) => {
+      children.push(child);
+    });
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
 }
 
 /** Base64 VLQ encoding (source map v3 format) */

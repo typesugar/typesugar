@@ -7,6 +7,7 @@
  */
 
 import * as ts from "typescript";
+import { tagMacroOutput } from "./origin-tags.js";
 
 import {
   getInstanceMethodsForDeclaration,
@@ -2176,6 +2177,10 @@ export function tryAutoSpecialize(
     if (specialized) {
       const hoistedIdent = SpecializationCache.generateHoistedName(fnName, dictBrands, ctx.hygiene);
       const hoistedDecl = createHoistedSpecialization(ctx.factory, hoistedIdent, specialized);
+      // The copy is the call's output: an error in it is placed at the call,
+      // not on the original declaration its tokens map to (origin-tags.ts).
+      const callSite = realLocation(node);
+      if (callSite) tagMacroOutput(hoistedDecl, callSite, fnName);
 
       if (cacheKey === undefined) specCache.hoistUncached(hoistedIdent, hoistedDecl);
       else specCache.set(cacheKey, hoistedIdent, hoistedDecl);
@@ -2662,6 +2667,8 @@ export function tryReturnTypeDrivenSpecialize(
 
   const hoistedIdent = SpecializationCache.generateHoistedName(fnName, [algebra.name], ctx.hygiene);
   const hoistedDecl = createHoistedSpecialization(ctx.factory, hoistedIdent, specialized);
+  const callSite = realLocation(node);
+  if (callSite) tagMacroOutput(hoistedDecl, callSite, fnName);
 
   if (cacheKey === undefined) specCache.hoistUncached(hoistedIdent, hoistedDecl);
   else specCache.set(cacheKey, hoistedIdent, hoistedDecl);

@@ -1,0 +1,919 @@
+/**
+ * The expanded-program check (PEP-060 item 3 W1): type-check program B, the
+ * program over the expanded text, and report its diagnostics at the source
+ * as written, through one diagnostic policy every host shares.
+ *
+ * _Program A_ is the program over the preprocessed source that the macros
+ * query; _program B_ is a second Program over the text the expansion printed
+ * (every file the macros left alone is A's own SourceFile, so only changed
+ * files are parsed and bound again). This is not macro codegen: whole files
+ * are printed and re-parsed, as the declaration emit does.
+ *
+ * The policy, numbered as in the PEP:
+ * 1. One map per file: B → A through the expansion's source map, then A →
+ *    the text as written through the preprocessing layers (comprehension
+ *    rewrite, HKT rewrite), composed here.
+ * 2. Generated code: a diagnostic whose span holds a source token from
+ *    inside the invocation that produced it (origin-tags.ts) is placed at
+ *    that token; a token a macro copied from elsewhere counts as generated.
+ *    A generated span goes to the nearest enclosing source node inside the
+ *    invocation, else to the invocation, with the expanded snippet as
+ *    related information. Nothing is dropped.
+ * 3. Cascades: a diagnostic only in generated code of an invocation that
+ *    reported a macro error is dropped (listed in `dropped`).
+ * 4. Directives: `@ts-expect-error`/`@ts-ignore` apply to the text as
+ *    written, after mapping, in files whose printed text no longer carries
+ *    them; TS2578 is computed on the text as written.
+ * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
+ *    source as written references (resolved through A's checker).
+ * 6. Syntax errors come from A; a file with one gets no B diagnostics.
+ * 7. Duplicates (same code, same mapped span) collapse to one.
+ * 8. Discarded code: where a macro dropped user code from its output, A's
+ *    semantic diagnostics inside that code are reported (through
+ *    `filterDiscarded`); A's semantic check runs only for those files.
+ *
+ * @internal Shared by the CLI, the unplugin pipeline and `transformCode`;
+ * not part of the public API. Browser-safe: no Node.js modules.
+ */
+
+import * as ts from "typescript";
+import { isSyntheticNode, type RawSourceMap } from "@typesugar/core";
+import { decodeSourceMap } from "./source-map-utils.js";
+import type { OriginSpan } from "./origin-tags.js";
+
+/** One expanded file: its printed text and how to map it back. */
+export interface ExpandedCheckFile {
+  /** The expanded text served to program B. */
+  readonly text: string;
+  /** B → A source map (A: the text of program A's SourceFile), made on demand. */
+  readonly map: () => RawSourceMap | null;
+  /** The printed span of each macro output root (origin-tags.ts), made on demand. */
+  readonly origins?: () => readonly OriginSpan[];
+  /**
+   * `"written"`: `map` goes straight to the text as written (the unplugin
+   * pipeline's composed map), not to A's text; the policies that read A at
+   * a position (2's invocation spans, 3, 5, 8) are skipped for this file.
+   */
+  readonly mapsTo?: "program" | "written";
+}
+
+/** The text as written of one file, and the layers from A's text to it. */
+export interface WrittenText {
+  readonly text: string;
+  /** Applied in order: A's text → ... → the text as written. Null: unmappable. */
+  readonly layers: ReadonlyArray<{ toOriginal(pos: number): number | null }>;
+}
+
+export type ExpandedDropReason =
+  | "cascade"
+  | "directive"
+  | "unused-binding-used-as-written"
+  | "syntax-error-in-file"
+  | "duplicate"
+  | "reported-in-discarded-code";
+
+export interface CheckExpandedProgramParams {
+  /** Program A, which the expansion was made from. */
+  readonly program: ts.Program;
+  /** A's compiler host; B's serves the expanded text over it. */
+  readonly host: ts.CompilerHost;
+  /** B's roots and options (default: A's; `noEmit` is always set). */
+  readonly rootNames?: readonly string[];
+  readonly options?: ts.CompilerOptions;
+  /** The expanded files, keyed by `key(fileName)`. */
+  readonly expanded: ReadonlyMap<string, ExpandedCheckFile>;
+  /** File name → the key of `expanded` (the CLI: `path.resolve`). Default: identity. */
+  readonly key?: (fileName: string) => string;
+  /** The text as written of a file whose A text was preprocessed; undefined: A's text is it. */
+  readonly written?: (key: string) => WrittenText | undefined;
+  /** Macro diagnostics, positioned in A's text: reported (mapped) and read by policy 3. */
+  readonly macroDiagnostics?: readonly ts.Diagnostic[];
+  /** The text B is served for each file (W1: `opaqueTypesAsUnderlying`). */
+  readonly serve?: (fileName: string, text: string) => string;
+  /** Keys of the files whose diagnostics are collected (default: all, with global ones). */
+  readonly files?: ReadonlySet<string>;
+  /**
+   * Policy 8 (default true). The source check turns it off: it reports all
+   * of A itself.
+   */
+  readonly checkDiscarded?: boolean;
+  /** Policy 8: A's diagnostics in discarded code pass through this (the rules, until W6). */
+  readonly filterDiscarded?: (diagnostics: readonly ts.Diagnostic[]) => readonly ts.Diagnostic[];
+  /**
+   * The source check's rules over B's own diagnostics, before anything else
+   * (the legacy blind-spot check only; the expanded check registers none).
+   */
+  readonly filterRaw?: (
+    diagnostics: readonly ts.Diagnostic[],
+    programB: ts.Program
+  ) => readonly ts.Diagnostic[];
+  /**
+   * Keep only the diagnostics this accepts, judged at A's positions (before
+   * the written layers): the legacy check's blind-spot regions.
+   */
+  readonly keepAtProgramPosition?: (d: ts.Diagnostic) => boolean;
+  /** `false`: return B's diagnostics in the expanded text, unmapped (strictOutput). */
+  readonly mapPositions?: boolean;
+  /** The program B reuses SourceFiles and resolutions from (default: `program`). */
+  readonly reuse?: ts.Program;
+}
+
+export interface CheckExpandedProgramResult {
+  /** Program B. */
+  readonly program: ts.Program;
+  /** What to report, at the positions as written (A's syntax and macro errors included). */
+  readonly diagnostics: ts.Diagnostic[];
+  /** The reported diagnostics that are only in generated code (PEP-060 Q2). */
+  readonly generated: ReadonlySet<ts.Diagnostic>;
+  /** Every B diagnostic not reported, with why (`--verbose` lists them). */
+  readonly dropped: ReadonlyArray<{ diagnostic: ts.Diagnostic; reason: ExpandedDropReason }>;
+}
+
+/** B's unused-binding codes that policy 5 reads. */
+const UNUSED_BINDING_CODES = new Set([6133, 6192, 6196, 6198]);
+/** TS2578: unused `@ts-expect-error`. */
+const UNUSED_EXPECT_ERROR = 2578;
+
+interface FileMap {
+  /** Sorted generated offsets of mapped tokens. */
+  generated: number[];
+  /** The source offset of each. */
+  original: number[];
+  /** The source offsets, sorted (for coverage queries). */
+  covered: number[];
+}
+
+function lineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  return starts;
+}
+
+function lowerBound(xs: readonly number[], x: number): number {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function buildFileMap(map: RawSourceMap, expandedText: string, targetText: string): FileMap {
+  const decoded = decodeSourceMap(map);
+  const genStarts = lineStarts(expandedText);
+  const origStarts = lineStarts(targetText);
+  const pairs: Array<[number, number]> = [];
+  decoded.mappings.forEach((segments, line) => {
+    if (line >= genStarts.length) return;
+    for (const s of segments) {
+      if (s.sourceLine === undefined || s.sourceColumn === undefined) continue;
+      if (s.sourceLine >= origStarts.length) continue;
+      pairs.push([genStarts[line] + s.generatedColumn, origStarts[s.sourceLine] + s.sourceColumn]);
+    }
+  });
+  pairs.sort((a, b) => a[0] - b[0]);
+  const fm: FileMap = { generated: [], original: [], covered: [] };
+  for (const [g, o] of pairs) {
+    if (fm.generated[fm.generated.length - 1] === g) continue;
+    fm.generated.push(g);
+    fm.original.push(o);
+  }
+  fm.covered = [...fm.original].sort((a, b) => a - b);
+  return fm;
+}
+
+/** The deepest node of `sf` containing `pos` (a top-down walk; no parent pointers needed). */
+function deepestNodeAt(sf: ts.SourceFile, pos: number): ts.Node {
+  let node: ts.Node = sf;
+  for (;;) {
+    const child = node.forEachChild((c) => (c.pos <= pos && pos < c.end ? c : undefined));
+    if (!child) return node;
+    node = child;
+  }
+}
+
+/** The nodes of `sf` containing `pos`, outermost first. */
+function nodesAt(sf: ts.SourceFile, pos: number): ts.Node[] {
+  const nodes: ts.Node[] = [sf];
+  let node: ts.Node = sf;
+  for (;;) {
+    const child = node.forEachChild((c) => (c.pos <= pos && pos < c.end ? c : undefined));
+    if (!child) return nodes;
+    nodes.push(child);
+    node = child;
+  }
+}
+
+function isStatementList(n: ts.Node): boolean {
+  return (
+    ts.isSourceFile(n) ||
+    ts.isBlock(n) ||
+    ts.isModuleBlock(n) ||
+    ts.isCaseBlock(n) ||
+    ts.isCaseClause(n) ||
+    ts.isDefaultClause(n)
+  );
+}
+
+/** The word at `start` of `text`, else one character. */
+function tokenLength(text: string, start: number): number {
+  const word = /^[\w$]+/.exec(text.slice(start, start + 256));
+  return word ? word[0].length : 1;
+}
+
+/** The comment directives TypeScript parsed in `sf` (internal; none if this TypeScript lacks them). */
+function commentDirectives(
+  sf: ts.SourceFile
+): ReadonlyArray<{ range: ts.TextRange; type: number }> | undefined {
+  return (sf as unknown as { commentDirectives?: Array<{ range: ts.TextRange; type: number }> })
+    .commentDirectives;
+}
+
+/** TypeScript's CommentDirectiveType.ExpectError. */
+const EXPECT_ERROR = 0;
+
+/**
+ * Type-check the expanded program and report its diagnostics at the source
+ * as written, through the policy above.
+ */
+export function checkExpandedProgram(params: CheckExpandedProgramParams): CheckExpandedProgramResult {
+  const A = params.program;
+  const key = params.key ?? ((f: string) => f);
+  const serve = params.serve ?? ((_f: string, t: string) => t);
+  const mapPositions = params.mapPositions !== false;
+
+  // --- Program B -----------------------------------------------------------
+  const base = params.host;
+  const lookup = (fileName: string) => params.expanded.get(key(fileName))?.text;
+  const readFile = (fileName: string): string | undefined => {
+    const text = lookup(fileName) ?? base.readFile(fileName);
+    return text === undefined ? undefined : serve(fileName, text);
+  };
+  const reuse = params.reuse ?? A;
+  const host: ts.CompilerHost = {
+    ...base,
+    fileExists: (f) => lookup(f) !== undefined || base.fileExists(f),
+    readFile,
+    getSourceFile: (fileName, languageVersionOrOptions, onError) => {
+      const text = readFile(fileName);
+      if (text === undefined) {
+        onError?.(`Cannot read file '${fileName}'.`);
+        return undefined;
+      }
+      const old = reuse.getSourceFile(fileName);
+      if (old && old.text === text) return old;
+      return ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+    },
+  };
+  const B = ts.createProgram(
+    params.rootNames ?? A.getRootFileNames(),
+    { ...(params.options ?? A.getCompilerOptions()), noEmit: true },
+    host,
+    reuse
+  );
+
+  const dropped: Array<{ diagnostic: ts.Diagnostic; reason: ExpandedDropReason }> = [];
+  const generated = new Set<ts.Diagnostic>();
+  const inScope = (fileName: string) => !params.files || params.files.has(key(fileName));
+
+  // --- Policy 6: A's syntax errors ----------------------------------------
+  const syntaxBroken = new Set<string>();
+  const aSyntax: ts.Diagnostic[] = [];
+  for (const sf of A.getSourceFiles()) {
+    if (sf.isDeclarationFile || !inScope(sf.fileName)) continue;
+    const ds = A.getSyntacticDiagnostics(sf);
+    if (ds.length > 0) {
+      syntaxBroken.add(key(sf.fileName));
+      aSyntax.push(...ds);
+    }
+  }
+
+  // --- B's diagnostics -----------------------------------------------------
+  let raw: ts.Diagnostic[] = [];
+  if (!params.files) raw.push(...B.getOptionsDiagnostics(), ...B.getGlobalDiagnostics());
+  for (const sf of B.getSourceFiles()) {
+    // Every file, as getPreEmitDiagnostics (which skips declaration files
+    // under skipLibCheck itself), or only the files asked for.
+    if (!inScope(sf.fileName)) continue;
+    const ds = [...B.getSyntacticDiagnostics(sf), ...B.getSemanticDiagnostics(sf)];
+    if (syntaxBroken.has(key(sf.fileName))) {
+      for (const d of ds) dropped.push({ diagnostic: d, reason: "syntax-error-in-file" });
+      continue;
+    }
+    raw.push(...ds);
+  }
+
+  if (params.filterRaw) {
+    try {
+      raw = [...params.filterRaw(raw, B)];
+    } catch (e: unknown) {
+      // Say what was skipped rather than fail the check (CLAUDE.md).
+      console.error(
+        `🧊 Warning: filtering the expanded program's diagnostics was skipped — ${
+          e instanceof Error ? e.message : String(e)
+        }`
+      );
+    }
+  }
+
+  if (!mapPositions) {
+    const out = collapseDuplicates([...aSyntax, ...raw], dropped);
+    return { program: B, diagnostics: out, generated, dropped };
+  }
+
+  // --- Per-file state (local to this call; nothing outlives it) ------------
+  const fileMaps = new Map<string, FileMap | null>();
+  const fileMapOf = (k: string, targetText: string): FileMap | null => {
+    let fm = fileMaps.get(k);
+    if (fm === undefined) {
+      const entry = params.expanded.get(k);
+      const map = entry?.map();
+      fm = entry && map ? buildFileMap(map, entry.text, targetText) : null;
+      fileMaps.set(k, fm);
+    }
+    return fm;
+  };
+  const originsOf = new Map<string, readonly OriginSpan[]>();
+  const originSpans = (k: string): readonly OriginSpan[] => {
+    let o = originsOf.get(k);
+    if (!o) {
+      o = params.expanded.get(k)?.origins?.() ?? [];
+      originsOf.set(k, o);
+    }
+    return o;
+  };
+  const writtenCache = new Map<string, { text: WrittenText | undefined; sf?: ts.SourceFile }>();
+  const writtenOf = (k: string) => {
+    let w = writtenCache.get(k);
+    if (!w) {
+      w = { text: params.written?.(k) };
+      writtenCache.set(k, w);
+    }
+    return w;
+  };
+  /** The SourceFile of the text as written for a diagnostic on A's `aFile`. */
+  const writtenFile = (aFile: ts.SourceFile): ts.SourceFile => {
+    const w = writtenOf(key(aFile.fileName));
+    if (!w.text) return aFile;
+    if (!w.sf) {
+      w.sf = ts.createSourceFile(aFile.fileName, w.text.text, ts.ScriptTarget.Latest, false);
+    }
+    return w.sf;
+  };
+  /** A's offset `pos` in `aFile` → the offset as written (the nearest mappable one before it). */
+  const toWritten = (aFile: ts.SourceFile, pos: number): number => {
+    const w = writtenOf(key(aFile.fileName)).text;
+    if (!w) return pos;
+    let p = pos;
+    for (const layer of w.layers) {
+      let mapped: number | null = null;
+      // An offset the layer can't map (inside text it inserted) goes to the
+      // nearest one before it that it can: never to offset 0.
+      for (let q = p; q >= 0 && mapped === null && p - q < 4096; q--) mapped = layer.toOriginal(q);
+      p = mapped ?? 0;
+    }
+    return p;
+  };
+  /** `d`, positioned in A's text of `aFile`, moved to the text as written. */
+  const atWritten = (d: ts.Diagnostic, aFile: ts.SourceFile, start: number, length: number) => {
+    const wf = writtenFile(aFile);
+    if (wf === aFile) return { ...d, file: aFile, start, length };
+    const ws = toWritten(aFile, start);
+    const we = toWritten(aFile, start + length);
+    return { ...d, file: wf, start: ws, length: we > ws ? we - ws : tokenLength(wf.text, ws) };
+  };
+
+  // Macro errors per file (A positions), for policy 3.
+  const macroErrors = new Map<string, Array<[number, number]>>();
+  for (const d of params.macroDiagnostics ?? []) {
+    if (!d.file || d.start === undefined || d.category !== ts.DiagnosticCategory.Error) continue;
+    const k = key(d.file.fileName);
+    const list = macroErrors.get(k) ?? [];
+    list.push([d.start, d.start + Math.max(d.length ?? 0, 1)]);
+    macroErrors.set(k, list);
+  }
+
+  // --- Policy 8: discarded code -------------------------------------------
+  // An identifier the user wrote: the text as written has the same name at
+  // its mapped position (a preprocessor's own tag, `__letyield_0`, has none).
+  const writtenIdentifier = (aFile: ts.SourceFile, id: ts.Identifier): boolean => {
+    const w = writtenOf(key(aFile.fileName)).text;
+    if (!w) return true;
+    const at = toWritten(aFile, id.getStart(aFile));
+    return w.text.slice(at, at + id.text.length) === id.text;
+  };
+  const discarded =
+    params.checkDiscarded === false
+      ? new Map<string, Array<[number, number]>>()
+      : discardedSpans(A, params, key, fileMapOf, writtenIdentifier);
+  const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: [number, number] }> = [];
+  for (const [k, spans] of discarded) {
+    const sf = A.getSourceFiles().find((s) => key(s.fileName) === k);
+    if (!sf || syntaxBroken.has(k)) continue;
+    let ds: readonly ts.Diagnostic[] = A.getSemanticDiagnostics(sf).filter(
+      (d) => d.start !== undefined && spans.some(([s, e]) => s <= d.start! && d.start! < e)
+    );
+    if (params.filterDiscarded) ds = params.filterDiscarded(ds);
+    for (const d of ds) {
+      const span = spans.find(([s, e]) => s <= d.start! && d.start! < e)!;
+      discardedDiagnostics.push({ d, k, span });
+    }
+  }
+
+  // --- Map each B diagnostic ----------------------------------------------
+  const mapped: ts.Diagnostic[] = [];
+  /** Unused-directive bookkeeping per written file (policy 4). */
+  const directiveFiles = new Map<string, DirectiveState>();
+
+  for (const d of raw) {
+    if (!d.file || d.start === undefined) {
+      mapped.push(d);
+      continue;
+    }
+    const k = key(d.file.fileName);
+    const aFile = A.getSourceFile(d.file.fileName);
+    const entry = params.expanded.get(k);
+    if (!entry || !aFile) {
+      // Not a file the macros changed: B's SourceFile is A's (unless the
+      // served view rewrote it), so its positions are A's.
+      if (aFile && aFile.text === d.file.text) {
+        const placed = atWritten(d, aFile, d.start, d.length ?? 0);
+        if (params.keepAtProgramPosition && !params.keepAtProgramPosition({ ...d, file: aFile })) continue;
+        mapped.push(placed);
+      } else {
+        mapped.push(d);
+      }
+      continue;
+    }
+
+    // Policy 4 (B's own TS2578 is replaced by the one computed as written,
+    // once the printed text carries no directives).
+    if (d.code === UNUSED_EXPECT_ERROR && !hasDirectives(d.file)) continue;
+
+    const targetIsWritten = entry.mapsTo === "written";
+    const targetText = targetIsWritten ? (writtenOf(k).text?.text ?? aFile.text) : aFile.text;
+    const fm = fileMapOf(k, targetText);
+    const placed = placeInSource(d, fm, targetIsWritten ? [] : originSpans(k), targetText);
+
+    let aDiag: ts.Diagnostic;
+    let result: ts.Diagnostic;
+    if (targetIsWritten) {
+      const wf = writtenFile(aFile);
+      result = { ...d, file: wf, start: placed.start, length: placed.length };
+      aDiag = result;
+    } else {
+      aDiag = { ...d, file: aFile, start: placed.start, length: placed.length };
+      // Policy 3: cascades.
+      if (placed.generated && placed.origin) {
+        const errs = macroErrors.get(k);
+        const o = placed.origin;
+        if (errs?.some(([s, e]) => s < o.end && o.start < e)) {
+          dropped.push({ diagnostic: aDiag, reason: "cascade" });
+          continue;
+        }
+        // Policy 8's twin: A already reports this error in the discarded code
+        // of the same invocation.
+        if (
+          discardedDiagnostics.some(
+            (x) => x.k === k && x.d.code === d.code && o.start <= x.span[0] && x.span[1] <= o.end
+          )
+        ) {
+          dropped.push({ diagnostic: aDiag, reason: "reported-in-discarded-code" });
+          continue;
+        }
+      }
+      // Policy 5: unused bindings the source as written uses.
+      if (UNUSED_BINDING_CODES.has(d.code) && bindingUsedAsWritten(A, aFile, placed.start, placed.length)) {
+        dropped.push({ diagnostic: aDiag, reason: "unused-binding-used-as-written" });
+        continue;
+      }
+      if (params.keepAtProgramPosition && !params.keepAtProgramPosition(aDiag)) continue;
+      result = atWritten(d, aFile, placed.start, placed.length);
+    }
+    if (placed.generated) {
+      generated.add(result);
+      if (placed.snippet) {
+        result.relatedInformation = [
+          ...(result.relatedInformation ?? []),
+          {
+            category: ts.DiagnosticCategory.Message,
+            code: 0,
+            file: undefined,
+            start: undefined,
+            length: undefined,
+            messageText: `In the expansion${placed.origin ? ` of '${placed.origin.macro}'` : ""}: ${placed.snippet}`,
+          },
+        ];
+      }
+    }
+    // Policy 4: directives as written, when the printed text has none.
+    if (!hasDirectives(d.file) && result.file) {
+      const st = directiveStateOf(directiveFiles, result.file);
+      if (st && suppressedByDirective(st, result)) {
+        dropped.push({ diagnostic: result, reason: "directive" });
+        continue;
+      }
+    }
+    mapped.push(result);
+  }
+
+  // A's syntax errors and macro errors, at the positions as written.
+  const fromA: ts.Diagnostic[] = [];
+  for (const d of [...aSyntax, ...(params.macroDiagnostics ?? [])]) {
+    if (!d.file || d.start === undefined) {
+      fromA.push(d);
+      continue;
+    }
+    const aFile = A.getSourceFile(d.file.fileName);
+    if (!aFile || aFile.text !== d.file.text) {
+      fromA.push(d);
+      continue;
+    }
+    fromA.push(atWritten(d, aFile, d.start, d.length ?? 0));
+  }
+  for (const { d } of discardedDiagnostics) {
+    const aFile = d.file!;
+    fromA.push(atWritten(d, aFile, d.start!, d.length ?? 0));
+  }
+
+  // Policy 4: unused @ts-expect-error, computed on the text as written.
+  const unusedDirectives: ts.Diagnostic[] = [];
+  for (const st of directiveFiles.values()) {
+    for (const dir of st.directives) {
+      if (dir.type !== EXPECT_ERROR || dir.used) continue;
+      unusedDirectives.push({
+        category: ts.DiagnosticCategory.Error,
+        code: UNUSED_EXPECT_ERROR,
+        file: st.file,
+        start: dir.range.pos,
+        length: dir.range.end - dir.range.pos,
+        messageText: "Unused '@ts-expect-error' directive.",
+      });
+    }
+  }
+
+  const diagnostics = collapseDuplicates([...fromA, ...mapped, ...unusedDirectives], dropped);
+  return { program: B, diagnostics, generated, dropped };
+
+  // --- helpers that read the per-call state ---------------------------------
+  function hasDirectives(bFile: ts.SourceFile): boolean {
+    return (commentDirectives(bFile)?.length ?? 0) > 0;
+  }
+}
+
+/** Policy 7: one diagnostic per (file, start, code). */
+function collapseDuplicates(
+  ds: readonly ts.Diagnostic[],
+  dropped: Array<{ diagnostic: ts.Diagnostic; reason: ExpandedDropReason }>
+): ts.Diagnostic[] {
+  const seen = new Set<string>();
+  const out: ts.Diagnostic[] = [];
+  for (const d of ds) {
+    const k = d.file
+      ? `${d.file.fileName}\0${d.start}\0${d.code}`
+      : `\0${d.code}\0${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`;
+    if (seen.has(k)) {
+      dropped.push({ diagnostic: d, reason: "duplicate" });
+      continue;
+    }
+    seen.add(k);
+    out.push(d);
+  }
+  return out;
+}
+
+interface Placed {
+  start: number;
+  length: number;
+  /** No source token of its own invocation in the span: only in generated code. */
+  generated: boolean;
+  origin?: OriginSpan;
+  snippet?: string;
+}
+
+/**
+ * Policy 2: where in the map's target text (A's, or the text as written) a
+ * B diagnostic `d` in an expanded file belongs.
+ */
+function placeInSource(
+  d: ts.Diagnostic,
+  fm: FileMap | null,
+  origins: readonly OriginSpan[],
+  targetText: string
+): Placed {
+  const bFile = d.file!;
+  const start = d.start!;
+  const length = Math.max(d.length ?? 0, 1);
+  // The innermost tagged output around the diagnostic.
+  let origin: OriginSpan | undefined;
+  for (const o of origins) {
+    if (o.genStart <= start && start < o.genEnd) {
+      if (!origin || o.genEnd - o.genStart < origin.genEnd - origin.genStart) origin = o;
+    }
+  }
+  const inInvocation = (src: number) => !origin || (origin.start <= src && src < origin.end);
+  const snippet = () => {
+    const text = bFile.text.slice(start, start + Math.min(length, 120)).replace(/\s+/g, " ");
+    return text.length > 0 ? `\`${text}\`` : undefined;
+  };
+
+  if (!fm) {
+    // No map: the invocation if tagged, else where the diagnostic is (the
+    // file's text may differ; better than dropping it).
+    if (origin) {
+      return {
+        start: origin.start,
+        length: tokenLength(targetText, origin.start),
+        generated: true,
+        origin,
+        snippet: snippet(),
+      };
+    }
+    return { start: Math.min(start, targetText.length), length, generated: true, snippet: snippet() };
+  }
+
+  // A source token from the invocation inside the span: the user's own code.
+  for (let i = lowerBound(fm.generated, start); i < fm.generated.length; i++) {
+    if (fm.generated[i] >= start + length) break;
+    const src = fm.original[i];
+    if (!inInvocation(src)) continue;
+    const spanText = bFile.text.slice(start, start + (d.length ?? 0));
+    let len = d.length ?? 0;
+    if (fm.generated[i] !== start || targetText.slice(src, src + spanText.length) !== spanText) {
+      len = tokenLength(targetText, src);
+    }
+    return { start: src, length: len, generated: false, origin };
+  }
+
+  // A span with no token of its own in the map (a keyword: `return`, a
+  // `string` return type): the line's last mapped token at or before it,
+  // the same distance on, when the source has the same text there. Not a
+  // span the macro generated, unless the invocation is somewhere else.
+  const lineStart = start - bFile.getLineAndCharacterOfPosition(start).character;
+  const j = lowerBound(fm.generated, start + 1) - 1;
+  if (j >= 0 && fm.generated[j] >= lineStart && d.length) {
+    const src = fm.original[j] + (start - fm.generated[j]);
+    const spanText = bFile.text.slice(start, start + d.length);
+    if (inInvocation(src) && targetText.slice(src, src + spanText.length) === spanText) {
+      return { start: src, length: d.length, generated: false, origin };
+    }
+  }
+
+  // A rebuilt statement's `return` keyword: the user's returned value.
+  const ret = returnKeywordSite(fm, bFile, start, targetText, inInvocation);
+  if (ret !== undefined) {
+    return { start: ret, length: "return".length, generated: false, origin };
+  }
+
+  // Only generated code: the nearest enclosing node with a source token from
+  // the invocation (its first one), else the invocation.
+  const nodes = nodesAt(bFile, start);
+  for (let k = nodes.length - 1; k >= 1; k--) {
+    const n = nodes[k];
+    if (isStatementList(n)) continue;
+    const ns = n.getStart(bFile);
+    for (let i = lowerBound(fm.generated, ns); i < fm.generated.length; i++) {
+      if (fm.generated[i] >= n.end) break;
+      if (!inInvocation(fm.original[i])) continue;
+      const src = fm.original[i];
+      return {
+        start: src,
+        length: tokenLength(targetText, src),
+        generated: true,
+        origin,
+        snippet: snippet(),
+      };
+    }
+    // Leave the invocation's output: the site must be inside it.
+    if (origin && ns <= origin.genStart && n.end >= origin.genEnd) break;
+  }
+  if (origin) {
+    return {
+      start: origin.start,
+      length: tokenLength(targetText, origin.start),
+      generated: true,
+      origin,
+      snippet: snippet(),
+    };
+  }
+  // Untagged and nothing around it came from the source: the last source
+  // token before it, on any line (never offset 0 when there is one).
+  const i = lowerBound(fm.generated, start + 1) - 1;
+  const src = i >= 0 ? fm.original[i] : 0;
+  return { start: src, length: tokenLength(targetText, src), generated: true, snippet: snippet() };
+}
+
+/**
+ * For a diagnostic on the `return` keyword of a statement the expansion
+ * rebuilt (`return match(u)...` became `return (() => { ... })()`): the
+ * source's `return` that the statement's first mapped token lies in.
+ */
+function returnKeywordSite(
+  fm: FileMap,
+  bFile: ts.SourceFile,
+  pos: number,
+  targetText: string,
+  inInvocation: (src: number) => boolean
+): number | undefined {
+  const stmt = deepestNodeAt(bFile, pos);
+  if (!ts.isReturnStatement(stmt) || stmt.getStart(bFile) !== pos) return undefined;
+  const i = lowerBound(fm.generated, pos);
+  if (i >= fm.generated.length || fm.generated[i] >= stmt.end) return undefined;
+  const at = fm.original[i];
+  if (!inInvocation(at)) return undefined;
+  const target = ts.createSourceFile("target.ts", targetText, ts.ScriptTarget.Latest, false);
+  const path = nodesAt(target, at);
+  for (let k = path.length - 1; k >= 0; k--) {
+    const n = path[k];
+    if (ts.isReturnStatement(n)) return n.getStart(target);
+    if (ts.isFunctionLike(n)) break;
+  }
+  return undefined;
+}
+
+/**
+ * Policy 5: does the source as written use a binding declared in A's
+ * `[start, start + length)`? The bindings there are resolved through A's
+ * checker and searched for elsewhere in the file by symbol.
+ */
+function bindingUsedAsWritten(
+  A: ts.Program,
+  aFile: ts.SourceFile,
+  start: number,
+  length: number
+): boolean {
+  const checker = A.getTypeChecker();
+  const end = start + Math.max(length, 1);
+  const names: ts.Identifier[] = [];
+  const collect = (n: ts.Node): void => {
+    if (n.end <= start || n.pos >= end) return;
+    if (ts.isIdentifier(n) && n.getStart(aFile) >= start && n.end <= end && isBindingName(n)) {
+      names.push(n);
+    }
+    n.forEachChild(collect);
+  };
+  collect(aFile);
+  if (names.length === 0) return false;
+  const symbols = new Set<ts.Symbol>();
+  for (const n of names) {
+    if (isSyntheticNode(n)) continue;
+    const s = checker.getSymbolAtLocation(n);
+    if (s) symbols.add(s);
+  }
+  if (symbols.size === 0) return false;
+  const texts = new Set(names.map((n) => n.text));
+  let used = false;
+  const search = (n: ts.Node): void => {
+    if (used) return;
+    if (ts.isIdentifier(n) && texts.has(n.text) && !names.includes(n)) {
+      const s = checker.getSymbolAtLocation(n);
+      const shorthand =
+        n.parent && ts.isShorthandPropertyAssignment(n.parent)
+          ? checker.getShorthandAssignmentValueSymbol(n.parent)
+          : undefined;
+      if ((s && symbols.has(s)) || (shorthand && symbols.has(shorthand))) used = true;
+    }
+    n.forEachChild(search);
+  };
+  search(aFile);
+  return used;
+}
+
+function isBindingName(id: ts.Identifier): boolean {
+  const p = id.parent;
+  if (!p) return false;
+  return (
+    ((ts.isVariableDeclaration(p) ||
+      ts.isParameter(p) ||
+      ts.isFunctionDeclaration(p) ||
+      ts.isClassDeclaration(p) ||
+      ts.isInterfaceDeclaration(p) ||
+      ts.isTypeAliasDeclaration(p) ||
+      ts.isEnumDeclaration(p) ||
+      ts.isBindingElement(p) ||
+      ts.isTypeParameterDeclaration(p) ||
+      ts.isImportClause(p) ||
+      ts.isNamespaceImport(p) ||
+      ts.isImportEqualsDeclaration(p)) &&
+      (p as { name?: ts.Node }).name === id) ||
+    (ts.isImportSpecifier(p) && p.name === id)
+  );
+}
+
+interface DirectiveState {
+  file: ts.SourceFile;
+  lines: number[];
+  directives: Array<{ range: ts.TextRange; type: number; line: number; used: boolean }>;
+}
+
+/** The directives of the text as written `file` (once per file), or undefined when it has none. */
+function directiveStateOf(
+  cache: Map<string, DirectiveState>,
+  file: ts.SourceFile
+): DirectiveState | undefined {
+  let st = cache.get(file.fileName);
+  if (st) return st.file === file ? st : undefined;
+  // The written SourceFile may have been made without parse-time directive
+  // collection (setParentNodes false is fine; directives are always read).
+  const dirs = commentDirectives(file);
+  if (!dirs || dirs.length === 0) return undefined;
+  const lines = lineStarts(file.text);
+  const lineOf = (pos: number) => lowerBound(lines, pos + 1) - 1;
+  st = {
+    file,
+    lines,
+    directives: dirs.map((d) => ({ range: d.range, type: d.type, line: lineOf(d.range.end), used: false })),
+  };
+  cache.set(file.fileName, st);
+  return st;
+}
+
+/**
+ * As TypeScript applies a directive: to a diagnostic starting on the line
+ * after it, past blank and `//`-comment lines.
+ */
+function suppressedByDirective(st: DirectiveState, d: ts.Diagnostic): boolean {
+  if (d.start === undefined || d.category !== ts.DiagnosticCategory.Error) return false;
+  const text = st.file.text;
+  const line = lowerBound(st.lines, d.start + 1) - 1;
+  for (let l = line - 1; l >= 0; l--) {
+    const dir = st.directives.find((x) => x.line === l);
+    if (dir) {
+      dir.used = true;
+      return true;
+    }
+    const lineText = text.slice(st.lines[l], st.lines[l + 1] ?? text.length).trim();
+    if (lineText !== "" && !lineText.startsWith("//")) return false;
+  }
+  return false;
+}
+
+/**
+ * Policy 8: per expanded file (keys), the spans of A's text a macro dropped
+ * from its output: an argument or type argument of a tagged call, the body
+ * of a tagged labeled statement, or a whole statement (not an import),
+ * none of whose tokens the expansion's map covers and which holds an
+ * identifier.
+ */
+function discardedSpans(
+  A: ts.Program,
+  params: CheckExpandedProgramParams,
+  key: (f: string) => string,
+  fileMapOf: (k: string, targetText: string) => FileMap | null,
+  writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean
+): Map<string, Array<[number, number]>> {
+  const out = new Map<string, Array<[number, number]>>();
+  for (const sf of A.getSourceFiles()) {
+    if (sf.isDeclarationFile) continue;
+    const k = key(sf.fileName);
+    const entry = params.expanded.get(k);
+    if (!entry || entry.mapsTo === "written") continue;
+    if (params.files && !params.files.has(k)) continue;
+    const fm = fileMapOf(k, sf.text);
+    if (!fm) continue;
+    const origins = entry.origins?.() ?? [];
+    const invocationStarts = new Set(origins.map((o) => `${o.start}:${o.end}`));
+    const labeledStarts = new Set(origins.map((o) => o.start));
+    const covered = (s: number, e: number) => {
+      const i = lowerBound(fm.covered, s);
+      return i < fm.covered.length && fm.covered[i] < e;
+    };
+    // Holds an identifier the user wrote (not one a preprocessor inserted).
+    const hasIdentifier = (n: ts.Node): boolean =>
+      (ts.isIdentifier(n) && writtenIdentifier(sf, n)) ||
+      (n.forEachChild((c) => (hasIdentifier(c) ? true : undefined)) ?? false);
+    const spans: Array<[number, number]> = [];
+    const consider = (n: ts.Node) => {
+      const s = n.getStart(sf);
+      if (!covered(s, n.end) && hasIdentifier(n)) spans.push([s, n.end]);
+    };
+    const visit = (n: ts.Node): void => {
+      if (isStatementList(n)) {
+        const statements = (n as { statements?: ts.NodeArray<ts.Statement> }).statements ?? [];
+        for (const st of statements) {
+          if (ts.isImportDeclaration(st) || ts.isImportEqualsDeclaration(st)) continue;
+          if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) continue;
+          const s = st.getStart(sf);
+          if (!covered(s, st.end) && hasIdentifier(st)) {
+            spans.push([s, st.end]);
+            continue;
+          }
+          visit(st);
+        }
+        return;
+      }
+      if (ts.isCallExpression(n) && invocationStarts.has(`${n.getStart(sf)}:${n.end}`)) {
+        for (const a of n.arguments) consider(a);
+        for (const t of n.typeArguments ?? []) consider(t);
+      } else if (ts.isLabeledStatement(n) && labeledStarts.has(n.getStart(sf))) {
+        consider(n.statement);
+      }
+      n.forEachChild(visit);
+    };
+    visit(sf);
+    if (spans.length > 0) out.set(k, spans);
+  }
+  return out;
+}

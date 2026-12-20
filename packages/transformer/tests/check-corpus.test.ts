@@ -28,12 +28,19 @@ const cliPath = path.join(pkgRoot, "dist", "cli.js");
 const hasBuild = fs.existsSync(cliPath);
 const casesDir = path.join(pkgRoot, "tests", "fixtures", "check-corpus", "cases");
 
-const MARKER = /\/\*!TS(\d+)\*\//g;
+const MARKER = /\/\*!TS(\d+)(?:@(source|expanded))?\*\//g;
 
-/** `TS<code>@<line>:<column>` (1-based) for each marker in `text`. */
-export function expectedErrors(text: string): string[] {
+/** The two check models: today's source check, and `--check=expanded` (W1). */
+type Model = "source" | "expanded";
+
+/**
+ * `TS<code>@<line>:<column>` (1-based) for each marker in `text` that applies
+ * to `model`: `/*!TS2322*\/` to both, `/*!TS2693@source*\/` to one only.
+ */
+export function expectedErrors(text: string, model: Model = "source"): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(MARKER)) {
+    if (m[2] !== undefined && m[2] !== model) continue;
     const at = m.index! + m[0].length;
     const before = text.slice(0, at);
     const line = before.split("\n").length;
@@ -123,6 +130,9 @@ function cli(
   reported: SetsDiagnostic[];
   expandedFiles: string[];
   suppressedRules: Set<string>;
+  rulesRegistered: number;
+  generated: SetsDiagnostic[];
+  dropped: Array<SetsDiagnostic & { reason: string }>;
 } {
   const setsFile = path.join(dir, "sets.json");
   // Never read an earlier run's sets.
@@ -142,6 +152,9 @@ function cli(
       reported: [],
       expandedFiles: [],
       suppressedRules: new Set(),
+      rulesRegistered: 0,
+      generated: [],
+      dropped: [],
     };
   }
   if (!fs.existsSync(setsFile)) throw new Error(`no diagnostic sets written:\n${output}`);
@@ -152,6 +165,9 @@ function cli(
     reported: sets.reported as SetsDiagnostic[],
     expandedFiles: sets.expandedFiles as string[],
     suppressedRules: new Set((sets.aSuppressed as Array<{ rule: string }>).map((d) => d.rule)),
+    rulesRegistered: sets.rulesRegistered ?? 0,
+    generated: sets.expandedGenerated ?? [],
+    dropped: sets.expandedDropped ?? [],
   };
 }
 
@@ -166,6 +182,12 @@ describe("check corpus markers", () => {
     expect(expectedErrors("const x = 1;\nexport const /*!TS2322*/y: string = x;\n")).toEqual([
       "TS2322@2:25",
     ]);
+  });
+
+  it("a marker for one model applies to that model only", () => {
+    const text = "export const /*!TS2322@source*/a = 1, /*!TS2339@expanded*/b = 2;\n";
+    expect(expectedErrors(text, "source")).toEqual(["TS2322@1:32"]);
+    expect(expectedErrors(text, "expanded")).toEqual(["TS2339@1:59"]);
   });
 });
 
@@ -213,6 +235,57 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
       const expected = expectedErrors(fs.readFileSync(path.join(casesDir, f), "utf-8"));
       expect(errorsIn(run.reported, `src/${f}`), run.output).toEqual(expected);
     });
+  }
+});
+
+/**
+ * The cases the expanded-program check does not pass yet, each with why. A
+ * case listed here runs as `it.fails`, so it turns red the day it passes.
+ * - Opacity (Q1 (a)'s gap): until W2, B reads `@opaque` types as their
+ *   underlying type, so misusing one is not an error there.
+ * - Known macro bugs (W0): errors B reports in code that is correct as
+ *   written, fixed in their macros on the macro-fixes branch.
+ */
+const EXPANDED_KNOWN_FAILURES: Record<string, string> = {
+  "opaque-violations.ts": "W2: B checks @opaque types in the underlying view until Q1 (b) lands",
+  "match-switch.ts": "known macro bug: `match: switch` output lacks an ending return (TS2366)",
+};
+
+describe.skipIf(!hasBuild)("check corpus: the expanded-program check (--check=expanded)", () => {
+  let run: ReturnType<typeof cli>;
+  beforeAll(() => {
+    const files: Record<string, string> = {};
+    for (const f of caseFiles) files[`src/${f}`] = fs.readFileSync(path.join(casesDir, f), "utf-8");
+    run = cli(makeProject(files), "check", "--check=expanded");
+  }, 180_000);
+
+  it("no suppression rule is registered, so none hides anything", () => {
+    expect(run.rulesRegistered).toBe(0);
+    expect([...run.suppressedRules]).toEqual([]);
+  });
+
+  it("every reported error is in a corpus file (none global)", () => {
+    const stray = run.reported.filter(
+      (d) => d.category === "error" && !caseFiles.some((f) => d.file === `src/${f}`)
+    );
+    expect(stray, run.output).toEqual([]);
+  });
+
+  it("every B diagnostic not reported is accounted for, with its reason", () => {
+    for (const d of run.dropped) expect(d.reason, JSON.stringify(d)).toBeTruthy();
+  });
+
+  for (const f of caseFiles) {
+    const known = EXPANDED_KNOWN_FAILURES[f];
+    (known ? it.fails : it)(
+      `${f}: reports exactly its marked errors${known ? ` (fails: ${known})` : ""}`,
+      () => {
+        const text = fs.readFileSync(path.join(casesDir, f), "utf-8");
+        expect(errorsIn(run.reported, `src/${f}`), run.output).toEqual(
+          expectedErrors(text, "expanded")
+        );
+      }
+    );
   }
 });
 
@@ -296,8 +369,18 @@ export const o: Option<number> = half(4);
     expect(r.output).toMatch(/\(n % 2 \? null : n \/ 2\)/);
   });
 
-  // Fails today: check reports TS2322 at `o`. Passes once check reads the
-  // expanded program (PEP-060 item 3 W1).
+  // The expanded-program check (W1) types the specialised call, which
+  // returns the Option's representation: no error, and no rule registered.
+  it("check --check=expanded reports no error on the specialised call", () => {
+    const r = cli(dir, "check", "--check=expanded");
+    if (!r.expandedFiles.includes("src/main.ts")) throw new Error("fixture: nothing expanded");
+    expect(r.rulesRegistered).toBe(0);
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual([]);
+    expect(r.status, r.output).toBe(0);
+  });
+
+  // Fails with today's default check: it reports TS2322 at `o`. Passes when
+  // the expanded check becomes the default (PEP-060 item 3 W6).
   it.fails("check reports no error on the specialised call", () => {
     const r = cli(dir, "check");
     // The macro package loaded and the call was specialised, so a failure
