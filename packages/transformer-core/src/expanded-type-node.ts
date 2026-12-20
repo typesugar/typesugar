@@ -24,7 +24,7 @@ import {
   isStandardType,
   typeNodeOfExpression,
 } from "@typesugar/core";
-import { isPrimitiveByFlags } from "@typesugar/macros";
+import { getInactiveOperatorCandidates, isPrimitiveByFlags } from "@typesugar/macros";
 import { generatedScopesOf } from "./generated-scope.js";
 import { resolveMacroFromSymbol } from "./import-resolution.js";
 import {
@@ -366,22 +366,40 @@ function isReplacedOperator(ctx: MacroContextImpl, e: ts.BinaryExpression): bool
       const type = checker.getTypeAtLocation(operand);
       const base = checker.getBaseConstraintOfType(type) ?? type;
       // `"total: " + r` is a string.
-      if (adds && base.flags & ts.TypeFlags.StringLike) return false;
-      if (!(base.flags & ts.TypeFlags.Any) && !isPrimitiveByFlags(base)) onObject = true;
+      if (adds && checker.isTypeAssignableTo(base, checker.getStringType())) return false;
+      if (!isArithmeticOperand(checker, base)) onObject = true;
     }
   }
   return onObject;
 }
 
-/** `-r`, where `r` isn't a primitive, nor an object of the language's (`+date`). */
+/**
+ * Does TypeScript allow `t` in arithmetic? A primitive does, also with a brand
+ * (`number & { __brand: "Cents" }`), as does a string after `+`.
+ */
+function isArithmeticOperand(checker: ts.TypeChecker, t: ts.Type): boolean {
+  return (
+    isPrimitiveByFlags(t) ||
+    checker.isTypeAssignableTo(t, checker.getNumberType()) ||
+    checker.isTypeAssignableTo(t, checker.getBigIntType()) ||
+    checker.isTypeAssignableTo(t, checker.getStringType())
+  );
+}
+
+/**
+ * Does a typeclass replace `-r`? TypeScript allows `-` and `~` on numbers
+ * only, and `+` on anything (`+date`), so `+r` is a typeclass's only where a
+ * typeclass in the program has a unary `+`, and isn't a primitive.
+ */
 function isReplacedUnary(ctx: MacroContextImpl, n: ts.PrefixUnaryExpression): boolean {
   if (n.operator === ts.SyntaxKind.ExclamationToken) return false;
   const checker = ctx.typeChecker;
   const type = checker.getTypeAtLocation(n.operand);
   const base = checker.getBaseConstraintOfType(type) ?? type;
-  if (base.flags & ts.TypeFlags.Any || isPrimitiveByFlags(base)) return false;
-  return !base.symbol?.declarations?.some((d) =>
-    ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
+  if (isArithmeticOperand(checker, base)) return false;
+  return (
+    n.operator !== ts.SyntaxKind.PlusToken ||
+    getInactiveOperatorCandidates(ctx.program, [], "+", "unary").length > 0
   );
 }
 

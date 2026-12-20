@@ -585,6 +585,19 @@ const bad = (s: S): Box<string> => { const p = price(s); return Box(p); };`,
       ["TS2322"],
     ],
     [
+      "a branded number, and unary + on an object, are no typeclass's operators",
+      `type Cents = number & { readonly brand: "Cents" };
+type Id = string & { readonly brand: "Id" };
+class Stamp { constructor(private t: number) {} valueOf() { return this.t; } }
+const doubled = (xs: Cents[]) => Box(xs.map((x) => x * 2));
+const sum = (xs: Cents[]): number => Box(xs.map((x) => x * 2)).value.reduce((a, b) => a + b, 0);
+const ids = (a: Id, b: Id) => Box([a + b]);
+const times = (ss: Stamp[]) => Box(ss.map((s) => +s));
+const ok: Box<number[]> = doubled([]), ok2: Box<string[]> = ids("" as Id, "" as Id), ok3: Box<number[]> = times([]);
+const bad = (xs: Cents[]): Box<string[]> => Box(xs.map((x) => x * 2));`,
+      ["TS2322"],
+    ],
+    [
       "an operator's result behind ?. and a getter",
       `${OPS}const maybe = (n: number) => (n ? Box(a * b) : undefined);
 class C { private r = a * b; get m() { return Box(this.r); } }
