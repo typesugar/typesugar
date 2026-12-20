@@ -1,5 +1,27 @@
 # @typesugar/fusion
 
+## 0.2.0
+
+### Minor Changes
+
+- e91b2d9: **Breaking:** every package now requires Node `>=22.12` (was `>=20`). Loading `typesugar.config.*` already needed `process.getBuiltinModule` (Node 20.16+), and CI only tests Node 22. Decided in PEP-060 D10.
+- fbd2c2e: PEP-068: a library can declare its lazy `pipe` steps with `defineLazyPipe` (from `@typesugar/fusion/macros`), and typesugar compiles each `pipe` call into one loop with the library's semantics (`"remeda"` implemented). A declaration's package now comes from its `package.json` name (outside `node_modules`), not from a `packages/<name>` path segment, so a monorepo's `packages/core` is no longer taken for `@typesugar/core`. `fused()` recognises `lazy()` through the checker (renamed and namespace imports fuse; a local function called `lazy` does not). `take(n)`/`drop(n)` count like `slice` compiled or not (`take(NaN)` takes nothing, `take(2.5)` takes 2). New in `@typesugar/core`: `packageNameOfFile`, `declaredExportOf`. A package's own files importing it by its own name (Node's self-reference, or a tsconfig `paths` entry onto its source) now load its macros as project code, without approval.
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [4226c9b]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [56218cb]
+- Updated dependencies [fbd2c2e]
+- Updated dependencies [7b0d998]
+- Updated dependencies [11bee67]
+- Updated dependencies [b2d8aa4]
+  - @typesugar/core@0.3.0
+  - @typesugar/macros@0.3.0
+
 ## 0.1.2
 
 ### Patch Changes

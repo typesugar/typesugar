@@ -27,6 +27,13 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
+    # npm trusts this repo's release.yml only when the job runs in the
+    # `release` environment (npm trusted publishing), and the environment only
+    # admits the main branch. There is no approval step on the environment:
+    # this job runs after every CI pass on main (mostly to update the version
+    # PR), and merging the "chore: version packages" PR is the human decision
+    # to publish.
+    environment: release
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -60,9 +67,16 @@ jobs:
         if: steps.sha.outputs.current == 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Trusted publishing (OIDC) needs npm >= 11.5.1; Node 24 ships npm 11.
+          node-version: 24
           cache: pnpm
           registry-url: "https://registry.npmjs.org"
+
+      # npm 11, not latest: pnpm passes `--git-checks` to `npm publish`, which
+      # npm 12 rejects as an unknown flag (npm 11 only warns).
+      - name: Use npm 11 (trusted publishing)
+        if: steps.sha.outputs.current == 'true'
+        run: npm install -g "npm@>=11.5.1 <12" && npm --version
 
       - name: Install dependencies
         if: steps.sha.outputs.current == 'true'
@@ -86,8 +100,9 @@ jobs:
           commit: "chore: version packages"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # No npm token: npm trusted publishing authenticates this job
+          # through GitHub's OIDC token (id-token: write above), so there is
+          # no long-lived secret to expire or leak.
           # Publish with npm provenance attestations (PEP-058 Wave 1) —
           # id-token: write is granted above, which is all npm needs to
           # mint the attestation from GitHub Actions OIDC.

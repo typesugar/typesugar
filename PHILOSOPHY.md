@@ -123,7 +123,7 @@ The encoding has evolved through three generations, each fighting TypeScript les
 
 3. **Phantom kind markers** (current) -- `type Kind<F, A> = F & { readonly __kind__: A }`. Just an intersection type. No computation, no recursion, no registry. TypeScript stores it lazily.
 
-The current encoding is the simplest possible: an intersection type that tags the type constructor with its argument. The preprocessor resolves known applications (`Kind<OptionF, number>` → `Option<number>`) while leaving generic usages unchanged.
+The current encoding is the simplest possible: an intersection type that tags the type constructor with its argument. Nothing computes it: `Apply<F, A>` gives the concrete type where one is needed (`Apply<OptionF, number>` is `Option<number>`), and `@impl` expands an instance's own signatures.
 
 ### The tier system
 

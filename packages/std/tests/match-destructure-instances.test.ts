@@ -95,7 +95,7 @@ const POINT = `
 export interface Point { readonly x: number; readonly y: number }
 export function Point(x: number, y: number): Point { return { x, y }; }
 /**
- * @impl Destructure<typeof Point, Point, [number, number]>
+ * @impl import("@typesugar/std").Destructure<typeof Point, Point, [number, number]>
  * @destructure always -> x, y
  */
 export const destructurePoint = { extract: (p: Point): [number, number] => [p.x, p.y] };
@@ -105,7 +105,7 @@ export const destructurePoint = { extract: (p: Point): [number, number] => [p.x,
 const EMAIL = `
 export let calls = 0;
 export function Email(user: string, domain: string): string { return user + "@" + domain; }
-/** @impl Destructure<typeof Email, string, { user: string; domain: string }> */
+/** @impl import("@typesugar/std").Destructure<typeof Email, string, { user: string; domain: string }> */
 export const destructureEmail = {
   extract(s: string): { user: string; domain: string } | undefined {
     calls++;
@@ -170,10 +170,10 @@ export function sum(p: Point): number {
 type Shape = { kind: "circle"; r: number } | { kind: "square"; s: number };
 declare function Circle(r: number): Shape;
 declare function Square(s: number): Shape;
-/** @impl Destructure<typeof Circle, Shape, number>
+/** @impl import("@typesugar/std").Destructure<typeof Circle, Shape, number>
  * @destructure kind = "circle" -> r */
 export const destructureCircle = { extract: (s: Shape) => (s.kind === "circle" ? s.r : undefined) };
-/** @impl Destructure<typeof Square, Shape, number>
+/** @impl import("@typesugar/std").Destructure<typeof Square, Shape, number>
  * @destructure kind = "square" -> s */
 export const destructureSquare = { extract: (s: Shape) => (s.kind === "square" ? s.s : undefined) };
 export const area = (sh: Shape) => match(sh).case(Circle(r)).then(3 * r * r).case(Square(s)).then(s * s);
@@ -248,7 +248,7 @@ export const f = (p: unknown) => match(p).case(Point(q)).then(q).else(null);
     const r = run({
       "main.ts": `import { match } from "@typesugar/std";
 declare function Wrap(v: number): number;
-/** @impl Destructure<typeof Wrap, number, number>
+/** @impl import("@typesugar/std").Destructure<typeof Wrap, number, number>
  * @destructure maybe -> self */
 export const destructureWrap = { extract: (n: number) => n };
 export const f = (n: number) => match(n).case(Wrap(v)).then(v).else(0);
@@ -384,5 +384,26 @@ export const f = (o: O | Some) => match(o).case(Some(s)).then(1).else(0);
     });
     expect(r.errors).toEqual([]);
     expect(r.code["main.ts"]).toContain("instanceof Some");
+  });
+});
+
+// PEP-060 item 13: an instance's typeclass is std's `Destructure` by
+// declaration, not by the spelling `Destructure` (on main, the annotation was
+// compared by name: a renamed import was not an instance).
+describe("Destructure instances by typeclass identity", () => {
+  it("an annotation through a renamed import of std's Destructure is an instance", () => {
+    const r = run({
+      "main.ts": `import { match, type Destructure as Extractor } from "@typesugar/std";
+export interface Point { readonly x: number; readonly y: number }
+export function Point(x: number, y: number): Point { return { x, y }; }
+export const destructurePoint: Extractor<typeof Point, Point, [number, number]> = {
+  extract: (p: Point): [number, number] => [p.x, p.y],
+};
+export const sum = (p: Point) => match(p).case(Point(x, y)).then(x + y).else(0);
+`,
+    });
+    expect(r.errors).toEqual([]);
+    expect(r.code["main.ts"]).toContain("destructurePoint.extract(");
+    expect((r.exports.sum as Fn)({ x: 2, y: 3 } as never)).toBe(5);
   });
 });

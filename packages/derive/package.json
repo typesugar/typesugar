@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/derive",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "@derive macros that generate common implementations (Eq, Ord, Clone, etc.) for typesugar",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {

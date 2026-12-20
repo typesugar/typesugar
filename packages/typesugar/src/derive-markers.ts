@@ -9,8 +9,8 @@
  * namespaces, and a `const` and a type alias of the same name merge into one
  * export. The type is the typeclass's own interface (an alias to it, not a
  * copy), so `Clone<Point>` from here and from `@typesugar/std` are one type.
- * The aliases are type-only: nothing of `@typesugar/std` or `@typesugar/fp` is
- * loaded at run time. (PEP-060 item 13, smallest version: there, the marker
+ * The aliases are type-only: nothing of `@typesugar/std` is loaded at run
+ * time. (PEP-060 item 13, smallest version: there, the marker
  * becomes the companion value of the interface in `@typesugar/std`, and these
  * stay as aliases.)
  *
@@ -57,9 +57,9 @@ export type Hash<A> = import("@typesugar/std").Hash<A>;
 export const Json: typeof JsonMarker = JsonMarker;
 export type Json<A> = import("@typesugar/std").Json<A>;
 
-/** `@derive(Show)`, and the `Show` typeclass (`@typesugar/fp`). */
+/** `@derive(Show)`, and the `Show` typeclass (`@typesugar/std`). */
 export const Show: typeof ShowMarker = ShowMarker;
-export type Show<A> = import("@typesugar/fp").Show<A>;
+export type Show<A> = import("@typesugar/std").Show<A>;
 
 /** `@derive(Semigroup)`, and the `Semigroup` typeclass (`@typesugar/std`). */
 export const Semigroup: typeof SemigroupMarker = SemigroupMarker;

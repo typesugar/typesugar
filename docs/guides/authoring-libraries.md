@@ -255,8 +255,12 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    or `derived<TC<T>>()`) in the module that declares the type is found by consumers
    who import that module, or an index that re-exports it: their `===`, `summon`,
    `= implicit()` and method syntax use it. A `@derive` companion is declared as a member
-   of the type's namespace with an `/** @impl Eq<Point> */` tag (`Point.Eq`), so the
-   declarations must come from typesugar (the table above), not plain `tsc`. Re-export
+   of the type's namespace with an `/** @impl import("typesugar").Eq<Point> */` tag
+   (`Point.Eq`), so the declarations must come from typesugar (the table above), not
+   plain `tsc`. A hand-written `@impl` tag names its typeclass by declaration, and
+   declaration emit drops an import that only the tag uses: write
+   `@impl import("<module>").TC<T>` in a library, or use the typeclass elsewhere in the
+   file so its import stays. Re-export
    the type by name as a value (`export { Point } from "./point.js"`), not with
    `export type`: the companion is part of the value `Point`, and `export type` leaves it
    out of the JavaScript. `typesugar check` and `build` accept the value form under

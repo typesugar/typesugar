@@ -895,7 +895,8 @@ describe("built-in Clone derivation", () => {
 
   it("an in-scope Clone<any> instance is used for any fields", () => {
     const { text } = deriveClone(
-      `/** @impl Clone<any> */
+      `import type { Clone } from "@typesugar/std";
+       /** @impl Clone<any> */
        const cloneAny = { clone: (x: any): any => structuredClone(x) };
        export interface Bag { data: any; n: number }`,
       "Bag"

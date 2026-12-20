@@ -4,93 +4,33 @@
  * A type class for converting values to their string representation.
  * Unlike toString(), Show is intended to produce a "programmer-friendly"
  * representation, often valid code that could recreate the value.
- */
-
-// ============================================================================
-// Show
-// ============================================================================
-
-/**
- * Show typeclass.
  *
- * @typeclass
+ * `Show` is `@typesugar/std`'s own typeclass, re-exported, as are its
+ * primitive instances, `showArray` and `makeShow`: one declaration and one
+ * instance per type, whichever package a file imports them from. `show(a)` is
+ * a method. The combinators below are fp's.
  */
-export interface Show<A> {
-  readonly show: (a: A) => string;
-}
 
-// ============================================================================
-// Common Instances
-// ============================================================================
+import type { Show } from "@typesugar/std/typeclasses";
 
-/**
- * Show for strings (with quotes)
- */
-/** @impl Show<string> */
-export const showString: Show<string> = {
-  show: (s) => JSON.stringify(s),
-};
-/**
- * Show for numbers
- */
-/** @impl Show<number> */
-export const showNumber: Show<number> = {
-  show: (n) => String(n),
-};
-/**
- * Show for booleans
- */
-/** @impl Show<boolean> */
-export const showBoolean: Show<boolean> = {
-  show: (b) => String(b),
-};
-/**
- * Show for bigints
- */
-/** @impl Show<bigint> */
-export const showBigInt: Show<bigint> = {
-  show: (n) => `${n}n`,
-};
-/**
- * Show for undefined
- */
-/** @impl Show<undefined> */
-export const showUndefined: Show<undefined> = {
-  show: () => "undefined",
-};
-/**
- * Show for null
- */
-/** @impl Show<null> */
-export const showNull: Show<null> = {
-  show: () => "null",
-};
-/**
- * Show for dates
- */
-/** @impl Show<Date> */
-export const showDate: Show<Date> = {
-  show: (d) => `Date(${d.toISOString()})`,
-};
-/**
- * Show for symbols
- */
-/** @impl Show<symbol> */
-export const showSymbol: Show<symbol> = {
-  show: (s) => s.toString(),
-};
+export type { Show };
+
+export {
+  showString,
+  showNumber,
+  showBoolean,
+  showBigInt,
+  showUndefined,
+  showNull,
+  showDate,
+  showSymbol,
+  showArray,
+  makeShow,
+} from "@typesugar/std/typeclasses";
+
 // ============================================================================
 // Combinators
 // ============================================================================
-
-/**
- * Show for arrays
- */
-export function showArray<A>(S: Show<A>): Show<A[]> {
-  return {
-    show: (arr) => `[${arr.map(S.show).join(", ")}]`,
-  };
-}
 
 /**
  * Show for tuples (2 elements)
@@ -117,13 +57,6 @@ export function contramap<A, B>(S: Show<B>, f: (a: A) => B): Show<A> {
   return {
     show: (a) => S.show(f(a)),
   };
-}
-
-/**
- * Show using a custom function
- */
-export function makeShow<A>(show: (a: A) => string): Show<A> {
-  return { show };
 }
 
 /**
@@ -154,7 +87,7 @@ export function showRecord<K extends string, V>(S: Show<V>): Show<Record<K, V>> 
  */
 export function showReadonlyArray<A>(S: Show<A>): Show<readonly A[]> {
   return {
-    show: (arr) => `[${arr.map(S.show).join(", ")}]`,
+    show: (arr) => `[${arr.map((a) => S.show(a)).join(", ")}]`,
   };
 }
 
@@ -163,7 +96,7 @@ export function showReadonlyArray<A>(S: Show<A>): Show<readonly A[]> {
  */
 export function showSet<A>(S: Show<A>): Show<Set<A>> {
   return {
-    show: (set) => `Set(${[...set].map(S.show).join(", ")})`,
+    show: (set) => `Set(${[...set].map((a) => S.show(a)).join(", ")})`,
   };
 }
 

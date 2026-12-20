@@ -67,6 +67,7 @@ import {
   DeriveVariantInfo,
   parseTypeInstantiation,
   isSyntheticNode,
+  resolveModuleInProgram,
 } from "@typesugar/core";
 import {
   registerInstanceMethodsFromAST,
@@ -107,6 +108,7 @@ import {
   TS9305,
 } from "@typesugar/core";
 import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
+import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
   resolveInstance,
@@ -625,11 +627,11 @@ interface TypeclassInfo {
    */
   memberEntries?: Array<{ name: string; node: ts.TypeElement }>;
   /**
-   * `extends` heritage references: parent typeclass name + type argument texts.
-   * Resolved by the op-index (declaration-name lookup) to inherit members and
-   * HKT-ness from parent typeclasses.
+   * `extends` heritage references: parent typeclass name + type argument texts,
+   * and the reference node, which the op-index resolves through the checker to
+   * the parent's declaration to inherit members and HKT-ness.
    */
-  heritage?: Array<{ name: string; typeArgs: string[] }>;
+  heritage?: Array<{ name: string; typeArgs: string[]; expression?: ts.Expression }>;
   /**
    * Whether a member signature applies the interface's own type parameter as a
    * type constructor (`Kind<F, ...>`). Direct members only; the op-index
@@ -1044,6 +1046,21 @@ const STANDARD_TYPECLASS_DEFS: StandardTypeclassDef[] = [
     syntax: new Map(),
   },
   {
+    name: "Show",
+    typeParam: "A",
+    methods: [
+      {
+        name: "show",
+        params: [{ name: "a", typeString: "A" }],
+        returnType: "string",
+        isSelfMethod: false,
+      },
+    ],
+    canDeriveProduct: true,
+    canDeriveSum: true,
+    syntax: new Map(),
+  },
+  {
     name: "Default",
     typeParam: "A",
     methods: [
@@ -1432,7 +1449,7 @@ export function buildTypeclassInfoFromInterface(
 
   // Heritage clauses (`extends Parent<F>`): recorded by name so the op-index can
   // flatten inherited members and propagate HKT-ness (declaration-derived, PEP-052).
-  const heritage: Array<{ name: string; typeArgs: string[] }> = [];
+  const heritage: Array<{ name: string; typeArgs: string[]; expression?: ts.Expression }> = [];
   for (const clause of iface.heritageClauses ?? []) {
     if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
     for (const t of clause.types) {
@@ -1440,6 +1457,8 @@ export function buildTypeclassInfoFromInterface(
       heritage.push({
         name: t.expression.text,
         typeArgs: (t.typeArguments ?? []).map((a) => a.getText()),
+        // The parent is resolved by declaration through this node (PEP-060 item 13).
+        expression: t.expression,
       });
     }
   }
@@ -1502,7 +1521,13 @@ export const typeclassAttribute = defineAttributeMacro({
     const isExported = tcInfo.isExported ?? false;
     // No registry write (PEP-052): the op-index re-derives this definition from the
     // interface AST per program. We only mark the typeclass as in-scope for this file.
-    globalResolutionScope.registerDefinedTypeclass(ctx.sourceFile.fileName, tcName);
+    // By declaration when the interface is real source (PEP-060 item 13).
+    globalResolutionScope.registerDefinedTypeclass(ctx.sourceFile.fileName, {
+      name: tcName,
+      symbol: isSyntheticNode(target)
+        ? undefined
+        : ctx.typeChecker.getSymbolAtLocation(target.name),
+    });
 
     const statements: ts.Statement[] = [];
 
@@ -1905,7 +1930,7 @@ export const implAttribute = defineAttributeMacro({
       }
       tcName = fromAnnotation.tcName;
       typeName = fromAnnotation.typeName;
-      isHKTInstance = isHKTTypeclass(ctx.program, tcName);
+      isHKTInstance = isHktImpl(ctx, tcName, target);
     } else if (ts.isStringLiteral(firstArg)) {
       const text = firstArg.text;
 
@@ -1914,7 +1939,7 @@ export const implAttribute = defineAttributeMacro({
       if (parsed) {
         tcName = parsed.typeclassName;
         typeName = parsed.forType;
-        isHKTInstance = isHKTTypeclass(ctx.program, tcName);
+        isHKTInstance = isHktImpl(ctx, tcName, target);
       } else {
         // Simple type name - typeclass comes from type annotation
         typeName = text;
@@ -1941,7 +1966,7 @@ export const implAttribute = defineAttributeMacro({
         return target;
       }
 
-      isHKTInstance = isHKTTypeclass(ctx.program, tcName);
+      isHKTInstance = isHktImpl(ctx, tcName, target);
     } else {
       ctx.reportError(firstArg, "@instance argument must be a string or identifier");
       return target;
@@ -1974,6 +1999,21 @@ export const implAttribute = defineAttributeMacro({
         '@instance: could not determine typeclass and type. Use @instance("Typeclass<Type>") or @instance(Typeclass, Type)'
       );
       return target;
+    }
+
+    // The typeclass the tag names, by declaration (PEP-060 item 13). A name
+    // that is no type here makes no instance (warned by implTypeclassAt), so
+    // no companion either. The companion is keyed by the typeclass's own
+    // name, not the tag's spelling: `@impl import("./tc.js").Range<Span>`
+    // gives `Span.Range`. A synthetic target (macro output) can't be asked of
+    // the checker; its tag's last name segment is used as written.
+    let tcRef: TypeclassRef | undefined;
+    if (isSyntheticNode(target)) {
+      tcName = tcName.slice(tcName.lastIndexOf(".") + 1);
+    } else {
+      tcRef = implTypeclassAt(ctx, tcName, target);
+      if (!tcRef) return target;
+      tcName = tcRef.name;
     }
 
     // For HKT typeclasses, try implicit resolution then generate expanded type
@@ -2024,7 +2064,8 @@ export const implAttribute = defineAttributeMacro({
         ctx.diagnostic(TS9305).at(target).withArgs({ type: typeName }).emit();
       }
 
-      const expandedType = expandable ? generateHKTExpandedType(ctx, tcName, typeName) : undefined;
+      const expandedType =
+        expandable && tcRef ? generateHKTExpandedType(ctx, tcRef, typeName) : undefined;
       if (expandedType) {
         // An unannotated instance keeps the type of its own initializer and
         // `satisfies` the expanded type instead of being annotated with it
@@ -2231,8 +2272,45 @@ function hktExpansionsFor(program: ts.Program): Map<string, string> {
  * `Kind<F, ...>` where `F` is the interface's type parameter. Read from the
  * per-program op-index; no hardcoded name table.
  */
-function isHKTTypeclass(program: ts.Program, name: string): boolean {
-  return isHktTypeclassDeclared(program, name);
+function isHKTTypeclass(program: ts.Program, tc: TypeclassRef): boolean {
+  return isHktTypeclassDeclared(program, tc);
+}
+
+/** Whether an `@impl`'s typeclass (resolved at the instance) is higher-kinded. */
+function isHktImpl(ctx: MacroContext, tcName: string, at: ts.Node): boolean {
+  const tc = implTypeclassAt(ctx, tcName, at);
+  return !!tc && isHKTTypeclass(ctx.program, tc);
+}
+
+/**
+ * The typeclass an `@impl` names, by what the name means at the instance
+ * (PEP-060 item 13). Undefined, with a warning, when no type of that name is
+ * in scope there or the checker fails: the declaration is then no instance
+ * (the instance scanner skips it too), and nothing is matched by the name.
+ */
+function implTypeclassAt(ctx: MacroContext, tcName: string, at: ts.Node): TypeclassRef | undefined {
+  try {
+    const ref = resolveTypeclassNameAt(ctx.typeChecker, tcName, at, ctx.program);
+    if (!ref && !isSyntheticNode(at) && firstUnresolvedTagReport(ctx.program, at)) {
+      const name =
+        ts.isVariableStatement(at) &&
+        ts.isIdentifier(at.declarationList.declarations[0]?.name ?? at)
+          ? (at.declarationList.declarations[0].name as ts.Identifier).text
+          : "";
+      ctx.reportWarning(
+        at,
+        `typesugar skipped the instance '${name}': ${unresolvedTagMessage("impl", tcName)}.`
+      );
+    }
+    return ref;
+  } catch (e) {
+    ctx.reportWarning(
+      at,
+      `@impl: couldn't resolve the typeclass ${tcName} with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); it is not treated as an instance.`
+    );
+    return undefined;
+  }
 }
 
 /**
@@ -2315,9 +2393,10 @@ function asOpenSatisfiesTarget(factory: ts.NodeFactory, t: ts.TypeNode): ts.Type
  */
 function generateHKTExpandedType(
   ctx: MacroContext,
-  typeclassName: string,
+  typeclass: TypeclassRef,
   hktParam: string
 ): ts.TypeNode | undefined {
+  const typeclassName = typeclass.name;
   // Handle partial application: "Either<string>" → base="Either", fixedArgs=["string"]
   const { base, fixedArgs } = parseTypeConstructor(hktParam);
 
@@ -2331,7 +2410,7 @@ function generateHKTExpandedType(
   const expansionWithFixedArgs =
     fixedArgs.length > 0 ? `${expansion}<${fixedArgs.join(", ")}, $1>` : `${expansion}<$1>`;
 
-  const tcInfo = getTypeclassDef(ctx.program, typeclassName);
+  const tcInfo = getTypeclassDef(ctx.program, typeclass);
   let signature: string | undefined;
 
   if (tcInfo?.fullSignatureText) {
@@ -3512,27 +3591,31 @@ function derivedInstanceExpression(
     // and an alias of the type agrees with the type.
     const tagArgs = parsed ? splitTypeArgs(parsed.args) : [];
     // The tag's typeclass is what its name means at the declaration, by
-    // identity; written as is when it means no type there.
-    let tagTc: TypeclassRef | undefined = parsed ? { name: parsed.base } : undefined;
+    // identity; a name that means no type there names no typeclass, so the
+    // tag doesn't match (never compared by its spelling).
+    let tagTc: TypeclassRef | undefined;
+    let unchecked = false;
     if (parsed) {
       try {
-        tagTc = resolveTypeclassNameAt(ctx.typeChecker, parsed.base, decl) ?? tagTc;
+        tagTc = resolveTypeclassNameAt(ctx.typeChecker, parsed.base, decl, ctx.program);
       } catch (e) {
+        unchecked = true;
         ctx.reportWarning(
           decl,
           `couldn't resolve the typeclass of @impl ${tag} with the type checker ` +
-            `(${e instanceof Error ? e.message : String(e)}); comparing it by name.`
+            `(${e instanceof Error ? e.message : String(e)}); the tag is not checked.`
         );
       }
     }
     const same =
-      parsed !== undefined &&
-      tagTc !== undefined &&
-      sameTypeclassRef(tagTc, typeclass) &&
-      tagArgs.length === 1 &&
-      tagTypeMatches(ctx.typeChecker, tagArgs[0], innerType, decl, (m) =>
-        ctx.reportWarning(decl, `couldn't compare @impl ${tag} with the type checker ${m}`)
-      );
+      unchecked ||
+      (parsed !== undefined &&
+        tagTc !== undefined &&
+        sameTypeclassRef(tagTc, typeclass) &&
+        tagArgs.length === 1 &&
+        tagTypeMatches(ctx.typeChecker, tagArgs[0], innerType, decl, (m) =>
+          ctx.reportWarning(decl, `couldn't compare @impl ${tag} with the type checker ${m}`)
+        ));
     if (!same) {
       ctx.reportError(
         callExpr,
@@ -3696,7 +3779,7 @@ function extendWithoutMethodMessage(
     }
   }
   const tc = methodName
-    ? (getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass ?? "TC")
+    ? (getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass.name ?? "TC")
     : "TC";
 
   return (
@@ -3783,8 +3866,9 @@ export const extendMacro = defineExpressionMacro({
     // no runtime `TC.summon` to dispatch through.
     if (valueType) {
       for (const candidate of getTypeclassesDeclaringMethod(ctx.program, methodName)) {
-        const tcName = candidate.typeclass;
-        const r = resolveInstance(ctx, tcName, valueType);
+        // The candidate typeclass by identity; its name only for the message.
+        const tcName = candidate.typeclass.name;
+        const r = resolveInstance(ctx, candidate.typeclass, valueType);
         if (r && r.kind === "ambiguous") {
           ctx.reportError(
             callExpr,
@@ -3817,7 +3901,7 @@ export const extendMacro = defineExpressionMacro({
       (!constraint || constraint.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any))
     ) {
       const valueText = value.getText(ctx.sourceFile);
-      const tc = getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass ?? "TC";
+      const tc = getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass.name ?? "TC";
       ctx.reportError(
         callExpr,
         `extend(${valueText}).${methodName}(): '${typeName}' is a type parameter, so no ` +
@@ -4116,6 +4200,7 @@ export function tryExpandGenericDerive(
     );
 
     const reExport = withImplTag(
+      ctx,
       ts.factory.createVariableStatement(
         [ts.factory.createModifier(ts.SyntaxKind.ExportKeyword)],
         ts.factory.createVariableDeclarationList(
@@ -4131,7 +4216,8 @@ export function tryExpandGenericDerive(
         )
       ),
       deriveName,
-      typeName
+      typeName,
+      node
     );
 
     const namespaceDecl = ts.factory.createModuleDeclaration(
@@ -4146,6 +4232,7 @@ export function tryExpandGenericDerive(
   } else {
     // Standard path: wrap in namespace directly (no shadowing risk).
     const companionProperty = withImplTag(
+      ctx,
       ts.factory.createVariableStatement(
         [ts.factory.createModifier(ts.SyntaxKind.ExportKeyword)],
         ts.factory.createVariableDeclarationList(
@@ -4154,7 +4241,8 @@ export function tryExpandGenericDerive(
         )
       ),
       deriveName,
-      typeName
+      typeName,
+      node
     );
 
     const namespaceDecl = ts.factory.createModuleDeclaration(
@@ -4186,14 +4274,111 @@ export function tryExpandGenericDerive(
  * scanner finds `Type.TC` by it. A decorator `@derive(TC)` leaves no trace in
  * a `.d.ts` otherwise. Nothing transforms the expanded output again, so the
  * tag never dispatches the `@impl` macro.
+ *
+ * A tag names its typeclass by declaration (PEP-060 item 13): the name must
+ * mean the typeclass where the tag is read. Declaration emit drops an import
+ * that only a JSDoc tag uses, so when `TC` is imported where the derive is
+ * written, the tag names it as `import("<that specifier>").TC`, which the
+ * `.d.ts` resolves on its own (a relative specifier too: the `.d.ts` mirrors
+ * the source file's place). A typeclass declared in the file keeps its bare
+ * name, as the `.d.ts` declares it beside the companion.
  */
-function withImplTag(stmt: ts.VariableStatement, tcName: string, typeName: string) {
+function withImplTag(
+  ctx: MacroContext,
+  stmt: ts.VariableStatement,
+  tcName: string,
+  typeName: string,
+  site: ts.Node | undefined
+) {
+  const f = ts.factory;
+  const forType = f.createTypeReferenceNode(typeName);
+  const imported = site && importOfTypeName(ctx, tcName, site);
+  const tagType = imported
+    ? f.createImportTypeNode(
+        f.createLiteralTypeNode(f.createStringLiteral(imported.module)),
+        undefined,
+        f.createIdentifier(imported.name),
+        [forType]
+      )
+    : f.createTypeReferenceNode(tcName, [forType]);
+  const printed = ts
+    .createPrinter({ removeComments: true })
+    .printNode(ts.EmitHint.Unspecified, tagType, ctx.sourceFile);
   return ts.addSyntheticLeadingComment(
     stmt,
     ts.SyntaxKind.MultiLineCommentTrivia,
-    `* @impl ${tcName}<${typeName}> `,
+    `* @impl ${printed} `,
     true
   );
+}
+
+/**
+ * The module and exported name of an import that binds `name` as a type at
+ * `site` (`import type { Eq as E } from "typesugar"` gives `typesugar`,
+ * `Eq` for `E`; a default import gives `default`), resolved through the
+ * checker's scope at `site`, or undefined when `name` is declared in the
+ * file, unbound, or `site` is synthetic. The module is written so that the
+ * `.d.ts` beside the emitted file resolves it the same way: a package
+ * (resolved to an external library) as written; a relative specifier as
+ * written (the `.d.ts` mirrors the source file's place); anything else that
+ * resolves into the project, such as a tsconfig `paths` alias (`@/tc`) that
+ * a consumer can't resolve, as a relative path to the file it resolves to.
+ * A bundled `.d.ts` can't resolve a relative tag either; the scanner then
+ * reads the name in the bundle's own scope (resolveTypeclassNameAt).
+ */
+function importOfTypeName(
+  ctx: MacroContext,
+  name: string,
+  site: ts.Node
+): { module: string; name: string } | undefined {
+  if (isSyntheticNode(site)) return undefined;
+  let decl: ts.ImportSpecifier | ts.ImportClause | undefined;
+  try {
+    const sym = ctx.typeChecker
+      .getSymbolsInScope(site, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
+      .find((s) => s.name === name);
+    decl = sym?.declarations?.find(
+      (d): d is ts.ImportSpecifier | ts.ImportClause =>
+        ts.isImportSpecifier(d) || (ts.isImportClause(d) && d.name !== undefined)
+    );
+  } catch (e) {
+    ctx.reportWarning(
+      site,
+      `@derive: couldn't resolve '${name}' with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); its companion's @impl tag names it ` +
+        `as written, which a library's .d.ts may not resolve.`
+    );
+    return undefined;
+  }
+  if (!decl) return undefined;
+  const importDecl = ts.isImportSpecifier(decl) ? decl.parent.parent.parent : decl.parent;
+  const spec = importDecl.moduleSpecifier;
+  if (!ts.isStringLiteral(spec)) return undefined;
+  const exported = ts.isImportSpecifier(decl) ? (decl.propertyName ?? decl.name).text : "default";
+  let module = spec.text;
+  if (!module.startsWith(".")) {
+    const file = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+    if (file && !ctx.program.isSourceFileFromExternalLibrary(file)) {
+      module = relativeModuleSpecifier(ctx.sourceFile.fileName, file.fileName);
+    }
+  }
+  return { module, name: exported };
+}
+
+/**
+ * `to` as a relative module specifier from `from`'s directory, with the
+ * extension the emitted JavaScript has (`./tc/index.js` for `tc/index.ts`).
+ * TypeScript file names use `/` on every platform; no `path` module, as this
+ * also runs in the browser playground.
+ */
+function relativeModuleSpecifier(from: string, to: string): string {
+  const fromDir = from.split("/").slice(0, -1);
+  const toParts = to.split("/");
+  let i = 0;
+  while (i < fromDir.length && i < toParts.length - 1 && fromDir[i] === toParts[i]) i++;
+  const up = fromDir.length - i;
+  const rel = [...(up === 0 ? ["."] : Array(up).fill("..")), ...toParts.slice(i)].join("/");
+  return rel.replace(/\.d\.([mc]?)ts$/, ".$1js").replace(/\.([mc]?)tsx?$/, ".$1js");
 }
 
 // ============================================================================

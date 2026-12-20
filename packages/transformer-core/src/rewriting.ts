@@ -64,6 +64,8 @@ import {
   skipErasureAssertions,
   type ErasureSite,
   type ErasureTypes,
+  TypeclassRefSet,
+  type TypeclassRef,
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
@@ -761,7 +763,7 @@ export function tryRewriteTypeclassOperator(
   // PEP-052 activation gate: rewrite only if the file activated a typeclass that
   // maps this operator (imported `@syntax-operators` marker or in-file `@typeclass`).
   const activatedForOps =
-    definedTcs.size === 0 ? activatedOps : new Set([...activatedOps, ...definedTcs]);
+    definedTcs.size === 0 ? activatedOps : new TypeclassRefSet([...activatedOps, ...definedTcs]);
   let chainType: ts.Type | undefined;
   if (isPrimitiveTypedBinary(node.left)) {
     if (activatedForOps.size === 0) return undefined;
@@ -871,7 +873,7 @@ export function tryRewriteTypeclassOperator(
   /** No activated typeclass rewrote this: warn if an inactive one would have. */
   const hintIfInactiveMatch = (): undefined => {
     if (!mayHint) return undefined;
-    let inactive: { typeclass: string; method: string } | undefined;
+    let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
       for (const operandType of [leftType, ...typesToTry()]) {
         inactive = findInactiveOperatorMatch(ctx, {
@@ -899,7 +901,12 @@ export function tryRewriteTypeclassOperator(
 
   // Resolve an instance for the operand type from scope (no global registry).
   let matched:
-    | { typeclass: string; method: string; rightOperandIsSelf: boolean; resolved: ResolvedInstance }
+    | {
+        typeclass: TypeclassRef;
+        method: string;
+        rightOperandIsSelf: boolean;
+        resolved: ResolvedInstance;
+      }
     | undefined;
   for (const candidate of candidates) {
     // `node` as the use site: a companion of a type declared below the
@@ -915,7 +922,7 @@ export function tryRewriteTypeclassOperator(
     if (result.kind === "ambiguous") {
       ctx.reportError(
         node,
-        `Ambiguous ${candidate.typeclass} instance for type '${typeName}': ` +
+        `Ambiguous ${candidate.typeclass.name} instance for type '${typeName}': ` +
           `${result.candidates.map((c) => c.exportName).join(", ")}. ` +
           `Import exactly one instance to disambiguate.`
       );
@@ -925,8 +932,8 @@ export function tryRewriteTypeclassOperator(
       ctx.reportError(
         node,
         `Ambiguous operator '${opString}' for type '${typeName}': both ` +
-          `${matched.typeclass}.${matched.method} and ` +
-          `${candidate.typeclass}.${candidate.method} apply. ` +
+          `${matched.typeclass.name}.${matched.method} and ` +
+          `${candidate.typeclass.name}.${candidate.method} apply. ` +
           `Use explicit method calls to disambiguate.`
       );
       return undefined;
@@ -974,7 +981,7 @@ export function tryRewriteTypeclassOperator(
       ctx.reportError(
         node,
         `Operator '${opString}' on '${typeName}' dispatches to ` +
-          `${matched.typeclass}.${matched.method}, whose right operand must also be ` +
+          `${matched.typeclass.name}.${matched.method}, whose right operand must also be ` +
           `'${matched.resolved.forTypeString || typeName}', but it is '${rightName}'. ` +
           `The expression was left as a native '${opString}'. Convert the right operand, ` +
           `or call the instance method explicitly.`
@@ -986,7 +993,7 @@ export function tryRewriteTypeclassOperator(
   if (verbose) {
     console.log(
       `[typesugar] Rewriting operator: ${typeName} ${opString} → ` +
-        `${matched.typeclass}.${matched.method}()`
+        `${matched.typeclass.name}.${matched.method}()`
     );
   }
 
@@ -1044,7 +1051,7 @@ function reportDerivedWithoutInstance(
   node: ts.BinaryExpression,
   opString: string,
   typeName: string,
-  candidates: ReadonlyArray<{ typeclass: string }>,
+  candidates: ReadonlyArray<{ typeclass: TypeclassRef }>,
   operandTypes: readonly ts.Type[]
 ): boolean {
   for (const t of operandTypes) {
@@ -1058,7 +1065,8 @@ function reportDerivedWithoutInstance(
         continue;
       }
       const derives = deriveNamesOf(decl);
-      const tc = candidates.find((c) => derives.includes(c.typeclass))?.typeclass;
+      // `@derive` arguments are compared by name until PEP-060 item 13 wave 3.
+      const tc = candidates.find((c) => derives.includes(c.typeclass.name))?.typeclass.name;
       if (!tc) continue;
       const declName = decl.name?.text ?? sym!.name;
       const generic = (decl.typeParameters?.length ?? 0) > 0;
@@ -1287,7 +1295,7 @@ export function tryRewriteTypeclassUnaryOperator(
   const activatedOps = globalResolutionScope.getActivatedOperatorSyntax(sfn);
   const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
   const activatedForOps =
-    definedTcs.size === 0 ? activatedOps : new Set([...activatedOps, ...definedTcs]);
+    definedTcs.size === 0 ? activatedOps : new TypeclassRefSet([...activatedOps, ...definedTcs]);
 
   const candidates =
     activatedForOps.size === 0
@@ -1334,7 +1342,7 @@ export function tryRewriteTypeclassUnaryOperator(
     return undefined;
   }
 
-  let matched: { typeclass: string; method: string; resolved: ResolvedInstance } | undefined;
+  let matched: { typeclass: TypeclassRef; method: string; resolved: ResolvedInstance } | undefined;
   for (const candidate of candidates) {
     // A type parameter's dictionary in scope (generic code); else the
     // instance for the operand's type, as before (no use site).
@@ -1346,7 +1354,7 @@ export function tryRewriteTypeclassUnaryOperator(
     if (result.kind === "ambiguous") {
       ctx.reportError(
         node,
-        `Ambiguous ${candidate.typeclass} instance for type '${typeName}': ` +
+        `Ambiguous ${candidate.typeclass.name} instance for type '${typeName}': ` +
           `${result.candidates.map((c) => c.exportName).join(", ")}. ` +
           `Import exactly one instance to disambiguate.`
       );
@@ -1356,8 +1364,8 @@ export function tryRewriteTypeclassUnaryOperator(
       ctx.reportError(
         node,
         `Ambiguous unary operator '${opString}' for type '${typeName}': both ` +
-          `${matched.typeclass}.${matched.method} and ` +
-          `${candidate.typeclass}.${candidate.method} apply. ` +
+          `${matched.typeclass.name}.${matched.method} and ` +
+          `${candidate.typeclass.name}.${candidate.method} apply. ` +
           `Use explicit method calls to disambiguate.`
       );
       return undefined;
@@ -1366,7 +1374,7 @@ export function tryRewriteTypeclassUnaryOperator(
   }
   if (!matched) {
     if (!mayHint) return undefined;
-    let inactive: { typeclass: string; method: string } | undefined;
+    let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
       inactive = findInactiveOperatorMatch(ctx, {
         operator: opString,
@@ -1389,7 +1397,7 @@ export function tryRewriteTypeclassUnaryOperator(
   if (verbose) {
     console.log(
       `[typesugar] Rewriting unary operator: ${opString}${typeName} → ` +
-        `${matched.typeclass}.${matched.method}()`
+        `${matched.typeclass.name}.${matched.method}()`
     );
   }
 

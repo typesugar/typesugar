@@ -37,13 +37,11 @@ function mapPath(globPath: string): string | null {
   // Skip packages that aren't relevant to playground users
   const SKIP = new Set([
     "playground",
-    "preprocessor",
     "transformer",
     "transformer-core",
     "ts-plugin",
     "vscode",
     "eslint-plugin",
-    "prettier-plugin",
     "unplugin-typesugar",
   ]);
   if (SKIP.has(pkg)) return null;

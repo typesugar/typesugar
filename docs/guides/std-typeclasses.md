@@ -104,6 +104,8 @@ Enables `let:/yield:` do-notation for any type. Instance resolution is scope-bas
 
 ```typescript
 // Declare in this file, or export and import the module
+import type { FlatMap } from "@typesugar/std";
+
 /** @impl FlatMap<Option> */
 export const flatMapOption = {
   map: (fa, f) => fa.map(f),

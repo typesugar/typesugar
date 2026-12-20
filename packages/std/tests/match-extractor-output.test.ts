@@ -21,7 +21,7 @@ import { transformAndRun } from "./match-exec-helpers.js";
 /** A `Destructure` instance that only carries a descriptor, as a library ships them. */
 const inst = (ctor: string, input: string, descriptor: string) => `
 /**
- * @impl Destructure<typeof ${ctor}, ${input}, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof ${ctor}, ${input}, unknown>
  * @destructure ${descriptor}
  */
 const destructure${ctor} = { extract: (v: ${input}): unknown => v };`;

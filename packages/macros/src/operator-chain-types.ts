@@ -17,7 +17,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import { isSyntheticNode, type MacroContext, type TypeclassRefSet } from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import {
@@ -155,7 +155,7 @@ function cacheFor(checker: ts.TypeChecker): WeakMap<ts.Node, ts.Type | null> {
 export function rewrittenChainType(
   ctx: MacroContext,
   expr: ts.Expression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   const cache = cacheFor(ctx.typeChecker);
@@ -191,7 +191,7 @@ export function rewrittenChainType(
 export function rewrittenOperandType(
   ctx: MacroContext,
   expr: ts.Expression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   if (activated.size === 0) return undefined;
@@ -236,7 +236,7 @@ function rewrittenConstInitializer(
 function chainOperandType(
   ctx: MacroContext,
   e: ts.Expression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | null {
   const b = chainBinary(e);
@@ -253,7 +253,7 @@ function chainOperandType(
 function chainLeafType(
   ctx: MacroContext,
   leaf: ts.Expression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | null {
   // A synthetic node is outside the checker's contract (CLAUDE.md).
@@ -278,7 +278,7 @@ function chainStepType(
   ctx: MacroContext,
   node: ts.BinaryExpression,
   left: ts.Type,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | null {
   const step = operatorRewriteStep(ctx, node, left, activated, hooks);
@@ -294,7 +294,7 @@ function chainStepType(
 function rightOperandType(
   ctx: MacroContext,
   node: ts.BinaryExpression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   if (isSyntheticNode(node.right)) return undefined;
@@ -399,7 +399,7 @@ function operatorRewriteStep(
   ctx: MacroContext,
   node: ts.BinaryExpression,
   left: ts.Type,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): OperatorRewriteStep | undefined {
   if (isSyntheticNode(node) || hooks.optedOut(node)) return undefined;
@@ -493,7 +493,7 @@ interface OperatorRewriteStep {
 export function operatorRewriteResult(
   ctx: MacroContext,
   node: ts.BinaryExpression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | true | undefined {
   const step = binaryOperatorStep(ctx, node, activated, hooks);
@@ -517,7 +517,7 @@ export function operatorRewriteResult(
 export function dictionaryOperatorDispatch(
   ctx: MacroContext,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): { binding: string; method: string; nullable: boolean } | undefined {
   if (activated.size === 0 || isSyntheticNode(node) || hooks.optedOut(node)) return undefined;
@@ -577,7 +577,7 @@ function getPrefixUnaryOperatorString(kind: ts.SyntaxKind): string | undefined {
 function binaryOperatorStep(
   ctx: MacroContext,
   node: ts.BinaryExpression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): OperatorRewriteStep | undefined {
   if (activated.size === 0 || isSyntheticNode(node)) return undefined;

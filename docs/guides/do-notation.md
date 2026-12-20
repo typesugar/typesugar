@@ -484,6 +484,7 @@ Declare an `@impl FlatMap<Type>` instance for custom monadic types:
 
 ```typescript
 import "@typesugar/std/syntax/do";
+import type { FlatMap } from "@typesugar/std";
 
 class Task<T> {
   constructor(public readonly run: () => Promise<T>) {}
@@ -515,6 +516,8 @@ yield: {
 ```
 
 The instance can also be a non-exported local const — it's then in scope for that file only. To share it, export it and have consumers import the module (a side-effect import works: `import "./task-instances"`).
+
+The instance is of std's `FlatMap`: import it (`import type { FlatMap } from "@typesugar/std"`) where the instance is declared, because the tag means the `FlatMap` in scope there. A tag whose `FlatMap` is not in scope is reported and the value is not an instance, and an instance of a different typeclass that is also called `FlatMap`, such as one declared in your own module, does not serve do-notation.
 
 The `@impl` type name is matched by brand: for a comprehension over `Task<T>`, the resolver accepts `@impl FlatMap<Task>`, the HKT-tag spelling `@impl FlatMap<TaskF>`, or a phantom-tag type annotation `FlatMap<_TaskTag>`.
 

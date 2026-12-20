@@ -287,6 +287,8 @@ export {
   typeclassRefFromTypeName,
   isSameTypeclass,
   sameTypeclassRef,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
   type TypeclassRef,
   type TypeclassArg,
 } from "./typeclass-identity.js";

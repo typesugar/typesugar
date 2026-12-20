@@ -51,6 +51,8 @@ import {
   cloneNodeDeep,
   extractTypeArgumentsContent,
   typeToPortableTypeNode,
+  followTypeclassSymbol,
+  resolveModuleInProgram,
   TS9602,
   erasureTypesAt,
   assertErased,
@@ -1653,8 +1655,12 @@ function isDeclarationOnlyTypeclassInstance(
     }
     // ... or typed as a known typeclass (`Functor<OptionF>`).
     const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
-    const tcName = (type.aliasSymbol ?? type.getSymbol())?.getName();
-    return !!tcName && getOpMapForTypeclass(ctx.program, tcName) !== undefined;
+    // The typeclass by declaration (PEP-060 item 13), not its name.
+    const tcSymbol = followTypeclassSymbol(checker, type.aliasSymbol ?? type.getSymbol());
+    return (
+      !!tcSymbol &&
+      getOpMapForTypeclass(ctx.program, { name: tcSymbol.name, symbol: tcSymbol }) !== undefined
+    );
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (declaration-only instance check)", error);
     return false;
@@ -1695,7 +1701,7 @@ function moduleExport(
 ): ts.Symbol | undefined {
   // The file's own import of that module, if it has one (it does for the
   // usual `import type { Ord } from "@typesugar/std"`); else module
-  // resolution, where there is a file system (not in the browser).
+  // resolution through the program's host.
   let moduleSymbol: ts.Symbol | undefined;
   for (const stmt of ctx.sourceFile.statements) {
     if (
@@ -1707,14 +1713,9 @@ function moduleExport(
       if (moduleSymbol) break;
     }
   }
-  if (!moduleSymbol && typeof ts.sys !== "undefined") {
-    const resolved = ts.resolveModuleName(
-      specifier,
-      ctx.sourceFile.fileName,
-      ctx.program.getCompilerOptions(),
-      ts.sys
-    ).resolvedModule;
-    const file = resolved && ctx.program.getSourceFile(resolved.resolvedFileName);
+  if (!moduleSymbol) {
+    // Through the program's own host, as the program resolves its imports.
+    const file = resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile);
     moduleSymbol = file && ctx.typeChecker.getSymbolAtLocation(file);
   }
   if (!moduleSymbol) return undefined;

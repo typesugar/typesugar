@@ -92,7 +92,7 @@ describe("linear traverse (#22)", () => {
     f();
     expect(Date.now() - t).toBeLessThan(1500);
   };
-  const sumMonoid = { empty: 0, combine: (a: number, b: number) => a + b };
+  const sumMonoid = { empty: () => 0, combine: (a: number, b: number) => a + b };
   const strSemi = { combine: (a: string, b: string) => a + b };
 
   it("Writer.traverse", () =>

@@ -23,9 +23,13 @@ import {
   globalRegistry,
   isJSDocTagAtLineStart,
   appliedDeriveTagNames,
+  isSyntheticNode,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
+  unresolvedTagMessage,
+  instanceTypeclassRef,
+  isSameTypeclass,
   resolveTypeclassNameAt,
   typeclassRefFromTypeName,
   type TypeclassRef,
@@ -43,10 +47,17 @@ export interface ScannedInstance {
    * resolved in scope at the declaration) or `@derive` annotation
    * ({@link followTypeclassSymbol}). Instances are matched by it
    * (`isSameTypeclass`), so a same-named typeclass of another module is not
-   * this one. Undefined when the checker resolves no type there; such an
-   * instance is matched by name until PEP-060 item 13 wave 3.
+   * this one. Undefined when the checker resolves no type there: then
+   * `typeclassModule` names it, or the instance came from an annotation the
+   * checker failed on (reported).
    */
   typeclass?: ts.Symbol;
+  /**
+   * For an instance whose typeclass is imported from a module the host
+   * can't resolve (the playground): the package the import names, so the
+   * instance is matched by `(module, name)`, never by the name alone.
+   */
+  typeclassModule?: string;
   /** The type this instance is for, e.g. "number" — display/diagnostic string */
   forTypeString: string;
   /** The resolved ts.Type for the instance's type parameter, if available */
@@ -207,7 +218,16 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
  * The resolver turns it into a warning (CLAUDE.md: a caught checker failure
  * that degrades must leave a visible trace). The node may be in another file.
  */
-export type ScannerCheckerFailure = (node: ts.Node, error: unknown, what: string) => void;
+export type ScannerCheckerFailure = (
+  node: ts.Node,
+  error: unknown,
+  what: string,
+  /**
+   * `"unresolved"`: not a checker failure, but a tag naming a typeclass that
+   * is not a type in scope at the declaration; `error` says which.
+   */
+  kind?: "checker" | "unresolved"
+) => void;
 
 export class InstanceScanner {
   /** The current scan's failure callback (set for the duration of a public scan). */
@@ -215,28 +235,43 @@ export class InstanceScanner {
   /** Reported (node, what) pairs: each failure is reported once. */
   private reportedFailures = new WeakMap<ts.Node, Set<string>>();
 
-  private checkerFailed = (node: ts.Node, error: unknown, what: string): void => {
+  /** The current scan's program: `import("mod").TC` tags resolve through it. */
+  private scanProgram: ts.Program | undefined;
+
+  private checkerFailed = (
+    node: ts.Node,
+    error: unknown,
+    what: string,
+    kind: "checker" | "unresolved" = "checker"
+  ): void => {
     const seen = getOrCreateWeak(this.reportedFailures, node, () => new Set<string>());
     if (seen.has(what)) return;
     seen.add(what);
     if (this.failureSink) {
-      this.failureSink(node, error, what);
+      this.failureSink(node, error, what, kind);
     } else {
       // No caller to report to: still visible (never swallowed).
       console.warn(
         `[typesugar] instance scan skipped ${what} in ${node.getSourceFile?.()?.fileName ?? "?"}: ` +
-          `the type checker failed (${error}).`
+          (kind === "unresolved" ? `${error}` : `the type checker failed (${error}).`)
       );
     }
   };
 
-  private withFailureSink<T>(sink: ScannerCheckerFailure | undefined, run: () => T): T {
+  private withFailureSink<T>(
+    sink: ScannerCheckerFailure | undefined,
+    program: ts.Program | undefined,
+    run: () => T
+  ): T {
     const prev = this.failureSink;
+    const prevProgram = this.scanProgram;
     if (sink) this.failureSink = sink;
+    if (program) this.scanProgram = program;
     try {
       return run();
     } finally {
       this.failureSink = prev;
+      this.scanProgram = prevProgram;
     }
   }
 
@@ -309,7 +344,7 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, () =>
+    return this.withFailureSink(onCheckerFailure, program, () =>
       this.scanModuleImpl(typeChecker, moduleSymbol, resolvedPath, program)
     );
   }
@@ -366,7 +401,7 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, () =>
+    return this.withFailureSink(onCheckerFailure, program, () =>
       this.scanNamespaceReexportsImpl(typeChecker, moduleSymbol, resolvedPath, program)
     );
   }
@@ -424,10 +459,11 @@ export class InstanceScanner {
   scanValueDeclaration(
     typeChecker: ts.TypeChecker,
     decl: ts.Node,
-    onCheckerFailure?: ScannerCheckerFailure
+    onCheckerFailure?: ScannerCheckerFailure,
+    program?: ts.Program
   ): ScannedInstance[] {
     const name = ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : "";
-    return this.withFailureSink(onCheckerFailure, () =>
+    return this.withFailureSink(onCheckerFailure, program, () =>
       this.scanDeclaration(typeChecker, decl, name, decl.getSourceFile().fileName)
     );
   }
@@ -574,6 +610,9 @@ export class InstanceScanner {
     // resolved from the string alone (R2), borrow forType from the value's own
     // type annotation (`: Eq<Point>`), which the checker resolves reliably.
     const implResult = this.extractFromImplTag(typeChecker, stmtNode, exportName, resolvedPath);
+    // A tag whose typeclass doesn't resolve was reported; the declaration is
+    // skipped rather than read from its annotation, which the tag overrides.
+    if (implResult === "skipped") return results;
     const doMeta = parseDoMethodsTag(stmtNode);
     if (implResult) {
       if (doMeta) implResult.doMeta = doMeta;
@@ -587,13 +626,7 @@ export class InstanceScanner {
       // *wider* bound (e.g. `Numeric<any>`) would silently break that match
       // even though the tag unambiguously names "Point".
       const sameTypeclass =
-        !!typeResult &&
-        (implResult.typeclass && typeResult.typeclass
-          ? implResult.typeclass === typeResult.typeclass
-          : typeResult.typeclassName === implResult.typeclassName);
-      // A tag whose typeclass name doesn't resolve at the declaration names
-      // the annotation's typeclass when it spells it the same way.
-      if (sameTypeclass && !implResult.typeclass) implResult.typeclass = typeResult!.typeclass;
+        !!typeResult && isSameTypeclass(typeResult, instanceTypeclassRef(implResult));
       if (!implResult.forType && typeResult?.forType && sameTypeclass) {
         implResult.forType = typeResult.forType;
       }
@@ -666,13 +699,15 @@ export class InstanceScanner {
       this.checkerFailed(
         typeArg.typeArguments[0],
         error,
-        `the type of the derived instance '${exportName}' (matched by name only)`
+        `the type of the derived instance '${exportName}'`
       );
     }
     const tc = this.typeclassOfTypeName(typeChecker, typeArg.typeName, exportName);
+    if (!tc || (!tc.symbol && !tc.module)) return null;
     return {
       typeclassName: tc.name,
       typeclass: tc.symbol,
+      typeclassModule: tc.module,
       forTypeString,
       forType,
       exportName,
@@ -698,7 +733,7 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, () =>
+    return this.withFailureSink(onCheckerFailure, program, () =>
       this.scanLocalFileImpl(typeChecker, sourceFile, program)
     );
   }
@@ -758,7 +793,7 @@ export class InstanceScanner {
      */
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, () =>
+    return this.withFailureSink(onCheckerFailure, program, () =>
       this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)
     );
   }
@@ -814,51 +849,27 @@ export class InstanceScanner {
     typeChecker: ts.TypeChecker,
     typeName: ts.EntityName,
     exportName: string
-  ): TypeclassRef {
+  ): TypeclassRef | undefined {
     try {
       return typeclassRefFromTypeName(typeChecker, typeName);
     } catch (error) {
-      this.checkerFailed(
-        typeName,
-        error,
-        `the typeclass of the instance '${exportName}' (matched by name only)`
-      );
-      return { name: ts.isIdentifier(typeName) ? typeName.text : typeName.right.text };
-    }
-  }
-
-  /**
-   * The typeclass a name written in a tag at `location` means there
-   * (`Eq` in `@impl Eq<Point>`), by identity; undefined when it means no type
-   * there, or the checker fails (reported).
-   */
-  private typeclassNamedAt(
-    typeChecker: ts.TypeChecker,
-    name: string,
-    location: ts.Node,
-    exportName: string
-  ): TypeclassRef | undefined {
-    try {
-      return resolveTypeclassNameAt(typeChecker, name, location);
-    } catch (error) {
-      this.checkerFailed(
-        location,
-        error,
-        `the typeclass '${name}' of the instance '${exportName}' (matched by name only)`
-      );
+      this.checkerFailed(typeName, error, `the instance '${exportName}'`);
       return undefined;
     }
   }
 
   /**
-   * Extract instance info from an @impl or @instance JSDoc tag.
+   * Extract instance info from an @impl or @instance JSDoc tag. `"skipped"`
+   * when the tag's typeclass is not a type in scope at the declaration (or
+   * the checker failed on it): reported, and the declaration is no instance.
+   * Nothing is matched by the name the tag spells (PEP-060 item 13).
    */
   private extractFromImplTag(
     typeChecker: ts.TypeChecker,
     node: ts.Node,
     exportName: string,
     resolvedPath: string
-  ): ScannedInstance | null {
+  ): ScannedInstance | "skipped" | null {
     const tags = ts.getJSDocTags(node);
     for (const tag of tags) {
       const tagName = tag.tagName.text;
@@ -875,10 +886,32 @@ export class InstanceScanner {
       const parsed = parseTypeInstantiation(text);
       if (!parsed) continue;
 
-      const tc = this.typeclassNamedAt(typeChecker, parsed.base, node, exportName);
+      // A synthetic node (a macro's output) has no scope for the checker to
+      // read; the macro that made it registers its instances itself.
+      if (isSyntheticNode(node)) return "skipped";
+      let failed = false;
+      let tc: TypeclassRef | undefined;
+      try {
+        tc = resolveTypeclassNameAt(typeChecker, parsed.base, node, this.scanProgram);
+      } catch (error) {
+        failed = true;
+        this.checkerFailed(node, error, `the instance '${exportName}'`);
+      }
+      if (!tc) {
+        if (!failed) {
+          this.checkerFailed(
+            node,
+            unresolvedTagMessage(tagName, parsed.base),
+            `the instance '${exportName}'`,
+            "unresolved"
+          );
+        }
+        return "skipped";
+      }
       return {
-        typeclassName: tc?.name ?? parsed.base,
-        typeclass: tc?.symbol,
+        typeclassName: tc.name,
+        typeclass: tc.symbol,
+        typeclassModule: tc.module,
         forTypeString: parsed.args,
         forType: resolveTypeString(typeChecker, parsed.args, node, this.checkerFailed),
         exportName,
@@ -927,10 +960,14 @@ export class InstanceScanner {
       );
     }
 
+    // A name that is no type here (nor an import the host can't resolve) is
+    // not a typeclass: never matched by its spelling.
     const tc = this.typeclassOfTypeName(typeChecker, typeName, exportName);
+    if (!tc || (!tc.symbol && !tc.module)) return null;
     return {
       typeclassName: tc.name,
       typeclass: tc.symbol,
+      typeclassModule: tc.module,
       forTypeString: forTypeStr,
       forType: resolvedType,
       exportName,

@@ -29,10 +29,35 @@
 import * as ts from "typescript";
 import { parseTypeInstantiation } from "@typesugar/core";
 import { brandMatchesForType } from "./instance-resolver.js";
+import {
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
+  sameTypeclassRef,
+  resolveTypeclassNameAt,
+  type TypeclassRef,
+} from "./typeclass-identity.js";
 
 const indexCache = new WeakMap<ts.Program, Map<string, string>>();
 
-const DO_TC_NAMES = new Set(["FlatMap", "ParCombine"]);
+/**
+ * Whether an `@impl` tag's typeclass name, resolved at the tagged statement,
+ * is std's `FlatMap` or `ParCombine` (by identity, PEP-060 item 13). A name
+ * that is no type there is neither (the instance scanner reports it).
+ */
+function isDoTypeclass(
+  checker: ts.TypeChecker,
+  program: ts.Program,
+  name: string,
+  at: ts.Statement
+): boolean {
+  let ref: TypeclassRef | undefined;
+  try {
+    ref = resolveTypeclassNameAt(checker, name, at, program);
+  } catch {
+    ref = undefined; // a hint index: a checker failure reads as "not resolved"
+  }
+  return !!ref && (sameTypeclassRef(ref, STD_FLATMAP) || sameTypeclassRef(ref, STD_PAR_COMBINE));
+}
 
 /**
  * Map from declared type-constructor name (as written in the `@impl` tag,
@@ -43,6 +68,7 @@ function buildIndex(program: ts.Program): Map<string, string> {
   if (cached) return cached;
 
   const index = new Map<string, string>();
+  const checker = program.getTypeChecker();
   for (const sourceFile of program.getSourceFiles()) {
     if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
     // Cheap text pre-filter — most files carry no tag.
@@ -64,7 +90,7 @@ function buildIndex(program: ts.Program): Map<string, string> {
         } else {
           const text = comment.replace(/^["'()\s]+|["'()\s]+$/g, "").trim();
           const parsed = parseTypeInstantiation(text);
-          if (parsed && DO_TC_NAMES.has(parsed.base)) {
+          if (parsed && isDoTypeclass(checker, program, parsed.base, stmt)) {
             forTypeName = parsed.args.trim();
           }
         }

@@ -951,10 +951,10 @@ export function f(u: U): string {
     const R = `class Ok<T, E> { constructor(readonly value: T) {} }
 class Err<T, E> { constructor(readonly error: E) {} }
 type Result<T, E> = Ok<T, E> | Err<T, E>;
-/** @impl Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Ok, Result<unknown, unknown>, unknown>
  *  @destructure has value -> value */
 const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
-/** @impl Destructure<typeof Err, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Err, Result<unknown, unknown>, unknown>
  *  @destructure has error -> error */
 const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
 export const err = (e: unknown) => new Err(e);
@@ -1392,10 +1392,10 @@ describe("match: switch — the output type-checks when the cases cover the type
 class Ok<T, E> { constructor(readonly value: T) {} }
 class Err<T, E> { constructor(readonly error: E) {} }
 type Result<T, E> = Ok<T, E> | Err<T, E>;
-/** @impl Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Ok, Result<unknown, unknown>, unknown>
  *  @destructure has value -> value */
 const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
-/** @impl Destructure<typeof Err, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Err, Result<unknown, unknown>, unknown>
  *  @destructure has error -> error */
 const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
 type ParseError = { kind: "parse" } | { kind: "range"; value: number };
