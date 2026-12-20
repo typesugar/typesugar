@@ -26,9 +26,11 @@ reason about, and makes every removed check say what it trusted:
 | 3    | Facts from the function body: branches, early exits, checks that ran, `assert:` blocks; postconditions proved per `return`    | M    |
 | 4    | A callee's `ensures` is a fact at its call sites, in this program and through `.d.ts`                                         | M    |
 | 5    | `forall` / `exists` quantifiers over arrays and ranges                                                                        | M    |
+| 6    | A call that provably violates the callee's `requires` is a compile error                                                      | S    |
 
 Runtime behaviour is unchanged except where a check is newly proven (it disappears) or a condition
-is impure (Wave 1 rejects it). Proving stays opt-in (`proveAtCompileTime`).
+is impure (Wave 1 rejects it). Wave 6 adds compile errors only for calls that are certain to fail
+at run time. Proving stays opt-in (`proveAtCompileTime`).
 
 ## Context
 
@@ -74,7 +76,8 @@ values, kept to what JavaScript can check at run time.
 
 - **Preconditions that never run.** JavaScript callers, `any` and `as` casts bypass TypeScript's
   types, so a callee cannot drop its own `requires` check on the strength of its typed callers.
-  Proving a `requires` at call sites (warnings, or an unchecked fast entry) is a follow-up.
+  Wave 6 turns a call that provably violates a `requires` into a compile error; skipping the
+  callee's check where a call proves it (an unchecked copy of the function) is a follow-up.
 - **Proof terms and dependent types.** TypeScript's checker is unsound by design (bivariance,
   `any`, casts) and has no proof objects, so types cannot carry proofs that justify removing checks.
   typesugar's value-indexed types (`Vec<T, N>`, the `Add`/`Mul` type macros, `${N}` in
@@ -277,9 +280,48 @@ function normalise(weights: readonly number[]): number[] {
   `forall` fact is recognised from the AST when the fact is collected (resolving the callee symbol) and
   stored as a quantifier node in the parsed form, never matched by its printed name.
 
+### Wave 6: a call that violates a `requires` is a compile error
+
+When the caller's facts show that a call's arguments break the callee's precondition, the call is
+certain to throw, so it is reported at compile time:
+
+```ts
+export function listen(port: Port): void {
+  requires: {
+    (port >= 1024, "privileged port");
+  }
+  // ...
+}
+
+listen(Port.refine(8080)); // unknown: `.refine` gives a Port, not its value; runtime check as today
+clamp(level, 100, 0); // error: clamp requires lo <= hi; here lo = 100, hi = 0
+```
+
+- **Summary.** The callee's `requires` conditions that mention only parameters that are stable and of
+  an immutable primitive type (the Wave 4 rule). Across packages the macro writes them as `@requires`
+  tags beside `@ensures`, read through the checker.
+- **Arguments.** Each argument for a parameter the condition mentions must be a literal, a
+  `comptime` value, or a stable name. A stable name brings its facts: refined type, `const` literal,
+  and Wave 3 body facts at the call. Body facts are collected only for functions that contain such a
+  call. Other argument shapes make the call unknown.
+- **Query.** Substitute the arguments and ask the prover to prove the condition's negation (the
+  linear layer already detects contradictions). Proven negation: an error naming the condition, the
+  argument values and the facts used. Proven condition or unknown: nothing changes, and the callee's
+  check still runs.
+- **Optional warning.** `contracts.warnOnUnprovenCallSite: "off" | "warn"` (default `"off"`) reports
+  calls whose precondition could not be proven, the call-site counterpart of `warnOnFallback`.
+- **Report.** Each `requires` gets counts: call sites proven, unknown, and violated. These are the
+  numbers a follow-up PEP needs before it adds an unchecked copy of the function for proven call
+  sites.
+- **Methods.** Functions and static methods only, as in Wave 4.
+
+This wave only adds errors. A wrong fact can produce a false error that names the fact, but it
+never removes a check.
+
 ## No-gos
 
-- Proving `requires` at call sites or skipping the callee's check (follow-up PEP).
+- Skipping the callee's check at call sites that prove its `requires` (an unchecked copy of the
+  function; follow-up PEP, informed by Wave 6's counts).
 - Loop invariants and termination measures.
 - Instance-method summaries (behavioural subtyping).
 - An SMT solver in the default prover; `registerProverPlugin` remains the route.
@@ -287,13 +329,14 @@ function normalise(weights: readonly number[]): number[] {
 
 ## Waves
 
-| Wave | Contents                                                                                                     | Size | Depends on |
-| ---- | ------------------------------------------------------------------------------------------------------------ | ---- | ---------- |
-| 1    | Purity check on conditions and `@refinement` predicates; guide update                                        | S    | –          |
-| 2    | Fact `source`; `--contracts-report`; cast and `any` rules; `unsafeRefine` export; guide threat-model section | M    | –          |
-| 3    | Body facts; per-`return` postconditions; `assert:` label; stability rules                                    | M    | 1, 2       |
-| 4    | Callee summaries, call-site facts, `@ensures`/`@ensuresStatus` in `.d.ts`                                    | M    | 2, 3       |
-| 5    | `forall`/`exists`/`range` macros, prover quantifier facts and goals                                          | M    | 1, 3       |
+| Wave | Contents                                                                                                         | Size | Depends on |
+| ---- | ---------------------------------------------------------------------------------------------------------------- | ---- | ---------- |
+| 1    | Purity check on conditions and `@refinement` predicates; guide update                                            | S    | –          |
+| 2    | Fact `source`; `--contracts-report`; cast and `any` rules; `unsafeRefine` export; guide threat-model section     | M    | –          |
+| 3    | Body facts; per-`return` postconditions; `assert:` label; stability rules                                        | M    | 1, 2       |
+| 4    | Callee summaries, call-site facts, `@ensures`/`@ensuresStatus` in `.d.ts`                                        | M    | 2, 3       |
+| 5    | `forall`/`exists`/`range` macros, prover quantifier facts and goals                                              | M    | 1, 3       |
+| 6    | `requires` summaries and `@requires` tags; negation query at call sites; errors; optional warning; report counts | S    | 3, 4       |
 
 Each wave extends `tests/prover-soundness.test.ts`: for every proof it adds, values that satisfy the
 facts must not falsify the goal, including `NaN`, `±Infinity` and `-0`.
@@ -307,7 +350,7 @@ Decided by Dean, 2026-12-20:
 - **D4. Assumptions are reported, not gated.** PEP-055 already gates macro packages.
 - **D5. Refined values come from a check or `unsafeRefine`.** Casts to refined types and `any`
   flowing into refined positions are errors (Wave 2).
-- **D6. Waves run in order 1–5.**
+- **D6. Waves run in order 1–6.** Wave 6 was added at Dean's request on 2026-12-20.
 
 Open:
 
@@ -320,7 +363,7 @@ Open:
 
 ## Worked example: the end state
 
-One file after all five waves, with `proveAtCompileTime: true` and `mode: "full"`.
+One file after all six waves, with `proveAtCompileTime: true` and `mode: "full"`.
 
 ```ts
 // volume.ts
@@ -406,6 +449,7 @@ The declaration file carries the summaries for other packages:
 
 ```ts
 /**
+ * @requires lo <= hi
  * @ensures result >= lo
  * @ensures result <= hi
  * @ensuresStatus proven
@@ -429,6 +473,7 @@ volume.ts
   clamp           ensures result <= hi              removed   body, refined-parameter (x: Finite)
   volumePercent   ensures result >= 0 && ...        removed   callee-ensures (clamp, proven)
   firstAbove      ensures result >= -1 && ...       removed   body (counted; listed with --verbose)
+  clamp           requires lo <= hi                 call sites: 1 proven, 0 unknown, 0 violated
 unsafeRefine sites: none
 4 checks removed (2 rely on refined parameters), 2 runtime checks kept
 ```
@@ -447,6 +492,7 @@ export function setVolume(raw: string): number {
   const b = volumePercent(Number(raw) as Finite); // error (Wave 2): cast to a refined type
   const c = volumePercent(Finite.refine(Number(raw))); // OK: checked at run time
   const d = volumePercent(unsafeRefine<Finite>(Number(raw))); // OK: listed in the report
+  const e = clamp(c, 100, 0); // error (Wave 6): clamp requires lo <= hi; here lo = 100, hi = 0
   return c;
 }
 ```

@@ -19,6 +19,7 @@
         --w3: #e2ecf8;
         --w4: #efe5f6;
         --w5: #f8e3e3;
+        --w6: #dff2f1;
         --panel: #ffffff;
       }
       @media (prefers-color-scheme: dark) {
@@ -36,6 +37,7 @@
           --w3: #1e2c3d;
           --w4: #2f2438;
           --w5: #3a2424;
+          --w6: #1d3634;
           --panel: #1f2226;
         }
       }
@@ -53,6 +55,7 @@
         --w3: #1e2c3d;
         --w4: #2f2438;
         --w5: #3a2424;
+        --w6: #1d3634;
         --panel: #1f2226;
       }
       * {
@@ -228,6 +231,7 @@
         <span style="background: var(--w3)">Wave 3 body facts</span>
         <span style="background: var(--w4)">Wave 4 callee ensures</span>
         <span style="background: var(--w5)">Wave 5 quantifiers</span>
+        <span style="background: var(--w6)">Wave 6 call-site requires</span>
       </div>
     </header>
     <main>
@@ -478,6 +482,27 @@
           decisions: "D4 and D5 (decided).",
           checks: "Body-only proofs counted, not listed, unless <code>--verbose</code>.",
         },
+        {
+          id: "callsite",
+          x: 596,
+          y: 340,
+          w: 226,
+          h: 54,
+          fill: "--w6",
+          title: "Call-site requires",
+          tag: "Wave 6: error when violated",
+          wave: "Wave 6 (S)",
+          today:
+            "A <code>requires</code> runs only inside the callee. <code>clamp(x, 100, 0)</code> compiles and throws at run time.",
+          prop: "Each call substitutes its arguments into the callee's <code>requires</code> summary. If the caller's facts prove the condition false, the call is a compile error. Proven or unknown: nothing changes, and the callee's check still runs.",
+          inputs:
+            "The callee's <code>requires</code> summary (same restrictions as Wave 4; <code>@requires</code> in <code>.d.ts</code>); the caller's facts (literals, <code>const</code>, refined types, Wave 3 body facts).",
+          outputs:
+            "Compile errors; call-site counts in the report; an optional warning for unproven calls.",
+          decisions:
+            "None open. Skipping the callee's check at proven call sites is a follow-up PEP.",
+          checks: "Only adds errors, never removes a check. An error names the facts it used.",
+        },
       ];
       const E = [
         ["src", "pure"],
@@ -488,6 +513,7 @@
         ["param", "prover"],
         ["body", "prover"],
         ["callee", "prover"],
+        ["callee", "callsite"],
         ["quant", "prover"],
         ["prover", "removed", "proven"],
         ["prover", "emitted", "not proven"],
