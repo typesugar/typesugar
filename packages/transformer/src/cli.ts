@@ -642,8 +642,10 @@ function build(options: CliOptions): void {
 
   // A tsconfig with `noEmit` makes `build` a check: program.emit() would be a
   // no-op, the macro transformer would never run, and nothing would be
-  // expanded or checked.
-  const noEmit = options.command === "check" || config.options.noEmit === true;
+  // expanded or checked. The --emitDeclarationOnly flag overrides it.
+  const noEmit =
+    options.command === "check" ||
+    (config.options.noEmit === true && options.emitDeclarationOnly !== true);
   const configDir = path.dirname(path.resolve(options.project));
   const projectOptions: ts.CompilerOptions = {
     ...config.options,
