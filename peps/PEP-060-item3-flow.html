@@ -573,7 +573,7 @@
           kind: "TypeScript program over the preprocessed source",
           today:
             "<p>The program macros query for types. It is also fully type-checked (<code>getPreEmitDiagnostics</code>), and those diagnostics are what <code>check</code> mainly reports, after the suppression rules filter them.</p>",
-          prop: "<p>Only macros query it; nothing asks for its semantic diagnostics, so its checker resolves only what macros touch. It still supplies syntax errors (about the text as written), macro diagnostics, and errors in code a macro discarded (<code>cfg</code> branches, <code>comptime</code>, <code>staticAssert</code>; policy 8), for which it fully checks only the files concerned. Skipping A's full check elsewhere puts the total between 1× and the PEP's 2×; W0 measures it.</p>",
+          prop: "<p>Only macros query it; nothing asks for its semantic diagnostics, so its checker resolves only what macros touch. It still supplies syntax errors (about the text as written), macro diagnostics, and errors in code a macro discarded (<code>cfg</code> branches, <code>comptime</code>, <code>staticAssert</code>; policy 8), for which it fully checks only the files concerned. Skipping A's full check elsewhere may bring the total under the PEP's 1.5–2× estimate; W0 measures it.</p>",
           inputs: ["Preprocessed text", "Compiler options (declaration emit off)"],
           outputs: ["Checker answers for macros", "Syntax errors", "Macro diagnostics (TS9xxx)"],
           decisions: ["A file with a syntax error gets no B diagnostics (policy 6)"],

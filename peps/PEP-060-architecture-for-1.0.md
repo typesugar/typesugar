@@ -188,7 +188,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    - **(4) Directives.** `@ts-expect-error`, `@ts-ignore` and `@ts-nocheck` apply to the
      source as written, after mapping, because the printer can move a statement to
      another line. TypeScript has no option to stop B applying the ones it sees, so the
-     expansion leaves them out of the printed text, as AST comment handling (CLAUDE.md
+     expansion leaves them out of the printed text, through AST comment handling (CLAUDE.md
      rules out regex on generated text). JS loses those comments; the plugin's snapshot
      and the bundlers' text are the same printed text, so every host agrees. Unused
      directives (TS2578) are computed on the source.
@@ -297,7 +297,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      cascade drop (listed under `--verbose`); `check` and `build` report the same set; an
      error in an HKT-rewritten file lands where it was written; an error in a specialised
      copy of a function is placed at the call, not on the original declaration.
-     _Risks:_ the cascade rule hiding a real error (limited to generated positions);
+     _Risks:_ until W2 the opt-in check misses opacity errors (Q1 (a)'s gap), so W1's
+     corpus marks them `it.fails`; the cascade rule hiding a real error (limited to generated positions);
      programs A and B alive at once (peak memory measured against W0).
    - **W2, expanded code typed against the declared types (XL).** Q1 (b) (or (c)): every
      erasure point listed under Q1 asserts its boundary; where the target type can't be
@@ -404,8 +405,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    run through the composed map from W1 and W3.
 
    _Measuring the cost._ The PEP's 1.5–2× is an estimate. Under this plan nothing asks A
-   for its semantic diagnostics, but the checker work macros trigger stays, so the total
-   lies somewhere between 1× and 2×. A script in the repo
+   for its semantic diagnostics, but the checker work macros trigger stays, so how much
+   that saves is unknown until measured. A script in the repo
    (`scripts/measure-check-models.mjs`, its report under `peps/reviews/`) runs on
    `examples/basic`, `examples/implicits`, `examples/standalone/hello-world`, the six
    `examples/dry-runs/*` projects, and the consumer projects of the four case-study forks
