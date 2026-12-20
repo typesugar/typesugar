@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Draft (decisions D1–D6 open)
+**Status:** Draft (D1, D2, D4–D6 decided 2026-12-20; D3 open)
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -19,13 +19,13 @@ Nothing else is a fact: not an `if` the check sits under, not a check that alrea
 called function promises. This PEP adds those facts, makes the conditions that feed them safe to
 reason about, and makes every removed check say what it trusted:
 
-| Wave | Change                                                                                                                     | Size |
-| ---- | -------------------------------------------------------------------------------------------------------------------------- | ---- |
-| 1    | Contract conditions must be pure                                                                                           | S    |
-| 2    | Every removed check records its assumptions; a report and a threat-model section list them                                 | S    |
-| 3    | Facts from the function body: branches, early exits, checks that ran, `assert:` blocks; postconditions proved per `return` | M    |
-| 4    | A callee's `ensures` is a fact at its call sites, in this program and through `.d.ts`                                      | M    |
-| 5    | `forall` / `exists` quantifiers over arrays and ranges                                                                     | M    |
+| Wave | Change                                                                                                                        | Size |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------- | ---- |
+| 1    | Contract conditions must be pure                                                                                              | S    |
+| 2    | Every removed check records its assumptions; casts to refined types go through a check or `unsafeRefine`; a report lists them | M    |
+| 3    | Facts from the function body: branches, early exits, checks that ran, `assert:` blocks; postconditions proved per `return`    | M    |
+| 4    | A callee's `ensures` is a fact at its call sites, in this program and through `.d.ts`                                         | M    |
+| 5    | `forall` / `exists` quantifiers over arrays and ranges                                                                        | M    |
 
 Runtime behaviour is unchanged except where a check is newly proven (it disappears) or a condition
 is impure (Wave 1 rejects it). Proving stays opt-in (`proveAtCompileTime`).
@@ -105,7 +105,7 @@ A condition in `requires:`, `ensures:`, `assert:` (Wave 3), `@invariant` and inl
 - a callback argument (`xs.every(cb)`) whose body is itself impure by these rules.
 
 Property reads stay allowed. A getter can run code, so a read whose property resolves to a `get`
-accessor not marked `@pure` is a warning, not an error (D2).
+accessor not marked `@pure` is a warning; everything else above is an error (D2).
 
 The same check runs on `@refinement` predicates, which the prover treats as facts.
 
@@ -114,26 +114,46 @@ The same check runs on `@refinement` predicates, which the prover treats as fact
 Removing a check trusts everything the proof used. Today the trust is implicit. Each fact gets a
 `source`, carried through `ProofStep.usedFacts` (`prover/certificate.ts`):
 
-| Source                    | Trusted to hold because                               | Fails when                                                               |
-| ------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
-| `refined-parameter`       | the value was built by the type's checked constructor | a caller casts (`x as Positive`), passes `any`, or calls from JavaScript |
-| `body` (Wave 3)           | control flow or a check that ran                      | never, if the prover is right                                            |
-| `callee-ensures` (Wave 4) | the callee's check is emitted or proven               | the callee's build stripped it (`mode`), or the `.d.ts` lies             |
-| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                   | the rule is unsound                                                      |
-| `plugin:<name>`           | a `registerProverPlugin` prover                       | the plugin is unsound                                                    |
+| Source                    | Trusted to hold because                                        | Fails when                                                                                         |
+| ------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `refined-parameter`       | the value was built by a checked constructor or `unsafeRefine` | an `unsafeRefine` site is wrong, a generic `as T` hides the type, or a JavaScript caller passes it |
+| `body` (Wave 3)           | control flow or a check that ran                               | never, if the prover is right                                                                      |
+| `callee-ensures` (Wave 4) | the callee's check is emitted or proven                        | the callee's build stripped it (`mode`), or the `.d.ts` lies                                       |
+| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                            | the rule is unsound                                                                                |
+| `plugin:<name>`           | a `registerProverPlugin` prover                                | the plugin is unsound                                                                              |
 
 Outputs:
 
 - `typesugar check --contracts-report` (and `json` for CI) lists every removed check: file, line,
   condition, method, and the sources it used. Checks proven from `body` facts alone are counted, not
   listed, unless `--verbose`.
-- The report also lists casts to refined types in the project (`as T` or `<T>x` where `T` carries a
-  `Refined` brand), since those are where `refined-parameter` facts go wrong (D5).
+- The report also lists every `unsafeRefine` site (below), since those are where `refined-parameter`
+  facts can go wrong.
 - A "What a removed check trusts" section in the contracts guide: the table above, the prover's own
-  code as trusted base, and the fuzz test (`tests/prover-soundness.test.ts`) that guards it.
+  code as trusted base, the fuzz test (`tests/prover-soundness.test.ts`) that guards it, and the holes
+  that remain (generic `as T`, JavaScript callers).
 
 No new gate: rules and plugins from `node_modules` already pass PEP-055's macro-package approval, and
 the repo is the trust boundary (D4).
+
+**Refined values come from a check or an explicit escape (D5).** Today `x as Positive` is the
+de facto escape hatch: the 1.0 type-system guide says there is no `unsafeRefine`, so a plain cast is
+the only unchecked route, and nothing marks it. This wave closes that:
+
+- A type assertion (`as T`, `<T>x`, including the last step of `as unknown as T`) whose target type
+  is refined, or holds a refined type as an array element, tuple member, union member or property
+  (one level deep), is an error. The message names the checked routes.
+- An expression of type `any` whose contextual type is refined is an error at the places it flows:
+  call arguments, variable initialisers and assignments, `return` expressions, and object-literal
+  properties. (`JSON.parse(body).level` passed to a `Finite` parameter is the common case.)
+- The checked routes are unchanged: a refinement's `.refine` (throws), `.from`, `.safe`, `.is`
+  (narrowing), and `widen` between refined types.
+- `unsafeRefine<T>(value)` from `@typesugar/type-system` is the one unchecked route: exported as an
+  identity function, recognised by symbol, erased by its existing macro (`macros.ts`), and listed in
+  the report. The type-system guide's "no `unsafeRefine` in 1.0" line is replaced, and the package's
+  own internal casts (`refinement()`, `createVec`) move to it.
+- Remaining hole: a cast to a type parameter (`x as T`) that is later instantiated with a refined
+  type. It is documented in the threat-model section, not checked.
 
 ### Wave 3: facts from the function body
 
@@ -189,9 +209,10 @@ and parameters that are stable (Wave 3 rule) and of an immutable primitive type;
 parameter is `p`. Conditions about object state (`account.balance`) are left out: an alias can change
 it between the call and the use.
 
-**Use.** At `const y = f(a1, a2)` in a `@contract` function, with each `ai` a stable name or a
-literal, the summary with parameters replaced by arguments and `result` by `y` is a `callee-ensures`
-fact from that statement on. Other call shapes give nothing.
+**Use.** At `const y = f(a1, a2)` in a `@contract` function, where every argument for a parameter
+the summary mentions is a stable name or a literal, the summary with those parameters replaced by
+their arguments and `result` by `y` is a `callee-ensures` fact from that statement on. Other call
+shapes give nothing.
 
 **When the fact holds.** Only if `f`'s `ensures` check is emitted or proven in `f`'s build. A
 stripped check gives no fact (D3).
@@ -266,30 +287,169 @@ function normalise(weights: readonly number[]): number[] {
 
 ## Waves
 
-| Wave | Contents                                                                                   | Size | Depends on |
-| ---- | ------------------------------------------------------------------------------------------ | ---- | ---------- |
-| 1    | Purity check on conditions and `@refinement` predicates; guide update                      | S    | –          |
-| 2    | Fact `source`; `--contracts-report`; refined-type cast listing; guide threat-model section | S    | –          |
-| 3    | Body facts; per-`return` postconditions; `assert:` label; stability rules                  | M    | 1, 2       |
-| 4    | Callee summaries, call-site facts, `@ensures`/`@ensuresStatus` in `.d.ts`                  | M    | 2, 3       |
-| 5    | `forall`/`exists`/`range` macros, prover quantifier facts and goals                        | M    | 1, 3       |
+| Wave | Contents                                                                                                     | Size | Depends on |
+| ---- | ------------------------------------------------------------------------------------------------------------ | ---- | ---------- |
+| 1    | Purity check on conditions and `@refinement` predicates; guide update                                        | S    | –          |
+| 2    | Fact `source`; `--contracts-report`; cast and `any` rules; `unsafeRefine` export; guide threat-model section | M    | –          |
+| 3    | Body facts; per-`return` postconditions; `assert:` label; stability rules                                    | M    | 1, 2       |
+| 4    | Callee summaries, call-site facts, `@ensures`/`@ensuresStatus` in `.d.ts`                                    | M    | 2, 3       |
+| 5    | `forall`/`exists`/`range` macros, prover quantifier facts and goals                                          | M    | 1, 3       |
 
 Each wave extends `tests/prover-soundness.test.ts`: for every proof it adds, values that satisfy the
 facts must not falsify the goal, including `NaN`, `±Infinity` and `-0`.
 
-## Decisions for Dean
+## Decisions
 
-- **D1. The `assert:` label name.** `assert` (recommended: reads as intended, matches
-  `AssertionError`), `check`, or `prove` (Rattle's word, but it runs when unproven).
-- **D2. Severity of impure conditions.** Error for assignments, `++`/`--`, `delete`, `new` and calls to
-  unannotated functions, warning for getters (recommended); or warning throughout for one release.
-- **D3. Stripped callee checks.** Give no fact (recommended); or give a `callee-ensures` fact marked
-  stripped in the report.
-- **D4. Gate assumptions from `node_modules`.** Report only (recommended, as PEP-055 already gates
-  macro packages); or require rules and plugins used for removal to be listed in config.
-- **D5. Casts to refined types.** List in the report (recommended); or a lint warning at each cast.
-- **D6. Wave order.** 1–2–3–4–5 (recommended: each later wave adds its facts to the Wave 2 report);
-  or Wave 5 before Wave 4 if quantifiers matter more to current users.
+Decided by Dean, 2026-12-20:
+
+- **D1. The label is `assert:`**, throwing `AssertionError`.
+- **D2. Impure conditions are errors**; reads through an unannotated getter are warnings.
+- **D4. Assumptions are reported, not gated.** PEP-055 already gates macro packages.
+- **D5. Refined values come from a check or `unsafeRefine`.** Casts to refined types and `any`
+  flowing into refined positions are errors (Wave 2).
+- **D6. Waves run in order 1–5.**
+
+Open:
+
+- **D3. Stripped callee checks.** A library built with `mode: "none"` or `"assertions"` ships no
+  `ensures` checks, and its `.d.ts` says `@ensuresStatus stripped`. Option A (recommended): no fact,
+  so the caller's own checks stay and catch a library bug. Option B: a `callee-ensures` fact marked
+  stripped in the report, which removes more caller checks but leaves a library bug caught nowhere.
+  Within one build it rarely matters, because `mode` strips the caller's checks too; it matters
+  when an app built with `"full"` consumes a library built with `"none"`.
+
+## Worked example: the end state
+
+One file after all five waves, with `proveAtCompileTime: true` and `mode: "full"`.
+
+```ts
+// volume.ts
+import "@typesugar/contracts/syntax";
+import { forall } from "@typesugar/contracts";
+import type { Finite } from "@typesugar/type-system";
+
+export function clamp(x: Finite, lo: number, hi: number): number {
+  requires: {
+    (lo <= hi, "empty range");
+  }
+  ensures: {
+    result >= lo;
+    result <= hi;
+  }
+  if (x < lo) return lo;
+  if (x > hi) return hi;
+  return x;
+}
+
+export function volumePercent(level: Finite): number {
+  ensures: {
+    (result >= 0 && result <= 100, "volume out of range");
+  }
+  const v = clamp(level, 0, 100);
+  return v;
+}
+
+/** The first level at or above `threshold`, or -1. */
+export function firstAbove(levels: readonly number[], threshold: number): number {
+  requires: {
+    (forall(levels, (l) => l >= 0 && l <= 100), "level out of range");
+  }
+  ensures: {
+    (result >= -1 && result <= 100, "result out of range");
+  }
+  for (const l of levels) {
+    if (l >= threshold) return l;
+  }
+  return -1;
+}
+```
+
+What the prover does with each condition:
+
+| Condition                         | Outcome | Why                                                                                                                                                                                         | Sources                     |
+| --------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `clamp` requires `lo <= hi`       | runtime | nothing implies it; once checked it is a fact for the rest of the body, and `lo`, `hi` are known not `NaN`                                                                                  | –                           |
+| `clamp` ensures `result >= lo`    | removed | proved at each of the three returns: `result === lo`; `result === hi` with `lo <= hi`; `result === x` with `!(x < lo)`, which means `x >= lo` because `x` is `Finite` and `lo` is not `NaN` | `body`, `refined-parameter` |
+| `clamp` ensures `result <= hi`    | removed | same three returns                                                                                                                                                                          | `body`, `refined-parameter` |
+| `volumePercent` ensures           | removed | `clamp`'s summary with `lo := 0`, `hi := 100`, `result := v` gives `v >= 0` and `v <= 100`; `return v`                                                                                      | `callee-ensures(clamp)`     |
+| `firstAbove` requires `forall(…)` | runtime | a check on the input, O(n); once checked it is a fact                                                                                                                                       | –                           |
+| `firstAbove` ensures              | removed | `return l`: the `forall` fact gives `l >= 0 && l <= 100` for the `for…of` binding (no call between); `return -1`: constant                                                                  | `body`                      |
+
+The emitted JavaScript keeps two checks:
+
+```js
+export function clamp(x, lo, hi) {
+  if (!(lo <= hi)) throw new PreconditionError("empty range");
+  if (x < lo) return lo;
+  if (x > hi) return hi;
+  return x;
+}
+
+export function volumePercent(level) {
+  const v = clamp(level, 0, 100);
+  return v;
+}
+
+export function firstAbove(levels, threshold) {
+  if (!levels.every((l) => l >= 0 && l <= 100)) throw new PreconditionError("level out of range");
+  for (const l of levels) {
+    if (l >= threshold) return l;
+  }
+  return -1;
+}
+```
+
+Today the same file keeps all six checks, and the four postconditions wrap each body so the result
+can be checked on the way out.
+
+The declaration file carries the summaries for other packages:
+
+```ts
+/**
+ * @ensures result >= lo
+ * @ensures result <= hi
+ * @ensuresStatus proven
+ */
+export declare function clamp(x: Finite, lo: number, hi: number): number;
+/**
+ * @ensures result >= 0 && result <= 100
+ * @ensuresStatus proven
+ */
+export declare function volumePercent(level: Finite): number;
+```
+
+`firstAbove` gets the same tags; they are omitted here.
+
+The report shows what the removals relied on:
+
+```text
+$ typesugar check --contracts-report
+volume.ts
+  clamp           ensures result >= lo              removed   body, refined-parameter (x: Finite)
+  clamp           ensures result <= hi              removed   body, refined-parameter (x: Finite)
+  volumePercent   ensures result >= 0 && ...        removed   callee-ensures (clamp, proven)
+  firstAbove      ensures result >= -1 && ...       removed   body (counted; listed with --verbose)
+unsafeRefine sites: none
+4 checks removed (2 rely on refined parameters), 2 runtime checks kept
+```
+
+The errors the earlier waves add, in a caller:
+
+```ts
+import { Finite, unsafeRefine } from "@typesugar/type-system";
+
+let calls = 0;
+export function setVolume(raw: string): number {
+  requires: {
+    calls++ < 1000; // error (Wave 1): a contract condition must not assign (`++`)
+  }
+  const a = volumePercent(JSON.parse(raw).level); // error (Wave 2): `any` passed where `Finite` is expected
+  const b = volumePercent(Number(raw) as Finite); // error (Wave 2): cast to a refined type
+  const c = volumePercent(Finite.refine(Number(raw))); // OK: checked at run time
+  const d = volumePercent(unsafeRefine<Finite>(Number(raw))); // OK: listed in the report
+  return c;
+}
+```
 
 ## Risks
 
