@@ -111,7 +111,7 @@ describe("derived values, imported, called and re-exported by name", () => {
     expect(shapes).toContain("export declare function Circle(r: number)");
     expect(shapes).toContain("export declare function Point(x: number, y: number): Point;");
     expect(shapes).toContain("export declare const destructureCircle");
-    expect(shapes).toContain('/** @impl import("typesugar").Eq<Point> */');
+    expect(shapes).toContain('/** @impl import("@typesugar/std").Eq<Point> */');
     expect(read(dir, "dts/index.d.ts")).toContain('export { cloneShape } from "./instances.js";');
     expect(read(dir, "dts/instances.d.ts")).toContain(
       "export declare const cloneShape: Clone<Shape>;"

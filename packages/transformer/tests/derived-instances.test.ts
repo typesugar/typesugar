@@ -467,32 +467,19 @@ describe("every typeclass @derive supports, through the same derivation", () => 
     "Semigroup",
     "Monoid",
   ];
-  const TC_FILE = `export interface Eq<A> { equals(a: A, b: A): boolean; notEquals(a: A, b: A): boolean }
-export interface Ord<A> extends Eq<A> { compare(a: A, b: A): number }
-export interface Clone<A> { clone(a: A): A }
-export interface Debug<A> { debug(a: A): string }
-export interface Hash<A> { hash(a: A): number }
-export interface Default<A> { default(): A }
-export interface Json<A> { toJson(a: A): unknown; fromJson(json: unknown): A }
-export interface TypeGuard<A> { is(value: unknown): boolean }
-export interface Show<A> { show(a: A): string }
-export interface Semigroup<A> { combine(a: A, b: A): A }
-export interface Monoid<A> extends Semigroup<A> { empty(): A }
-`;
   const MONEY = `{ amount: number; currency: string }`;
   const uncap = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 
   it("derived<TC<Money>>() emits exactly what @derive(TC) emits, and summon finds it", () => {
     const files: Files = {
-      "tc.ts": TC_FILE,
       "money.ts": `export interface Money ${MONEY}\n`,
       "owned.ts": `import type { ${TCS.join(", ")} } from "typesugar";\n/** @derive(${TCS.join(", ")}) */\nexport interface Money ${MONEY}\n`,
-      "instances.ts": `import type { ${TCS.join(", ")} } from "./tc";
+      "instances.ts": `import type { ${TCS.join(", ")} } from "typesugar";
 import type { Money } from "./money";
 import { derived } from "typesugar";
 ${TCS.map((tc) => `export const ${uncap(tc)}Money = derived<${tc}<Money>>();`).join("\n")}
 `,
-      "use.ts": `import type { ${TCS.join(", ")} } from "./tc";
+      "use.ts": `import type { ${TCS.join(", ")} } from "typesugar";
 import type { Money } from "./money";
 import { summon } from "typesugar";
 import "./instances";

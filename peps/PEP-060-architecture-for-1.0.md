@@ -550,11 +550,12 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
     _Status (2026-12-07):_ fp already re-exports std's `Eq`/`Ord` (`eqv` is gone), and the
     runtime companions global is gone (item 6). What remains is in the wave plan below.
-    Waves 1 and 2 are merged (PRs #126, #127). Wave 3 is partly implemented (2026-12-20,
-    branch `typeclass-identity-w3`): the `@impl` name fallback is gone, std declares
-    `Show`, and fp re-exports std's `Show`, `Semigroup` and `Monoid` (moved forward from
-    wave 4 once the shape was decided). The rest of wave 3 (derivation by identity, the
-    marker as companion) and wave 4's aliases are not started. Details under each wave.
+    Waves 1 and 2 are merged (PRs #126, #127). Wave 3 is implemented in two stacked PRs
+    (2026-12-20): #135 removed the `@impl` name fallback, declared `Show` in std and made
+    fp re-export std's `Show`, `Semigroup` and `Monoid`; the second derives by identity
+    and removes the name tables wave 3 lists. What wave 3 leaves (std's companion values,
+    macros' marker values and primitive dictionaries) moves to wave 4, with its aliases.
+    Details under each wave.
 
     **Wave plan (2026-12-07).** Inside a program, a typeclass is the declaration a
     reference resolves to through the checker (imports, renames and forwarding type
@@ -637,7 +638,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
         module: `@impl import("@typesugar/std").Destructure<…>`, which fp's extractor
         and FlatMap instances and `@derive(Destructure)`'s output now use, as does every
         `@derive` companion's tag when the derive's file imports the typeclass
-        (`@impl import("typesugar").Eq<Point>`). In a host that
+        (`@impl import("@typesugar/std").Eq<Point>`). In a host that
         can't resolve modules (the playground), an import from an unresolved package
         names `(package, name)`, as the marker fallbacks do, never a bare name.
       - Module specifiers are resolved through the host the program was created with
@@ -654,18 +655,70 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
         `Show`, `Semigroup` and `Monoid` and their primitive instances (`semigroupSum` and
         `monoidSum` are std's `semigroupNumber`/`monoidNumber`), keeping its combinators.
 
-      _Not started:_ derivation by identity (`registerGenericDerivation({ module, name })`,
-      `@derive(X)` resolved through the checker, the derive companions and their
-      name-keyed `Type.TC` paths), std's companion values, macros' marker values,
-      `companionPathFallback`/`PRIMITIVE_TYPES`, and the other name tables listed above.
+      _Done (2026-12-20, second PR):_ derivation by identity.
+      - Strategies are registered and looked up by `(module, name)`
+        (`registerGenericDerivation({ module, name }, …)`, `stdTypeclass`,
+        `typeclassKeyOf`); `fieldTypeclass` and the new `dependsOn` are keys. The
+        name-keyed tables beside them are strategy fields: the derive order
+        (`BUILTIN_DERIVE_DEPS` → `dependsOn`), the TS9101 function-field check
+        (`rejectsFunctionFields`) and the field probes (`probeField`, `probesSumFields`).
+        The cross-build store key is `derivations@2`.
+      - `@derive(X)` resolves `X` at the annotated declaration (`derivedTypeclassesOf`);
+        the companion member is the name as written, so a renamed import gives
+        `Point.Equal`. A decorator derive whose name means nothing in scope is an error
+        that says to import it (a JSDoc one stays inert, audit F23). The instance
+        scanner, method sugar, the operator TS9001 check, derivation's "does this field's
+        type derive TC" and the suppression rules all compare the resolved typeclass. In
+        a `.d.ts`, where the derive's import is gone, the companion member's own
+        `@impl import("…").X<T>` tag says which typeclass it is.
+      - Removed: `MACROS_PRIMITIVE_COMPANIONS`, `PRIMITIVE_TYPES`, `companionPath`,
+        `companionAccess`, `companionPathFallback`, `withDerivationContext`,
+        `getFieldInstanceRef` and the transitive-derivation planner (with
+        `resolveInstanceInScopeByName`/`hasInstanceInScopeByName`, its only users). A
+        field's instance is resolved by identity and imported; a missing one is reported.
+      - `@verifyLaws` keys its law generators by `(module, name)` and reads the typeclass
+        from the annotation through the checker (the variable-name regexes are gone);
+        `erased()` resolves each capability to erased's `XCapability` or std's `X` by
+        declaration (`CAPABILITY_TO_TYPECLASS` is gone).
+      - `@typesugar/derive`'s and `typesugar`'s markers are also std's typeclasses as types
+        (`Default` and `TypeGuard` included), so either import serves `@derive(Eq)` and
+        `Eq<T>`. In a host that can't resolve modules, an import from `typesugar` or
+        `@typesugar/derive` names `@typesugar/std` (`typeclassPackageOfSpecifier`): neither
+        declares typeclasses of its own. `@typesugar/fp` does, beside std's `Eq`, `Ord`,
+        `Show`, `Semigroup` and `Monoid`, so there `import { Eq } from "@typesugar/fp"`
+        names fp and derives nothing. Fixing that takes fp's declarations in the host,
+        not a list of names.
+      - A derive companion's tag names the package that declares the typeclass, not the
+        one the file imports it from, so a consumer that can't resolve the library's own
+        dependency still knows the instance. A strategy's `TC.member` is bound to the
+        name the derive's file gives that value (`Pretty as P` reads `P.member`).
+      - A typeclass's home package is searched for instances it exports only inside a
+        namespace (`export * as TC`) also when the file imports the package (tested with
+        a fixture package).
+
+      _Moved to wave 4:_ std's companion values (`import { Eq } from "@typesugar/std"` as
+      a value with `Eq.number`), and removing macros' marker values and its primitive
+      dictionaries (`primitives.ts`, PEP-059 P1 #10). They are values, not name tables:
+      the markers are inert runtime objects, and `specialize.ts` reflects the primitive
+      dictionaries for its 16 intrinsics (CLAUDE.md's exception list), so removing them
+      means moving that reflection to std's instances first.
+
+      Still keyed by name, on purpose: derive _macros_ (`@derive(Destructure)`,
+      `Arbitrary`, …) are found in the macro registry by name, as every macro is until
+      the module-keyed macro work; the suppression rule for `Point.Eq` accesses compares
+      the member spelled in the source with the derive spelled on the type (syntax).
 
     - **Wave 4, no name aliases; fp re-exports std.** Drop the `typesugar` family wildcard
       and the `typemacro`/`ttfx`/`macrots` aliases (macro fallback lookup, `typemacro.X`
       type references, eslint-plugin's import filter). fp re-exports std's `Show`,
       `Semigroup` and `Monoid` (done in wave 3, above). The transformer manifest's method-to-typeclass table
       (editor metadata, with stale method names) is derived from the declarations or
-      removed; the dead name-based helpers the inventory found
-      (`getFieldInstanceRef`, the transitive-derivation planner) are deleted. _Breaks:_ a macro reached only through the wildcard (a
+      removed (the dead name-based helpers the inventory found, `getFieldInstanceRef` and
+      the transitive-derivation planner, went in wave 3). From wave 3: std's companion
+      values, and macros' marker values and primitive dictionaries go once
+      specialization's intrinsics reflect std's instances. A typeclass name the checker
+      resolves to no type still matches instances by name (`{ name }` references); make
+      that an error. _Breaks:_ a macro reached only through the wildcard (a
       synthetic node, or a JSDoc tag in a file that imports a different typesugar
       package) is no longer found; fp's `Monoid` changes shape (open decision below).
       _Migration:_ import a macro from the package that declares it, or from

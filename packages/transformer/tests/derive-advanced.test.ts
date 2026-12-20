@@ -30,6 +30,7 @@ beforeEach(() => {
 describe("Sum type derivation", () => {
   it("@derive(Eq) on discriminated union generates sum-type equality with switch", () => {
     const code = `
+import type { Eq } from "typesugar";
 interface Circle { kind: "circle"; radius: number; }
 interface Square { kind: "square"; side: number; }
 @derive(Eq)
@@ -45,6 +46,7 @@ type Shape = Circle | Square;
 
   it("@derive(Show) on discriminated union generates sum-type show with switch", () => {
     const code = `
+import type { Show } from "typesugar";
 interface Circle { kind: "circle"; radius: number; }
 interface Square { kind: "square"; side: number; }
 @derive(Show)
@@ -60,6 +62,7 @@ type Shape = Circle | Square;
 
   it("extracts correct discriminant field from union using _tag", () => {
     const code = `
+import type { Eq } from "typesugar";
 interface Dog { _tag: "dog"; name: string; }
 interface Cat { _tag: "cat"; lives: number; }
 @derive(Eq)
@@ -107,6 +110,7 @@ type AB = A | B;
 describe("Builtin auto-derivation", () => {
   it("@derive(Eq) on interface generates eq instance and registers it", () => {
     const code = `
+import type { Eq } from "typesugar";
 @derive(Eq)
 interface Point { x: number; y: number; }
     `.trim();
@@ -127,6 +131,7 @@ interface Point { x: number; y: number; }
   // `X.Eq.equals` type-checks.
   it("@derive(Eq, Clone) on interface emits no companion const and no duplicate declarations", () => {
     const code = `
+import type { Clone, Eq } from "typesugar";
 @derive(Eq, Clone)
 interface User { id: number; name: string; }
     `.trim();
@@ -145,6 +150,7 @@ interface User { id: number; name: string; }
 
   it("@derive(Eq) on a class still works (namespace merges with the class)", () => {
     const code = `
+import type { Eq } from "typesugar";
 @derive(Eq)
 class P { constructor(public x: number) {} }
     `.trim();
@@ -164,6 +170,7 @@ class P { constructor(public x: number) {} }
     // Method sugar is import-scoped (PEP-052 Phase E): activate Eq's method
     // syntax so `.equals()` rewrites instead of being left as a native call.
     const code = `
+import type { Eq } from "typesugar";
 import "@typesugar/std/syntax/eq";
 @derive(Eq)
 class P { constructor(public x: number) {} }
@@ -179,6 +186,7 @@ export const same = p1.equals(p2);
 
   it("@derive(Show) generates show instance code", () => {
     const code = `
+import type { Show } from "typesugar";
 @derive(Show)
 interface User { name: string; age: number; }
     `.trim();
@@ -193,6 +201,7 @@ interface User { name: string; age: number; }
 
   it("@derive(Ord) generates comparison instance code", () => {
     const code = `
+import type { Ord } from "typesugar";
 @derive(Ord)
 interface Score { value: number; }
     `.trim();
@@ -207,6 +216,7 @@ interface Score { value: number; }
 
   it("@derive(Hash) generates hash instance code", () => {
     const code = `
+import type { Hash } from "typesugar";
 @derive(Hash)
 interface Key { id: number; name: string; }
     `.trim();
@@ -221,6 +231,7 @@ interface Key { id: number; name: string; }
 
   it("multiple derives in one decorator all register instances", () => {
     const code = `
+import type { Eq, Show } from "typesugar";
 @derive(Eq, Show)
 interface Pair { a: number; b: number; }
     `.trim();
@@ -261,6 +272,7 @@ describe("Derive argument dependency sorting", () => {
     });
 
     const code = `
+import type { Eq, Ord } from "typesugar";
 @derive(Ord, Eq)
 interface Val { n: number; }
     `.trim();
@@ -293,6 +305,7 @@ interface Val { n: number; }
     });
 
     const code = `
+import type { Monoid, Semigroup } from "typesugar";
 @derive(Monoid, Semigroup)
 interface Accum { total: number; }
     `.trim();
@@ -560,7 +573,8 @@ interface Bar { v: number; }
     const errorDiag = result.diagnostics.find((d) => d.message.includes("Missing"));
     expect(errorDiag).toBeDefined();
     expect(errorDiag?.message).toContain("MissingTC");
-    expect(errorDiag?.message).toContain("auto-derivation");
+    // The name means no typeclass here (PEP-060 item 13): import one.
+    expect(errorDiag?.message).toContain("names no typeclass in scope");
   });
 });
 

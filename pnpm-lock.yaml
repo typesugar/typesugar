@@ -39,6 +39,9 @@ importers:
       '@typesugar/core':
         specifier: workspace:*
         version: link:packages/core
+      '@typesugar/derive':
+        specifier: workspace:*
+        version: link:packages/derive
       '@typesugar/effect':
         specifier: workspace:*
         version: link:packages/effect
@@ -478,6 +481,9 @@ importers:
       '@typesugar/macros':
         specifier: workspace:*
         version: link:../macros
+      '@typesugar/std':
+        specifier: workspace:*
+        version: link:../std
       typescript:
         specifier: '>=5.9.0 <7.0.0'
         version: 5.9.3

@@ -248,9 +248,9 @@ describe.skipIf(!hasBuild)("a library's @derive companions, from its .d.ts", () 
         const dts = fs.existsSync(path.join(library(), "dist/point.d.ts"))
           ? read(library(), "dist/point.d.ts")
           : read(library(), "dist/index.d.ts");
-        expect(dts).toContain('/** @impl import("typesugar").Eq<Point> */');
-        expect(dts).toContain('/** @impl import("typesugar").Ord<Point> */');
-        expect(dts).toContain('/** @impl import("typesugar").Eq<Money> */');
+        expect(dts).toContain('/** @impl import("@typesugar/std").Eq<Point> */');
+        expect(dts).toContain('/** @impl import("@typesugar/std").Ord<Point> */');
+        expect(dts).toContain('/** @impl import("@typesugar/std").Eq<Money> */');
         expect(dts).toMatch(
           /@impl import\("@typesugar\/std"\)\.Destructure<typeof Point, Point, \[number, number\]>/
         );
@@ -265,7 +265,7 @@ describe.skipIf(!hasBuild)("a library's @derive companions, from its .d.ts", () 
           // two calls are not specialized, since a .d.ts instance has no
           // method bodies to inline (TS9602, as for any published instance).
           const lines = build.output.trim().split("\n");
-          expect(lines).toHaveLength(2);
+          expect(lines, build.output).toHaveLength(2);
           for (const line of lines) {
             expect(line).toMatch(
               /main\.ts\(21,\d+\): warning TS9602: .*Auto-specialization of same skipped — instance 'Point\.Eq' is only visible as a declaration/

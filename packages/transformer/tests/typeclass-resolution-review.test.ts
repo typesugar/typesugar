@@ -139,8 +139,7 @@ export const s = summon<Show<Point>>();`;
 
 describe("#6 derivation caches don't leak between same-named types", () => {
   const file = (iface: string) => `import { summon } from "@typesugar/typeclass";
-interface Eq<A> { equals(a: A, b: A): boolean }
-interface Show<A> { show(a: A): string }
+import type { Eq, Show } from "typesugar";
 ${iface}
 export const e = summon<Eq<Point>>();
 export const s = summon<Show<Point>>();`;
@@ -304,7 +303,7 @@ describe("#11/#13 derived field code", () => {
   it("summon<Eq<T>>: optional, array and quoted-key fields", () => {
     const t = transformAll({
       "main.ts": `import { summon } from "@typesugar/typeclass";
-interface Eq<A> { equals(a: A, b: A): boolean }
+import type { Eq } from "typesugar";
 interface T { name?: string; tags: string[]; "content-type": string }
 export const e = summon<Eq<T>>();`,
     });
@@ -377,7 +376,7 @@ export interface P { x: number; y: string; ok: boolean; xs: number[] }`,
   it("summon<Eq<Point>>() with primitive fields runs (no unbound Eq.number)", () => {
     const t = transformAll({
       "main.ts": `import { summon } from "@typesugar/typeclass";
-interface Eq<A> { equals(a: A, b: A): boolean }
+import type { Eq } from "typesugar";
 interface Point { x: number; y: number }
 export const e = summon<Eq<Point>>();
 export const r = e.equals({ x: 1, y: 2 }, { x: 1, y: 2 });`,

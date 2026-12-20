@@ -26,10 +26,10 @@ import * as ts from "typescript";
  *
  * A reference without a `symbol` matches by `(module, name)` when both sides
  * name a module, else by name. Only references made where the checker has no
- * declaration lack one: a syntax marker imported in a host that can't resolve
- * the module (the playground), the built-in seeds, derivation strategies
- * (until PEP-060 item 13 wave 3), and an instance whose typeclass the scanner
- * could not resolve.
+ * declaration lack one: a syntax marker or typeclass imported in a host that
+ * can't resolve the module (the playground), the built-in seeds, derivation
+ * strategies' `(module, name)` keys, and a name the checker resolves to no
+ * type (which keeps its spelling and no module).
  */
 export interface TypeclassRef {
   readonly name: string;
@@ -147,7 +147,8 @@ export function followTypeclassSymbol(
  * default or namespace import) whose module didn't resolve, from a package
  * specifier (a relative one names no package). The module is the package name, without a
  * subpath (`@typesugar/std/typeclasses` is `@typesugar/std`), as
- * {@link typeclassModuleOf} names a declaration's module.
+ * {@link typeclassModuleOf} names a declaration's module; an import from the
+ * `typesugar` umbrella names std's typeclass ({@link typeclassPackageOfSpecifier}).
  */
 export function unresolvedImportRef(
   checker: ts.TypeChecker,
@@ -162,8 +163,24 @@ export function unresolvedImportRef(
   if (!decl || !ts.isImportSpecifier(decl)) return undefined;
   const spec = decl.parent.parent.parent.moduleSpecifier;
   if (!ts.isStringLiteral(spec)) return undefined;
-  const module = packageNameOfSpecifier(spec.text);
+  const module = typeclassPackageOfSpecifier(spec.text);
   return module ? { name: (decl.propertyName ?? decl.name).text, module } : undefined;
+}
+
+/**
+ * The package that declares a typeclass imported from `specifier` when the
+ * host can't resolve it: the specifier's package, except that the `typesugar`
+ * umbrella and `@typesugar/derive` declare no typeclasses of their own. Every
+ * typeclass they export is an alias of `@typesugar/std`'s (`type Eq<A> =
+ * import("@typesugar/std").Eq<A>` beside the derive markers), which a
+ * resolving host follows to std's declaration; this gives the same answer
+ * without the declaration. `@typesugar/fp` is not mapped: it declares
+ * typeclasses of its own beside the ones it re-exports from std, and without
+ * its declarations nothing says which a name is.
+ */
+export function typeclassPackageOfSpecifier(specifier: string): string | undefined {
+  const module = packageNameOfSpecifier(specifier);
+  return module === "typesugar" || module === "@typesugar/derive" ? "@typesugar/std" : module;
 }
 
 /**

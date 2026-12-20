@@ -14,8 +14,8 @@
  * becomes the companion value of the interface in `@typesugar/std`, and these
  * stay as aliases.)
  *
- * `Default` and `TypeGuard` have no typeclass interface in any package yet
- * (`@derive(Default)` generates `{ default() }`), so they are values only.
+ * A derive picks its derivation by the typeclass its name resolves to
+ * (PEP-060 item 13), so every marker here is also the typeclass as a type.
  */
 import {
   Eq as EqMarker,
@@ -23,15 +23,21 @@ import {
   Clone as CloneMarker,
   Debug as DebugMarker,
   Hash as HashMarker,
-  Default,
+  Default as DefaultMarker,
   Json as JsonMarker,
-  TypeGuard,
+  TypeGuard as TypeGuardMarker,
   Show as ShowMarker,
   Semigroup as SemigroupMarker,
   Monoid as MonoidMarker,
 } from "@typesugar/macros/runtime";
 
-export { Default, TypeGuard };
+/** `@derive(Default)`, and the `Default` typeclass (`@typesugar/std`). */
+export const Default: typeof DefaultMarker = DefaultMarker;
+export type Default<A> = import("@typesugar/std").Default<A>;
+
+/** `@derive(TypeGuard)`, and the `TypeGuard` typeclass (`@typesugar/std`). */
+export const TypeGuard: typeof TypeGuardMarker = TypeGuardMarker;
+export type TypeGuard<A> = import("@typesugar/std").TypeGuard<A>;
 
 /** `@derive(Eq)`, and the `Eq` typeclass (`@typesugar/std`). */
 export const Eq: typeof EqMarker = EqMarker;

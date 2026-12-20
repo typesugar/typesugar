@@ -1291,23 +1291,19 @@ export function resolveFromTypeclassHome(
   // import of it resolves the same way, in a virtual host too).
   const entry = resolveModuleInProgram(ctx.program, homePackage, ctx.sourceFile);
   if (!entry || entry === ctx.sourceFile) return { result: undefined, homePackage };
-  // Already searched: the file imports the package itself.
-  if (getImportMap(ctx).some((e) => e.resolvedPath === entry.fileName)) {
-    return { result: undefined, homePackage };
-  }
+  // The entry's top-level exports were already searched when the file
+  // imports the package itself (`import type { Pretty } from "ns-lib"`);
+  // its namespace re-exports never were.
+  const imported = getImportMap(ctx).some((e) => e.resolvedPath === entry.fileName);
   const checker = ctx.typeChecker;
   const moduleSymbol = checker.getSymbolAtLocation(entry);
   if (!moduleSymbol) return { result: undefined, homePackage };
   // The entry's exports, then (only if none matches) the instances it exports
-  // inside a namespace re-export: @typesugar/fp's root exports its instances
-  // as `TC.showNumber` (`export * as TC from "./typeclasses"`).
-  let scanned = scanner.scanModule(
-    checker,
-    moduleSymbol,
-    entry.fileName,
-    ctx.program,
-    scanWarnings(ctx)
-  );
+  // inside a namespace re-export: a package may export its instances only as
+  // `TC.prettyNumber` (`export * as TC from "./instances"`).
+  let scanned = imported
+    ? []
+    : scanner.scanModule(checker, moduleSymbol, entry.fileName, ctx.program, scanWarnings(ctx));
   if (
     !scanned.some(
       (i) => isSameTypeclass(i, ref) && isTypeMatch(checker, forType, i.forType, scanWarnings(ctx))
@@ -1387,28 +1383,6 @@ function filterMatches(
   }
 
   return results;
-}
-
-/**
- * Name-based scope membership: does a type *named* `typeName` have an instance of
- * `tcName` visible in `ctx.sourceFile`'s scope — either a local `@impl`/`@instance`
- * declaration or an export of an imported module?
- *
- * The `@derive` transitive-derivation planner walks type *names* (not resolved
- * `ts.Type`s, since a field type may not be resolvable in isolation) and must skip
- * types that already have an instance. This is the registry-free replacement for the
- * old `instanceRegistry.some(...)` membership check (PEP-052 Phase C): scope, not a
- * process-global registry, so it can't leak instances across files.
- */
-export function resolveInstanceInScopeByName(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  typeName: string,
-  scanner: InstanceScanner = defaultScanner
-): string | undefined {
-  const ref = typeclassRefOf(tc);
-  const tcName = ref.name;
-  return findInstanceInScopeByName(ctx, tcName, typeName, scanner)?.exportName;
 }
 
 /**
@@ -1545,7 +1519,7 @@ export function buildDottedReference(factory: ts.NodeFactory, name: string): ts.
 }
 
 /**
- * Like {@link resolveInstanceInScopeByName}, but also reports WHERE the instance
+ * Name-based lookup that also reports WHERE the instance
  * lives: `modulePath` is the resolved file path for an imported instance, or
  * undefined when it was found in the local file. Source-based specialization
  * uses this to walk from a companion path (`Point.Numeric`) back to the
@@ -1938,27 +1912,6 @@ function instanceCoversType(
   if (!instParts) return false;
   for (const part of valueParts) if (!instParts.has(part)) return false;
   return true;
-}
-
-/**
- * Boolean form of {@link resolveInstanceInScopeByName} — does a type *named*
- * `typeName` have an instance of `tcName` visible in scope? Used by the `@derive`
- * transitive-derivation planner.
- */
-export function hasInstanceInScopeByName(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  typeName: string,
-  scanner: InstanceScanner = defaultScanner
-): boolean {
-  const ref = typeclassRefOf(tc);
-  const tcName = ref.name;
-  // Two in-scope instances count: the planner only needs to know that the
-  // type has one, so it doesn't derive another; a use of it reports the
-  // ambiguity.
-  const match = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
-  return findScannedInScope(ctx, match, scanner) !== undefined;
 }
 
 function pickResult(
