@@ -83,6 +83,8 @@ import {
 } from "@typesugar/core";
 import {
   resolveDoNotationInstance,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
   getDoInstanceModule,
   DEFAULT_DO_METHODS,
@@ -224,7 +226,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // fallback serves the std builtins in hosts that cannot resolve modules.
     const found = resolveDoNotationInstance(
       ctx,
-      "FlatMap",
+      STD_FLATMAP,
       typeConstructorName,
       undefined,
       firstBind.effect,
@@ -235,7 +237,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // Found by type (a bind typed `Ok<…>` for `@impl FlatMap<Result>`): go
     // on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
-    const scoped = found ?? resolveStdDoFallback(ctx.sourceFile, "FlatMap", typeConstructorName);
+    const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
     if (!scoped) {
       // Provider-declared activation module (program-wide @do-instance-module
       // index) first; the static table is the fallback for providers whose
@@ -630,7 +632,7 @@ function buildChain(
         //    bind/map, over the destructured results.
         const parFound = resolveDoNotationInstance(
           ctx,
-          "ParCombine",
+          STD_PAR_COMBINE,
           typeConstructor,
           undefined,
           bindSteps[0]?.effect
@@ -638,7 +640,7 @@ function buildChain(
         // Ambiguous (reported): the generic chain below, not the std fallback.
         const parScoped = isAmbiguousDoNotationInstance(parFound)
           ? undefined
-          : (parFound ?? resolveStdDoFallback(ctx.sourceFile, "ParCombine", typeConstructor));
+          : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor));
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
           let bodyWithMaps = inner;
           for (const mapStep of [...mapSteps].reverse()) {

@@ -9,7 +9,11 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import * as ts from "typescript";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
+  clearPackageIdentityCache,
   globalRegistry,
   defineExpressionMacro,
   defineAttributeMacro,
@@ -165,15 +169,31 @@ describe("resolveModuleSpecifier", () => {
     expect(resolveModuleSpecifier("/proj/node_modules/lodash/index.js")).toBe("lodash");
   });
 
-  it("maps a packages/<name> path to @typesugar/<name>", () => {
-    expect(resolveModuleSpecifier("/repo/packages/units/src/index.ts")).toBe("@typesugar/units");
+  it("names a file outside node_modules by its nearest package.json (F20)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ts-pkg-identity-"));
+    try {
+      // A monorepo package that is NOT typesugar's, under packages/core.
+      fs.mkdirSync(path.join(root, "packages/core/src/dist"), { recursive: true });
+      fs.writeFileSync(path.join(root, "packages/core/package.json"), '{"name":"my-core"}');
+      // A package.json without a name (a build folder's module-type marker) is skipped.
+      fs.writeFileSync(path.join(root, "packages/core/src/dist/package.json"), '{"type":"module"}');
+      clearPackageIdentityCache();
+      expect(resolveModuleSpecifier(path.join(root, "packages/core/src/index.ts"))).toBe("my-core");
+      expect(resolveModuleSpecifier(path.join(root, "packages/core/src/dist/index.js"))).toBe(
+        "my-core"
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      clearPackageIdentityCache();
+    }
   });
 
-  it("maps packages/typesugar to 'typesugar' (not @typesugar/typesugar)", () => {
-    expect(resolveModuleSpecifier("/repo/packages/typesugar/src/index.ts")).toBe("typesugar");
+  it("names typesugar's own workspace packages by their package.json", () => {
+    const units = path.resolve(__dirname, "../../units/src/index.ts");
+    expect(resolveModuleSpecifier(units)).toBe("@typesugar/units");
   });
 
-  it("returns undefined for paths that match neither pattern", () => {
+  it("returns undefined when nothing names a package", () => {
     expect(resolveModuleSpecifier("/some/random/path.ts")).toBeUndefined();
   });
 

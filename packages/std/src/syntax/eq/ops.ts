@@ -16,3 +16,6 @@
  * @syntax-operators Eq
  */
 export const __typesugar_syntax_operators_Eq = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Eq } from "../../typeclasses/index.js";
