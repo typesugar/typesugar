@@ -1,5 +1,13 @@
 # typesugar-example-dry-run-scientific-computing
 
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [e91b2d9]
+  - @typesugar/units@0.2.0
+  - typesugar@0.3.0
+
 ## 0.0.2
 
 ### Patch Changes
