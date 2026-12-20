@@ -33,19 +33,14 @@
  */
 
 // =============================================================================
-// IMPORTANT: Enable Refined Types Integration
+// Refined types need no import
 // =============================================================================
 //
-// Import @typesugar/contracts-refined to connect the contracts prover with
-// the refinement types from @typesugar/type-system. This import:
-//
-// 1. Registers ALL built-in refinement predicates (Positive, Byte, Port, etc.)
-// 2. Enables the prover to extract type facts from Refined<T, Brand> types
-// 3. Single source of truth — predicates defined in type-system, used by contracts
-//
-// Without this import, the prover has NO knowledge of refined types!
+// A refined type from @typesugar/type-system (Positive, Byte, Port, ...) states
+// its facts as JSDoc tags on its own declaration (`@refinement`, `@widens`,
+// `@decidable`). The prover reads them through the type checker, so a
+// parameter typed `Positive` gives it `x > 0` with nothing to register.
 // =============================================================================
-import "@typesugar/contracts-refined";
 
 import "@typesugar/contracts/syntax"; // activates the requires:/ensures: block labels
 import { comptime } from "typesugar";
@@ -57,7 +52,7 @@ import {
   invariant,
   registerAlgebraicRule,
 } from "@typesugar/contracts";
-import { Positive, NonNegative, Port, Byte, NonEmpty } from "@typesugar/type-system";
+import { Positive, NonNegative, Port, Byte, NonEmpty, type Refined } from "@typesugar/type-system";
 
 // =============================================================================
 // SECTION 1: Basic Contracts (What Works)
@@ -849,14 +844,8 @@ console.log("\n=== Section 6: Coq-Inspired Extensions ===\n");
 
 // Import additional Coq-inspired APIs
 import {
-  registerDecidability,
-  registerRefinementPredicate,
-  getDecidability,
   canProveAtCompileTime,
   mustCheckAtRuntime,
-  registerSubtypingRule,
-  canWiden,
-  getSubtypingRule,
   trySimpleLinearProof,
   createCertificate,
   succeedCertificate,
@@ -873,84 +862,44 @@ import {
 
 /**
  * Decidability annotations tell the prover what strategy to use and
- * warn when proofs fall back to runtime unexpectedly.
+ * warn when proofs fall back to runtime unexpectedly. They are facts on the
+ * refined type's own declaration, next to its predicate; the prover reads
+ * them at build time through the type checker. Nothing is registered.
  */
 
-// Register decidability for custom brands
-registerRefinementPredicate("AlwaysProvable", "$ === 42");
-registerDecidability({
-  brand: "AlwaysProvable",
-  decidability: "compile-time",
-  preferredStrategy: "constant",
-});
+/**
+ * @refinement $ === 42
+ * @decidable compile-time constant
+ */
+type AlwaysProvable = Refined<number, "AlwaysProvable">;
 
-registerRefinementPredicate("NeedsRuntime", "validateAtRuntime($)");
-registerDecidability({
-  brand: "NeedsRuntime",
-  decidability: "runtime",
-  preferredStrategy: "type",
-});
+/**
+ * @refinement validateAtRuntime($)
+ * @decidable runtime type
+ */
+type NeedsRuntime = Refined<string, "NeedsRuntime">;
 
-registerRefinementPredicate("Algebraic", "$ * $ + 1 > 0");
-registerDecidability({
-  brand: "Algebraic",
-  decidability: "decidable",
-  preferredStrategy: "algebra",
-});
-
-// Query decidability
-const alwaysProvable = getDecidability("AlwaysProvable");
-const needsRuntime = getDecidability("NeedsRuntime");
-
-console.log("AlwaysProvable decidability:", alwaysProvable?.decidability);  // "compile-time"
-console.log("NeedsRuntime decidability:", needsRuntime?.decidability);      // "runtime"
-
-// Check if compile-time proofs are expected
-console.log(
-  "Can prove AlwaysProvable at compile time:",
-  alwaysProvable ? canProveAtCompileTime(alwaysProvable.decidability) : false
-);  // true
-
-console.log(
-  "Must check NeedsRuntime at runtime:",
-  needsRuntime ? mustCheckAtRuntime(needsRuntime.decidability) : false
-);  // true
+// The decidability levels themselves:
+console.log("Can prove compile-time at compile time:", canProveAtCompileTime("compile-time")); // true
+console.log("Must check runtime at runtime:", mustCheckAtRuntime("runtime")); // true
 
 // -----------------------------------------------------------------------------
-// 6.2 Subtyping Rules
+// 6.2 Subtyping (@widens)
 // -----------------------------------------------------------------------------
 
 /**
- * Subtyping rules define safe coercions between related refined types.
- * When the prover needs to show "x: Positive satisfies NonNegative",
- * it can use the subtyping rule instead of re-proving from scratch.
+ * A refined type says which refined types it is a subtype of with `@widens`.
+ * When a parameter is `StrictlyPositive`, the prover also knows the facts of
+ * `Positive` (and of everything `Positive` widens to: NonNegative, NonZero, ...).
  */
 
-// Register a custom subtyping rule
-registerSubtypingRule({
-  from: "StrictlyPositive",
-  to: "Positive",
-  proof: "strictly_positive_is_positive",
-  justification: "x > 1 implies x > 0",
-});
+/**
+ * @refinement $ > 1
+ * @widens Positive
+ */
+type StrictlyPositive = Refined<number, "StrictlyPositive">;
 
-registerSubtypingRule({
-  from: "Positive",
-  to: "NonZero",
-  proof: "positive_is_nonzero",
-  justification: "x > 0 implies x !== 0",
-});
-
-// Query subtyping
-console.log("\nCan widen StrictlyPositive to Positive:", canWiden("StrictlyPositive", "Positive"));  // true
-console.log("Can widen Positive to NonZero:", canWiden("Positive", "NonZero"));  // true
-console.log("Can widen NonZero to Positive:", canWiden("NonZero", "Positive"));  // false
-
-// Get rule details
-const rule = getSubtypingRule("StrictlyPositive", "Positive");
-if (rule) {
-  console.log("Subtyping rule:", rule.proof, "-", rule.justification);
-}
+declare const _decidabilityDemo: [AlwaysProvable, NeedsRuntime, StrictlyPositive];
 
 // -----------------------------------------------------------------------------
 // 6.3 Linear Arithmetic Solver
@@ -1090,10 +1039,8 @@ console.log("\nElision demo result:", elisionDemoWithRefinedTypes(
 console.log("\n=== Summary ===");
 console.log(`
 INTEGRATION:
-  import "@typesugar/contracts-refined";  // Enable refined types integration
-  
-  This import is REQUIRED to connect contracts with type-system.
-  Without it, the prover has no knowledge of Positive, Byte, Port, etc.
+  Nothing to import: the prover reads Positive, Byte, Port, etc. from the
+  @refinement / @widens / @decidable tags on their declarations.
 
 What the prover CAN prove (compile-time elimination):
   - Refined type bounds (Positive → > 0, Byte → 0-255, Port → 1-65535)
@@ -1125,7 +1072,7 @@ Edge cases to remember:
   - Multiple invariants all checked after each method
 
 Package architecture:
-  @typesugar/type-system       — Defines Refined<T, Brand> types + predicates
-  @typesugar/contracts         — Contract macros + prover (no built-in predicates)
-  @typesugar/contracts-refined — Bridges the two (import to activate)
+  @typesugar/type-system       — Defines Refined<T, Brand> types and their facts
+  @typesugar/contracts         — Contract macros + prover (reads the facts)
+  @typesugar/contracts/refined — Widening helpers and Vec, re-exported
 `);

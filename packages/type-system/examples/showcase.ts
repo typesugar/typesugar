@@ -59,8 +59,6 @@ import {
   Email,
 
   // Subtyping coercions
-  declareSubtyping,
-  isSubtype,
   widen,
 
   // Newtype
@@ -443,17 +441,12 @@ console.log("9. Effect annotations: @pure, @effect('io'), compile-time tracking"
 // 10. SUBTYPING COERCIONS - Safe Widening Between Refined Types
 // ============================================================================
 
-// Declare that Positive is a subtype of NonNegative
-declareSubtyping({
-  from: "Positive",
-  to: "NonNegative",
-  proof: "positive_implies_nonneg",
-  description: "x > 0 implies x >= 0",
-});
-
-// Check subtyping relationships
-assert(isSubtype("Positive", "NonNegative") === true);
-assert(isSubtype("NonNegative", "Positive") === false);
+// Positive's declaration says it is a subtype of NonNegative:
+//   /** @refinement $ > 0 && Number.isFinite($)
+//    *  @widens NonNegative, NonZero, Finite, ValidDivisor */
+//   export type Positive = Refined<number, "Positive">;
+// The contracts prover reads that @widens tag through the type checker, so a
+// `Positive` parameter also gives it NonNegative's facts.
 
 // Safely widen a Positive to NonNegative
 const pos: Positive = Positive.refine(5);

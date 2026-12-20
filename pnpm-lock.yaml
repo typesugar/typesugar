@@ -457,9 +457,6 @@ importers:
       '@typesugar/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@typesugar/type-system':
-        specifier: workspace:*
-        version: link:../type-system
       typescript:
         specifier: '>=5.9.0 <7.0.0'
         version: 5.9.3

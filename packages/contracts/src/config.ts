@@ -91,7 +91,14 @@ export interface ContractConfig {
     warnOnFallback: DecidabilityWarningLevel;
     /** Emit info when decidable predicates need SMT solver */
     warnOnSMT: DecidabilityWarningLevel;
-    /** List of brands to ignore warnings for */
+    /**
+     * Refined types not to warn about, by type name. The contract macros
+     * resolve each name at the parameter whose type is checked (through that
+     * file's imports, aliases followed) and compare declarations, so a name
+     * the file does not import, or imports under another name, matches
+     * nothing. `emitDecidabilityWarning` (no checker) compares its `brand`
+     * label as text.
+     */
     ignoreBrands: string[];
   };
 }
@@ -287,19 +294,15 @@ export interface DecidabilityFallbackInfo {
 }
 
 /**
- * Emit a decidability warning based on configuration.
- * Used when a predicate expected to be compile-time decidable falls back to runtime.
+ * The level and message configuration gives a decidability fallback event,
+ * or undefined when it is "off". `ignoreBrands` is not consulted here: the
+ * prover matches it by declaration (see `emitFallbackWarning` in
+ * `prover/index.ts`).
  */
-export function emitDecidabilityWarning(info: DecidabilityFallbackInfo): void {
-  const config = getContractConfig();
-  const { decidabilityWarnings } = config;
-
-  // Check if this brand should be ignored
-  if (decidabilityWarnings.ignoreBrands.includes(info.brand)) {
-    return;
-  }
-
-  // Determine which warning level to use
+export function decidabilityWarningFor(
+  info: DecidabilityFallbackInfo
+): { level: Exclude<DecidabilityWarningLevel, "off">; message: string } | undefined {
+  const { decidabilityWarnings } = getContractConfig();
   let level: DecidabilityWarningLevel = "off";
   let message = "";
 
@@ -319,20 +322,33 @@ export function emitDecidabilityWarning(info: DecidabilityFallbackInfo): void {
     if (info.reason) message += `: ${info.reason}`;
   }
 
-  // Emit the warning at the appropriate level
-  if (level === "off") return;
+  return level === "off" ? undefined : { level, message };
+}
+
+/**
+ * Emit a decidability warning to the console, based on configuration.
+ *
+ * A standalone helper for callers without a macro context: `info.brand` is
+ * the caller's own label, matched against `ignoreBrands` as text. The
+ * contract macros do not use it; they report through the macro context and
+ * resolve `ignoreBrands` names to declarations.
+ */
+export function emitDecidabilityWarning(info: DecidabilityFallbackInfo): void {
+  if (getContractConfig().decidabilityWarnings.ignoreBrands.includes(info.brand)) return;
+  const warning = decidabilityWarningFor(info);
+  if (!warning) return;
 
   const prefix = "[typesugar/contracts decidability]";
-  switch (level) {
+  switch (warning.level) {
     case "error":
-      console.error(`${prefix} ERROR: ${message}`);
+      console.error(`${prefix} ERROR: ${warning.message}`);
       break;
     case "warn":
-      console.warn(`${prefix} WARN: ${message}`);
+      console.warn(`${prefix} WARN: ${warning.message}`);
       break;
     case "info":
       if (typeof process !== "undefined" && process.env?.NODE_ENV === "development") {
-        console.info(`${prefix} INFO: ${message}`);
+        console.info(`${prefix} INFO: ${warning.message}`);
       }
       break;
   }

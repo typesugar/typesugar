@@ -50,6 +50,18 @@ PEP for migration):
   is why a cache hit must NOT be re-visited (PEP-056 Wave 2): `parseExpression`
   strips positions, making the reparsed node synthetic, and the visitor skips
   macro expansion on synthetic nodes by design.
+- `contracts/src/prover/refinement-index.ts` — `parsePredicateTemplate`
+  parses the predicate of a refined type's `@refinement` JSDoc tag with
+  `ts.createSourceFile` (not `ctx.parseExpression`: the index is built per
+  `ts.Program`, outside any `MacroContext`). The predicate lives in a
+  comment, so the checker hands it over only as text
+  (`ts.getTextOfJSDocComment`); there is no AST to receive and keep. It is
+  user-written source, not generated code, so this is the quasi-quote case
+  rather than string codegen. The one rewrite before parsing, `${N}` → a
+  placeholder identifier for the type parameter, works on the scanner's
+  tokens, not a regex; after parsing, `$` and the placeholders are
+  substituted on the syntax tree. A predicate that is not a single
+  expression is reported and gives no facts. Not a migration target.
 
 The original `builtinDerivations` + `convertToCompanionAssignment` legacy exception
 was removed in 2026-05 after they were confirmed to be dead code (orphaned by
@@ -128,7 +140,10 @@ expanded, which a consumer transformed first never saw. Same-file
 the call), replacing the process-wide `standaloneExtensionRegistry`.
 `@typesugar/effect`'s `@layer` index (`service-layer-index.ts`) is the same
 shape: `resolveLayer` reads each `@layer` decorator from its declaration and
-matches services by the declaration their names resolve to. Use it only when
+matches services by the declaration their names resolve to. So are refinement
+facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
+refined type's `@refinement`/`@widens`/`@decidable` tags from the alias a
+parameter's type resolves to, built-ins included. Use it only when
 everything the derivation reads is written by the user, not by a macro.
 
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of

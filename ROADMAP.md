@@ -298,7 +298,7 @@ Practical features that make the type system feel magical.
 
 **Difficulty: 3 · Impact: 4**
 
-Wiring `@typesugar/validate` to `@typesugar/type-system` refined types (recognize `Refined<Base, Brand>`, look up `REFINEMENT_PREDICATES`, emit `.is()`/`.refine()` checks, compose with `@typesugar/contracts`) is the foundation of **[PEP-045](peps/PEP-045-taint-tracking.md)** (taint tracking as a security product) and tracked there. Today `generateValidationChecks` still sees `Refined<number, Positive>` as plain `number`.
+Wiring `@typesugar/validate` to `@typesugar/type-system` refined types (recognize `Refined<Base, Brand>`, read the predicate from the refined type's declaration (`@refinement`), emit `.is()`/`.refine()` checks, compose with `@typesugar/contracts`) is the foundation of **[PEP-045](peps/PEP-045-taint-tracking.md)** (taint tracking as a security product) and tracked there. Today `generateValidationChecks` still sees `Refined<number, Positive>` as plain `number`.
 
 **Where:** `packages/validate/`, `packages/type-system/`
 
