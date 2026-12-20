@@ -307,3 +307,5 @@ export {
   type FileTimings,
   type AggregatedStats,
 } from "./profiling.js";
+
+export { sharedAcrossBuilds } from "./shared-state.js";

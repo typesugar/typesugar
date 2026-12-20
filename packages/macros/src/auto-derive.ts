@@ -73,6 +73,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, appliedDeriveTagNames } from "@typesugar/core";
+import { sharedAcrossBuilds } from "@typesugar/core";
 import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
@@ -202,7 +203,35 @@ export interface GenericDerivation {
 // Derivation Registry
 // ============================================================================
 
-const genericDerivations = new Map<string, GenericDerivation>();
+/**
+ * The derivation strategies and the state they read, ONE store shared by the
+ * CJS and ESM builds of this package (F20): a `./macros` entry runs in the
+ * CJS copy, the transformer in the ESM copy, and a strategy registered by one
+ * copy may be called by the other, so each must see the same state. One key
+ * for both, because a strategy reads the state through its own copy's
+ * closure: the table and the state only work as a pair (review of #124).
+ *
+ * - `strategies`: typeclass name -> GenericDerivation.
+ * - `mirrorTypes`: the field and variant types behind each Generic mirror.
+ * - `scopeDependence`: incremented whenever a derivation's code depends on the
+ *   requesting file's SCOPE (an instance resolved from scope or an import
+ *   injected). Scope-dependent output is never written to the disk cache,
+ *   whose key is structural only.
+ * - `structureDependence`: incremented when the output depends on more than
+ *   the top-level field type text in the disk-cache key (a nested type's
+ *   structure, an alias's target). Such output is not written to the disk
+ *   cache.
+ * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
+ *   index names.
+ */
+const derivationStore = sharedAcrossBuilds("derivations@1", () => ({
+  strategies: new Map<string, GenericDerivation>(),
+  mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
+  scopeDependence: 0,
+  structureDependence: 0,
+  lambdaDepth: 0,
+}));
+const genericDerivations = derivationStore.strategies;
 
 /**
  * Register a Generic derivation strategy for a typeclass.
@@ -216,6 +245,33 @@ export function registerGenericDerivation(
 ): void {
   genericDerivations.set(typeclassName, strategy);
 }
+
+/**
+ * Register one of this module's own strategies, unless a copy of this module
+ * already did. The registry is shared by the CJS and ESM builds (F20); so is
+ * the state the strategies read (`deriveState`), so either copy's strategy
+ * works from either copy, and keeping the first one only keeps the table
+ * stable while the second copy loads. `registerGenericDerivation` stays
+ * last-writer for a package overriding a strategy on purpose.
+ */
+function registerBuiltinDerivation(typeclassName: string, strategy: GenericDerivation): void {
+  if (genericDerivations.has(typeclassName)) return;
+  genericDerivations.set(typeclassName, strategy);
+  ownBuiltins.add(strategy);
+}
+
+/**
+ * The built-in strategies THIS copy registered. Only their output goes
+ * through the disk cache: its key names the typeclass and the type, not the
+ * strategy, so output from a strategy a package registered (or another
+ * version's built-in) would outlive an upgrade or removal of that package.
+ * Per copy on purpose (review of #124). The cost: only the copy that loaded
+ * first owns the built-ins, so when the OTHER copy derives (a `./macros`
+ * entry calling into derivation through the CJS build, or a host that
+ * require()s this package before the ESM transformer imports it) its
+ * derivations skip the disk cache. Speed only; the output is the same.
+ */
+const ownBuiltins = new WeakSet<GenericDerivation>();
 
 /**
  * Get the Generic derivation strategy for a typeclass.
@@ -303,23 +359,11 @@ interface MirrorTypes {
   self: ts.Type;
 }
 
-const mirrorTypes = new WeakMap<GenericMeta, MirrorTypes>();
-
 /**
- * Set while a derivation's code is generated; incremented whenever that code
- * depends on the requesting file's SCOPE (an instance resolved from scope or
- * an import injected). Scope-dependent output is never written to the disk
- * cache, whose key is structural only.
+ * The state the derivation strategies read (see `derivationStore`).
  */
-let scopeDependence = 0;
-
-/**
- * Incremented when a derivation's output depends on more than the top-level
- * field type text in the disk-cache key: a nested type's structure, an
- * alias's target (field-wise Clone). Such output is not written to the disk
- * cache.
- */
-let structureDependence = 0;
+const deriveState = derivationStore;
+const mirrorTypes = deriveState.mirrorTypes;
 
 // ============================================================================
 // Compile-Time Derivation (used by summon macro)
@@ -663,7 +707,7 @@ function deriveViaGeneric(
 
   // L2: disk cache keyed by structure PLUS the type's name and declaring
   // file (the generated code embeds the type name, e.g. `Point(...)`).
-  const diskCache = ctx.expansionCache;
+  const diskCache = ownBuiltins.has(strategy) ? ctx.expansionCache : undefined;
   const declFile = typeSymbol?.declarations?.[0]?.getSourceFile().fileName ?? "";
   const diskKey = diskCache
     ? diskCache.computeStructuralKey(
@@ -698,13 +742,13 @@ function deriveViaGeneric(
   }
 
   // Generate the derivation code
-  const before = scopeDependence;
-  const beforeStructure = structureDependence;
+  const before = deriveState.scopeDependence;
+  const beforeStructure = deriveState.structureDependence;
   let code: string | null;
   try {
     code = generateDerivationCode(strategy, ctx, typeName, meta);
   } catch (e) {
-    if (!(e instanceof DerivationRefused)) throw e;
+    if (!isDerivationRefused(e)) throw e;
     trace.push({
       step: "code-generation",
       target: `${typeclassName}<${typeName}>`,
@@ -713,10 +757,10 @@ function deriveViaGeneric(
     });
     return { expression: null, trace };
   }
-  const dependsOnScope = scopeDependence !== before;
+  const dependsOnScope = deriveState.scopeDependence !== before;
   // Output that depends on nested types' structure isn't determined by the
   // disk-cache key (top-level field type TEXT): in memory only.
-  const dependsOnStructure = structureDependence !== beforeStructure;
+  const dependsOnStructure = deriveState.structureDependence !== beforeStructure;
   if (!code) {
     trace.push({
       step: "code-generation",
@@ -755,6 +799,16 @@ export class DerivationRefused extends Error {
     super(reason);
     this.name = "DerivationRefused";
   }
+}
+
+/**
+ * Is `e` a {@link DerivationRefused} from ANY build of this package? The
+ * strategies are shared by the CJS and ESM builds (F20), so one build may
+ * catch the other's class, which `instanceof` doesn't recognise (review of
+ * #124). Matched by name, which both builds set.
+ */
+function isDerivationRefused(e: unknown): e is DerivationRefused {
+  return e instanceof Error && e.name === "DerivationRefused" && "reason" in e;
 }
 
 /**
@@ -1047,7 +1101,7 @@ function fieldInstanceRef(
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
       if (probe) return r.localName ?? r.exportName;
-      scopeDependence++;
+      deriveState.scopeDependence++;
       return printRef(buildInstanceReference(ctx, r));
     }
   } catch (e) {
@@ -1062,7 +1116,7 @@ function fieldInstanceRef(
   if (decl && name && IDENT_RE.test(name)) {
     const sameFile = decl.getSourceFile().fileName === ctx.sourceFile.fileName;
     if (sameFile || valueImportOf(ctx.sourceFile, name)) {
-      if (!probe) scopeDependence++;
+      if (!probe) deriveState.scopeDependence++;
       return `${name}.${tc}`;
     }
   }
@@ -1076,8 +1130,6 @@ function printRef(e: ts.Expression): string {
     .createPrinter()
     .printNode(ts.EmitHint.Expression, e, ts.createSourceFile("", "", ts.ScriptTarget.Latest));
 }
-
-let lambdaDepth = 0;
 
 /**
  * Equality expression for two field values `x`/`y` of type `t` — inlined
@@ -1110,8 +1162,8 @@ function eqExpr(
     const elem = elems.length === 1 ? elems[0] : undefined;
     // Inside the callback, TypeScript no longer narrows a nullable `y` by the
     // `!= null` guard around it.
-    const yi = `${nullable ? `${y}!` : y}[__i${lambdaDepth}]`;
-    const d = lambdaDepth++;
+    const yi = `${nullable ? `${y}!` : y}[__i${deriveState.lambdaDepth}]`;
+    const d = deriveState.lambdaDepth++;
     try {
       const e = elem
         ? eqExpr(ctx, elem, `__e${d}`, yi, probe)
@@ -1123,7 +1175,7 @@ function eqExpr(
           ? null
           : `(${x}.length === ${y}.length && ${x}.every((__e${d}, __i${d}) => ${e}))`;
     } finally {
-      lambdaDepth--;
+      deriveState.lambdaDepth--;
     }
   } else if (isPrimitiveLike(base)) {
     inner = `${x} === ${y}`;
@@ -1182,7 +1234,7 @@ function eqExprFromText(ft: string, x: string, y: string): string | null {
   const m =
     /^(?:readonly\s+)?(.+)\[\]$/.exec(stripped) ?? /^(?:Readonly)?Array<(.+)>$/.exec(stripped);
   if (m) {
-    const d = lambdaDepth++;
+    const d = deriveState.lambdaDepth++;
     try {
       const e = eqExprFromText(m[1].trim(), `__e${d}`, `${y}[__i${d}]`);
       if (e === null) return null;
@@ -1191,7 +1243,7 @@ function eqExprFromText(ft: string, x: string, y: string): string | null {
         ? inner
         : `(${x} === ${y} || (${x} != null && ${y} != null && ${inner}))`;
     } finally {
-      lambdaDepth--;
+      deriveState.lambdaDepth--;
     }
   }
   return null;
@@ -1312,7 +1364,7 @@ export function makePrimitiveChecker(
 }
 
 // Show derivation via Generic
-registerGenericDerivation("Show", {
+registerBuiltinDerivation("Show", {
   typeclassName: "Show",
   fieldTypeclass: "Show",
 
@@ -1344,7 +1396,7 @@ registerGenericDerivation("Show", {
 });
 
 // Eq derivation via Generic
-registerGenericDerivation("Eq", {
+registerBuiltinDerivation("Eq", {
   typeclassName: "Eq",
   fieldTypeclass: "Eq",
 
@@ -1408,7 +1460,7 @@ registerGenericDerivation("Eq", {
 });
 
 // Ord derivation via Generic (lexicographic)
-registerGenericDerivation("Ord", {
+registerBuiltinDerivation("Ord", {
   typeclassName: "Ord",
   fieldTypeclass: "Ord",
 
@@ -1454,7 +1506,7 @@ registerGenericDerivation("Ord", {
 });
 
 // Hash derivation via Generic
-registerGenericDerivation("Hash", {
+registerBuiltinDerivation("Hash", {
   typeclassName: "Hash",
   fieldTypeclass: "Hash",
 
@@ -2164,7 +2216,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
           : `...(${acc} && { ${objKey(name)}: ${c} })`
       );
     });
-    if (parts.length > 1) structureDependence++;
+    if (parts.length > 1) deriveState.structureDependence++;
     return `({ clone: (a: ${typeName}): ${typeName} => ({ ${parts.join(", ")} }) })`;
   }
 
@@ -2202,11 +2254,12 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
     g.helpers.length > 0
       ? `(() => { ${g.helpers.map((h) => `const ${h.name} = ${h.fn};`).join(" ")} return { clone: ${member} }; })()`
       : `({ clone: ${member} })`;
-  if (code !== `({ clone: (a: ${typeName}): ${typeName} => ({ ...a }) })`) structureDependence++;
+  if (code !== `({ clone: (a: ${typeName}): ${typeName} => ({ ...a }) })`)
+    deriveState.structureDependence++;
   return code;
 }
 
-registerGenericDerivation("Clone", {
+registerBuiltinDerivation("Clone", {
   typeclassName: "Clone",
   fieldTypeclass: null,
 
@@ -2224,7 +2277,7 @@ registerGenericDerivation("Clone", {
 });
 
 // Debug derivation via Generic
-registerGenericDerivation("Debug", {
+registerBuiltinDerivation("Debug", {
   typeclassName: "Debug",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2248,7 +2301,7 @@ registerGenericDerivation("Debug", {
 });
 
 // Default derivation via Generic
-registerGenericDerivation("Default", {
+registerBuiltinDerivation("Default", {
   typeclassName: "Default",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2274,7 +2327,7 @@ registerGenericDerivation("Default", {
 });
 
 // Json derivation via Generic
-registerGenericDerivation("Json", {
+registerBuiltinDerivation("Json", {
   typeclassName: "Json",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2316,7 +2369,7 @@ registerGenericDerivation("Json", {
 });
 
 // TypeGuard derivation via Generic
-registerGenericDerivation("TypeGuard", {
+registerBuiltinDerivation("TypeGuard", {
   typeclassName: "TypeGuard",
   fieldTypeclass: null,
   hasFieldInstance: () => true,
@@ -2341,7 +2394,7 @@ registerGenericDerivation("TypeGuard", {
 });
 
 // Semigroup derivation via Generic
-registerGenericDerivation("Semigroup", {
+registerBuiltinDerivation("Semigroup", {
   typeclassName: "Semigroup",
   fieldTypeclass: "Semigroup",
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
@@ -2365,7 +2418,7 @@ registerGenericDerivation("Semigroup", {
 });
 
 // Monoid derivation via Generic
-registerGenericDerivation("Monoid", {
+registerBuiltinDerivation("Monoid", {
   typeclassName: "Monoid",
   fieldTypeclass: "Monoid",
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
@@ -2475,12 +2528,12 @@ function showFieldExpr(fieldType: string | undefined, accessor: string): string 
   const arr =
     /^(?:readonly\s+)?(.+)\[\]$/.exec(stripped) ?? /^(?:Readonly)?Array<(.+)>$/.exec(stripped);
   if (arr) {
-    const d = lambdaDepth++;
+    const d = deriveState.lambdaDepth++;
     try {
       const el = showFieldExpr(arr[1].trim(), `__e${d}`);
       inner = el === null ? null : `"[" + ${accessor}.map((__e${d}) => ${el}).join(", ") + "]"`;
     } finally {
-      lambdaDepth--;
+      deriveState.lambdaDepth--;
     }
   } else {
     const fn = primitiveShowExpr(stripped);
