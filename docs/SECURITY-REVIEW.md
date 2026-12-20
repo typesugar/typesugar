@@ -257,7 +257,7 @@ diagnostics, a time budget), and enforce it outside the macro's own realm
 
 > **Status (2026-06-21):** Open; tracked in
 > [#17](https://github.com/typesugar/typesugar/issues/17). No static validation of
-> macro output yet. Partial detection shipped: `typesugar build --strict` and
+> macro output yet. Partial detection shipped: `typesugar build --check=expanded` and
 > `typesugar expand` typecheck/surface expanded output, catching accidental
 > breakage and enabling human audit — but not blocking malicious injected
 > patterns.

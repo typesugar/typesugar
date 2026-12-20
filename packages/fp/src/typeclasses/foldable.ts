@@ -36,14 +36,14 @@ export interface Foldable<F> {
 export function foldMap<F>(
   F: Foldable<F>
 ): <M>(M: Monoid<M>) => <A>(fa: Kind<F, A>, f: (a: A) => M) => M {
-  return (M) => (fa, f) => F.foldLeft(fa, M.empty, (acc, a) => M.combine(acc, f(a)));
+  return (M) => (fa, f) => F.foldLeft(fa, M.empty(), (acc, a) => M.combine(acc, f(a)));
 }
 
 /**
  * Combine all elements using a monoid
  */
 export function fold<F>(F: Foldable<F>): <A>(M: Monoid<A>) => (fa: Kind<F, A>) => A {
-  return (M) => (fa) => F.foldLeft(fa, M.empty, M.combine);
+  return (M) => (fa) => F.foldLeft(fa, M.empty(), (x, y) => M.combine(x, y));
 }
 
 /**

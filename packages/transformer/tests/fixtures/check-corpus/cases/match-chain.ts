@@ -12,7 +12,7 @@ export function label(s: Shape): string {
   return match(s)
     .case({ kind: "circle", r }).then(r./*!TS2339*/toUpperCase())
     .case({ kind: "rect", w, h }).then(`${w}x${h}`)
-    .case({ kind: "tri", b, h }).then(`tri ${b}`);
+    .case({ kind: "tri", b, /*!TS6133*/h }).then(`tri ${b}`);
 }
 
 export function area(s: Shape): number {

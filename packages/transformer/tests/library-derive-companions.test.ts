@@ -248,10 +248,12 @@ describe.skipIf(!hasBuild)("a library's @derive companions, from its .d.ts", () 
         const dts = fs.existsSync(path.join(library(), "dist/point.d.ts"))
           ? read(library(), "dist/point.d.ts")
           : read(library(), "dist/index.d.ts");
-        expect(dts).toContain("/** @impl Eq<Point> */");
-        expect(dts).toContain("/** @impl Ord<Point> */");
-        expect(dts).toContain("/** @impl Eq<Money> */");
-        expect(dts).toMatch(/@impl Destructure<typeof Point, Point, \[number, number\]>/);
+        expect(dts).toContain('/** @impl import("typesugar").Eq<Point> */');
+        expect(dts).toContain('/** @impl import("typesugar").Ord<Point> */');
+        expect(dts).toContain('/** @impl import("typesugar").Eq<Money> */');
+        expect(dts).toMatch(
+          /@impl import\("@typesugar\/std"\)\.Destructure<typeof Point, Point, \[number, number\]>/
+        );
       });
 
       it(

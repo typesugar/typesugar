@@ -42,8 +42,8 @@ export function foldableLaws<F, A, M>(
         "foldLeft and foldRight should produce the same result for commutative operations",
       check: (fa: Kind<F, A>): boolean => {
         // For a commutative monoid, foldLeft and foldRight should agree
-        const left = Fld.foldLeft(fa, Monoid.empty, (acc, a) => Monoid.combine(acc, toM(a)));
-        const right = Fld.foldRight(fa, Monoid.empty, (a, acc) => Monoid.combine(toM(a), acc));
+        const left = Fld.foldLeft(fa, Monoid.empty(), (acc, a) => Monoid.combine(acc, toM(a)));
+        const right = Fld.foldRight(fa, Monoid.empty(), (a, acc) => Monoid.combine(toM(a), acc));
         return EqM.equals(left, right);
       },
     },
@@ -54,11 +54,13 @@ export function foldableLaws<F, A, M>(
         "foldMap should be derivable from foldRight: foldMap(fa, f) === foldRight(fa, empty, (a, acc) => combine(f(a), acc))",
       check: (fa: Kind<F, A>): boolean => {
         // foldMap implemented via foldRight
-        const viaFoldRight = Fld.foldRight(fa, Monoid.empty, (a, acc) =>
+        const viaFoldRight = Fld.foldRight(fa, Monoid.empty(), (a, acc) =>
           Monoid.combine(toM(a), acc)
         );
         // foldMap implemented via foldLeft (should be same for commutative monoids)
-        const viaFoldLeft = Fld.foldLeft(fa, Monoid.empty, (acc, a) => Monoid.combine(acc, toM(a)));
+        const viaFoldLeft = Fld.foldLeft(fa, Monoid.empty(), (acc, a) =>
+          Monoid.combine(acc, toM(a))
+        );
         return EqM.equals(viaFoldRight, viaFoldLeft);
       },
     },

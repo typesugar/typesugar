@@ -236,7 +236,7 @@ const describe = (id: number) =>
   yield: `${user.name} is ${age}`;
 ```
 
-The editor reports it too. The expansion is checked only where the code as written has bound names (the comprehensions, fluent `match()` chains, `match:` switches and `ensures:` blocks of the file, and `@impl` instances), and only what lies inside them is reported. An error in code the macro generated is reported at the nearest code of yours around it; one in a statement the macro generated whole, with no line of yours to point at, is left out. `typesugar check --strict` checks the whole expansion and reports those too, in the expanded code.
+The editor reports it too. The expansion is checked only where the code as written has bound names (the comprehensions, fluent `match()` chains, `match:` switches and `ensures:` blocks of the file, and `@impl` instances), and only what lies inside them is reported. An error in code the macro generated is reported at the nearest code of yours around it; one in a statement the macro generated whole, with no line of yours to point at, is left out. `typesugar check --check=expanded` checks the whole expansion and reports those too, at the comprehension.
 
 A bound name that is also the name of an outer declaration (a DOM global such as `name` or `top`, or a variable of yours) is checked as that declaration before expansion. The errors that come from its type there are hidden too, on the name itself or a member/call chain that starts at it (`name.trim()`).
 
@@ -484,6 +484,7 @@ Declare an `@impl FlatMap<Type>` instance for custom monadic types:
 
 ```typescript
 import "@typesugar/std/syntax/do";
+import type { FlatMap } from "@typesugar/std";
 
 class Task<T> {
   constructor(public readonly run: () => Promise<T>) {}
@@ -516,7 +517,7 @@ yield: {
 
 The instance can also be a non-exported local const — it's then in scope for that file only. To share it, export it and have consumers import the module (a side-effect import works: `import "./task-instances"`).
 
-The instance is of std's `FlatMap` (import it with `import type { FlatMap } from "@typesugar/std"` to type the instance). An instance of a different typeclass that is also called `FlatMap`, such as one declared in your own module, does not serve do-notation. A tag whose `FlatMap` is not in scope is still matched by name for now.
+The instance is of std's `FlatMap`: import it (`import type { FlatMap } from "@typesugar/std"`) where the instance is declared, because the tag means the `FlatMap` in scope there. A tag whose `FlatMap` is not in scope is reported and the value is not an instance, and an instance of a different typeclass that is also called `FlatMap`, such as one declared in your own module, does not serve do-notation.
 
 The `@impl` type name is matched by brand: for a comprehension over `Task<T>`, the resolver accepts `@impl FlatMap<Task>`, the HKT-tag spelling `@impl FlatMap<TaskF>`, or a phantom-tag type annotation `FlatMap<_TaskTag>`.
 

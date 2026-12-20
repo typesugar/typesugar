@@ -21,7 +21,7 @@ import { transformAndRun } from "./match-exec-helpers.js";
 /** A `Destructure` instance that only carries a descriptor, as a library ships them. */
 const inst = (ctor: string, input: string, descriptor: string) => `
 /**
- * @impl Destructure<typeof ${ctor}, ${input}, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof ${ctor}, ${input}, unknown>
  * @destructure ${descriptor}
  */
 const destructure${ctor} = { extract: (v: ${input}): unknown => v };`;
@@ -114,11 +114,11 @@ const FLUENT_OUTPUT: Record<string, string> = {
 
 const SWITCH_OUTPUT: Record<string, string> = {
   fpOption:
-    "export function g(x: Option<number>): unknown {\n    switch (true) {\n        case x != null: {\n            const v = x;\n            return 1;\n        }\n        case x == null: return 2;\n    }\n}",
+    "export function g(x: Option<number>): unknown {\n    switch (true) {\n        case x != null: {\n            const v = x;\n            return 1;\n        }\n        default: return 2;\n    }\n}",
   fpEither:
-    'export function g(x: Either<string, number>): unknown {\n    switch (true) {\n        case "left" in x: {\n            const l = x.left;\n            return 1;\n        }\n        case "right" in x: {\n            const r = x.right;\n            return 2;\n        }\n    }\n}',
+    'export function g(x: Either<string, number>): unknown {\n    switch (true) {\n        case "left" in x: {\n            const l = x.left;\n            return 1;\n        }\n        default: {\n            const r = x.right;\n            return 2;\n        }\n    }\n}',
   fpList:
-    "export function g(x: List<number>): unknown {\n    switch (true) {\n        case x != null: {\n            const h = x.head;\n            const t = x.tail;\n            return 1;\n        }\n        case x == null: return 2;\n    }\n}",
+    "export function g(x: List<number>): unknown {\n    switch (true) {\n        case x != null: {\n            const h = x.head;\n            const t = x.tail;\n            return 1;\n        }\n        default: return 2;\n    }\n}",
   result:
     "export function g(x: Result<number, string>): unknown {\n    switch (x.ok) {\n        case true: {\n            const v = x.value;\n            return 1;\n        }\n        case false: {\n            const e = x.error;\n            return 2;\n        }\n    }\n}",
   taggedOption:

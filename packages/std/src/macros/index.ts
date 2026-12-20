@@ -83,6 +83,7 @@ const STD_SYNTAX_TYPECLASSES: ReadonlyArray<{ path: string; typeclass: string; h
     { path: "fractional", typeclass: "Fractional", hasOps: true },
     { path: "clone", typeclass: "Clone", hasOps: false },
     { path: "debug", typeclass: "Debug", hasOps: false },
+    { path: "show", typeclass: "Show", hasOps: false },
     { path: "default", typeclass: "Default", hasOps: false },
     { path: "json", typeclass: "Json", hasOps: false },
     { path: "type-guard", typeclass: "TypeGuard", hasOps: false },

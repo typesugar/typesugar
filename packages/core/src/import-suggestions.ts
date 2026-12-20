@@ -173,7 +173,7 @@ const defaultExports: ExportedSymbol[] = [
   },
   {
     name: "Show",
-    module: "@typesugar/fp",
+    module: "@typesugar/std",
     kind: "typeclass",
     isReexport: false,
     description: "String representation",

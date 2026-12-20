@@ -81,7 +81,7 @@ export const Nil: Nil = null;
 /**
  * `Cons(head, tail)` in a pattern: matches a non-empty List.
  *
- * @impl Destructure<typeof Cons, List<unknown>, [unknown, List<unknown>]>
+ * @impl import("@typesugar/std").Destructure<typeof Cons, List<unknown>, [unknown, List<unknown>]>
  * @destructure not-null -> head, tail
  */
 export const destructureCons = {
@@ -91,7 +91,7 @@ export const destructureCons = {
 /**
  * `Nil` in a pattern: matches the empty List (`null`).
  *
- * @impl Destructure<typeof Nil, List<unknown>, []>
+ * @impl import("@typesugar/std").Destructure<typeof Nil, List<unknown>, []>
  * @destructure null
  */
 export const destructureNil = {
@@ -732,7 +732,7 @@ export function getSemigroup<A>(): Semigroup<List<A>> {
 export function getMonoid<A>(): Monoid<List<A>> {
   return {
     ...getSemigroup<A>(),
-    empty: Nil,
+    empty: () => Nil,
   };
 }
 

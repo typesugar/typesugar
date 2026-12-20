@@ -116,6 +116,9 @@ export {
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
   registerProgramHost,
+  resolveModuleInProgram,
+  unresolvedImportRef,
+  packageNameOfSpecifier,
   sameTypeclassDeclaration,
   type PackageJsonHost,
   type TypeclassRef,
@@ -213,6 +216,8 @@ export {
   deriveTagNames,
   parseDeriveList,
   opaqueTypesAsUnderlying,
+  opaqueTypesAsUnderlyingServed,
+  type ServedText,
   type JsValueContext,
 } from "./ast-utils.js";
 export {

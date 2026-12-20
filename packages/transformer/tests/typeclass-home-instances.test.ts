@@ -78,11 +78,11 @@ export const e = summon<Eq<symbol>>();
   });
 });
 
-describe("a typeclass whose package exports its instances in a namespace (fp's Show)", () => {
-  // `typesugar`'s `Show` is @typesugar/fp's, and fp's root exports its
-  // instances only inside `export * as TC from "./typeclasses"`
-  // (`TC.showNumber`), which the home-package scan didn't enter: TS9001.
-  it("summon and implicit() resolve Show<number> through the namespace", async () => {
+describe("Show from typesugar is std's (PEP-060 item 13, wave 3)", () => {
+  // `typesugar`'s `Show` was @typesugar/fp's, whose root exports its
+  // instances only inside `export * as TC` (`TC.showNumber`). fp now
+  // re-exports std's `Show`, so its instances come from std's root.
+  it("summon and implicit() resolve Show<number> from @typesugar/std", async () => {
     const r = transform(`import { summon, implicit } from "typesugar";
 import type { Show } from "typesugar";
 function print<A>(value: A, S: Show<A> = implicit()): string { return S.show(value); }
@@ -91,9 +91,9 @@ export const b = print("hi");
 export const c = print(true);
 `);
     expect(errors(r)).toEqual([]);
-    expect(r.code).toMatch(/import \{[^}]*\bTC\b[^}]*\} from "@typesugar\/fp"/);
-    const fp = await import("@typesugar/fp");
-    expect(evaluate(r.code, {}, fp as Record<string, unknown>)).toMatchObject({
+    expect(r.code).toMatch(/import \{[^}]*\bshowNumber\b[^}]*\} from "@typesugar\/std"/);
+    const std = await import("@typesugar/std");
+    expect(evaluate(r.code, std as Record<string, unknown>)).toMatchObject({
       a: "42",
       b: '"hi"',
       c: "true",

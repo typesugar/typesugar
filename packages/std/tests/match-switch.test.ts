@@ -470,7 +470,9 @@ export function show(o: Option<number>): string {
     expect(r.code).toMatch(
       /switch \(true\) \{\s*case o != null: \{\s*const v = o as unknown as number;/
     );
-    expect(r.code).toMatch(/case o == null:\s*return "none";/);
+    // The last case covers what is left, so it is the default: TypeScript
+    // sees that no value leaves the switch (PEP-060 item 3, TS2366).
+    expect(r.code).toMatch(/default:\s*return "none";/);
   });
 
   it("mixes case null with object patterns (switch(true), null-safe tests)", () => {
@@ -949,10 +951,10 @@ export function f(u: U): string {
     const R = `class Ok<T, E> { constructor(readonly value: T) {} }
 class Err<T, E> { constructor(readonly error: E) {} }
 type Result<T, E> = Ok<T, E> | Err<T, E>;
-/** @impl Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Ok, Result<unknown, unknown>, unknown>
  *  @destructure has value -> value */
 const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
-/** @impl Destructure<typeof Err, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Err, Result<unknown, unknown>, unknown>
  *  @destructure has error -> error */
 const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
 export const err = (e: unknown) => new Err(e);
@@ -1377,5 +1379,121 @@ export function f(t: T): string {
     expect(f({ kind: "a", inner: { tag: "x", n: 9 } })).toBe("big x");
     expect(f({ kind: "a", inner: { tag: "x", n: 1 } })).toBe("a");
     expect(f({ kind: "a", inner: { tag: "y", n: 9 } })).toBe("a");
+  });
+});
+
+// PEP-060 item 3: the expanded program is what gets type-checked, so a
+// `match: switch` whose cases cover the type must not leave TypeScript a way
+// out of the switch (TS2366 "lacks ending return statement" on a function
+// that returns from every arm; neverthrow case study).
+describe("match: switch — the output type-checks when the cases cover the type", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const RESULT = `import "@typesugar/std/syntax/match";
+class Ok<T, E> { constructor(readonly value: T) {} }
+class Err<T, E> { constructor(readonly error: E) {} }
+type Result<T, E> = Ok<T, E> | Err<T, E>;
+/** @impl import("@typesugar/std").Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+ *  @destructure has value -> value */
+const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
+/** @impl import("@typesugar/std").Destructure<typeof Err, Result<unknown, unknown>, unknown>
+ *  @destructure has error -> error */
+const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
+type ParseError = { kind: "parse" } | { kind: "range"; value: number };
+`;
+  /**
+   * Expand `code`, then type-check the expanded text under `strict` (the
+   * transformer's `strictOutput` check is deliberately lax, and TS2366 needs
+   * strict null checks).
+   */
+  const strict = (code: string, name: string) => {
+    const fileName = path.resolve(here, `__match_switch_${name}.ts`);
+    const options: ts.CompilerOptions = {
+      strict: true,
+      noEmit: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      types: [],
+    };
+    const out = transformCode(RESULT + code, { fileName, compilerOptions: options });
+    const expanded = out.code as string;
+    const host = ts.createCompilerHost(options);
+    const getSourceFile = host.getSourceFile.bind(host);
+    host.getSourceFile = (f, lang, ...rest) =>
+      f === fileName ? ts.createSourceFile(f, expanded, lang) : getSourceFile(f, lang, ...rest);
+    const program = ts.createProgram([fileName], options, host);
+    const messages = [
+      ...(out.diagnostics ?? []).map((d: { message?: string }) => String(d.message)),
+      ...ts
+        .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
+        .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`),
+    ];
+    return { code: expanded, messages };
+  };
+
+  it("a guarded arm, then arms that cover: the last binding arm is the default", () => {
+    const { code, messages } = strict(
+      `
+export function describe(r: Result<{ id: number }, ParseError>): string {
+  match: switch (r) {
+    case Ok(u) && u.id >= 100:
+      return "big " + u.id;
+    case Ok(u):
+      return "user " + u.id;
+    case Err(e):
+      return "error " + e.kind;
+  }
+}
+`,
+      "bind"
+    );
+    expect(messages).toEqual([]);
+    expect(code).toMatch(/default: \{\s*const e = r\.error;/);
+  });
+
+  it("a last case that binds nothing is the default, whatever the earlier tests narrow", () => {
+    const { code, messages } = strict(
+      `
+type T = { kind: "a"; n: number } | { kind: "b" } | null;
+export function f(t: T): string {
+  match: switch (t) {
+    case { kind: "a", n } && n > 5:
+      return "big";
+    case { kind: "a" }:
+      return "a";
+    case { kind: "b" }:
+      return "b";
+    case null:
+      return "none";
+  }
+}
+`,
+      "nobind"
+    );
+    expect(messages).toEqual([]);
+    expect(code).toMatch(/default: return "none";/);
+  });
+
+  it("nested extractors before a binding arm: the last arm keeps its test", () => {
+    // `"value" in r && "value" in r.value` failing doesn't narrow `r`, so
+    // `r.error` in a default wouldn't type-check: the case stays a case, and
+    // TypeScript still sees a way out of the switch (a known gap, PEP-060).
+    const { code, messages } = strict(
+      `
+export function nested(r: Result<Result<number, string>, string>): string {
+  match: switch (r) {
+    case Ok(Ok(v)):
+      return "ok " + v;
+    case Ok(Err(e)):
+      return "inner " + e;
+    case Err(e):
+      return "outer " + e;
+  }
+}
+`,
+      "nested"
+    );
+    expect(code).not.toMatch(/default:/);
+    expect(messages).toEqual([expect.stringMatching(/^TS2366/)]);
   });
 });

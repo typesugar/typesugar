@@ -242,6 +242,12 @@ type EitherSemigroupK<E> = {
 // ============================================================================
 // Option Instances (Zero-Cost: Option<A> = A | null)
 // ============================================================================
+//
+// An `@impl` tag's typeclass is the type its name resolves to here (PEP-060
+// item 13), in source and in the emitted `.d.ts`. Declaration emit keeps an
+// import only if a declaration uses it, so a typeclass whose instances are
+// typed by local aliases (`OptionTraverse`) is named by module in the tag:
+// `@impl import("./typeclasses/traverse.js").Traverse<OptionF>`.
 
 /**
  * Functor instance for Option
@@ -284,7 +290,7 @@ export const optionFoldable: OptionFoldable = {
 /**
  * Traverse instance for Option
  */
-/** @impl Traverse<OptionF> */
+/** @impl import("./typeclasses/traverse.js").Traverse<OptionF> */
 export const optionTraverse: OptionTraverse = {
   ...optionFunctor,
   ...optionFoldable,
@@ -300,14 +306,14 @@ export const optionTraverse: OptionTraverse = {
 /**
  * SemigroupK instance for Option (first Some wins)
  */
-/** @impl SemigroupK<OptionF> */
+/** @impl import("./typeclasses/alternative.js").SemigroupK<OptionF> */
 export const optionSemigroupK: OptionSemigroupK = {
   combineK: <A>(x: Option<A>, y: Option<A>): Option<A> => ((x as any) !== null ? x : y),
 };
 /**
  * MonoidK instance for Option
  */
-/** @impl MonoidK<OptionF> */
+/** @impl import("./typeclasses/alternative.js").MonoidK<OptionF> */
 export const optionMonoidK: OptionMonoidK = {
   ...optionSemigroupK,
   emptyK: <A>(): Option<A> => null as any,
@@ -315,7 +321,7 @@ export const optionMonoidK: OptionMonoidK = {
 /**
  * Alternative instance for Option
  */
-/** @impl Alternative<OptionF> */
+/** @impl import("./typeclasses/alternative.js").Alternative<OptionF> */
 export const optionAlternative: OptionAlternative = {
   ...optionMonad,
   ...optionMonoidK,
@@ -353,7 +359,7 @@ export const arrayFoldable: ArrayFoldable = {
 /**
  * Traverse instance for Array
  */
-/** @impl Traverse<ArrayF> */
+/** @impl import("./typeclasses/traverse.js").Traverse<ArrayF> */
 export const arrayTraverse: ArrayTraverse = {
   ...arrayFunctor,
   ...arrayFoldable,
@@ -375,14 +381,14 @@ export const arrayTraverse: ArrayTraverse = {
 /**
  * SemigroupK instance for Array
  */
-/** @impl SemigroupK<ArrayF> */
+/** @impl import("./typeclasses/alternative.js").SemigroupK<ArrayF> */
 export const arraySemigroupK: ArraySemigroupK = {
   combineK: <A>(x: A[], y: A[]): A[] => [...x, ...y],
 };
 /**
  * MonoidK instance for Array
  */
-/** @impl MonoidK<ArrayF> */
+/** @impl import("./typeclasses/alternative.js").MonoidK<ArrayF> */
 export const arrayMonoidK: ArrayMonoidK = {
   ...arraySemigroupK,
   emptyK: <A>(): A[] => [],
@@ -390,7 +396,7 @@ export const arrayMonoidK: ArrayMonoidK = {
 /**
  * Alternative instance for Array
  */
-/** @impl Alternative<ArrayF> */
+/** @impl import("./typeclasses/alternative.js").Alternative<ArrayF> */
 export const arrayAlternative: ArrayAlternative = {
   ...arrayMonad,
   ...arrayMonoidK,
@@ -546,7 +552,7 @@ import { map as validatedMap, andThen as validatedFlatMap } from "./data/validat
  * Option<A> = A | null (zero-cost representation)
  */
 /**
- * @impl FlatMap<OptionF>
+ * @impl import("@typesugar/std").FlatMap<OptionF>
  * @do-methods bind=flatMap map=map orElse=orElse style=static receiver=flatMapOption
  * @do-instance-module @typesugar/fp
  */
@@ -584,7 +590,7 @@ export function flatMapEither<E>() {
  * type — the factory remains for callers who want `E` pinned in the types.
  */
 /**
- * @impl FlatMap<EitherF>
+ * @impl import("@typesugar/std").FlatMap<EitherF>
  * @do-methods bind=flatMap map=map orElse=orElse style=static receiver=flatMapEitherInstance
  * @do-instance-module @typesugar/fp
  */
@@ -598,7 +604,7 @@ export const flatMapEitherInstance = {
  * FlatMap instance for IO.
  */
 /**
- * @impl FlatMap<IOF>
+ * @impl import("@typesugar/std").FlatMap<IOF>
  * @do-methods bind=flatMap map=map style=static receiver=flatMapIO
  * @do-instance-module @typesugar/fp
  */
@@ -614,7 +620,7 @@ export const flatMapIO = {
  * FlatMap instance for List.
  */
 /**
- * @impl FlatMap<ListF>
+ * @impl import("@typesugar/std").FlatMap<ListF>
  * @do-methods bind=flatMap map=map style=static receiver=flatMapList
  * @do-instance-module @typesugar/fp
  */
