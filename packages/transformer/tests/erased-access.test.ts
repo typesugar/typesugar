@@ -562,13 +562,34 @@ export type Own = [Extract<1, 2>, NonNullable<1>];`,
     [
       "a logical operator over names a match pattern binds",
       `${MATCH}const or = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(n || xs[0])).case({ kind: "y" }).then(Box(1));
-const and = (s: S) => match(s).case({ kind: "x", n }).then(Box(n > 1 && n)).case({ kind: "y" }).then(Box(1));
 const nullish = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box(xs[1] ?? n)).case({ kind: "y" }).then(Box(1));
-const ok: [Box<number | string>, Box<number | false>, Box<number | string>] = [or({ kind: "y" }), and({ kind: "y" }), nullish({ kind: "y" })];
+const ok: [Box<number | string>, Box<number | string>] = [or({ kind: "y" }), nullish({ kind: "y" })];
 const bad1: Box<string> = or({ kind: "y" });
-const bad2: Box<string> = and({ kind: "y" });
-const bad3: Box<string> = nullish({ kind: "y" });`,
-      ["TS2322", "TS2322", "TS2322"],
+const bad2: Box<string> = nullish({ kind: "y" });`,
+      ["TS2322", "TS2322"],
+    ],
+    [
+      "a name that a test beside it narrows is unchecked, not wrong",
+      `import { match } from "@typesugar/std";
+type U = { name: string; boss?: { name: string } } | null;
+type S = { kind: "x"; n: number; s: string | null; u: U; v: string | { id: string } } | { kind: "y" };
+export const a = (s: S): Box<string> => match(s).case({ kind: "x", s }).then(Box(s !== null ? s : "none")).case({ kind: "y" }).then(Box(""));
+export const b = (s: S): Box<number> => match(s).case({ kind: "x", s, n }).then(Box(s ? s.length : n)).case({ kind: "y" }).then(Box(0));
+export const c = (s: S): Box<string | null> => match(s).case({ kind: "x", u }).then(Box(u && u.name)).case({ kind: "y" }).then(Box(null));
+export const d = (s: S): Box<{ id: string }> => match(s).case({ kind: "x", v }).then(Box({ id: typeof v === "object" ? v.id : v })).case({ kind: "y" }).then(Box({ id: "" }));
+export const e = (s: S): Box<number> => match(s).case({ kind: "x", n }).then(Box(n > 3 ? n : "small")).case({ kind: "y" }).then(Box(0));`,
+      // `n > 3` narrows nothing.
+      ["TS2322"],
+    ],
+    [
+      "a method or a function beside a name a macro binds keeps its own type",
+      `${MATCH}type Job = { n: number; run(): string };
+export const a = (s: S): Box<Job> => match(s).case({ kind: "x", n }).then(Box({ n, run() { return 1; } })).case({ kind: "y" }).then(Box({ n: 1, run: () => "" }));
+export const b = (s: S): Box<{ n: number; next: (x: number) => "lo" | "hi" }> => {
+  if (s.kind === "y") return Box({ n: 1, next: (x) => (x > 1 ? "hi" : "lo") });
+  return match(s).case({ kind: "x", n }).then(Box({ n, next: (x: number) => (x > n ? "hi" : "lo") }));
+};`,
+      ["TS2322"],
     ],
     [
       "a value whose type can't be written from its parts is unchecked, not wrong",

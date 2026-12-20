@@ -101,3 +101,31 @@ export const either = (m: Msg, low: boolean): Box<false | "lo"> =>
 export const point: Promise<Box<[number, "x" | "y"]>> = let: { u << getUser(1); } yield: Box([u.id, "x"]);
 export const pointWrong = (m: Msg): Box<[number, "x" | "y"]> =>
   match(/*!TS2322@expanded*/m).case({ t: "row", n }).then(Box([n, "z"])).case({ t: "none" }).then(Box([0, "x"]));
+
+// A literal in a spread, under a computed key, in an async function or in a
+// callback's result: nothing in the source's checker says it stays one.
+type Item = { id: number; state: "new" | "old" };
+export const added = (xs: Item[]): Promise<Box<Item[]>> => let: { u << getUser(1); } yield: Box([...xs, { id: u.id, state: "new" }]);
+export const aged = (xs: Item[]): Promise<Box<Item[]>> => let: {
+  u << getUser(1);
+} yield: Box(xs.map((x) => (x.id === u.id ? { ...x, state: "old" } : x)));
+export const keyed = (k: string): Promise<Box<Record<string, "new" | "old">>> => let: { u << getUser(1); } yield: Box({ [k + u.id]: "new" });
+export const later = (): Promise<{ load: () => Promise<Box<"new" | "old">> }> => let: {
+  u << getUser(1);
+} yield: ({ load: async () => Box(u.id > 1 ? "new" : "old") });
+export const methods = (): Promise<{ state(): Box<"new" | "old"> }> => let: { u << getUser(1); } yield: ({ state() { return Box(u.id > 1 ? "new" : "old"); } });
+export const states = (): Promise<Map<string, Box<"new" | "old">>> => let: { u << getUser(1); } yield: new Map([["a" + u.id, Box("new")]]);
+
+// And a literal that nothing wants: `size` takes a string, and gives one of two.
+const size = (s: string): "long" | "short" => (s.length > 3 ? "long" : "short");
+export const sized = (ys: string[]): Promise<"long" | "short"> => let: {
+  u << getUser(1);
+} yield: size(ys.reduce((a, y) => Box(a.value + y), Box("")).value + u.id);
+
+// The type a callback's parameter takes from its context.
+export function handler(m: Msg): Box<{ id: number; on: (x: number) => "lo" | "hi" }> {
+  match: switch (m) {
+    case { t: "row", n }: return Box({ id: n, on: (x) => (x > n ? "hi" : "lo") });
+    case { t: "none" }: return Box({ id: 0, on: (x) => (x.toFixed() ? "hi" : "lo") });
+  }
+}

@@ -35,6 +35,7 @@ import {
 } from "@typesugar/macros";
 
 import {
+  cloneNodeDeep,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -71,9 +72,21 @@ import {
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
-import { holdsLiteral, isTypedAsWritten, typeNodeOfExpanded } from "./expanded-type-node.js";
+import {
+  holdsLiteral,
+  isTypedAsWritten,
+  takesParameterTypes,
+  typeNodeOfExpanded,
+} from "./expanded-type-node.js";
 import { generatedScopesOf } from "./generated-scope.js";
-import { inferredArgument, shapesLiterals, wantedThroughMacros } from "./literal-context.js";
+import {
+  argumentOfResult,
+  NOTHING,
+  shapesLiterals,
+  wantedArgument,
+  wantedThroughMacros,
+  type Wanted,
+} from "./literal-context.js";
 import { tagMacroOutput } from "./origin-tags.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
@@ -2348,7 +2361,7 @@ export function tryEraseOpaqueConstructorCall(
       const expanded = types && constructedFromExpansion(ctx, node, visited, types);
       const erased = preserveSourceMap(visited, node);
       const out = expanded
-        ? assertErased(ctx.factory, erased, expanded)
+        ? assertErased(ctx.factory, erased, expanded.declared, expanded.context)
         : asserted(
             ctx,
             erased,
@@ -2431,16 +2444,15 @@ export function isTypedFromExpansion(e: ts.Expression): boolean {
  * `Option<typeof n>` for `Some(n)`, where a macro binds `n` (see
  * expanded-type-node.ts). Only for a constructor whose type argument is its
  * parameter's type (`Some<A>(value: A): Option<A>`). Undefined when the
- * source's own type is right, and when no other can be written: a value that
- * depends on a macro-bound name (`Some(n.map(f))`) is then `any`, as it is to
- * the source's checker.
+ * source's own type is right. `context` is what to check the argument against,
+ * where it has a callback whose parameters have no types of their own.
  */
 function constructedFromExpansion(
   ctx: MacroContextImpl,
   node: ts.CallExpression,
   visited: ts.Expression,
   types: ErasureTypes
-): ts.TypeNode | undefined {
+): { declared: ts.TypeNode; context?: ts.TypeNode } | undefined {
   const { declared } = types;
   if (node.typeArguments || !isProgramNode(node)) return undefined;
   if (!ts.isTypeReferenceNode(declared) && !ts.isImportTypeNode(declared)) return undefined;
@@ -2449,44 +2461,30 @@ function constructedFromExpansion(
     const [argument] = node.arguments;
     // Inside a macro the source's checker widens a literal that the code
     // around the macro wants as it is.
-    const beyond =
+    const beyond: Wanted =
       generatedScopesOf(ctx).current !== undefined && holdsLiteral(ctx, argument)
         ? wantedThroughMacros(ctx, node)
-        : [];
+        : NOTHING;
     if (isTypedAsWritten(ctx, argument) && !shapesLiterals(ctx, beyond)) return undefined;
-    const wanted = [...inferredArgument(ctx, node), ...beyond];
-    const checker = ctx.typeChecker;
-    const [signature] = checker.getTypeAtLocation(node.expression).getCallSignatures();
-    const parameter = signature?.parameters[0];
-    if (!parameter) return undefined;
-    const parameterType = checker.getTypeOfSymbol(parameter);
-    const returned = signature.getReturnType();
-    const index = (
-      returned.aliasTypeArguments ??
-      ((returned as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
-        ? checker.getTypeArguments(returned as ts.TypeReference)
-        : [])
-    ).indexOf(parameterType);
-    if (index < 0 || index >= declared.typeArguments.length) return undefined;
-    const value =
-      typeNodeOfExpanded(ctx, visited, argument, node, wanted) ??
-      // TypeScript's own type for it has `number` where the operator gives
-      // something else, which would be a false error: the value goes unchecked.
-      (hasRewrittenOperator(ctx, argument)
-        ? ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
-        : undefined);
-    if (!value) return undefined;
+    const index = argumentOfResult(ctx.typeChecker, node)?.index;
+    if (index === undefined || index >= declared.typeArguments.length) return undefined;
+    const wanted = wantedArgument(ctx, node, beyond);
+    const value = typeNodeOfExpanded(ctx, visited, argument, node, wanted);
     const args = declared.typeArguments.map((a, i) => (i === index ? value : a));
     const f = ctx.factory;
-    return ts.isTypeReferenceNode(declared)
-      ? f.createTypeReferenceNode(declared.typeName, args)
-      : f.createImportTypeNode(
-          declared.argument,
-          declared.attributes,
-          declared.qualifier,
-          args,
-          declared.isTypeOf
-        );
+    return {
+      declared: ts.isTypeReferenceNode(declared)
+        ? f.createTypeReferenceNode(declared.typeName, args)
+        : f.createImportTypeNode(
+            declared.argument,
+            declared.attributes,
+            declared.qualifier,
+            args,
+            declared.isTypeOf
+          ),
+      // `(x) => …` in it takes the type of `x` from what it is checked against.
+      context: takesParameterTypes(argument) ? cloneNodeDeep(value) : undefined,
+    };
   } catch (error) {
     warnUnasserted(ctx, node, "an erased constructor's argument", error);
     return undefined;

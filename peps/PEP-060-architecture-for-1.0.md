@@ -606,6 +606,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        and widens elsewhere, as TypeScript's inference does (`literal-context.ts`). Two things say
        what is wanted: the argument type A inferred for the call, and, where a macro stands between
        the call and its context, the contextual type of the whole macro expression.
+     - A type that only B's checker can tell is written `any`, never guessed: a guess is a false
+       error on valid code, in `build` as well as in `check` (see the limitation below).
      - An accessor on a macro-bound name that shadows an `@opaque` variable is erased with no
        assertion (`price?.value` is left, and reported as TS9227), so the check compares what the code really reads: in
        `match(line).case({ price }).then(price.value)`, with a `price: Box<number>` outside and a
@@ -653,6 +655,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      the pattern's `price` is a `Box` as well and the erasure is right. `generated-scope.ts` knows
      which names are bound; the rewrites need the types too, which only B has.
 
+     _To do before 1.0 (L): take an erased constructor's argument type from B._
+     `expanded-type-node.ts` writes the type from the expression's parts, because A doesn't know the
+     names a macro binds. B's checker does: it has the narrowed, contextual and generic types that
+     the transformer can't work out. The check can build B once with those types open, read each from
+     it and write them in before the final check. That closes the `any` gap below and removes most of
+     `expanded-type-node.ts` and `literal-context.ts`. Hosts that only emit JavaScript don't need it.
+
      _Known limitations._
      - TS9227 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
        give it. It looks at members the code names: a `Box` passed where a structural
@@ -674,14 +683,21 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
        has no type for it. The expanded check reports it (TS9227).
-     - A constructor argument whose type can't be written from its expansion is `any`, so it goes
-       unchecked: a method call on a macro-bound name (`Some(xs.map(f))`, `Some(d.getTime())`), a
-       call to a generic function with one (`Some(id(n))`, `Some(new Map([["a", n]]))`) or to a
-       function written in place, a generic extension call, and a function or a spread that holds a
-       rewritten operator. So `const x: Option<string> = match(e).case({ xs }).then(Some(xs.length))…`
-       is an error and `Some(xs.map(f))` there is not; W1's underlying view reported both, in the
-       default check too, because its `Option<A>` was plain `A | null`. Only B has the type of such
-       an expression.
+     - A constructor argument, or the part of one, whose type can't be written from its expansion is
+       `any`, so it goes unchecked. W1's check reported a wrong type there, in the default check too,
+       because its underlying view compared the bare expression. `Some(xs.length)` is still checked in
+       a `match` arm that binds `xs`; these are not:
+       - a method call on a macro-bound name (`Some(xs.map(f))`), and a call to a generic function
+         with one (`Some(id(n))`);
+       - a name that a test in the same argument may narrow (`Some(s !== null ? s : "none")`,
+         `Some(u && u.name)`);
+       - a literal whose context is behind an ordinary call, a spread or a computed key, where the
+         code around the macro wants a literal somewhere (`yield: Box([...xs, { id, state: "new" }])`);
+       - an indexed read under `noUncheckedIndexedAccess`, a generic extension call, and a function
+         or a spread that holds a rewritten operator;
+       - more than three operators nested in each other around a macro-bound name.
+     - An excess property in a constructor's argument (`return Box({ id, noet: 1 })`) is not reported,
+       as plain TypeScript doesn't for a generic `Box`. W1 reported it.
      - An inferred type is written in full at every read, so a long one makes the expanded text
        long. Arithmetic on a macro-bound name is written as a conditional type over its operands,
        also in the `.d.ts`.
