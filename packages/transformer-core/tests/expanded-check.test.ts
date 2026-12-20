@@ -17,6 +17,7 @@ import {
   type ExpandedCheckFile,
 } from "../src/expanded-check.js";
 import type { OriginSpan } from "../src/origin-tags.js";
+import { opaqueTypesAsUnderlyingServed } from "@typesugar/core";
 
 const FILE = "/p/a.ts";
 const OPTIONS: ts.CompilerOptions = {
@@ -428,6 +429,52 @@ describe("checkExpandedProgram: policy 7, duplicates", () => {
     const { reported, dropped } = run({ a, b, pairs });
     expect(reported).toEqual(["TS2339@zzz"]);
     expect(dropped).toEqual(["duplicate:TS2339@zzz"]);
+  });
+});
+
+describe("checkExpandedProgram: a served view that moves offsets", () => {
+  // The underlying view replaces an empty-bodied `@opaque` interface with a
+  // longer type alias, so everything after it moves in the served text.
+  const head = "/** @opaque A | null */\nexport interface Opt<A> {}\n";
+
+  it("an unexpanded file's error lands where it is in A", () => {
+    const a = head + "export const x: string = 1;\n";
+    const { result } = run({
+      a,
+      b: a,
+      pairs: [],
+      extra: { expanded: new Map(), serve: opaqueTypesAsUnderlyingServed },
+    });
+    expect(result.diagnostics.map((d) => [d.code, d.start])).toEqual([[2322, a.indexOf("x:")]]);
+  });
+
+  it("an expanded file's error lands at the user's token", () => {
+    const a = head + DECL + "export const v = mac(1);\nexport const x: string = 1;\n";
+    const b = head + DECL + "export const v = 1;\nexport const x: string = 1;\n";
+    const { result } = run({
+      a,
+      b,
+      pairs: same(b, a, "Opt", "mac", "n:", "v =", "x:", "1;\n"),
+      extra: { serve: opaqueTypesAsUnderlyingServed },
+    });
+    expect(result.diagnostics.map((d) => [d.code, d.start])).toEqual([[2322, a.indexOf("x:")]]);
+  });
+});
+
+describe("checkExpandedProgram: policy 7 keeps distinct errors at one place", () => {
+  it("two different errors placed at the same invocation are both reported", () => {
+    const a = DECL + "export const v = mac(1);\n";
+    const out = '(() => { const p: number = "a"; const q: boolean = 2; return 0; })()';
+    const b = DECL + `export const v = ${out};\n`;
+    const { result, dropped } = run({
+      a,
+      b,
+      pairs: same(b, a, "mac", "n:", "v ="),
+      origins: [origin(a, "mac(1)", b, out)],
+    });
+    expect(result.diagnostics.map((d) => d.code).sort()).toEqual([2322, 2322]);
+    expect(dropped).toEqual([]);
+    expect(result.unaccounted).toEqual([]);
   });
 });
 

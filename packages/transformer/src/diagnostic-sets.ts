@@ -92,6 +92,8 @@ export interface DiagnosticSets {
   expandedGenerated?: SerializedDiagnostic[];
   /** `--check=expanded`: every B diagnostic not reported, with `reason`. */
   expandedDropped?: SerializedDiagnostic[];
+  /** `--check=expanded`: B diagnostics neither reported nor dropped (a hole in the policy). */
+  expandedUnaccounted?: SerializedDiagnostic[];
 }
 
 const categoryNames: Record<ts.DiagnosticCategory, SerializedDiagnostic["category"]> = {

@@ -28,7 +28,7 @@
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
  *    source as written references (resolved through A's checker).
  * 6. Syntax errors come from A; a file with one gets no B diagnostics.
- * 7. Duplicates (same code, same mapped span) collapse to one.
+ * 7. Duplicates (same code, span and message once mapped) collapse to one.
  * 8. Discarded code: where a macro dropped user code from its output, A's
  *    semantic diagnostics inside that code are reported (through
  *    `filterDiscarded`); A's semantic check runs only for those files.
@@ -38,7 +38,12 @@
  */
 
 import * as ts from "typescript";
-import { appliedDeriveTagNames, isSyntheticNode, type RawSourceMap } from "@typesugar/core";
+import {
+  appliedDeriveTagNames,
+  isSyntheticNode,
+  type RawSourceMap,
+  type ServedText,
+} from "@typesugar/core";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 
@@ -89,8 +94,11 @@ export interface CheckExpandedProgramParams {
   readonly written?: (key: string) => WrittenText | undefined;
   /** Macro diagnostics, positioned in A's text: reported (mapped) and read by policy 3. */
   readonly macroDiagnostics?: readonly ts.Diagnostic[];
-  /** The text B is served for each file (W1: `opaqueTypesAsUnderlying`). */
-  readonly serve?: (fileName: string, text: string) => string;
+  /**
+   * The text B is served for each file (W1: `opaqueTypesAsUnderlyingServed`);
+   * a `ServedText` says how offsets moved, so positions map through it.
+   */
+  readonly serve?: (fileName: string, text: string) => string | ServedText;
   /** Keys of the files whose diagnostics are collected (default: all, with global ones). */
   readonly files?: ReadonlySet<string>;
   /**
@@ -128,6 +136,12 @@ export interface CheckExpandedProgramResult {
   readonly generated: ReadonlySet<ts.Diagnostic>;
   /** Every B diagnostic not reported, with why (`--verbose` lists them). */
   readonly dropped: ReadonlyArray<{ diagnostic: ts.Diagnostic; reason: ExpandedDropReason }>;
+  /**
+   * B diagnostics neither reported nor dropped: none, unless the policy has
+   * a hole (the corpus asserts it is empty). The source check's region
+   * filter (`keepAtProgramPosition`) and `filterRaw` are not counted here.
+   */
+  readonly unaccounted: readonly ts.Diagnostic[];
 }
 
 /** B's unused-binding codes that policy 5 reads. */
@@ -244,7 +258,18 @@ export function checkExpandedProgram(
 ): CheckExpandedProgramResult {
   const A = params.program;
   const key = params.key ?? ((f: string) => f);
-  const serve = params.serve ?? ((_f: string, t: string) => t);
+  /** Per file name: the served view when it moved offsets. */
+  const servedMoves = new Map<string, ServedText>();
+  const serve = (fileName: string, text: string): string => {
+    const served = params.serve?.(fileName, text) ?? text;
+    if (typeof served === "string") return served;
+    if (served.toServed(text.length) !== text.length || served.text.length !== text.length) {
+      servedMoves.set(fileName, served);
+    } else {
+      servedMoves.delete(fileName);
+    }
+    return served.text;
+  };
   const mapPositions = params.mapPositions !== false;
 
   // --- Program B -----------------------------------------------------------
@@ -340,10 +365,13 @@ export function checkExpandedProgram(
   if (!mapPositions) {
     // B's own diagnostics in the expanded text (strictOutput), nothing of A's.
     const out = collapseDuplicates(raw, dropped);
-    return { program: B, diagnostics: out, generated, dropped };
+    return { program: B, diagnostics: out, generated, dropped, unaccounted: [] };
   }
 
   // --- Per-file state (local to this call; nothing outlives it) ------------
+  const movesByKey = new Map<string, ServedText>();
+  for (const [f, m] of servedMoves) movesByKey.set(key(f), m);
+  const movesOf = (k: string): ServedText | undefined => movesByKey.get(k);
   const fileMaps = new Map<string, FileMap | null>();
   const fileMapOf = (k: string, targetText: string): FileMap | null => {
     let fm = fileMaps.get(k);
@@ -351,6 +379,9 @@ export function checkExpandedProgram(
       const entry = params.expanded.get(k);
       const map = entry?.map();
       fm = entry && map ? buildFileMap(map, entry.text, targetText) : null;
+      // B reads the served text: the map's generated side moves with it.
+      const moved = movesOf(k);
+      if (fm && moved) fm = { ...fm, generated: fm.generated.map((g) => moved.toServed(g)) };
       fileMaps.set(k, fm);
     }
     return fm;
@@ -360,6 +391,14 @@ export function checkExpandedProgram(
     let o = originsOf.get(k);
     if (!o) {
       o = params.expanded.get(k)?.origins?.() ?? [];
+      const moved = movesOf(k);
+      if (moved) {
+        o = o.map((x) => ({
+          ...x,
+          genStart: moved.toServed(x.genStart),
+          genEnd: moved.toServed(x.genEnd),
+        }));
+      }
       originsOf.set(k, o);
     }
     return o;
@@ -429,6 +468,12 @@ export function checkExpandedProgram(
       ? new Map<string, DiscardedSpan[]>()
       : discardedSpans(A, params, key, fileMapOf, writtenIdentifier);
   const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: DiscardedSpan }> = [];
+  /**
+   * Policy 4 for discarded code: A applied its own directives there, so a
+   * directive over a discarded line that A found used is used (A reports
+   * TS2578 for the ones it didn't). A's directive positions, per file.
+   */
+  const usedInDiscarded: Array<{ aFile: ts.SourceFile; pos: number }> = [];
   for (const [k, spans] of discarded) {
     const sf = A.getSourceFiles().find((s) => key(s.fileName) === k);
     if (!sf || syntaxBroken.has(k)) continue;
@@ -436,6 +481,14 @@ export function checkExpandedProgram(
       d.start !== undefined &&
       spans.some(([s, e, p]) => p === plain && s <= d.start! && d.start! < e);
     const all = A.getSemanticDiagnostics(sf);
+    const aUnused = new Set(all.filter((d) => d.code === UNUSED_EXPECT_ERROR).map((d) => d.start));
+    for (const dir of commentDirectives(sf) ?? []) {
+      if (aUnused.has(dir.range.pos)) continue;
+      const covered = lineCoveredBy(sf.text, dir.range.end);
+      if (covered !== undefined && spans.some(([s, e]) => s <= covered && covered < e)) {
+        usedInDiscarded.push({ aFile: sf, pos: dir.range.pos });
+      }
+    }
     let ds: readonly ts.Diagnostic[] = all.filter((d) => inSpan(d, false));
     if (params.filterDiscarded && ds.length > 0) ds = params.filterDiscarded(ds);
     // Plain code no macro touched needs no rule.
@@ -450,8 +503,38 @@ export function checkExpandedProgram(
   const mapped: ts.Diagnostic[] = [];
   /** Unused-directive bookkeeping per written file (policy 4). */
   const directiveFiles = new Map<string, DirectiveState>();
+  // Every expanded file's directives, so an unused one is reported even in a
+  // file with no other diagnostic. Not for the source check, which reports
+  // A's own TS2578.
+  const reportUnusedDirectives = !params.keepAtProgramPosition;
+  if (reportUnusedDirectives) {
+    for (const sf of B.getSourceFiles()) {
+      const k = key(sf.fileName);
+      const aFile = A.getSourceFile(sf.fileName);
+      if (!aFile || !params.expanded.has(k) || !inScope(sf.fileName) || syntaxBroken.has(k)) {
+        continue;
+      }
+      if (hasDirectives(sf)) continue;
+      directiveStateOf(directiveFiles, writtenFile(aFile));
+    }
+    for (const { aFile, pos } of usedInDiscarded) {
+      const wf = writtenFile(aFile);
+      const st = directiveStateOf(directiveFiles, wf);
+      const at = wf === aFile ? pos : toWritten(aFile, pos);
+      const dir = st?.directives.find((x) => x.range.pos === at);
+      if (dir) dir.used = true;
+    }
+  }
+  /** A directive over a diagnostic a policy dropped is used all the same. */
+  const markDirective = (d: ts.Diagnostic) => {
+    if (!d.file) return;
+    const st = directiveStateOf(directiveFiles, d.file);
+    if (st) suppressedByDirective(st, d);
+  };
+  const accounted = new Set<ts.Diagnostic>();
 
   for (const d of raw) {
+    accounted.add(d);
     if (!d.file || d.start === undefined) {
       mapped.push(d);
       continue;
@@ -462,9 +545,16 @@ export function checkExpandedProgram(
     if (!entry || !aFile) {
       // Not a file the macros changed: B's SourceFile is A's (unless the
       // served view rewrote it), so its positions are A's.
-      if (aFile && aFile.text === d.file.text) {
-        const placed = atWritten(d, aFile, d.start, d.length ?? 0);
-        if (params.keepAtProgramPosition && !params.keepAtProgramPosition({ ...d, file: aFile }))
+      const moved = movesOf(k);
+      // A's text, or A's served (a same-length view keeps A's offsets).
+      if (aFile && (moved || aFile.text.length === d.file.text.length)) {
+        const start = moved ? moved.toOriginal(d.start) : d.start;
+        const end = moved ? moved.toOriginal(d.start + (d.length ?? 0)) : start + (d.length ?? 0);
+        const placed = atWritten(d, aFile, start, Math.max(end - start, 0));
+        if (
+          params.keepAtProgramPosition &&
+          !params.keepAtProgramPosition({ ...placed, file: aFile, start })
+        )
           continue;
         mapped.push(placed);
       } else {
@@ -475,7 +565,10 @@ export function checkExpandedProgram(
 
     // Policy 4 (B's own TS2578 is replaced by the one computed as written,
     // once the printed text carries no directives).
-    if (d.code === UNUSED_EXPECT_ERROR && !hasDirectives(d.file)) continue;
+    if (d.code === UNUSED_EXPECT_ERROR && !hasDirectives(d.file)) {
+      dropped.push({ diagnostic: d, reason: "directive" });
+      continue;
+    }
 
     const targetIsWritten = entry.mapsTo === "written";
     const targetText = targetIsWritten ? (writtenOf(k).text?.text ?? aFile.text) : aFile.text;
@@ -498,6 +591,7 @@ export function checkExpandedProgram(
         const o = placed.origin;
         if (errs?.some(([s, e]) => s < o.end && o.start < e)) {
           dropped.push({ diagnostic: aDiag, reason: "cascade" });
+          markDirective(atWritten(d, aFile, placed.start, placed.length));
           continue;
         }
         // Policy 8's twin: A already reports this error in the discarded code
@@ -508,6 +602,7 @@ export function checkExpandedProgram(
           )
         ) {
           dropped.push({ diagnostic: aDiag, reason: "reported-in-discarded-code" });
+          markDirective(atWritten(d, aFile, placed.start, placed.length));
           continue;
         }
       }
@@ -517,6 +612,7 @@ export function checkExpandedProgram(
         bindingUsedAsWritten(A, aFile, placed.start, placed.length)
       ) {
         dropped.push({ diagnostic: aDiag, reason: "unused-binding-used-as-written" });
+        markDirective(atWritten(d, aFile, placed.start, placed.length));
         continue;
       }
       if (params.keepAtProgramPosition && !params.keepAtProgramPosition(aDiag)) continue;
@@ -570,7 +666,7 @@ export function checkExpandedProgram(
 
   // Policy 4: unused @ts-expect-error, computed on the text as written.
   const unusedDirectives: ts.Diagnostic[] = [];
-  for (const st of directiveFiles.values()) {
+  for (const st of reportUnusedDirectives ? directiveFiles.values() : []) {
     for (const dir of st.directives) {
       if (dir.type !== EXPECT_ERROR || dir.used) continue;
       unusedDirectives.push({
@@ -585,7 +681,8 @@ export function checkExpandedProgram(
   }
 
   const diagnostics = collapseDuplicates([...fromA, ...mapped, ...unusedDirectives], dropped);
-  return { program: B, diagnostics, generated, dropped };
+  const unaccounted = raw.filter((d) => !accounted.has(d));
+  return { program: B, diagnostics, generated, dropped, unaccounted };
 
   // --- helpers that read the per-call state ---------------------------------
   function hasDirectives(bFile: ts.SourceFile): boolean {
@@ -593,7 +690,7 @@ export function checkExpandedProgram(
   }
 }
 
-/** Policy 7: one diagnostic per (file, start, code). */
+/** Policy 7: one diagnostic per (file, span, code, message). */
 function collapseDuplicates(
   ds: readonly ts.Diagnostic[],
   dropped: Array<{ diagnostic: ts.Diagnostic; reason: ExpandedDropReason }>
@@ -602,7 +699,7 @@ function collapseDuplicates(
   const out: ts.Diagnostic[] = [];
   for (const d of ds) {
     const k = d.file
-      ? `${d.file.fileName}\0${d.start}\0${d.code}`
+      ? `${d.file.fileName}\0${d.start}\0${d.length}\0${d.code}\0${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
       : `\0${d.code}\0${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`;
     if (seen.has(k)) {
       dropped.push({ diagnostic: d, reason: "duplicate" });
@@ -1031,6 +1128,23 @@ function directiveStateOf(
  * As TypeScript applies a directive: to a diagnostic starting on the line
  * after it, past blank and `//`-comment lines.
  */
+/**
+ * The start of the code a directive ending at `end` covers: the first line
+ * after it that is not blank or a `//` comment (as TypeScript applies it).
+ */
+function lineCoveredBy(text: string, end: number): number | undefined {
+  let p = text.indexOf("\n", end);
+  while (p >= 0) {
+    const next = text.indexOf("\n", p + 1);
+    const line = text.slice(p + 1, next < 0 ? text.length : next);
+    const trimmed = line.trim();
+    if (trimmed !== "" && !trimmed.startsWith("//"))
+      return p + 1 + (line.length - line.trimStart().length);
+    p = next;
+  }
+  return undefined;
+}
+
 function suppressedByDirective(st: DirectiveState, d: ts.Diagnostic): boolean {
   if (d.start === undefined || d.category !== ts.DiagnosticCategory.Error) return false;
   const text = st.file.text;

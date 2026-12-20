@@ -74,7 +74,7 @@ import {
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
-  opaqueTypesAsUnderlying,
+  opaqueTypesAsUnderlyingServed,
   setDiagnosticSuppressionAuditMode,
   profiler,
   PROFILING_ENABLED,
@@ -660,9 +660,17 @@ function build(options: CliOptions): void {
     );
     process.exit(1);
   }
-  const compilerOptions: ts.CompilerOptions = emitDeclarations
-    ? withoutDeclarations(projectOptions, configDir)
-    : { ...projectOptions, ...(noEmit ? { noEmit: true } : {}) };
+  // noEmitOnError is decided on what `build` reports, not on A's own
+  // diagnostics: A has errors only the expansion resolves, and TypeScript
+  // would skip the emit for them, the macro transformer with it (so nothing
+  // is expanded). A emits into a buffer, written when nothing is reported.
+  const holdEmit = !noEmit && projectOptions.noEmitOnError === true;
+  const compilerOptions: ts.CompilerOptions = {
+    ...(emitDeclarations
+      ? withoutDeclarations(projectOptions, configDir)
+      : { ...projectOptions, ...(noEmit ? { noEmit: true } : {}) }),
+    ...(holdEmit ? { noEmitOnError: false } : {}),
+  };
 
   // Initialize disk cache if enabled
   const diskCache = options.cache
@@ -821,6 +829,11 @@ function build(options: CliOptions): void {
         ts.sys.writeFile(filePath, content, writeByteOrderMark);
       }
     : undefined;
+  // noEmitOnError (holdEmit): A's output, written once the reported set is known.
+  const heldWrites: Array<Parameters<ts.WriteFileCallback>> = [];
+  const holdWrite: ts.WriteFileCallback = (...args) => {
+    heldWrites.push(args);
+  };
 
   // Collect pre-emit diagnostics BEFORE emit, while the checker sees only the
   // user's source. (This used to catch "start < 0" from createTextSpan: the
@@ -908,14 +921,20 @@ function build(options: CliOptions): void {
     tsDiagnostics = withoutMacroReferencedImports(tsDiagnostics, macroReferenced);
   } else {
     profiler.start("cli.build.emit");
-    const emitResult = program.emit(undefined, customWriteFile, undefined, false, {
-      before: [
-        transformerFactory,
-        captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
-        captureMacroReferencedImports(program, macroReferenced),
-        keepMacroReferencedImports(program),
-      ],
-    });
+    const emitResult = program.emit(
+      undefined,
+      holdEmit ? holdWrite : customWriteFile,
+      undefined,
+      false,
+      {
+        before: [
+          transformerFactory,
+          captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
+          captureMacroReferencedImports(program, macroReferenced),
+          keepMacroReferencedImports(program),
+        ],
+      }
+    );
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
@@ -999,7 +1018,7 @@ function build(options: CliOptions): void {
       key: (f) => path.resolve(f),
       written: (k) => writtenText(k, true),
       macroDiagnostics,
-      serve: opaqueTypesAsUnderlying,
+      serve: opaqueTypesAsUnderlyingServed,
       filterDiscarded: (ds) => rulesFilter(ds, program),
     });
     profiler.end("cli.build.expandedCheck");
@@ -1043,7 +1062,7 @@ function build(options: CliOptions): void {
         expanded: expandedCheckInput,
         key: (f) => path.resolve(f),
         written: (k) => writtenText(k, false),
-        serve: opaqueTypesAsUnderlying,
+        serve: opaqueTypesAsUnderlyingServed,
         files: expandedCheckFiles,
         checkDiscarded: false,
         filterRaw: rulesFilter,
@@ -1080,6 +1099,10 @@ function build(options: CliOptions): void {
     ]);
   }
   const errorCount = reportDiagnostics(allDiagnostics);
+  if (holdEmit && errorCount === 0) {
+    const write: ts.WriteFileCallback = customWriteFile ?? ((...a) => host.writeFile(...a));
+    for (const args of heldWrites) write(...args);
+  }
 
   if (diagnosticSetsFile) {
     const rulesRegistered = getDiagnosticSuppressionRules().length;
@@ -1110,6 +1133,9 @@ function build(options: CliOptions): void {
             ),
             expandedDropped: expandedResult.dropped.map(({ diagnostic, reason }) =>
               serializeDiagnostic(diagnostic, configDir, { reason })
+            ),
+            expandedUnaccounted: expandedResult.unaccounted.map((d) =>
+              serializeDiagnostic(d, configDir)
             ),
           }
         : {}),
@@ -1225,18 +1251,15 @@ function watch(options: CliOptions): void {
   const expandedSources = new Map<string, string>();
   const expandedMaps = new Map<string, () => RawSourceMap | null>();
   const expandedOrigins = new Map<string, () => readonly OriginSpan[]>();
-  // --check=expanded: the macro errors of the files emitted, kept across
-  // cycles (a file not re-emitted keeps its last ones), for the expanded
-  // check to report and to read for cascades.
   const expandedMode = options.check === "expanded";
-  const macroDiagnosticsByFile = new Map<string, ts.Diagnostic[]>();
+  // The macro transformer of the current program (the expanded check runs it).
+  let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
   /** A `before` transformer, ahead of the macros: a re-emitted file's last expansion is gone. */
   const forgetExpansion: ts.TransformerFactory<ts.SourceFile> = () => (sourceFile) => {
     const resolved = path.resolve(sourceFile.fileName);
     expandedSources.delete(resolved);
     expandedMaps.delete(resolved);
     expandedOrigins.delete(resolved);
-    macroDiagnosticsByFile.delete(resolved);
     return sourceFile;
   };
   // The layers back to the text as written (policy 1): the comprehension
@@ -1254,14 +1277,31 @@ function watch(options: CliOptions): void {
     );
   const expandedCheck = (program: ts.Program): ts.Diagnostic[] => {
     const blindSpots = expandedMode ? undefined : expandedCheckRegions(suppressed, program);
+    // --check=expanded: the whole program expanded now, as `check` does, not
+    // the builder's emit-time expansions. Those exist only for files it
+    // re-emitted (none under noEmit, none when noEmitOnError skips the
+    // emit), and a file it didn't re-emit keeps a stale expansion (a
+    // specialised copy of a function another file changed).
+    let sources = expandedSources;
+    let maps = expandedMaps;
+    let origins = expandedOrigins;
+    let macroDiagnostics: ts.Diagnostic[] = [];
+    if (expandedMode && currentTransformerFactory) {
+      maps = new Map();
+      origins = new Map();
+      transformerState.takeDiagnostics();
+      sources = expandProgramSources(program, currentTransformerFactory, maps, true, [], origins);
+      macroDiagnostics = transformerState.takeDiagnostics();
+      report(macroDiagnostics.filter((d) => !d.file));
+    }
     // Files no longer in the program have no expansion that counts.
     const input = new Map<string, ExpandedCheckFile>();
-    for (const [f, text] of expandedSources) {
+    for (const [f, text] of sources) {
       if (!program.getSourceFile(f)) continue;
       input.set(f, {
         text,
-        map: () => expandedMaps.get(f)?.() ?? null,
-        origins: () => expandedOrigins.get(f)?.() ?? [],
+        map: () => maps.get(f)?.() ?? null,
+        origins: () => origins.get(f)?.() ?? [],
       });
     }
     const files = blindSpots
@@ -1281,7 +1321,7 @@ function watch(options: CliOptions): void {
         expanded: input,
         key: (f) => path.resolve(f),
         written: (k) => writtenText(k, expandedMode),
-        serve: opaqueTypesAsUnderlying,
+        serve: opaqueTypesAsUnderlyingServed,
         ...(blindSpots
           ? {
               files,
@@ -1295,7 +1335,7 @@ function watch(options: CliOptions): void {
               keepAtProgramPosition: (d: ts.Diagnostic) => inBlindSpot(d, blindSpots),
             }
           : {
-              macroDiagnostics: [...macroDiagnosticsByFile.values()].flat(),
+              macroDiagnostics: macroDiagnostics.filter((d) => d.file),
               filterDiscarded: (ds: readonly ts.Diagnostic[]) =>
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
@@ -1429,6 +1469,7 @@ function watch(options: CliOptions): void {
       },
       transformerState
     );
+    currentTransformerFactory = transformerFactory;
 
     const origEmit = builderProgram.emit;
     builderProgram.emit = (
@@ -1456,18 +1497,9 @@ function watch(options: CliOptions): void {
       const rewritten = new Map(
         [...comprehensionRewrites].filter(([resolved]) => program.getSourceFile(resolved))
       );
+      // --check=expanded: the expanded check expands the program again and
+      // reports the macro errors from that, mapped as B's are.
       const macroErrors = transformerState.takeDiagnostics();
-      if (expandedMode) {
-        // Reported by the expanded check, mapped the same way as B's.
-        for (const d of macroErrors) {
-          if (!d.file) continue;
-          const resolved = path.resolve(d.file.fileName);
-          macroDiagnosticsByFile.set(resolved, [
-            ...(macroDiagnosticsByFile.get(resolved) ?? []),
-            d,
-          ]);
-        }
-      }
       report(
         dedupeDiagnostics([
           ...preprocessorDiagnostics(
@@ -1475,9 +1507,7 @@ function watch(options: CliOptions): void {
             (resolved) => program.getSourceFile(resolved)?.fileName ?? resolved,
             originalFile
           ),
-          ...(expandedMode
-            ? macroErrors.filter((d) => !d.file)
-            : macroErrors.flatMap((d) => toWrittenPosition(d) ?? [])),
+          ...(expandedMode ? [] : macroErrors.flatMap((d) => toWrittenPosition(d) ?? [])),
         ])
       );
       return result;

@@ -24,6 +24,7 @@ import {
   type ConfigSnapshot,
   assertSupportedTypeScript,
   opaqueTypesAsUnderlying,
+  opaqueTypesAsUnderlyingServed,
   forEachDescendant,
   TS9704,
   TS9224,
@@ -1791,7 +1792,7 @@ export class TransformationPipeline {
         const text = input.written.get(k);
         return text === undefined ? undefined : { text, layers: [] };
       },
-      serve: opaqueTypesAsUnderlying,
+      serve: opaqueTypesAsUnderlyingServed,
       files,
       reuse: this.strictCache.expandedProgram ?? program,
     });

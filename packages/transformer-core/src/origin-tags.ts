@@ -44,7 +44,10 @@ const origins = new WeakMap<ts.Node, MacroOrigin>();
  * macro call inside another macro's output keeps its outer tag), or when an
  * output node already carries a tag (an inner invocation's output that the
  * outer macro returned unchanged keeps its own, tighter tag), or when the
- * output is the invocation itself (nothing was expanded).
+ * output is the invocation itself (nothing was expanded). Only nodes the
+ * macro made are tagged: a program-owned node it returned as is has its own
+ * position (the map places it), and outlives this pass, so a tag on it would
+ * go stale in a watch rebuild that reuses its SourceFile.
  */
 export function tagMacroOutput(
   output: ts.Node | readonly ts.Node[] | undefined,
@@ -57,7 +60,7 @@ export function tagMacroOutput(
     ? { ...span, macro }
     : { start: invocation.getStart(), end: invocation.end, macro };
   for (const n of Array.isArray(output) ? output : [output as ts.Node]) {
-    if (n === invocation || origins.has(n)) continue;
+    if (n === invocation || origins.has(n) || !isSyntheticNode(n)) continue;
     origins.set(n, origin);
   }
 }

@@ -19,7 +19,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -71,7 +71,8 @@ afterAll(() => {
  */
 function makeProject(
   files: Record<string, string>,
-  extraModules: Record<string, Record<string, string>> = {}
+  extraModules: Record<string, Record<string, string>> = {},
+  extraOptions: Record<string, unknown> = {}
 ): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-corpus-"));
   dirs.push(dir);
@@ -105,6 +106,7 @@ function makeProject(
         types: [],
         outDir: "out",
         rootDir: "src",
+        ...extraOptions,
       },
       include: ["src"],
     })
@@ -118,6 +120,31 @@ function makeProject(
     fs.writeFileSync(path.join(dir, "package.json"), `{"type":"module","private":true}`);
   }
   return dir;
+}
+
+/** `typesugar watch` in `dir` until its first cycle's summary; its output. */
+function watchOnce(dir: string, ...args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath, "watch", ...args], {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`watch printed no summary:\n${output}`));
+    }, 120_000);
+    const onData = (chunk: Buffer) => {
+      output += chunk.toString();
+      if (/Watching for file changes\./.test(output)) {
+        clearTimeout(timer);
+        child.kill();
+        resolve(output);
+      }
+    };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+  });
 }
 
 /** The files of a module `makeProject` installed in `dir`. */
@@ -142,6 +169,7 @@ function cli(
   rulesRegistered: number;
   generated: SetsDiagnostic[];
   dropped: Array<SetsDiagnostic & { reason: string }>;
+  unaccounted: SetsDiagnostic[];
 } {
   const setsFile = path.join(dir, "sets.json");
   // Never read an earlier run's sets.
@@ -164,6 +192,7 @@ function cli(
       rulesRegistered: 0,
       generated: [],
       dropped: [],
+      unaccounted: [],
     };
   }
   if (!fs.existsSync(setsFile)) throw new Error(`no diagnostic sets written:\n${output}`);
@@ -177,6 +206,7 @@ function cli(
     rulesRegistered: sets.rulesRegistered ?? 0,
     generated: sets.expandedGenerated ?? [],
     dropped: sets.expandedDropped ?? [],
+    unaccounted: sets.expandedUnaccounted ?? [],
   };
 }
 
@@ -309,8 +339,57 @@ describe.skipIf(!hasBuild)("check corpus: the expanded-program check (--check=ex
     expect(stray, run.output).toEqual([]);
   });
 
-  it("every B diagnostic not reported is accounted for, with its reason", () => {
+  it("every B diagnostic is reported or dropped with its reason", () => {
+    expect(run.unaccounted, run.output).toEqual([]);
     for (const d of run.dropped) expect(d.reason, JSON.stringify(d)).toBeTruthy();
+  });
+
+  // TypeScript skips A's emit under noEmitOnError when A has errors (it
+  // always has some only the expansion resolves), the macros with it; and
+  // under noEmit, watch's builder emits nothing to expand.
+  describe("with noEmitOnError and noEmit", () => {
+    const sources = () => ({
+      "src/extension-methods.ts": fs.readFileSync(
+        path.join(casesDir, "extension-methods.ts"),
+        "utf-8"
+      ),
+      "src/logger.ts": fs.readFileSync(path.join(casesDir, "logger.ts"), "utf-8"),
+    });
+    const errors = (r: ReturnType<typeof cli>) =>
+      r.reported
+        .filter((d) => d.category === "error")
+        .map((d) => `${d.file}:TS${d.code}@${d.line}:${d.column}`);
+
+    it("build reports what check reports and writes nothing while there are errors", () => {
+      const d = makeProject(sources(), {}, { noEmitOnError: true });
+      const check = cli(d, "check", "--check=expanded");
+      const build = cli(d, "build", "--check=expanded");
+      expect(errors(check), check.output).toEqual(["src/extension-methods.ts:TS2339@11:29"]);
+      expect(errors(build), build.output).toEqual(errors(check));
+      expect(fs.existsSync(path.join(d, "out")), "no JS written").toBe(false);
+    }, 180_000);
+
+    it("build writes the JS once the errors are fixed", () => {
+      const files = sources();
+      files["src/extension-methods.ts"] = files["src/extension-methods.ts"].replace(
+        "user./*!TS2339*/identity()",
+        "user.info()"
+      );
+      const d = makeProject(files, {}, { noEmitOnError: true });
+      const build = cli(d, "build", "--check=expanded");
+      expect(errors(build), build.output).toEqual([]);
+      expect(fs.readFileSync(path.join(d, "out", "extension-methods.js"), "utf-8")).toMatch(
+        /log\.info\(user\)/
+      );
+    }, 180_000);
+
+    it("watch reports what check reports under noEmit", async () => {
+      const d = makeProject(sources(), {}, { noEmit: true });
+      const output = await watchOnce(d, "--check=expanded");
+      expect(output).toMatch(/extension-methods\.ts\(11,29\): error TS2339/);
+      expect(output).not.toMatch(/TS2551|TS6133/);
+      expect(output).toMatch(/Found 1 error\. Watching for file changes\./);
+    }, 180_000);
   });
 
   it("build --check=expanded reports what check --check=expanded reports", () => {
