@@ -11,7 +11,7 @@ drop-in for `tsc` that reads the same `tsconfig.json`, expands macros, type-chec
 source (with the errors that only the unexpanded source has filtered out) and emits the
 expanded code and declarations from it. Where the source as written can't be checked (the
 names a do-notation comprehension binds), it type-checks the expanded code too.
-`typesugar build --strict` type-checks all of the expanded code. No patching is needed.
+`typesugar build --check=expanded` type-checks the expanded code instead. No patching is needed.
 
 [ts-patch](#alternative-a-ts-patched-tsc) is an alternative if you want `tsc` itself to
 expand macros, with the caveats listed there.
@@ -105,7 +105,7 @@ types `const p = a * b` as `number`, so `p.num` is an error until you annotate
 filter hides the names a construct binds (a comprehension's steps, a `match()` or `match:`
 case's pattern, an `ensures:` block's `result`), their uses can't be checked as written, so `check`
 and `build` also type-check that construct's expansion and report its errors at the lines
-you wrote. To type-check all of the expanded output, add `--strict` (experimental).
+you wrote. To type-check the expanded program instead, add `--check=expanded` (opt-in).
 
 ### Declarations
 

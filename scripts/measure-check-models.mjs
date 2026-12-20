@@ -1,24 +1,25 @@
 #!/usr/bin/env node
 /**
- * PEP-060 item 3, Wave 0: measure today's check model against checking the
- * expanded program, per project.
+ * PEP-060 item 3: measure today's check model against the expanded-program
+ * check, per project.
  *
  * For each project, `typesugar check` and `typesugar build` in these modes:
- *   today   — the default (A checked and filtered by the rules; B checked
- *             only in the blind-spot regions)
- *   strict  — `--strict` (B checked and reported everywhere, A as today)
- *   skipA   — `check` only: TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK=1, A gets
- *             no semantic check and all of B is checked (the first measure
- *             of W1's cost). Not for `build`: A's JS emit runs TypeScript's
- *             full check of A anyway (the emit resolver checks every file
- *             unless only declarations are emitted), so skipping A's
- *             pre-emit diagnostics there moves the cost, it doesn't remove it.
+ *   today    — the default (A checked and filtered by the rules; B checked
+ *              only in the blind-spot regions)
+ *   expanded — `--check=expanded` (W1: A gets no semantic check outside
+ *              policy 8; B checked everywhere and mapped back). `--strict`
+ *              and W0's TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK=1 are aliases
+ *              of it since W1, so W0's three modes are two. `build` still
+ *              emits JS from A, whose emit runs TypeScript's full check of A
+ *              (the emit resolver checks every file unless only
+ *              declarations are emitted), until W3 emits from B.
  * each run `--runs` times (default 5), interleaved, under `/usr/bin/time -l`
  * (wall time, maximum resident set size, peak memory footprint), with the
  * 1-minute load average recorded before each run; one extra run per mode
- * with TYPESUGAR_PROFILE=1 for the phase split; and one `check` run with
- * TYPESUGAR_DIAGNOSTIC_SETS for the diagnostic sets (diagnostic-sets.ts),
- * whose differences are classified below.
+ * with TYPESUGAR_PROFILE=1 for the phase split; and one `check` run per mode
+ * with TYPESUGAR_DIAGNOSTIC_SETS for the diagnostic sets (diagnostic-sets.ts):
+ * today's differences are classified below, the expanded run's reported,
+ * generated-only and dropped diagnostics are counted.
  *
  * Usage:
  *   pnpm build
@@ -28,7 +29,8 @@
  *     [--sets-only]   # refresh the diagnostic sets in <out>/results.json, keep its timings
  *
  * Writes <out>/results.json and <out>/report.md (default out:
- * peps/reviews/2026-12-pep-060-item3-w0). `build` runs write to a temporary
+ * peps/reviews/2026-12-pep-060-item3-w1; W0's report, with its three
+ * modes, is in ...-w0). `build` runs write to a temporary
  * directory through a temporary tsconfig next to the project's (removed
  * afterwards), never to the project's own outDir. macOS only (`time -l`).
  */
@@ -55,20 +57,18 @@ const REPO_PROJECTS = [
   "examples/dry-runs/scientific-computing",
 ].map((dir) => ({ name: dir, tsconfig: path.join(repo, dir, "tsconfig.json") }));
 
-/** The modes each command is timed in (see the header for why `build` has no skipA). */
-const modesFor = (command) =>
-  command === "check" ? ["today", "strict", "skipA"] : ["today", "strict"];
+/** The modes each command is timed in. */
+const modesFor = () => ["today", "expanded"];
 
 const MODES = {
   today: { args: [], env: {} },
-  strict: { args: ["--strict"], env: {} },
-  skipA: { args: [], env: { TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK: "1" } },
+  expanded: { args: ["--check=expanded"], env: {} },
 };
 
 function parseArgs(argv) {
   const opts = {
     runs: 5,
-    out: path.join(repo, "peps/reviews/2026-12-pep-060-item3-w0"),
+    out: path.join(repo, "peps/reviews/2026-12-pep-060-item3-w1"),
     projects: [...REPO_PROJECTS],
     only: undefined,
     build: true,
@@ -91,6 +91,18 @@ function parseArgs(argv) {
 }
 
 const loadAverage = () => os.loadavg()[0];
+
+/**
+ * Messages can quote absolute paths (`import("/…/file").Big`): the results
+ * are shared, so make them project-relative, and name no local directory.
+ */
+function shareable(text, project) {
+  return text
+    .replaceAll(path.dirname(project.tsconfig), ".")
+    .replaceAll(repo, "<repo>")
+    .replaceAll(os.homedir(), "~")
+    .replace(/\/(?:private\/)?(?:tmp|var\/folders)\/[^"\s)]*?\/forks\//g, "<forks>/");
+}
 
 /** One CLI run under `/usr/bin/time -l`: wall seconds, max RSS and peak footprint in MB. */
 function timedRun(project, command, mode, extraEnv = {}) {
@@ -315,18 +327,31 @@ function main() {
     if (fs.existsSync(setsFile)) {
       // Messages can quote absolute paths (`import("/…/file").Big`): the
       // results are shared, so make them project-relative.
-      const projectDir = path.dirname(project.tsconfig);
-      const text = fs
-        .readFileSync(setsFile, "utf8")
-        .replaceAll(projectDir, ".")
-        .replaceAll(repo, "<repo>")
-        .replaceAll(os.homedir(), "~");
-      entry.sets = JSON.parse(text);
+      entry.sets = JSON.parse(shareable(fs.readFileSync(setsFile, "utf8"), project));
       fs.rmSync(setsFile);
       entry.counts = counts(entry.sets);
       entry.differences = classify(entry.sets);
     } else {
       entry.setsError = setsRun.stderr.slice(-2000);
+    }
+    // The expanded check's sets: what it reports, generated-only, dropped.
+    delete entry.expandedSetsError;
+    const expandedRun = run("check", "expanded", { TYPESUGAR_DIAGNOSTIC_SETS: setsFile });
+    if (fs.existsSync(setsFile)) {
+      const sets = JSON.parse(shareable(fs.readFileSync(setsFile, "utf8"), project));
+      fs.rmSync(setsFile);
+      const errors = (ds) => (ds ?? []).filter((d) => d.category === "error");
+      const dropped = {};
+      for (const d of errors(sets.expandedDropped))
+        dropped[d.reason] = (dropped[d.reason] ?? 0) + 1;
+      entry.expanded = {
+        rulesRegistered: sets.rulesRegistered ?? 0,
+        reported: errors(sets.reported),
+        generated: errors(sets.expandedGenerated),
+        dropped,
+      };
+    } else {
+      entry.expandedSetsError = expandedRun.stderr.slice(-2000);
     }
 
     if (previous) {
@@ -395,29 +420,72 @@ const range = (s, f) => (s ? `${f(s.median)} (${f(s.min)}–${f(s.max)})` : "–
 
 export function report(results) {
   const lines = [
-    `# PEP-060 item 3 W0: check models measured`,
+    `# PEP-060 item 3: check models measured`,
     ``,
-    `Generated by \`scripts/measure-check-models.mjs\` on ${results.date.slice(0, 10)}: Node ${results.node}, ${results.cpus} CPUs, ${results.memGB} GB, ${results.runs} runs per mode, interleaved. Times are wall seconds, median (min–max); memory is the peak memory footprint in MB (median, min–max); load is the 1-minute load average before each run (median, min–max).`,
+    `Generated by \`scripts/measure-check-models.mjs\` on ${results.date.slice(0, 10)}: Node ${results.node}, ${results.cpus} CPUs, ${results.memGB} GB, ${results.runs} runs per mode, interleaved. Times are wall seconds, median (min–max); memory is the peak memory footprint in MB (median, min–max); load is the 1-minute load average before each run (median, min–max). "Ratio" is expanded over today, of the medians.`,
     ``,
     `## Time and memory`,
     ``,
-    `| Project | Command | today s | --strict s | skip A s | today MB | --strict MB | skip A MB | exit (today/strict/skip A) | load |`,
+    `| Project | Command | today s | expanded s | ratio | today MB | expanded MB | ratio | exit (today/expanded) | load |`,
     `| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |`,
   ];
+  const ratio = (a, b) => (a && b ? (b.median / a.median).toFixed(2) : "–");
   for (const p of results.projects) {
     for (const command of ["check", "build"]) {
       const s = (m) => p.summary?.[`${command}:${m}`];
       if (!s("today")) continue;
       lines.push(
-        `| ${p.name} | ${command} | ${range(s("today").wall, f2)} | ${range(s("strict").wall, f2)} | ${range(s("skipA")?.wall, f2)} | ${range(s("today").peakFootprintMB, f0)} | ${range(s("strict").peakFootprintMB, f0)} | ${range(s("skipA")?.peakFootprintMB, f0)} | ${["today", "strict", "skipA"].map((m) => s(m)?.exit.join(",") ?? "–").join(" / ")} | ${range(s("today").load, (x) => x.toFixed(0))} |`
+        `| ${p.name} | ${command} | ${range(s("today").wall, f2)} | ${range(s("expanded")?.wall, f2)} | ${ratio(s("today").wall, s("expanded")?.wall)} | ${range(s("today").peakFootprintMB, f0)} | ${range(s("expanded")?.peakFootprintMB, f0)} | ${ratio(s("today").peakFootprintMB, s("expanded")?.peakFootprintMB)} | ${["today", "expanded"].map((m) => s(m)?.exit.join(",") ?? "–").join(" / ")} | ${range(s("today").load, (x) => x.toFixed(0))} |`
       );
     }
   }
   lines.push(
     ``,
+    `## The expanded check's errors`,
+    ``,
+    `What \`check --check=expanded\` reports, how many of those are only in generated code (placed at the macro call, Q2 (a)), and the B errors it did not report, by policy.`,
+    ``,
+    `| Project | rules registered | reported | generated only | dropped |`,
+    `| --- | --- | --- | --- | --- |`
+  );
+  for (const p of results.projects) {
+    const e = p.expanded;
+    if (!e) {
+      lines.push(`| ${p.name} | sets not written | | | |`);
+      continue;
+    }
+    const dropped = Object.entries(e.dropped)
+      .map(([r, n]) => `${r} ${n}`)
+      .join(", ");
+    lines.push(
+      `| ${p.name} | ${e.rulesRegistered} | ${e.reported.length} | ${e.generated.length} | ${dropped || "–"} |`
+    );
+  }
+  lines.push(``, `### Reported by the expanded check`, ``);
+  for (const p of results.projects) {
+    if (!p.expanded?.reported.length) continue;
+    const generated = new Set(
+      p.expanded.generated.map((d) => `${d.file}:${d.line}:${d.column}:${d.code}`)
+    );
+    lines.push(
+      `#### ${p.name}`,
+      ``,
+      `| Where | Code | Generated | Message |`,
+      `| --- | --- | --- | --- |`
+    );
+    for (const d of p.expanded.reported) {
+      const where = d.file ? `${d.file}:${d.line ?? "?"}:${d.column ?? "?"}` : "(global)";
+      const msg = d.message.split("\n")[0].slice(0, 140).replace(/`/g, "'").replace(/\|/g, "\\|");
+      const gen = generated.has(`${d.file}:${d.line}:${d.column}:${d.code}`) ? "yes" : "";
+      lines.push(`| \`${where}\` | TS${d.code} | ${gen} | \`${msg}\` |`);
+    }
+    lines.push(``);
+  }
+  lines.push(
+    ``,
     `## Diagnostic sets (errors)`,
     ``,
-    `A = the unexpanded program, B = the expanded program. "Q1" counts the implicit \`@opaque\` conversions the TypeRewriteAssignment rule hid in A; "declared" is B with \`@opaque\` interfaces as declared; "Q2" counts all of B's errors only in generated code (the differences below list only those A has no error at). \`build\` has no skip-A timing: its JS emit checks all of A anyway.`,
+    `A = the unexpanded program, B = the expanded program. "Q1" counts the implicit \`@opaque\` conversions the TypeRewriteAssignment rule hid in A; "declared" is B with \`@opaque\` interfaces as declared; "Q2" counts all of B's errors only in generated code (the differences below list only those A has no error at). These columns come from today's \`check\` run.`,
     ``,
     `| Project | A raw | A after rules | B raw | B after rules | B declared | reported | Q1 | Q2 | hidden by rule |`,
     `| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |`

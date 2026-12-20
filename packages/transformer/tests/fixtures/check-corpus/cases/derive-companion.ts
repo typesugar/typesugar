@@ -17,7 +17,7 @@ export interface Q {
 }
 export const t: boolean = Q.Eq.equals({ x: 1 }, { x: 1 });
 export const d: string = Q.Debug.debug({ x: 1 });
-export const a = /*!TS2693*/Q.Ord.compare({ x: 1 }, { x: 1 });
+export const a = /*!TS2693@source*/Q./*!TS2339@expanded*/Ord.compare({ x: 1 }, { x: 1 });
 
 /** @derive(Eq) */
 export type R = { x: number };

@@ -715,7 +715,7 @@
           kind: "Proposed",
           today:
             "<p>Each host has its own: the CLI drops generated-only errors (or shows them in expanded text with <code>--strict</code>), the comprehension layer uses offset 0, the plugin and playground filter differently.</p>",
-          prop: '<ol style="padding-left:18px;margin:0"><li>Map through the composed map.</li><li>Every output root is tagged with its invocation; generated spans (including source nodes a macro copied) go to the nearest source node, else to the invocation, with the expanded snippet attached. Never dropped, never offset 0.</li><li>Cascades: generated-code errors inside a macro call that reported its own error are dropped.</li><li>Directives apply on the source as written.</li><li>Unused-binding errors are dropped for bindings the source as written references.</li><li>Syntax errors from A.</li><li>Duplicates collapse.</li><li>Errors in code a macro discarded come from A.</li></ol>',
+          prop: '<ol style="padding-left:18px;margin:0"><li>Map through the composed map.</li><li>Every output root is tagged with its invocation; generated spans (including source nodes a macro copied) go to the nearest source node, else to the invocation, with the expanded snippet attached. Never dropped, never offset 0.</li><li>Cascades: generated-code errors inside a macro call that reported its own error are dropped.</li><li>Directives apply on the source as written; B\'s own copies in an expanded file are cleared, because the printer can move them (W1).</li><li>Unused-binding errors are dropped for bindings the source as written references, or that an applied JSDoc <code>@derive</code> tag names (W1).</li><li>Syntax errors from A.</li><li>Duplicates collapse.</li><li>Errors in code a macro discarded come from A: arguments and bodies a macro read, whole statements, and decorators the printer drops (those outside any invocation need no rule).</li></ol>',
           inputs: [
             "B's diagnostics",
             "Composed map",
@@ -724,7 +724,7 @@
           ],
           outputs: ["One diagnostic list, positions as written"],
           decisions: [
-            "Q2: report generated-only errors (recommended)",
+            "Q2 (a), decided: report generated-only errors at the macro call",
             "<code>MacroGenerated</code> is the one rule left, as attribution",
           ],
           checks: [

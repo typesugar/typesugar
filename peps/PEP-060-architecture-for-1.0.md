@@ -418,6 +418,88 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      _Risks:_ until W2 the opt-in check misses opacity errors (Q1 (a)'s gap), so W1's
      corpus marks them `it.fails`; the cascade rule hiding a real error (limited to generated positions);
      programs A and B alive at once (peak memory measured against W0).
+
+     _Results (2026-12-20)._ Implemented on `pep-060-item3-w1`, stacked on W0. `check`, `build`
+     and `watch --check=expanded` register no suppression rule, report B's errors where they
+     were written, and cost what W0 measured for `--strict`: at most 1.42× today's time and
+     1.27× its peak memory, both on remeda. Known macro bugs in remeda's fused pipes and neverthrow's `match: switch` still
+     report errors on correct code.
+
+     | Success item                                         | Result                 | Evidence                                                                                                     |
+     | ---------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+     | F21 passes with no rule registered                   | Pass                   | `check-corpus.test.ts`, F21 describe (no longer `it.fails`)                                                  |
+     | Every must-report case, same code and position       | Pass, 2 known failures | 15 of 17 corpus cases; `opaque-violations.ts` (W2) and `match-switch.ts` (macro bug below) run as `it.fails` |
+     | Every case today's rules hide yields no diagnostic   | Pass                   | the corpus covers all 13 rules; the rules test asserts each hides something in today's model                 |
+     | Every B diagnostic reported or dropped with a reason | Pass                   | `result.unaccounted` is empty on the corpus; `--verbose` lists the drops                                     |
+     | `check` and `build` report the same set              | Pass                   | the corpus, and under `noEmitOnError` and a `noEmit` tsconfig; `watch` agrees on one cycle                   |
+     | An error in an HKT-rewritten file lands as written   | Pass                   | `hkt.ts` (today's model misplaces it, so it is `it.fails` there)                                             |
+     | An error in a specialised copy is placed at the call | Pass                   | F21 describe, "an error in the specialised copy is reported at the call"                                     |
+
+     Cost, `--check=expanded` against today's model, five interleaved runs per mode on the
+     same 18-core, 64 GB Mac. The load average was 12–44 during the runs (other sessions),
+     against 8–13 for W0, so wall times run up to about twice W0's in both models; ratios
+     compare runs made at the same time. Full report:
+     [`reviews/2026-12-pep-060-item3-w1/report.md`](reviews/2026-12-pep-060-item3-w1/report.md).
+
+     | Project             | `check` time / peak MB ratio | `build` time / peak MB ratio | Reported | Only in generated code |
+     | ------------------- | ---------------------------- | ---------------------------- | -------- | ---------------------- |
+     | 9 repo examples     | 0.99–1.27 / 1.00–1.05        | 0.90–1.11 / 1.00–1.04        | 1        | 0                      |
+     | turf (2 packages)   | 1.20–1.22 / 1.05             | 1.02–1.12 / 1.02–1.03        | 1        | 0                      |
+     | dinero              | 0.96 / 0.98                  | 1.00 / 0.99                  | 0        | 0                      |
+     | remeda (3 projects) | 1.27–1.40 / 1.11–1.14        | 1.26–1.42 / 1.24–1.27        | 20       | 19                     |
+     | neverthrow          | 1.03 / 1.00                  | 0.97 / 0.99                  | 3        | 0                      |
+     - **Peak memory with both programs alive** rises most on remeda: `build` on `stage-2`
+       peaks at 463 MB against today's 372 MB (1.27× at most across remeda), the same ratios
+       as W0's `--strict`. The highest peak is effect-service's `build`, 715 MB (1.02×). The
+       times were measured before the last two fixes, which change only where diagnostics are
+       placed; the error columns come from the final build.
+     - **What it reports.** fp-domain's `'d' is possibly 'null'` is the underlying view's false
+       error (W0, Q1), gone in W2. Turf-meta's TS2578 is the real unused directive today's
+       model also reports. remeda `stage-2`'s TS2550 (`toReversed`) is real, found by
+       policy 8. The other 22 are the macro bugs below.
+     - **W0's errors on correct user code don't reproduce.** W0 found 84 (remeda's TS7006 and
+       TS2349) and 63 remeda errors only in generated code; this run has none of the first and
+       19 of the second. The macros haven't changed since W0, and the fork links W0 used
+       pointed at a worktree since removed, so W0 most likely ran a stale build. Not verified.
+     - **Rules registered.** None, except 13 on dinero: policy 8 runs A's errors in discarded
+       code through the rules, and the generic operator rewrite (macro bug below) makes a
+       statement look discarded. B checks that statement clean, so nothing is misreported.
+
+     _Known macro bugs_ (each reported by the expanded check, none fixed here; the macro-fix
+     branch had not landed):
+     - remeda's fused pipes: 19 errors only in generated code in `stage-1` (TS7028 unused
+       labels, TS7034/TS7005 untyped accumulators, TS2554 arity), placed at the pipe call.
+     - `match: switch`: TS2366 (no ending return) on the function's return type, 3 in
+       neverthrow's consumer; TS6198/TS6133 on bindings only its guards use (`match-switch.ts`).
+     - The specialiser keeps `r.value` on a bound `ok(...)` in a return-type-specialised copy
+       (TS2551, placed at the call; F21 describe).
+     - The operator rewrite in a generic function (`c.multiply(c.add(a, b), k)`) gives its
+       operands no source positions.
+     - Fluent `match` bindings are synthesized; their errors are placed on the name in the
+       pattern, by its text.
+
+     _Known limitations, by the wave that removes them:_
+     - W2: B keeps the underlying `@opaque` view (`ServedText` maps offsets where the view moves
+       them); opacity errors are `it.fails`.
+     - W3: the unplugin pipeline (`mapsTo: written`) has no origin tags or policies 3, 5 and 8,
+       and no HKT layer; it needs W3's single expansion path.
+     - W4: `watch --check=expanded` expands each cycle twice (A's emit and the check), still
+       computes A's semantic diagnostics through `createWatchProgram`, and leaves JS emit
+       under `noEmitOnError` to TypeScript.
+     - A specialised copy shared by several calls is tagged at its first call, so its errors
+       are placed there.
+     - Policy 8 skips import declarations, and treats a statement whose expansion has no
+       mapped token as discarded.
+
+     _Also fixed:_ `build` on a tsconfig with `noEmit` ran no macros (its emit is a no-op), so
+     it reported only the source's own errors; it now expands and checks as `check` does, in
+     both models.
+
+     _Changes for the later waves._ W2 deletes `ServedText` with the underlying view. W3 takes
+     the unplugin's missing policies. W4 adds the double expansion in `watch` to its cost
+     budget. W6 needs the macro bugs above fixed, and policy 8's "no mapped token" test
+     replaced by origin tags on every macro output, so no rule is registered anywhere.
+
    - **W2, expanded code typed against the declared types (XL).** Q1 (b) (or (c)): every
      erasure point listed under Q1 asserts its boundary; where the target type can't be
      named at the site (`declaration-annotations.ts`'s `nameableAt` decides), no

@@ -216,6 +216,8 @@ export {
   deriveTagNames,
   parseDeriveList,
   opaqueTypesAsUnderlying,
+  opaqueTypesAsUnderlyingServed,
+  type ServedText,
   type JsValueContext,
 } from "./ast-utils.js";
 export {

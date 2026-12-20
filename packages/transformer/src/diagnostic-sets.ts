@@ -51,6 +51,8 @@ export interface SerializedDiagnostic {
   generated?: boolean;
   /** B only: no source node around it; `line`/`column` are in the expanded text. */
   unmapped?: boolean;
+  /** `expandedDropped` only: why the expanded check did not report it. */
+  reason?: string;
   /**
    * B only: inside a region A could not check (a construct whose bound
    * names a rule hid, or an `@impl` instance; strict-check.ts
@@ -82,6 +84,16 @@ export interface DiagnosticSets {
   bAfterRules: SerializedDiagnostic[];
   bDeclaredRaw: SerializedDiagnostic[];
   reported: SerializedDiagnostic[];
+  /** PEP-060 item 3 W1: which check reported (`--check=expanded` or the source check). */
+  check?: "expanded" | "source";
+  /** How many suppression rules were registered when the command finished. */
+  rulesRegistered?: number;
+  /** `--check=expanded`: the reported diagnostics only in generated code (Q2). */
+  expandedGenerated?: SerializedDiagnostic[];
+  /** `--check=expanded`: every B diagnostic not reported, with `reason`. */
+  expandedDropped?: SerializedDiagnostic[];
+  /** `--check=expanded`: B diagnostics neither reported nor dropped (a hole in the policy). */
+  expandedUnaccounted?: SerializedDiagnostic[];
 }
 
 const categoryNames: Record<ts.DiagnosticCategory, SerializedDiagnostic["category"]> = {
