@@ -47,6 +47,8 @@
  * of that module and name. (`resolveStdDoFallback` follows the same rule.)
  */
 
+import { sharedAcrossBuilds } from "./shared-state.js";
+
 /** A typeclass named outside any program: the package that declares it and its declared name. */
 export interface TypeclassKey {
   readonly module: string;
@@ -68,7 +70,11 @@ export interface SyntaxMarkerFallbackEntry {
   labels?: readonly string[];
 }
 
-const syntaxMarkerFallbackRegistry = new Map<string, SyntaxMarkerFallbackEntry>();
+// Shared by the CJS and ESM builds: `./macros` entries register these (F20).
+const syntaxMarkerFallbackRegistry = sharedAcrossBuilds(
+  "syntaxMarkerFallbacks@1",
+  () => new Map<string, SyntaxMarkerFallbackEntry>()
+);
 
 const sameKey = (a: TypeclassKey, b: TypeclassKey) => a.module === b.module && a.name === b.name;
 
