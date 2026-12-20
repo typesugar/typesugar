@@ -540,6 +540,39 @@ const bad: string = make().value;`,
       ["TS2322"],
     ],
     [
+      "an operator's result, by way of a function passed by name and a shorthand property",
+      `${OPS}const scale = (r: Rational) => r * a;
+function line(q: Rational, half = q * b) { return { q, half }; }
+class K { static twice(r: Rational) { return r + r; } }
+const ok: Rational[] = [...Box([a].map(scale)).value, ...Box([a].map(K.twice)).value, Box({ scale }).value.scale(b)];
+const ok2: Box<(q: Rational) => { q: Rational; half: Rational }> = Box(line);
+const total = (p: Rational): Box<() => { total: Rational }> => { const total = p * a; return Box(() => ({ total })); };
+const bad: Box<(r: Rational) => string> = Box(scale);`,
+      ["TS2322"],
+    ],
+    [
+      "an operator's result, by way of a type query",
+      `${OPS}const init = { sum: a * b, n: 0 };
+type State = typeof init;
+const line = (q: Rational) => ({ q, total: q * a });
+interface Page { lines: ReturnType<typeof line>[] }
+const next = (s: State): Box<State> => Box({ ...s, n: s.n + 1 });
+const read = (s: Box<State>): Rational => Box(s.value).value.sum;
+const page = (p: Page): Box<Page> => Box(p);
+const lines = (p: Page): Box<Page["lines"]> => Box(p.lines.filter((l) => l.q !== l.total));
+const bad: Box<string> = Box(init);`,
+      ["TS2322"],
+    ],
+    [
+      "a match's value, whose type in the source has the chain's methods",
+      `${MATCH}const price = (s: S) => match(s).case({ kind: "x" }).then(1).case({ kind: "y" }).then(0);
+const all = (xs: S[]): Box<number[]> => Box(xs.map(price));
+const one = (s: S): Box<number> => Box(match(s).case({ kind: "x" }).then(1).case({ kind: "y" }).then(0));
+const held = (s: S): Box<{ p: number }> => { const p = price(s); return Box({ p }); };
+const bad = (s: S): Box<string> => { const p = price(s); return Box(p); };`,
+      ["TS2322"],
+    ],
+    [
       "an operator's result behind ?. and a getter",
       `${OPS}const maybe = (n: number) => (n ? Box(a * b) : undefined);
 class C { private r = a * b; get m() { return Box(this.r); } }

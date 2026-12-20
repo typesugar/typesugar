@@ -16,6 +16,7 @@
 import * as ts from "typescript";
 import {
   type MacroContextImpl,
+  type MacroDefinition,
   assertedType,
   cloneNodeDeep,
   declaredTypeNodeAt,
@@ -25,6 +26,7 @@ import {
 } from "@typesugar/core";
 import { isPrimitiveByFlags } from "@typesugar/macros";
 import { generatedScopesOf } from "./generated-scope.js";
+import { resolveMacroFromSymbol } from "./import-resolution.js";
 import {
   hasContext,
   shapesLiterals,
@@ -73,7 +75,7 @@ export function isTypedAsWritten(ctx: MacroContextImpl, e: ts.Node): boolean {
 
 function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
   const checker = ctx.typeChecker;
-  if (ts.isTypeNode(n)) return true;
+  if (ts.isTypeNode(n)) return isTypeAsWritten(ctx, n);
   if (ts.isShorthandPropertyAssignment(n)) {
     const symbol = checker.getShorthandAssignmentValueSymbol(n);
     if (generatedScopesOf(ctx).binds(n.name, symbol)) return false;
@@ -97,6 +99,7 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     return !isAny(n) || isAny(n.expression) || isIndexed(checker, n.expression);
   }
   if (ts.isCallExpression(n)) {
+    if (isMacroChain(ctx, n)) return false;
     if (!isReturnTyped(ctx, checker.getResolvedSignature(n)?.declaration)) return false;
   }
   // Not the operands' types, which these don't have.
@@ -130,7 +133,7 @@ function isComparedWithUnknown(ctx: MacroContextImpl, name: ts.Identifier): bool
 /**
  * What a name without a type annotation takes its type from: a variable's or
  * field's initializer, a `for … of`'s list, or for a callback's parameter what
- * the callback is passed to.
+ * the callback is passed to. A function's type has what it returns.
  */
 function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
   let d: ts.Node | undefined = symbol.valueDeclaration;
@@ -138,24 +141,126 @@ function isDeclaredAsTyped(ctx: MacroContextImpl, symbol: ts.Symbol): boolean {
   if (!d || d.getSourceFile().isDeclarationFile) return true;
   let from: ts.Node | undefined;
   if (ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d)) {
-    if (d.type) return true;
+    if (d.type) return isTypeAsWritten(ctx, d.type);
     const loop = d.parent.parent;
     from = d.initializer ?? (ts.isForOfStatement(loop) ? loop.expression : undefined);
-  } else if (ts.isParameter(d) && !d.type) {
+  } else if (ts.isParameter(d) && d.type) {
+    return isTypeAsWritten(ctx, d.type);
+  } else if (ts.isPropertySignature(d)) {
+    return !d.type || isTypeAsWritten(ctx, d.type);
+  } else if (ts.isParameter(d) && d.initializer) {
+    from = d.initializer;
+  } else if (ts.isParameter(d)) {
     let fn: ts.Node = d.parent;
     while (ts.isParenthesizedExpression(fn.parent)) fn = fn.parent;
     from = ts.isCallExpression(fn.parent) ? fn.parent.expression : undefined;
   }
-  if (ts.isGetAccessorDeclaration(d)) return isReturnTyped(ctx, d);
-  if (!from || ts.isFunctionLike(from)) return true;
+  while (from && ts.isExpression(from) && ts.isParenthesizedExpression(from)) {
+    from = from.expression;
+  }
+  const fn = from ?? d;
+  if (ts.isFunctionLike(fn)) {
+    // Of an overloaded function, what its signatures say.
+    if (symbol.declarations?.some((s) => ts.isFunctionDeclaration(s) && !s.body)) return true;
+    return isReturnTyped(ctx, fn) && fn.parameters.every((p) => hasTypedDefault(ctx, p));
+  }
+  if (!from) return true;
   const source = from;
   return generatedScopesOf(ctx).at(source, () => isTypedAsWritten(ctx, source));
 }
 
+/** The type declarations {@link isTypeAsWritten} has followed, with its answers. */
+const typesAsWritten = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
+
+/**
+ * Does `type` mean in the source what it does after expansion? Not when it,
+ * or a type declared in the program that it names, has a type query on a value
+ * with another type there: `type State = typeof init`.
+ */
+function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
+  if (type.getSourceFile()?.isDeclarationFile) return true;
+  let answers = typesAsWritten.get(ctx.program);
+  if (!answers) typesAsWritten.set(ctx.program, (answers = new WeakMap()));
+  const known = answers.get(type);
+  if (known !== undefined) return known;
+  // A query reached through itself.
+  answers.set(type, true);
+  const checker = ctx.typeChecker;
+  const followed = new Set<ts.Node>([type]);
+  const symbolOf = (name: ts.Node): ts.Symbol | undefined => {
+    const symbol = checker.getSymbolAtLocation(name);
+    return symbol && symbol.flags & ts.SymbolFlags.Alias
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  };
+  const visit = (n: ts.Node): boolean => {
+    if (ts.isTypeQueryNode(n)) {
+      const symbol = symbolOf(n.exprName);
+      if (symbol && !generatedScopesOf(ctx).at(n, () => isDeclaredAsTyped(ctx, symbol))) {
+        return true;
+      }
+    } else if (ts.isTypeReferenceNode(n) || ts.isExpressionWithTypeArguments(n)) {
+      const name = ts.isTypeReferenceNode(n) ? n.typeName : n.expression;
+      for (const d of symbolOf(name)?.declarations ?? []) {
+        if (!ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)) continue;
+        if (d.getSourceFile().isDeclarationFile || followed.has(d)) continue;
+        followed.add(d);
+        if (answers.get(d) === true) continue;
+        if (answers.get(d) === false || visit(d)) return true;
+      }
+    }
+    return ts.forEachChild(n, visit) === true;
+  };
+  const mistyped = visit(type);
+  // None of those followed has such a query; or one does, and which isn't known.
+  if (!mistyped) for (const d of followed) answers.set(d, true);
+  answers.set(type, !mistyped);
+  return !mistyped;
+}
+
+const chainMacros = new WeakMap<MacroContextImpl, Map<string, MacroDefinition | null>>();
+
+/**
+ * Does `call` end a fluent macro chain, `match(x).case(…).then(…)`? The
+ * source's type of one still has the chain's methods
+ * (`number & FluentMatch<…>`). By the macro the root's symbol names.
+ */
+function isMacroChain(ctx: MacroContextImpl, call: ts.Expression): boolean {
+  let root: ts.Expression = call;
+  while (ts.isCallExpression(root) && ts.isPropertyAccessExpression(root.expression)) {
+    if (!ts.isCallExpression(root.expression.expression)) break;
+    root = root.expression.expression;
+  }
+  if (root === call || !ts.isCallExpression(root) || !isProgramNode(root)) return false;
+  const callee = root.expression;
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+  if (!ts.isIdentifier(name)) return false;
+  let known = chainMacros.get(ctx);
+  if (!known) chainMacros.set(ctx, (known = new Map()));
+  const { typeChecker, sourceFile, program } = ctx;
+  const macro = resolveMacroFromSymbol(
+    typeChecker,
+    sourceFile,
+    known,
+    callee,
+    name.text,
+    "expression",
+    undefined,
+    program
+  );
+  return !!macro && "chainable" in macro && macro.chainable === true;
+}
+
+function hasTypedDefault(ctx: MacroContextImpl, p: ts.ParameterDeclaration): boolean {
+  const { initializer } = p;
+  if (p.type || !initializer) return true;
+  return generatedScopesOf(ctx).at(initializer, () => isTypedAsWritten(ctx, initializer));
+}
+
 /** A function with no return type has the type of what it returns. */
 function isReturnTyped(ctx: MacroContextImpl, fn: ts.Signature["declaration"]): boolean {
-  if (!fn || ts.isJSDocSignature(fn) || fn.type || fn.getSourceFile().isDeclarationFile)
-    return true;
+  if (!fn || ts.isJSDocSignature(fn) || fn.getSourceFile().isDeclarationFile) return true;
+  if (fn.type) return isTypeAsWritten(ctx, fn.type);
   const body = (fn as ts.FunctionLikeDeclaration).body;
   if (!body) return true;
   return generatedScopesOf(ctx).at(body, () => returnsTyped(ctx, body));
@@ -172,7 +277,10 @@ function returnsTyped(ctx: MacroContextImpl, body: ts.ConciseBody): boolean {
   return !visit(body);
 }
 
-/** `a < b`, `!x`, `` `${x}` ``, `typeof x`: a boolean or a string, whatever is in it. */
+/**
+ * `a < b`, `` `${x}` ``, `typeof x`: a boolean or a string, whatever is in it.
+ * Not `!x`, which is `false` for an object.
+ */
 function isAlwaysPrimitive(n: ts.Node): boolean {
   if (ts.isBinaryExpression(n)) {
     const op = n.operatorToken.kind;
@@ -182,11 +290,7 @@ function isAlwaysPrimitive(n: ts.Node): boolean {
       op === ts.SyntaxKind.InKeyword
     );
   }
-  return (
-    (ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken) ||
-    ts.isTemplateExpression(n) ||
-    ts.isTypeOfExpression(n)
-  );
+  return ts.isTemplateExpression(n) || ts.isTypeOfExpression(n);
 }
 
 function isIndexed(checker: ts.TypeChecker, e: ts.Expression): boolean {
@@ -310,12 +414,13 @@ function withParameterTypes(
  * another variable has, or one whose declaration leads to such?
  */
 function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
-  if (ts.isTypeNode(n)) return false;
+  if (ts.isTypeNode(n)) return !isTypeAsWritten(ctx, n);
   const checker = ctx.typeChecker;
   if (ts.isIdentifier(n)) {
-    if (!isValueReferencePosition(n)) return false;
-    const symbol = ts.isShorthandPropertyAssignment(n.parent)
-      ? checker.getShorthandAssignmentValueSymbol(n.parent)
+    const shorthand = ts.isShorthandPropertyAssignment(n.parent) ? n.parent : undefined;
+    if (!shorthand && !isValueReferencePosition(n)) return false;
+    const symbol = shorthand
+      ? checker.getShorthandAssignmentValueSymbol(shorthand)
       : checker.getSymbolAtLocation(n);
     if (!symbol) return false;
     return (
@@ -328,7 +433,8 @@ function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
     const symbol = checker.getSymbolAtLocation(n);
     if (symbol && !isDeclaredAsTyped(ctx, symbol)) return true;
   } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-    if (!isReturnTyped(ctx, checker.getResolvedSignature(n)?.declaration)) return true;
+    if (isMacroChain(ctx, n) || !isReturnTyped(ctx, checker.getResolvedSignature(n)?.declaration))
+      return true;
     // Which overload, or what type argument, an `any` for `u.id` can't tell.
     const decides = isOverloaded(checker, n) || isInferred(ctx, n);
     if (decides && n.arguments?.some((a) => !isTypedAsWritten(ctx, a))) return true;
@@ -412,7 +518,12 @@ function typeNodeAt(
       if (type) return declaredTypeNodeAt(erasureSite(ctx), type, source);
     }
   }
-  if (isWiderInTypeof(withoutNonNull(e), location)) return any();
+  const isPredicate = (call: ts.CallExpression): boolean => {
+    const signature = isProgramNode(call) && checker.getResolvedSignature(call);
+    if (!signature || !signature.declaration) return true;
+    return checker.getTypePredicateOfSignature(signature) !== undefined;
+  };
+  if (isWiderInTypeof(withoutNonNull(e), location, isPredicate)) return any();
   if (ts.isNonNullExpression(e)) {
     const inner = entityNameOf(f, withoutParentheses(e.expression));
     return inner && utility("NonNullable", f.createTypeQueryNode(inner));

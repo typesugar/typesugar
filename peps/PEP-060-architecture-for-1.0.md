@@ -678,7 +678,9 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        reference or call there leads to (the result of a generic or overloaded call, also where an
        operator that a typeclass rewrote gives it its type; a spread; a shadowed `ReturnType`; an
        object literal's `this`), an ES-private `#p`, a private member reached through a chain, and
-       a callback parameter inferred from a generic call (TS2339, TS2741). So is a destructuring
+       a callback parameter inferred from a generic call (TS2339, TS2741), and a generic
+       function's result that depends on a class field whose initializer has a rewritten operator
+       (`get(tax, "rate")`), which the source check misreads too. So is a destructuring
        assignment after a test, `({ user } = b.value)`. A component read from a `Box` in a tag,
        `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
@@ -690,13 +692,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        without a spread or a computed key, `c ? a : b`, `a ?? b`, `a || b`, comparisons and
        arithmetic, at most three operators deep, calls of plain functions that aren't generic or
        overloaded, and casts. Any other part is `any` and goes unchecked: a method call
-       (`Some(xs.map(f))`, `Some(u.date.getTime())`), `Some(xs[0])`, `Some(u.opt?.n)`,
+       (`Some(xs.map(f))`, `Some(u.date.getTime())`), a `match(…)` with statements in its arms,
+       `Some(xs[0])`, `Some(u.opt?.n)`,
        `Some({ ...u })`, `Some(u && u.name)`. So are, also where A knows every name in it:
        - a name that a test in the same argument may narrow (`Some(s !== null ? s : "none")`,
          `Some(u.nick ?? u.name)`);
        - a property that the code around tests through a `?.`
-         (`u.address?.kind === "home" ? Some(u.address.city) : None`), or that a `const` test there
-         reads: TypeScript doesn't narrow `typeof u.address.city` by those;
+         (`u.address?.kind === "home" ? Some(u.address.city) : None`), or that a test held in a
+         `const` there reads (`const has = u.nick !== null; if (has) …`): TypeScript doesn't narrow `typeof u.address.city` by those;
        - in a generic function or class, `a ?? b`, `a || b`, and arithmetic on a name whose type
          only B has;
        - a literal whose context past the macro can't be followed, behind an ordinary call or a

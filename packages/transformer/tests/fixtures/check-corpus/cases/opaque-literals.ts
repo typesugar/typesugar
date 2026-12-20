@@ -194,7 +194,12 @@ export function addressOf(m: { t: "at"; p: Place } | { t: "none" }): Box<string 
 // One that compares a variable the source's checker knows with what it doesn't.
 export const chosen = (cur: User | undefined): Promise<Box<User>> => let: { u << getUser(1); } yield: Box(cur?.id === u.id ? cur : u);
 export const chosenOutside = (sel: string | number): Promise<Box<number>> => let: { u << getUser(1); } yield: sel === u.id ? Box(sel) : Box(0);
-export const chosenWrong = (sel: string | number): Promise<Box<string>> => /*!TS2322@expanded*/let: { u << getUser(1); } yield: sel === u.id ? Box(sel) : Box("");
+export function chosenWrong(m: Msg, sel: string | number): Box<string> {
+  match: switch (m) {
+    case { t: "row", n }: return sel === n ? Box(/*!TS2322@expanded*/sel) : Box("");
+    case { t: "none" }: return Box("");
+  }
+}
 
 // Arithmetic on a type parameter, and a `??` or `||` whose left side is always there.
 export const tagged = <K extends string>(key: K): Promise<Box<string>> => let: { u << getUser(1); } yield: Box(key + u.id);
@@ -202,6 +207,32 @@ export const scaled = <N extends number>(n: N): Promise<Box<number>> => let: { u
 export const listed = (): Promise<Box<{ id: number; city: string }>> => let: { p << place(); } yield: Box({ id: p.id ?? null, city: p.address?.city || "" });
 export const always = (): Promise<Box<User>> => let: { u << getUser(1); } yield: Box(u || null);
 export const adders = (): Promise<Box<((x: number) => number)[]>> => let: { u << getUser(1); } yield: Box([(x) => x + u.id]);
+
+// Which a generic type guard does by its other argument, and a destructuring
+// assignment by its source.
+declare function includes<T>(xs: readonly T[], x: unknown): x is T;
+declare function config(): Promise<{ roles: ("admin" | "user")[] }>;
+export const roleOf = (s: string): Promise<Box<"admin" | "user"> | null> => let: { c << config(); } yield: includes(c.roles, s) ? Box(s) : null;
+export function lastOf(m: Msg, sel: string | number): Box<number> {
+  match: switch (m) {
+    case { t: "row", row }: ({ id: sel } = row); return Box(sel);
+    case { t: "none" }: return Box(0);
+  }
+}
+
+// A `const` of a property is no test of it: the property is still checked.
+export function wrongNumber(m: Msg): Box<string> {
+  match: switch (m) {
+    case { t: "row", row }:
+      const label = String(row.id), id = row.id;
+      if (label) /*!TS2322@expanded*/return Box(row.id);
+      return Box(label + id);
+    case { t: "none" }: return Box("");
+  }
+}
+
+// `!user` is `false` to the source's checker, which takes the parameter's type.
+export const orphan = (user: User, n: number): Promise<Box<boolean>> => let: { user << getUser(n).then((u) => (u.id ? u : null)); } yield: Box(n > 0 || !user);
 
 // An error after a written type that has a property of the same name as the
 // value returned is reported at its own `return`, not in the interface.
