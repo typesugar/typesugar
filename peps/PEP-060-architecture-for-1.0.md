@@ -283,6 +283,92 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      tests that build rule inputs by hand (`provideTypeRewrite`, custom
      `matchesUnderlying`) have no source form and are rewritten as source cases or dropped
      with their rule.
+
+     _Results (2026-12-20)._ Checking B costs at most 1.42× today's `check` time and 1.27× its
+     peak memory on every project measured, inside the W6 budget. B reports none of the errors
+     the rules hide. It does report 84 errors on user code A checks clean and 69 only in
+     generated code, nearly all from remeda's fused pipes; the macros that cause them are fixed
+     before W6.
+
+     The measurement script is `scripts/measure-check-models.mjs`; the full report, with every
+     difference listed, is [`reviews/2026-12-pep-060-item3-w0/report.md`](reviews/2026-12-pep-060-item3-w0/report.md).
+     It covers the nine repo examples and seven consumer projects from the forks: Turf `stage-3` at
+     `147fdfd` (`turf-helpers` and `turf-meta`, `index.ts` only), dinero `stage-2-preview` at
+     `f4093b0` (`case-study/demo/operators`), remeda `stage-2` at `b405cc5`
+     (`case-study/experiments`, `stage-1`, `stage-2`) and neverthrow `stage-5b-macros-entry` at
+     `8b932ad` (`case-study/consumer`). Every project
+     used this branch's typesugar build: the forks' vendored packages were replaced by links to
+     it, rather than re-vendored. Five interleaved runs per mode on an 18-core, 64 GB Mac at a
+     load average of 8–13. Times are wall seconds (median); memory is the peak footprint (MB,
+     median). Skip A is `TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK=1`: no semantic check of A, all of
+     B checked.
+
+     | Project                         | `check` s: today / `--strict` / skip A | Peak MB: today / `--strict` / skip A | Errors A raw / after rules | B raw | B declared | Q2  |
+     | ------------------------------- | -------------------------------------- | ------------------------------------ | -------------------------- | ----- | ---------- | --- |
+     | examples/basic                  | 0.83 / 0.83 / 0.83                     | 319 / 319 / 318                      | 2 / 0                      | 0     | 0          | 0   |
+     | examples/implicits              | 0.81 / 0.83 / 0.81                     | 316 / 316 / 314                      | 0 / 0                      | 0     | 0          | 0   |
+     | examples/standalone/hello-world | 0.77 / 0.84 / 0.78                     | 308 / 316 / 316                      | 1 / 0                      | 0     | 0          | 0   |
+     | dry-runs/data-pipeline          | 0.99 / 1.00 / 1.01                     | 332 / 331 / 331                      | 4 / 0                      | 0     | 2          | 0   |
+     | dry-runs/effect-service         | 1.17 / 1.22 / 1.16                     | 429 / 445 / 447                      | 0 / 0                      | 0     | 0          | 0   |
+     | dry-runs/fp-domain              | 1.30 / 1.32 / 1.27                     | 341 / 341 / 340                      | 2 / 0                      | 1     | 4          | 0   |
+     | dry-runs/parser-compiler        | 0.57 / 0.59 / 0.60                     | 265 / 275 / 275                      | 0 / 0                      | 0     | 0          | 0   |
+     | dry-runs/rest-api               | 0.74 / 0.85 / 0.82                     | 317 / 336 / 335                      | 0 / 0                      | 0     | 5          | 0   |
+     | dry-runs/scientific-computing   | 0.73 / 0.75 / 0.83                     | 265 / 275 / 275                      | 0 / 0                      | 0     | 0          | 0   |
+     | turf/turf-helpers               | 0.88 / 0.92 / 0.92                     | 289 / 302 / 300                      | 0 / 0                      | 0     | 0          | 0   |
+     | turf/turf-meta                  | 0.83 / 1.00 / 0.95                     | 261 / 272 / 273                      | 1 / 1                      | 6     | 6          | 3   |
+     | dinero/demo-operators           | 1.08 / 1.09 / 1.02                     | 331 / 331 / 326                      | 18 / 0                     | 0     | 0          | 0   |
+     | remeda/experiments              | 1.78 / 2.44 / 2.43                     | 338 / 429 / 393                      | 36 / 0                     | 2     | 2          | 0   |
+     | remeda/stage-1                  | 1.89 / 2.69 / 2.48                     | 339 / 428 / 395                      | 0 / 0                      | 71    | 71         | 38  |
+     | remeda/stage-2                  | 1.88 / 2.58 / 2.36                     | 365 / 460 / 412                      | 1 / 1                      | 71    | 71         | 25  |
+     | neverthrow/consumer             | 1.09 / 1.09 / 1.11                     | 405 / 404 / 399                      | 90 / 0                     | 3     | 3          | 3   |
+     - **Cost.** Worst cases, all remeda: `--strict` 1.42× time and 1.27× memory, skip A 1.36×
+       and 1.17×; `build --strict` 1.37× and 1.27×. Skipping A's check buys little: remeda's
+       0.8–0.9 s of `getPreEmitDiagnostics` mostly reappears inside the expansion, whose checker
+       queries now do that work, so skip A is 0–0.2 s faster than `--strict`. Every project
+       finishes in under 2.7 s, about 0.5 s of it start-up, so none says what a large project
+       costs.
+     - **Rules.** A raw has 155 errors across the projects, 153 of them hidden by the rules; B
+       raw reports none of the 153. The rule table above holds on this corpus.
+     - **Q1.** TypeRewriteAssignment hid nothing in any project: none uses an implicit
+       conversion, so this corpus can't size Q1 (b)'s break for user code. The declared view
+       adds 11 errors in three examples, all erasure points W2 must assert: `Some(x)` erased to
+       `x` and `None` to `null`. The underlying view has its own false error: in
+       `dry-runs/fp-domain`, `const noDiscount: Option<Money> = None` narrows to `null`, so
+       `map`'s callback reports `'d' is possibly 'null'`.
+     - **Q2.** B has 69 errors only in generated code: remeda's fused pipes 63 (unused labels,
+       `never` iterated, wrong arity, untyped accumulators), neverthrow's `match: switch`
+       functions 3 (TS2366, no ending return), and Turf 3 (see Directives). Under Q2 (a) each
+       is reported at its macro call.
+     - **Errors on correct user code.** 84 B errors land on code A checks clean: remeda 81
+       (TS7006 and TS2349: a fused pipe's callbacks lose their contextual type) and Turf 3 (see
+       Directives). The
+       PEP's classes didn't name this case. A macro whose output types its user's code
+       differently produces it, and W1 reports it as an error.
+     - **Directives.** All 7 Turf differences come from `@ts-expect-error` comments the
+       expansion moves: B applies them to the wrong lines. This is policy 4's case.
+     - **Discarded code.** remeda `stage-2`'s `toReversed` (TS2550: not in `lib: ES2022`) is
+       reported by A, and B never sees it, because the fused pipe doesn't call it. That is
+       policy 8's case.
+     - **F21** is in the corpus as an `it.fails` case
+       (`packages/transformer/tests/check-corpus.test.ts`).
+     - **The corpus.** `packages/transformer/tests/fixtures/check-corpus/` holds 10 source cases
+       (and a helper module) with expected errors as written, from the agreement, opaque-assignment, operator and
+       companion-access suites. Nine of the thirteen rules have a case. It passes on today's
+       model. Its README lists the four missing (ExtensionImport, JSDocDeriveImport,
+       MacroDecorator, DerivedDeclarationReference) and the suites still to move.
+
+     _Changes for the later waves._ W1's success test adds: every B error on correct user code
+     or only in generated code across the corpus and the forks is fixed in its macro or listed
+     as a known macro bug. These 153 errors, nearly all remeda fusion, are the main risk for the
+     W6 flip, ahead of cost. W1 drops the expectation that removing A's check offsets B's cost.
+     W2's erasure-point list is confirmed by the 11 declared-view errors; Q1 (b)'s break for
+     user code is still unsized.
+
+     _Not measured:_ `build` with A skipped (A's JS emit makes TypeScript check all of A
+     anyway, so the switch would move the cost, not remove it; `build` gets the measure in W3,
+     when it emits from B); `watch` cycles; editor latency; the forks' own test suites; Turf
+     beyond the two packages' `index.ts`; a project large enough to tell start-up from checking.
+
    - **W1, one expanded-program checker, opt-in (L).** `checkExpandedProgram` and the
      policy in `@typesugar/transformer-core` (`@internal`): takes program A, its host and
      the expansion with its map layers and origin tags; returns B and the mapped

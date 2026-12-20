@@ -40,6 +40,7 @@ import {
   mapExpandedDiagnostics,
   typecheckExpandedProgram,
 } from "./strict-check.js";
+import { collectDiagnosticSets, writeDiagnosticSets } from "./diagnostic-sets.js";
 import { initHasher, DiskTransformCache, hashContent } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
@@ -496,6 +497,16 @@ function build(options: CliOptions): void {
     console.log(`🧊 Compiling ${config.fileNames.length} files...`);
   }
 
+  // PEP-060 item 3 W0 measurement switches (diagnostic-sets.ts,
+  // scripts/measure-check-models.mjs); not part of the CLI's interface.
+  // TYPESUGAR_DIAGNOSTIC_SETS=<file> writes the diagnostic sets as JSON.
+  // TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK=1 skips A's semantic check and checks
+  // all of B, as --strict does: a first measure of the cost of checking only
+  // the expanded program.
+  const diagnosticSetsFile = process.env.TYPESUGAR_DIAGNOSTIC_SETS || undefined;
+  const measureSkipSourceCheck = process.env.TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK === "1";
+  if (measureSkipSourceCheck) options = { ...options, strict: true };
+
   const noEmit = options.command === "check";
   const configDir = path.dirname(path.resolve(options.project));
   const projectOptions: ts.CompilerOptions = {
@@ -674,7 +685,9 @@ function build(options: CliOptions): void {
   // reusing that SourceFile crashed. The transform no longer mutates program
   // nodes — audit/FABLE-AUDIT-2026-11.md F20 — so a throw here is a real bug.)
   profiler.start("cli.build.preEmitDiagnostics");
-  const preEmitDiagnostics = ts.getPreEmitDiagnostics(program);
+  const preEmitDiagnostics = measureSkipSourceCheck
+    ? [...program.getOptionsDiagnostics(), ...program.getSyntacticDiagnostics()]
+    : ts.getPreEmitDiagnostics(program);
   profiler.end("cli.build.preEmitDiagnostics");
 
   // TS diagnostics are suppression-filtered BEFORE the transformer touches
@@ -706,6 +719,8 @@ function build(options: CliOptions): void {
   };
 
   let tsDiagnostics: readonly ts.Diagnostic[];
+  // A's diagnostics before the rules (the emit's included): W0's `aRaw`.
+  let aRawDiagnostics: readonly ts.Diagnostic[] = preEmitDiagnostics;
   // Expanded text of the files the macros changed, and its source map back
   // to the program's text: for the declaration emit and the expanded type
   // check (the expansion the build really made).
@@ -727,6 +742,7 @@ function build(options: CliOptions): void {
     const print =
       emitDeclarations ||
       Boolean(options.strict) ||
+      diagnosticSetsFile !== undefined ||
       expandedCheckRegions(suppressed, program).size > 0;
     for (const [f, text] of expandProgramSources(program, transformerFactory, expandedMaps, print, [
       captureMacroReferencedImports(program, macroReferenced),
@@ -746,8 +762,9 @@ function build(options: CliOptions): void {
       ],
     });
     profiler.end("cli.build.emit");
+    aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
     tsDiagnostics = withoutMacroReferencedImports(
-      filterTsDiagnostics([...preEmitDiagnostics, ...emitResult.diagnostics]),
+      filterTsDiagnostics(aRawDiagnostics),
       macroReferenced
     );
   }
@@ -867,6 +884,28 @@ function build(options: CliOptions): void {
   ]);
 
   const errorCount = reportDiagnostics(allDiagnostics);
+
+  if (diagnosticSetsFile) {
+    writeDiagnosticSets(
+      diagnosticSetsFile,
+      collectDiagnosticSets({
+        projectPath: options.project,
+        command: options.command,
+        rootNames: config.fileNames,
+        options: compilerOptions,
+        host,
+        program,
+        expanded: expandedSources,
+        maps: expandedMaps,
+        aRaw: aRawDiagnostics,
+        aAfterRules: tsDiagnostics,
+        aSuppressed: suppressed,
+        reported: allDiagnostics,
+        toWritten: (d) =>
+          mapRewrittenDiagnostic(d, comprehensionRewrites, (f) => path.resolve(f), originalFile),
+      })
+    );
+  }
 
   profiler.end("cli.build.total");
 
