@@ -69,13 +69,54 @@ for (const [globPath, content] of Object.entries(rawDtsFiles)) {
 // 3. Generate package.json stubs for module resolution
 // ---------------------------------------------------------------------------
 
+// The real package.json files, so each stub offers the subpaths the package
+// really exports (`@typesugar/contracts/refined` -> dist/refined.d.ts,
+// `@typesugar/fp/data/option` via fp's `./*` pattern), not a guessed layout.
+const realPackageJsons = import.meta.glob("../../../packages/*/package.json", {
+  import: "default",
+  eager: true,
+}) as Record<string, { name?: string; types?: string; exports?: unknown }>;
+
+const realPackageJsonByName = new Map<string, { types?: string; exports?: unknown }>();
+for (const json of Object.values(realPackageJsons)) {
+  if (typeof json.name === "string") realPackageJsonByName.set(json.name, json);
+}
+
+/** The `types` target of one `exports` entry (ESM condition first). */
+function typesTarget(value: unknown): string | undefined {
+  if (typeof value === "string") return value.endsWith(".d.ts") ? value : undefined;
+  if (!value || typeof value !== "object") return undefined;
+  const v = value as Record<string, unknown>;
+  if (typeof v.types === "string") return v.types;
+  return typesTarget(v.import) ?? typesTarget(v.default) ?? typesTarget(v.require);
+}
+
+/** Types-only `exports` for the stub, from the package's real `exports`. */
+function stubExports(real: { exports?: unknown } | undefined): Record<string, { types: string }> {
+  const out: Record<string, { types: string }> = {};
+  const exportsField = real?.exports;
+  if (exportsField && typeof exportsField === "object") {
+    for (const [key, value] of Object.entries(exportsField as Record<string, unknown>)) {
+      if (!key.startsWith(".")) continue;
+      const types = typesTarget(value);
+      if (types) out[key] = { types };
+    }
+  }
+  if (Object.keys(out).length === 0) {
+    out["."] = { types: "./dist/index.d.ts" };
+    out["./*"] = { types: "./dist/*/index.d.ts" };
+  }
+  return out;
+}
+
 for (const name of packageNames) {
+  const real = realPackageJsonByName.get(name);
   packageTypeFiles.push({
     path: `node_modules/${name}/package.json`,
     content: JSON.stringify({
       name,
-      types: "./dist/index.d.ts",
-      exports: { ".": { types: "./dist/index.d.ts" }, "./*": { types: "./dist/*/index.d.ts" } },
+      types: real?.types ?? "./dist/index.d.ts",
+      exports: stubExports(real),
     }),
   });
 }

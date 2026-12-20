@@ -80,11 +80,16 @@ The predicate is parsed and substituted on its syntax tree, never as text: only 
 
 Facts belong to the declaration, not to the brand string: two packages that each declare a `Positive` keep their own facts, and `Refined<number, "Positive">` written inline (with no alias declaration) gives none. A malformed tag, or a `@widens` name that resolves to no refined type (`@widens Lowercase` with nothing imported binds TypeScript's intrinsic `Lowercase<S>`, which is not one), is reported as a warning on the first parameter that uses the type, when the prover runs.
 
-## What `@typesugar/contracts-refined` provides
+## Runtime helpers: `@typesugar/contracts/refined`
+
+```typescript
+import { widen, widenTo, VecConstructors, isVec } from "@typesugar/contracts/refined";
+```
 
 - `widen()`, `widenTo()`: identity casts to a wider refined type.
 - `Vec` (the type) and its constructors as `VecConstructors`; `isVec`, `extractVecLength`, `generateVecPredicate`.
-- `propagateRefinement(fn, brand)`, `getRefinementFromCall(fn)`, `hasRefinementFromCall(fn)`, `getAllPropagatedRefinements()`, `clearRefinementPropagation(fn)`: return refinements tracked per function value.
+
+These are re-exported from `@typesugar/type-system` (where `VecConstructors` is `Vec`). The deprecated `@typesugar/contracts-refined` package re-exports this subpath unchanged.
 
 The refinement types themselves (`Positive`, `Byte`, `NonEmpty`, `Refined`, ...) are not re-exported: import them from `@typesugar/type-system`.
 
