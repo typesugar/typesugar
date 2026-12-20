@@ -274,7 +274,7 @@
           inputs:
             "User source; the file imports <code>@typesugar/contracts/syntax</code> for the labels.",
           outputs: "Parsed conditions (<code>parser/contract-block.ts</code>).",
-          decisions: "D1: the name of the <code>assert:</code> label.",
+          decisions: "D1 (decided): the label is <code>assert:</code>.",
           checks: "Statement shape only today: each statement must be an expression.",
         },
         {
@@ -291,7 +291,7 @@
           prop: "Rejects assignments, <code>++</code>/<code>--</code>, <code>delete</code>, <code>new</code>, <code>await</code>, and calls unless the callee resolves by declaration to <code>@pure</code>, a listed built-in, or <code>old</code>/<code>forall</code>/<code>exists</code>. Also runs on <code>@refinement</code> predicates.",
           inputs: "Each condition's AST; the checker to resolve callees.",
           outputs: "Diagnostics; only pure conditions go on.",
-          decisions: "D2: error vs warning; getters warn.",
+          decisions: "D2 (decided): errors; unannotated getters warn.",
           checks: "A condition's result is the same whether it runs, is proven, or is stripped.",
         },
         {
@@ -309,7 +309,8 @@
           prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted.",
           inputs: "Parameter type annotations.",
           outputs: "Facts at function entry.",
-          decisions: "D5: how to surface casts to refined types.",
+          decisions:
+            "D5 (decided): casts to refined types and <code>any</code> flowing into them are errors; use <code>.refine</code> or <code>unsafeRefine</code>.",
           checks:
             "Holds only if values came from checked constructors; casts and JavaScript callers break it.",
         },
@@ -384,7 +385,7 @@
           prop: "Same layers; facts carry a <code>source</code>; adds quantifier nodes and per-return goals.",
           inputs: "A goal and the facts at its program point.",
           outputs: "Proven or not, with a certificate listing used facts.",
-          decisions: "D4: report only, no new gate on rules and plugins.",
+          decisions: "D4 (decided): report only, no new gate on rules and plugins.",
           checks:
             "<code>tests/prover-soundness.test.ts</code> fuzz, extended each wave with <code>NaN</code>, <code>±Infinity</code>, <code>-0</code>.",
         },
@@ -402,7 +403,7 @@
           prop: "Each removal records its fact sources: <code>refined-parameter</code>, <code>body</code>, <code>callee-ensures</code>, <code>custom-rule:…</code>, <code>plugin:…</code>.",
           inputs: "Proof certificate.",
           outputs: "Report rows; nothing in the emitted JavaScript.",
-          decisions: "D4, D5.",
+          decisions: "D4 and D5 (decided).",
           checks: "Every removal is visible in the report.",
         },
         {
@@ -474,7 +475,7 @@
           prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus casts to refined types. Guide section "What a removed check trusts".',
           inputs: "Recorded assumptions.",
           outputs: "A list a reviewer or CI job can read.",
-          decisions: "D4, D5.",
+          decisions: "D4 and D5 (decided).",
           checks: "Body-only proofs counted, not listed, unless <code>--verbose</code>.",
         },
       ];
