@@ -177,13 +177,30 @@ export function namedLabelImports(fileName: string): ReadonlySet<string> {
 /**
  * Report the file's label-import problems (TS9227): a label two side-effect
  * imports both offer, or one that is also another label's continuation.
- * Reported at the import (declaration or specifier) of the source file the
- * scan saw; skipped when that node is not in `ctx.sourceFile` (a
- * preprocessed copy), where the position would point at the wrong text.
+ * Reported at the import (declaration or specifier) at the problem's span in
+ * `ctx.sourceFile`; skipped when no import is there (a preprocessed copy of
+ * the file whose text moved), where the position would point at the wrong text.
  */
 export function reportLabelImportProblems(ctx: GateContext): void {
-  for (const problem of globalResolutionScope.getLabelProblems(ctx.sourceFile.fileName)) {
-    if (problem.node.getSourceFile() !== ctx.sourceFile) continue;
-    ctx.diagnostic(TS9227).at(problem.node).withArgs({ message: problem.message }).emit();
+  const problems = globalResolutionScope.getLabelProblems(ctx.sourceFile.fileName);
+  if (problems.length === 0) return;
+  const sf = ctx.sourceFile;
+  const at = (span: { start: number; end: number }): ts.Node | undefined => {
+    for (const stmt of sf.statements) {
+      if (!ts.isImportDeclaration(stmt)) continue;
+      if (stmt.getStart(sf) === span.start && stmt.end === span.end) return stmt;
+      const named = stmt.importClause?.namedBindings;
+      if (named && ts.isNamedImports(named)) {
+        for (const el of named.elements) {
+          if (el.getStart(sf) === span.start && el.end === span.end) return el;
+        }
+      }
+    }
+    return undefined;
+  };
+  for (const problem of problems) {
+    const node = at(problem.span);
+    if (!node) continue;
+    ctx.diagnostic(TS9227).at(node).withArgs({ message: problem.message }).emit();
   }
 }

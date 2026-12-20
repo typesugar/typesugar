@@ -21,8 +21,8 @@
  *
  * Resolution goes through the checker: an import is followed along its alias
  * chain (re-exports included, so `@typesugar/effect/syntax/do` re-exporting
- * std's labels is the same macro) to an export whose (package, name) is a
- * registered label (`MacroRegistry.getLabelMacro`). Where the checker cannot
+ * std's labels is the same macro) to an export, declared in a syntax module,
+ * whose (package, name) is a registered label (`MacroRegistry.getLabelMacro`). Where the checker cannot
  * resolve the import (in-memory hosts, a module that is not in the program),
  * the exact specifier is matched against each macro's `syntaxModule`.
  *
@@ -37,6 +37,23 @@ import { globalRegistry } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
 import { packageOfFile } from "./module-package.js";
 
+/**
+ * Where an import is in its file: the start (after trivia) and end of the
+ * declaration or specifier. Label tables live in the process-wide resolution
+ * scope, so they hold positions, never AST nodes: a node reaches its
+ * program's symbols and checker state, and one held per file name would
+ * keep every program a file was ever scanned in alive.
+ */
+export interface ImportSpan {
+  start: number;
+  end: number;
+}
+
+/** The span of `node` in `sourceFile`. */
+export function importSpanOf(node: ts.Node, sourceFile: ts.SourceFile): ImportSpan {
+  return { start: node.getStart(sourceFile), end: node.end };
+}
+
 /** One label in scope in a file. */
 export interface LabelBinding {
   /** The label as written in this file (`doLet` for `import { let as doLet }`). */
@@ -47,16 +64,16 @@ export interface LabelBinding {
   exportName: string;
   /** How the file brought it into scope. */
   via: "named" | "side-effect";
-  /** The import that brought it in. */
-  importDeclaration: ts.ImportDeclaration;
+  /** The import declaration that brought it in. */
+  declarationSpan: ImportSpan;
   /** The import specifier, for a named import. */
-  importSpecifier?: ts.ImportSpecifier;
+  specifierSpan?: ImportSpan;
 }
 
 /** A problem with a file's label imports, reported as an error in that file. */
 export interface LabelScopeProblem {
   /** The import declaration (or specifier) the problem is reported at. */
-  node: ts.ImportDeclaration | ts.ImportSpecifier;
+  span: ImportSpan;
   message: string;
 }
 
@@ -98,7 +115,13 @@ function labelAlongAliasChain(
       ) {
         continue;
       }
-      const pkg = packageOfFile(decl.getSourceFile().fileName);
+      // A label is exported by a syntax module. Without this check any export
+      // of the package under a label's name would match: `match` from
+      // `@typesugar/std` (the expression macro) is not the `match:` label
+      // `@typesugar/std/syntax/match` exports.
+      const declFile = decl.getSourceFile();
+      if (!isSyntaxModule(declFile)) continue;
+      const pkg = packageOfFile(declFile.fileName);
       if (!pkg) continue;
       const macro = registry.getLabelMacro(pkg, symbol.name);
       if (macro) return { macro, exportName: symbol.name };
@@ -114,11 +137,18 @@ function labelAlongAliasChain(
   return undefined;
 }
 
-/** Does the module carry a `@syntax-labels` marker (is it a syntax module)? */
+const syntaxModuleCache = new WeakMap<ts.SourceFile, boolean>();
+
+/** Does the module carry a `@syntax-labels` marker (is it a syntax module)? Cached per file. */
 function isSyntaxModule(moduleFile: ts.SourceFile): boolean {
-  return moduleFile.statements.some((stmt) =>
-    ts.getJSDocTags(stmt).some((tag) => tag.tagName.text === "syntax-labels")
-  );
+  let result = syntaxModuleCache.get(moduleFile);
+  if (result === undefined) {
+    result = moduleFile.statements.some((stmt) =>
+      ts.getJSDocTags(stmt).some((tag) => tag.tagName.text === "syntax-labels")
+    );
+    syntaxModuleCache.set(moduleFile, result);
+  }
+  return result;
 }
 
 /** Labels a syntax module exports, cached per module file and registry version. */
@@ -205,7 +235,7 @@ export function computeFileLabelScope(
           macro,
           exportName,
           via: "side-effect",
-          importDeclaration: stmt,
+          declarationSpan: importSpanOf(stmt, sourceFile),
         });
         sideEffect.set(exportName, list);
       }
@@ -230,8 +260,8 @@ export function computeFileLabelScope(
         macro: found.macro,
         exportName: found.exportName,
         via: "named",
-        importDeclaration: stmt,
-        importSpecifier: element,
+        declarationSpan: importSpanOf(stmt, sourceFile),
+        specifierSpan: importSpanOf(element, sourceFile),
       });
     }
   }
@@ -246,7 +276,7 @@ export function computeFileLabelScope(
       continue;
     }
     problems.push({
-      node: offers[1].importDeclaration,
+      span: offers[1].declarationSpan,
       message:
         `The label '${label}:' is offered by ${offers.map((b) => describeLabelMacro(b.macro)).join(" and ")}, ` +
         `which this file both imports, so it is left unexpanded. Import it by name from the ` +
@@ -261,7 +291,7 @@ export function computeFileLabelScope(
       const other = bindings.get(continuation);
       if (!other || other.macro === binding.macro) continue;
       problems.push({
-        node: other.importSpecifier ?? other.importDeclaration,
+        span: other.specifierSpan ?? other.declarationSpan,
         message:
           `'${continuation}:' is both a continuation of '${binding.label}:' ` +
           `(${describeLabelMacro(binding.macro)}) and a label this file imports from ` +

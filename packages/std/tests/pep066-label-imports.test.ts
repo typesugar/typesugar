@@ -17,7 +17,12 @@ import "@typesugar/std/macros";
 import "@typesugar/contracts/macros";
 
 import { transformCode } from "@typesugar/transformer";
-import { defineLabeledBlockMacro, globalRegistry, type MacroContext } from "@typesugar/core";
+import {
+  defineLabeledBlockMacro,
+  globalRegistry,
+  globalResolutionScope,
+  type MacroContext,
+} from "@typesugar/core";
 
 const OTHER_MODULE = "@pep066-test/other/syntax";
 const OTHER_MARKER = "__pep066_other_par__";
@@ -211,6 +216,40 @@ yield: { x }
     const rule = createLabelImportRule();
     for (const d of unused) {
       expect(rule.shouldSuppress(d, program.getTypeChecker(), sf, { program })).toBe(true);
+    }
+  });
+
+  it("an export of the same name outside a syntax module is not a label", () => {
+    // std's index exports the `match` expression macro; the `match:` label is
+    // `@typesugar/std/syntax/match`'s export. Same package, same name.
+    const fileName = new URL("./pep066-match-fn.ts", import.meta.url).pathname;
+    const result = transformCode(
+      `import { match } from "@typesugar/std";\nexport const r = (x: number) => match(x).case(1).then("a").else("b");\n`,
+      { fileName }
+    );
+    expect(errors(result)).toEqual([]);
+    expect([...globalResolutionScope.getLabelBindings(fileName).keys()]).toEqual([]);
+  });
+
+  it("the label table holds no AST nodes (it outlives the program)", () => {
+    const fileName = new URL("./pep066-no-nodes.ts", import.meta.url).pathname;
+    transformCode(
+      `import { let as doLet } from "@typesugar/std/syntax/do";\nimport "@typesugar/std/syntax/do";\nimport "${OTHER_MODULE}";\ndoLet: {\n  x << [1];\n}\nyield: { x }\n`,
+      { fileName }
+    );
+    const bindings = [...globalResolutionScope.getLabelBindings(fileName).values()];
+    const problems = globalResolutionScope.getLabelProblems(fileName);
+    expect(bindings.length).toBeGreaterThan(0);
+    expect(problems.length).toBeGreaterThan(0);
+    // A ts.Node has a numeric `kind` and `pos`; nothing but the macro
+    // definition (long-lived anyway) may be an object reference.
+    const isNode = (v: unknown) =>
+      typeof v === "object" && v !== null && "kind" in v && "pos" in v && "end" in v;
+    for (const record of [...bindings, ...problems]) {
+      for (const [key, value] of Object.entries(record)) {
+        if (key === "macro") continue;
+        expect(isNode(value), key).toBe(false);
+      }
     }
   });
 });

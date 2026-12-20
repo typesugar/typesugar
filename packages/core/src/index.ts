@@ -93,6 +93,8 @@ export {
   computeFileLabelScope,
   type LabelBinding,
   type LabelScopeProblem,
+  type ImportSpan,
+  importSpanOf,
   type FileLabelScope,
 } from "./label-scope.js";
 export { packageOfFile, packageOfSpecifier } from "./module-package.js";

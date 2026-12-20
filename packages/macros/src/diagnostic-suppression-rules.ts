@@ -1442,9 +1442,13 @@ export function createLabelImportRule(): DiagnosticSuppressionRule {
       const reported = node ? reportedImportBindings(node) : [];
       if (reported.length === 0) return false;
       const bindings = fileLabelScan(context.program, sourceFile).bindings;
-      return reported.every(
-        (b) => ts.isImportSpecifier(b.parent) && bindings.get(b.text)?.importSpecifier === b.parent
-      );
+      // The binding records where its specifier is (the label table holds no
+      // nodes); the same program's file, so the positions agree.
+      return reported.every((b) => {
+        if (!ts.isImportSpecifier(b.parent)) return false;
+        const span = bindings.get(b.text)?.specifierSpan;
+        return span?.start === b.parent.getStart(sourceFile) && span.end === b.parent.end;
+      });
     },
   };
 }

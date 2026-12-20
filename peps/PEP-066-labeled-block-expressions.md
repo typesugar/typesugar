@@ -245,8 +245,11 @@ The design:
   cannot resolve modules). `findLabelMacros(label)` exists only for the TS9224 hint.
 - **Resolution** (`@typesugar/core` `label-scope.ts`): each import is followed along its
   alias chain through the checker, re-exports included, to the first export whose (package,
-  name) is a registered label, so `@typesugar/effect/syntax/do` re-exporting std's labels is
-  the same macro. A side-effect import brings in every label its module exports when the
+  name) is a registered label and whose declaring file is a syntax module (carries
+  `@syntax-labels`), so `@typesugar/effect/syntax/do` re-exporting std's labels is the same
+  macro, and std's `match` expression macro is not the `match:` label. The table the
+  resolution scope keeps per file holds import positions, not AST nodes: a node would keep
+  its whole program alive for as long as the file name stays in the process-wide scope. A side-effect import brings in every label its module exports when the
   module carries `@syntax-labels`. Without a checker, the exact specifier is matched. The
   table is rebuilt per file scan, with each module's export list cached by module
   SourceFile and registry version.
