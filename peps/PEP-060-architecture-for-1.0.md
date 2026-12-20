@@ -708,9 +708,16 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
          spread, where the code around the macro wants a literal somewhere;
        - a call whose type argument only that context gives (`yield: Box(new Set())`);
        - two object literals with different properties (`c ? { id } : { id, note }`);
-       - in a function with no written return type, a parameter or an outer variable that B narrows
-         (a `match: switch` scrutinee in `Box({ w, s })`): a declaration file would keep
-         `typeof s` in the inferred return type, where it means `s` as declared.
+       - in a function with no written return type, a parameter (or a name its pattern binds) or
+         an outer variable that B may narrow (a `match: switch` scrutinee in `Box({ w, s })`): a
+         declaration file would keep `typeof s` in the inferred return type, where it means `s` as
+         declared;
+       - a `this` property inside an object literal (`Box({ sel: this.sel })`): there,
+         `typeof this.sel` would name the object type's own `this`.
+
+       An assignment counts only where it can narrow, as TypeScript's assignment narrowing: where
+       the name is declared a union, `unknown`, `any` or a type parameter. A `balance: Rational`
+       that `balance = balance + m` assigns keeps its declared type.
 
        W1's check reported a wrong type in these, in the default check too, because its
        underlying view compared the bare expression.

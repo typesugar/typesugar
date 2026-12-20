@@ -541,6 +541,8 @@ interface Site {
   readonly narrowed: ReadonlySet<string>;
   /** Operators around it: each can write its operands' types more than once. */
   readonly operators: number;
+  /** In an object type, where `typeof this.x` isn't the class's `this`. */
+  readonly inObjectType?: boolean;
 }
 
 const NONE: ReadonlySet<string> = new Set();
@@ -754,6 +756,7 @@ function typeNodeAt(
     return checker.getTypePredicateOfSignature(signature) !== undefined;
   };
   if (isWiderInTypeof(ctx.typeChecker, withoutNonNull(e), location, isPredicate)) return any();
+  if (site.inObjectType && readsThis(withoutNonNull(e))) return any();
   if (ts.isNonNullExpression(e)) {
     const inner = entityNameOf(f, withoutParentheses(e.expression));
     return inner && utility("NonNullable", f.createTypeQueryNode(inner));
@@ -1056,9 +1059,9 @@ function genericOf(
 }
 
 /**
- * Is `e` (`s`, `s.w`) read through a name the expanded program narrows here, in
- * a function whose signature can see that name: a parameter, or one declared
- * outside it? A declaration file keeps `typeof s` in the function's inferred
+ * Is `e` (`s`, `s.w`) read through a name the expanded program may narrow here,
+ * in a function whose signature can see that name: a parameter, or one
+ * declared outside it? A declaration file keeps `typeof s` in the function's inferred
  * return type, where it means `s` as declared, so what reads the result gets
  * the wider type (`onlySquare(x).value.s.w` with `s: Shape`). Its declared
  * type is right, so it can only be narrowed. Not in a function whose return
@@ -1078,7 +1081,16 @@ function isNarrowedForDeclarationFile(ctx: MacroContextImpl, e: ts.Expression): 
   let fn: ts.Node | undefined = root.parent;
   while (fn && !ts.isFunctionLike(fn) && !ts.isSourceFile(fn)) fn = fn.parent;
   if (!fn || ts.isSourceFile(fn) || (fn as ts.SignatureDeclaration).type) return false;
-  if (ts.isParameter(declaration)) return true;
+  // `({ s }: { s: Shape })`: a name a parameter's pattern binds is one too.
+  let whole: ts.Node = declaration;
+  while (
+    ts.isBindingElement(whole) ||
+    ts.isObjectBindingPattern(whole) ||
+    ts.isArrayBindingPattern(whole)
+  ) {
+    whole = whole.parent;
+  }
+  if (ts.isParameter(whole)) return true;
   for (let p: ts.Node | undefined = declaration; p; p = p.parent) if (p === fn) return false;
   return true;
 }
@@ -1543,7 +1555,9 @@ function ofObjectLiteral(
       value = ofShorthand(ctx, p, as, recur);
     } else if (ts.isPropertyAssignment(p)) {
       const from = written && ts.isPropertyAssignment(written) ? written.initializer : undefined;
-      value = recur(p.initializer, from, { wanted: as }) ?? typeInSource(ctx, from, as);
+      value =
+        recur(p.initializer, from, { wanted: as, inObjectType: true }) ??
+        typeInSource(ctx, from, as);
     } else {
       const from = written && ts.isObjectLiteralElement(written) ? written : undefined;
       value = typeInSource(
@@ -1571,7 +1585,10 @@ function ofShorthand(
       ? writtenType(ctx, p.name, p, wanted)
       : isProgramNode(p) && isNarrowedForDeclarationFile(ctx, p.name)
         ? undefined
-        : recur(ctx.factory.createIdentifier(p.name.text), undefined, { wanted });
+        : recur(ctx.factory.createIdentifier(p.name.text), undefined, {
+            wanted,
+            inObjectType: true,
+          });
   return value ?? ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
 }
 
@@ -1608,7 +1625,8 @@ function spreadMembers(
     if (isHidden || (inClass && isMember)) continue;
     if (p.flags & ts.SymbolFlags.Method || p.name.startsWith("__")) return undefined;
     // `(typeof i)["tag"]`, for a field whose type differs after expansion.
-    const name = isDeclaredAsTyped(ctx, p) ? undefined : entityNameOf(f, e);
+    // Not `typeof this`: in the object type it is written in, `this` is that type.
+    const name = isDeclaredAsTyped(ctx, p) || readsThis(e) ? undefined : entityNameOf(f, e);
     const node = isDeclaredAsTyped(ctx, p)
       ? declaredTypeNodeAt(erasureSite(ctx), checker.getTypeOfSymbolAtLocation(p, e), e)
       : name &&

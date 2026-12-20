@@ -815,6 +815,62 @@ type Shape = { kind: "c"; r: number } | { kind: "s"; w: number };
     expect(expanded, code).toEqual([]);
   });
 
+  it("a name a parameter's pattern binds is a parameter", () => {
+    for (const params of ["{ s }: { s: Shape }", "[s]: [Shape]"]) {
+      const { code, expanded } = expand(`${SHAPE}export const onlySquare = (${params}) => {
+  match: switch (s) {
+    case { kind: "s", w }: return Box({ w, s });
+    case { kind: "c" }: throw new Error("no");
+  }
+};`);
+      expect(code).not.toContain("typeof s");
+      expect(expanded, code).toEqual([]);
+    }
+  });
+
+  it("a declared type that no test or assignment can narrow keeps its name", () => {
+    const { code, expanded } = expand(`import "@typesugar/std/syntax/numeric/ops";
+import { rational, type Rational } from "@typesugar/math";
+let balance: Rational = rational(1n, 2n);
+export function deposit(m: Rational) {
+  balance = balance + m;
+  return Box(balance);
+}
+export function total(xs: Rational[], acc: Rational) {
+  for (const x of xs) acc = acc + x;
+  return Box({ acc });
+}
+const bad: Box<string> = deposit(balance);`);
+    expect(code).toContain("Box<Rational>");
+    expect(code).toContain("acc: Rational");
+    expect(expanded, code).toEqual(["TS2322"]);
+  });
+
+  it("this in an object type is that type, so a field is never written through it", () => {
+    const { code, expanded } = expand(`import "@typesugar/std/syntax/do";
+import "@typesugar/std/syntax/numeric/ops";
+import { rational, type Rational } from "@typesugar/math";
+interface User { id: number }
+declare function getUser(): Promise<User>;
+export class S {
+  sel: number | undefined = 1;
+  total: Rational = rational(1n, 2n);
+  pick() {
+    return let: { u << getUser(); } yield: this.sel === u.id ? Box({ sel: this.sel }) : null;
+  }
+  add(x: Rational) {
+    this.total = this.total + x;
+    return Box({ total: this.total, x });
+  }
+  all() {
+    return Box({ ...this });
+  }
+}`);
+    expect(code).not.toMatch(/\{[^}]*typeof this/);
+    expect(code).toMatch(/total: Rational;\s+x: Rational;/);
+    expect(expanded, code).toEqual([]);
+  });
+
   it("is written as typeof where the return type is written", () => {
     const { code, expanded } =
       expand(`${SHAPE}export function onlySquare(s: Shape): Box<{ w: number; s: { kind: "s"; w: number } }> {

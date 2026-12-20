@@ -108,6 +108,9 @@ function collect(checker: ts.TypeChecker, region: ts.Node): Tests {
     if (all) all.push({ to, at });
     else compared.set(root, [{ to, at }]);
   };
+  const assign = (target: ts.Expression, to: ts.Expression, at: ts.Node): void => {
+    if (narrowsByAssignment(checker, target)) compare(target, to, at);
+  };
   // `const same = a === b`: a test only if `same` is tested.
   const heldTests: Array<{ name: ts.Identifier; test: ts.BinaryExpression }> = [];
   const compareIn = (n: ts.BinaryExpression, both: boolean): void => {
@@ -166,10 +169,10 @@ function collect(checker: ts.TypeChecker, region: ts.Node): Tests {
         op === ts.SyntaxKind.BarBarEqualsToken ||
         op === ts.SyntaxKind.AmpersandAmpersandEqualsToken
       ) {
-        for (const target of targetsOf(n.left)) compare(target, n.right, n);
+        for (const target of targetsOf(n.left)) assign(target, n.right, n);
       }
     } else if (ts.isForOfStatement(n) && !ts.isVariableDeclarationList(n.initializer)) {
-      for (const target of targetsOf(n.initializer)) compare(target, n.expression, n);
+      for (const target of targetsOf(n.initializer)) assign(target, n.expression, n);
     } else if (ts.isSwitchStatement(n)) {
       for (const c of n.caseBlock.clauses) {
         if (!ts.isCaseClause(c)) continue;
@@ -184,7 +187,7 @@ function collect(checker: ts.TypeChecker, region: ts.Node): Tests {
       }
     } else if (ts.isVariableDeclaration(n) && n.initializer && ts.isIdentifier(n.name)) {
       // `const cur: User | undefined = u` narrows `cur` as an assignment does.
-      if (n.type) compare(n.name, n.initializer, n);
+      if (n.type) assign(n.name, n.initializer, n);
       else if (ts.getCombinedNodeFlags(n) & ts.NodeFlags.Const) {
         consts.push({ name: n.name, initializer: n.initializer });
       }
@@ -253,6 +256,24 @@ function holderOf(test: ts.Expression): ts.Identifier | undefined {
 }
 
 /** The names and properties that `({ a: x, b: [o.y] } = …)` assigns. */
+/**
+ * Can assigning `target` give it another type than it is declared with? As
+ * TypeScript's assignment narrowing: only for a union, or an `unknown`, `any`
+ * or type parameter. A `balance: Rational` that `balance = balance + m`
+ * assigns is still a `Rational`. By the declared type of the target's symbol;
+ * true where there is none.
+ */
+function narrowsByAssignment(checker: ts.TypeChecker, target: ts.Expression): boolean {
+  const symbol =
+    ts.isIdentifier(target) && ts.isShorthandPropertyAssignment(target.parent)
+      ? checker.getShorthandAssignmentValueSymbol(target.parent)
+      : checker.getSymbolAtLocation(target);
+  if (!symbol) return true;
+  const type = checker.getTypeOfSymbol(symbol);
+  const open = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Instantiable;
+  return type.isUnion() || (type.flags & open) !== 0;
+}
+
 function targetsOf(e: ts.Expression): readonly ts.Expression[] {
   if (ts.isParenthesizedExpression(e)) return targetsOf(e.expression);
   if (ts.isArrayLiteralExpression(e)) return e.elements.flatMap(targetsOf);
