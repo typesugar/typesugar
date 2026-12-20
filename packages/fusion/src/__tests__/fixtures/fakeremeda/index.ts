@@ -78,30 +78,54 @@ const firstFactory: Factory = Object.assign(
   { isStoppable: true, isReducing: true }
 );
 
-export function map<T, U>(cb: (value: T, index: number, data: readonly T[]) => U) {
-  return lazyStep((data: readonly T[]): U[] => data.map(cb), mapFactory, [cb]) as (
-    data: readonly T[]
-  ) => U[];
+// Each step is dual, as remeda's `purry` makes it: data-first `map(data, cb)`
+// runs the same implementation as data-last `map(cb)(data)`.
+type Cb<T, R> = (value: T, index: number, data: readonly T[]) => R;
+
+export function map<T, U>(data: readonly T[], cb: Cb<T, U>): U[];
+export function map<T, U>(cb: Cb<T, U>): (data: readonly T[]) => U[];
+export function map(...args: any[]): any {
+  const run = (data: readonly any[], cb: Cb<any, any>) => data.map(cb);
+  return args.length >= 2
+    ? run(args[0], args[1])
+    : lazyStep((data: readonly any[]) => run(data, args[0]), mapFactory, [args[0]]);
 }
-export function filter<T>(cb: (value: T, index: number, data: readonly T[]) => boolean) {
-  return lazyStep((data: readonly T[]): T[] => data.filter(cb), filterFactory, [cb]) as (
-    data: readonly T[]
-  ) => T[];
+export function filter<T, S extends T>(
+  data: readonly T[],
+  cb: (value: T, index: number, data: readonly T[]) => value is S
+): S[];
+export function filter<T, S extends T>(
+  cb: (value: T, index: number, data: readonly T[]) => value is S
+): (data: readonly T[]) => S[];
+export function filter<T>(data: readonly T[], cb: Cb<T, boolean>): T[];
+export function filter<T>(cb: Cb<T, boolean>): (data: readonly T[]) => T[];
+export function filter(...args: any[]): any {
+  const run = (data: readonly any[], cb: Cb<any, boolean>) => data.filter(cb);
+  return args.length >= 2
+    ? run(args[0], args[1])
+    : lazyStep((data: readonly any[]) => run(data, args[0]), filterFactory, [args[0]]);
 }
-export function take<T>(n: number) {
-  return lazyStep((data: readonly T[]): T[] => (n < 0 ? [] : data.slice(0, n)), takeFactory, [
-    n,
-  ]) as (data: readonly T[]) => T[];
+export function take<T>(data: readonly T[], n: number): T[];
+export function take<T>(n: number): (data: readonly T[]) => T[];
+export function take(...args: any[]): any {
+  const run = (data: readonly any[], n: number) => (n < 0 ? [] : data.slice(0, n));
+  return args.length >= 2
+    ? run(args[0], args[1])
+    : lazyStep((data: readonly any[]) => run(data, args[0]), takeFactory, [args[0]]);
 }
-export function find<T>(cb: (value: T, index: number, data: readonly T[]) => boolean) {
-  return lazyStep((data: readonly T[]): T | undefined => data.find(cb), findFactory, [cb]) as (
-    data: readonly T[]
-  ) => T | undefined;
+export function find<T>(data: readonly T[], cb: Cb<T, boolean>): T | undefined;
+export function find<T>(cb: Cb<T, boolean>): (data: readonly T[]) => T | undefined;
+export function find(...args: any[]): any {
+  const run = (data: readonly any[], cb: Cb<any, boolean>) => data.find(cb);
+  return args.length >= 2
+    ? run(args[0], args[1])
+    : lazyStep((data: readonly any[]) => run(data, args[0]), findFactory, [args[0]]);
 }
-export function first<T>() {
-  return lazyStep((data: readonly T[]): T | undefined => data[0], firstFactory, []) as (
-    data: readonly T[]
-  ) => T | undefined;
+export function first<T>(data: readonly T[]): T | undefined;
+export function first<T>(): (data: readonly T[]) => T | undefined;
+export function first(...args: any[]): any {
+  const run = (data: readonly any[]) => data[0];
+  return args.length >= 1 ? run(args[0]) : lazyStep(run, firstFactory, []);
 }
 
 /** An identity step that isn't lazy, for tests of non-lazy steps. */

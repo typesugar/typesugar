@@ -35,6 +35,7 @@ import {
   defineExpressionMacro,
   globalRegistry,
   isSyntheticNode,
+  typeToPortableTypeNode,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 
@@ -192,8 +193,11 @@ function findSuspension(node: ts.Node): ts.AwaitExpression | ts.YieldExpression 
  */
 function maxObservedArgs(ctx: MacroContext, fn: ts.Expression): number {
   const inner = skipParens(fn);
-  const countParams = (params: readonly ts.ParameterDeclaration[]) =>
-    params.some((p) => p.dotDotDotToken) ? Infinity : params.length;
+  // A `this` parameter takes no argument, so it isn't counted.
+  const countParams = (all: readonly ts.ParameterDeclaration[]) => {
+    const params = all.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this"));
+    return params.some((p) => p.dotDotDotToken) ? Infinity : params.length;
+  };
   if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
     return countParams(inner.parameters);
   }
@@ -214,6 +218,51 @@ function maxObservedArgs(ctx: MacroContext, fn: ts.Expression): number {
   } catch {
     return Infinity;
   }
+}
+
+/**
+ * What the callback's declarations say: whether every one of them leaves
+ * `arguments` unread (an arrow, or a function with a body that doesn't read
+ * it; a declaration without a body, in a `.d.ts`, can't say), and whether
+ * any declares a `this` parameter. A literal is its own declaration; any
+ * other callback's come from its call signatures, through the checker.
+ */
+function callbackShape(
+  ctx: MacroContext,
+  fn: ts.Expression
+): { argumentsUnread: boolean; declaresThis: boolean } {
+  const inner = skipParens(fn);
+  const decls: ts.SignatureDeclaration[] = [];
+  if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) decls.push(inner);
+  else if (!isSyntheticNode(inner)) {
+    try {
+      for (const sig of ctx.typeChecker.getTypeAtLocation(inner).getCallSignatures()) {
+        const d = sig.getDeclaration() as ts.SignatureDeclaration | undefined;
+        if (!d) return { argumentsUnread: false, declaresThis: false };
+        decls.push(d);
+      }
+    } catch (err) {
+      ctx.reportWarning(
+        inner,
+        `fused(): could not read this callback's signatures (${String(err)}); ` +
+          `it is passed every argument`
+      );
+      return { argumentsUnread: false, declaresThis: false };
+    }
+  }
+  const declaresThis = decls.some((d) =>
+    d.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === "this")
+  );
+  const argumentsUnread =
+    decls.length > 0 &&
+    decls.every(
+      (d) =>
+        ts.isArrowFunction(d) ||
+        ((ts.isFunctionExpression(d) || ts.isFunctionDeclaration(d)) &&
+          d.body !== undefined &&
+          !readsArguments(d))
+    );
+  return { argumentsUnread, declaresThis };
 }
 
 type ReceiverKind =
@@ -275,6 +324,28 @@ interface Plan {
   iterable: ts.Expression;
   intermediates: IntermediateStep[];
   terminal: TerminalStep;
+  /**
+   * The chain's result type, as a type node this file can name, when known:
+   * the type of a `reduce` accumulator, whose init (`[]`) alone would give
+   * an implicit `any[]` (TS7034) where the source had the callback's type.
+   */
+  resultType?: ts.TypeNode;
+}
+
+/** Does `fn`'s own body (not nested non-arrow functions) read `arguments`? */
+function readsArguments(fn: ts.SignatureDeclaration): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isIdentifier(n) && n.text === "arguments") {
+      found = true;
+      return;
+    }
+    if (n !== fn && ts.isFunctionLike(n) && !ts.isArrowFunction(n)) return;
+    ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(fn, visit);
+  return found;
 }
 
 /**
@@ -303,12 +374,17 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | undefined
   const name = (p: string) => ctx.generateUniqueName(`fusion_${p}${nameIdx++}`);
 
   const preamble: ts.Statement[] = [];
-  const declare = (id: ts.Identifier, init: ts.Expression, flags: ts.NodeFlags) =>
+  const declare = (
+    id: ts.Identifier,
+    init: ts.Expression,
+    flags: ts.NodeFlags,
+    type?: ts.TypeNode
+  ) =>
     preamble.push(
       f.createVariableStatement(
         undefined,
         f.createVariableDeclarationList(
-          [f.createVariableDeclaration(id, undefined, undefined, init)],
+          [f.createVariableDeclaration(id, undefined, type, init)],
           flags
         )
       )
@@ -371,8 +447,8 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | undefined
       callee = fnIdent;
     }
     const args: ts.Expression[] = [...leading, value];
+    const observed = maxObservedArgs(ctx, fn);
     if (mode === "array") {
-      const observed = maxObservedArgs(ctx, fn);
       const valueArgIdx = leading.length;
       if (observed > valueArgIdx + 1) {
         const idx = name("i");
@@ -383,13 +459,34 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | undefined
         args.push(srcIdent);
       }
     }
+    // A callback can't see arguments past its parameters (unless it reads
+    // `arguments`), and TypeScript rejects passing them to it (TS2554):
+    // `(() => false)(v)`. Only the ones it can see are passed.
+    const shape = callbackShape(ctx, fn);
+    if (shape.argumentsUnread && args.length > observed) args.length = observed;
+    // A callback that declares `this` is called without one, as the chain
+    // calls it; written `fn.call(undefined as never, ...)` so TypeScript
+    // doesn't ask for the `this` it declares (TS2684). The same call at run
+    // time: modules are strict, so `this` is `undefined` either way.
+    if (shape.declaresThis) {
+      return f.createCallExpression(f.createPropertyAccessExpression(callee, "call"), undefined, [
+        f.createAsExpression(
+          f.createIdentifier("undefined"),
+          f.createKeywordTypeNode(ts.SyntaxKind.NeverKeyword)
+        ),
+        ...args,
+      ]);
+    }
     return f.createCallExpression(callee, undefined, args);
   };
 
   const elIdent = name("el");
   const takeCounters: ts.Identifier[] = [];
   const hasTake = intermediates.some((s) => s.type === "take");
-  const bodyLabel = hasTake ? name("body") : undefined;
+  // A label only when a filter breaks to it (an unused label is TS7028
+  // under `allowUnusedLabels: false`).
+  const bodyLabel =
+    hasTake && intermediates.some((s) => s.type === "filter") ? name("body") : undefined;
   // `continue` skips the rest of this element; with a take present we break
   // out of the labeled body instead so the post-element take check still runs.
   const skipElement = (): ts.Statement =>
@@ -466,8 +563,12 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | undefined
       const acc = name("acc");
       // Evaluate the callback (hoisted if needed) before the init, matching
       // left-to-right argument order.
-      const call = callStage(terminal.fn, [acc], currentValue, terminalStage);
-      declare(acc, terminal.init, ts.NodeFlags.Let);
+      // Read as the declared type: TypeScript narrows `let acc: T | undefined
+      // = undefined` to `undefined` at the call, which a callback typed from
+      // its argument (an inlined literal) would then reject. Only widens.
+      const accRead = plan.resultType ? f.createAsExpression(acc, plan.resultType) : acc;
+      const call = callStage(terminal.fn, [accRead], currentValue, terminalStage);
+      declare(acc, terminal.init, ts.NodeFlags.Let, plan.resultType);
       body.push(
         f.createExpressionStatement(f.createBinaryExpression(acc, ts.SyntaxKind.EqualsToken, call))
       );
@@ -552,14 +653,14 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | undefined
 
   // Loop body, with the take bookkeeping when needed.
   let loopBody: ts.Statement[] = body;
-  if (bodyLabel) {
+  if (hasTake) {
     const anyExhausted = takeCounters
       .map((t) =>
         f.createBinaryExpression(t, ts.SyntaxKind.LessThanEqualsToken, f.createNumericLiteral(0))
       )
       .reduce((a, b) => f.createBinaryExpression(a, ts.SyntaxKind.BarBarToken, b));
     loopBody = [
-      f.createLabeledStatement(bodyLabel, f.createBlock(body, true)),
+      ...(bodyLabel ? [f.createLabeledStatement(bodyLabel, f.createBlock(body, true))] : body),
       f.createIfStatement(anyExhausted, f.createBreakStatement()),
     ];
   }
@@ -682,10 +783,28 @@ export const fusedMacro = defineExpressionMacro({
       iterable: receiver.iterable,
       intermediates: chain.intermediates,
       terminal: chain.terminal,
+      resultType: chain.terminal.type === "reduce" ? resultTypeNode(ctx, chainExpr) : undefined,
     });
     return fusedLoop ?? chainExpr;
   },
 });
+
+/** The type the checker gave `expr` in the source, as a type node this file can name. */
+function resultTypeNode(ctx: MacroContext, expr: ts.Expression): ts.TypeNode | undefined {
+  if (isSyntheticNode(expr)) return undefined;
+  try {
+    const type = ctx.typeChecker.getTypeAtLocation(expr);
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
+    return typeToPortableTypeNode(ctx.program, ctx.typeChecker, ctx.sourceFile, type, expr);
+  } catch (err) {
+    ctx.reportWarning(
+      expr,
+      `fused(): could not read the chain's result type (${String(err)}); ` +
+        `the accumulator is declared without one`
+    );
+    return undefined;
+  }
+}
 
 /** Register fusion macros with the global registry. Called on package import. */
 export function register(): void {
