@@ -22,6 +22,8 @@
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";
 
 import { summon, extend, implicit } from "@typesugar/typeclass";
+// The standard typeclasses, renamed beside the ones this file declares (section 5)
+import type { Show as StdShow, Eq as StdEq, Ord as StdOrd } from "@typesugar/std";
 
 // ============================================================================
 // 1. DEFINING TYPECLASSES — the @typeclass JSDoc tag
@@ -167,10 +169,13 @@ assert(shownWorld === '"world"');
 // 5. DERIVING — @derive
 // ============================================================================
 
-// @derive generates instances from the type's structure (Point.Show, Point.Eq).
-// For product types, it generates field-by-field comparisons.
+// @derive generates instances from the type's structure. A derivation belongs to
+// a typeclass, not to a name: the built-in ones are for @typesugar/std's Show, Eq
+// and Ord, not for the Show, Eq and Ord this file declares (write an @impl for
+// those, as section 8 does). The companion takes the name as written:
+// Point.StdShow, Point.StdEq.
 
-/** @derive(Show, Eq) */
+/** @derive(StdShow, StdEq) */
 interface Point {
   x: number;
   y: number;
@@ -181,16 +186,17 @@ const p2: Point = { x: 1, y: 2 };
 const p3: Point = { x: 3, y: 4 };
 
 // Derived Show prints the fields
-const shownP1 = extend(p1).show();
+const shownP1 = summon<StdShow<Point>>().show(p1);
 assert(shownP1 === "Point(x = 1, y = 2)");
 
 // Derived Eq compares field-by-field
-const p1EqualsP2 = extend(p1).equals(p2);
-const p1EqualsP3 = extend(p1).equals(p3);
+const eqPoint = summon<StdEq<Point>>();
+const p1EqualsP2 = eqPoint.equals(p1, p2);
+const p1EqualsP3 = eqPoint.equals(p1, p3);
 assert(p1EqualsP2 === true);
 assert(p1EqualsP3 === false);
 
-/** @derive(Show, Eq, Ord) */
+/** @derive(StdEq, StdOrd) */
 interface Version {
   major: number;
   minor: number;
@@ -200,7 +206,7 @@ interface Version {
 // Derived Ord gives lexicographic comparison
 const v1: Version = { major: 1, minor: 2, patch: 0 };
 const v2: Version = { major: 1, minor: 3, patch: 0 };
-const ordV = summon<Ord<Version>>();
+const ordV = summon<StdOrd<Version>>();
 assert(ordV.compare(v1, v2) === -1);
 
 // ============================================================================

@@ -19,6 +19,7 @@ import {
   makePrimitiveChecker,
   getGenericDerivation,
   hasGenericDerivation,
+  stdTypeclass,
 } from "@typesugar/macros";
 import type { GenericMeta } from "@typesugar/macros";
 import { summon, extend, implicit, deriving } from "@typesugar/macros";
@@ -301,7 +302,7 @@ describe("Red Team: Type Safety", () => {
         interface B { a: A; y: string; }
       `);
 
-      const eqDerivation = getGenericDerivation("Eq");
+      const eqDerivation = getGenericDerivation(stdTypeclass("Eq"));
       expect(eqDerivation).toBeDefined();
 
       // "A" and "B" are not primitives, so hasFieldInstance returns false
@@ -319,15 +320,21 @@ describe("Red Team: Type Safety", () => {
     it("deeply nested generics — derivation strategies are registered", () => {
       // All typeclasses use GenericDerivation now
       const { hasGenericDerivation } = require("@typesugar/macros");
-      expect(hasGenericDerivation("Eq")).toBe(true);
-      expect(hasGenericDerivation("Show")).toBe(true);
+      expect(hasGenericDerivation(stdTypeclass("Eq"))).toBe(true);
+      expect(hasGenericDerivation(stdTypeclass("Show"))).toBe(true);
     });
 
     it("GenericDerivation lookup is case-sensitive", () => {
       const { hasGenericDerivation } = require("@typesugar/macros");
-      expect(hasGenericDerivation("NonExistent")).toBe(false);
-      expect(hasGenericDerivation("eQ")).toBe(false);
-      expect(hasGenericDerivation("EQ")).toBe(false);
+      expect(hasGenericDerivation(stdTypeclass("NonExistent"))).toBe(false);
+      expect(hasGenericDerivation(stdTypeclass("eQ"))).toBe(false);
+      expect(hasGenericDerivation(stdTypeclass("EQ"))).toBe(false);
+    });
+
+    it("GenericDerivation lookup is by the declaring module, not the name (PEP-060 item 13)", () => {
+      const { hasGenericDerivation } = require("@typesugar/macros");
+      expect(hasGenericDerivation({ module: "not-std", name: "Eq" })).toBe(false);
+      expect(hasGenericDerivation({ name: "Eq" })).toBe(false);
     });
 
     // Finding TS-25: assertTypeReliable on never gives clear diagnostic
@@ -549,7 +556,7 @@ describe("Red Team: Type Safety", () => {
 
     // Finding TS-39: Generic Eq derivation with empty fields
     it("Generic Eq deriveProduct with empty fields generates vacuous equality", () => {
-      const eqDerivation = getGenericDerivation("Eq");
+      const eqDerivation = getGenericDerivation(stdTypeclass("Eq"));
       expect(eqDerivation).toBeDefined();
 
       const meta: GenericMeta = {
@@ -568,7 +575,7 @@ describe("Red Team: Type Safety", () => {
 
     // Finding TS-40: Show derivation produces valid code
     it("Generic Show deriveProduct generates valid expression", () => {
-      const showDerivation = getGenericDerivation("Show");
+      const showDerivation = getGenericDerivation(stdTypeclass("Show"));
       expect(showDerivation).toBeDefined();
 
       const meta: GenericMeta = {
@@ -585,7 +592,7 @@ describe("Red Team: Type Safety", () => {
 
     // Finding TS-41: Ord derivation generates comparison chain
     it("Generic Ord deriveProduct generates lexicographic comparison", () => {
-      const ordDerivation = getGenericDerivation("Ord");
+      const ordDerivation = getGenericDerivation(stdTypeclass("Ord"));
       expect(ordDerivation).toBeDefined();
 
       const meta: GenericMeta = {
@@ -604,7 +611,7 @@ describe("Red Team: Type Safety", () => {
 
     // Finding TS-42: Hash derivation uses unsigned shift
     it("Generic Hash deriveProduct uses >>> 0 for unsigned", () => {
-      const hashDerivation = getGenericDerivation("Hash");
+      const hashDerivation = getGenericDerivation(stdTypeclass("Hash"));
       expect(hashDerivation).toBeDefined();
 
       const meta: GenericMeta = {
@@ -626,7 +633,7 @@ describe("Red Team: Type Safety", () => {
     // carries only type TEXT, so this exercises the text fallback: an array
     // field is copied element-wise; `object` names no shape and is kept.
     it("Generic Clone deriveProduct clones fields through their own Clone", () => {
-      const cloneDerivation = getGenericDerivation("Clone");
+      const cloneDerivation = getGenericDerivation(stdTypeclass("Clone"));
       expect(cloneDerivation).toBeDefined();
 
       const meta: GenericMeta = {
@@ -709,7 +716,7 @@ describe("Red Team: Type Safety", () => {
   describe("Round 7: Degenerate GenericMeta", () => {
     // Finding TS-48: null fieldNames
     it("Eq deriveProduct with undefined fieldNames returns null", () => {
-      const eqDerivation = getGenericDerivation("Eq");
+      const eqDerivation = getGenericDerivation(stdTypeclass("Eq"));
       const meta: GenericMeta = {
         kind: "product",
         fieldNames: undefined as any,
@@ -725,7 +732,7 @@ describe("Red Team: Type Safety", () => {
     // Previously crashed with "Cannot read properties of undefined (reading 'replace')"
     // Fixed: primitiveShowExpr now handles undefined fieldType gracefully
     it("Show deriveProduct with mismatched array lengths returns null (no crash)", () => {
-      const showDerivation = getGenericDerivation("Show");
+      const showDerivation = getGenericDerivation(stdTypeclass("Show"));
       const meta: GenericMeta = {
         kind: "product",
         fieldNames: ["a", "b", "c"],
@@ -742,7 +749,7 @@ describe("Red Team: Type Safety", () => {
 
     // Finding TS-50: Sum type derivation without discriminant
     it("Show deriveSum without discriminant returns null", () => {
-      const showDerivation = getGenericDerivation("Show");
+      const showDerivation = getGenericDerivation(stdTypeclass("Show"));
       const meta: GenericMeta = {
         kind: "sum",
         discriminant: undefined as any,
@@ -756,11 +763,11 @@ describe("Red Team: Type Safety", () => {
 
     // Finding TS-51: Generic derivation registry has all expected strategies
     it("Generic derivation registry has Eq, Ord, Show, Hash, Clone", () => {
-      expect(hasGenericDerivation("Eq")).toBe(true);
-      expect(hasGenericDerivation("Ord")).toBe(true);
-      expect(hasGenericDerivation("Show")).toBe(true);
-      expect(hasGenericDerivation("Hash")).toBe(true);
-      expect(hasGenericDerivation("Clone")).toBe(true);
+      expect(hasGenericDerivation(stdTypeclass("Eq"))).toBe(true);
+      expect(hasGenericDerivation(stdTypeclass("Ord"))).toBe(true);
+      expect(hasGenericDerivation(stdTypeclass("Show"))).toBe(true);
+      expect(hasGenericDerivation(stdTypeclass("Hash"))).toBe(true);
+      expect(hasGenericDerivation(stdTypeclass("Clone"))).toBe(true);
     });
   });
 });

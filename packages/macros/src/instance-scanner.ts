@@ -511,6 +511,7 @@ export class InstanceScanner {
             decl,
             exportName,
             resolvedPath,
+            this.scanProgram,
             this.checkerFailed
           )
         );
@@ -832,6 +833,7 @@ export class InstanceScanner {
           stmt,
           stmt.name.text,
           sourceFile.fileName,
+          this.scanProgram,
           this.checkerFailed
         )
       );
@@ -1008,6 +1010,7 @@ function deriveCompanionInstances(
   decl: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
   exportName: string,
   resolvedPath: string,
+  program: ts.Program | undefined,
   onFailure: ScannerCheckerFailure
 ): ScannedInstance[] {
   const names = deriveNamesOf(decl);
@@ -1022,22 +1025,28 @@ function deriveCompanionInstances(
   }
   const results: ScannedInstance[] = [];
   for (const tc of new Set(names)) {
+    // The typeclass the annotation's name means at the declaration.
+    let typeclass: TypeclassRef | undefined;
+    try {
+      typeclass =
+        resolveTypeclassNameAt(typeChecker, tc, decl, program) ??
+        (inDeclarationFile ? companionImplTypeclass(typeChecker, decl, tc, program) : undefined);
+    } catch (error) {
+      onFailure(decl.name ?? decl, error, `the typeclass '${tc}' of '${exportName}'s @derive`);
+      continue;
+    }
     if (inDeclarationFile) {
       const member = typeSymbol.exports?.get(ts.escapeLeadingUnderscores(tc));
       if (!member || !(member.flags & ts.SymbolFlags.Value)) continue;
-    } else if (!hasGenericDerivation(tc) || globalRegistry.getDerive(tc)) {
+    } else if (!typeclass || !hasGenericDerivation(typeclass) || globalRegistry.getDerive(tc)) {
+      // Only a derivation strategy for that declaration (not for a name)
+      // builds the `Type.TC` companion; a derive macro of the name runs first.
       continue;
     }
-    // The typeclass the annotation's name means at the declaration.
-    let typeclass: ts.Symbol | undefined;
-    try {
-      typeclass = resolveTypeclassNameAt(typeChecker, tc, decl)?.symbol;
-    } catch (error) {
-      onFailure(decl.name ?? decl, error, `the typeclass '${tc}' of '${exportName}'s @derive`);
-    }
     results.push({
-      typeclassName: tc,
-      typeclass,
+      typeclassName: typeclass?.name ?? tc,
+      typeclass: typeclass?.symbol,
+      typeclassModule: typeclass?.symbol ? undefined : typeclass?.module,
       forTypeString: decl.name?.text ?? exportName,
       forType,
       exportName: `${exportName}.${tc}`,
@@ -1081,6 +1090,73 @@ export function deriveNamesOf(decl: ts.Node): string[] {
     }
   }
   return names;
+}
+
+/**
+ * The typeclasses the derive `names` on `decl` derive, by identity (PEP-060
+ * item 13): each name resolved at the declaration through the checker
+ * ({@link resolveTypeclassNameAt}: imports, renames and forwarding aliases
+ * followed), with the name as written, which is the derived companion's
+ * member (`Point.Eq`). A name that means no typeclass there derives nothing
+ * and is left out; so is one the checker fails on, after `onFailure` is told.
+ * `names` defaults to the annotation's ({@link deriveNamesOf}).
+ *
+ * In a declaration file the name usually means nothing: declaration emit
+ * drops an import that only a JSDoc tag used. There the companion member
+ * itself says which typeclass it is, by its `@impl import("…").Eq<Point>`
+ * tag ({@link companionImplTypeclass}).
+ */
+export function derivedTypeclassesOf(
+  checker: ts.TypeChecker,
+  decl: ts.Node,
+  program: ts.Program | undefined,
+  onFailure: (name: string, error: unknown) => void,
+  names: readonly string[] = deriveNamesOf(decl)
+): Array<{ name: string; typeclass: TypeclassRef }> {
+  const out: Array<{ name: string; typeclass: TypeclassRef }> = [];
+  const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
+  for (const name of names) {
+    try {
+      const typeclass =
+        resolveTypeclassNameAt(checker, name, decl, program) ??
+        (inDeclarationFile ? companionImplTypeclass(checker, decl, name, program) : undefined);
+      if (typeclass) out.push({ name, typeclass });
+    } catch (error) {
+      onFailure(name, error);
+    }
+  }
+  return out;
+}
+
+/**
+ * The typeclass the derive companion `<decl>.<member>` of a declaration file
+ * declares itself an instance of, by its `@impl` tag, resolved at the member
+ * (`/** @impl import("@typesugar/std").Eq<Point> *\/ const Eq: ...`); undefined
+ * when there is no such member or tag.
+ */
+function companionImplTypeclass(
+  checker: ts.TypeChecker,
+  decl: ts.Node,
+  member: string,
+  program: ts.Program | undefined
+): TypeclassRef | undefined {
+  const name = (decl as ts.NamedDeclaration).name;
+  if (!name || isSyntheticNode(name)) return undefined;
+  const sym = checker.getSymbolAtLocation(name);
+  const companion = sym?.exports?.get(ts.escapeLeadingUnderscores(member));
+  for (const memberDecl of companion?.declarations ?? []) {
+    if (!(companion!.flags & ts.SymbolFlags.Value)) continue;
+    for (const tag of ts.getJSDocTags(memberDecl)) {
+      if (tag.tagName.text !== "impl" || !isJSDocTagAtLineStart(tag)) continue;
+      const comment =
+        typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
+      const parsed = comment && parseTypeInstantiation(comment.trim());
+      if (!parsed) continue;
+      const typeclass = resolveTypeclassNameAt(checker, parsed.base, memberDecl, program);
+      if (typeclass) return typeclass;
+    }
+  }
+  return undefined;
 }
 
 /**

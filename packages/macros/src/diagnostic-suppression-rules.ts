@@ -47,6 +47,7 @@ import {
   type MethodCandidate,
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
+import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { resolveInstance } from "./instance-resolver.js";
 import {
   chooseExtensionMatch,
@@ -58,7 +59,6 @@ import {
   type ExtensionImportEnv,
   type ExtensionImportUses,
 } from "./extension-imports.js";
-import { deriveNamesOf } from "./instance-scanner.js";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
   chainBinary,
@@ -462,31 +462,46 @@ function resolveTypeclassInstanceMethod(
   methodName: string,
   _typeName: string,
   receiverType: ts.Type,
-  _checker: ts.TypeChecker,
+  checker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   program: ts.Program | undefined
 ): boolean {
   const candidates = typeclassesForMethod(methodName, program);
   if (!candidates) return false;
-  // `@derive` arguments are compared by name until PEP-060 item 13 wave 3.
-  const candidateNames = new Set(
-    candidates
-      .map((c) => c.typeclass)
-      .filter((tc) => isMethodSyntaxActive(sourceFile, tc, program))
-      .map((tc) => tc.name)
+  const active = new TypeclassRefSet(
+    candidates.map((c) => c.typeclass).filter((tc) => isMethodSyntaxActive(sourceFile, tc, program))
   );
-  if (candidateNames.size === 0) return false;
+  if (active.size === 0) return false;
 
   const symbol = receiverType.getSymbol() ?? receiverType.aliasSymbol;
   const declarations = symbol?.getDeclarations();
   if (!declarations) return false;
 
   for (const decl of declarations) {
-    for (const derived of deriveNamesFromDeclaration(decl)) {
-      if (candidateNames.has(derived)) return true;
+    for (const derived of derivedTypeclassesAt(checker, decl, program)) {
+      if (active.has(derived.typeclass)) return true;
     }
   }
   return false;
+}
+
+/**
+ * The typeclasses a declaration's `@derive(...)` derives, by identity
+ * ({@link derivedTypeclassesOf}); a checker failure is reported under the
+ * audit flag and that name left out.
+ */
+function derivedTypeclassesAt(
+  checker: ts.TypeChecker,
+  decl: ts.Node,
+  program: ts.Program | undefined
+): Array<{ name: string; typeclass: TypeclassRef }> {
+  return derivedTypeclassesOf(
+    checker,
+    decl,
+    program,
+    (_name, e) => reportCheckerFailure("DeriveAnnotation", e),
+    deriveNamesFromDeclaration(decl)
+  );
 }
 
 /**
@@ -722,7 +737,11 @@ function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): 
 function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
   const name = decl.name?.text;
   if (!name) return false;
-  if (deriveNamesOf(decl).some((tc) => hasGenericDerivation(tc) && !globalRegistry.getDerive(tc))) {
+  if (
+    derivedTypeclassesAt(checker, decl, undefined).some(
+      (d) => hasGenericDerivation(d.typeclass) && !globalRegistry.getDerive(d.name)
+    )
+  ) {
     return true;
   }
   return namesGeneratedBy(checker, decl).includes(name);
@@ -3169,13 +3188,13 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         if ((leftType.flags & nullish) !== 0 || (rightType.flags & nullish) !== 0) return false;
         // Primitive by the type's flags, not its printed name (CLAUDE.md).
         if (isPrimitiveByFlags(leftType) || !(leftType.flags & ts.TypeFlags.Object)) return false;
-        const declared = new Set<string>();
+        // The derived typeclasses by declaration (PEP-060 item 13).
+        const declared = new TypeclassRefSet();
         const symbol = leftType.getSymbol() ?? leftType.aliasSymbol;
         for (const decl of symbol?.getDeclarations() ?? []) {
-          for (const tc of deriveNamesFromDeclaration(decl)) declared.add(tc);
+          for (const d of derivedTypeclassesAt(checker, decl, program)) declared.add(d.typeclass);
         }
-        // `@derive` arguments are compared by name until PEP-060 item 13 wave 3.
-        return candidates.some((c) => declared.has(c.typeclass.name));
+        return candidates.some((c) => declared.has(c.typeclass));
       } catch (e) {
         reportCheckerFailure("OperatorOverload", e);
         return false;

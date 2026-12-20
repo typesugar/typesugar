@@ -176,7 +176,8 @@ avoid.
 `@derive` generates an instance for every typeclass you list:
 
 ```typescript
-import { derive } from "@typesugar/derive";
+import { derive, Eq, Ord } from "@typesugar/derive";
+import { summon } from "typesugar";
 
 @derive(Eq, Ord)
 class Point {
@@ -317,6 +318,7 @@ Typeclass methods are available as extension methods (`a.equals(b)` instead of
 these markers for every typeclass it defines:
 
 ```typescript
+import { derive, Eq } from "typesugar";
 import "@typesugar/std/syntax/eq"; // activates .equals() / .notEquals()
 
 @derive(Eq)

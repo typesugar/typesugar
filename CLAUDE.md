@@ -157,7 +157,11 @@ shape: `resolveLayer` reads each `@layer` decorator from its declaration and
 matches services by the declaration their names resolve to. So are refinement
 facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
 refined type's `@refinement`/`@widens`/`@decidable` tags from the alias a
-parameter's type resolves to, built-ins included. Use it only when
+parameter's type resolves to, built-ins included. So is which typeclass a
+`@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
+resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
+declaration emit dropped, read from the companion member's own `@impl
+import("…").X<T>` tag. Use it only when
 everything the derivation reads is written by the user, not by a macro.
 
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of
@@ -180,6 +184,11 @@ default type arguments make one type print differently, and unrelated types
 share names (the DOM's `Range` silently absorbed a test interface's derives).
 The 2026-10 audit in PEP-062 found this pattern behind many bugs, and PEP-062
 Wave 11 is removing it.
+
+Code registered outside any program (a derivation strategy, a law
+generator, a built-in seed) names its typeclass as `(module, name)`: the
+package that declares it and its declared name (`registerGenericDerivation({
+module, name }, …)`, `typeclassKeyOf`), never a bare name.
 
 Name checks are fine for syntax: which macro a call names, which label a
 block has, which JSDoc tag is present. If you add type dispatch, resolve a

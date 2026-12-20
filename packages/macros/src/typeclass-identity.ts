@@ -22,7 +22,7 @@ import {
   isDeclaredOnlyInDefaultLib,
   resolveModuleInProgram,
   unresolvedImportRef,
-  packageNameOfSpecifier,
+  typeclassPackageOfSpecifier,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -144,7 +144,7 @@ export function resolveTypeclassNameAt(
     } else {
       // A host that can't resolve the module (the playground): `(module,
       // name)`, as for an unresolved import ({@link unresolvedImportRef}).
-      const module = rest.length === 1 ? packageNameOfSpecifier(imported[1]) : undefined;
+      const module = rest.length === 1 ? typeclassPackageOfSpecifier(imported[1]) : undefined;
       return module ? { name: rest[0], module } : undefined;
     }
   } else {

@@ -39,7 +39,7 @@ compiler.
 | [TS9061](./TS9061.md) *(reserved)* | Error | ``Macro `{name}` is not defined`` |
 | [TS9201](./TS9201.md) *(reserved)* | Error | `{macro} expects {expected} argument(s), got {received}` |
 | [TS9202](./TS9202.md) | Error | `{macro} argument {index} must be a {expected}, got {received}` |
-| [TS9203](./TS9203.md) | Error | `{macro} can only be applied to {expected}` |
+| [TS9203](./TS9203.md) *(reserved)* | Error | `{macro} can only be applied to {expected}` |
 | [TS9204](./TS9204.md) *(reserved)* | Error | `{macro} requires {expected} type argument(s)` |
 | [TS9205](./TS9205.md) | Error | `Expected a compile-time constant string literal` |
 | [TS9206](./TS9206.md) | Error | `Function must have a name for {macro}` |

@@ -16,7 +16,7 @@ import {
   resolveInstance,
   getMethodCandidates,
   getOpMapForTypeclass,
-  companionPath,
+  derivedTypeclassesOf,
 } from "@typesugar/macros";
 
 import {
@@ -28,9 +28,9 @@ import {
   preserveSourceMap,
   cloneWithoutComments,
   stripTypeArguments,
-  deriveTagNames,
   appliedDeriveTagNames,
   TypeclassRefSet,
+  sameTypeclassRef,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -390,7 +390,7 @@ export function inferMethodSugarCallType(
       // Quiet: the call's own rewrite reports a resolution failure.
       has = false;
     }
-    if (!has) has = typeDerivesTypeclass(ctx, receiverType, typeclass.name);
+    if (!has) has = typeDerivesTypeclass(ctx, receiverType, typeclass) !== undefined;
     if (!has) continue;
     if (found) return undefined; // ambiguous: reported by the call's own rewrite
     found = typeclass;
@@ -501,12 +501,14 @@ function resolveMethodSugarInstance(
     );
   }
 
-  // 2. Derived companion: the receiver's type is declared with `@derive(TC)`.
-  // `@derive` arguments are compared by name until PEP-060 item 13 wave 3.
-  if (typeDerivesTypeclass(ctx, receiverType, tcName)) {
+  // 2. Derived companion: the receiver's type is declared with a `@derive`
+  // of this typeclass, by identity (PEP-060 item 13); the companion member
+  // is the derive's name as written there.
+  const member = typeDerivesTypeclass(ctx, receiverType, typeclass);
+  if (member) {
     const declFile = declaringFileOf(receiverType);
     return {
-      companionPath: companionPath(tcName, baseTypeName),
+      companionPath: `${baseTypeName}.${member}`,
       sourceModule: moduleSpecifierForType(ctx, receiverType),
       forType: guardName,
       declaringFile:
@@ -518,53 +520,65 @@ function resolveMethodSugarInstance(
 }
 
 /**
- * Does the receiver's type declaration carry a `@derive(TC)` / `@deriving(TC)`
- * (decorator or JSDoc tag) -- meaning a `<Type>.<TC>` companion will exist?
+ * Does the receiver's type declaration carry a `@derive`/`@deriving` (decorator
+ * or JSDoc tag) of `typeclass`, meaning a `<Type>.<member>` companion will
+ * exist? Returns that member: the derive's name as written. Which typeclass
+ * each derive names is resolved at the declaration and compared by identity
+ * (`derivedTypeclassesOf`), never by spelling.
  */
 function typeDerivesTypeclass(
   ctx: MacroContextImpl,
   receiverType: ts.Type,
-  typeclass: string
-): boolean {
+  typeclass: TypeclassRef
+): string | undefined {
   const sym = receiverType.getSymbol() ?? receiverType.aliasSymbol;
   const decls = sym?.getDeclarations();
-  if (!decls) return false;
+  if (!decls) return undefined;
   for (const decl of decls) {
+    const names: string[] = [];
     // Decorator form: `@derive(Eq) class P {}`
     if (ts.canHaveDecorators(decl)) {
       for (const dec of ts.getDecorators(decl) ?? []) {
-        if (deriveDecoratorNames(ctx, dec.expression, typeclass)) return true;
+        names.push(...deriveDecoratorArgs(ctx, dec.expression));
       }
     }
     // JSDoc form: `/** @derive(Eq) */`, read by the parser the derive macro
-    // uses (deriveTagNames): the tag's list, not prose after it, and not a
-    // tag in prose or a fenced example. A derive name is syntax (which
-    // typeclass the annotation names); the typeclass here is the one method
-    // syntax resolved for the method name, so the two are compared as names.
+    // uses: the tag's list, not prose after it, and not a tag in prose or a
+    // fenced example. Only a derive that applies (audit F23).
     for (const tag of ts.getJSDocTags(decl)) {
       const name = tag.tagName.text;
       if (name !== "derive" && name !== "deriving") continue;
-      // Only a derive that applies (audit F23).
-      if (appliedDeriveTagNames(tag).includes(typeclass)) return true;
+      names.push(...appliedDeriveTagNames(tag));
     }
+    if (names.length === 0) continue;
+    const match = derivedTypeclassesOf(
+      ctx.typeChecker,
+      decl,
+      ctx.program,
+      (name, error) =>
+        ctx.reportWarning(
+          decl,
+          `typesugar could not resolve the typeclass '${name}' of a @derive with the type ` +
+            `checker (${error instanceof Error ? error.message : String(error)}); its companion ` +
+            `is not used for method sugar.`
+        ),
+      names
+    ).find((d) => sameTypeclassRef(d.typeclass, typeclass));
+    if (match) return match.name;
   }
-  return false;
+  return undefined;
 }
 
-/** Does a decorator expression `derive(Eq, ...)` name the given typeclass? */
-function deriveDecoratorNames(
-  ctx: MacroContextImpl,
-  expr: ts.Expression,
-  typeclass: string
-): boolean {
-  if (!ts.isCallExpression(expr)) return false;
+/** The identifier arguments of a decorator expression `derive(Eq, ...)`; none for another decorator. */
+function deriveDecoratorArgs(ctx: MacroContextImpl, expr: ts.Expression): string[] {
+  if (!ts.isCallExpression(expr)) return [];
   const callee = expr.expression;
-  if (!ts.isIdentifier(callee)) return false;
+  if (!ts.isIdentifier(callee)) return [];
   // Match the local text, but also resolve through an alias import
   // (`import { derive as d }`) to the original `derive`/`deriving` export.
   let calleeName: string | undefined = callee.text;
   if (calleeName !== "derive" && calleeName !== "deriving") {
-    if (isSyntheticNode(callee)) return false;
+    if (isSyntheticNode(callee)) return [];
     let sym = ctx.typeChecker.getSymbolAtLocation(callee);
     if (sym && sym.flags & ts.SymbolFlags.Alias) {
       try {
@@ -575,13 +589,13 @@ function deriveDecoratorNames(
           `typesugar could not resolve the import alias '${callee.text}' (${error}); ` +
             `not treating it as @derive.`
         );
-        return false;
+        return [];
       }
     }
     calleeName = sym?.getName();
   }
-  if (calleeName !== "derive" && calleeName !== "deriving") return false;
-  return expr.arguments.some((a) => ts.isIdentifier(a) && a.text === typeclass);
+  if (calleeName !== "derive" && calleeName !== "deriving") return [];
+  return expr.arguments.filter(ts.isIdentifier).map((a) => a.text);
 }
 
 /**
