@@ -112,6 +112,7 @@ import {
 } from "./opaque-accessor.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
 
 /**
@@ -570,6 +571,16 @@ class MacroTransformer {
   // ---------------------------------------------------------------------------
 
   visit(node: ts.Node): ts.Node | ts.Node[] {
+    const scopes = generatedScopesOf(this.ctx);
+    if (!scopes.enter(node)) return this.visitInScope(node);
+    try {
+      return this.visitInScope(node);
+    } finally {
+      scopes.leave();
+    }
+  }
+
+  private visitInScope(node: ts.Node): ts.Node | ts.Node[] {
     const preVisited = this.preVisitedArgs.get(node);
     if (preVisited !== undefined) {
       this.preVisitedArgs.delete(node);

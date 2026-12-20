@@ -1177,9 +1177,10 @@ The uses typesugar doesn't rewrite:
    xs.map((x) => m.plus(x)).
 3. A member with no companion function exported from the declaring module.
    Export one: export function plus(a: Meters, b: Meters): Meters { ... }
-4. A value whose type is a union of an @opaque type and another type, or a
-   mapped view of one (Readonly<Box<number>>). Narrow it, or use the type
-   itself.
+4. A value whose type is a union or intersection of an @opaque type and another
+   type, or a mapped view of one (Readonly<Box<number>>), and a method on a
+   type parameter (<T extends Meters>(x: T) => x.plus(x)). Narrow it, or use
+   the type itself.
 5. A method call after a ?. (o?.total.plus(m)). Test the value first:
      o && o.total.plus(m)
 6. A name a macro binds (match, let:), or what match(...) returns: the type is

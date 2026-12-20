@@ -43,6 +43,7 @@ import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js"
 import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
 import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
   IdentityPositionMapper,
@@ -1131,6 +1132,7 @@ export function transpileExpanded(
   const { plugins: _plugins, ...transpileOptions } = compilerOptions;
 
   const result = ts.transpileModule(code, {
+    transformers: { before: [bareWriteTargets()] },
     compilerOptions: {
       ...transpileOptions,
       module: options?.module ?? ts.ModuleKind.ESNext,

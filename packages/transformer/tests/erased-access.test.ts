@@ -540,6 +540,26 @@ const bad: string = make().value;`,
       ["TS2322"],
     ],
     [
+      "an operator's result behind ?. and a getter",
+      `${OPS}const maybe = (n: number) => (n ? Box(a * b) : undefined);
+class C { private r = a * b; get m() { return Box(this.r); } }
+const ok: Array<Rational | undefined> = [maybe(1)?.value, maybe(1)!.value, new C().m.value];
+const bad1: number | undefined = maybe(1)?.value;
+const bad2: number = new C().m.value;
+const bad3: Rational = maybe(1)?.value;`,
+      ["TS2322", "TS2322", "TS2322"],
+    ],
+    [
+      "a user's type with the name of one the assertion would use",
+      `${OPS}type Extract<A, B> = [A, B];
+type NonNullable<A> = [A];
+const s = "x";
+const maybe = (n: number) => (n ? Box(a * b) : undefined);
+export const r = [Box(a * b).value, Box(s + (a * b)).value, maybe(1)?.value] as unknown[];
+export type Own = [Extract<1, 2>, NonNullable<1>];`,
+      [],
+    ],
+    [
       "a value whose type can't be written from its parts is unchecked, not wrong",
       `${OPS}const ok: Rational[] = Box([a].map((x) => x * b)).value;
 const fn: () => Rational = Box(() => a * b).value;`,

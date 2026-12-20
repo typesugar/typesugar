@@ -1,0 +1,35 @@
+// Names a macro binds that another declaration in scope also has. The source's
+// checker takes `user` in `Box(user)` for the parameter; the expanded code's is
+// the one `let:` binds (PEP-060 item 3 W2).
+import "typesugar";
+import "@typesugar/std/syntax/do";
+import { match } from "@typesugar/std";
+import { Box } from "./boxes";
+
+interface User {
+  id: number;
+}
+declare function getUser(id: number): Promise<User>;
+type Line = { kind: "line"; price: { value: string } } | { kind: "none" };
+
+export const load = (user: User | undefined): Promise<Box<User>> => {
+  void user;
+  return let: { user << getUser(1); } yield: Box(user);
+};
+export const ids = (title: User[]): Promise<Box<number[]>> => let: {
+  q << getUser(1);
+} yield: Box(title.map((title) => title.id + q.id));
+
+export function rename(title: string) {
+  const name = title;
+  void title;
+  return let: { title << getUser(1); } yield: Box({ name, title });
+}
+export const renamed: Promise<Box<{ name: string; title: User }>> = rename("x");
+export const /*!TS2322@expanded*/renamedWrong: Promise<Box<{ name: string; title: string }>> = rename("x");
+
+// The outer `price` is a `Box<number>`, so its accessor is erased; the pattern's
+// `price` is a plain record, whose `value` is then lost. The check says so.
+export const price = Box(1);
+export const priceOf = (l: Line): number =>
+  match(/*!TS2322@expanded*/l).case({ kind: "line", price }).then(price.value).case({ kind: "none" }).then(0);

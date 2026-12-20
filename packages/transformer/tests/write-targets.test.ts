@@ -12,6 +12,7 @@ import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import typesugar, { macroTransformerFactory } from "../src/index.js";
+import { TransformationPipeline, transpileExpanded } from "../src/pipeline.js";
 
 const repoRoot = path.resolve(__dirname, "..", "..", "..");
 let dir: string;
@@ -82,6 +83,13 @@ describe("a write through an erased accessor", () => {
     ["an array pattern", "[q.value] = [7];", 7],
     ["an object pattern", "({ a: q.value } = { a: 8 });", 8],
     ["a nested pattern with a default", "({ a: [q.value = 9] } = { a: [] });", 9],
+    ["a written !", "q.value! += 2;", 3],
+    ["a written cast", "(q.value as number)++;", 2],
+    [
+      "a write in a sum of 1,500 terms",
+      `const a = 1; q.value = ${Array(1500).fill("a").join(" + ")};`,
+      1500,
+    ],
   ])("updates a CommonJS export: %s", (_name, write, expected) => {
     const out = emit(
       programOf(
@@ -115,6 +123,7 @@ class P {
     ++this.#b.value;
     const before = [this.#a.value, this.#b.value];
     [this.#a.value, this.#b.value] = [8, 9];
+    (this.#b.value as number) *= 2;
     return [...before, this.#a.value, this.#b.value];
   }
 }
@@ -123,9 +132,57 @@ export const r = new P().run();`,
           { target, lib: ["lib.es2022.d.ts"] }
         )
       );
-      expect(load(out, "main.js").r, out["main.js"]).toEqual([2, 3, 8, 9]);
+      expect(load(out, "main.js").r, out["main.js"]).toEqual([2, 3, 8, 18]);
     }
   );
+
+  // TypeScript turns this one into an assignment. It leaves the target of a
+  // plain `for…of` alone, even for `for (q of xs)` as written.
+  it("updates a CommonJS export from for await", async () => {
+    const out = emit(
+      programOf(
+        {
+          "main.ts": `import { Box } from "./box.js";
+export let q: Box<number> = Box(1);
+export async function write(): Promise<void> { for await (q.value of [4, 5]); }`,
+        },
+        { target: ts.ScriptTarget.ES2017, lib: ["lib.es2022.d.ts"] }
+      )
+    );
+    const main = load(out, "main.js") as { q: number; write(): Promise<void> };
+    await main.write();
+    expect(main.q, out["main.js"]).toBe(5);
+  });
+
+  // The loader, `typesugar run` and the bundler plugins print first and
+  // transpile that text.
+  it.each([
+    ["ES2022", { target: ts.ScriptTarget.ES2022 }],
+    ["ES2021", { target: ts.ScriptTarget.ES2021 }],
+  ])("transpiles the printed expansion: %s", (_name, options) => {
+    const main = `import { Box } from "./box.js";
+let q = Box(1);
+export { q };
+class P { #a = Box(1); inc() { return ++this.#a.value; } }
+export const r = () => { q.value++; return new P().inc(); };`;
+    const program = programOf({ "main.ts": main }, {});
+    const pipeline = new TransformationPipeline(
+      program.getCompilerOptions(),
+      [at("main.ts"), at("box.ts")],
+      {}
+    );
+    const out: Record<string, string> = {};
+    for (const name of ["main", "box"]) {
+      const { code } = pipeline.transform(at(`${name}.ts`));
+      if (name === "main") expect(code).toContain("(q as unknown as number)++");
+      out[`${name}.js`] = transpileExpanded(code, at(`${name}.ts`), options, {
+        module: ts.ModuleKind.CommonJS,
+      }).outputText;
+    }
+    const exports = load(out, "main.js") as { q: number; r(): number };
+    expect(exports.r(), out["main.js"]).toBe(2);
+    expect(exports.q).toBe(2);
+  });
 
   it("keeps the assertion in the printed expansion", () => {
     const program = programOf(

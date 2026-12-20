@@ -331,7 +331,7 @@ export {
 
 // The type nodes generated code writes (declaration annotations, the
 // conversions an @opaque erasure asserts: PEP-060 item 3 W2)
-export { typeNodeOfExpression } from "./expression-type-node.js";
+export { isStandardType, typeNodeOfExpression } from "./expression-type-node.js";
 export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
 export {
   erasureTypesAt,

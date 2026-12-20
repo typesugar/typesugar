@@ -409,17 +409,27 @@ class Speller {
     );
   }
 
-  /** Does `name` at the location mean the standard library's utility type? */
   private isGlobal(name: string): boolean {
-    const symbol = this.checker.resolveName(name, this.location, ts.SymbolFlags.Type, false);
-    return !!symbol?.declarations?.some((d) =>
-      this.program.isSourceFileDefaultLibrary(d.getSourceFile())
-    );
+    return isStandardType(this.program, this.checker, name, this.location);
   }
 
   private global(name: string, ...args: ts.TypeNode[]): ts.TypeNode | undefined {
     return this.isGlobal(name) ? this.f.createTypeReferenceNode(name, args) : undefined;
   }
+}
+
+/**
+ * Does `name` at `location` mean the standard library's type (`NonNullable`),
+ * not one the user declared? By its declaration.
+ */
+export function isStandardType(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  name: string,
+  location: ts.Node
+): boolean {
+  const symbol = checker.resolveName(name, location, ts.SymbolFlags.Type, false);
+  return !!symbol?.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()));
 }
 
 /** The class that `this` at `e` is an instance of, or (in a static member) is. */

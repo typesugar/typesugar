@@ -584,18 +584,30 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        it (`import("./conf.js").Settings`), or, when it isn't exported, against the constructor's
        parameter.
      - TypeScript's CommonJS and private-field transforms miss a write target inside an assertion
-       (`(q as unknown as number)++` with `export { q }`), so the tree that goes on to the emit has
-       the bare one (`erased-write-targets.ts`). Plain `tsc` over `build --emit-expanded` output
-       has no such step: emit ES modules at ES2022 or later from it.
+       (`(q as unknown as number)++` with `export { q }`). Every host that emits JavaScript with
+       TypeScript (`build`, `watch`, ts-patch, the loader, `typesugar run` and the bundler plugins)
+       first takes the assertions off the targets, by syntax alone (`write-targets.ts`). Plain `tsc`
+       over `build --emit-expanded` output has no such step: emit ES modules at ES2022 or later
+       from it.
      - Writes follow the checker's own rule for what can be assigned (index signatures, a readonly
        field in its constructor, an exported `let` of a namespace, casts, unions of keys).
      - A type with no name at the site (its module doesn't export it, or it is a class local to
        another function) is written through the value that has it:
        `ReturnType<typeof make>["value"]` (`expression-type-node.ts`).
      - A constructor call takes its type from the expanded argument where A has none or a wrong
-       one (`expanded-type-node.ts`): a name that `match` or `let:` binds is `any` to A, and a
-       rewritten `a * b` is `number`. So `match(job).case({ seconds }).then(Box(seconds))` is a
-       `Box<number>`, and `Box(half * half)` a `Box<Rational>`.
+       one (`expanded-type-node.ts`): a name that `match` or `let:` binds is `any` to A, or has the
+       type of another variable of that name in scope, and a rewritten `a * b` is `number`. So
+       `match(job).case({ seconds }).then(Box(seconds))` is a `Box<number>`, and `Box(half * half)`
+       a `Box<Rational>`. The transformer keeps the names that generated code binds as it visits it
+       (`generated-scope.ts`).
+     - A literal in such an argument keeps its type (`Box({ type: "failed" })`) where an annotation,
+       a parameter or a declared return type around the macro wants a value, and widens elsewhere, as
+       TypeScript's inference does.
+     - An accessor on a macro-bound name that shadows an `@opaque` variable is erased with no
+       assertion, so the check compares what the code really reads: in
+       `match(line).case({ price }).then(price.value)`, with a `price: Box<number>` outside, the
+       wrong value is a TS2322. The erasure itself is wrong there and was before W2 (see the bug
+       below).
      - A pattern that takes a narrowed property (`const { user } = b.value` after testing
        `b.value.user`) gets the narrowed type.
      - A constructor read at once keeps its argument's check: `Box<string>(1).value` is an error.
@@ -633,6 +645,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      The rewrite has to test the receiver once and skip the rest of the chain with it. Not new
      in W2.
 
+     _Bug to fix before 1.0 (M): a macro-bound name is resolved as the outer one._ A reads
+     `price.value` inside `match(line).case({ price })` as the outer `price`'s accessor and erases
+     it, and reads a macro-bound `Box` as `any` and doesn't. Both are reported. `generated-scope.ts`
+     knows which names are bound; the rewrites need the types too, which only B has.
+
      _Known limitations._
      - TS9227 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
        give it. It looks at members the code names: a `Box` passed where a structural
@@ -657,11 +674,17 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - A constructor argument whose type can't be written from its expansion is `any`, so it goes
        unchecked: a method call on a macro-bound name, a generic extension call, a function or a
        spread that holds a rewritten operator.
+     - An array literal of macro-bound names is an array, not the tuple the code around it wants:
+       `yield: Box([x, y])` for a `Box<[number, string]>` is a false TS2322, as it was before W2.
      - An inferred type is written in full at every read, so a long one makes the expanded text
        long. Arithmetic on a macro-bound name is written as a conditional type over its operands,
        also in the `.d.ts`.
      - A rewritten operator has no entry in the source map, so an error on a line that holds
-       nothing else (`return a * b;`) is placed on the line before. Not new in W2.
+       nothing else (`return a * b;`) is placed on the line before. An error on the name of a
+       declaration that a one-line comprehension starts (`const x: T = let: { … } yield: …`) is
+       placed on the line after. Neither is new in W2.
+     - TypeScript's own CommonJS emit leaves out `exports.q = …` for `for (q of xs)`, so
+       `for (q.value of xs)` doesn't update an exported `q`.
      - A function that reads an erased member is not specialised and keeps dictionary passing
        (TS9602 says so).
      - The erased literal is what TypeScript sees in a condition: `Box(void 0).value ? a : b`

@@ -67,10 +67,17 @@ import {
   type ErasureTypes,
   TypeclassRefSet,
   type TypeclassRef,
+  isStandardType,
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
-import { isTypedAsWritten, typeNodeOfExpanded } from "./expanded-type-node.js";
+import {
+  hasTargetType,
+  holdsLiteral,
+  isTypedAsWritten,
+  typeNodeOfExpanded,
+} from "./expanded-type-node.js";
+import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
@@ -2402,6 +2409,7 @@ function parameterTypeOf(ctx: MacroContextImpl, node: ts.CallExpression): ts.Typ
   if (!ts.isIdentifier(node.expression) || !isProgramNode(node)) return undefined;
   const signatures = ctx.typeChecker.getTypeAtLocation(node.expression).getCallSignatures();
   if (signatures.length !== 1 || signatures[0].typeParameters?.length) return undefined;
+  if (!isStandardType(ctx.program, ctx.typeChecker, "Parameters", node)) return undefined;
   const f = ctx.factory;
   return f.createIndexedAccessTypeNode(
     f.createTypeReferenceNode("Parameters", [
@@ -2443,7 +2451,13 @@ function constructedFromExpansion(
   if (!declared.typeArguments) return undefined;
   try {
     const [argument] = node.arguments;
-    if (isTypedAsWritten(ctx, argument)) return undefined;
+    const typed = isTypedAsWritten(ctx, argument);
+    // Inside a macro the source's checker widens a literal that the code
+    // around the macro wants as it is.
+    const inMacro = generatedScopesOf(ctx).current !== undefined;
+    const literals =
+      (!typed || (inMacro && holdsLiteral(ctx, argument))) && hasTargetType(ctx, node);
+    if (typed && !literals) return undefined;
     const checker = ctx.typeChecker;
     const [signature] = checker.getTypeAtLocation(node.expression).getCallSignatures();
     const parameter = signature?.parameters[0];
@@ -2458,7 +2472,7 @@ function constructedFromExpansion(
     ).indexOf(parameterType);
     if (index < 0 || index >= declared.typeArguments.length) return undefined;
     const value =
-      typeNodeOfExpanded(ctx, visited, argument, node) ??
+      typeNodeOfExpanded(ctx, visited, argument, node, literals) ??
       // TypeScript's own type for it has `number` where the operator gives
       // something else, which would be a false error: the value goes unchecked.
       (hasRewrittenOperator(ctx, argument)

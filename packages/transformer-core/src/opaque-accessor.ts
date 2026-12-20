@@ -39,10 +39,12 @@ import {
   isTypeNodeNameableAt,
   preserveSourceMap,
   readsThroughErasure,
+  isStandardType,
   typeNodeOfExpression,
 } from "@typesugar/core";
 import type { VisitFn } from "./transformer-utils.js";
 import { isTypedAsWritten } from "./expanded-type-node.js";
+import { generatedScopesOf } from "./generated-scope.js";
 import {
   erasureSite,
   isInDefiningModule,
@@ -337,6 +339,9 @@ export function tryEraseOpaqueAccessor(
   }
   if (isJsxTagName(node)) return preserveSourceMap(withoutCasts(erased), node);
   erased = preserveSourceMap(erased, node.expression);
+  // A macro binds the name the source's checker took for another: the type it
+  // gives is that one's. With no assertion the check sees the value as it is.
+  if (isOfMacroBoundName(ctx, node.expression)) return erased;
   const nullAsUndefined = shortCircuitsOnNull(ctx, node);
   if (nullAsUndefined) {
     // `b?.value` is `undefined` for a `null` b.
@@ -355,6 +360,21 @@ export function tryEraseOpaqueAccessor(
   );
 }
 
+/** Does generated code bind the name `price` in `price.value`, `price.a[0].value`? */
+function isOfMacroBoundName(ctx: MacroContextImpl, receiver: ts.Expression): boolean {
+  let e = receiver;
+  while (
+    ts.isPropertyAccessExpression(e) ||
+    ts.isElementAccessExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isParenthesizedExpression(e)
+  ) {
+    e = e.expression;
+  }
+  if (!ts.isIdentifier(e) || !isProgramNode(e)) return false;
+  return generatedScopesOf(ctx).binds(e, ctx.typeChecker.getSymbolAtLocation(e));
+}
+
 /**
  * `(Box<typeof n>)["value"]`: the type of an accessor on a receiver the
  * source's checker doesn't know the type of (see expanded-type-node.ts).
@@ -365,7 +385,24 @@ function typeFromExpansion(
   receiver: ts.Expression
 ): ts.TypeNode | undefined {
   const f = ctx.factory;
-  // A short circuit's `undefined` isn't in either type below.
+  // A short circuit's `undefined` isn't in either type below; that of the
+  // chain's only link, `f()?.value`, can be added.
+  const only = node.questionDotToken && !(node.expression.flags & ts.NodeFlags.OptionalChain);
+  if (only && !continues(node)) {
+    if (isTypedAsWritten(ctx, node.expression)) return undefined;
+    if (!isStandardType(ctx.program, ctx.typeChecker, "NonNullable", node)) return undefined;
+    const box = typeNodeOfExpression(ctx.program, ctx.typeChecker, node.expression);
+    return (
+      box &&
+      f.createUnionTypeNode([
+        f.createIndexedAccessTypeNode(
+          f.createTypeReferenceNode("NonNullable", [box]),
+          f.createLiteralTypeNode(f.createStringLiteral(node.name.text))
+        ),
+        f.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
+      ])
+    );
+  }
   if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
   while (ts.isParenthesizedExpression(receiver) && !isTypedFromExpansion(receiver)) {
     receiver = receiver.expression;

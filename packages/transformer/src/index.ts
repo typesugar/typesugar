@@ -18,7 +18,7 @@ import {
   type TsPatchTransformerExtras,
 } from "./pipeline.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
-import { bareErasedWriteTargets } from "./erased-write-targets.js";
+import { bareWriteTargets } from "./write-targets.js";
 
 // The Node-host macro transformer factory (config/state/cache plumbing
 // around transformer-core's shared MacroTransformer) now lives in
@@ -68,7 +68,7 @@ export default function typesugarTsPatchTransformer(
   // ts-patch runs this inside tsc's JavaScript emit: keep the imports the
   // expanded code references (keep-imports.ts).
   const keep = keepMacroReferencedImports(program);
-  const bareTargets = bareErasedWriteTargets();
+  const bareTargets = bareWriteTargets();
   return (context) => {
     const expand = typesugarConfig.runWith(projectConfig, () => macros(context));
     const bare = bareTargets(context);
