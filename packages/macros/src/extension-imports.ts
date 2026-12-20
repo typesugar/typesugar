@@ -1159,7 +1159,8 @@ function importedInstances(
         (inst) =>
           inst.detectedVia !== "type-annotation" ||
           !env.program ||
-          isTypeclassDeclared(env.program, inst.typeclassName)
+          // The instance's typeclass by declaration (PEP-060 item 13).
+          isTypeclassDeclared(env.program, { name: inst.typeclassName, symbol: inst.typeclass })
       );
   } catch (error) {
     env.warn(
@@ -1209,7 +1210,8 @@ function instancesServeReceiver(
   const checker = env.checker;
   const receiver = widenLiteralType(checker, receiverType);
   return instances.some((inst) => {
-    if (env.program && isHktTypeclass(env.program, inst.typeclassName)) return true;
+    const tc = { name: inst.typeclassName, symbol: inst.typeclass };
+    if (env.program && isHktTypeclass(env.program, tc)) return true;
     const forType = inst.forType;
     if (forType === undefined) return false;
     if (isSameTypeByIdentity(checker, receiver, forType, 0)) return true;

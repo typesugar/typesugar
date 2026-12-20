@@ -49,7 +49,7 @@ describe("ExtensionMethodCall diagnostic suppression rule — typeclass instance
     registerTypeclassMacros();
     // The transformer rewrites `p.equals(q)` only where Eq method syntax is
     // activated (an `@typesugar/std/syntax/eq` import), so the rule does too.
-    globalResolutionScope.activateMethodSyntax("t.ts", "Eq");
+    globalResolutionScope.activateMethodSyntax("t.ts", { name: "Eq" });
   });
 
   function ts2339(code: string, fileName?: string) {
@@ -189,7 +189,7 @@ describe("ExtensionMethodCall: method-syntax activation read from the program (t
       [`import "@typesugar/std/syntax/eq";`, ...derived].join("\n"),
       "activated-by-import"
     );
-    expect(globalResolutionScope.isMethodSyntaxActivated(sf.fileName, "Eq")).toBe(false);
+    expect(globalResolutionScope.isMethodSyntaxActivated(sf.fileName, { name: "Eq" })).toBe(false);
     expect(diags).toHaveLength(1);
     expect(rule.shouldSuppress(diags[0], checker, sf, { program })).toBe(true);
   });
@@ -322,7 +322,7 @@ describe("ExtensionMethodCall diagnostic suppression rule — typeclass method s
 
   it("suppresses TS2339 for `.equals` on a number when Eq method syntax is activated and an Eq<number> is in scope", () => {
     const fileName = "primitive-eq-on.ts";
-    globalResolutionScope.activateMethodSyntax(fileName, "Eq");
+    globalResolutionScope.activateMethodSyntax(fileName, { name: "Eq" });
 
     const code = [
       `/** @impl Eq<number> */`,
@@ -349,7 +349,7 @@ describe("ExtensionMethodCall diagnostic suppression rule — typeclass method s
     // emitted a TypeError at run time while `check` reported TS2339. The
     // rule now resolves the instance as the rewrite does.
     const fileName = "primitive-eq-no-instance.ts";
-    globalResolutionScope.activateMethodSyntax(fileName, "Eq");
+    globalResolutionScope.activateMethodSyntax(fileName, { name: "Eq" });
 
     const code = `declare const n: number;\nconst r = n.equals(5);`;
     const { sf, checker, diags, program } = ts2339(code, fileName);

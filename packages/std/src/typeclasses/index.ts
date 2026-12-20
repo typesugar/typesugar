@@ -940,6 +940,28 @@ export function debugArray<A>(D: Debug<A>): Debug<A[]> {
 // ============================================================================
 
 /**
+ * Default - a default value for a type.
+ *
+ * `@derive(Default)` builds one from each field's default.
+ *
+ * @typeclass
+ */
+export interface Default<A> {
+  default(): A;
+}
+
+/**
+ * TypeGuard - a runtime check that an unknown value is an `A`.
+ *
+ * `@derive(TypeGuard)` builds one from the type's fields.
+ *
+ * @typeclass
+ */
+export interface TypeGuard<A> {
+  is(value: unknown): boolean;
+}
+
+/**
  * Json typeclass - bidirectional JSON serialization.
  *
  * Laws:

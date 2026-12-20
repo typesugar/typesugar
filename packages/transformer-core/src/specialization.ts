@@ -50,6 +50,7 @@ import {
   cloneNodeDeep,
   extractTypeArgumentsContent,
   typeToPortableTypeNode,
+  followTypeclassSymbol,
   TS9602,
 } from "@typesugar/core";
 
@@ -1649,8 +1650,12 @@ function isDeclarationOnlyTypeclassInstance(
     }
     // ... or typed as a known typeclass (`Functor<OptionF>`).
     const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
-    const tcName = (type.aliasSymbol ?? type.getSymbol())?.getName();
-    return !!tcName && getOpMapForTypeclass(ctx.program, tcName) !== undefined;
+    // The typeclass by declaration (PEP-060 item 13), not its name.
+    const tcSymbol = followTypeclassSymbol(checker, type.aliasSymbol ?? type.getSymbol());
+    return (
+      !!tcSymbol &&
+      getOpMapForTypeclass(ctx.program, { name: tcSymbol.name, symbol: tcSymbol }) !== undefined
+    );
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (declaration-only instance check)", error);
     return false;

@@ -29,10 +29,32 @@
 import * as ts from "typescript";
 import { parseTypeInstantiation } from "@typesugar/core";
 import { brandMatchesForType } from "./instance-resolver.js";
+import {
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
+  isSameTypeclass,
+  resolveTypeclassNameAt,
+  type TypeclassRef,
+} from "./typeclass-identity.js";
 
 const indexCache = new WeakMap<ts.Program, Map<string, string>>();
 
-const DO_TC_NAMES = new Set(["FlatMap", "ParCombine"]);
+/**
+ * Whether an `@impl` tag's typeclass name, resolved at the tagged statement,
+ * is std's `FlatMap` or `ParCombine` (by identity, PEP-060 item 13). A name
+ * the checker can't resolve there matches by name, as the instance resolver
+ * does until wave 3.
+ */
+function isDoTypeclass(checker: ts.TypeChecker, name: string, at: ts.Statement): boolean {
+  let ref: TypeclassRef | undefined;
+  try {
+    ref = resolveTypeclassNameAt(checker, name, at);
+  } catch {
+    ref = undefined; // a hint index: a checker failure reads as "not resolved"
+  }
+  const instance = { typeclassName: ref?.name ?? name, typeclass: ref?.symbol };
+  return isSameTypeclass(instance, STD_FLATMAP) || isSameTypeclass(instance, STD_PAR_COMBINE);
+}
 
 /**
  * Map from declared type-constructor name (as written in the `@impl` tag,
@@ -43,6 +65,7 @@ function buildIndex(program: ts.Program): Map<string, string> {
   if (cached) return cached;
 
   const index = new Map<string, string>();
+  const checker = program.getTypeChecker();
   for (const sourceFile of program.getSourceFiles()) {
     if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
     // Cheap text pre-filter — most files carry no tag.
@@ -64,7 +87,7 @@ function buildIndex(program: ts.Program): Map<string, string> {
         } else {
           const text = comment.replace(/^["'()\s]+|["'()\s]+$/g, "").trim();
           const parsed = parseTypeInstantiation(text);
-          if (parsed && DO_TC_NAMES.has(parsed.base)) {
+          if (parsed && isDoTypeclass(checker, parsed.base, stmt)) {
             forTypeName = parsed.args.trim();
           }
         }

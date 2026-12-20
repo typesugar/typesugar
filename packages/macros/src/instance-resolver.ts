@@ -22,11 +22,12 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { getOrCreateWeak, isSyntheticNode } from "@typesugar/core";
+import { getOrCreateWeak, isSyntheticNode, packageNameOfSourceFile } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
   followTypeclassSymbol,
   isSameTypeclass,
+  typeclassCacheKey,
   typeclassKeyName,
   typeclassRefOf,
   type TypeclassArg,
@@ -1253,40 +1254,6 @@ function resolveFromImports(
 // The typeclass's own package (implicit scope of the typeclass)
 // ============================================================================
 
-const packageNameCache = new Map<string, string | null>();
-
-/** The `name` of the nearest package.json at or above `dir`, if any. */
-function packageNameAt(dir: string): string | undefined {
-  const seen: string[] = [];
-  let d = dir;
-  for (;;) {
-    const cached = packageNameCache.get(d);
-    if (cached !== undefined) {
-      for (const s of seen) packageNameCache.set(s, cached);
-      return cached ?? undefined;
-    }
-    seen.push(d);
-    const pj = `${d}/package.json`;
-    if (ts.sys.fileExists(pj)) {
-      let name: string | null = null;
-      try {
-        const parsed = JSON.parse(ts.sys.readFile(pj) ?? "{}") as { name?: unknown };
-        if (typeof parsed.name === "string") name = parsed.name;
-      } catch {
-        name = null; // an unreadable package.json names no package
-      }
-      for (const s of seen) packageNameCache.set(s, name);
-      return name ?? undefined;
-    }
-    const parent = d.replace(/\/[^/]*$/, "");
-    if (!parent || parent === d) {
-      for (const s of seen) packageNameCache.set(s, null);
-      return undefined;
-    }
-    d = parent;
-  }
-}
-
 /**
  * Where a typeclass's own instances are, when the file reaches the typeclass
  * through another module: `import type { Ord } from "typesugar"` names
@@ -1315,8 +1282,7 @@ export function resolveFromTypeclassHome(
   if (!decl) return { result: undefined };
   const declFile = decl.getSourceFile();
   if (declFile === ctx.sourceFile) return { result: undefined };
-  const fileName = declFile.fileName.replace(/\\/g, "/");
-  const homePackage = packageNameAt(fileName.slice(0, fileName.lastIndexOf("/")));
+  const homePackage = packageNameOfSourceFile(declFile);
   if (!homePackage) return { result: undefined };
   const resolved = ts.resolveModuleName(
     homePackage,
@@ -1823,7 +1789,8 @@ const doNotationResolutionCache = new WeakMap<
 
 export function resolveDoNotationInstance(
   ctx: MacroContext,
-  tcName: string,
+  /** The typeclass (by identity: see {@link isSameTypeclass}), normally STD_FLATMAP or STD_PAR_COMBINE. */
+  typeclass: TypeclassArg,
   brand: string,
   scanner: InstanceScanner = defaultScanner,
   /**
@@ -1838,9 +1805,10 @@ export function resolveDoNotationInstance(
    */
   valueType?: ts.Type
 ): ResolvedDoNotationInstance | AmbiguousDoNotationInstance | undefined {
-  const result = resolveDoNotationInstanceCached(ctx, tcName, brand, scanner, valueType);
+  const tc = typeclassRefOf(typeclass);
+  const result = resolveDoNotationInstanceCached(ctx, tc, brand, scanner, valueType);
   if (result && "ambiguous" in result) {
-    reportAmbiguousScopeHits(ctx, at, tcName, brand, result.ambiguous);
+    reportAmbiguousScopeHits(ctx, at, tc.name, brand, result.ambiguous);
     return AMBIGUOUS_DO_NOTATION_INSTANCE;
   }
   return result;
@@ -1863,7 +1831,7 @@ export function isAmbiguousDoNotationInstance(
 
 function resolveDoNotationInstanceCached(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassRef,
   brand: string,
   scanner: InstanceScanner,
   valueType: ts.Type | undefined
@@ -1872,7 +1840,7 @@ function resolveDoNotationInstanceCached(
   // custom scanners (test isolation) so a fresh scanner never receives a
   // stale default-scanner result.
   if (scanner !== defaultScanner) {
-    return resolveDoNotationInstanceUncached(ctx, tcName, brand, scanner, valueType);
+    return resolveDoNotationInstanceUncached(ctx, tc, brand, scanner, valueType);
   }
   let cache = doNotationResolutionCache.get(ctx.program);
   if (!cache) {
@@ -1882,17 +1850,20 @@ function resolveDoNotationInstanceCached(
   // The type-based match depends on the bind's type too; a type's id is
   // unique within its program, which keys the cache already.
   const typeId = valueType ? (valueType as { id?: number }).id : undefined;
-  const cacheKey = `${ctx.sourceFile.fileName}::${tcName}:${brand}:${typeId ?? ""}`;
+  // The typeclass is keyed by its declaration when it has one (a per-program
+  // id, like the type's), else by (module, name).
+  const tcKey = tc.symbol ? typeclassCacheKey(tc) : `${tc.module ?? ""}:${tc.name}`;
+  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}:${typeId ?? ""}`;
   const cached = cache.get(cacheKey);
   if (cached !== undefined) return cached ?? undefined;
-  const result = resolveDoNotationInstanceUncached(ctx, tcName, brand, scanner, valueType);
+  const result = resolveDoNotationInstanceUncached(ctx, tc, brand, scanner, valueType);
   cache.set(cacheKey, result ?? null);
   return result;
 }
 
 function resolveDoNotationInstanceUncached(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassRef,
   brand: string,
   scanner: InstanceScanner,
   valueType: ts.Type | undefined
@@ -1902,9 +1873,9 @@ function resolveDoNotationInstanceUncached(
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
   const exactMatch = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName && baseTypeName(inst.forTypeString) === brand;
+    isSameTypeclass(inst, tc) && baseTypeName(inst.forTypeString) === brand;
   const conventionMatch = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName && brandMatchesForType(baseTypeName(inst.forTypeString), brand);
+    isSameTypeclass(inst, tc) && brandMatchesForType(baseTypeName(inst.forTypeString), brand);
   const byName =
     findScannedInScope(ctx, exactMatch, scanner) ??
     findScannedInScope(ctx, conventionMatch, scanner);
@@ -1915,7 +1886,7 @@ function resolveDoNotationInstanceUncached(
   // carries the brand's name, so the name conventions above keep precedence.
   const valueParts = !byName && valueType ? declarationsOf(ctx.typeChecker, valueType) : undefined;
   const typeMatch = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName &&
+    isSameTypeclass(inst, tc) &&
     valueParts !== undefined &&
     instanceCoversType(ctx.typeChecker, inst, valueParts);
   const hit = byName ?? (valueParts ? findScannedInScope(ctx, typeMatch, scanner) : undefined);

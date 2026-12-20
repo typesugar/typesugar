@@ -19,6 +19,7 @@ import {
   errors,
   EQ_TYPECLASS,
   EQ_OPS_MARKER,
+  eqOpsMarker,
   AUDIT_COMPILER_OPTIONS,
 } from "./_harness.js";
 
@@ -172,7 +173,7 @@ export const one = 1;`,
 /** @impl Eq<Point> */
 export const eqPoint: Eq<Point> = { equals: (a, b) => a.y === b.y, notEquals: (a, b) => a.y !== b.y };
 export const two = 2;`,
-        "eq-ops.ts": EQ_OPS_MARKER,
+        "eq-ops.ts": eqOpsMarker("./eq"),
       }
     );
     expect(result.diagnostics.some((d) => /[Aa]mbiguous/.test(d.message))).toBe(true);

@@ -23,16 +23,33 @@
  * nothing. The consumer only needs a local, checker-resolvable `import type`
  * for `Show<Money>` to type-check — unrelated to Wave 6, since it never
  * touches `@typesugar/fp/syntax/show`.
+ *
+ * The fallback names fp's typeclass as `(module, name)` (PEP-060 item 13), so
+ * `show-decl.ts` sits in a directory whose package.json (served by the same
+ * virtual host, which is what the typeclass's module is read through) names
+ * it `@typesugar/fp`: that declaration is fp's `Show`. A same-named `Show`
+ * declared anywhere else is not activated by fp's marker.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterAll } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { transformCode } from "@typesugar/transformer/pipeline";
 import "@typesugar/fp/macros"; // registers the @typesugar/fp/syntax/show fallback
 
+// A directory that is the `@typesugar/fp` package as far as the typeclass's
+// module is concerned: the virtual host serves its package.json.
+const fpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pep052-wave6-fp-")));
+afterAll(() => fs.rmSync(fpDir, { recursive: true, force: true }));
+const FP_PACKAGE_JSON = {
+  [path.join(fpDir, "package.json")]: JSON.stringify({ name: "@typesugar/fp" }),
+};
+
 function twoFileHost(files: Record<string, string>) {
+  const all = { ...FP_PACKAGE_JSON, ...files };
   return {
-    readFile: (f: string) => files[f],
-    fileExists: (f: string) => f in files,
+    readFile: (f: string) => all[f],
+    fileExists: (f: string) => f in all,
   };
 }
 
@@ -43,8 +60,8 @@ export interface Show<A> { show(a: A): string; }
 
 describe("PEP-052 Wave 6: fp Show marker fallback, legacy pipeline (method sugar)", () => {
   it("activates .show() method sugar with a module the host cannot resolve at all", () => {
-    const declFile = path.resolve("/tmp/pep052-wave6-legacy-fixture/show-decl.ts");
-    const fileName = path.resolve("/tmp/pep052-wave6-legacy-fixture/unreachable.ts");
+    const declFile = path.join(fpDir, "show-decl.ts");
+    const fileName = path.join(fpDir, "unreachable.ts");
     const code = `
 import "@typesugar/fp/syntax/show";
 import type { Show } from "./show-decl.js";
@@ -73,8 +90,8 @@ export const r = m.show();
   });
 
   it("leaves .show() untouched in the same unresolvable host without the marker import", () => {
-    const declFile = path.resolve("/tmp/pep052-wave6-legacy-fixture/show-decl-off.ts");
-    const fileName = path.resolve("/tmp/pep052-wave6-legacy-fixture/unreachable-off.ts");
+    const declFile = path.join(fpDir, "show-decl-off.ts");
+    const fileName = path.join(fpDir, "unreachable-off.ts");
     const code = `
 import type { Show } from "./show-decl-off.js";
 
@@ -97,6 +114,36 @@ export const r = m.show();
     });
 
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(result.code).toContain("m.show()");
+    expect(result.code).not.toContain("moneyShow.show");
+  });
+
+  it("does not activate another module's same-named Show", () => {
+    // Outside the fp package: a different typeclass that is also called Show.
+    const declFile = path.resolve("/tmp/pep052-wave6-legacy-fixture/show-decl-other.ts");
+    const fileName = path.resolve("/tmp/pep052-wave6-legacy-fixture/unreachable-other.ts");
+    const code = `
+import "@typesugar/fp/syntax/show";
+import type { Show } from "./show-decl-other.js";
+
+class Money {
+  constructor(public cents: number) {}
+}
+/** @impl Show<Money> */
+const moneyShow: Show<Money> = {
+  show: (m) => \`$\${(m.cents / 100).toFixed(2)}\`,
+};
+
+declare const m: Money;
+export const r = m.show();
+`.trim();
+
+    const result = transformCode(code, {
+      fileName,
+      extraRootFiles: [declFile],
+      ...twoFileHost({ [fileName]: code, [declFile]: SHOW_DECL }),
+    });
+
     expect(result.code).toContain("m.show()");
     expect(result.code).not.toContain("moneyShow.show");
   });
