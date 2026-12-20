@@ -124,7 +124,7 @@ console.log(User.Eq.equals(alice, { id: 1, name: "Alice" }), User.Ord.compare(al
     // Each companion carries its own `/** @impl import("…").TC<User> */` tag
     // (for a library's .d.ts); no other comment belongs there.
     const companions = generated.slice(0, generated.indexOf("const alice"));
-    const tag = /\/\*\* @impl import\("@typesugar\/derive"\)\.\w+<User> \*\//g;
+    const tag = /\/\*\* @impl import\("@typesugar\/std"\)\.\w+<User> \*\//g;
     expect(companions.match(tag)).toHaveLength(4);
     expect(companions.replace(tag, "")).not.toMatch(/\/\/|\/\*/);
     expect(r.logs).toEqual([true]);
