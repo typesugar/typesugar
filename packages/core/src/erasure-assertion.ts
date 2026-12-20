@@ -92,16 +92,8 @@ export function declaredTypeNodeAt(
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
   const throughExpression = (t: ts.Type): ts.TypeNode | undefined =>
     typeNodeThroughExpression(site.program, site.checker, t, location);
-  // Each read of a big object's inferred type would repeat it.
-  const short = longTypes.has(type) ? throughExpression(type) : undefined;
-  if (short) return short;
   const node = typeToPortableTypeNode(site.program, site.checker, site.sourceFile, type, location);
-  if (node && isTypeNodeNameableAt(site.checker, node, location)) {
-    if (!isLong(node)) return node;
-    const found = longTypes.has(type) ? undefined : throughExpression(type);
-    longTypes.add(type);
-    return found ?? shortenArguments(site, type, node, throughExpression);
-  }
+  if (node && isTypeNodeNameableAt(site.checker, node, location)) return node;
   // `Box(class Q {})`: the class expression's constructor has no name outside
   // it (`typeof Q`), but its shape can be written: `{ new (): Q; … }`.
   const ofClassExpression = classExpressionIn(site.checker, type);
@@ -120,50 +112,6 @@ export function declaredTypeNodeAt(
   // `Box<Inner>`, where `Inner`'s module doesn't export it: written through
   // the value that has it, `Box<ReturnType<typeof make>>`.
   return throughNamedParts(site, type, location, throughExpression) ?? throughExpression(type);
-}
-
-/**
- * The types found to take more than {@link LONG_TYPE_NODES} nodes to write.
- * Only remembers that; a type belongs to one program's checker.
- */
-const longTypes = new WeakSet<ts.Type>();
-const LONG_TYPE_NODES = 80;
-
-/** `Box<{ … }>` as `Box<ReturnType<typeof make>>`, for each long argument of `node`. */
-function shortenArguments(
-  site: ErasureSite,
-  type: ts.Type,
-  node: ts.TypeNode,
-  throughExpression: (type: ts.Type) => ts.TypeNode | undefined
-): ts.TypeNode {
-  const { factory, checker } = site;
-  if (!ts.isTypeReferenceNode(node) && !ts.isImportTypeNode(node)) return node;
-  const args =
-    type.aliasTypeArguments ??
-    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
-      ? checker.getTypeArguments(type as ts.TypeReference)
-      : []);
-  if (!node.typeArguments || node.typeArguments.length !== args.length) return node;
-  const shortened = factory.createNodeArray(
-    node.typeArguments.map((a, i) => (isLong(a) ? (throughExpression(args[i]) ?? a) : a))
-  );
-  return ts.isTypeReferenceNode(node)
-    ? factory.updateTypeReferenceNode(node, node.typeName, shortened)
-    : factory.updateImportTypeNode(
-        node,
-        node.argument,
-        node.attributes,
-        node.qualifier,
-        shortened,
-        node.isTypeOf
-      );
-}
-
-function isLong(node: ts.TypeNode): boolean {
-  let count = 0;
-  const visit = (n: ts.Node): boolean =>
-    ++count > LONG_TYPE_NODES || (ts.forEachChild(n, (c) => visit(c) || undefined) ?? false);
-  return visit(node);
 }
 
 /**
@@ -300,6 +248,11 @@ export function skipErasureAssertions(e: ts.Expression): ts.Expression {
 /** The value inside an assertion made here, or `e` itself. */
 export function erasedValueOf(e: ts.Expression): ts.Expression {
   return erasureAssertions.get(e)?.value ?? e;
+}
+
+/** The type an assertion made here gives its value. */
+export function assertedType(e: ts.Expression): ts.TypeNode | undefined {
+  return erasureAssertions.get(e)?.declared;
 }
 
 /** The underlying type an assertion made here checks its value against (`satisfies U`). */
@@ -495,7 +448,9 @@ function isAssertionNode(e: ts.Expression): boolean {
  * plugin, the expanded check and `.d.ts` emit.
  */
 function operandOf(factory: ts.NodeFactory, e: ts.Expression): ts.Expression {
-  if (bindsLooserThanAs(e) || endsWithComment(e)) return factory.createParenthesizedExpression(e);
+  if (bindsLooserThanAs(e) || endsWithComment(e) || usesIn(e)) {
+    return factory.createParenthesizedExpression(e);
+  }
   return parenthesizeValue(factory, e, isSigned) ?? e;
 }
 
@@ -530,6 +485,17 @@ function bindsLooserThanAs(e: ts.Expression): boolean {
     ts.isYieldExpression(e) ||
     ts.isSpreadElement(e) ||
     ts.isCommaListExpression(e)
+  );
+}
+
+/**
+ * `"k" in o`: in `for (let i = Box("k" in o).value ? …; …)` the grammar
+ * doesn't allow it without parentheses, and the assertion's own are dropped.
+ */
+function usesIn(e: ts.Expression): boolean {
+  return (
+    ts.isBinaryExpression(e) &&
+    (e.operatorToken.kind === ts.SyntaxKind.InKeyword || usesIn(e.left) || usesIn(e.right))
   );
 }
 

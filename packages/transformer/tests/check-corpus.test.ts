@@ -253,6 +253,8 @@ const SOURCE_KNOWN_FAILURES: Record<string, string> = {
     "known macro bug: `match: switch` output declares pattern bindings its guards don't read (TS6198, TS6133)",
   "opaque-erasures.ts":
     "an imported @adt null variant has no value until its macro runs, so A reports TS2693 at each use (and TS6133 on the import)",
+  "opaque-operator-values.ts":
+    "A types `a * b` as `number`, so `Box(a * b)` is a `Box<number>` (TS2322, TS2345)",
 };
 
 describe.skipIf(!hasBuild)("check corpus: today's check model", () => {

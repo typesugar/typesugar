@@ -25,7 +25,9 @@ import {
   type TypeRewriteEntry,
   assertErased,
   assertNarrowed,
+  assertedType,
   checkedAgainst,
+  cloneNodeDeep,
   declaredTypeNodeAt,
   erasedValueOf,
   exponentBase,
@@ -37,12 +39,15 @@ import {
   isTypeNodeNameableAt,
   preserveSourceMap,
   readsThroughErasure,
+  typeNodeOfExpression,
 } from "@typesugar/core";
 import type { VisitFn } from "./transformer-utils.js";
+import { isTypedAsWritten } from "./expanded-type-node.js";
 import {
   erasureSite,
   isInDefiningModule,
   isProgramNode,
+  isTypedFromExpansion,
   isValueReferencePosition,
   programTypeRewrites,
   warnUnasserted,
@@ -112,6 +117,8 @@ function decide(
       const value = checker.getTypeAtLocation(node);
       if (nullishOf(checker, value, false).length > 0) return undefined;
     }
+    // `Box(o.n).value = 1` writes to a value nothing else has, not to `o.n`.
+    if (isWriteTarget(node) && !isReference(node.expression)) return undefined;
     if (isJsxTagName(node) && !canBeJsxTagName(node.expression)) return undefined;
     return found;
   } catch (error) {
@@ -151,6 +158,12 @@ function erasureOfType(
       : undefined;
   }
   return undefined;
+}
+
+/** `x`, `a.b`, `a[b]`, casts aside: something the source can assign to. */
+function isReference(e: ts.Expression): boolean {
+  e = withoutCasts(e);
+  return ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
 }
 
 function isJsxTagName(node: ts.Node): boolean {
@@ -328,11 +341,113 @@ export function tryEraseOpaqueAccessor(
       ctx.factory.createIdentifier("undefined")
     );
   }
-  const type = accessTypeNode(ctx, node);
+  const type =
+    typeFromExpansion(ctx, node, receiver) ??
+    withNarrowedBindings(ctx, node, accessTypeNode(ctx, node));
   return preserveSourceMap(
     type ? assertErased(ctx.factory, erased, type, nullAsUndefined ? undefined : checked) : erased,
     node
   );
+}
+
+/**
+ * `(Box<typeof n>)["value"]`: the type of an accessor on a receiver the
+ * source's checker doesn't know the type of (see expanded-type-node.ts).
+ */
+function typeFromExpansion(
+  ctx: MacroContextImpl,
+  node: ts.PropertyAccessExpression,
+  receiver: ts.Expression
+): ts.TypeNode | undefined {
+  const f = ctx.factory;
+  // A short circuit's `undefined` isn't in either type below.
+  if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
+  while (ts.isParenthesizedExpression(receiver) && !isTypedFromExpansion(receiver)) {
+    receiver = receiver.expression;
+  }
+  const declared = isTypedFromExpansion(receiver) ? assertedType(receiver) : undefined;
+  if (declared) {
+    return f.createIndexedAccessTypeNode(
+      cloneNodeDeep(declared),
+      f.createLiteralTypeNode(f.createStringLiteral(node.name.text))
+    );
+  }
+  try {
+    if (isTypedAsWritten(ctx, node.expression)) return undefined;
+    return typeNodeOfExpression(ctx.program, ctx.typeChecker, node);
+  } catch (error) {
+    warnUnasserted(ctx, node, "an erased accessor", error);
+    return undefined;
+  }
+}
+
+/**
+ * `type` for `node` as the source of a pattern: `const { user } = b.value`
+ * after a test of `b.value.user`. TypeScript narrows what a pattern takes
+ * from a reference, not from an assertion, so the narrowed properties are
+ * added to the type: `T & { user: User }`.
+ */
+function withNarrowedBindings(
+  ctx: MacroContextImpl,
+  node: ts.Expression,
+  type: ts.TypeNode | undefined
+): ts.TypeNode | undefined {
+  let child: ts.Node = node;
+  while (ts.isParenthesizedExpression(child.parent)) child = child.parent;
+  const { parent } = child;
+  if (
+    !type ||
+    !ts.isVariableDeclaration(parent) ||
+    parent.initializer !== child ||
+    !ts.isObjectBindingPattern(parent.name)
+  ) {
+    return type;
+  }
+  try {
+    const narrowed = narrowedProperties(ctx, parent.name, ctx.typeChecker.getTypeAtLocation(node));
+    return narrowed ? ctx.factory.createIntersectionTypeNode([type, narrowed]) : type;
+  } catch (error) {
+    warnUnasserted(ctx, node, "a pattern's source", error);
+    return type;
+  }
+}
+
+/** The properties `pattern` takes whose type the source narrowed, as a type. */
+function narrowedProperties(
+  ctx: MacroContextImpl,
+  pattern: ts.ObjectBindingPattern,
+  source: ts.Type
+): ts.TypeNode | undefined {
+  const { typeChecker: checker, factory: f } = ctx;
+  const parts: ts.TypeNode[] = [];
+  for (const element of pattern.elements) {
+    const key = element.propertyName ?? element.name;
+    if (element.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteral(key))) continue;
+    if (element.initializer) continue;
+    const property = checker.getPropertyOfType(source, key.text);
+    if (!property) continue;
+    const declared = checker.getTypeOfSymbol(property);
+    const at = checker.getTypeAtLocation(element.name);
+    if (at.flags & ts.TypeFlags.Any) continue;
+    const narrowed =
+      at !== declared &&
+      checker.isTypeAssignableTo(at, declared) &&
+      !checker.isTypeAssignableTo(declared, at);
+    const own = narrowed ? declaredTypeNodeAt(erasureSite(ctx), at, element) : undefined;
+    const inner = ts.isObjectBindingPattern(element.name)
+      ? narrowedProperties(ctx, element.name, at)
+      : undefined;
+    const value = own && inner ? f.createIntersectionTypeNode([own, inner]) : (own ?? inner);
+    if (value) {
+      // One object type each: a pattern can take a property twice (`{ s, s: { a } }`).
+      parts.push(
+        f.createTypeLiteralNode([
+          f.createPropertySignature(undefined, cloneNodeDeep(key), undefined, value),
+        ])
+      );
+    }
+  }
+  return parts.length > 1 ? f.createIntersectionTypeNode(parts) : parts[0];
 }
 
 /** `b?.value` where `b` can be `null` and the value can't: `b` alone would give `null`. */
@@ -391,8 +506,8 @@ function typeNodeAt(
   type: ts.Type,
   location: ts.Node
 ): ts.TypeNode | undefined {
-  // `Box<any>`'s value, as declared. (An unresolved name is `any` as well,
-  // and is reported where it is written.)
+  // `Box<any>`'s value, as declared. (A name a macro binds is `any` here as
+  // well: typeFromExpansion comes first.)
   if (type.flags & ts.TypeFlags.Any) {
     return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
   }
@@ -466,8 +581,10 @@ function finishErasedAccess(
   if (ts.isDeleteExpression(parent) || isJsxTagName(node)) return visited;
   if (isWriteTarget(node) && !isAssignable(ctx.typeChecker, node)) return visited;
   const narrowed = narrowedTypeOf(ctx, node);
-  if (!narrowed) return visited;
-  const type = declaredTypeNodeAt(erasureSite(ctx), narrowed, node);
+  const own = narrowed && declaredTypeNodeAt(erasureSite(ctx), narrowed, node);
+  const declared = own ?? accessTypeNode(ctx, node);
+  const bound = withNarrowedBindings(ctx, node, declared);
+  const type = bound !== declared ? bound : own;
   return type ? preserveSourceMap(assertNarrowed(ctx.factory, visited, type), node) : visited;
 }
 
@@ -500,7 +617,10 @@ function narrowedTypeOf(ctx: MacroContextImpl, node: ts.AccessExpression): ts.Ty
   if (!declared) return undefined;
   // A chain's own `undefined`, or an optional property's.
   const plain = (t: ts.Type): ts.Type => checker.getNonNullableType(t);
-  const nullish = (t: ts.Type): number => nullishOf(checker, t, true).length;
+  const lost = (flag: ts.TypeFlags): boolean => {
+    const has = (t: ts.Type): boolean => constituents(t).some((c) => c.flags & flag);
+    return has(declared) && !has(at);
+  };
   // `noUncheckedIndexedAccess` adds the `undefined` a checked read no longer has.
   if (
     !property &&
@@ -510,7 +630,9 @@ function narrowedTypeOf(ctx: MacroContextImpl, node: ts.AccessExpression): ts.Ty
   ) {
     return at;
   }
-  return nullish(at) >= nullish(declared) && plain(at) === plain(declared) ? undefined : at;
+  return lost(ts.TypeFlags.Null) || lost(ts.TypeFlags.Undefined) || plain(at) !== plain(declared)
+    ? at
+    : undefined;
 }
 
 /** `node = x`: the target isn't read. */

@@ -1180,7 +1180,11 @@ The uses typesugar doesn't rewrite:
    mapped view of one (Readonly<Box<number>>). Narrow it, or use the type
    itself.
 5. A method call after a ?. (o?.total.plus(m)). Test the value first:
-     o && o.total.plus(m)`,
+     o && o.total.plus(m)
+6. A name a macro binds (match, let:), or what match(...) returns: the type is
+   known only once the macro has run. Give it one, then read it:
+     const b: Box<number> = match(job)...; b.value
+7. A write to a value nothing else holds: Box(n).value = 1.`,
   seeAlso: "https://typesugar.org/errors/TS9227",
 };
 

@@ -584,8 +584,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        field in its constructor, an exported `let` of a namespace, casts, unions of keys).
      - A type with no name at the site (its module doesn't export it, or it is a class local to
        another function) is written through the value that has it:
-       `ReturnType<typeof make>["value"]` (`expression-type-node.ts`). So is an inferred type too
-       long to repeat at each read.
+       `ReturnType<typeof make>["value"]` (`expression-type-node.ts`).
+     - A constructor call takes its type from the expanded argument where A has none or a wrong
+       one (`expanded-type-node.ts`): a name that `match` or `let:` binds is `any` to A, and a
+       rewritten `a * b` is `number`. So `match(job).case({ seconds }).then(Box(seconds))` is a
+       `Box<number>`, and `Box(half * half)` a `Box<Rational>`.
+     - A pattern that takes a narrowed property (`const { user } = b.value` after testing
+       `b.value.user`) gets the narrowed type.
      - A constructor read at once keeps its argument's check: `Box<string>(1).value` is an error.
      - `Box(~1).value ** 2` and `Box(await p).value ** 2` keep the parentheses JavaScript needs. A
        comment with a line break inside `return (…)` no longer turns it into `return;`.
@@ -628,10 +633,19 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        A mapped view (`Partial<Box<number>>`) is reported even where the value is a real object,
        since the type doesn't say which it is.
      - False errors that remain, all visible: a type with no name at the site that no plain
-       reference or call there leads to (a generic call's result, a shadowed `ReturnType`), a
-       private member reached through a chain, and a callback parameter inferred from a generic
-       call (TS2339, TS2741). A component read from a `Box` in a tag, `<o.Comp.value />`, is
-       TS2604: a tag name can't carry an assertion.
+       reference or call there leads to (the result of a generic or overloaded call, a spread, a
+       shadowed `ReturnType`, an object literal's `this`), an ES-private `#p`, a private member
+       reached through a chain, and a callback parameter inferred from a generic call (TS2339,
+       TS2741). So is a destructuring assignment after a test, `({ user } = b.value)`. A
+       component read from a `Box` in a tag, `<o.Comp.value />`, is TS2604: a tag name can't
+       carry an assertion.
+     - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
+       has no type for it. The expanded check reports it (TS9227).
+     - A constructor argument whose type can't be written from its expansion is `any`, so it goes
+       unchecked: a method call on a macro-bound name, a generic extension call, a function or a
+       spread that holds a rewritten operator.
+     - An inferred type is written in full at every read, so a long one makes the expanded text
+       long.
      - A function that reads an erased member is not specialised and keeps dictionary passing
        (TS9602 says so).
      - The erased literal is what TypeScript sees in a condition: `Box(void 0).value ? a : b`

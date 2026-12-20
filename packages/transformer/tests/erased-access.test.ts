@@ -282,6 +282,28 @@ export const r = f(Box({ xs: [1], d: { a: 2 } }), "a");`,
       5,
     ],
     [
+      "what a pattern takes after a check",
+      `type V = { user: { name: string } | null; s: { t: 1; a: number } | { t: 2; b: string }; p: { q: { z: number } | null } | null };
+const f = (b: Box<V>) => {
+  if (!b.value.user || !b.value.p?.q) return [];
+  const { user, p: { q: { z } } } = b.value;
+  if (b.value.s.t !== 1) return [user.name, z];
+  const { s, s: { a } } = b.value;
+  const { q } = b.value.p;
+  return [user.name, z, s.a, a, q.z];
+};
+export const r = [f(Box({ user: { name: "u" }, s: { t: 1, a: 4 }, p: { q: { z: 2 } } })), f(Box({ user: null, s: { t: 1, a: 4 }, p: null }))];`,
+      [["u", 2, 4, 4, 2], []],
+    ],
+    [
+      "null excluded, undefined still there",
+      `type V = { n: number | null };
+const use = (a: number | undefined) => a;
+const f = (o?: { b: Box<V> }) => { if (o?.b.value.n === null) return -1; return use(o?.b.value.n); };
+export const r = [f({ b: Box({ n: 3 }) }), f({ b: Box({ n: null }) }), f()];`,
+      [3, -1, undefined],
+    ],
+    [
       "a narrowed method keeps its receiver",
       `const b = Box<{ n: number; f?(): number }>({ n: 7, f() { return this.n; } });
 export const r = b.value.f ? b.value.f() : 0;`,
@@ -393,17 +415,36 @@ export const e = async () => (await later()).value.k;`,
     }
   });
 
-  it("a long inferred type is written through the value that has it", () => {
-    const fields = Array.from({ length: 60 }, (_, i) => `p${i}: { a: ${i}, b: "x" }`).join(", ");
-    const { code, expanded } = expand(
-      `const big = () => ({ ${fields} });
-const b = Box(big());
-const o = [{ b }].at(0);
-export const r = b.value.p1.a + (o?.b.value.p2.a ?? 0);`
+  it("a type its module doesn't export, read through what holds it", () => {
+    const imports = `import { inner, make, either } from "./hidden.js";\n`;
+    const { code, source, expanded } = expand(
+      `${imports}const x = inner();
+const shorthand = Box({ x });
+const rec: Record<string, ReturnType<typeof make>> = {};
+const xs = [make()];
+const t: [ReturnType<typeof make>, number] = [make(), 1];
+let z;
+z = make();
+class C {
+  private b = make();
+  static p = make();
+  get g() { return this.b.value; }
+  h(b = make()) { return this.b.value.k + b.value.k; }
+  static s() { return this.p.value.k; }
+}
+export const a = [shorthand.value.x.k, rec.a.value.k, rec["b"].value.k, xs[0].value.k, t[0].value.k, z.value.k, new C().g.k];
+export function f(v = either(), w = either()) {
+  if (v.value.t !== 1) return 0;
+  const r = Box({ v, w });
+  return r.value.w.value.t === 1 ? r.value.w.value.a : 0;
+}`,
+      true,
+      { noImplicitAny: true }
     );
+    expect(source).toEqual([]);
     expect(expanded, code).toEqual([]);
-    expect(code).toContain("typeof b.value");
-    expect(code.length).toBeLessThan(8000);
+    // In a declaration file `typeof this` is any.
+    expect(code).not.toContain("typeof this");
   });
 
   it("a checked element under noUncheckedIndexedAccess", async () => {
@@ -443,8 +484,98 @@ export const f = (p?: Rp) => p?.get().value.k;`
   });
 });
 
+/**
+ * A macro gives these a type the source's checker doesn't have: a name a
+ * pattern binds, an extension's result, an operator's. Each `bad` is an error;
+ * nothing else is. (Comprehensions: check-corpus/cases/opaque-macro-types.ts.)
+ */
+describe("a type only the expanded code has", () => {
+  const OPS = `import "@typesugar/std/syntax/numeric/ops";
+import { rational, type Rational } from "@typesugar/math";
+const a = rational(1n, 2n), b = rational(1n, 3n);
+`;
+  const MATCH = `import { match } from "@typesugar/std";
+type S = { kind: "x"; n: number; xs: string[] } | { kind: "y" };
+`;
+  const cases: Array<[name: string, body: string, expanded: string[]]> = [
+    [
+      "a name a match pattern binds",
+      `${MATCH}const f = (s: S) => match(s).case({ kind: "x", n }).then(Box(n)).case({ kind: "y" }).then(Box(1));
+const ok: Box<number> = f({ kind: "y" });
+const bad: Box<string> = f({ kind: "y" });`,
+      ["TS2322"],
+    ],
+    [
+      "a value read at once, and expressions of such names",
+      `${MATCH}const f = (s: S) => match(s).case({ kind: "x", n, xs }).then(Box({ n, m: xs[0], o: n + 1, p: [n], q: n > 1 ? "a" : null }).value).case({ kind: "y" }).then({ n: 1, m: "", o: 1, p: [1], q: null });
+const ok: { n: number; m: string; o: number; p: number[]; q: string | null } = f({ kind: "y" });
+const bad: { m: number } = f({ kind: "y" });`,
+      ["TS2322"],
+    ],
+    [
+      "an extension's result",
+      `import { grow } from "./grow.js";
+const i = (5).grow();
+const ok: number = Box((5).grow()).value + Box(i).value;
+const bad: string = Box(i).value;`,
+      ["TS2322"],
+    ],
+    [
+      "an operator's result",
+      `${OPS}const p = a * b;
+const bx = Box(a * b);
+const ok: Rational[] = [Box(a * b).value, Box(p).value, bx.value, Box({ q: a + b, l: 1 }).value.q, Box([a * b, a]).value[0]];
+const bad: string[] = [Box(a * b).value, bx.value];`,
+      ["TS2322", "TS2322"],
+    ],
+    [
+      "an operator's result, by way of a function, a field, a callback and a loop",
+      `${OPS}function g() { return a * b; }
+const make = () => Box(a * b);
+class C { private r = a * b; m() { return Box(this.r); } }
+const ok: Rational[] = [Box(g()).value, make().value, new C().m().value];
+[a * b].forEach((x) => { const y: Rational = Box(x).value; });
+for (const x of [a * b]) { const y: Rational = Box(x).value; }
+const bad: string = make().value;`,
+      ["TS2322"],
+    ],
+    [
+      "a value whose type can't be written from its parts is unchecked, not wrong",
+      `${OPS}const ok: Rational[] = Box([a].map((x) => x * b)).value;
+const fn: () => Rational = Box(() => a * b).value;`,
+      [],
+    ],
+    [
+      "a misspelt name or member is reported where it is",
+      `const o = { k: 1 };\nexport const r = Box(o.nope).value;`,
+      ["TS2339"],
+    ],
+  ];
+  it.each(cases)("%s", (_name, body, expected) => {
+    fs.writeFileSync(
+      path.join(dir, "grow.ts"),
+      `/** @extension */\nexport function grow(n: number): number { return n + 1; }\n`
+    );
+    const { code, expanded } = expand(body);
+    expect(expanded, code).toEqual(expected);
+  });
+});
+
 describe("errors an assertion must not hide", () => {
   const cases: Array<[name: string, body: string, expanded: string[]]> = [
+    [
+      "undefined where the source only excludes null",
+      `type V = { n: number | null };
+declare function use(a: null): void;
+export const f = (o?: { b: Box<V> }) => { if (o?.b.value.n === null) return; use(o?.b.value.n); };`,
+      ["TS2345"],
+    ],
+    [
+      "a pattern's property with no check",
+      `export const f = (b: Box<{ u: { n: string } | null }>) => { const { u } = b.value; return u.n; };`,
+      ["TS18047"],
+    ],
+    ["a write to a value just made", `const o = { n: 1 };\nBox(o.n).value = 5;`, ["TS9227"]],
     [
       "a read with no check",
       `export const f = (b: Box<{ x?: { y: number } }>) => b.value.x.y;`,

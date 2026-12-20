@@ -28,6 +28,13 @@ export interface MacroOrigin {
   readonly end: number;
   /** The macro, for messages only (never used to decide anything). */
   readonly macro: string;
+  /**
+   * The output is the invocation's argument, written out and checked there
+   * (an erased `@opaque` constructor: `Box(x)` → `x`). The check must not
+   * take the argument for code the macro discarded when no token of it has a
+   * place in the map, as with a rewritten operator (`Box(a * b)`).
+   */
+  readonly keepsArgument?: boolean;
 }
 
 /** A tagged output root's span in the printed (expanded) text. */
@@ -58,12 +65,15 @@ export function tagMacroOutput(
   output: ts.Node | readonly ts.Node[] | undefined,
   invocation: ts.Node,
   macro: string,
-  span?: { start: number; end: number }
+  span?: { start: number; end: number },
+  keepsArgument?: boolean
 ): void {
   if (output === undefined || isSyntheticNode(invocation) || !invocation.parent) return;
-  const origin: MacroOrigin = span
-    ? { ...span, macro }
-    : { start: invocation.getStart(), end: invocation.end, macro };
+  const origin: MacroOrigin = {
+    ...(span ?? { start: invocation.getStart(), end: invocation.end }),
+    macro,
+    ...(keepsArgument && { keepsArgument }),
+  };
   for (const n of Array.isArray(output) ? output : [output as ts.Node]) {
     if (n === invocation || origins.has(n) || !madeByFactory(n)) continue;
     origins.set(n, origin);

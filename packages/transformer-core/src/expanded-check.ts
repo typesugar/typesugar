@@ -1208,7 +1208,9 @@ function discardedSpans(
     const fm = fileMapOf(k, sf.text);
     if (!fm) continue;
     const origins = entry.origins?.() ?? [];
-    const invocationStarts = new Set(origins.map((o) => `${o.start}:${o.end}`));
+    const invocationStarts = new Set(
+      origins.filter((o) => !o.keepsArgument).map((o) => `${o.start}:${o.end}`)
+    );
     const labeledStarts = new Set(origins.map((o) => o.start));
     const covered = (s: number, e: number) => {
       const i = lowerBound(fm.covered, s);

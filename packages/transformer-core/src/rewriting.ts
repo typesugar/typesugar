@@ -70,6 +70,8 @@ import {
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
+import { isTypedAsWritten, typeNodeOfExpanded } from "./expanded-type-node.js";
+import { tagMacroOutput } from "./origin-tags.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
@@ -738,6 +740,32 @@ function chainHooks(ctx: MacroContextImpl): OperatorChainHooks {
   };
 }
 
+/** The typeclasses whose operators `fileName` activated by an import, or declares. */
+function activatedOperatorTypeclasses(fileName: string): TypeclassRefSet {
+  const activated = globalResolutionScope.getActivatedOperatorSyntax(fileName);
+  const defined = globalResolutionScope.getDefinedTypeclasses(fileName);
+  return defined.size === 0 ? activated : new TypeclassRefSet([...activated, ...defined]);
+}
+
+/** Does `e` contain an operator a typeclass replaces, or a const bound to one? */
+function hasRewrittenOperator(ctx: MacroContextImpl, e: ts.Node): boolean {
+  if (ts.isTypeNode(e)) return false;
+  return (
+    ((ts.isBinaryExpression(e) || (ts.isIdentifier(e) && isValueReferencePosition(e))) &&
+      rewrittenOperatorType(ctx, e) !== undefined) ||
+    ts.forEachChild(e, (c) => hasRewrittenOperator(ctx, c)) === true
+  );
+}
+
+/** The type `a * b` has once a typeclass's operator replaced it, if one does. */
+export function rewrittenOperatorType(
+  ctx: MacroContextImpl,
+  e: ts.Expression
+): ts.Type | undefined {
+  const activated = activatedOperatorTypeclasses(ctx.sourceFile.fileName);
+  return rewrittenOperandType(ctx, e, activated, chainHooks(ctx));
+}
+
 export function tryRewriteTypeclassOperator(
   ctx: MacroContextImpl,
   verbose: boolean,
@@ -759,12 +787,9 @@ export function tryRewriteTypeclassOperator(
   // dispatches on that type (rewrittenOperandType, memoized per node, so a
   // long chain is walked once).
   const sfn = ctx.sourceFile.fileName;
-  const activatedOps = globalResolutionScope.getActivatedOperatorSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
   // PEP-052 activation gate: rewrite only if the file activated a typeclass that
   // maps this operator (imported `@syntax-operators` marker or in-file `@typeclass`).
-  const activatedForOps =
-    definedTcs.size === 0 ? activatedOps : new TypeclassRefSet([...activatedOps, ...definedTcs]);
+  const activatedForOps = activatedOperatorTypeclasses(sfn);
   let chainType: ts.Type | undefined;
   if (isPrimitiveTypedBinary(node.left)) {
     if (activatedForOps.size === 0) return undefined;
@@ -1310,10 +1335,7 @@ export function tryRewriteTypeclassUnaryOperator(
   if (!opString) return undefined;
 
   const sfn = ctx.sourceFile.fileName;
-  const activatedOps = globalResolutionScope.getActivatedOperatorSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activatedForOps =
-    definedTcs.size === 0 ? activatedOps : new TypeclassRefSet([...activatedOps, ...definedTcs]);
+  const activatedForOps = activatedOperatorTypeclasses(sfn);
 
   const candidates =
     activatedForOps.size === 0
@@ -2315,10 +2337,15 @@ export function tryEraseOpaqueConstructorCall(
       const visited = ts.visitNode(arg, visit) as ts.Expression;
       // Q1 (b): `(x satisfies number | null) as unknown as Option<number>`.
       const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
-      return preserveSourceMap(
-        asserted(ctx, preserveSourceMap(visited, node), types?.declared, types?.underlying),
-        node
-      );
+      const expanded = types && constructedFromExpansion(ctx, node, visited, types);
+      const erased = preserveSourceMap(visited, node);
+      const out = expanded
+        ? assertErased(ctx.factory, erased, expanded)
+        : asserted(ctx, erased, types?.declared, types?.underlying);
+      if (expanded) typedFromExpansion.add(out);
+      // Before the transformer tags it: the argument is still there to check.
+      tagMacroOutput(out, node, ctorName, undefined, true);
+      return preserveSourceMap(out, node);
     }
 
     if (ctor.kind === "constant") {
@@ -2354,6 +2381,77 @@ export function tryEraseOpaqueConstructorCall(
   }
 
   return undefined;
+}
+
+/**
+ * The constructor calls asserted to a type written from their expanded
+ * argument, because the source's checker doesn't know it. Live, same-pass
+ * state, read by the accessor erasure around them (`Box(n).value`).
+ */
+const typedFromExpansion = new WeakSet<ts.Expression>();
+
+/** Was `e` asserted to a type the source's checker doesn't have? */
+export function isTypedFromExpansion(e: ts.Expression): boolean {
+  return typedFromExpansion.has(e);
+}
+
+/**
+ * `Option<typeof n>` for `Some(n)`, where a macro binds `n` (see
+ * expanded-type-node.ts). Only for a constructor whose type argument is its
+ * parameter's type (`Some<A>(value: A): Option<A>`). Undefined when the
+ * source's own type is right, and when no other can be written: a value that
+ * depends on a macro-bound name (`Some(n.map(f))`) is then `any`, as it is to
+ * the source's checker.
+ */
+function constructedFromExpansion(
+  ctx: MacroContextImpl,
+  node: ts.CallExpression,
+  visited: ts.Expression,
+  types: ErasureTypes
+): ts.TypeNode | undefined {
+  const { declared } = types;
+  if (node.typeArguments || !isProgramNode(node)) return undefined;
+  if (!ts.isTypeReferenceNode(declared) && !ts.isImportTypeNode(declared)) return undefined;
+  if (!declared.typeArguments) return undefined;
+  try {
+    const [argument] = node.arguments;
+    if (isTypedAsWritten(ctx, argument)) return undefined;
+    const checker = ctx.typeChecker;
+    const [signature] = checker.getTypeAtLocation(node.expression).getCallSignatures();
+    const parameter = signature?.parameters[0];
+    if (!parameter) return undefined;
+    const parameterType = checker.getTypeOfSymbol(parameter);
+    const returned = signature.getReturnType();
+    const index = (
+      returned.aliasTypeArguments ??
+      ((returned as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+        ? checker.getTypeArguments(returned as ts.TypeReference)
+        : [])
+    ).indexOf(parameterType);
+    if (index < 0 || index >= declared.typeArguments.length) return undefined;
+    const value =
+      typeNodeOfExpanded(ctx, visited, argument, node) ??
+      // TypeScript's own type for it has `number` where the operator gives
+      // something else, which would be a false error: the value goes unchecked.
+      (hasRewrittenOperator(ctx, argument)
+        ? ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
+        : undefined);
+    if (!value) return undefined;
+    const args = declared.typeArguments.map((a, i) => (i === index ? value : a));
+    const f = ctx.factory;
+    return ts.isTypeReferenceNode(declared)
+      ? f.createTypeReferenceNode(declared.typeName, args)
+      : f.createImportTypeNode(
+          declared.argument,
+          declared.attributes,
+          declared.qualifier,
+          args,
+          declared.isTypeOf
+        );
+  } catch (error) {
+    warnUnasserted(ctx, node, "an erased constructor's argument", error);
+    return undefined;
+  }
 }
 
 /**
