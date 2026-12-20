@@ -103,6 +103,10 @@ function checkTyped(ctx: MacroContextImpl, n: ts.Node): boolean {
   if (ts.isCallExpression(n)) {
     if (isMacroChain(ctx, n)) return false;
     if (!isReturnTyped(ctx, checker.getResolvedSignature(n)?.declaration)) return false;
+    // The arguments decide the type only of an overloaded or a generic call:
+    // a callback passed to `sort` doesn't change what `sort` returns.
+    if (!isOverloaded(checker, n) && !isInferred(ctx, n))
+      return isTypedAsWritten(ctx, n.expression);
   }
   // Not the operands' types, which these don't have.
   if (ts.isConditionalExpression(n)) {
@@ -132,7 +136,9 @@ function isComparedWithUnknown(
   ctx: MacroContextImpl,
   e: ts.Identifier | ts.PropertyAccessExpression
 ): boolean {
-  return comparedWith(e).some((e) => !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e)));
+  return comparedWith(ctx.typeChecker, e).some(
+    (e) => !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e))
+  );
 }
 
 /**
@@ -727,7 +733,7 @@ function typeNodeAt(
     if (!signature || !signature.declaration) return true;
     return checker.getTypePredicateOfSignature(signature) !== undefined;
   };
-  if (isWiderInTypeof(withoutNonNull(e), location, isPredicate)) return any();
+  if (isWiderInTypeof(ctx.typeChecker, withoutNonNull(e), location, isPredicate)) return any();
   if (ts.isNonNullExpression(e)) {
     const inner = entityNameOf(f, withoutParentheses(e.expression));
     return inner && utility("NonNullable", f.createTypeQueryNode(inner));

@@ -3,20 +3,23 @@
  * than the source's checker, or a `typeof` query on it, can tell
  * (PEP-060 item 3 W2).
  *
- * By syntax only, so kept per source node. A name here is its text, within one
- * function: another variable of that name in it only makes the caller careful
- * once too often, since nothing is decided about a type from it.
+ * By syntax, and a name by the symbol the checker resolves it to, so kept per
+ * checker and source node. A path that a `?.` test reads (`u.address`) is its
+ * text, within one function: another variable of that name in it only makes
+ * the caller careful once too often, since nothing is decided about a type
+ * from it.
  */
 
 import * as ts from "typescript";
+import { isSyntheticNode } from "@typesugar/core";
 
 interface Tests {
   /**
-   * For each name, what it or a property of it is compared with. `cur` in
-   * `cur?.id === u.id` is narrowed by the type of `u.id`, which the source's
-   * checker may not know.
+   * For each variable (or property of `this`), what it or a property of it is
+   * compared with. `cur` in `cur?.id === u.id` is narrowed by the type of
+   * `u.id`, which the source's checker may not know.
    */
-  readonly compared: ReadonlyMap<string, readonly ts.Expression[]>;
+  readonly compared: ReadonlyMap<ts.Symbol, readonly Comparison[]>;
   /**
    * The paths (`u.address`) that TypeScript narrows for `u.address.city` as a
    * value, and not in `typeof u.address.city`: those tested through a `?.`
@@ -26,14 +29,35 @@ interface Tests {
   readonly valueOnly: ReadonlyMap<string, readonly ts.CallExpression[]>;
 }
 
-const testsOf = new WeakMap<ts.Node, Tests>();
+interface Comparison {
+  /** What the name is compared with or assigned. */
+  readonly to: ts.Expression;
+  /** The test or assignment, which narrows only in its own function. */
+  readonly at: ts.Node;
+}
+
+const testsOf = new WeakMap<ts.TypeChecker, WeakMap<ts.Node, Tests>>();
 
 /** What the source compares `e` (`cur`, `this.cur`), or a property of it, with around it. */
 export function comparedWith(
+  checker: ts.TypeChecker,
   e: ts.Identifier | ts.PropertyAccessExpression
 ): readonly ts.Expression[] {
-  const root = rootOf(e);
-  return (root !== undefined && testsAround(e).compared.get(root)) || [];
+  const root = symbolOfRoot(checker, e);
+  const all = (root && testsAround(checker, e).compared.get(root)) || [];
+  return all.filter((c) => encloses(functionOf(c.at), e)).map((c) => c.to);
+}
+
+/** The function `n` is in; the source file at top level. */
+function functionOf(n: ts.Node): ts.Node {
+  let p = n.parent;
+  while (p && !ts.isFunctionLike(p) && !ts.isSourceFile(p)) p = p.parent;
+  return p ?? n;
+}
+
+function encloses(outer: ts.Node, n: ts.Node): boolean {
+  for (let p: ts.Node | undefined = n; p; p = p.parent) if (p === outer) return true;
+  return false;
 }
 
 /**
@@ -41,11 +65,12 @@ export function comparedWith(
  * Not for a plain name.
  */
 export function isWiderInTypeof(
+  checker: ts.TypeChecker,
   path: ts.Expression,
   location: ts.Node,
   isPredicate: (call: ts.CallExpression) => boolean
 ): boolean {
-  const { valueOnly } = testsAround(location);
+  const { valueOnly } = testsAround(checker, location);
   if (valueOnly.size === 0) return false;
   for (let e = path; ts.isPropertyAccessExpression(e); e = e.expression) {
     const calls = valueOnly.get(pathOf(e) ?? "");
@@ -54,10 +79,12 @@ export function isWiderInTypeof(
   return false;
 }
 
-function testsAround(n: ts.Node): Tests {
+function testsAround(checker: ts.TypeChecker, n: ts.Node): Tests {
   const region = regionOf(n);
-  let tests = testsOf.get(region);
-  if (!tests) testsOf.set(region, (tests = collect(region)));
+  let ofChecker = testsOf.get(checker);
+  if (!ofChecker) testsOf.set(checker, (ofChecker = new WeakMap()));
+  let tests = ofChecker.get(region);
+  if (!tests) ofChecker.set(region, (tests = collect(checker, region)));
   return tests;
 }
 
@@ -71,15 +98,26 @@ function regionOf(n: ts.Node): ts.Node {
   return region;
 }
 
-function collect(region: ts.Node): Tests {
-  const compared = new Map<string, ts.Expression[]>();
+function collect(checker: ts.TypeChecker, region: ts.Node): Tests {
+  const compared = new Map<ts.Symbol, Comparison[]>();
   const valueOnly = new Map<string, ts.CallExpression[]>();
-  const compare = (e: ts.Expression, to: ts.Expression): void => {
-    const root = rootOf(e);
+  const compare = (e: ts.Expression, to: ts.Expression, at: ts.Node): void => {
+    const root = symbolOfRoot(checker, e);
     if (!root) return;
     const all = compared.get(root);
-    if (all) all.push(to);
-    else compared.set(root, [to]);
+    if (all) all.push({ to, at });
+    else compared.set(root, [{ to, at }]);
+  };
+  // `const same = a === b`: a test only if `same` is tested.
+  const heldTests: Array<{ name: ts.Identifier; test: ts.BinaryExpression }> = [];
+  const compareIn = (n: ts.BinaryExpression, both: boolean): void => {
+    if (!isTest(n)) {
+      const holder = holderOf(n);
+      if (holder) heldTests.push({ name: holder, test: n });
+      return;
+    }
+    compare(n.left, n.right, n);
+    if (both) compare(n.right, n.left, n);
   };
   const addPath = (path: string, call?: ts.CallExpression): void => {
     const calls = valueOnly.get(path);
@@ -108,9 +146,9 @@ function collect(region: ts.Node): Tests {
       for (const a of e.arguments) if (pathOf(a) !== undefined) held(a, e);
     }
   };
-  const consts: Array<{ name: string; initializer: ts.Expression }> = [];
-  const tested = new Set<string>();
-  const destructured: string[][] = [];
+  const consts: Array<{ name: ts.Identifier; initializer: ts.Expression }> = [];
+  const tested = new Set<ts.Symbol>();
+  const destructured: ts.Symbol[][] = [];
   // Iterative: a sum can be thousands of operators deep.
   const pending: ts.Node[] = [region];
   while (pending.length > 0) {
@@ -118,46 +156,45 @@ function collect(region: ts.Node): Tests {
     if (ts.isTypeNode(n)) continue;
     if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.kind;
-      if (isEquality(op)) {
-        compare(n.left, n.right);
-        compare(n.right, n.left);
+      if (isEquality(op) || op === ts.SyntaxKind.InKeyword) {
+        compareIn(n, true);
       } else if (op === ts.SyntaxKind.InstanceOfKeyword) {
-        compare(n.left, n.right);
-      } else if (op === ts.SyntaxKind.InKeyword) {
-        compare(n.left, n.right);
-        compare(n.right, n.left);
+        compareIn(n, false);
       } else if (
         op === ts.SyntaxKind.EqualsToken ||
         op === ts.SyntaxKind.QuestionQuestionEqualsToken ||
         op === ts.SyntaxKind.BarBarEqualsToken ||
         op === ts.SyntaxKind.AmpersandAmpersandEqualsToken
       ) {
-        for (const target of targetsOf(n.left)) compare(target, n.right);
+        for (const target of targetsOf(n.left)) compare(target, n.right, n);
       }
     } else if (ts.isForOfStatement(n) && !ts.isVariableDeclarationList(n.initializer)) {
-      for (const target of targetsOf(n.initializer)) compare(target, n.expression);
+      for (const target of targetsOf(n.initializer)) compare(target, n.expression, n);
     } else if (ts.isSwitchStatement(n)) {
       for (const c of n.caseBlock.clauses) {
         if (!ts.isCaseClause(c)) continue;
-        compare(n.expression, c.expression);
-        compare(c.expression, n.expression);
+        compare(n.expression, c.expression, n);
+        compare(c.expression, n.expression, n);
       }
     } else if (ts.isCallExpression(n) && isTest(n)) {
       // What `includes(roles, s)` says of `s` can depend on `roles`.
       for (const a of n.arguments) {
-        compare(a, n.expression);
-        for (const other of n.arguments) if (other !== a) compare(a, other);
+        compare(a, n.expression, n);
+        for (const other of n.arguments) if (other !== a) compare(a, other, n);
       }
     } else if (ts.isVariableDeclaration(n) && n.initializer && ts.isIdentifier(n.name)) {
       // `const cur: User | undefined = u` narrows `cur` as an assignment does.
-      if (n.type) compare(n.name, n.initializer);
+      if (n.type) compare(n.name, n.initializer, n);
       else if (ts.getCombinedNodeFlags(n) & ts.NodeFlags.Const) {
-        consts.push({ name: n.name.text, initializer: n.initializer });
+        consts.push({ name: n.name, initializer: n.initializer });
       }
     } else if (ts.isObjectBindingPattern(n)) {
-      destructured.push(n.elements.flatMap((b) => (ts.isIdentifier(b.name) ? b.name.text : [])));
+      destructured.push(
+        n.elements.flatMap((b) => (ts.isIdentifier(b.name) && symbolOfRoot(checker, b.name)) || [])
+      );
     } else if (ts.isIdentifier(n) && isTest(n)) {
-      tested.add(n.text);
+      const symbol = symbolOfRoot(checker, n);
+      if (symbol) tested.add(symbol);
     }
     if (
       (ts.isPropertyAccessExpression(n) ||
@@ -173,13 +210,46 @@ function collect(region: ts.Node): Tests {
       pending.push(c);
     });
   }
-  for (const c of consts) if (tested.has(c.name)) held(c.initializer);
+  for (const c of consts) {
+    const symbol = symbolOfRoot(checker, c.name);
+    if (symbol && tested.has(symbol)) held(c.initializer);
+  }
+  for (const { name, test } of heldTests) {
+    const symbol = symbolOfRoot(checker, name);
+    if (!symbol || !tested.has(symbol)) continue;
+    compare(test.left, test.right, test);
+    if (test.operatorToken.kind !== ts.SyntaxKind.InstanceOfKeyword) {
+      compare(test.right, test.left, test);
+    }
+  }
   // `({ kind, v })`: a test of `kind` narrows `v`.
   for (const names of destructured) {
     const all = names.flatMap((name) => compared.get(name) ?? []);
     if (all.length > 0) for (const name of names) compared.set(name, all);
   }
   return { compared, valueOnly };
+}
+
+/** `has` in `const has = u.nick !== null && ok`. */
+function holderOf(test: ts.Expression): ts.Identifier | undefined {
+  let n: ts.Node = test;
+  while (
+    ts.isParenthesizedExpression(n.parent) ||
+    (ts.isPrefixUnaryExpression(n.parent) &&
+      n.parent.operator === ts.SyntaxKind.ExclamationToken) ||
+    (ts.isBinaryExpression(n.parent) &&
+      (n.parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        n.parent.operatorToken.kind === ts.SyntaxKind.BarBarToken))
+  ) {
+    n = n.parent;
+  }
+  const d = n.parent;
+  return ts.isVariableDeclaration(d) &&
+    d.initializer === n &&
+    ts.isIdentifier(d.name) &&
+    ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const
+    ? d.name
+    : undefined;
 }
 
 /** The names and properties that `({ a: x, b: [o.y] } = …)` assigns. */
@@ -290,10 +360,11 @@ function pathOf(e: ts.Expression): string | undefined {
 }
 
 /**
- * `cur` in `cur?.id`, `cur.xs[0]!`, `typeof cur`, and `this.cur` in
- * `this.cur.id`; undefined where a call is read.
+ * The variable `cur` in `cur?.id`, `cur.xs[0]!` and `typeof cur`, or the
+ * property `this.cur` in `this.cur.id`, by the checker's symbol; undefined
+ * where a call is read, or the name resolves to nothing.
  */
-function rootOf(e: ts.Expression): string | undefined {
+function symbolOfRoot(checker: ts.TypeChecker, e: ts.Expression): ts.Symbol | undefined {
   while (
     ts.isPropertyAccessExpression(e) ||
     ts.isElementAccessExpression(e) ||
@@ -304,9 +375,13 @@ function rootOf(e: ts.Expression): string | undefined {
     ts.isSatisfiesExpression(e)
   ) {
     if (ts.isPropertyAccessExpression(e) && e.expression.kind === ts.SyntaxKind.ThisKeyword) {
-      return `this.${e.name.text}`;
+      return isSyntheticNode(e) ? undefined : checker.getSymbolAtLocation(e.name);
     }
     e = e.expression;
   }
-  return ts.isIdentifier(e) ? e.text : undefined;
+  if (!ts.isIdentifier(e) || isSyntheticNode(e)) return undefined;
+  // `({ user } = b.value)`: the variable `user`, not the property.
+  return ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e
+    ? checker.getShorthandAssignmentValueSymbol(e.parent)
+    : checker.getSymbolAtLocation(e);
 }

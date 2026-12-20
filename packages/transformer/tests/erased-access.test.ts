@@ -635,6 +635,30 @@ export const shown: string = copy(new Item("k")).value.shown;`,
       ["TS2339"],
     ],
     [
+      "a comparison narrows only its own variable, in its own function, where it is a test",
+      `${MATCH}type Order = { label: string; total: number; id: number };
+const label = (s: S) => match(s).case({ kind: "x" }).then("ex").case({ kind: "y" }).then("why");
+export function totals(orders: Order[], s: S) {
+  const shown = orders.filter((o) => o.label === label(s));
+  const same = orders[0]?.label === label(s);
+  if (orders.some((o) => o.label === label(s))) return Box(orders.map((o) => o.total));
+  const bad: Box<string[]> = Box(orders.map((o) => o.total));
+  return { shown, same, all: Box(orders.map((o) => o.total)) };
+}`,
+      ["TS2322"],
+    ],
+    [
+      "a callback doesn't decide what a call that isn't generic returns",
+      `${MATCH}type Task = { title: string; hours: number; s: S };
+const rank = (t: Task) => match(t.s).case({ kind: "x" }).then(0).case({ kind: "y" }).then(1);
+export function plan(tasks: Task[]) {
+  const sorted = [...tasks].sort((a, b) => rank(a) - rank(b));
+  const bad: Box<string[]> = Box(sorted.map((t) => t.hours));
+  return Box(sorted.map((t) => t.title));
+}`,
+      ["TS2322"],
+    ],
+    [
       "an operator's result behind ?. and a getter",
       `${OPS}const maybe = (n: number) => (n ? Box(a * b) : undefined);
 class C { private r = a * b; get m() { return Box(this.r); } }
