@@ -13,8 +13,10 @@ import {
   tryExtractSumType,
   instanceScanner,
   resolveTypeclassNameAt,
-  companionPath,
   reportGenericDeriveFailure,
+  getGenericDerivation,
+  typeclassKeyOf,
+  type TypeclassKey,
 } from "@typesugar/macros";
 
 import {
@@ -43,6 +45,7 @@ import {
   deriveTagNames,
   isJSDocDeriveActive,
   fileImportsModule,
+  type TypeclassRef,
 } from "@typesugar/core";
 
 // Moved to @typesugar/core (the instance scanner in @typesugar/macros needs it
@@ -502,19 +505,29 @@ export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]):
 // Derive dependency sorting
 // ---------------------------------------------------------------------------
 
-const BUILTIN_DERIVE_DEPS: Record<string, string[]> = {
-  Ord: ["Eq"],
-  Monoid: ["Semigroup"],
-};
-
-export function sortDeriveArgsByDependency(args: ts.Expression[]): ts.Expression[] {
+/**
+ * `args` of a `@derive(...)` in the order they must expand: after every
+ * derive another one depends on. A derive macro's dependencies are its
+ * `expandAfter` names; a typeclass derivation's are its strategy's
+ * `dependsOn` typeclasses (std's `Ord` after `Eq`), matched against the
+ * other arguments by identity through `typeclassOf` (the typeclass each
+ * argument's name resolves to at the annotated declaration). Without
+ * `typeclassOf` only derive macros' dependencies apply.
+ */
+export function sortDeriveArgsByDependency(
+  args: ts.Expression[],
+  typeclassOf?: (arg: ts.Identifier) => TypeclassRef | undefined
+): ts.Expression[] {
   const identArgs = args.filter(ts.isIdentifier);
   if (identArgs.length < 2) return [...args];
 
   const nameToIndex = new Map<string, number>();
+  const keys: Array<TypeclassKey | undefined> = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (ts.isIdentifier(a)) nameToIndex.set(a.text, i);
+    const ref = ts.isIdentifier(a) ? typeclassOf?.(a) : undefined;
+    keys.push(ref ? typeclassKeyOf(ref) : undefined);
   }
 
   const sf = sourceFileOf(identArgs[0]);
@@ -541,18 +554,22 @@ export function sortDeriveArgsByDependency(args: ts.Expression[]): ts.Expression
       deps.push(...tcMacro.expandAfter);
     }
 
-    const builtinDeps = BUILTIN_DERIVE_DEPS[name];
-    if (builtinDeps) {
-      deps.push(...builtinDeps);
-    }
-
+    const depIdxs = new Set<number>();
     for (const dep of deps) {
       const depIdx = nameToIndex.get(dep);
-      if (depIdx !== undefined) {
-        adj[depIdx].push(i);
-        inDegree[i]++;
-        hasDeps = true;
-      }
+      if (depIdx !== undefined) depIdxs.add(depIdx);
+    }
+    const key = keys[i];
+    const strategy = key ? getGenericDerivation(key) : undefined;
+    for (const dep of strategy?.dependsOn ?? []) {
+      const depIdx = keys.findIndex((k) => k?.module === dep.module && k.name === dep.name);
+      if (depIdx >= 0 && depIdx !== i) depIdxs.add(depIdx);
+    }
+
+    for (const depIdx of depIdxs) {
+      adj[depIdx].push(i);
+      inDegree[i]++;
+      hasDeps = true;
     }
   }
 
@@ -625,7 +642,27 @@ export function expandDeriveDecorator(
     return undefined;
   }
 
-  const sortedArgs = sortDeriveArgsByDependency(args);
+  // What each argument's name means at the annotated declaration, by
+  // identity (PEP-060 item 13): the typeclass picks the derivation strategy,
+  // its dependencies and checks; the name as written is the companion member.
+  const typeclasses = new Map<ts.Identifier, TypeclassRef | undefined>();
+  const typeclassOf = (arg: ts.Identifier): TypeclassRef | undefined => {
+    if (typeclasses.has(arg)) return typeclasses.get(arg);
+    let tc: TypeclassRef | undefined;
+    try {
+      tc = resolveTypeclassNameAt(ctx.typeChecker, arg.text, node, ctx.program);
+    } catch (error) {
+      ctx.reportWarning(
+        arg,
+        `@derive(${arg.text}): couldn't resolve the typeclass with the type checker ` +
+          `(${error instanceof Error ? error.message : String(error)}); no derivation applies.`
+      );
+    }
+    typeclasses.set(arg, tc);
+    return tc;
+  };
+
+  const sortedArgs = sortDeriveArgsByDependency(args, typeclassOf);
   const statements: ts.Statement[] = [];
   const typeInfo = extractTypeInfo(ctx, node);
   const typeName = node.name?.text ?? "Anonymous";
@@ -668,8 +705,12 @@ export function expandDeriveDecorator(
       continue;
     }
 
-    // Check for non-derivable field types (functions)
-    if (["Eq", "Ord", "Hash", "Clone"].includes(deriveName)) {
+    const typeclass = typeclassOf(arg);
+    const strategy = typeclass ? getGenericDerivation(typeclass) : undefined;
+
+    // Check for non-derivable field types (functions), for a strategy that
+    // can't build them (std's Eq, Ord, Hash, Clone).
+    if (strategy?.rejectsFunctionFields) {
       for (const field of typeInfo.fields) {
         if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
           ctx
@@ -695,10 +736,12 @@ export function expandDeriveDecorator(
       }
     }
 
-    // 2. Check for a GenericDerivation strategy (unified path for all typeclasses)
+    // 2. A GenericDerivation strategy for the typeclass's declaration
     try {
-      const genericExpansion = tryExpandGenericDerive(ctx, deriveName, typeName, node);
-      if (genericExpansion) {
+      const genericExpansion = typeclass
+        ? tryExpandGenericDerive(ctx, typeclass, deriveName, typeName, node)
+        : null;
+      if (genericExpansion && typeclass) {
         if (verbose) {
           console.log(
             `[typesugar] Auto-deriving via GenericDerivation: ${deriveName} for ${typeName}`
@@ -707,35 +750,21 @@ export function expandDeriveDecorator(
         for (const stmt of genericExpansion.statements) {
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
-        // Same-pass fix (PEP-052/task #30): this always builds a companion at
-        // the `${typeName}.${deriveName}` convention (see tryExpandGenericDerive's
-        // "Build companion namespace directly as AST" comment) — but that
-        // companion is spliced only into the transformer's OUTPUT tree, never
-        // into `ctx.sourceFile.statements`, so operator/method-sugar resolution
+        // Same-pass fix (PEP-052/task #30): the companion is
+        // `${typeName}.${deriveName}` (see tryExpandGenericDerive), spliced
+        // only into the transformer's OUTPUT tree, never into
+        // `ctx.sourceFile.statements`, so operator/method-sugar resolution
         // (which scans the pre-transform source) can never see it on its own.
         // Registering it here makes it visible to a LATER use site in the same
         // file (e.g. `p1 === p2` after `@derive(Eq) class Point`).
         if (typeInfo.type) {
-          // The typeclass by declaration: what `deriveName` means as a type at
-          // the derived type (PEP-060 item 13); by name only when no type of
-          // that name is in scope there (a marker-only import, until wave 3).
-          let typeclass: ts.Symbol | undefined;
-          try {
-            typeclass = resolveTypeclassNameAt(ctx.typeChecker, deriveName, node)?.symbol;
-          } catch (error) {
-            ctx.reportWarning(
-              arg,
-              `@derive(${deriveName}): couldn't resolve the typeclass with the type checker ` +
-                `(${error instanceof Error ? error.message : String(error)}); its instance is ` +
-                `matched by name.`
-            );
-          }
           instanceScanner.registerSynthesized(ctx.program, ctx.sourceFile.fileName, {
-            typeclassName: deriveName,
-            typeclass,
+            typeclassName: typeclass.name,
+            typeclass: typeclass.symbol,
+            typeclassModule: typeclass.symbol ? undefined : typeclass.module,
             forType: typeInfo.type,
             forTypeString: typeName,
-            exportName: companionPath(deriveName, typeName),
+            exportName: `${typeName}.${deriveName}`,
             sourceModule: ctx.sourceFile.fileName,
             detectedVia: "derived",
           });
@@ -769,13 +798,17 @@ export function expandDeriveDecorator(
     // 4. Nothing found — provide import suggestions
     const suggestions = getSuggestionsForSymbol(deriveName);
     const suggestionMsg = formatSuggestionsMessage(suggestions);
+    const why = typeclass
+      ? `'${deriveName}' is a typeclass of ${typeclassKeyOf(typeclass)?.module ?? "an unknown module"} ` +
+        `with no derivation registered for it (a derivation applies to a typeclass by ` +
+        `the module that declares it), ` +
+        `and not a registered derive macro or typeclass derive macro ('${deriveName}TC').`
+      : `Not a registered derive macro or typeclass derive macro ('${deriveName}TC'), ` +
+        `and '${deriveName}' names no typeclass in scope here: import the typeclass ` +
+        `(\`import type\` is enough), e.g. from "@typesugar/std" or "typesugar".`;
     const message = suggestionMsg
-      ? `Unknown derive: '${deriveName}'. Not a registered derive macro, ` +
-        `typeclass with auto-derivation, or typeclass derive macro ` +
-        `('${deriveName}TC').\n\n${suggestionMsg}`
-      : `Unknown derive: '${deriveName}'. Not a registered derive macro, ` +
-        `typeclass with auto-derivation, or typeclass derive macro ` +
-        `('${deriveName}TC').`;
+      ? `Unknown derive: '${deriveName}'. ${why}\n\n${suggestionMsg}`
+      : `Unknown derive: '${deriveName}'. ${why}`;
     ctx.reportError(arg, message);
   }
 

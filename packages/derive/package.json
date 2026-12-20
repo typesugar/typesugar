@@ -52,7 +52,8 @@
     "codegen"
   ],
   "dependencies": {
-    "@typesugar/macros": "workspace:*"
+    "@typesugar/macros": "workspace:*",
+    "@typesugar/std": "workspace:*"
   },
   "peerDependencies": {
     "typescript": ">=5.9.0 <7.0.0"

@@ -16,7 +16,7 @@ operator keeps its plain JavaScript meaning.
 
 ```typescript
 import { summon } from "typesugar";
-import { type Show } from "@typesugar/std";
+import type { Eq, Ord, Show } from "@typesugar/std";
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/ord/ops";
 
@@ -42,6 +42,7 @@ Structural equality comparison via `===` and `!==` (and their loose spellings `=
 and `!=`), after `import "@typesugar/std/syntax/eq/ops"`.
 
 ```typescript
+import type { Eq } from "@typesugar/std";
 import "@typesugar/std/syntax/eq/ops";
 
 /** @derive(Eq) */

@@ -69,6 +69,7 @@ describe("ExtensionMethodCall diagnostic suppression rule — typeclass instance
 
   it("suppresses TS2339 for `.equals` on a @derive(Eq)-decorated class", () => {
     const code = [
+      `import type { Eq } from "typesugar";`,
       `@derive(Eq)`,
       `class Point { constructor(public x: number) {} }`,
       `declare const p1: Point, p2: Point;`,

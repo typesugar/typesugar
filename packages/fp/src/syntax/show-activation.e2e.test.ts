@@ -34,7 +34,7 @@ function expandAndRun(src: string): { code: string; out: Record<string, any> } {
 describe("@typesugar/fp/syntax/show activates .show() on its own (docs review r3 start #4)", () => {
   it("derived Show + marker import only", () => {
     const { code, out } = expandAndRun(`
-import { derive } from "typesugar";
+import { derive, Show } from "typesugar";
 import "@typesugar/fp/syntax/show";
 
 @derive(Show)

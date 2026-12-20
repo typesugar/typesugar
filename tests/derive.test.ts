@@ -10,7 +10,7 @@ import { describe, it, expect } from "vitest";
 import { assert, typeAssert, type Equal } from "@typesugar/testing";
 import { createDerivedFunctionName } from "@typesugar/macros";
 import { globalRegistry } from "@typesugar/core";
-import { hasGenericDerivation } from "@typesugar/macros";
+import { hasGenericDerivation, stdTypeclass } from "@typesugar/macros";
 
 describe("createDerivedFunctionName", () => {
   it("should create function names with correct conventions", () => {
@@ -47,7 +47,7 @@ describe("unified derive system", () => {
       "Monoid",
     ]) {
       it(`should have ${name} derivation strategy via GenericDerivation`, () => {
-        assert(hasGenericDerivation(name));
+        assert(hasGenericDerivation(stdTypeclass(name)));
       });
     }
   });

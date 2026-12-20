@@ -42,9 +42,10 @@
  * ## Generic vs Cats-Specific
  *
  * This macro extends `@typesugar/contracts`' generic `@laws` macro with:
- * - Automatic typeclass detection from type annotations
- * - Built-in law generator inference for cats typeclasses
- * - Naming convention-based fallbacks
+ * - Typeclass detection from the type annotation, by identity: the
+ *   annotation's typeclass is the declaration it resolves to (PEP-060 item 13)
+ * - Built-in law generator inference for std's and fp's typeclasses, keyed
+ *   by `(module, name)`
  *
  * For non-typeclass use cases, use `@laws` from `@typesugar/contracts` directly.
  *
@@ -55,7 +56,9 @@ import * as ts from "typescript";
 import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { config } from "@typesugar/core";
-import { stripDecorator } from "@typesugar/core";
+import { stripDecorator, isSyntheticNode, type TypeclassRef } from "@typesugar/core";
+import { typeclassRefFromTypeName } from "./typeclass-identity.js";
+import { typeclassKeyOf, type TypeclassKey } from "./auto-derive.js";
 // Inlined from @typesugar/contracts to avoid a cross-package dependency.
 // Keep in sync with packages/contracts/src/laws/types.ts.
 type VerificationMode = false | "compile-time" | "property-test";
@@ -119,15 +122,16 @@ export const verifyLawsAttribute = defineAttributeMacro({
       ctx.reportError(
         decorator,
         "@verifyLaws could not determine the instance type. " +
-          "Apply to a const declaration with a typeclass type annotation."
+          "Apply to a const declaration with a typeclass type annotation (`: Monoid<number>`)."
       );
       return stripDecorator(ctx, target, decorator);
     }
 
-    const { typeclassName, forType } = instanceInfo;
+    const { typeclass, forType } = instanceInfo;
+    const typeclassName = typeclass.name;
 
     // Determine which law generator to use
-    const lawGenName = macroArgs.lawGenerator ?? inferLawGenerator(typeclassName);
+    const lawGenName = macroArgs.lawGenerator ?? inferLawGenerator(typeclass);
     if (!lawGenName) {
       ctx.reportError(
         decorator,
@@ -158,10 +162,18 @@ export const verifyLawsAttribute = defineAttributeMacro({
 
 interface InstanceInfo {
   instanceName: string;
-  typeclassName: string;
+  /** The annotation's typeclass, by identity (its declaration, or `(module, name)`). */
+  typeclass: TypeclassRef;
   forType: string;
 }
 
+/**
+ * The instance a `@verifyLaws` const declares, from its `: TC<T>` annotation.
+ * The typeclass is the declaration `TC` resolves to through the checker
+ * (imports, renames and forwarding aliases followed), never its spelling or
+ * the variable's name. Undefined without an identifier name or an annotation
+ * with a type argument.
+ */
 function extractInstanceInfo(ctx: MacroContext, target: ts.Node): InstanceInfo | undefined {
   let varName: string | undefined;
   let typeNode: ts.TypeNode | undefined;
@@ -179,54 +191,28 @@ function extractInstanceInfo(ctx: MacroContext, target: ts.Node): InstanceInfo |
     }
   }
 
-  if (!varName) return undefined;
-
-  // Try to extract typeclass and type from the type annotation
-  // e.g., Semigroup<number> → typeclassName="Semigroup", forType="number"
-  // e.g., Monad<OptionF> → typeclassName="Monad", forType="OptionF"
-  if (typeNode && ts.isTypeReferenceNode(typeNode)) {
-    const typeclassName = typeNode.typeName.getText();
-    const typeArgs = typeNode.typeArguments;
-
-    if (typeArgs && typeArgs.length > 0) {
-      const firstArg = typeArgs[0];
-      const forType = firstArg.getText();
-
-      return {
-        instanceName: varName,
-        typeclassName,
-        forType,
-      };
+  if (!varName || !typeNode || !ts.isTypeReferenceNode(typeNode)) return undefined;
+  const firstArg = typeNode.typeArguments?.[0];
+  if (!firstArg) return undefined;
+  const typeName = typeNode.typeName;
+  const written = ts.isIdentifier(typeName) ? typeName.text : typeName.right.text;
+  let typeclass: TypeclassRef = { name: written };
+  if (!isSyntheticNode(typeName)) {
+    try {
+      typeclass = typeclassRefFromTypeName(ctx.typeChecker, typeName);
+    } catch (error) {
+      ctx.reportWarning(
+        typeName,
+        `@verifyLaws could not resolve the typeclass '${written}' with the type checker ` +
+          `(${error instanceof Error ? error.message : String(error)}); no law generator is inferred for it.`
+      );
     }
   }
-
-  // Fallback: try to infer from the instance name pattern
-  // e.g., semigroupNumber → Semigroup, number
-  const patterns = [
-    /^(semigroup)(\w+)$/i,
-    /^(monoid)(\w+)$/i,
-    /^(functor)(\w+)$/i,
-    /^(applicative)(\w+)$/i,
-    /^(monad)(\w+)$/i,
-    /^(foldable)(\w+)$/i,
-    /^(traverse)(\w+)$/i,
-    /^(eq)(\w+)$/i,
-    /^(ord)(\w+)$/i,
-    /^(show)(\w+)$/i,
-  ];
-
-  for (const pattern of patterns) {
-    const match = varName.match(pattern);
-    if (match) {
-      return {
-        instanceName: varName,
-        typeclassName: capitalize(match[1]),
-        forType: match[2].toLowerCase(),
-      };
-    }
-  }
-
-  return undefined;
+  return {
+    instanceName: varName,
+    typeclass,
+    forType: isSyntheticNode(firstArg) ? "?" : firstArg.getText(),
+  };
 }
 
 // ============================================================================
@@ -285,34 +271,34 @@ function parseVerifyLawsArgs(ctx: MacroContext, args: readonly ts.Expression[]):
 // Law Generator Inference
 // ============================================================================
 
-const TYPECLASS_LAW_MAP: Record<string, string> = {
-  Eq: "eqLaws",
-  Ord: "ordLaws",
-  Semigroup: "semigroupLaws",
-  Monoid: "monoidLaws",
-  Show: "showLaws",
-  Functor: "functorLaws",
-  Apply: "applyLaws",
-  Applicative: "applicativeLaws",
-  FlatMap: "flatMapLaws",
-  Monad: "monadLaws",
-  Foldable: "foldableLaws",
-  Traverse: "traverseLaws",
-  SemigroupK: "semigroupKLaws",
-  MonoidK: "monoidKLaws",
-  Alternative: "alternativeLaws",
-};
+/**
+ * The law generators of std's and fp's typeclasses, by `(module, name)`: a
+ * typeclass is inferred only when the annotation resolves to that package's
+ * declaration (std's `FlatMap`, the do-notation typeclass, is not fp's).
+ */
+const LAW_GENERATORS: ReadonlyArray<readonly [TypeclassKey, string]> = [
+  [{ module: "@typesugar/std", name: "Eq" }, "eqLaws"],
+  [{ module: "@typesugar/std", name: "Ord" }, "ordLaws"],
+  [{ module: "@typesugar/std", name: "Semigroup" }, "semigroupLaws"],
+  [{ module: "@typesugar/std", name: "Monoid" }, "monoidLaws"],
+  [{ module: "@typesugar/std", name: "Show" }, "showLaws"],
+  [{ module: "@typesugar/fp", name: "Functor" }, "functorLaws"],
+  [{ module: "@typesugar/fp", name: "Apply" }, "applyLaws"],
+  [{ module: "@typesugar/fp", name: "Applicative" }, "applicativeLaws"],
+  [{ module: "@typesugar/fp", name: "FlatMap" }, "flatMapLaws"],
+  [{ module: "@typesugar/fp", name: "Monad" }, "monadLaws"],
+  [{ module: "@typesugar/fp", name: "Foldable" }, "foldableLaws"],
+  [{ module: "@typesugar/fp", name: "Traverse" }, "traverseLaws"],
+  [{ module: "@typesugar/fp", name: "SemigroupK" }, "semigroupKLaws"],
+  [{ module: "@typesugar/fp", name: "MonoidK" }, "monoidKLaws"],
+  [{ module: "@typesugar/fp", name: "Alternative" }, "alternativeLaws"],
+];
 
-function inferLawGenerator(typeclassName: string): string | undefined {
-  return TYPECLASS_LAW_MAP[typeclassName];
-}
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-function capitalize(str: string): string {
-  return str.charAt(0).toUpperCase() + str.slice(1);
+/** The law generator of `typeclass`, by its `(module, name)`; none for a bare name. */
+function inferLawGenerator(typeclass: TypeclassRef | TypeclassKey): string | undefined {
+  const key = typeclassKeyOf(typeclass);
+  if (!key) return undefined;
+  return LAW_GENERATORS.find(([k]) => k.module === key.module && k.name === key.name)?.[1];
 }
 
 // ============================================================================
@@ -335,7 +321,6 @@ export {
   extractInstanceInfo,
   parseVerifyLawsArgs,
   inferLawGenerator,
-  capitalize,
   type VerifyLawsConfig,
   type VerifyLawsArgs,
   type InstanceInfo,

@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { createMacroContext } from "@typesugar/core";
 // @ts-ignore -- load the transformer's built pipeline directly (as other e2e tests do)
 import { transformCode } from "../../transformer/dist/index.js";
-import { tryDeriveViaGeneric } from "../src/auto-derive.js";
+import { stdTypeclass, tryDeriveViaGeneric } from "../src/auto-derive.js";
 // From dist: tryExpandGenericDerive lazily require()s ./auto-derive.js, which
 // only resolves in the built bundle.
 // @ts-ignore -- built output
@@ -124,7 +124,7 @@ console.log(User.Eq.equals(alice, { id: 1, name: "Alice" }), User.Ord.compare(al
     // Each companion carries its own `/** @impl import("…").TC<User> */` tag
     // (for a library's .d.ts); no other comment belongs there.
     const companions = generated.slice(0, generated.indexOf("const alice"));
-    const tag = /\/\*\* @impl import\("@typesugar\/derive"\)\.\w+<User> \*\//g;
+    const tag = /\/\*\* @impl import\("@typesugar\/std"\)\.\w+<User> \*\//g;
     expect(companions.match(tag)).toHaveLength(4);
     expect(companions.replace(tag, "")).not.toMatch(/\/\/|\/\*/);
     expect(r.logs).toEqual([true]);
@@ -146,7 +146,7 @@ console.log(User.Eq.equals(alice, { id: 1, name: "Alice" }), User.Ord.compare(al
       (tc) => {
         const ctx = createMacroContext(program, sf, tc);
         for (const tc2 of ["Eq", "Json"]) {
-          const { expression } = tryDeriveViaGeneric(ctx, tc2, "U", decl);
+          const { expression } = tryDeriveViaGeneric(ctx, stdTypeclass(tc2), "U", decl);
           expect(expression).toBeTruthy();
           const walk = (n: ts.Node): void => {
             if (n.pos !== -1 || n.end !== -1) positioned.push(ts.SyntaxKind[n.kind]);
@@ -193,7 +193,7 @@ function factorial(n: number): number {
         const ctx = createMacroContext(program, sf, tc);
         let thrown: unknown;
         try {
-          tryExpandGenericDerive(ctx, "Eq", "UserProfile", decl);
+          tryExpandGenericDerive(ctx, stdTypeclass("Eq"), "Eq", "UserProfile", decl);
         } catch (e) {
           thrown = e;
         }

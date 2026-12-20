@@ -254,7 +254,7 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    or `derived<TC<T>>()`) in the module that declares the type is found by consumers
    who import that module, or an index that re-exports it: their `===`, `summon`,
    `= implicit()` and method syntax use it. A `@derive` companion is declared as a member
-   of the type's namespace with an `/** @impl import("typesugar").Eq<Point> */` tag
+   of the type's namespace with an `/** @impl import("@typesugar/std").Eq<Point> */` tag
    (`Point.Eq`), so the declarations must come from typesugar (the table above), not
    plain `tsc`. A hand-written `@impl` tag names its typeclass by declaration, and
    declaration emit drops an import that only the tag uses: write

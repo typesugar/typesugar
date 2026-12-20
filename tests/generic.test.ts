@@ -12,7 +12,12 @@ import { assert, typeAssert, type Equal } from "@typesugar/testing";
 import { DeriveTypeInfo, DeriveFieldInfo, DeriveVariantInfo } from "@typesugar/core";
 import { genericDerive, GenericMeta } from "@typesugar/macros";
 import * as macros from "@typesugar/macros";
-import { hasGenericDerivation, getGenericDerivation, tryExtractSumType } from "@typesugar/macros";
+import {
+  hasGenericDerivation,
+  getGenericDerivation,
+  stdTypeclass,
+  tryExtractSumType,
+} from "@typesugar/macros";
 import { globalRegistry } from "@typesugar/core";
 
 // Ensure all macros are registered
@@ -245,7 +250,7 @@ describe("Generic macro", () => {
 describe("GenericDerivation sum type support", () => {
   for (const name of ["Show", "Eq", "Ord", "Hash"]) {
     it(`${name} derivation should have deriveSum method`, () => {
-      const derivation = getGenericDerivation(name);
+      const derivation = getGenericDerivation(stdTypeclass(name));
       assert(derivation !== undefined);
       assert(typeof derivation!.deriveProduct === "function");
       assert(typeof derivation!.deriveSum === "function");
@@ -264,7 +269,7 @@ describe("derive macro code generation for sum types", () => {
   ];
 
   it("Show derivation has deriveSum via GenericDerivation", () => {
-    const derivation = getGenericDerivation("Show");
+    const derivation = getGenericDerivation(stdTypeclass("Show"));
     assert(derivation !== undefined);
     assert(typeof derivation!.deriveSum === "function");
   });
@@ -273,7 +278,7 @@ describe("derive macro code generation for sum types", () => {
     // Eq is now in GenericDerivation — sum-type output is tested e2e
     // in derive-advanced.test.ts and diagnostics.test.ts
     const { getGenericDerivation } = require("@typesugar/macros");
-    const derivation = getGenericDerivation("Eq");
+    const derivation = getGenericDerivation(stdTypeclass("Eq"));
     assert(derivation !== undefined);
     assert(typeof derivation.deriveSum === "function");
   });
@@ -300,7 +305,7 @@ describe("all typeclasses use GenericDerivation", () => {
     "Monoid",
   ]) {
     it(`${name} is registered via GenericDerivation`, () => {
-      const derivation = getGenericDerivation(name);
+      const derivation = getGenericDerivation(stdTypeclass(name));
       assert(derivation !== undefined);
       assert(typeof derivation!.deriveProduct === "function");
     });
@@ -308,7 +313,7 @@ describe("all typeclasses use GenericDerivation", () => {
 
   it("typeclasses with sum support have deriveSum", () => {
     for (const name of ["Show", "Eq", "Ord", "Hash", "Debug", "Json", "TypeGuard"]) {
-      const derivation = getGenericDerivation(name);
+      const derivation = getGenericDerivation(stdTypeclass(name));
       assert(derivation !== undefined);
       assert(typeof derivation!.deriveSum === "function", `${name} should have deriveSum`);
     }
@@ -322,7 +327,7 @@ describe("all typeclasses use GenericDerivation", () => {
 describe("derive system uses unified @derive attribute macro", () => {
   it("all typeclass derivation strategies are available via GenericDerivation", () => {
     for (const name of ["Eq", "Ord", "Clone", "Debug", "Hash", "Default", "Json", "TypeGuard"]) {
-      assert(hasGenericDerivation(name), `${name} should be registered`);
+      assert(hasGenericDerivation(stdTypeclass(name)), `${name} should be registered`);
     }
   });
 

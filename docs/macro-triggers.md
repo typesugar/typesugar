@@ -308,7 +308,7 @@ Applying a type parameter to a type argument (`F<A>`) signals "F is a type const
 **Trigger:** Method call on a type where the method doesn't exist natively but is provided by a typeclass, in a file that has activated that typeclass's method syntax
 
 ```typescript
-import { derive } from "typesugar";
+import { derive, Show } from "typesugar";
 import "@typesugar/std/syntax/show"; // activate Show method syntax (PEP-052); enough on its own
 
 @derive(Show)

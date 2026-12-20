@@ -10,6 +10,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import * as path from "path";
+import { packageNameOfFile } from "@typesugar/core";
 import { transformCode } from "@typesugar/transformer/pipeline";
 import {
   registerGenericDerivation,
@@ -25,10 +27,17 @@ import {
  * Register a "Pretty" typeclass derivation using the same framework
  * that builtins use.  This simulates what an external library would do.
  */
+/**
+ * The snippets declare `Pretty` in `test.ts`, so it is that file's package's
+ * `Pretty` (PEP-060 item 13: a strategy applies to a typeclass by the module
+ * that declares it). A library registers under its own package name.
+ */
+const PRETTY = { module: packageNameOfFile(path.resolve("test.ts"))!, name: "Pretty" };
+
 function registerPrettyTypeclass() {
-  registerGenericDerivation("Pretty", {
+  registerGenericDerivation(PRETTY, {
     typeclassName: "Pretty",
-    fieldTypeclass: "Pretty",
+    fieldTypeclass: PRETTY,
 
     hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 

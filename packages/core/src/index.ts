@@ -119,6 +119,7 @@ export {
   resolveModuleInProgram,
   unresolvedImportRef,
   packageNameOfSpecifier,
+  typeclassPackageOfSpecifier,
   sameTypeclassDeclaration,
   type PackageJsonHost,
   type TypeclassRef,

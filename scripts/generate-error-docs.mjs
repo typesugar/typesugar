@@ -93,6 +93,7 @@ const RESERVED_CODES = new Set([
   "TS9063",
   "TS9105",
   "TS9201",
+  "TS9203",
   "TS9204",
   "TS9207",
   "TS9208",

@@ -101,6 +101,7 @@ export interface Wrapped { value: number; }
 describe("PEP-052 Wave 8: real @derive(...) decorator — parity between legacy and transformer-core", () => {
   it("both pipelines expand a real @derive(Eq) decorator on a class", () => {
     const code = `
+import { derive, Eq } from "typesugar";
 @derive(Eq)
 export class Point2 { constructor(public x: number, public y: number) {} }
     `.trim();
