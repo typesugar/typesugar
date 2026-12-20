@@ -701,7 +701,15 @@ function candidateOf(fileName: string, specifier: string): ImportCandidate | und
   const fromDir = importerDir(fileName);
   if (!isRelativeSpecifier(specifier)) {
     const pkg = getBasePackageName(specifier);
-    return pkg ? { kind: "dependency", candidate: { pkg, importerDir: fromDir } } : undefined;
+    if (!pkg) return undefined;
+    // A package importing itself by name (Node's self-reference, or a
+    // tsconfig `paths` entry onto its own source, as remeda's tests do) is
+    // the package's own code, not a dependency: the file and the macros are
+    // in the same project package outside node_modules, so it loads as
+    // project code, without approval (remeda case study F22).
+    const own = fromDir ? ownProjectPackage(realPath(fromDir), pkg) : undefined;
+    if (own) return { kind: "project", rel: own, inside: true };
+    return { kind: "dependency", candidate: { pkg, importerDir: fromDir } };
   }
   if (!fromDir) return undefined;
   const dir = realPath(relativeTargetDir(fromDir, specifier));
@@ -969,6 +977,18 @@ function nodeModulesPackageOf(dir: string): BareCandidate | undefined {
     : first;
   if (!pkg) return undefined;
   return { pkg, importerDir: segments.slice(0, at).join(path.sep) || path.sep };
+}
+
+/**
+ * The project macro package that `dir` (a real path) is inside, when its
+ * name is `pkg`: the importing file's own package, imported by its own name.
+ * Never inside node_modules (an installed package's files are not scanned,
+ * and a dependency is judged by the name it is imported under).
+ */
+function ownProjectPackage(dir: string, pkg: string): ProjectMacroPackage | undefined {
+  if (inNodeModules(dir)) return undefined;
+  const rel = projectMacroPackageAt(dir);
+  return rel && rel.pkg === pkg && rel.field.startsWith(".") ? rel : undefined;
 }
 
 /** The project macro package containing `dir` (a real path outside node_modules), if any. */

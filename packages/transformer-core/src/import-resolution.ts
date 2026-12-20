@@ -16,6 +16,7 @@ import {
   isSyntheticNode,
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
+  packageNameOfFile,
 } from "@typesugar/core";
 import {
   chooseExtensionMatch,
@@ -366,41 +367,12 @@ export function cleanupMacroImports(
 // ---------------------------------------------------------------------------
 
 /**
- * Map a file path back to a module specifier like "typesugar" or "@typesugar/units".
+ * The module a declaration file belongs to: its package's name (see
+ * `packageNameOfFile` in `@typesugar/core`), e.g. "typesugar",
+ * "@typesugar/units" or "remeda".
  */
 export function resolveModuleSpecifier(fileName: string): string | undefined {
-  const normalized = fileName.replace(/\\/g, "/");
-
-  // The LAST `node_modules/<pkg>` segment names the package: under pnpm's
-  // store layout the real path is `node_modules/.pnpm/<id>/node_modules/<pkg>/`
-  // (the checker reports realpaths), and the first segment is `.pnpm`.
-  const nodeModulesMatches = [
-    ...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)/g),
-  ].filter((m) => !m[1].startsWith("."));
-  const nodeModulesMatch = nodeModulesMatches[nodeModulesMatches.length - 1];
-  if (nodeModulesMatch) {
-    const pkgName = nodeModulesMatch[1];
-    if (pkgName.startsWith("@typesugar/")) {
-      return pkgName;
-    }
-    if (pkgName === "typesugar") {
-      return "typesugar";
-    }
-    return pkgName;
-  }
-
-  // Monorepo detection: assumes the standard `packages/<name>/` directory
-  // layout. Used to map a file path back to a `@typesugar/<name>` specifier.
-  const packagesMatch = normalized.match(/\/packages\/([a-z0-9-]+)\//);
-  if (packagesMatch) {
-    const pkgName = packagesMatch[1];
-    if (pkgName === "typesugar") {
-      return "typesugar";
-    }
-    return `@typesugar/${pkgName}`;
-  }
-
-  return undefined;
+  return packageNameOfFile(fileName);
 }
 
 /**

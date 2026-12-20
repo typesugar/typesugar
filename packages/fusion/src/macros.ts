@@ -30,7 +30,12 @@
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, globalRegistry, isSyntheticNode } from "@typesugar/core";
+import {
+  declaredExportOf,
+  defineExpressionMacro,
+  globalRegistry,
+  isSyntheticNode,
+} from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 
 // ============================================================================
@@ -67,13 +72,15 @@ const ARRAY_TERMINALS = new Set(["reduce", "find", "some", "every", "forEach"]);
  * Parse a standard method chain: src.map(f).filter(g).reduce(h, init)
  */
 function parseArrayChain(
+  ctx: MacroContext,
   expr: ts.Expression
 ): { source: ts.Expression; intermediates: IntermediateStep[]; terminal: TerminalStep } | null {
   const links: ChainLink[] = [];
   let current: ts.Expression = expr;
 
-  // Walk from outside in
-  while (ts.isCallExpression(current)) {
+  // Walk from outside in, stopping at a `lazy(...)` root (`F.lazy(xs)` through
+  // a namespace import is a call on a property access too).
+  while (ts.isCallExpression(current) && !isLazyRoot(ctx, current)) {
     const callExpr = current;
     const inner = callExpr.expression;
     if (ts.isPropertyAccessExpression(inner) && !callExpr.questionDotToken) {
@@ -214,6 +221,17 @@ type ReceiverKind =
   | { kind: "lazy"; iterable: ts.Expression }
   | { kind: "unknown"; reason?: string };
 
+/**
+ * Is `call` a `lazy(iterable)` root? The callee must BE @typesugar/fusion's
+ * `lazy`, resolved through the checker (imports, renames, namespaces), not a
+ * function that happens to be spelled `lazy` (case study F21).
+ */
+function isLazyRoot(ctx: MacroContext, call: ts.CallExpression): boolean {
+  if (call.arguments.length !== 1 || ts.isSpreadElement(call.arguments[0])) return false;
+  const callee = declaredExportOf(ctx.typeChecker, call.expression);
+  return callee?.module === "@typesugar/fusion" && callee.name === "lazy";
+}
+
 function classifyReceiver(ctx: MacroContext, source: ts.Expression): ReceiverKind {
   const src = skipParens(source);
   if (isSyntheticNode(src)) {
@@ -230,14 +248,7 @@ function classifyReceiver(ctx: MacroContext, source: ts.Expression): ReceiverKin
   }
 
   // lazy(iterable) root: iterate the iterable directly.
-  if (
-    ts.isCallExpression(src) &&
-    ts.isIdentifier(src.expression) &&
-    src.expression.text === "lazy" &&
-    src.arguments.length === 1 &&
-    !ts.isSpreadElement(src.arguments[0]) &&
-    type.getSymbol()?.getName() === "LazyPipeline"
-  ) {
+  if (ts.isCallExpression(src) && isLazyRoot(ctx, src)) {
     return { kind: "lazy", iterable: src.arguments[0] };
   }
 
@@ -418,7 +429,25 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | undefined
       // is already <= 0, and after each element we stop as soon as any count
       // reaches 0 — so no extra source element is pulled.
       const t = name("take");
-      declare(t, step.count, ts.NodeFlags.Let);
+      // The count as LazyPipeline reads it (`itemCount` in lazy.ts): truncated
+      // toward zero, NaN as 0.
+      const count = skipParens(step.count);
+      const asNumber = ts.isNumericLiteral(count) ? Number(count.text) : undefined;
+      declare(
+        t,
+        asNumber !== undefined && Number.isFinite(asNumber)
+          ? f.createNumericLiteral(Math.trunc(asNumber))
+          : f.createBinaryExpression(
+              f.createCallExpression(
+                f.createPropertyAccessExpression(f.createIdentifier("Math"), "trunc"),
+                undefined,
+                [step.count]
+              ),
+              ts.SyntaxKind.BarBarToken,
+              f.createNumericLiteral(0)
+            ),
+        ts.NodeFlags.Let
+      );
       takeCounters.push(t);
       body.push(
         f.createExpressionStatement(
@@ -618,7 +647,7 @@ export const fusedMacro = defineExpressionMacro({
     if (args.length !== 1) return callExpr;
     const chainExpr = args[0];
 
-    const chain = parseArrayChain(chainExpr);
+    const chain = parseArrayChain(ctx, chainExpr);
     if (!chain) return chainExpr;
 
     // The fused loop runs inside a plain arrow IIFE. An await/yield in the
@@ -665,3 +694,7 @@ export function register(): void {
 
 // Auto-register on import (the transformer loads this entry for its side effects).
 register();
+
+// A library's own `pipe`, compiled into one loop (PEP-068).
+export { defineLazyPipe } from "./lazy-pipe.js";
+export type { LazyPipeDeclaration, LazyStepKind, LazyPipeSemantics } from "./lazy-pipe.js";
