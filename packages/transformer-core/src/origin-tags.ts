@@ -38,6 +38,11 @@ export interface OriginSpan extends MacroOrigin {
 
 const origins = new WeakMap<ts.Node, MacroOrigin>();
 
+// Made by `ts.factory`, including an `update*` of a program node, which
+// copies the original's text range (so `isSyntheticNode` says it is real)
+// but is a new node the program doesn't own.
+const madeByFactory = (n: ts.Node): boolean => (n.flags & ts.NodeFlags.Synthesized) !== 0;
+
 /**
  * Tag `output` (a node or the nodes that replaced `invocation`) as produced
  * by `invocation`. Does nothing when `invocation` has no source position (a
@@ -60,7 +65,7 @@ export function tagMacroOutput(
     ? { ...span, macro }
     : { start: invocation.getStart(), end: invocation.end, macro };
   for (const n of Array.isArray(output) ? output : [output as ts.Node]) {
-    if (n === invocation || origins.has(n) || !isSyntheticNode(n)) continue;
+    if (n === invocation || origins.has(n) || !madeByFactory(n)) continue;
     origins.set(n, origin);
   }
 }

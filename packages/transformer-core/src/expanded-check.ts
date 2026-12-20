@@ -610,10 +610,23 @@ export function checkExpandedProgram(
           continue;
         }
       }
-      // Policy 5: unused bindings the source as written uses.
+      // Policy 5: unused bindings the source as written uses. TypeScript
+      // reports an import whose every binding is unused on the whole
+      // declaration; the macro-import cleanup may have rebuilt it with fewer
+      // names, so its names are looked up in the import as written.
+      const bImport = importDeclarationStartingAt(d.file, d.start);
+      const aImport = bImport && nodesAt(aFile, placed.start).find(ts.isImportDeclaration);
       if (
         UNUSED_BINDING_CODES.has(d.code) &&
-        bindingUsedAsWritten(A, aFile, placed.start, placed.length)
+        (aImport
+          ? bindingUsedAsWritten(
+              A,
+              aFile,
+              aImport.getStart(aFile),
+              aImport.end - aImport.getStart(aFile),
+              new Set(importBindingNames(bImport).map((n) => n.text))
+            )
+          : bindingUsedAsWritten(A, aFile, placed.start, placed.length))
       ) {
         dropped.push({ diagnostic: aDiag, reason: "unused-binding-used-as-written" });
         markDirective(atWritten(d, aFile, placed.start, placed.length));
@@ -988,18 +1001,49 @@ function returnKeywordSite(
  * `[start, start + length)`? The bindings there are resolved through A's
  * checker and searched for elsewhere in the file by symbol.
  */
+/** The import declaration that starts at `pos` in `sf`, if any. */
+function importDeclarationStartingAt(
+  sf: ts.SourceFile,
+  pos: number
+): ts.ImportDeclaration | undefined {
+  const st = sf.statements.find((s) => s.getStart(sf) === pos);
+  return st && ts.isImportDeclaration(st) ? st : undefined;
+}
+
+/** The names an import declaration binds. */
+function importBindingNames(decl: ts.ImportDeclaration): ts.Identifier[] {
+  const clause = decl.importClause;
+  const names: ts.Identifier[] = [];
+  if (clause?.name) names.push(clause.name);
+  const nb = clause?.namedBindings;
+  if (nb && ts.isNamespaceImport(nb)) names.push(nb.name);
+  if (nb && ts.isNamedImports(nb)) for (const el of nb.elements) names.push(el.name);
+  return names;
+}
+
+/**
+ * Every binding in `start..start+length` of the source as written (only
+ * those named in `only`, when given) is used there.
+ */
 function bindingUsedAsWritten(
   A: ts.Program,
   aFile: ts.SourceFile,
   start: number,
-  length: number
+  length: number,
+  only?: ReadonlySet<string>
 ): boolean {
   const checker = A.getTypeChecker();
   const end = start + Math.max(length, 1);
   const names: ts.Identifier[] = [];
   const collect = (n: ts.Node): void => {
     if (n.end <= start || n.pos >= end) return;
-    if (ts.isIdentifier(n) && n.getStart(aFile) >= start && n.end <= end && isBindingName(n)) {
+    if (
+      ts.isIdentifier(n) &&
+      n.getStart(aFile) >= start &&
+      n.end <= end &&
+      isBindingName(n) &&
+      (!only || only.has(n.text))
+    ) {
       names.push(n);
     }
     n.forEachChild(collect);
