@@ -39,14 +39,14 @@ jobs:
           fi
           echo "OIDC token request URL is available."
 
-      - name: npm — version supports trusted publishing (>= 11.5.1)
+      - name: npm — version supports trusted publishing (11.x, >= 11.5.1)
         run: |
           set -e
-          npm install -g npm@latest >/dev/null
+          npm install -g "npm@>=11.5.1 <12" >/dev/null
           V=$(npm --version)
           echo "npm $V"
-          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$V" \
-            || { echo "::error::npm $V is older than 11.5.1"; exit 1; }
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a===11&&(b>5||(b===5&&c>=1))?0:1)' "$V" \
+            || { echo "::error::npm $V is not 11.x >= 11.5.1 (npm 12 rejects pnpm's --git-checks)"; exit 1; }
 
       # --- VS Code Marketplace ----------------------------------------------
       # NOTE: `release.yml` reads `secrets.VSCE_PAT`. A typo'd duplicate
