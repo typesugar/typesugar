@@ -48,6 +48,8 @@ register("@typesugar/collections", () => collections);
 
 import * as contracts from "@typesugar/contracts";
 register("@typesugar/contracts", () => contracts);
+import * as contractsRefined from "@typesugar/contracts/refined";
+register("@typesugar/contracts/refined", () => contractsRefined);
 
 import * as validate from "@typesugar/validate";
 register("@typesugar/validate", () => validate);
