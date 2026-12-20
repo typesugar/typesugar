@@ -196,8 +196,10 @@ const typesAsWritten = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
 /**
  * Does `type` mean in the source what it does after expansion? Not when it,
  * or a type declared in the program that it names, has a type query on a value
- * with another type there (`type State = typeof init`), or is a class with
- * such a member (`get total() { return this.price * this.qty; }`).
+ * with another type there: `type State = typeof init`. A class is followed
+ * no further: it has its own type after expansion, and a read of a member
+ * whose type differs there (`get total() { return this.price * this.qty; }`)
+ * is told by that member's declaration.
  */
 function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
   if (type.getSourceFile()?.isDeclarationFile) return true;
@@ -224,26 +226,15 @@ function isTypeAsWritten(ctx: MacroContextImpl, type: ts.TypeNode): boolean {
     } else if (ts.isTypeReferenceNode(n) || ts.isExpressionWithTypeArguments(n)) {
       const name = ts.isTypeReferenceNode(n) ? n.typeName : n.expression;
       for (const d of symbolOf(name)?.declarations ?? []) {
-        const isClass = ts.isClassLike(d);
-        if (!isClass && !ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)) continue;
+        if (!ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)) continue;
         if (d.getSourceFile().isDeclarationFile || followed.has(d)) continue;
         followed.add(d);
         if (answers.get(d) === true) continue;
-        if (answers.get(d) === false || (isClass ? visitClass(d) : visit(d))) return true;
+        if (answers.get(d) === false || visit(d)) return true;
       }
     }
     return ts.forEachChild(n, visit) === true;
   };
-  const visitClass = (d: ts.ClassLikeDeclaration): boolean =>
-    d.heritageClauses?.some(visit) === true ||
-    d.members.some((m) => {
-      if (ts.isConstructorDeclaration(m)) return m.parameters.some((p) => p.type && visit(p.type));
-      if (!m.name || ts.isSemicolonClassElement(m) || ts.isClassStaticBlockDeclaration(m)) {
-        return false;
-      }
-      const member = checker.getSymbolAtLocation(m.name);
-      return !!member && !generatedScopesOf(ctx).at(m, () => isDeclaredAsTyped(ctx, member));
-    });
   const mistyped = visit(type);
   // None of those followed has such a query; or one does, and which isn't known.
   if (!mistyped) for (const d of followed) answers.set(d, true);

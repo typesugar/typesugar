@@ -598,6 +598,20 @@ const bad = (xs: Cents[]): Box<string[]> => Box(xs.map((x) => x * 2));`,
       ["TS2322"],
     ],
     [
+      "a class with one member typed by a macro keeps the types of its others",
+      `${OPS}${MATCH}class Line {
+  constructor(readonly unit: Rational, readonly tags: string[], readonly s: S) {}
+  get total() { return this.unit * a; }
+  label() { return match(this.s).case({ kind: "x" }).then("x").case({ kind: "y" }).then("y"); }
+}
+interface Page { lines: Line[] }
+const sizes = (l: Line): Box<number[]> => Box(l.tags.map((t) => t.length));
+const firsts = (p: Page): Box<string[]> => Box(p.lines.map((l) => l.tags[0] ?? ""));
+const totals = (p: Page): Box<Rational[]> => Box(p.lines.map((l) => l.total));
+const bad = (l: Line): Box<string[]> => Box(l.tags.map((t) => t.length));`,
+      ["TS2322"],
+    ],
+    [
       "an operator's result behind ?. and a getter",
       `${OPS}const maybe = (n: number) => (n ? Box(a * b) : undefined);
 class C { private r = a * b; get m() { return Box(this.r); } }
