@@ -40,7 +40,7 @@ import {
   wantsTuple,
   type Wanted,
 } from "./literal-context.js";
-import { comparedWith, isWiderInTypeof } from "./narrowing-tests.js";
+import { comparedWith, isWiderInTypeof, matchesOn } from "./narrowing-tests.js";
 import {
   erasureSite,
   isProgramNode,
@@ -139,8 +139,78 @@ function isComparedWithUnknown(
   ctx: MacroContextImpl,
   e: ts.Identifier | ts.PropertyAccessExpression
 ): boolean {
-  return comparedWith(ctx.typeChecker, e).some(
-    (e) => e === "pattern" || !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e))
+  return (
+    comparedWith(ctx.typeChecker, e).some(
+      (e) => !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e))
+    ) || matchesOn(ctx.typeChecker, e).some((n) => isNarrowedByMatch(ctx, e, n))
+  );
+}
+
+/**
+ * Is `typeof e` better than the source's type of `e` because of `match`, a
+ * `match: switch (…)` on `e` or on a property of it? Where the source's checker
+ * narrows by one of its patterns it is wrong: `case { kind: "user" }:` compares
+ * with an object that lacks the other properties, which leaves `never` or
+ * another member of the union. Compared by the type the matched reference has
+ * in the `switch (…)` itself. Where it doesn't narrow, its type is right, if
+ * wider than the expanded program's, and what the declaration file has to say:
+ * `Option<Actor>`, which a method call can take, and not a union of `Option`s.
+ */
+function isNarrowedByMatch(
+  ctx: MacroContextImpl,
+  e: ts.Identifier | ts.PropertyAccessExpression,
+  match: ts.SwitchStatement
+): boolean {
+  if (e.pos < match.pos) return false;
+  const checker = ctx.typeChecker;
+  const inMatch = new Map<string, ts.Type>();
+  for (let x: ts.Expression = match.expression; ; ) {
+    const read = referenceKey(x);
+    if (read !== undefined) inMatch.set(read, checker.getTypeAtLocation(x));
+    if (!("expression" in x)) break;
+    x = x.expression as ts.Expression;
+  }
+  let shares = false;
+  for (let x: ts.Node = e; ts.isExpression(x); x = x.parent) {
+    const type = inMatch.get(referenceKey(x) ?? "");
+    if (type) {
+      shares = true;
+      if (checker.getTypeAtLocation(x) !== type) return true;
+    }
+    if (!isReadOf(x.parent, x)) break;
+  }
+  if (shares) return false;
+  // `({ kind, v })`: a match on `kind` narrows `v`.
+  const symbol = checker.getSymbolAtLocation(e);
+  return !symbol || checker.getTypeOfSymbol(symbol) !== checker.getTypeAtLocation(e);
+}
+
+/**
+ * `u.xs[0]`, the same text for each expression TypeScript takes for that
+ * reference; undefined for what it doesn't narrow. Only compared between
+ * expressions that read the same symbol.
+ */
+function referenceKey(e: ts.Expression): string | undefined {
+  if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) {
+    return referenceKey(e.expression);
+  }
+  if (ts.isIdentifier(e)) return e.text;
+  if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
+  if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return undefined;
+  const of = referenceKey(e.expression);
+  if (of === undefined) return undefined;
+  if (ts.isPropertyAccessExpression(e)) return `${of}.${e.name.text}`;
+  const key = e.argumentExpression;
+  if (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) return `${of}.${key.text}`;
+  return ts.isIdentifier(key) ? `${of}[${key.text}]` : undefined;
+}
+
+/** `x.name`, `x[0]`, `x!`, `(x)`. */
+function isReadOf(n: ts.Node, x: ts.Node): boolean {
+  return (
+    ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && n.expression === x) ||
+    ts.isNonNullExpression(n) ||
+    ts.isParenthesizedExpression(n)
   );
 }
 
@@ -637,7 +707,7 @@ function withParameterTypes(
  * `n`: an operator a typeclass replaces, a name that a macro binds and that
  * another variable has, or one whose declaration leads to such?
  */
-function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
+export function isMistyped(ctx: MacroContextImpl, n: ts.Node): boolean {
   if (ts.isTypeNode(n)) return !isTypeAsWritten(ctx, n);
   const checker = ctx.typeChecker;
   if (ts.isIdentifier(n)) {
@@ -1084,20 +1154,33 @@ function queryOf(
 }
 
 /**
- * A copy of a type the source has (`{ ...s, n } as typeof s`), its queries
- * marked as `queryOf` marks those it makes.
+ * A copy of a type the source has (`{ ...s, n } as typeof s`), its queries of
+ * a name that is narrowed there marked, as `queryOf` marks those it makes.
  */
 function withMarkedQueries(ctx: MacroContextImpl, type: ts.TypeNode): ts.TypeNode {
+  const checker = ctx.typeChecker;
+  const isNarrowed = (query: ts.TypeQueryNode): boolean => {
+    if (!isProgramNode(query)) return true;
+    // `s.n`, then `s`: a narrowed `s` can have an `n` that it isn't declared with.
+    let name: ts.EntityName = query.exprName;
+    for (; ; name = name.left) {
+      let symbol = checker.getSymbolAtLocation(name);
+      if (ts.isIdentifier(name)) {
+        if (name.text === "this") return true;
+        if (generatedScopesOf(ctx).binds(name, symbol)) return false;
+        if (matchesOn(checker, name).length > 0 || isComparedWithUnknown(ctx, name)) return true;
+      }
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      if (!symbol) return true;
+      const declared = checker.getTypeOfSymbol(symbol);
+      if (!checker.isTypeAssignableTo(declared, checker.getTypeAtLocation(name))) return true;
+      if (ts.isIdentifier(name)) return false;
+    }
+  };
   const visit = (n: ts.Node): ts.Node => {
     if (!ts.isTypeQueryNode(n)) return ts.visitEachChild(n, visit, undefined);
-    let root: ts.Node = n.exprName;
-    while (ts.isQualifiedName(root)) root = root.left;
-    const isBound =
-      ts.isIdentifier(root) &&
-      isProgramNode(root) &&
-      generatedScopesOf(ctx).binds(root, ctx.typeChecker.getSymbolAtLocation(root));
     const query = cloneNodeDeep(n);
-    return isBound ? query : markNarrowableQuery(query);
+    return isNarrowed(n) ? markNarrowableQuery(query) : query;
   };
   return cloneTypeNode(ts.visitNode(type, visit) as ts.TypeNode);
 }
@@ -1119,11 +1202,20 @@ function withoutQueriesInMembers(
   const isStandard = (name: string): boolean =>
     isStandardType(ctx.program, ctx.typeChecker, name, location);
   const record = (m: ts.PropertySignature): ts.TypeNode | undefined => {
-    if (!(ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) return undefined;
-    if (!isStandard("Record") || (m.questionToken && !isStandard("Partial"))) return undefined;
-    const key = f.createLiteralTypeNode(f.createStringLiteral(m.name.text));
-    const of = f.createTypeReferenceNode("Record", [key, m.type!]);
-    return m.questionToken ? f.createTypeReferenceNode("Partial", [of]) : of;
+    const name = ts.isComputedPropertyName(m.name) ? m.name.expression : m.name;
+    if (!ts.isIdentifier(m.name) && !ts.isStringLiteral(name) && !ts.isNumericLiteral(name)) {
+      return undefined;
+    }
+    const isReadonly = m.modifiers?.some((k) => k.kind === ts.SyntaxKind.ReadonlyKeyword);
+    const needed = ["Record", m.questionToken && "Partial", isReadonly && "Readonly"];
+    if (!needed.every((n) => !n || isStandard(n))) return undefined;
+    const text = (name as ts.Identifier | ts.StringLiteral | ts.NumericLiteral).text;
+    const key = ts.isNumericLiteral(name)
+      ? f.createNumericLiteral(text)
+      : f.createStringLiteral(text);
+    let of = f.createTypeReferenceNode("Record", [f.createLiteralTypeNode(key), m.type!]);
+    if (m.questionToken) of = f.createTypeReferenceNode("Partial", [of]);
+    return isReadonly ? f.createTypeReferenceNode("Readonly", [of]) : of;
   };
   const visit = (n: ts.Node): ts.Node => {
     const inner = ts.visitEachChild(n, visit, undefined);

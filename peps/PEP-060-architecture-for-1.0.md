@@ -606,8 +606,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        and widens elsewhere, as TypeScript's inference does (`literal-context.ts`). Two things say
        what is wanted: the argument type A inferred for the call, and, where a macro stands between
        the call and its context, the contextual type of the whole macro expression.
-     - After `match: switch (a)`, the type of `a` is written `typeof a`, never as A narrows it: to A,
-       `case { kind: "user" }:` compares `a` with an object, which leaves `never`.
+     - Where a `match: switch (a)` pattern narrows `a` in A, its type is written `typeof a`, never as A
+       has it: to A, `case { kind: "user" }:` compares `a` with an object, which leaves `never`.
      - A type that only B's checker can tell is written `any`, never guessed: a guess is a false
        error on valid code, in `build` as well as in `check` (see the limitation below).
      - A `typeof s` in such a type keeps what a test narrowed `s` to, in the `.d.ts` too.
@@ -729,7 +729,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        - a literal whose context past the macro can't be followed, behind an ordinary call or a
          spread, where the code around the macro wants a literal somewhere;
        - a call whose type argument only that context gives (`yield: Box(new Set())`);
-       - two object literals with different properties (`c ? { id } : { id, note }`).
+       - two object literals with different properties (`c ? { id } : { id, note }`);
+       - every type argument of a constructor whose parameter isn't its type parameter,
+         `Dict<K, V>(m: Map<K, V>)`, when its argument reads such a name:
+         `Dict(new Map([[1, a]]))` is a `Dict<any, any>`.
 
        An assignment counts only where it can narrow, as TypeScript's assignment narrowing: where
        the name is declared a union, `unknown`, `any` or a type parameter. A `balance: Rational`
@@ -740,6 +743,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
      - An excess property in a constructor's argument (`return Box({ id, noet: 1 })`) is not reported,
        as plain TypeScript doesn't for a generic `Box`. W1 reported it.
+     - A constructor whose parameter isn't its type parameter and that isn't erased
+       (`L<A>(a: readonly A[])`), returned from each arm of a `match: switch (a)` as `L([a])`, gives
+       the function a union, `L<User> | L<Bot>`, in the `.d.ts`; W1 wrote `L<Actor>`. A method
+       called on it, `f(a).first()`, is then typed by the first member only: only the expanded
+       check reports it (TS2345). A return type on the function avoids it.
      - An inferred type is written in full at every read, so a long one makes the expanded text
        long. Arithmetic on a macro-bound name is written as a conditional type over its operands,
        also in the `.d.ts`.

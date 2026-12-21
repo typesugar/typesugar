@@ -33,6 +33,9 @@ export function Box<A>(a: A): Box<A> { return a as unknown as Box<A>; }
 /** @opaque number */
 export interface Fixed { readonly value: number }
 export function Fixed(n: number): Fixed { return n as unknown as Fixed; }
+/** @opaque Map<K, V> */
+export interface Dict<K, V> { readonly value: Map<K, V> }
+export function Dict<K, V>(m: Map<K, V>): Dict<K, V> { return m as unknown as Dict<K, V>; }
 `
   );
   // Values whose types their module doesn't export.
@@ -70,7 +73,7 @@ interface Expansion {
 
 function expand(body: string, strict = true, extra: ts.CompilerOptions = {}): Expansion {
   const file = path.join(dir, "use.ts");
-  const text = `import { Box, Fixed } from "./box.js";\n${body}\n`;
+  const text = `import { Box, Dict, Fixed } from "./box.js";\n${body}\n`;
   fs.writeFileSync(file, text);
   const options: ts.CompilerOptions = {
     strict,
@@ -592,6 +595,7 @@ describe("a comment with a line break before an erased constructor's argument", 
     ["the user's own `as`", `${C} y as number`, 1],
     ["the user's own `as` in parentheses", `${C} (y as number)`, 1],
     ["a type assertion", `${C} <number>y`, 1],
+    ["a type assertion, with the comment after its type", `<number>${C} y`, 1],
     ["a `!`", `${C} y!`, 1],
     ["another constructor", `${C} Box(y).value`, 1],
     ["a // comment", `// checked\n y`, 1],
@@ -1052,6 +1056,76 @@ const m: number | undefined = g({ kind: "a", n: 1 }).value.n;
 const k: number = new Store({ kind: "a", n: 1 }).f().value.n;`,
     ],
     [
+      "a type literal the user wrote, with a query nothing narrows",
+      `${EXTEND}const DEFAULTS = { retries: 3 };
+export const a = Box({ defaults: DEFAULTS, port: extend(80).clamp(1, 99) } as {
+  readonly defaults: typeof DEFAULTS;
+  port: number;
+});
+export const b = Box({ 1: DEFAULTS, port: extend(80).clamp(1, 99) } as {
+  1: typeof DEFAULTS;
+  port: number;
+});`,
+      `// @ts-expect-error read-only
+a.value.defaults = { retries: 1 };
+// @ts-expect-error not a string
+const s: string = b.value[1];
+const n: number = a.value.defaults.retries + b.value[1].retries;`,
+    ],
+    [
+      "a type literal the user wrote, with a query a test narrows",
+      `${EXTEND}type State = { kind: "a"; n: number } | { kind: "b"; e: string };
+export function f(s: State) {
+  if (s.kind !== "a") throw new Error("no");
+  return Box({ was: s, 1: s, n: extend(s.n).clamp(0, 3) } as {
+    readonly was: typeof s;
+    1?: typeof s;
+    readonly m?: typeof s.n;
+    n: number;
+  });
+}`,
+      `const v = f({ kind: "a", n: 1 }).value;
+const n: number = v.was.n + (v[1]?.n ?? 0) + (v.m ?? 0) + v.n;
+// @ts-expect-error read-only
+v.was = { kind: "a", n: 2 };`,
+    ],
+    [
+      "what is read from a match: switch scrutinee",
+      `import "@typesugar/std/syntax/match";
+type Order = { status: "open" | "shut"; lines: { qty: number }[]; at?: Date };
+type Line = { kind: "x"; n?: number } | { kind: "y"; s?: string };
+export function before(o: Order) {
+  const b = Box(o.lines.map((l) => l.qty));
+  match: switch (o.status) { case "open": break; default: break; }
+  return b;
+}
+export function after(o: Order) {
+  match: switch (o.status) { case "open": break; default: break; }
+  return Box({ q: o.lines.map((l) => l.qty), all: { ...o, x: 1 } });
+}
+export function sibling({ status, lines }: Order) {
+  match: switch (status) { case "open": break; default: break; }
+  return Box(lines.map((l) => l.qty));
+}
+export function inside(o: { line: Line; xs: number[] }) {
+  match: switch (o.line) {
+    case { kind: "x" }: return Box(o.xs.map((x) => \`\${x}\`));
+    default: throw new Error("no");
+  }
+}
+export function both(l: Line) {
+  match: switch (l) {
+    case { kind: "x" }: return Box(l);
+    default: return Box(l);
+  }
+}`,
+      `const o = { status: "open" as const, lines: [] };
+const q: number[] = [before(o).value, after(o).value.q, sibling(o).value].flat();
+const x: number = after(o).value.all.x;
+const s: string[] = inside({ line: { kind: "x" }, xs: [] }).value;
+const l: "x" | "y" = both({ kind: "y" }).value.kind;`,
+    ],
+    [
       "the user's own `as` around a macro that expands to a conditional",
       `${MATCH}export const f = (n: number) =>
   Box(match(n).case(1).then("low").else("high") as "low" | "high");`,
@@ -1102,8 +1176,21 @@ function w(a: Actor, name: string): Box<{ a: Actor }> {
     default: return Box({ a, name });
   }
 }
+// The type arguments aren't the argument's own type.
+function m(a: Actor): Dict<number, Actor> | null {
+  match: switch (a) {
+    case { kind: "user" }: return Dict(new Map([[1, a]]));
+    default: return null;
+  }
+}
+function e(xs: Actor[]): Box<Actor> {
+  match: switch (xs[0]) {
+    case { kind: "user" }: return Box(xs[0]);
+    default: return Box(xs[1]);
+  }
+}
 const u: Actor = { kind: "user", name: "n" };
-export const r = [f(u), g(u), h(Box(u)), d("x"), w(u, "p")];`;
+export const r = [f(u), g(u), h(Box(u)), d("x"), w(u, "p"), m({ kind: "bot", id: 1 }), e([u])];`;
     const { code, expanded } = expand(body);
     expect(expanded, code).toEqual([]);
     const user = { kind: "user", name: "n" };
@@ -1113,6 +1200,8 @@ export const r = [f(u), g(u), h(Box(u)), d("x"), w(u, "p")];`;
       user,
       null,
       { a: user, name: "n" },
+      null,
+      user,
     ]);
   });
 

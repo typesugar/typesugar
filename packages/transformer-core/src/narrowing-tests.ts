@@ -20,6 +20,8 @@ interface Tests {
    * `u.id`, which the source's checker may not know.
    */
   readonly compared: ReadonlyMap<ts.Symbol, readonly Comparison[]>;
+  /** For each variable (or property of `this`), the pattern matches that read it. */
+  readonly matched: ReadonlyMap<ts.Symbol, readonly ts.SwitchStatement[]>;
   /**
    * The paths (`u.address`) that TypeScript narrows for `u.address.city` as a
    * value, and not in `typeof u.address.city`: those tested through a `?.`
@@ -30,12 +32,8 @@ interface Tests {
 }
 
 interface Comparison {
-  /**
-   * What the name is compared with or assigned. `"pattern"` in a `match:`
-   * block, where `case { kind: "user" }:` is an object to the source's
-   * checker, and a test of `kind` once expanded.
-   */
-  readonly to: ts.Expression | "pattern";
+  /** What the name is compared with or assigned. */
+  readonly to: ts.Expression;
   /** The test or assignment, which narrows only in its own function. */
   readonly at: ts.Node;
 }
@@ -46,10 +44,25 @@ const testsOf = new WeakMap<ts.TypeChecker, WeakMap<ts.Node, Tests>>();
 export function comparedWith(
   checker: ts.TypeChecker,
   e: ts.Identifier | ts.PropertyAccessExpression
-): readonly (ts.Expression | "pattern")[] {
+): readonly ts.Expression[] {
   const root = symbolOfRoot(checker, e);
   const all = (root && testsAround(checker, e).compared.get(root)) || [];
   return all.filter((c) => encloses(functionOf(c.at), e)).map((c) => c.to);
+}
+
+/**
+ * The `match: switch (x) { case { kind: "user" }: … }` blocks in the function
+ * around `e` whose `x` reads `e` (`cur`, `this.cur`) or a property of it. To
+ * the source's checker such a case is a comparison with an object, and once
+ * expanded a test of `kind`.
+ */
+export function matchesOn(
+  checker: ts.TypeChecker,
+  e: ts.Identifier | ts.PropertyAccessExpression
+): readonly ts.SwitchStatement[] {
+  const root = symbolOfRoot(checker, e);
+  const all = (root && testsAround(checker, e).matched.get(root)) || [];
+  return all.filter((n) => encloses(functionOf(n), e));
 }
 
 /** The function `n` is in; the source file at top level. */
@@ -104,8 +117,9 @@ function regionOf(n: ts.Node): ts.Node {
 
 function collect(checker: ts.TypeChecker, region: ts.Node): Tests {
   const compared = new Map<ts.Symbol, Comparison[]>();
+  const matched = new Map<ts.Symbol, ts.SwitchStatement[]>();
   const valueOnly = new Map<string, ts.CallExpression[]>();
-  const compare = (e: ts.Expression, to: Comparison["to"], at: ts.Node): void => {
+  const compare = (e: ts.Expression, to: ts.Expression, at: ts.Node): void => {
     const root = symbolOfRoot(checker, e);
     if (!root) return;
     const all = compared.get(root);
@@ -178,7 +192,8 @@ function collect(checker: ts.TypeChecker, region: ts.Node): Tests {
     } else if (ts.isForOfStatement(n) && !ts.isVariableDeclarationList(n.initializer)) {
       for (const target of targetsOf(n.initializer)) assign(target, n.expression, n);
     } else if (ts.isSwitchStatement(n) && isPatternMatch(n)) {
-      compare(n.expression, "pattern", n);
+      const root = symbolOfRoot(checker, n.expression);
+      if (root) matched.set(root, [...(matched.get(root) ?? []), n]);
     } else if (ts.isSwitchStatement(n)) {
       for (const c of n.caseBlock.clauses) {
         if (!ts.isCaseClause(c)) continue;
@@ -235,17 +250,30 @@ function collect(checker: ts.TypeChecker, region: ts.Node): Tests {
   for (const names of destructured) {
     const all = names.flatMap((name) => compared.get(name) ?? []);
     if (all.length > 0) for (const name of names) compared.set(name, all);
+    const matches = names.flatMap((name) => matched.get(name) ?? []);
+    if (matches.length > 0) for (const name of names) matched.set(name, matches);
   }
-  return { compared, valueOnly };
+  return { compared, matched, valueOnly };
 }
 
 /**
- * `match: switch (x) { … }`. By the label, which is syntax: where another
+ * `match: switch (x) { case { … }: }`. A case that is a literal or a constant
+ * is a comparison like any other. By the label, which is syntax: where another
  * `match:` label than the macro's is on a `switch`, its types are only written
  * more carefully than they need to be.
  */
 function isPatternMatch(n: ts.SwitchStatement): boolean {
-  return ts.isLabeledStatement(n.parent) && n.parent.label.text === "match";
+  if (!ts.isLabeledStatement(n.parent) || n.parent.label.text !== "match") return false;
+  const isConstant = (e: ts.Expression): boolean =>
+    ts.isParenthesizedExpression(e)
+      ? isConstant(e.expression)
+      : ts.isLiteralExpression(e) ||
+        ts.isPrefixUnaryExpression(e) ||
+        pathOf(e) !== undefined ||
+        e.kind === ts.SyntaxKind.NullKeyword ||
+        e.kind === ts.SyntaxKind.TrueKeyword ||
+        e.kind === ts.SyntaxKind.FalseKeyword;
+  return n.caseBlock.clauses.some((c) => ts.isCaseClause(c) && !isConstant(c.expression));
 }
 
 /** `has` in `const has = u.nick !== null && ok`. */

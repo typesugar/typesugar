@@ -567,7 +567,9 @@ function startsWithLineBreak(e: ts.Expression): boolean {
       ts.isCallExpression(n) ||
       ts.isAsExpression(n) ||
       ts.isSatisfiesExpression(n) ||
-      ts.isNonNullExpression(n)
+      ts.isNonNullExpression(n) ||
+      // Not its first part, but its type isn't printed.
+      ts.isTypeAssertionExpression(n)
     ) {
       n = n.expression;
     } else n = undefined;

@@ -78,6 +78,7 @@ import {
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import {
   dependsOnContext,
+  isMistyped,
   isTypedAsWritten,
   mayDependOnContext,
   takesParameterTypes,
@@ -2497,7 +2498,14 @@ function constructedFromExpansion(
       return undefined;
     }
     const index = argumentOfResult(ctx.typeChecker, node)?.index;
-    if (index === undefined || index >= declared.typeArguments.length) return undefined;
+    if (index === undefined || index >= declared.typeArguments.length) {
+      // `Dict<K, V>(m: Map<K, V>)`: no argument to take from the expansion.
+      if (!isMistyped(ctx, argument)) return undefined;
+      const any = declared.typeArguments.map(() =>
+        ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
+      );
+      return { declared: withArguments(ctx.factory, declared, any) };
+    }
     const wanted = wantedArgument(ctx, node, beyond);
     const value = typeNodeOfExpanded(ctx, visited, argument, node, wanted);
     const args = declared.typeArguments.map((a, i) => (i === index ? value : a));
