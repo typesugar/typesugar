@@ -89,7 +89,10 @@ export function createLoaderCompiler(options: LoaderCompilerOptions = {}): Loade
             cacheDir: false,
             transformerConfig: { warnMissingGuard: true },
           })
-        : new TransformationPipeline(NO_TSCONFIG_OPTIONS, [fileName], { cacheDir: false });
+        : new TransformationPipeline(NO_TSCONFIG_OPTIONS, [fileName], {
+            cacheDir: false,
+            transformerConfig: { warnMissingGuard: true },
+          });
       pipelines.set(tsconfig, pipeline);
       log(`using ${tsconfig || "default compiler options (no tsconfig.json)"}`);
     }

@@ -83,20 +83,62 @@ function isModuleSyntax(stmt: ts.Statement): boolean {
  * count: what they publish is already transformed.
  */
 export function isCoveredByRequiredGuard(sourceFile: ts.SourceFile, program: ts.Program): boolean {
-  const start = program.getSourceFile(sourceFile.fileName) ?? sourceFile;
-  const seen = new Set<ts.SourceFile>([start]);
-  // A Set is iterated in insertion order, additions included.
-  for (const file of seen) {
-    if (file.statements.some(isRequiredGuardImport)) return true;
-    for (const loaded of loadedSourceFiles(file, program)) seen.add(loaded);
-  }
-  return false;
+  if (sourceFile.statements.some(isRequiredGuardImport)) return true;
+  const file = program.getSourceFile(sourceFile.fileName);
+  return file !== undefined && coveredFiles(program).has(file);
 }
 
-/** The project source files `file` loads when it runs. */
-function loadedSourceFiles(file: ts.SourceFile, program: ts.Program): ts.SourceFile[] {
-  const checker = program.getTypeChecker();
-  const verbatim = !!program.getCompilerOptions().verbatimModuleSyntax;
+/** Per program, its covered files (a program's files and imports never change). */
+const coveredByProgram = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
+
+/**
+ * The guarded files of `program` and every file that loads one, found by
+ * walking the import graph backwards from the guarded files, once.
+ */
+function coveredFiles(program: ts.Program): ReadonlySet<ts.SourceFile> {
+  const cached = coveredByProgram.get(program);
+  if (cached) return cached;
+  const isProjectSource = (file: ts.SourceFile): boolean =>
+    !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file);
+  const files = program.getSourceFiles().filter(isProjectSource);
+  const covered = new Set(files.filter((f) => f.statements.some(isRequiredGuardImport)));
+  if (covered.size > 0) {
+    const checker = program.getTypeChecker();
+    const verbatim = !!program.getCompilerOptions().verbatimModuleSyntax;
+    const loadedBy = new Map<ts.SourceFile, ts.SourceFile[]>();
+    for (const file of files) {
+      for (const specifier of loadedSpecifiers(file, verbatim)) {
+        // The program's own node, so the checker can be asked about it.
+        const target = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
+        if (!target || !isProjectSource(target)) continue;
+        const importers = loadedBy.get(target);
+        if (importers) importers.push(file);
+        else loadedBy.set(target, [file]);
+      }
+    }
+    // A Set is iterated in insertion order, additions included.
+    for (const file of covered) {
+      for (const importer of loadedBy.get(file) ?? []) covered.add(importer);
+    }
+  }
+  coveredByProgram.set(program, covered);
+  return covered;
+}
+
+/**
+ * Per file, its loaded specifiers: programs share unchanged files, so a watch
+ * rebuild scans only the edited ones. One cache per `verbatimModuleSyntax`.
+ */
+const specifiersByFile = {
+  verbatim: new WeakMap<ts.SourceFile, ts.Expression[]>(),
+  elided: new WeakMap<ts.SourceFile, ts.Expression[]>(),
+};
+
+/** The module specifiers `file` loads when it runs, types-only ones left out. */
+function loadedSpecifiers(file: ts.SourceFile, verbatim: boolean): ts.Expression[] {
+  const cache = verbatim ? specifiersByFile.verbatim : specifiersByFile.elided;
+  const cached = cache.get(file);
+  if (cached) return cached;
   let valueNames: Set<string> | undefined;
   /** An import used only in types is dropped from the JavaScript. */
   const isUsed = (name: ts.Identifier): boolean => {
@@ -104,33 +146,48 @@ function loadedSourceFiles(file: ts.SourceFile, program: ts.Program): ts.SourceF
     valueNames ??= collectValueReferences(file.statements);
     return valueNames.has(name.text);
   };
-  const files: ts.SourceFile[] = [];
+  const specifiers: ts.Expression[] = [];
   for (const stmt of file.statements) {
-    let specifier: ts.Expression | undefined;
     if (ts.isImportDeclaration(stmt)) {
-      if (isLoadedImport(stmt.importClause, isUsed)) specifier = stmt.moduleSpecifier;
-    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
-      specifier = stmt.moduleSpecifier;
-    }
-    if (!specifier) continue;
-    // The program's own node, so the checker can be asked about it.
-    const target = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
-    if (target && !target.isDeclarationFile && !program.isSourceFileFromExternalLibrary(target)) {
-      files.push(target);
+      if (isLoadedImport(stmt.importClause, verbatim, isUsed))
+        specifiers.push(stmt.moduleSpecifier);
+    } else if (ts.isImportEqualsDeclaration(stmt)) {
+      // `import l = require("./leaf")`
+      if (
+        !stmt.isTypeOnly &&
+        ts.isExternalModuleReference(stmt.moduleReference) &&
+        (isUsed(stmt.name) || !!ts.getModifiers(stmt)?.length)
+      ) {
+        specifiers.push(stmt.moduleReference.expression);
+      }
+    } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier) {
+      if (isLoadedExport(stmt, verbatim)) specifiers.push(stmt.moduleSpecifier);
     }
   }
-  return files;
+  cache.set(file, specifiers);
+  return specifiers;
 }
 
 function isLoadedImport(
   clause: ts.ImportClause | undefined,
+  verbatim: boolean,
   isUsed: (name: ts.Identifier) => boolean
 ): boolean {
   if (!clause) return true;
   if (clause.isTypeOnly) return false;
+  // `import { type T } from "m"` is kept as `import {} from "m"`.
+  if (verbatim) return true;
   if (clause.name && isUsed(clause.name)) return true;
   const bindings = clause.namedBindings;
   if (!bindings) return false;
   if (ts.isNamespaceImport(bindings)) return isUsed(bindings.name);
   return bindings.elements.some((el) => !el.isTypeOnly && isUsed(el.name));
+}
+
+function isLoadedExport(stmt: ts.ExportDeclaration, verbatim: boolean): boolean {
+  if (stmt.isTypeOnly) return false;
+  const clause = stmt.exportClause;
+  if (verbatim || !clause || ts.isNamespaceExport(clause)) return true;
+  // `export { type T } from "m"` is dropped from the JavaScript.
+  return clause.elements.some((el) => !el.isTypeOnly);
 }

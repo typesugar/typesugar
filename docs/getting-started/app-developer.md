@@ -108,10 +108,13 @@ import { comptime } from "typesugar";
 
 The transformer removes the import. If a file is ever built without the transformer, the
 import stays, and since `typesugar/required` has types but no JavaScript, the bundler or
-Node stops there and names the file. A plain `tsc` still passes.
+Node stops there and names the file. A plain `tsc` still passes. A bundler that leaves `typesugar` external (tsup does, for
+a package in `dependencies`) doesn't resolve the import, so there the failure comes when the
+output is loaded.
 
 You only need it at the leaves of your import graph: a file that loads another guarded file
-of your project already fails with it. The build and the editor warn
+of your project already fails with it. The build warns, and so does the editor for the macros
+it expands (not `comptime`, which it leaves alone by default),
 ([TS9705](../errors/TS9705.md)) about a file that uses typesugar and isn't covered. Without
 the umbrella package, import `@typesugar/core/required` (with `@typesugar/core` installed).
 

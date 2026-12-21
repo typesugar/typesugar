@@ -4,7 +4,7 @@
  * typesugar and is not covered by one.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
@@ -13,6 +13,7 @@ import { fileURLToPath } from "url";
 import { config } from "@typesugar/core";
 import "@typesugar/macros";
 import { TransformationPipeline } from "../src/pipeline.js";
+import tsPatchTransformer from "../src/index.js";
 import { transformCode } from "@typesugar/transformer-core";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,7 @@ afterEach(() => {
 /** Transform `main.ts` of a project; `warn` is the hosts' setting. */
 function transform(
   files: Record<string, string>,
-  { warn = true, options = {} as ts.CompilerOptions } = {}
+  { warn = true, options = {} as ts.CompilerOptions, cache = undefined as string | undefined } = {}
 ) {
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
   const pipeline = new TransformationPipeline(
@@ -45,9 +46,10 @@ function transform(
       ...options,
     },
     Object.keys(files).map((f) => path.join(dir, f)),
-    { cacheDir: false, transformerConfig: { warnMissingGuard: warn } }
+    { cacheDir: false, diskCache: cache, transformerConfig: { warnMissingGuard: warn } }
   );
   const result = pipeline.transform(path.join(dir, "main.ts"));
+  pipeline.cleanup();
   return { code: result.code, warnings: result.diagnostics.filter((d) => d.code === 9705) };
 }
 
@@ -154,6 +156,60 @@ describe("TS9705", () => {
     };
     expect(transform(files).warnings).toHaveLength(1);
     expect(transform(files, { options: { verbatimModuleSyntax: true } }).warnings).toEqual([]);
+  });
+
+  it("counts import-require, and not a re-export of types only", () => {
+    const leaf = { "leaf.ts": `${GUARD}export const leaf = 1;\nexport type L = 1;\n` };
+    const required = `import l = require("./leaf");\nconsole.log(l.leaf);\n${USES}`;
+    expect(
+      transform(
+        { ...leaf, "main.ts": required },
+        {
+          options: {
+            module: ts.ModuleKind.CommonJS,
+            moduleResolution: ts.ModuleResolutionKind.Node10,
+          },
+        }
+      ).warnings
+    ).toEqual([]);
+    const types = `export { type L } from "./leaf";\n${USES}`;
+    expect(transform({ ...leaf, "main.ts": types }).warnings).toHaveLength(1);
+  });
+
+  it("is not replayed from the disk cache once fixed or turned off", () => {
+    const cache = path.join(dir, "cache");
+    const mid = {
+      "mid.ts": `export { leaf } from "./leaf";\n`,
+      "main.ts": `import "./mid";\n${USES}`,
+    };
+    const bare = { "leaf.ts": `export const leaf = 1;\n`, ...mid };
+    const guarded = { "leaf.ts": `${GUARD}export const leaf = 1;\n`, ...mid };
+    expect(transform(bare, { cache }).warnings).toHaveLength(1);
+    expect(transform(guarded, { cache }).warnings).toEqual([]);
+    config.set({ requiredGuard: "off" });
+    fs.rmSync(cache, { recursive: true, force: true });
+    expect(transform(bare, { cache }).warnings).toEqual([]);
+    config.reset();
+    expect(transform(bare, { cache }).warnings).toHaveLength(1);
+  });
+
+  it("is printed, not reported to tsc, under ts-patch", () => {
+    const main = path.join(dir, "main.ts");
+    fs.writeFileSync(main, USES);
+    const program = ts.createProgram([main], {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      skipLibCheck: true,
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reported: ts.Diagnostic[] = [];
+    const extras = { ts, addDiagnostic: (d: ts.Diagnostic) => void reported.push(d) };
+    const factory = tsPatchTransformer(program, { cacheDir: false }, extras as never);
+    ts.transform(program.getSourceFile(main)!, [factory]);
+    expect(reported.filter((d) => d.code === 9705)).toEqual([]);
+    expect(warn.mock.calls.flat().join("\n")).toContain("TS9705");
+    warn.mockRestore();
   });
 
   it("follows an import cycle and still warns when nothing in it is guarded", () => {

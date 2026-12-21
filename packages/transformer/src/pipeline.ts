@@ -505,10 +505,22 @@ export function macroTransformerFactory(
         !isCoveredByRequiredGuard(sourceFile, program)
       ) {
         const warning = missingGuardWarning(sourceFile);
-        (
-          context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
-        ).addDiagnostic?.(warning);
-        reportDiagnostic(warning);
+        if (tsPatchExtras) {
+          // tsc exits non-zero on any diagnostic, warnings included, and this
+          // one is about builds that don't expand macros: print it instead.
+          console.warn(
+            ts.formatDiagnostic(warning, {
+              getCanonicalFileName: (f) => f,
+              getCurrentDirectory: () => program.getCurrentDirectory(),
+              getNewLine: () => "\n",
+            })
+          );
+        } else {
+          (
+            context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
+          ).addDiagnostic?.(warning);
+          reportDiagnostic(warning);
+        }
       }
 
       // Report diagnostics through the TS diagnostic pipeline
@@ -1269,6 +1281,16 @@ export class TransformationPipeline {
           compilerOptions,
           cfgConfig: this.transformerConfig.cfgConfig,
           kind: "expanded-ts",
+          // Entries carry their diagnostics, TS9705 among them.
+          extra: {
+            missingGuard:
+              !!this.transformerConfig.warnMissingGuard &&
+              (options.config
+                ? typesugarConfig.runWith(options.config, () =>
+                    typesugarConfig.get("requiredGuard")
+                  )
+                : typesugarConfig.get("requiredGuard")) !== "off",
+          },
         }),
       });
       if (this.verbose) {
@@ -2343,8 +2365,11 @@ export class TransformationPipeline {
       dependencyHashes,
     });
 
-    // Write to disk cache if enabled and this is a fresh transform
-    if (writeToDisk && this.diskCache) {
+    // Write to disk cache if enabled and this is a fresh transform. Not a
+    // result with TS9705: a guard added to a file it loads only indirectly,
+    // which an entry's dependencies don't list, makes the warning stale.
+    const missingGuard = result.diagnostics.some((d) => d.code === TS9705.code);
+    if (writeToDisk && this.diskCache && !missingGuard) {
       const depHashRecord: Record<string, string> = {};
       for (const [dep, hash] of dependencyHashes) {
         depHashRecord[dep] = hash;
