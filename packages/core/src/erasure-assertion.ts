@@ -294,13 +294,57 @@ export function readsThroughErasure(e: ts.Expression): boolean {
  * those: an error on the assertion would be reported at that declaration.
  */
 function unplaced(type: ts.TypeNode): ts.TypeNode {
-  return cloneNodeDeep(type);
+  return cloneTypeNode(type);
+}
+
+/**
+ * The type queries (`typeof s`) that mean something else in a declaration
+ * file. There `s` has its declared type, and here the one a test around the
+ * query narrows it to. By node: only the pass that writes a type reads it.
+ */
+const narrowableQueries = sharedAcrossBuilds(
+  "narrowableQueries@1",
+  () => new WeakSet<ts.TypeQueryNode>()
+);
+
+/** Mark `query` as one of a name that the user's program declares, not a macro. */
+export function markNarrowableQuery(query: ts.TypeQueryNode): ts.TypeQueryNode {
+  narrowableQueries.add(query);
+  return query;
+}
+
+/** Does `type` hold a query marked by {@link markNarrowableQuery}? */
+export function hasNarrowableQuery(type: ts.Node): boolean {
+  if (ts.isTypeQueryNode(type) && narrowableQueries.has(type)) return true;
+  return ts.forEachChild(type, hasNarrowableQuery) === true;
+}
+
+/** {@link cloneNodeDeep} that keeps the marks of {@link markNarrowableQuery}. */
+export function cloneTypeNode(type: ts.TypeNode): ts.TypeNode {
+  const clone = cloneNodeDeep(type);
+  if (!hasNarrowableQuery(type)) return clone;
+  const queriesIn = (n: ts.Node, found: ts.TypeQueryNode[] = []): ts.TypeQueryNode[] => {
+    if (ts.isTypeQueryNode(n)) found.push(n);
+    ts.forEachChild(n, (c) => void queriesIn(c, found));
+    return found;
+  };
+  const copies = queriesIn(clone);
+  queriesIn(type).forEach((query, i) => {
+    if (narrowableQueries.has(query)) narrowableQueries.add(copies[i]);
+  });
+  return clone;
 }
 
 /**
  * `((erased satisfies U) as unknown as T)`, or `(erased as unknown as T)`
  * without `U`. The JavaScript is `erased`, in the parentheses `operandOf`
  * gives it, if any.
+ *
+ * TypeScript copies the type of an assertion that is all a function returns,
+ * or a variable's whole initializer, into the declaration file as it is
+ * written. Where it holds a `typeof s` that means something else there, the
+ * assertion is `((erased as unknown as T) satisfies unknown)`, which it
+ * doesn't copy: it writes out the type.
  */
 export function assertErased(
   factory: ts.NodeFactory,
@@ -314,15 +358,13 @@ export function assertErased(
   const checked = underlying
     ? factory.createParenthesizedExpression(factory.createSatisfiesExpression(operand, underlying))
     : operand;
-  const out = factory.createParenthesizedExpression(
-    factory.createAsExpression(
-      factory.createAsExpression(
-        checked,
-        factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)
-      ),
-      declared
-    )
+  const unknown = (): ts.TypeNode => factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword);
+  const assertion = factory.createParenthesizedExpression(
+    factory.createAsExpression(factory.createAsExpression(checked, unknown()), declared)
   );
+  const out = hasNarrowableQuery(declared)
+    ? factory.createParenthesizedExpression(factory.createSatisfiesExpression(assertion, unknown()))
+    : assertion;
   erasureAssertions.set(out, { value: erased, declared, underlying });
   return out;
 }

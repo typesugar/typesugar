@@ -26,6 +26,7 @@ import {
   assertErased,
   assertNarrowed,
   assertedType,
+  cloneTypeNode,
   checkedAgainst,
   cloneNodeDeep,
   declaredTypeNodeAt,
@@ -418,7 +419,7 @@ function typeFromExpansion(
   const declared = isTypedFromExpansion(receiver) ? assertedType(receiver) : undefined;
   if (declared) {
     return f.createIndexedAccessTypeNode(
-      cloneNodeDeep(declared),
+      cloneTypeNode(declared),
       f.createLiteralTypeNode(f.createStringLiteral(node.name.text))
     );
   }

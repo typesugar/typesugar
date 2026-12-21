@@ -608,6 +608,12 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        the call and its context, the contextual type of the whole macro expression.
      - A type that only B's checker can tell is written `any`, never guessed: a guess is a false
        error on valid code, in `build` as well as in `check` (see the limitation below).
+     - A `typeof s` in such a type keeps what a test narrowed `s` to, in the `.d.ts` too.
+       TypeScript copies an object type's member, or an assertion that is all a function returns,
+       into the declaration file as written, where `typeof s` means `s` as declared. So a member
+       whose type reads a name of the user's is written `Record<"s", typeof s>`, and an assertion
+       that holds such a type is `((x as unknown as T) satisfies unknown)`: TypeScript writes both
+       out in full.
      - An accessor on a macro-bound name that shadows an `@opaque` variable is erased with no
        assertion (`price?.value` is left, and reported as TS9227), so the check compares what the code really reads: in
        `match(line).case({ price }).then(price.value)`, with a `price: Box<number>` outside and a
@@ -682,7 +688,9 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        function's result that depends on a class field whose initializer has a rewritten operator
        (`get(tax, "rate")`), which the source check misreads too. Also a variable declared
        outside a `match: switch` whose arm assigns or pushes a pattern name to it that shadows an
-       outer one, read after the switch. So is a destructuring
+       outer one, read after the switch; and a `match: switch` on a property, `match: switch (o.s)`,
+       whose arm puts `o.s` in a `Box` (the expansion copies the scrutinee to a variable, so the
+       test narrows that and not `o.s`). So is a destructuring
        assignment after a test, `({ user } = b.value)`. A component read from a `Box` in a tag,
        `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
@@ -707,13 +715,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        - a literal whose context past the macro can't be followed, behind an ordinary call or a
          spread, where the code around the macro wants a literal somewhere;
        - a call whose type argument only that context gives (`yield: Box(new Set())`);
-       - two object literals with different properties (`c ? { id } : { id, note }`);
-       - in a function with no written return type, a parameter (or a name its pattern binds) or
-         an outer variable that B may narrow (a `match: switch` scrutinee in `Box({ w, s })`): a
-         declaration file would keep `typeof s` in the inferred return type, where it means `s` as
-         declared;
-       - a `this` property inside an object literal (`Box({ sel: this.sel })`): there,
-         `typeof this.sel` would name the object type's own `this`.
+       - two object literals with different properties (`c ? { id } : { id, note }`).
 
        An assignment counts only where it can narrow, as TypeScript's assignment narrowing: where
        the name is declared a union, `unknown`, `any` or a type parameter. A `balance: Rational`

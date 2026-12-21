@@ -18,6 +18,9 @@ import {
   type MacroContextImpl,
   type MacroDefinition,
   assertedType,
+  cloneTypeNode,
+  hasNarrowableQuery,
+  markNarrowableQuery,
   cloneNodeDeep,
   declaredTypeNodeAt,
   isSyntheticNode,
@@ -541,8 +544,8 @@ interface Site {
   readonly narrowed: ReadonlySet<string>;
   /** Operators around it: each can write its operands' types more than once. */
   readonly operators: number;
-  /** In an object type, where `typeof this.x` isn't the class's `this`. */
-  readonly inObjectType?: boolean;
+  /** The source's name in `{ s }`, whose value is a generated `s` here. */
+  readonly shorthand?: ts.Identifier;
 }
 
 const NONE: ReadonlySet<string> = new Set();
@@ -576,10 +579,10 @@ export function typeNodeOfExpanded(
   location: ts.Node,
   wanted: Wanted
 ): ts.TypeNode {
-  return (
+  const type =
     typeNodeAt(ctx, e, source, { location, wanted, narrowed: NONE, operators: 0 }) ??
-    typeInSource(ctx, source, wanted)
-  );
+    typeInSource(ctx, source, wanted);
+  return withoutQueriesInMembers(ctx, type, location);
 }
 
 type Method = ts.MethodDeclaration | ts.AccessorDeclaration;
@@ -718,7 +721,7 @@ function typeNodeAt(
   };
 
   const declared = assertedType(e);
-  if (declared) return cloneNodeDeep(declared);
+  if (declared) return cloneTypeNode(declared);
   if (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e)) {
     return recur(e.expression, source);
   }
@@ -750,16 +753,16 @@ function typeNodeAt(
       if (type) return declaredTypeNodeAt(erasureSite(ctx), type, source);
     }
   }
+  const named = [source, e, site.shorthand].find((n) => n && isProgramNode(n));
   const isPredicate = (call: ts.CallExpression): boolean => {
     const signature = isProgramNode(call) && checker.getResolvedSignature(call);
     if (!signature || !signature.declaration) return true;
     return checker.getTypePredicateOfSignature(signature) !== undefined;
   };
   if (isWiderInTypeof(ctx.typeChecker, withoutNonNull(e), location, isPredicate)) return any();
-  if (site.inObjectType && readsThis(withoutNonNull(e))) return any();
   if (ts.isNonNullExpression(e)) {
     const inner = entityNameOf(f, withoutParentheses(e.expression));
-    return inner && utility("NonNullable", f.createTypeQueryNode(inner));
+    return inner && utility("NonNullable", queryOf(ctx, inner, named));
   }
   if (ts.isAwaitExpression(e)) {
     const inner = recur(
@@ -784,8 +787,7 @@ function typeNodeAt(
   if (name) {
     // `typeof k` is `"a"` for a `const k = "a"`, which is inferred as `string`.
     const isWidened = source && isProgramNode(source) && isLiteral(ctx, source);
-    if (isWidened || (source && isNarrowedForDeclarationFile(ctx, source))) return any();
-    return f.createTypeQueryNode(name);
+    return isWidened ? any() : queryOf(ctx, name, named);
   }
   if (ts.isTemplateExpression(e)) {
     // `a${string}`, where that is wanted.
@@ -1059,40 +1061,70 @@ function genericOf(
 }
 
 /**
- * Is `e` (`s`, `s.w`) read through a name the expanded program may narrow here,
- * in a function whose signature can see that name: a parameter, or one
- * declared outside it? A declaration file keeps `typeof s` in the function's inferred
- * return type, where it means `s` as declared, so what reads the result gets
- * the wider type (`onlySquare(x).value.s.w` with `s: Shape`). Its declared
- * type is right, so it can only be narrowed. Not in a function whose return
- * type is written, nor for a name a macro binds, which a signature can't see.
- * By declaration identity.
+ * `typeof name`, for the source's `e`. Marked where the user's program declares
+ * the name (or it is `this`), which a declaration file can see too: there it
+ * means the name as declared. Not for a name a macro binds, by the identity of
+ * its declaration.
  */
-function isNarrowedForDeclarationFile(ctx: MacroContextImpl, e: ts.Expression): boolean {
-  const root = isProgramNode(e) ? rootNameOf(e) : undefined;
-  if (!root) return false;
-  const checker = ctx.typeChecker;
-  const symbol = ts.isShorthandPropertyAssignment(root.parent)
-    ? checker.getShorthandAssignmentValueSymbol(root.parent)
-    : checker.getSymbolAtLocation(root);
-  const declaration = symbol?.valueDeclaration;
-  if (!symbol || !declaration || generatedScopesOf(ctx).binds(root, symbol)) return false;
-  if (!isDeclaredAsTyped(ctx, symbol)) return false;
-  let fn: ts.Node | undefined = root.parent;
-  while (fn && !ts.isFunctionLike(fn) && !ts.isSourceFile(fn)) fn = fn.parent;
-  if (!fn || ts.isSourceFile(fn) || (fn as ts.SignatureDeclaration).type) return false;
-  // `({ s }: { s: Shape })`: a name a parameter's pattern binds is one too.
-  let whole: ts.Node = declaration;
-  while (
-    ts.isBindingElement(whole) ||
-    ts.isObjectBindingPattern(whole) ||
-    ts.isArrayBindingPattern(whole)
-  ) {
-    whole = whole.parent;
+function queryOf(
+  ctx: MacroContextImpl,
+  name: ts.EntityName,
+  e: ts.Expression | undefined
+): ts.TypeQueryNode {
+  const query = ctx.factory.createTypeQueryNode(name);
+  const root = e && rootNameOf(e);
+  if (root) {
+    const symbol = ts.isShorthandPropertyAssignment(root.parent)
+      ? ctx.typeChecker.getShorthandAssignmentValueSymbol(root.parent)
+      : ctx.typeChecker.getSymbolAtLocation(root);
+    if (generatedScopesOf(ctx).binds(root, symbol)) return query;
   }
-  if (ts.isParameter(whole)) return true;
-  for (let p: ts.Node | undefined = declaration; p; p = p.parent) if (p === fn) return false;
-  return true;
+  return markNarrowableQuery(query);
+}
+
+/**
+ * `type` with no marked query (see `queryOf`) under a member of an object
+ * type: `{ w: number } & Record<"s", typeof s>` for `{ w: number; s: typeof s }`.
+ * TypeScript copies the annotation of a member into a declaration file as it is
+ * written, and writes out a type argument. In a member, `typeof this.x` would
+ * also be the object type's own `this`.
+ */
+function withoutQueriesInMembers(
+  ctx: MacroContextImpl,
+  type: ts.TypeNode,
+  location: ts.Node
+): ts.TypeNode {
+  if (!hasNarrowableQuery(type)) return type;
+  const f = ctx.factory;
+  const isStandard = (name: string): boolean =>
+    isStandardType(ctx.program, ctx.typeChecker, name, location);
+  const record = (m: ts.PropertySignature): ts.TypeNode | undefined => {
+    if (!(ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) return undefined;
+    if (!isStandard("Record") || (m.questionToken && !isStandard("Partial"))) return undefined;
+    const key = f.createLiteralTypeNode(f.createStringLiteral(m.name.text));
+    const of = f.createTypeReferenceNode("Record", [key, m.type!]);
+    return m.questionToken ? f.createTypeReferenceNode("Partial", [of]) : of;
+  };
+  const visit = (n: ts.Node): ts.Node => {
+    const inner = ts.visitEachChild(n, visit, undefined);
+    if (!ts.isTypeLiteralNode(inner)) return inner;
+    const records: ts.TypeNode[] = [];
+    const members: ts.TypeElement[] = [];
+    for (const m of inner.members) {
+      if (!ts.isPropertySignature(m) || !m.type || !hasNarrowableQuery(m.type)) {
+        members.push(m);
+        continue;
+      }
+      const of = record(m);
+      const any = f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
+      if (of) records.push(of);
+      else members.push(f.createPropertySignature(m.modifiers, m.name, m.questionToken, any));
+    }
+    if (records.length === 0) return f.createTypeLiteralNode(members);
+    if (members.length > 0) records.unshift(f.createTypeLiteralNode(members));
+    return records.length === 1 ? records[0] : f.createIntersectionTypeNode(records);
+  };
+  return visit(type) as ts.TypeNode;
 }
 
 /** `u` in `u.name`, `u!.xs[0]`, `u.f()`. */
@@ -1252,8 +1284,10 @@ function writtenType(
   // `null` is `null`, which inferring the constructor's type argument widens
   // to `any[]` and `any`.
   const shown = checker.getTypeAtLocation(e);
-  const type = isStrictNull(ctx) ? shown : checker.getWidenedType(shown);
-  if (type.flags & ts.TypeFlags.Any) {
+  const isStrict = isStrictNull(ctx);
+  const type = isStrict ? shown : checker.getWidenedType(shown);
+  const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
+  if (type.flags & (isStrict ? ts.TypeFlags.Any : ts.TypeFlags.Any | nullish)) {
     return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
   }
   const asWritten = isLiteral(ctx, e) ? wantsLiteral(ctx, wanted, likeOf(type)) : true;
@@ -1555,9 +1589,7 @@ function ofObjectLiteral(
       value = ofShorthand(ctx, p, as, recur);
     } else if (ts.isPropertyAssignment(p)) {
       const from = written && ts.isPropertyAssignment(written) ? written.initializer : undefined;
-      value =
-        recur(p.initializer, from, { wanted: as, inObjectType: true }) ??
-        typeInSource(ctx, from, as);
+      value = recur(p.initializer, from, { wanted: as }) ?? typeInSource(ctx, from, as);
     } else {
       const from = written && ts.isObjectLiteralElement(written) ? written : undefined;
       value = typeInSource(
@@ -1583,12 +1615,10 @@ function ofShorthand(
   const value =
     isProgramNode(p) && isTypedAsWritten(ctx, p)
       ? writtenType(ctx, p.name, p, wanted)
-      : isProgramNode(p) && isNarrowedForDeclarationFile(ctx, p.name)
-        ? undefined
-        : recur(ctx.factory.createIdentifier(p.name.text), undefined, {
-            wanted,
-            inObjectType: true,
-          });
+      : recur(ctx.factory.createIdentifier(p.name.text), undefined, {
+          wanted,
+          shorthand: p.name,
+        });
   return value ?? ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
 }
 
@@ -1625,13 +1655,12 @@ function spreadMembers(
     if (isHidden || (inClass && isMember)) continue;
     if (p.flags & ts.SymbolFlags.Method || p.name.startsWith("__")) return undefined;
     // `(typeof i)["tag"]`, for a field whose type differs after expansion.
-    // Not `typeof this`: in the object type it is written in, `this` is that type.
-    const name = isDeclaredAsTyped(ctx, p) || readsThis(e) ? undefined : entityNameOf(f, e);
+    const name = isDeclaredAsTyped(ctx, p) ? undefined : entityNameOf(f, e);
     const node = isDeclaredAsTyped(ctx, p)
       ? declaredTypeNodeAt(erasureSite(ctx), checker.getTypeOfSymbolAtLocation(p, e), e)
       : name &&
         f.createIndexedAccessTypeNode(
-          f.createTypeQueryNode(name),
+          queryOf(ctx, name, e),
           f.createLiteralTypeNode(f.createStringLiteral(p.name))
         );
     if (!node) return undefined;

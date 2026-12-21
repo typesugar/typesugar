@@ -36,6 +36,7 @@ import {
 
 import {
   cloneNodeDeep,
+  cloneTypeNode,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -2503,7 +2504,7 @@ function constructedFromExpansion(
     return {
       declared: withArguments(ctx.factory, declared, args),
       // `(x) => …` in it takes the type of `x` from what it is checked against.
-      context: takesParameterTypes(argument) ? cloneNodeDeep(value) : undefined,
+      context: takesParameterTypes(argument) ? cloneTypeNode(value) : undefined,
     };
   } catch (error) {
     warnUnasserted(ctx, node, "an erased constructor's argument", error);

@@ -110,6 +110,49 @@ function expand(body: string, strict = true, extra: ts.CompilerOptions = {}): Ex
   };
 }
 
+/**
+ * The declaration file of the expanded `code`, and the errors in it and in
+ * `use`, a module that imports what it exports.
+ */
+function declarationsOf(code: string, use: string): { text: string; errors: string[] } {
+  const own = path.join(dir, "published");
+  const options: ts.CompilerOptions = {
+    strict: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    types: [],
+  };
+  fs.rmSync(own, { recursive: true, force: true });
+  fs.mkdirSync(own);
+  const from = path.join(dir, "lib.ts");
+  fs.writeFileSync(from, code);
+  const emitted = ts.createProgram([from], {
+    ...options,
+    skipLibCheck: true,
+    declaration: true,
+    emitDeclarationOnly: true,
+    rootDir: dir,
+    outDir: own,
+  });
+  emitted.emit();
+  const text = fs.readFileSync(path.join(own, "lib.d.ts"), "utf8");
+  const names = [...text.matchAll(/^export (?:declare )?(?:const|let|function|class) (\w+)/gm)];
+  const consumer = path.join(own, "consumer.ts");
+  fs.writeFileSync(
+    consumer,
+    `import { ${names.map((m) => m[1]).join(", ")} } from "./lib.js";\n${use}\n`
+  );
+  const program = ts.createProgram([consumer], { ...options, noEmit: true });
+  const errors = ["lib.d.ts", "consumer.ts"].flatMap((name) => {
+    const sf = program.getSourceFile(path.join(own, name))!;
+    return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
+      (d) => `${name} TS${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`
+    );
+  });
+  return { text, errors };
+}
+
 function emit(code: string): string {
   const out = ts.transpileModule(code, {
     reportDiagnostics: true,
@@ -801,31 +844,102 @@ describe("a name the expanded program narrows", () => {
   const SHAPE = `import "@typesugar/std/syntax/match";
 type Shape = { kind: "c"; r: number } | { kind: "s"; w: number };
 `;
-  it("isn't written as typeof where a declaration file would keep it wider", () => {
-    const { code, expanded } = expand(`${SHAPE}export function onlySquare(s: Shape) {
+  // In a declaration file `typeof s` is `s` as declared, and `typeof this.x`
+  // in an object type is that type's own `this`.
+  const MATCH = `import { match } from "@typesugar/std";
+const k = 1 as number;
+const isS = (): "s" => "s";
+`;
+  const EXTEND = `import { extend } from "@typesugar/typeclass";
+import { clamp } from "@typesugar/std";
+`;
+  const published: Array<[name: string, body: string, use: string]> = [
+    [
+      "a match: switch scrutinee",
+      `${SHAPE}export function f(s: Shape) {
   match: switch (s) {
     case { kind: "s", w }: return Box({ w, s });
     case { kind: "c" }: throw new Error("no");
   }
-}`);
-    // In an inferred return type, `typeof s` would mean `Shape`.
-    expect(code).not.toContain("typeof s");
-    expect(code).toMatch(/s: any;/);
-    expect(code).toContain("typeof w");
+}
+export const g = ({ s }: { s: Shape }) => {
+  match: switch (s) {
+    case { kind: "s", w }: return Box({ w, deep: { list: [s] } });
+    case { kind: "c" }: throw new Error("no");
+  }
+};`,
+      `const n: number = f({ kind: "s", w: 1 }).value.s.w;
+const m: number = g({ s: { kind: "s", w: 1 } }).value.deep.list[0].w;`,
+    ],
+    [
+      "all that a function returns, and a method of an object",
+      `${MATCH}type Shape = { kind: "c"; r: number } | { kind: "s"; w: number };
+export const f = (s: Shape) => {
+  if (s.kind !== match(k).case(1).then(isS()).else(isS())) throw new Error("no");
+  return Box(s);
+};
+export const api = {
+  f(s: Shape) {
+    if (s.kind !== match(k).case(1).then(isS()).else(isS())) throw new Error("no");
+    return Box({ s });
+  },
+};`,
+      `const n: number = f({ kind: "s", w: 1 }).value.w + api.f({ kind: "s", w: 1 }).value.s.w;`,
+    ],
+    [
+      "a module's variable and a class's field",
+      `${MATCH}export let cur: { id: number } | undefined = { id: 1 };
+export const b = cur?.id === match(k).case(1).then(1).else(2) ? Box({ cur }) : null;
+export const c = cur?.id === match(k).case(1).then(1).else(2) ? Box({ id: cur.id }) : null;
+export class C {
+  b = cur?.id === match(k).case(1).then(1).else(2) ? Box({ cur }) : null;
+}`,
+      `const n: number = b!.value.cur.id + c!.value.id + new C().b!.value.cur.id;`,
+    ],
+    [
+      "a non-null assertion",
+      `${MATCH}type Shape = { kind: "c"; r: number } | { kind: "s"; w: number };
+export function f(s: Shape | undefined) {
+  if (s?.kind === match(k).case(1).then(isS()).else(isS())) return Box({ s: s! });
+  return null;
+}`,
+      `const n: number = f(undefined)!.value.s.w;`,
+    ],
+    [
+      "a spread of a narrowed value",
+      `${EXTEND}export class Item { tag = extend(5).clamp(0, 3); name = "x"; }
+export function f(i: Item | undefined) {
+  if (i) return Box({ ...i });
+  return null;
+}`,
+      `const n: number = f(undefined)!.value.tag; const t: string = f(undefined)!.value.name;`,
+    ],
+    [
+      "a field, of a class and of an object",
+      `import "@typesugar/std/syntax/do";
+${EXTEND}declare function getUser(): Promise<{ id: number }>;
+export class S {
+  sel: number | undefined = 1;
+  pick() {
+    return let: { u << getUser(); } yield: this.sel === u.id ? Box({ sel: this.sel }) : null;
+  }
+}
+export const counter = {
+  n: extend(5).clamp(0, 3),
+  get() { return Box(this.n); },
+  both() { return Box({ n: this.n }); },
+};`,
+      `const n = async (): Promise<number> => (await new S().pick())!.value.sel;
+const m: number = counter.get().value + counter.both().value.n;`,
+    ],
+  ];
+  it.each(published)("keeps that type in the declaration file: %s", (_name, body, use) => {
+    const { code, expanded } = expand(body);
     expect(expanded, code).toEqual([]);
-  });
-
-  it("a name a parameter's pattern binds is a parameter", () => {
-    for (const params of ["{ s }: { s: Shape }", "[s]: [Shape]"]) {
-      const { code, expanded } = expand(`${SHAPE}export const onlySquare = (${params}) => {
-  match: switch (s) {
-    case { kind: "s", w }: return Box({ w, s });
-    case { kind: "c" }: throw new Error("no");
-  }
-};`);
-      expect(code).not.toContain("typeof s");
-      expect(expanded, code).toEqual([]);
-    }
+    const { text, errors } = declarationsOf(code, use);
+    expect(errors, `${code}\n---\n${text}`).toEqual([]);
+    // And not because it is `any`.
+    expect(text).not.toMatch(/\bany\b/);
   });
 
   it("a declared type that no test or assignment can narrow keeps its name", () => {
@@ -846,32 +960,7 @@ const bad: Box<string> = deposit(balance);`);
     expect(expanded, code).toEqual(["TS2322"]);
   });
 
-  it("this in an object type is that type, so a field is never written through it", () => {
-    const { code, expanded } = expand(`import "@typesugar/std/syntax/do";
-import "@typesugar/std/syntax/numeric/ops";
-import { rational, type Rational } from "@typesugar/math";
-interface User { id: number }
-declare function getUser(): Promise<User>;
-export class S {
-  sel: number | undefined = 1;
-  total: Rational = rational(1n, 2n);
-  pick() {
-    return let: { u << getUser(); } yield: this.sel === u.id ? Box({ sel: this.sel }) : null;
-  }
-  add(x: Rational) {
-    this.total = this.total + x;
-    return Box({ total: this.total, x });
-  }
-  all() {
-    return Box({ ...this });
-  }
-}`);
-    expect(code).not.toMatch(/\{[^}]*typeof this/);
-    expect(code).toMatch(/total: Rational;\s+x: Rational;/);
-    expect(expanded, code).toEqual([]);
-  });
-
-  it("is written as typeof where the return type is written", () => {
+  it("is checked with that type", () => {
     const { code, expanded } =
       expand(`${SHAPE}export function onlySquare(s: Shape): Box<{ w: number; s: { kind: "s"; w: number } }> {
   match: switch (s) {
@@ -905,6 +994,20 @@ export const f = (k: string) => {
     );
     expect(code).not.toContain("undefined[]");
     expect(source).toEqual([]);
+    expect(expanded, code).toEqual([]);
+  });
+
+  it("a null beside a name a macro binds isn't written as null", () => {
+    const { code, expanded } = expand(
+      `import "@typesugar/std/syntax/do";
+declare function getUser(): Promise<{ id: number }>;
+export const f = () => {
+  return let: { u << getUser(); } yield: Box({ note: null, u });
+};
+export const n = async () => (await f()).value.note.length;`,
+      false
+    );
+    expect(code).toMatch(/note: any;/);
     expect(expanded, code).toEqual([]);
   });
 });
