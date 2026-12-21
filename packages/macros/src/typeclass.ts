@@ -1220,9 +1220,15 @@ function libTypeName(
  * transform pass — so it is live same-pass state (written and read in visit
  * order within one pass) and a re-transform of the same file starts clean.
  */
-const implCompanionsEmitted = new WeakMap<MacroContext, Map<string, string>>();
+const implCompanionsEmitted = new WeakMap<MacroContext, Map<string, EmittedCompanion>>();
 
-function getOrCreateCompanionSet(ctx: MacroContext): Map<string, string> {
+interface EmittedCompanion {
+  readonly varName: string;
+  /** The instance's typeclass; none on macro output, which has no positions to resolve at. */
+  readonly tc: TypeclassRef | undefined;
+}
+
+function getOrCreateCompanionSet(ctx: MacroContext): Map<string, EmittedCompanion> {
   let m = implCompanionsEmitted.get(ctx);
   if (!m) {
     m = new Map();
@@ -1487,13 +1493,15 @@ export const implAttribute = defineAttributeMacro({
 
     // The typeclass the tag names, by declaration (PEP-060 item 13). A name
     // that is no type here makes no instance (warned by implTypeclassAt), so
-    // no companion either. The companion is keyed by the typeclass's own
-    // name, not the tag's spelling: `@impl import("./tc.js").Range<Span>`
-    // gives `Span.Range`. A synthetic target (macro output) can't be asked of
-    // the checker; its tag's last name segment is used as written.
+    // no companion either. The companion takes the tag's last name segment, as
+    // `@derive` does: `@impl import("./tc.js").Range<Span>` gives
+    // `Span.Range`, and `AddB` imported as `Add as AddB` gives `V.AddB`, beside
+    // another module's `V.Add`. A synthetic target (macro output) can't be
+    // asked of the checker.
+    const companionName = tcName.slice(tcName.lastIndexOf(".") + 1);
     let tcRef: TypeclassRef | undefined;
     if (isSyntheticNode(target)) {
-      tcName = tcName.slice(tcName.lastIndexOf(".") + 1);
+      tcName = companionName;
     } else {
       tcRef = implTypeclassAt(ctx, tcName, target);
       if (!tcRef) return target;
@@ -1641,7 +1649,8 @@ export const implAttribute = defineAttributeMacro({
     if (!primitives.includes(typeName) && !hasTopLevelComma(typeName)) {
       const host = findCompanionHost(ctx.sourceFile, typeName);
       const emitted = getOrCreateCompanionSet(ctx);
-      const key = `${typeName}.${tcName}`;
+      const key = `${typeName}.${companionName}`;
+      const earlier = emitted.get(key);
       const hostAfterImpl =
         host !== undefined &&
         typeof host !== "string" &&
@@ -1662,15 +1671,18 @@ export const implAttribute = defineAttributeMacro({
             `The instance '${varName}' is still resolvable by summon/implicits/operators; ` +
             `reference it directly instead of '${key}'.`
         );
-      } else if (emitted.has(key)) {
+      } else if (earlier) {
         ctx.reportWarning(
           target,
-          `@impl ${tcName}<${typeName}>: '${key}' is already provided by '${emitted.get(key)}' ` +
-            `in this file; no second companion generated for '${varName}'. Two instances of ` +
-            `${tcName}<${typeName}> in one scope are ambiguous.`
+          `@impl ${tcName}<${typeName}>: '${key}' is already provided by '${earlier.varName}' ` +
+            `in this file; no second companion generated for '${varName}'. ` +
+            (earlier.tc && tcRef && !sameTypeclassRef(earlier.tc, tcRef)
+              ? `They are instances of different typeclasses both written '${companionName}': ` +
+                `import one under another name to give it its own companion.`
+              : `Two instances of ${tcName}<${typeName}> in one scope are ambiguous.`)
         );
       } else {
-        emitted.set(key, varName);
+        emitted.set(key, { varName, tc: tcRef });
         // namespace Type { export const TC = varName; }
         // No `as TC<Type>` assertion: the companion takes the instance's own
         // (declared or inferred) type. The assertion added nothing and didn't
@@ -1687,7 +1699,7 @@ export const implAttribute = defineAttributeMacro({
           factory.createVariableDeclarationList(
             [
               factory.createVariableDeclaration(
-                tcName,
+                companionName,
                 undefined,
                 undefined,
                 factory.createIdentifier(varName)
