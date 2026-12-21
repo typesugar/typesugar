@@ -16,6 +16,7 @@ import * as path from "path";
 import * as ts from "typescript";
 import { checkExpandedProgram } from "@typesugar/transformer-core";
 import { transformCode } from "../src/pipeline.js";
+import macroTransformerFactory from "../src/index.js";
 
 const repoRoot = path.resolve(__dirname, "..", "..", "..");
 let dir: string;
@@ -162,10 +163,43 @@ function emit(code: string): string {
   return out.outputText;
 }
 
+/**
+ * The JavaScript that the default `build` writes: TypeScript's emit of the
+ * expanded tree, whose nodes still have the source's positions and comments.
+ */
+function build(body: string): string {
+  const file = path.join(dir, "built.ts");
+  fs.writeFileSync(file, `import { Box, Fixed } from "./box.js";\n${body}\n`);
+  const program = ts.createProgram([file], {
+    strict: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS,
+    skipLibCheck: true,
+    types: [],
+    outDir: dir,
+  });
+  let js = "";
+  program.emit(
+    program.getSourceFile(file),
+    (name, text) => void (name.endsWith(".js") && (js = text)),
+    undefined,
+    false,
+    { before: [macroTransformerFactory(program, { verbose: false })] }
+  );
+  return js;
+}
+
 /** `r` of the emitted JavaScript, with `make` as every constructor. */
 async function run(code: string, make: (a: unknown) => unknown): Promise<unknown> {
   const exports: { r?: unknown } = {};
   new Function("exports", "require", emit(code))(exports, () => ({ Box: make, Fixed: make }));
+  return exports.r;
+}
+
+/** `r` of what {@link build} gives; a constructor that is left throws. */
+function runBuilt(js: string): unknown {
+  const exports: { r?: unknown } = {};
+  new Function("exports", "require", js)(exports, () => ({}));
   return exports.r;
 }
 
@@ -544,6 +578,65 @@ export const r = [f(2, "x", [1]), accessor.value];`;
  * pattern binds, an extension's result, an operator's. Each `bad` is an error;
  * nothing else is. (Comprehensions: check-corpus/cases/opaque-macro-types.ts.)
  */
+// The line break in the comment would end the `return`, once the call's
+// parentheses are gone, and the assertion's with them.
+describe("a comment with a line break before an erased constructor's argument", () => {
+  const C = "/* checked above,\n so it is set */";
+  it.each([
+    ["a name", `${C} y`, 1],
+    ["a property", `${C} o.q`, 1],
+    ["a call", `${C} o.f(y)`, 1],
+    ["a sum", `${C} y + 1`, 2],
+    ["a conditional", `${C} y > 1 ? 2 : 3`, 3],
+    ["parentheses", `${C} (y)`, 1],
+    ["the user's own `as`", `${C} y as number`, 1],
+    ["the user's own `as` in parentheses", `${C} (y as number)`, 1],
+    ["a type assertion", `${C} <number>y`, 1],
+    ["a `!`", `${C} y!`, 1],
+    ["another constructor", `${C} Box(y).value`, 1],
+    ["a // comment", `// checked\n y`, 1],
+    ["a comment on a line of its own", `\n${C}\n y`, 1],
+  ])("%s", (_name, argument, value) => {
+    const js = build(`type O = { q: number; f(n: number): number };
+const f = (y: number, o: O) => { return Box(${argument}); };
+const read = (y: number, o: O) => { return Box(${argument}).value; };
+const add = (y: number, o: O) => { return Box(${argument}).value + 1; };
+const fail = (y: number, o: O) => { throw Box(${argument}).value; };
+function* give(y: number, o: O) { yield Box(${argument}).value; }
+const o: O = { q: 1, f: (n) => n };
+const caught = () => { try { fail(1, o); } catch (e) { return e; } };
+export const r = [f(1, o), read(1, o), add(1, o), caught(), give(1, o).next().value];`);
+    expect(runBuilt(js), js).toEqual([value, value, value + 1, value, value]);
+  });
+});
+
+describe("the user's own assertion around what needs parentheses", () => {
+  it.each([
+    [
+      "a macro that expands to a conditional",
+      `import { match } from "@typesugar/std";
+const n = 1 as number;
+export const r = Box(match(n).case(1).then("low").else("high") as "low" | "high").value;`,
+      "low",
+    ],
+    ["a negative, before **", `const x = 3;\nexport const r = Box(<number>-x).value ** 2;`, 9],
+    ["a negative, after -", `const x = 3;\nexport const r = -Box(-x as number).value;`, 3],
+    [
+      "`in`, in a for loop's initializer",
+      `const o = { k: 1 };
+export let r = 0;
+for (let i = Box("k" in o as boolean).value ? 1 : 0; i < 3; i++) r += i;`,
+      3,
+    ],
+  ])("%s", async (_name, body, value) => {
+    const { code, expanded } = expand(body);
+    expect(expanded, code).toEqual([]);
+    expect(await run(code, (a) => a), code).toEqual(value);
+    const js = build(body);
+    expect(runBuilt(js), js).toEqual(value);
+  });
+});
+
 describe("a type only the expanded code has", () => {
   const OPS = `import "@typesugar/std/syntax/numeric/ops";
 import { rational, type Rational } from "@typesugar/math";
@@ -932,6 +1025,38 @@ export const counter = {
       `const n = async (): Promise<number> => (await new S().pick())!.value.sel;
 const m: number = counter.get().value + counter.both().value.n;`,
     ],
+    [
+      "the user's own `as typeof s`",
+      `${EXTEND}type State = { kind: "a"; n: number } | { kind: "b"; e: string };
+export function f(s: State) {
+  if (s.kind !== "a") throw new Error("no");
+  return Box({ ...s, n: extend(s.n).clamp(0, 3) } as typeof s);
+}
+export function g(s: State) {
+  if (s.kind !== "a") throw new Error("no");
+  return Box(<Partial<typeof s>>{ n: extend(s.n).clamp(0, 3) });
+}
+export function v(s: State) {
+  if (s.kind !== "a") throw new Error("no");
+  return Box({ next: { ...s, n: extend(s.n).clamp(0, 3) } as typeof s }).value;
+}
+export class Store {
+  constructor(public st: State) {}
+  f() {
+    if (this.st.kind !== "a") throw new Error("no");
+    return Box({ ...this.st, n: extend(this.st.n).clamp(0, 3) } as typeof this.st);
+  }
+}`,
+      `const n: number = f({ kind: "a", n: 1 }).value.n + v({ kind: "a", n: 1 }).next.n;
+const m: number | undefined = g({ kind: "a", n: 1 }).value.n;
+const k: number = new Store({ kind: "a", n: 1 }).f().value.n;`,
+    ],
+    [
+      "the user's own `as` around a macro that expands to a conditional",
+      `${MATCH}export const f = (n: number) =>
+  Box(match(n).case(1).then("low").else("high") as "low" | "high");`,
+      `const level: "low" | "high" = f(1).value;`,
+    ],
   ];
   it.each(published)("keeps that type in the declaration file: %s", (_name, body, use) => {
     const { code, expanded } = expand(body);
@@ -940,6 +1065,55 @@ const m: number = counter.get().value + counter.both().value.n;`,
     expect(errors, `${code}\n---\n${text}`).toEqual([]);
     // And not because it is `any`.
     expect(text).not.toMatch(/\bany\b/);
+  });
+
+  // To the source's checker `case { kind: "user" }:` compares `a` with an
+  // object, which leaves `never` or the other member of the union.
+  it("a match: switch whose patterns bind nothing", async () => {
+    const body = `import "@typesugar/std/syntax/match";
+type Actor = { kind: "bot"; id: number } | { kind: "user"; name: string };
+function f(a: Actor): Box<Actor> | null {
+  match: switch (a) {
+    case { kind: "user" }: return Box(a);
+    default: return null;
+  }
+}
+function g(a: Actor): Box<{ who: Actor }> {
+  match: switch (a) {
+    case { kind: "user" }: return Box({ who: a });
+    case { kind: "bot" }: return Box({ who: a });
+  }
+}
+function h(b: Box<Actor>): Box<Actor> {
+  match: switch (b.value) {
+    case { kind: "user" }: return Box(b.value);
+    default: return Box(b.value);
+  }
+}
+function d(x: Date | string): Box<Date | string> | null {
+  match: switch (x) {
+    case Date(_t): return Box(x);
+    default: return null;
+  }
+}
+function w(a: Actor, name: string): Box<{ a: Actor }> {
+  match: switch (a) {
+    case { kind: "user", name }: return Box({ a, name });
+    default: return Box({ a, name });
+  }
+}
+const u: Actor = { kind: "user", name: "n" };
+export const r = [f(u), g(u), h(Box(u)), d("x"), w(u, "p")];`;
+    const { code, expanded } = expand(body);
+    expect(expanded, code).toEqual([]);
+    const user = { kind: "user", name: "n" };
+    expect(await run(code, (a) => a), code).toEqual([
+      user,
+      { who: user },
+      user,
+      null,
+      { a: user, name: "n" },
+    ]);
   });
 
   it("a declared type that no test or assignment can narrow keeps its name", () => {

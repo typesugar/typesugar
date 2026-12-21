@@ -606,6 +606,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        and widens elsewhere, as TypeScript's inference does (`literal-context.ts`). Two things say
        what is wanted: the argument type A inferred for the call, and, where a macro stands between
        the call and its context, the contextual type of the whole macro expression.
+     - After `match: switch (a)`, the type of `a` is written `typeof a`, never as A narrows it: to A,
+       `case { kind: "user" }:` compares `a` with an object, which leaves `never`.
      - A type that only B's checker can tell is written `any`, never guessed: a guess is a false
        error on valid code, in `build` as well as in `check` (see the limitation below).
      - A `typeof s` in such a type keeps what a test narrowed `s` to, in the `.d.ts` too.
@@ -622,7 +624,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        `b.value.user`) gets the narrowed type.
      - A constructor read at once keeps its argument's check: `Box<string>(1).value` is an error.
      - `Box(~1).value ** 2` and `Box(await p).value ** 2` keep the parentheses JavaScript needs. A
-       comment with a line break inside `return (…)` no longer turns it into `return;`.
+       comment with a line break inside `return (…)`, or before the argument in `return Some(…)`,
+       doesn't turn it into `return;`.
+       The value inside a user's own assertion gets them too: `match(n)… as Level` is
+       `(n === 1 ? "low" : "high") as Level` in a constructor's argument.
        `Box(...a)` is left as the call it is. An exported `Box(class {})` keeps its `Box` type in
        the `.d.ts`.
 
@@ -690,9 +695,18 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        outside a `match: switch` whose arm assigns or pushes a pattern name to it that shadows an
        outer one, read after the switch; and a `match: switch` on a property, `match: switch (o.s)`,
        whose arm puts `o.s` in a `Box` (the expansion copies the scrutinee to a variable, so the
-       test narrows that and not `o.s`). So is a destructuring
+       test narrows that and not `o.s`); and `this.sel` read in a comprehension's `yield:` after a
+       test outside the comprehension (it is a callback once expanded). So is a destructuring
        assignment after a test, `({ user } = b.value)`. A component read from a `Box` in a tag,
        `<o.Comp.value />`, is TS2604: a tag name can't carry an assertion.
+     - The source check, which `check` and `build` still use by default, narrows by a
+       `match: switch` pattern as by an object, so code that reads the matched value itself is
+       rejected, on main as well:
+       `match: switch (a) { case { kind: "user" }: return a.name; … }` is TS2339 on `never`.
+       Binding the property (`case { kind: "user", name }:`) is accepted. The expanded check
+       accepts both, except where the value is read through an accessor
+       (`match: switch (b.value) { case { kind: "user" }: return b.value.name; … }`). It goes with
+       the source check (W6).
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
        has no type for it. The expanded check reports it (TS9227).
      - A constructor's argument is checked as far as its type can be written from its parts, when it

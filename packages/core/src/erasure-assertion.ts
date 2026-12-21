@@ -459,30 +459,53 @@ function parenthesizeValue(
     return value && reassert(factory, assertion, value);
   }
   if (ts.isParenthesizedExpression(e)) {
-    let content = e.expression;
-    while (ts.isParenthesizedExpression(content) && !erasureAssertions.has(content)) {
-      content = content.expression;
+    if (!wrapsAssertion(e)) {
+      return needs(e, erased) ? factory.createParenthesizedExpression(e) : undefined;
     }
-    if (!isAssertionNode(content) && !erasureAssertions.has(content)) return undefined;
     const inner = parenthesizeValue(factory, e.expression, needs, erased);
-    return inner && factory.updateParenthesizedExpression(e, inner);
+    return inner && withoutLeadingComment(factory.updateParenthesizedExpression(e, inner));
   }
-  if (ts.isAsExpression(e)) {
+  if (isAssertionNode(e)) {
     const inner = parenthesizeValue(factory, e.expression, needs, erased);
-    return inner && factory.updateAsExpression(e, inner, e.type);
-  }
-  if (ts.isSatisfiesExpression(e)) {
-    const inner = parenthesizeValue(factory, e.expression, needs, erased);
-    return inner && factory.updateSatisfiesExpression(e, inner, e.type);
-  }
-  if (ts.isNonNullExpression(e)) {
-    const inner = parenthesizeValue(factory, e.expression, needs, erased);
-    return inner && factory.updateNonNullExpression(e, inner);
+    if (!inner) return undefined;
+    return withoutLeadingComment(
+      ts.isAsExpression(e)
+        ? factory.updateAsExpression(e, inner, e.type)
+        : ts.isSatisfiesExpression(e)
+          ? factory.updateSatisfiesExpression(e, inner, e.type)
+          : ts.isNonNullExpression(e)
+            ? factory.updateNonNullExpression(e, inner)
+            : factory.updateTypeAssertion(e, e.type, inner)
+    );
   }
   return needs(e, erased) ? factory.createParenthesizedExpression(e) : undefined;
 }
 
-function isAssertionNode(e: ts.Expression): boolean {
+/** `(x as T)`, `((x!))`: parentheses that TypeScript's emit drops with the assertion. */
+function wrapsAssertion(e: ts.ParenthesizedExpression): boolean {
+  let content = e.expression;
+  while (ts.isParenthesizedExpression(content) && !erasureAssertions.has(content)) {
+    content = content.expression;
+  }
+  return isAssertionNode(content) || erasureAssertions.has(content);
+}
+
+/**
+ * `e` starting at its first token. The comment before `x as T` is before `x`
+ * too, and is printed once, with the outer of the two: outside the
+ * parentheses `x` was given. TypeScript's emit takes it from the range of the
+ * `as` it removes, so a comment range isn't enough.
+ */
+function withoutLeadingComment<T extends ts.Expression>(e: T): T {
+  const parsed = ts.getParseTreeNode(e);
+  const source = parsed?.getSourceFile();
+  if (!parsed || !source || parsed.pos !== e.pos) return e;
+  return ts.setTextRange(e, { pos: parsed.getStart(source), end: e.end });
+}
+
+function isAssertionNode(
+  e: ts.Expression
+): e is ts.AsExpression | ts.SatisfiesExpression | ts.NonNullExpression | ts.TypeAssertion {
   return (
     ts.isAsExpression(e) ||
     ts.isSatisfiesExpression(e) ||
@@ -505,7 +528,51 @@ function operandOf(factory: ts.NodeFactory, e: ts.Expression): ts.Expression {
   if (bindsLooserThanAs(e) || endsWithComment(e) || usesIn(e) || isModifierName(e)) {
     return factory.createParenthesizedExpression(e);
   }
-  return parenthesizeValue(factory, e, isSigned) ?? e;
+  // The user's own assertion in `Box(match(n)… as Level)`, once `match` is a
+  // `? :`, is of its last branch only. So the value inside it is looked at.
+  const leads = startsWithLineBreak(e);
+  const needs = (v: ts.Expression): boolean =>
+    leads || isSigned(v) || bindsLooserThanAs(v) || usesIn(v);
+  return parenthesizeValue(factory, e, needs) ?? e;
+}
+
+/**
+ * Is there a comment before `e`, and a line break between them or in it:
+ * `return Some(/* why … *\/ row.id)`? With the call and the assertion's own
+ * parentheses gone, the line break would end the `return`, `throw` or `yield`.
+ */
+function startsWithLineBreak(e: ts.Expression): boolean {
+  let n: ts.Expression | undefined = e;
+  while (n) {
+    const parsed = ts.getParseTreeNode(n);
+    if (parsed && !isSyntheticNode(parsed)) {
+      const source = parsed.getSourceFile();
+      if (source) {
+        const start = parsed.getStart(source);
+        const before = source.text.slice(parsed.pos, start);
+        const comment = start - before.trimStart().length;
+        const lineOf = (at: number): number => source.getLineAndCharacterOfPosition(at).line;
+        if (lineOf(comment) < lineOf(start)) return true;
+      }
+    }
+    // The first part, where nothing opens `n` before it.
+    if (ts.isParenthesizedExpression(n)) n = wrapsAssertion(n) ? n.expression : undefined;
+    else if (ts.isBinaryExpression(n)) n = n.left;
+    else if (ts.isConditionalExpression(n)) n = n.condition;
+    else if (ts.isPostfixUnaryExpression(n)) n = n.operand;
+    else if (ts.isTaggedTemplateExpression(n)) n = n.tag;
+    else if (
+      ts.isPropertyAccessExpression(n) ||
+      ts.isElementAccessExpression(n) ||
+      ts.isCallExpression(n) ||
+      ts.isAsExpression(n) ||
+      ts.isSatisfiesExpression(n) ||
+      ts.isNonNullExpression(n)
+    ) {
+      n = n.expression;
+    } else n = undefined;
+  }
+  return false;
 }
 
 /**

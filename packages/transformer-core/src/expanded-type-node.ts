@@ -140,7 +140,7 @@ function isComparedWithUnknown(
   e: ts.Identifier | ts.PropertyAccessExpression
 ): boolean {
   return comparedWith(ctx.typeChecker, e).some(
-    (e) => !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e))
+    (e) => e === "pattern" || !generatedScopesOf(ctx).at(e, () => isTypedAsWritten(ctx, e))
   );
 }
 
@@ -725,8 +725,9 @@ function typeNodeAt(
   if (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e)) {
     return recur(e.expression, source);
   }
-  if (ts.isAsExpression(e))
-    return ts.isConstTypeReference(e.type) ? undefined : cloneNodeDeep(e.type);
+  if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) {
+    return ts.isConstTypeReference(e.type) ? undefined : withMarkedQueries(ctx, e.type);
+  }
   for (const written of [source, e]) {
     if (!written || !isProgramNode(written)) continue;
     const depends = dependsOnContext(ctx, written, wanted);
@@ -1080,6 +1081,25 @@ function queryOf(
     if (generatedScopesOf(ctx).binds(root, symbol)) return query;
   }
   return markNarrowableQuery(query);
+}
+
+/**
+ * A copy of a type the source has (`{ ...s, n } as typeof s`), its queries
+ * marked as `queryOf` marks those it makes.
+ */
+function withMarkedQueries(ctx: MacroContextImpl, type: ts.TypeNode): ts.TypeNode {
+  const visit = (n: ts.Node): ts.Node => {
+    if (!ts.isTypeQueryNode(n)) return ts.visitEachChild(n, visit, undefined);
+    let root: ts.Node = n.exprName;
+    while (ts.isQualifiedName(root)) root = root.left;
+    const isBound =
+      ts.isIdentifier(root) &&
+      isProgramNode(root) &&
+      generatedScopesOf(ctx).binds(root, ctx.typeChecker.getSymbolAtLocation(root));
+    const query = cloneNodeDeep(n);
+    return isBound ? query : markNarrowableQuery(query);
+  };
+  return cloneTypeNode(ts.visitNode(type, visit) as ts.TypeNode);
 }
 
 /**
