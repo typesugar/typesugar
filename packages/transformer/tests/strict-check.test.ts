@@ -119,7 +119,10 @@ export const bad: string = 1;
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-strict-cli-"));
       try {
         fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-        fs.writeFileSync(path.join(dir, "package.json"), `{"type":"module"}`);
+        fs.writeFileSync(
+          path.join(dir, "package.json"),
+          `{"type":"module","typesugar":{"requiredGuard":"off"}}`
+        );
         fs.writeFileSync(
           path.join(dir, "tsconfig.json"),
           JSON.stringify({

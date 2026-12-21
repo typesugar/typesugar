@@ -552,6 +552,10 @@ export function createExampleFile(cwd: string): void {
  * Run \`typesugar build\` or your bundler to see macro expansion.
  */
 
+// Fails the build if this file is ever compiled without the typesugar transformer,
+// which removes the import.
+import "typesugar/required";
+
 import { comptime, derive, Eq, Clone, Debug, Json } from "typesugar";
 
 // Method syntax (.equals(), .clone(), ...) is opt-in per file (PEP-052):

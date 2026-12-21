@@ -38,6 +38,12 @@ here` on a `@derive`d interface). `typesugar check` filters those.
    `equals`/`clone` methods, schema objects). Regenerate it by running the
    build; hand-written copies drift and shadow the real thing.
 
+6. **Keep `import "typesugar/required";`, and add it as the first import of a
+   new file that uses typesugar**, unless the file loads another guarded file
+   of the project. The transformer removes it; an error that it can't be
+   resolved means the transformer didn't run on that file, so fix the build,
+   never the import. The build warns (TS9705) where it is missing.
+
 ### Macro forms you will see
 
 Every attribute macro has **two spellings**. Prefer **JSDoc** — it is portable

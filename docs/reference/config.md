@@ -54,17 +54,18 @@ write anything until the file loads.
 
 ### `TypesugarConfig` keys
 
-| Key                              | Type                                   | Default  | Description                                                                                        |
-| -------------------------------- | -------------------------------------- | -------- | -------------------------------------------------------------------------------------------------- |
-| `debug`                          | boolean                                | `false`  | Debug mode                                                                                         |
-| `contracts.mode`                 | `"full"` \| `"assertions"` \| `"none"` | `"full"` | `full`: all checks; `assertions`: class invariants only; `none`: all contract checks stripped      |
-| `contracts.proveAtCompileTime`   | boolean                                | `false`  | Try to prove conditions at compile time and drop the runtime checks that are proven (experimental) |
-| `contracts.strip.preconditions`  | boolean                                | `false`  | Strip `requires` checks                                                                            |
-| `contracts.strip.postconditions` | boolean                                | `false`  | Strip `ensures` checks                                                                             |
-| `contracts.strip.invariants`     | boolean                                | `false`  | Strip `@invariant` checks                                                                          |
-| `features`                       | `Record<string, boolean>`              | `{}`     | Feature flags, readable from config conditions (e.g. `"features.experimental"`)                    |
-| `security.allowedMacroPackages`  | string[]                               | `[]`     | Non-`@typesugar/*` packages allowed to load macros (names, or `"@scope/*"`). See below             |
-| any other key                    | unknown                                | —        | Custom values, readable with `config.get("your.key")` from `@typesugar/core`                       |
+| Key                              | Type                                   | Default  | Description                                                                                                 |
+| -------------------------------- | -------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
+| `debug`                          | boolean                                | `false`  | Debug mode                                                                                                  |
+| `contracts.mode`                 | `"full"` \| `"assertions"` \| `"none"` | `"full"` | `full`: all checks; `assertions`: class invariants only; `none`: all contract checks stripped               |
+| `contracts.proveAtCompileTime`   | boolean                                | `false`  | Try to prove conditions at compile time and drop the runtime checks that are proven (experimental)          |
+| `contracts.strip.preconditions`  | boolean                                | `false`  | Strip `requires` checks                                                                                     |
+| `contracts.strip.postconditions` | boolean                                | `false`  | Strip `ensures` checks                                                                                      |
+| `contracts.strip.invariants`     | boolean                                | `false`  | Strip `@invariant` checks                                                                                   |
+| `features`                       | `Record<string, boolean>`              | `{}`     | Feature flags, readable from config conditions (e.g. `"features.experimental"`)                             |
+| `security.allowedMacroPackages`  | string[]                               | `[]`     | Non-`@typesugar/*` packages allowed to load macros (names, or `"@scope/*"`). See below                      |
+| `requiredGuard`                  | `"warn"` \| `"off"`                    | `"warn"` | Warn ([TS9705](../errors/TS9705.md)) about a file that uses typesugar with no `import "typesugar/required"` |
+| any other key                    | unknown                                | —        | Custom values, readable with `config.get("your.key")` from `@typesugar/core`                                |
 
 `TypesugarConfig` also declares a `resolution` block (`mode`, `fileOverrides`,
 `prelude`, `trace`); the 1.0 macros don't read it, since instance resolution is

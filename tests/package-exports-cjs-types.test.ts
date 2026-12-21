@@ -49,6 +49,18 @@ describe("package.json exports: require condition uses CJS declarations", () => 
     for (const [subpath, entry] of Object.entries<any>(pkg.json.exports)) {
       if (!entry || typeof entry !== "object" || !("require" in entry)) continue;
       const req = entry.require;
+      // The `import "typesugar/required"` guard has types and, on purpose, no
+      // JavaScript: a build that skips the transformer must not resolve it.
+      if (subpath === "./required") {
+        expect(entry).toEqual({
+          import: { types: "./required.d.ts" },
+          require: { types: "./required.d.cts" },
+        });
+        for (const f of [entry.import.types, req.types]) {
+          if (!fs.existsSync(path.join(pkg.dir, f))) problems.push(`${subpath}: missing ${f}`);
+        }
+        continue;
+      }
       if (
         typeof req !== "object" ||
         typeof req.types !== "string" ||

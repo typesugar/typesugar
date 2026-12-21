@@ -14,6 +14,7 @@
  */
 
 // === Core imports ===
+import "typesugar/required";
 import { comptime, staticAssert, pipe } from "typesugar";
 import { derive, Eq, Clone, Debug, Json } from "@typesugar/derive";
 import "@typesugar/std/syntax/eq/ops";

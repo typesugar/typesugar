@@ -1,6 +1,7 @@
 //! Ranges & Iteration
 //! Scala/Kotlin-style ranges with functional operations
 
+import "typesugar/required";
 import { to, until, toArray, size, contains, map, filter, reduce, forEach } from "@typesugar/std";
 import { staticAssert } from "typesugar";
 

@@ -96,6 +96,25 @@ details of each. If you need a plain `tsc` to expand macros,
 [ts-patch](./environments/tsc.md#alternative-a-ts-patched-tsc) is an alternative to
 `typesugar build`.
 
+### Step 4: Guard your files
+
+A file that uses macros is still valid TypeScript, so a build or script that skips the
+transformer compiles it and it goes wrong at run time. Make that fail instead:
+
+```typescript
+import "typesugar/required"; // first import of the file
+import { comptime } from "typesugar";
+```
+
+The transformer removes the import. If a file is ever built without the transformer, the
+import stays, and since `typesugar/required` has types but no JavaScript, the bundler or
+Node stops there and names the file. A plain `tsc` still passes.
+
+You only need it at the leaves of your import graph: a file that loads another guarded file
+of your project already fails with it. The build and the editor warn
+([TS9705](../errors/TS9705.md)) about a file that uses typesugar and isn't covered. Without
+the umbrella package, import `@typesugar/core/required` (with `@typesugar/core` installed).
+
 ## Your First Macros
 
 ### Compile-Time Evaluation

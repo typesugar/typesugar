@@ -15,6 +15,8 @@
  * - Operator overloading via @op JSDoc tags
  */
 
+import "@typesugar/core/required";
+
 // ============================================================================
 // Eq — Haskell Eq, Rust PartialEq/Eq, Scala CanEqual
 // Types supporting equality comparison.

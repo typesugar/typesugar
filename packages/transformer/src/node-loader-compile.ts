@@ -85,7 +85,10 @@ export function createLoaderCompiler(options: LoaderCompilerOptions = {}): Loade
       // directory the process happens to run in. A loader process is short
       // lived and never reaches the save point anyway.
       pipeline = tsconfig
-        ? createPipeline(tsconfig, { cacheDir: false })
+        ? createPipeline(tsconfig, {
+            cacheDir: false,
+            transformerConfig: { warnMissingGuard: true },
+          })
         : new TransformationPipeline(NO_TSCONFIG_OPTIONS, [fileName], { cacheDir: false });
       pipelines.set(tsconfig, pipeline);
       log(`using ${tsconfig || "default compiler options (no tsconfig.json)"}`);

@@ -1,6 +1,7 @@
 //! cfg() — Dead Code Elimination
 //! Conditional compilation: debug code vanishes in production
 
+import "typesugar/required";
 import { cfg, comptime, staticAssert } from "typesugar";
 
 // cfg(condition, ifTrue, ifFalse) evaluates at COMPILE TIME.

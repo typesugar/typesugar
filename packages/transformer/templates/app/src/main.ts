@@ -4,6 +4,9 @@
  * This template demonstrates common typesugar features for applications.
  */
 
+// Fails the build if this file is ever compiled without the typesugar transformer,
+// which removes the import.
+import "typesugar/required";
 import { comptime, derive, Eq, Clone, Debug, Json } from "typesugar";
 import { sql } from "@typesugar/sql";
 
