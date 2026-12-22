@@ -189,14 +189,23 @@ function findBundlerConfig(cwd: string, bundler: string): string | undefined {
     .find((file) => fs.existsSync(path.join(cwd, file)));
 }
 
-/** Does a bundler config in `cwd` load the typesugar plugin? */
-export function bundlerConfigUsesTypesugar(cwd: string): boolean {
-  return Object.keys(CONFIG_FILES).some((bundler) => {
-    const file = findBundlerConfig(cwd, bundler);
-    if (file === undefined) return false;
-    const text = fs.readFileSync(path.join(cwd, file), "utf-8");
-    return importsTypesugarPlugin(parseConfigFile(file, text));
-  });
+/** The config files in `cwd` that can load the plugin, tsup's and Vitest's too. */
+export function findBuildConfigs(cwd: string): string[] {
+  const extensions = ["ts", "mts", "cts", "js", "mjs", "cjs"];
+  return [
+    ...Object.keys(CONFIG_FILES).map((bundler) => findBundlerConfig(cwd, bundler)),
+    ...["tsup.config", "vitest.config"].map((name) =>
+      extensions
+        .map((extension) => `${name}.${extension}`)
+        .find((file) => fs.existsSync(path.join(cwd, file)))
+    ),
+  ].filter((file) => file !== undefined);
+}
+
+/** Does `file`, a build config or script in `cwd`, load the typesugar plugin? */
+export function loadsTypesugarPlugin(cwd: string, file: string): boolean {
+  const text = fs.readFileSync(path.join(cwd, file), "utf-8");
+  return importsTypesugarPlugin(parseConfigFile(file, text));
 }
 
 export function detectStack(cwd: string): DetectedStack {
@@ -496,11 +505,22 @@ function importsTypesugarPlugin(sourceFile: ts.SourceFile): boolean {
       node.text
     );
   const visit = (node: ts.Node): boolean => {
-    if (ts.isImportDeclaration(node)) return isPlugin(node.moduleSpecifier);
+    if (ts.isImportDeclaration(node)) {
+      return !isTypeOnlyImport(node.importClause) && isPlugin(node.moduleSpecifier);
+    }
+    if (ts.isExternalModuleReference(node)) return isPlugin(node.expression);
     if (ts.isCallExpression(node) && isPlugin(node.arguments[0])) return true;
     return ts.forEachChild(node, visit) ?? false;
   };
   return visit(sourceFile);
+}
+
+function isTypeOnlyImport(clause: ts.ImportClause | undefined): boolean {
+  if (!clause) return false;
+  if (clause.isTypeOnly) return true;
+  const names = clause.namedBindings;
+  if (clause.name || !names || !ts.isNamedImports(names)) return false;
+  return names.elements.length > 0 && names.elements.every((element) => element.isTypeOnly);
 }
 
 /**
@@ -602,6 +622,8 @@ function bindsName(sourceFile: ts.SourceFile, name: string): boolean {
       ts.isBindingElement(node) ||
       ts.isParameter(node) ||
       ts.isFunctionDeclaration(node) ||
+      ts.isClassDeclaration(node) ||
+      ts.isImportEqualsDeclaration(node) ||
       ts.isImportClause(node) ||
       ts.isImportSpecifier(node) ||
       ts.isNamespaceImport(node)) &&

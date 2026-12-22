@@ -161,8 +161,12 @@ export default defineConfig({
     );
   });
 
-  it("leaves a config that already has something named typesugar to the user", () => {
-    const input = `import typesugar from "./my-plugin";\nexport default { plugins: [typesugar] };\n`;
+  it.each([
+    `import typesugar from "./my-plugin";`,
+    `import typesugar = require("./my-plugin");`,
+    `class typesugar {}`,
+  ])("leaves a config that already has something named typesugar to the user: %s", (first) => {
+    const input = `${first}\nexport default { plugins: [typesugar] };\n`;
     expect(injectPluginIntoConfig(input, "vite")).toBeUndefined();
   });
 
@@ -264,10 +268,22 @@ describe("patchBundlerConfig", () => {
     `import { unplugin as typesugar } from "unplugin-typesugar";\nexport default { plugins: [typesugar.vite()] };\n`,
     `import ts from "unplugin-typesugar/rolldown";\nexport default { plugins: [ts()] };\n`,
     `import ts from "typesugar/vite";\nexport default { plugins: [ts()] };\n`,
+    `import ts = require("unplugin-typesugar/vite");\nexport = { plugins: [ts.default()] };\n`,
   ])("recognises the plugin from another entry: %s", (original) => {
     fs.writeFileSync(path.join(tmpDir, "vite.config.ts"), original);
     expect(patchBundlerConfig(tmpDir, "vite", "vite.config.ts").alreadyConfigured).toBe(true);
     expect(fs.readFileSync(path.join(tmpDir, "vite.config.ts"), "utf-8")).toBe(original);
+  });
+
+  it.each([
+    `import type { TypesugarPluginOptions } from "unplugin-typesugar";`,
+    `import { type TypesugarPluginOptions } from "unplugin-typesugar";`,
+  ])("a type is not the plugin: %s", (first) => {
+    fs.writeFileSync(
+      path.join(tmpDir, "vite.config.ts"),
+      `${first}\nexport default { plugins: [] };\n`
+    );
+    expect(patchBundlerConfig(tmpDir, "vite", "vite.config.ts").patched).toBe(true);
   });
 
   it("still creates a fresh config when none exists", () => {

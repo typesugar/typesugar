@@ -164,14 +164,44 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     expect(checkUnplugin(tmpDir).status).toBe("pass");
   });
 
-  it("warns about a bundler that doesn't use the plugin, even when npm installed it", () => {
+  it.each([
+    ["installed", {}],
+    ["declared", { "unplugin-typesugar": "^1.0.0" }],
+  ])("warns about a bundler that doesn't use the plugin, though it is %s", (_, plugin) => {
     write({
-      "package.json": { dependencies: { typesugar: "^1.0.0" }, devDependencies: { vite: "^6" } },
+      "package.json": {
+        dependencies: { typesugar: "^1.0.0" },
+        devDependencies: { vite: "^6.0.0", ...plugin },
+      },
       "tsconfig.json": { compilerOptions: {} },
     });
-    fs.writeFileSync(path.join(tmpDir, "vite.config.ts"), "export default {};");
+    fs.writeFileSync(path.join(tmpDir, "vite.config.ts"), "export default { plugins: [] };");
     fs.mkdirSync(path.join(tmpDir, "node_modules", "unplugin-typesugar"), { recursive: true });
-    expect(checkUnplugin(tmpDir).status).toBe("warn");
+    const { status, fix } = checkUnplugin(tmpDir);
+    expect(status).toBe("warn");
+    expect(fix).toContain("vite.config.ts");
+  });
+
+  it.each([
+    ["tsup.config.ts", `import { withTypesugar } from "typesugar/tsup";`, {}],
+    ["vitest.config.mts", `import typesugar from "typesugar/vite";`, {}],
+    ["build.mjs", `import typesugar from "typesugar/esbuild";`, { build: "node ./build.mjs" }],
+  ])("finds the plugin in %s", (file, text, scripts) => {
+    const bundler = file.startsWith("vitest") ? "vite" : "esbuild";
+    write({
+      "package.json": { scripts, devDependencies: { typesugar: "^1.0.0", [bundler]: "*" } },
+      "tsconfig.json": { compilerOptions: {} },
+    });
+    fs.writeFileSync(path.join(tmpDir, file), text);
+    expect(checkUnplugin(tmpDir).status).toBe("pass");
+  });
+
+  it("can't tell what an esbuild script it doesn't know does", () => {
+    write({
+      "package.json": { devDependencies: { esbuild: "*" } },
+      "tsconfig.json": { compilerOptions: {} },
+    });
+    expect(checkUnplugin(tmpDir).status).toBe("skip");
   });
 
   it("a bundler plugin beside a tspc build still needs the transform plugin", () => {

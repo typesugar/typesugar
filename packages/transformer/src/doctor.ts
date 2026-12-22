@@ -14,7 +14,8 @@ import {
   KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES,
   LANGUAGE_SERVICE_PLUGIN_NAME,
   LEGACY_BROKEN_LANGUAGE_SERVICE_PLUGIN_NAME,
-  bundlerConfigUsesTypesugar,
+  findBuildConfigs,
+  loadsTypesugarPlugin,
 } from "./init.js";
 
 type TsConfigPlugin = { name?: string; transform?: string; type?: string };
@@ -108,7 +109,7 @@ function usesBundlerPlugin(cwd: string): boolean {
   const pkg = readPackageJson(cwd);
   return (
     "unplugin-typesugar" in { ...pkg?.dependencies, ...pkg?.devDependencies } ||
-    bundlerConfigUsesTypesugar(cwd)
+    findBuildConfigs(cwd).some((file) => loadsTypesugarPlugin(cwd, file))
   );
 }
 
@@ -589,32 +590,35 @@ export function checkUnplugin(cwd: string): DiagnosticCheck {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
-    const hasBundler =
-      allDeps["vite"] || allDeps["webpack"] || allDeps["esbuild"] || allDeps["rollup"];
-    // Installed is no sign of use: `typesugar` depends on it.
-    const hasUnplugin = usesBundlerPlugin(cwd);
-
-    if (hasBundler && !hasUnplugin) {
-      return {
-        name: "unplugin-typesugar (for bundlers)",
-        status: "warn",
-        message: "Bundler detected but it doesn't use unplugin-typesugar",
-        fix: "npm install --save-dev unplugin-typesugar",
-      };
+    const name = "unplugin-typesugar (for bundlers)";
+    const hasConfig = ["vite", "webpack", "rollup"].some((bundler) => allDeps[bundler]);
+    if (!hasConfig && !allDeps["esbuild"]) {
+      return { name, status: "skip", message: "No bundler detected" };
     }
 
-    if (!hasBundler) {
+    // Declared or installed is no sign of use: a config has to load the plugin.
+    const configs = findBuildConfigs(cwd);
+    const scripts = Object.values<unknown>(pkg.scripts ?? {})
+      .flatMap((script) => String(script).match(/[\w./-]+\.[cm]?[jt]s\b/g) ?? [])
+      .filter((file) => fs.existsSync(path.join(cwd, file)));
+    if ([...configs, ...scripts].some((file) => loadsTypesugarPlugin(cwd, file))) {
+      return { name, status: "pass", message: "" };
+    }
+
+    if (!hasConfig) {
       return {
-        name: "unplugin-typesugar (for bundlers)",
+        name,
         status: "skip",
-        message: "No bundler detected",
+        message: "Can't tell: esbuild has no config file, and no script in package.json loads it",
       };
     }
-
     return {
-      name: "unplugin-typesugar (for bundlers)",
-      status: "pass",
-      message: "",
+      name,
+      status: "warn",
+      message: "Bundler detected but it doesn't use unplugin-typesugar",
+      fix: hasPackage(cwd, "unplugin-typesugar")
+        ? `Add it to \`plugins\` in ${configs[0] ?? "the bundler's config"} (or run typesugar init)`
+        : "npm install --save-dev unplugin-typesugar, then run typesugar init",
     };
   } catch {
     return {
