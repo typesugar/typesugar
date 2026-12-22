@@ -49,3 +49,11 @@ export function fix(source: string, options: LintOptions = {}) {
   });
   return { output: report.output, messages: report.messages.map(describeMessage) };
 }
+
+/** The reports for which an editor would offer an edit. */
+export function suggestions(source: string, rules: Linter.RulesRecord = {}): string[] {
+  return new Linter({ configType: "flat" })
+    .verify(source, config("recommended", rules), { filename: "file.ts" })
+    .filter((m) => m.suggestions)
+    .map(describeMessage);
+}

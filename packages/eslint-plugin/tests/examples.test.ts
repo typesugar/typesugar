@@ -1,6 +1,6 @@
 /**
  * The recommended preset over every example in the repository: it may remove
- * reports, never add one, and every file parses.
+ * reports, never add one, and it leaves none about an expression a macro reads.
  */
 
 import { it, expect } from "vitest";
@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { commentOutMisplacedDecorators } from "../src/macro-syntax.js";
 import { lint } from "./lint.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -26,7 +27,7 @@ const UNPARSABLE = [
   "packages/effect/examples/effect-adapter-example.ts",
 ];
 
-it("adds no report to any example", () => {
+it("adds no false report to any example", () => {
   expect(files.length).toBeGreaterThan(80);
   const added: Record<string, string[]> = {};
   const unparsable: string[] = [];
@@ -37,11 +38,13 @@ it("adds no report to any example", () => {
       unparsable.push(file);
       continue;
     }
-    const without = lint(source, { setup: "none", filename: file });
-    // Without the processor a misplaced decorator is the file's only report.
-    if (without.some((m) => m.includes("Parsing error"))) continue;
+    // ESLint alone can't parse a misplaced decorator, so it gets the text
+    // without them.
+    const parsable = commentOutMisplacedDecorators(file, source);
+    const without = lint(parsable, { setup: "none", filename: file });
     const extra = messages.filter((m) => !without.includes(m));
-    if (extra.length > 0) added[file] = extra;
+    const misread = messages.filter((m) => m.includes("no-unused-expressions"));
+    if (extra.length + misread.length > 0) added[file] = [...extra, ...misread];
   }
   expect(added).toEqual({});
   expect(unparsable.sort()).toEqual(UNPARSABLE);

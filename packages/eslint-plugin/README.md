@@ -41,7 +41,7 @@ export default [
 ];
 ```
 
-The plugin's configs apply to `.ts` and `.tsx` files and set no parser. Without
+The plugin's configs set no parser. Without
 typescript-eslint, ESLint stops at the first type annotation.
 
 ## Configurations
@@ -56,12 +56,15 @@ Lints your code as you wrote it, without expanding macros. It handles `.ts`, `.t
 - **Contract, `let:`/`yield:` and `match:` blocks** are linted. Reports that misread them (an unused
   expression in `requires:`, a constant condition in a guarded `case`) are hidden.
 - **Unused names** are not reported when a macro uses them: names in those decorators and in
-  `@derive` and `@impl` comments, imports called as a method, and every import from typesugar's
+  `@derive` and `@impl` comments, `@extension` imports, imports called as a method, and every import from typesugar's
   own packages.
 - **`F<A>` type parameters** are rewritten so that type-aware rules see a type.
 
 Names are matched by their text, so an unused `map` import goes unreported in a file that calls
-`xs.map(f)`.
+`xs.map(f)`. The other way round, an import that only the type checker can tie to its use is
+still reported: an instance behind `p.show()`, or a function in an `import * as` namespace called
+as `p.dist(q)`. For that reason `--fix` and editor suggestions never remove an import while this
+preset is on.
 
 ESLint can't parse a block used as a value, `const r = let: { … }`, and reports a parsing error.
 Use `full` for those files, or exclude them.

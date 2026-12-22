@@ -5,9 +5,10 @@
  *
  * Labels, decorators and JSDoc tags are matched by their written names, and a
  * name a macro uses is matched to a declaration by its text. That is safe
- * because of what a wrong match can do. `usedNames` and `calledMembers` only
- * hide "unused" reports. A hidden report takes its fix with it, so `--fix`
- * changes less code, never different code.
+ * because of what a wrong match can do. It only hides a report, and a hidden
+ * report takes its fix with it, so `--fix` changes less code, never different
+ * code. A missed match can't change code either: the processor never lets a
+ * fix remove an import.
  */
 
 import * as ts from "typescript";
@@ -47,7 +48,9 @@ export interface MacroSyntax {
    * macro reads it as a pattern.
    */
   patterns: ReadonlyArray<readonly [start: number, end: number]>;
-  /** Names used in a commented-out decorator or in a JSDoc tag. */
+  /** Each declaration that lost its decorators, from its first remaining token. */
+  decorated: ReadonlyArray<readonly [start: number, end: number]>;
+  /** Names used in a commented-out decorator or in a JSDoc tag, or imported with `@extension`. */
   usedNames: ReadonlySet<string>;
   /**
    * Names called as a member, `n.clamp(0, 10)`. An imported extension function
@@ -67,21 +70,31 @@ export function parse(fileName: string, text: string): ts.SourceFile {
 }
 
 /**
- * A decorator where the language allows none: on an interface, a function, a
- * type alias or a variable. Macros accept it there; typescript-eslint's
- * parser stops with "Decorators are not valid here".
+ * A decorator on a declaration macros accept it on and typescript-eslint's
+ * parser doesn't ("Decorators are not valid here"). Anywhere else a stray
+ * decorator is a syntax error the parser should report.
  */
 function isMisplacedDecorator(node: ts.Node): node is ts.Decorator {
-  return ts.isDecorator(node) && !ts.canHaveDecorators(node.parent);
+  if (!ts.isDecorator(node)) return false;
+  const { parent } = node;
+  return (
+    ts.isInterfaceDeclaration(parent) ||
+    ts.isTypeAliasDeclaration(parent) ||
+    ts.isFunctionDeclaration(parent) ||
+    ts.isVariableStatement(parent) ||
+    ts.isEnumDeclaration(parent) ||
+    ts.isModuleDeclaration(parent)
+  );
 }
 
 /** `text` as a comment of the same length with the same line breaks. */
 function commentOut(text: string): string {
-  // Spaces where `/* ` and ` */` don't fit: `@adt`, or a decorator whose
-  // closing parenthesis is on a line of its own.
-  if (text.length < 7 || /[\r\n]/.test(text.slice(0, 3) + text.slice(-3))) {
+  // A decorator whose closing parenthesis is on a line of its own leaves no
+  // room for the comment's end.
+  if (text.length < 4 || /[\r\n]/.test(text.slice(0, 3) + text.slice(-3))) {
     return text.replace(/[^\r\n]/g, " ");
   }
+  if (text.length < 7) return `/*${" ".repeat(text.length - 4)}*/`;
   return `/* ${text.slice(3, -3).replace(/\*\//g, "* ")} */`;
 }
 
@@ -113,6 +126,7 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
   const expressions = new Set<number>();
   const guardBodies = new Set<number>();
   const patterns: Array<readonly [number, number]> = [];
+  const decorated: Array<readonly [number, number]> = [];
   const usedNames = new Set<string>();
   const calledMembers = new Set<string>();
 
@@ -126,7 +140,13 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
       if (ts.isSwitchStatement(node.statement)) patterns.push(...guardedPatterns(node.statement));
       return;
     }
-    const statements = ts.isBlock(node.statement) ? node.statement.statements : [node.statement];
+    // `requires: {…}`, `yield: x`, or `ensures: (result) => {…}`.
+    let body: ts.Node = node.statement;
+    if (ts.isExpressionStatement(body)) {
+      expressions.add(body.getStart(sf));
+      if (ts.isArrowFunction(body.expression)) body = body.expression.body;
+    }
+    const statements = ts.isBlock(body) ? body.statements : [];
     for (const s of statements) {
       if (ts.isExpressionStatement(s)) expressions.add(s.getStart(sf));
       else if (ts.isIfStatement(s)) guardBodies.add(s.thenStatement.getStart(sf));
@@ -135,10 +155,15 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
   const visit = (node: ts.Node): void => {
     if (isMisplacedDecorator(node)) {
       addIdentifiers(node);
+      const rest = node.parent.getChildren(sf).find((c) => c.getStart(sf) >= node.end);
+      decorated.push([rest?.getStart(sf) ?? node.end, node.parent.end]);
       return;
     }
     if (ts.isStatement(node)) {
       for (const tag of ts.getJSDocTags(node)) {
+        if (tag.tagName.text === "extension" && ts.isImportDeclaration(node)) {
+          if (node.importClause) addIdentifiers(node.importClause);
+        }
         if (!NAMING_TAGS.has(tag.tagName.text)) continue;
         const names = ts
           .getTextOfJSDocComment(tag.comment)
@@ -158,6 +183,7 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
     expressions,
     guardBodies,
     patterns,
+    decorated,
     usedNames,
     calledMembers,
     importedNames: importedNames(sf),
@@ -187,6 +213,7 @@ function guardedPatterns(statement: ts.SwitchStatement): Array<readonly [number,
 function importedNames(sf: ts.SourceFile): Set<number> {
   const starts = new Set<number>();
   for (const statement of sf.statements) {
+    if (ts.isImportEqualsDeclaration(statement)) starts.add(statement.name.getStart(sf));
     const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined;
     if (clause?.name) starts.add(clause.name.getStart(sf));
     if (!clause?.namedBindings) continue;
@@ -200,11 +227,16 @@ function importedNames(sf: ts.SourceFile): Set<number> {
 }
 
 function importSpans(sf: ts.SourceFile): ImportSpan[] {
-  return sf.statements.flatMap((s) =>
-    ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier)
-      ? [{ start: s.getStart(sf), end: s.end, module: s.moduleSpecifier.text }]
-      : []
-  );
+  return sf.statements.flatMap((s) => {
+    const module = ts.isImportDeclaration(s)
+      ? s.moduleSpecifier
+      : ts.isImportEqualsDeclaration(s) && ts.isExternalModuleReference(s.moduleReference)
+        ? s.moduleReference.expression
+        : undefined;
+    return module && ts.isStringLiteral(module)
+      ? [{ start: s.getStart(sf), end: s.end, module: module.text }]
+      : [];
+  });
 }
 
 /** Is `offset` inside an import from one of typesugar's packages? */
@@ -216,6 +248,11 @@ export function isInTypesugarImport(imports: readonly ImportSpan[], offset: numb
 }
 
 /** The import declarations of `text`, for a caller that needs nothing else. */
-export function readImports(text: string): ImportSpan[] {
-  return importSpans(parse("file.ts", text));
+export function readImports(text: string): readonly ImportSpan[] {
+  // Asked once per report, for one file at a time.
+  if (lastImports?.text !== text) {
+    lastImports = { text, spans: importSpans(parse("file.ts", text)) };
+  }
+  return lastImports.spans;
 }
+let lastImports: { text: string; spans: ImportSpan[] } | undefined;

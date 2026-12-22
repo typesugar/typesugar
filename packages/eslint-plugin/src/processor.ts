@@ -11,7 +11,7 @@
  * (mapping.ts).
  */
 
-import type { Linter } from "eslint";
+import type { Linter, Rule } from "eslint";
 import * as ts from "typescript";
 import {
   rewriteHKTTypeReferences,
@@ -49,17 +49,6 @@ function transformSource(fileName: string, source: string): MappingState {
   }
 }
 
-/** Rules whose reports macro syntax can make wrong. */
-const RULES_AFFECTED: ReadonlySet<string> = new Set([
-  ...UNUSED_RULES,
-  "no-unused-labels",
-  "no-labels",
-  "no-unused-expressions",
-  "@typescript-eslint/no-unused-expressions",
-  "no-empty",
-  "no-constant-binary-expression",
-]);
-
 /** The identifier written at `offset`, or "". */
 function identifierAt(text: string, offset: number): string {
   const identifier = /[\p{ID_Start}$_][\p{ID_Continue}$]*/uy;
@@ -86,12 +75,40 @@ function isMacroArtefact(
     case "no-constant-binary-expression":
       return syntax.patterns.some(([start, end]) => offset >= start && offset < end);
   }
+  if (!UNUSED_RULES.has(ruleId)) return false;
   const name = identifierAt(source, offset);
   return (
     syntax.usedNames.has(name) ||
     (syntax.importedNames.has(offset) && syntax.calledMembers.has(name)) ||
     isInTypesugarImport(syntax.imports, offset)
   );
+}
+
+/**
+ * `message` without the edits that could change what a macro does:
+ *
+ * - removing an unused import. `p.show()` can use an imported instance, and
+ *   `p.dist(q)` a function in an `import * as` namespace, but only the type
+ *   checker knows;
+ * - replacing a whole declaration whose decorator ESLint didn't see. The
+ *   decorator would stay behind and apply to the next declaration.
+ */
+function withoutUnsafeFixes(
+  message: Linter.LintMessage,
+  offset: number,
+  syntax: MacroSyntax
+): Linter.LintMessage {
+  if (!message.fix && !message.suggestions) return message;
+  const unusedImport = UNUSED_RULES.has(message.ruleId ?? "") && syntax.importedNames.has(offset);
+  const isSafe = ({ range }: Rule.Fix): boolean =>
+    !unusedImport && !syntax.decorated.some(([start, end]) => range[0] <= start && range[1] >= end);
+  const { fix, suggestions, ...rest } = message;
+  const safeSuggestions = suggestions?.filter((s) => isSafe(s.fix)) ?? [];
+  return {
+    ...rest,
+    ...(fix && isSafe(fix) ? { fix } : {}),
+    ...(safeSuggestions.length > 0 ? { suggestions: safeSuggestions } : {}),
+  };
 }
 
 /**
@@ -128,18 +145,16 @@ export function createProcessor(): Linter.Processor {
 
       const source = state.originalSource;
       const mapped = mapMessages(messages.flat(), state);
-      if (!mapped.some((m) => m.ruleId && RULES_AFFECTED.has(m.ruleId))) return mapped;
+      if (mapped.length === 0) return mapped;
 
       const syntax = readMacroSyntax(filename, source);
       const index = new LineIndex(source);
-      return mapped.filter(
-        (m) =>
-          !m.ruleId ||
-          !RULES_AFFECTED.has(m.ruleId) ||
-          m.line === undefined ||
-          m.column === undefined ||
-          !isMacroArtefact(m.ruleId, index.toOffset(m.line, m.column), source, syntax)
-      );
+      return mapped.flatMap((m) => {
+        if (!m.ruleId || m.line === undefined || m.column === undefined) return [m];
+        const offset = index.toOffset(m.line, m.column);
+        if (isMacroArtefact(m.ruleId, offset, source, syntax)) return [];
+        return [withoutUnsafeFixes(m, offset, syntax)];
+      });
     },
   };
 }

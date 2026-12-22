@@ -3,7 +3,7 @@
 import { describe, it, expect } from "vitest";
 import type { Linter } from "eslint";
 import { createProcessor } from "../src/processor.js";
-import { fix, lint } from "./lint.js";
+import { fix, lint, suggestions } from "./lint.js";
 
 const UNUSED = "@typescript-eslint/no-unused-vars";
 const REMOVE_UNUSED_IMPORTS: Linter.RulesRecord = {
@@ -68,6 +68,22 @@ import { clamp } from "./numbers";
 
 export const x = (12).clamp(0, 10);
 `,
+  "an extension object": `
+/** @extension */
+import { log } from "./logger";
+
+export const x = user.info();
+`,
+  "a postcondition block": `
+import "@typesugar/contracts/syntax";
+
+export function half(n: number) {
+  ensures: (result) => {
+    result < n;
+  };
+  return n / 2;
+}
+`,
   "a do-notation block with a guard": `
 import "@typesugar/std/syntax/do";
 
@@ -129,6 +145,42 @@ it.each([
 
 it.each(["file.mts", "file.cts", "file.tsx"])("processes %s", (filename) => {
   expect(lint("@derive(Eq)\nexport interface A {\n  a: 1;\n}\n", { filename })).toEqual([]);
+});
+
+it("hides an unused typesugar import written with require", () => {
+  const rules: Linter.RulesRecord = { "@typescript-eslint/no-require-imports": "off" };
+  const source = 'import std = require("@typesugar/std");\nexport {};\n';
+  expect(lint(source, { setup: "none", rules })).toEqual([`1:8 ${UNUSED}`]);
+  expect(lint(source, { rules })).toEqual([]);
+});
+
+describe("edits that could change what a macro does", () => {
+  it("reports an import only the type checker can see is used, without removing it", () => {
+    const source = `import * as points from "./points";
+import { showPoint } from "./instances";
+
+export const text = p.show() + p.dist(q);
+`;
+    const messages = [`1:13 ${UNUSED}`, `2:10 ${UNUSED}`];
+    expect(fix(source, { rules: REMOVE_UNUSED_IMPORTS })).toEqual({ output: source, messages });
+    expect(suggestions(source)).toEqual([]);
+  });
+
+  it("offers no removal of a declaration whose decorator would stay behind", () => {
+    const rules: Linter.RulesRecord = { [UNUSED]: "off", "no-unused-vars": "error" };
+    const source = "@tailrec\nfunction a() {}\nfunction b() {}\nexport {};\n";
+    expect(lint(source, { rules })).toEqual(["2:10 no-unused-vars", "3:10 no-unused-vars"]);
+    expect(suggestions(source, rules)).toEqual(["3:10 no-unused-vars"]);
+  });
+});
+
+it.each([
+  ["a statement", "@todo\nfoo();\n"],
+  ["an interface member", "export interface A {\n  @dec x: 1;\n}\n"],
+  ["the end of the file", "export {};\n@dec\n"],
+])("a stray decorator on %s is still a syntax error", (_name, source) => {
+  expect(lint(source)).toEqual(lint(source, { setup: "none" }));
+  expect(lint(source)).toHaveLength(1);
 });
 
 describe("still reports real problems", () => {
