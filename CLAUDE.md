@@ -151,7 +151,7 @@ the call), replacing the process-wide `standaloneExtensionRegistry`.
 shape: `resolveLayer` reads each `@layer` decorator from its declaration and
 matches services by the declaration their names resolve to. So are refinement
 facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
-refined type's `@refinement`/`@widens`/`@decidable` tags from the alias a
+refined type's `@refinement`/`@widens`/`@decidable`/`@frozen` tags from the alias a
 parameter's type resolves to, built-ins included. So is which typeclass a
 `@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
 resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
@@ -223,6 +223,14 @@ Label lookups keyed by bare name that remain, each for a stated reason:
   gated by `comprehension-gate.ts`) matches the literal labels `let`/`seq`/`par`/`all`,
   because it rewrites text before there is an AST to resolve. The gate requires the
   file's imports to bind one of those names; PEP-066 Wave 1 replaces the rewrite.
+
+JSDoc tags matched by bare name, for a stated reason:
+
+- `@refinement`, `@widens`, `@decidable` and `@frozen` on a type alias
+  (`contracts/src/prover/refinement-index.ts`): a tag has no import to resolve, and must
+  still be readable in a published `.d.ts`, where declaration emit drops unused imports.
+  They are read only from the declaration of a type that carries `Refined`'s brand, and
+  only at a real tag position (`isJSDocTagAtLineStart`).
 
 ## Calling the type checker on macro-generated nodes
 

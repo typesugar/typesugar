@@ -96,7 +96,13 @@ export type Sized = Refined<{ readonly size: number }, "Sized">;
  * @frozen
  */
 export type Deep = Refined<{ readonly items: number[] }, "Deep">;
+/**
+ * A box whose size, unlike a @frozen type's, can change.
+ * @refinement $.size > 0
+ */
+export type Prose = Refined<{ size: number }, "Prose">;
 export function sized(s: Sized): number { requires: { s.size > 0; } return s.size; }
+export function prose(p: Prose): number { requires: { p.size > 0; } return p.size; }
 export function deep(d: Deep): number { requires: { d.items.length > 0; } return d.items[0]; }
 `,
   // --- the parameter's name is something else at exit ------------------------
@@ -196,6 +202,8 @@ describe("a mutable value may have changed since it was refined", () => {
     const m = project.load("frozen.ts");
     expect(m.sized({ size: 0 })).toBe(0); // proven from the tag's promise
     expect(() => m.deep({ items: [] })).toThrow(PreconditionError);
+    // The word in a sentence is not the tag.
+    expect(() => m.prose({ size: 0 })).toThrow(PreconditionError);
     const { warnings } = project.transform("frozen.ts");
     expect(warnings.some((w) => /Deep/.test(w) && /@frozen/.test(w))).toBe(true);
     expect(warnings.some((w) => /Sized/.test(w))).toBe(false);
@@ -203,25 +211,19 @@ describe("a mutable value may have changed since it was refined", () => {
 });
 
 describe("a parameter that changes in the body", () => {
+  it("keeps the postcondition's check, `var x` included", () => {
+    // `var x` in the body is the parameter itself, so its facts end there too.
+    const { code } = project.transform("redeclared.ts");
+    expect(code.match(/new \w*PostconditionError\w*\(/g)).toHaveLength(5);
+  });
+
   it.each([
-    ["varRedeclares", [5]],
-    ["varInBlock", [5]],
     ["reassigned", [5, [-5]]],
     ["destructured", [5, { x: -5 }]],
     ["popInBody", [[1]]],
-  ] as const)("%s keeps its postcondition", (name, args) => {
-    expect(project.transform("redeclared.ts").code).toContain("PostconditionError");
+  ] as const)("%s fails its postcondition", (name, args) => {
     const m = project.load("redeclared.ts");
-    // `var x` inside the wrapped body is its own variable, so x at exit may
-    // still be the parameter; what matters is that a check is there to run.
-    let result: unknown;
-    try {
-      result = m[name](...args);
-    } catch (e) {
-      expect(e).toBeInstanceOf(PostconditionError);
-      return;
-    }
-    expect(result).not.toBe(-5);
+    expect(() => m[name](...args)).toThrow(PostconditionError);
   });
 });
 

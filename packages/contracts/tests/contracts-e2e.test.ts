@@ -17,11 +17,17 @@ import { setContractConfig } from "@typesugar/contracts";
 
 let counter = 0;
 
-function transform(code: string) {
+function transform(code: string, compilerOptions?: ts.CompilerOptions) {
   // A repo-relative file name so `@typesugar/contracts/syntax` etc. resolve
   // through the workspace node_modules.
-  return transformCode(code, { fileName: `contracts-e2e-${counter++}.ts` });
+  return transformCode(code, { fileName: `contracts-e2e-${counter++}.ts`, compilerOptions });
 }
+
+/**
+ * For the proofs: without `strictNullChecks` (off by default in
+ * `transformCode`) a refined parameter may be null, so it gives no facts.
+ */
+const STRICT: ts.CompilerOptions = { strict: true };
 
 /** Transpile to CJS and evaluate; `@typesugar/contracts` is the real runtime. */
 function load(tsCode: string): Record<string, any> {
@@ -340,7 +346,7 @@ export function reassigned(x: Positive): number {
 `;
   it("elides proven checks and keeps the rest", () => {
     setContractConfig({ proveAtCompileTime: true });
-    const r = transform(SRC);
+    const r = transform(SRC, STRICT);
     expect(errorsOf(r)).toEqual([]);
     const fn = (name: string) => {
       const start = r.code.indexOf(`function ${name}(`);
@@ -464,7 +470,7 @@ export function late(amount: Positive): number {
 
   it("elides a proven leading requires() under proveAtCompileTime", () => {
     setContractConfig({ proveAtCompileTime: true });
-    const r = transform(SRC);
+    const r = transform(SRC, STRICT);
     expect(errorsOf(r)).toEqual([]);
     expect(fn(r.code, "deposit")).not.toContain("PreconditionError");
     expect(fn(r.code, "unproven")).toContain("PreconditionError");
@@ -476,7 +482,7 @@ export function late(amount: Positive): number {
   });
 
   it("keeps the check when proveAtCompileTime is off", () => {
-    const r = transform(SRC);
+    const r = transform(SRC, STRICT);
     expect(fn(r.code, "deposit")).toContain("PreconditionError");
   });
 });

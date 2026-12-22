@@ -44,7 +44,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, numberToExpression } from "@typesugar/core";
+import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
 import type { Decidability, ProofStrategy, TypeFact } from "./type-facts.js";
 import {
   STANDARD_GLOBALS,
@@ -488,11 +488,19 @@ export function instantiatePredicate(
 // Deriving from a declaration
 // ---------------------------------------------------------------------------
 
+/**
+ * The JSDoc tags of `declaration`. TypeScript also returns words in prose and
+ * fenced examples ("unlike a @frozen type"), which must not give facts.
+ */
+function tagsOf(declaration: ts.TypeAliasDeclaration): ts.JSDocTag[] {
+  return ts.getJSDocTags(declaration).filter(isJSDocTagAtLineStart);
+}
+
 /** Does `declaration` carry a `@refinement` or `@widens` tag? */
 function hasRefinementTags(declaration: ts.TypeAliasDeclaration): boolean {
-  return ts
-    .getJSDocTags(declaration)
-    .some((tag) => tag.tagName.text === "refinement" || tag.tagName.text === "widens");
+  return tagsOf(declaration).some(
+    (tag) => tag.tagName.text === "refinement" || tag.tagName.text === "widens"
+  );
 }
 
 /**
@@ -533,7 +541,7 @@ function deriveRefinement(
   let tagged = false;
   let frozen = false;
 
-  for (const tag of ts.getJSDocTags(declaration)) {
+  for (const tag of tagsOf(declaration)) {
     const text = (ts.getTextOfJSDocComment(tag.comment) ?? "").trim();
     switch (tag.tagName.text) {
       case "refinement":
