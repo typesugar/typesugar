@@ -13,6 +13,9 @@ import { pathToFileURL } from "url";
 import * as esbuild from "esbuild";
 import { unplugin, unpluginFactory, type TypesugarPluginOptions } from "../unplugin.js";
 
+// The package's own Vitest config keeps the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
 const dirs: string[] = [];
 afterAll(() => {
   for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
@@ -135,6 +138,11 @@ describe("esbuild", () => {
       expect(await warnings()).toEqual([expect.stringContaining("typesugar/required")]);
       write(".typesugarrc.json", `{ "requiredGuard": "off" }`);
       expect(await warnings()).toEqual([]);
+      // Not the defaults, which would build something else.
+      write(".typesugarrc.json", `{ "requiredGuard": "off"`);
+      await expect(ctx.rebuild()).rejects.toThrow(/typesugarrc\.json did not load/);
+      write(".typesugarrc.json", `{ "requiredGuard": "off" }`);
+      expect(await warnings()).toEqual([]);
     } finally {
       await ctx.dispose();
     }
@@ -175,10 +183,13 @@ describe("Rollup", () => {
     )) as unknown as Rollup);
   });
 
-  const bundle = (dir: string, options: TypesugarPluginOptions = {}) =>
+  const bundle = (dir: string, options: TypesugarPluginOptions = {}, later: unknown[] = []) =>
     rollup({
       input: path.join(dir, "src/index.ts"),
-      plugins: [unplugin.rollup({ tsconfig: path.join(dir, "tsconfig.json"), ...options })],
+      plugins: [
+        unplugin.rollup({ tsconfig: path.join(dir, "tsconfig.json"), ...options }),
+        ...later,
+      ],
       onwarn: (_: Warning) => {},
     });
 
@@ -194,6 +205,33 @@ describe("Rollup", () => {
     expect((add as (a: number, b: number) => number)(2, 3)).toBe(5);
     const source = output[0].map.sources.findIndex((s: string) => s.endsWith("add.ts"));
     expect(output[0].map.sourcesContent[source]).toBe(fs.readFileSync(file("src/add.ts"), "utf8"));
+  });
+
+  it("gives later plugins a file's types, and Rollup the import paths as written", async () => {
+    const compilerOptions = {
+      ...TSCONFIG.compilerOptions,
+      allowImportingTsExtensions: true,
+      noEmit: true,
+      rewriteRelativeImportExtensions: true,
+    };
+    const { dir } = project({
+      "tsconfig.json": JSON.stringify({ ...TSCONFIG, compilerOptions }),
+      "src/index.ts": `export { version } from "./user.ts";\n`,
+      "src/user.ts": user("id: number"),
+    });
+    const seen: string[] = [];
+    const later = (edit: (code: string) => string) => ({
+      name: "later",
+      transform: (code: string) => {
+        seen.push(code);
+        return { code: edit(code), map: null };
+      },
+    });
+    for (const edit of [(c: string) => c, (c: string) => `${c}\n// edited`]) {
+      const { output } = await (await bundle(dir, {}, [later(edit)])).generate({ format: "es" });
+      expect(await run(output[0].code)).toMatchObject({ version: 1 });
+    }
+    expect(seen.filter((code) => code === user("id: number"))).toHaveLength(2);
   });
 
   it("strict adds nothing to the error of a build that has failed", async () => {
@@ -262,11 +300,14 @@ describe("Vite", () => {
     const names = async () => (await server.transformRequest("/src/index.ts"))?.code;
     try {
       expect(await names()).toContain(`["id"]`);
-      write("src/user.ts", user("id: number; name: string"));
-      await vi.waitFor(async () => expect(await names()).toContain(`["id", "name"]`), {
-        timeout: 20_000,
-        interval: 100,
-      });
+      await vi.waitFor(
+        async () => {
+          // Each time: the watcher misses an edit made before it is ready.
+          write("src/user.ts", user("id: number; name: string"));
+          expect(await names()).toContain(`["id", "name"]`);
+        },
+        { timeout: 20_000, interval: 200 }
+      );
     } finally {
       await server.close();
     }
@@ -301,6 +342,33 @@ describe("webpack", () => {
     expect(ctx.warn.mock.calls.map(([w]) => w.message)).toEqual([
       expect.stringMatching(/warn\.ts:\d+:\d+: \[typesugar\]/),
     ]);
+  });
+
+  it("a broken tsconfig fails the build, and a watch goes on to the next one", () => {
+    const { dir, write, file } = project({ "src/index.ts": NAMES, "src/user.ts": user("id: 1") });
+    const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+    const build = (watchMode: boolean) => {
+      const watched: string[] = [];
+      const errors: Error[] = [];
+      const ctx = {
+        addWatchFile: (f: string) => watched.push(f),
+        getNativeBuildContext: () => ({
+          framework: "webpack",
+          compiler: { watchMode },
+          compilation: { errors },
+        }),
+      };
+      hooks.buildStart.call(ctx);
+      return { watched, errors: errors.map((e) => e.message) };
+    };
+    expect(build(true).errors).toEqual([]);
+    write("tsconfig.json", "{");
+    const broken = build(true);
+    expect(broken.errors).toHaveLength(1);
+    expect(broken.watched).toEqual([file("tsconfig.json")]);
+    expect(() => build(false)).toThrow(broken.errors[0]);
+    write("tsconfig.json", JSON.stringify(TSCONFIG));
+    expect(build(true).errors).toEqual([]);
   });
 
   it("the filesystem cache's version depends on the plugin options", () => {

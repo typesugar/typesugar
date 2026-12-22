@@ -23,6 +23,7 @@
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { createFilter } from "@rollup/pluginutils";
 import type { Options } from "tsup";
 import { emitDeclarations, formatDiagnosticsForConsole } from "@typesugar/transformer";
 import { unplugin, type TypesugarPluginOptions } from "./unplugin.js";
@@ -169,13 +170,14 @@ export function withTypesugar(
 function toObjectEntry(entry: Entry): Record<string, string> {
   if (typeof entry === "string") entry = [entry];
   if (!Array.isArray(entry)) return entry;
-  const excluded = new Set(
-    entry.filter(isNegated).flatMap((e) => expandGlob(e.slice(1)).map((f) => path.normalize(f)))
-  );
+  // tsup's globber reads a negated directory as everything beneath it.
+  const negated = entry.filter(isNegated).map((e) => e.slice(1).replace(/\/+$/, ""));
+  const excluded =
+    negated.length > 0 ? createFilter(negated.flatMap((e) => [e, `${e}/**`])) : () => false;
   const files = entry
     .filter((e) => !isNegated(e))
     .flatMap(expandGlob)
-    .filter((f) => !excluded.has(path.normalize(f)))
+    .filter((f) => !excluded(path.resolve(f)))
     .map((e) => e.replace(/\\/g, "/"));
   if (files.length === 1) {
     return { [path.basename(files[0]).replace(/\.[^.]+$/, "")]: files[0] };
@@ -229,8 +231,8 @@ function expandGlob(pattern: string): string[] {
 
 /** The config's directory in DTS_CACHE_DIR: its own, as each build empties it first. */
 function cacheName(options: Options, project: string): string {
-  const { name = "default", entry, entryPoints, dts, outDir } = options;
-  const id = JSON.stringify([entry, entryPoints, dts, outDir, project]);
+  const { name = "default", entry, entryPoints, dts, outDir, format, platform, target } = options;
+  const id = JSON.stringify([entry, entryPoints, dts, outDir, project, format, platform, target]);
   const hash = createHash("sha256").update(id).digest("hex").slice(0, 8);
   return `${name.replace(/[^A-Za-z0-9._-]/g, "_")}-${hash}`;
 }

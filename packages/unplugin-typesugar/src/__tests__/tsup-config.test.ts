@@ -27,7 +27,6 @@ let dir: string;
 const cwd = process.cwd();
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-tsup-config-"));
-  fs.mkdirSync(path.join(dir, "src"));
   write("tsconfig.json", JSON.stringify(TSCONFIG));
   write("src/index.ts", `export const one: number = 1;\n`);
   write("src/other.ts", `export const two: number = 2;\n`);
@@ -40,6 +39,7 @@ afterEach(() => {
 });
 
 function write(rel: string, text: string): void {
+  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
   fs.writeFileSync(path.join(dir, rel), text);
 }
 
@@ -50,6 +50,12 @@ function dtsEntry(config: Options): Record<string, string> {
 describe("withTypesugar declarations", () => {
   it("leave out the files a negated entry excludes, as tsup does", async () => {
     const config = withTypesugar({ entry: ["src/**/*.ts", "!src/**/*.test.ts"], dts: true });
+    expect(Object.keys(dtsEntry(await config())).sort()).toEqual(["index", "other"]);
+  });
+
+  it("leave out what a negated directory holds", async () => {
+    write("src/tests/b.ts", `export const b: number = 4;\n`);
+    const config = withTypesugar({ entry: ["src/**/*.ts", "!src/tests", "!src/a.*"], dts: true });
     expect(Object.keys(dtsEntry(await config())).sort()).toEqual(["index", "other"]);
   });
 
@@ -72,9 +78,11 @@ describe("withTypesugar declarations", () => {
     const config = withTypesugar([
       { entry: ["src/index.ts"], dts: true },
       { entry: ["src/other.ts"], dts: true },
+      { entry: ["src/other.ts"], dts: true, format: "cjs" },
     ]);
     const entries = (await config()).map(dtsEntry);
-    expect(entries.map((entry) => Object.keys(entry))).toEqual([["index"], ["other"]]);
+    expect(entries.map((entry) => Object.keys(entry))).toEqual([["index"], ["other"], ["other"]]);
+    expect(new Set(entries.flatMap((entry) => Object.values(entry))).size).toBe(3);
     // Emitting the second set of declarations left the first in place.
     for (const entry of entries) {
       for (const file of Object.values(entry)) expect(fs.existsSync(file)).toBe(true);

@@ -8,7 +8,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { createUnplugin, type UnpluginFactory } from "unplugin";
+import { createUnplugin, type UnpluginFactory, type UnpluginOptions } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
 import {
   createPipeline,
@@ -179,12 +179,23 @@ function toJavaScript(code: string, file: string, options: ts.CompilerOptions) {
       declaration: false,
       declarationMap: false,
       isolatedModules: false,
+      // The bundler resolves the imports, and `./a.js` isn't on disk.
+      rewriteRelativeImportExtensions: false,
     },
   });
   return {
     code: result.outputText.replace(/\n\/\/# sourceMappingURL=.*$/, ""),
     map: result.sourceMapText ?? null,
   };
+}
+
+function parses(parse: () => unknown): boolean {
+  try {
+    parse();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Strip a bundler query/hash suffix (`/a.ts?v=123`, `/a.vue?vue&type=script`). */
@@ -294,6 +305,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   let setupError: unknown;
   /** The config files the views were created from, with the text each had. */
   const configTexts = new Map<string, string | undefined>();
+  /** Whether the config files have been read before. */
+  let reloading = false;
+  /** Rollup: the text of each TypeScript file that had nothing to expand. */
+  const unexpanded = new Map<string, string>();
   const verbose = options?.verbose ?? false;
   const framework: string = meta?.framework ?? "unknown";
   const emitJs = needsEmitJs(framework);
@@ -312,6 +327,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     views.length = 0;
     configTexts.clear();
     setupError = undefined;
+    reloading = true;
   }
 
   function createView(): View | undefined {
@@ -330,8 +346,15 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         readFile: (f) => code.get(path.normalize(f)) ?? ts.sys.readFile(f),
       });
       // createPipeline loads the project's typesugar config and leaves it current.
-      const typesugarConfigPath = typesugarConfig.getConfigFilePath();
+      const loadError = typesugarConfig.getLoadError();
+      const typesugarConfigPath = typesugarConfig.getConfigFilePath() ?? loadError?.filepath;
       if (views.length === 0 && typesugarConfigPath) recordConfigFile(typesugarConfigPath);
+      // The defaults stand in for a config that doesn't load. In the first build a
+      // warning says so; a rebuild would change its output halfway through an edit.
+      if (reloading && loadError?.filepath) {
+        pipeline.cleanup();
+        throw new Error(`${loadError.filepath} did not load: ${loadError.message}`);
+      }
       if (verbose) {
         console.log(`[typesugar] Loaded config from ${configPath}`);
         console.log(`[typesugar] Program has ${pipeline.getFileNames().length} files`);
@@ -435,10 +458,34 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
           tsconfig: options?.tsconfig,
           include: patternKey(options?.include),
           exclude: patternKey(options?.exclude),
-          env: Object.entries(process.env).filter(([name]) => name.startsWith("TYPESUGAR_")),
+          env: Object.entries(process.env)
+            .filter(([name]) => name.startsWith("TYPESUGAR_") && name !== "TYPESUGAR_PROFILE")
+            .sort(([a], [b]) => (a < b ? -1 : 1)),
         },
       });
       cache.version = `${cache.version ?? ""}|typesugar:${key}`;
+    },
+
+    rollup: {
+      // Rollup parses only JavaScript. This runs after every other plugin's
+      // transform, so a TypeScript plugin still gets the types to check.
+      options(inputOptions) {
+        const removeTypes: NonNullable<UnpluginOptions["rollup"]> & { name: string } = {
+          name: "typesugar:remove-types",
+          transform: {
+            order: "post",
+            handler(code, id) {
+              const file = path.normalize(fileOf(id));
+              const written = unexpanded.get(file);
+              if (written === undefined || ASSET_QUERY.test(id)) return null;
+              if (code !== written && parses(() => this.parse(code))) return null;
+              const compilerOptions = ensurePipeline()?.getCompilerOptions() ?? {};
+              return toJavaScript(code, file, compilerOptions);
+            },
+          },
+        };
+        return { ...inputOptions, plugins: [inputOptions.plugins, removeTypes] };
+      },
     },
 
     vite: {
@@ -480,7 +527,17 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         console.error(
           `[typesugar] failed to initialise: ${setupError instanceof Error ? setupError.message : String(setupError)}`
         );
-        throw setupError instanceof Error ? setupError : new Error(String(setupError));
+        const error = setupError instanceof Error ? setupError : new Error(String(setupError));
+        const native = this?.getNativeBuildContext?.();
+        const isWebpack = native?.framework === "webpack" || native?.framework === "rspack";
+        if (isWebpack && native.compiler.watchMode) {
+          // A throw here ends webpack's watch. An error in the compilation
+          // fails this build, and the next edit starts another.
+          for (const configFile of configTexts.keys()) this.addWatchFile(configFile);
+          native.compilation?.errors.push(error as never);
+          return;
+        }
+        throw error;
       }
     },
 
@@ -554,10 +611,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
 
       // Only return if the code actually changed
       if (!result.changed) {
-        return framework === "rollup" && /\.[cm]?tsx?$/.test(file)
-          ? toJavaScript(code, file, view.pipeline.getCompilerOptions())
-          : null;
+        if (framework === "rollup" && /\.[cm]?tsx?$/.test(file)) unexpanded.set(file, code);
+        return null;
       }
+      unexpanded.delete(file);
 
       if (verbose) {
         console.log(`[typesugar] Transformed ${file} (${result.code.length} chars)`);
