@@ -101,8 +101,9 @@ call included:
   - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
     dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
     its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, `structuredClone`, the methods of an
-    iterator made in the condition (`m.values().every(...)`), and `.test` on a regular expression without
-    the `g` or `y` flag, written in place or held in a `const`;
+    iterator made in the condition (`m.values().every(...)`, but not `flatMap`, whose function may return
+    another iterator), and `.test` on a regular expression without the `g` or `y` flag, written in place
+    or held in a `const`;
   - `old(...)` and `comptime(...)`.
 
 ```typescript

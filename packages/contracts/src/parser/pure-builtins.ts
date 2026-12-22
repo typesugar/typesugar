@@ -112,7 +112,8 @@ const PURE_MEMBERS: Readonly<Record<string, readonly string[]>> = {
  * Methods of an iterator (`m.values().every(...)`). Reading uses the iterator
  * up, so they are pure only on one made for the call.
  */
-const ITERATOR_STEPS = ["drop", "filter", "flatMap", "map", "take"];
+// Not `flatMap`: its function may return an iterator that someone else holds.
+const ITERATOR_STEPS = ["drop", "filter", "map", "take"];
 const ITERATOR_RESULTS = ["every", "find", "forEach", "reduce", "some", "toArray"];
 
 /** Lib functions that only compute a result (`Number(x)` included). */
