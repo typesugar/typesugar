@@ -574,8 +574,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                         |
      | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                    |
      - **Cost.** Within noise against the asserted-type build, on the docs examples (33 files, the
-       largest project here; five interleaved runs, median CPU seconds): `build` 9.1 against
-       8.8, `check` 7.0 against 7.0, `check --check=expanded` 7.8 against 7.8. Peak memory is
+       largest project here; five interleaved runs, median CPU seconds): `build` 8.2 against
+       8.3, `check` 6.4 against 6.2, `check --check=expanded` 6.7 against 6.7. Peak memory is
        within 1%.
      - **Library `.d.ts` accessors.** The `.d.ts` provider derived no accessors, so a
        consumer's `m.value` on a library `@opaque` type was left as written and read

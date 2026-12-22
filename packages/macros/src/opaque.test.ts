@@ -486,6 +486,10 @@ export const Stamp = new Date() as unknown as M;
     expect(erased("number", "readonly value: any")).toBe(false);
     expect(erased("A | undefined", "value?: A")).toBe(true);
     expect(erased("A | null", "value?: A")).toBe(false);
+    // Its own `value`, or the representation's: either has the type.
+    const tree = "interface Tree { value: Tree | null }";
+    expect(erased("Tree | null", "value: Tree | null", tree)).toBe(false);
+    expect(erased("Tree", "value: Tree", "interface Tree { value: Tree }")).toBe(false);
   });
 
   it("detects constant constructors (exported const values of the type)", () => {

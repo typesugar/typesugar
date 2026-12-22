@@ -83,12 +83,20 @@ export function readsRepresentation(
     const symbol = checker.getSymbolAtLocation(p.name);
     if (symbol) own.set(symbol, checker.getDeclaredTypeOfSymbol(symbol));
   }
+  const type = checker.getTypeOfSymbol(symbol);
+  // `value: Tree` on `@opaque Tree`, where a Tree has a `value: Tree` of its
+  // own: either could be meant, so the read stays.
+  const isItsOwn = parts(type).some((t) => {
+    const inner = checker.getPropertyOfType(t, "value");
+    return inner !== undefined && sameType(checker, checker.getTypeOfSymbol(inner), type);
+  });
+  if (isItsOwn) return false;
   const proof = new Proof(checker, opaque, own);
   return (
     (!member.questionToken && proof.sameNode(representation, member.type)) ||
     // `value?: A` reads as `A | undefined`.
     (proof.isAsNullish(member.type, representation, member.questionToken !== undefined) &&
-      proof.equals(checker.getTypeOfSymbol(symbol), representation))
+      proof.equals(type, representation))
   );
 }
 
