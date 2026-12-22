@@ -160,6 +160,85 @@ export const prog = Effect.map(B, (b) => b.n);
   });
 });
 
+describe("layerMake<R>() tells its arguments apart by expression", () => {
+  const services = `
+import { Effect, Layer, Context } from "effect";
+import { layerMake } from "@typesugar/effect";
+export class A extends Context.Tag("A")<A, { readonly n: number }>() {}
+export class B extends Context.Tag("B")<B, { readonly n: number }>() {}
+export class C extends Context.Tag("C")<C, { readonly n: number }>() {}
+export class D extends Context.Tag("D")<D, { readonly n: number }>() {}
+export const sum = Effect.gen(function* () { return [(yield* A).n, (yield* B).n]; });
+`;
+  const runApp = (m: Record<string, any>) => Effect.runSync(Effect.provide(m.sum, m.app) as any);
+
+  it("keeps two inline layers", () => {
+    const e = expand(`${services}
+export const app = layerMake<A | B>(Layer.succeed(A, { n: 1 }), Layer.succeed(B, { n: 2 }));
+`);
+    expect(e.errors).toEqual([]);
+    expect(runApp(run(e.code))).toEqual([1, 2]);
+  });
+
+  it("keeps two layers reached through members of the same name", () => {
+    const e = expand(`${services}
+const a = { live: Layer.succeed(A, { n: 1 }) };
+const b = { live: Layer.succeed(B, { n: 2 }) };
+export const app = layerMake<A | B>(a.live, b.live);
+`);
+    expect(e.errors).toEqual([]);
+    expect(runApp(run(e.code))).toEqual([1, 2]);
+  });
+
+  it("builds an inline layer that provides two services once", () => {
+    const e = expand(`${services}
+export const built: string[] = [];
+const makeAB = () => Layer.scopedContext(Effect.sync(() => {
+  built.push("AB");
+  return Context.make(A, { n: 1 }).pipe(Context.add(B, { n: 2 }));
+}));
+export const app = layerMake<A | B>(makeAB());
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(runApp(m)).toEqual([1, 2]);
+    expect(m.built).toEqual(["AB"]);
+  });
+
+  it("wires a two-service layer after what it needs and before what needs either service", () => {
+    // One layer provides C and E and needs D. A needs C; B needs A and E.
+    const e = expand(`${services}
+export class E extends Context.Tag("E")<E, { readonly n: number }>() {}
+export const built: string[] = [];
+const makeCE = () => Layer.scopedContext(Effect.map(D, (d) => {
+  built.push("CE");
+  return Context.make(C, { n: d.n + 1 }).pipe(Context.add(E, { n: d.n + 2 }));
+}));
+export const app = layerMake<A | B | E>(
+  Layer.effect(B, Effect.gen(function* () { return { n: (yield* A).n + (yield* E).n }; })),
+  Layer.effect(A, Effect.map(C, (c) => ({ n: c.n * 10 }))),
+  makeCE(),
+  Layer.succeed(D, { n: 1 })
+);
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(runApp(m)).toEqual([20, 23]);
+    expect(m.built).toEqual(["CE"]);
+  });
+
+  it("names an unused inline layer by its position, once", () => {
+    const e = expand(`${services}
+export const app = layerMake<A>(
+  Layer.succeed(A, { n: 1 }),
+  Layer.merge(Layer.succeed(B, { n: 2 }), Layer.succeed(C, { n: 3 }))
+);
+`);
+    expect(e.errors).toEqual([]);
+    expect(e.warnings.join("\n")).toMatch(/Unused layers [^:]*: <layer argument 2>$/m);
+  });
+});
+
 describe("resolveLayer<R>() (#10, #28)", () => {
   // Context.Tag classes as services: @layer(C) wraps with the tag itself.
   const src = `
