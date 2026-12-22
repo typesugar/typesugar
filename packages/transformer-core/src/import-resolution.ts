@@ -101,6 +101,14 @@ function isNameOf(node: ts.Identifier, parent: ts.Node | undefined): boolean {
   return !(ts.isExportSpecifier(parent) && !parent.propertyName);
 }
 
+/** `Option` in `import O = Option.Some`, which refers to an import; not `import x = require("m")`. */
+function importEqualsRoot(stmt: ts.ImportEqualsDeclaration): string | undefined {
+  if (ts.isExternalModuleReference(stmt.moduleReference)) return undefined;
+  let root = stmt.moduleReference;
+  while (ts.isQualifiedName(root)) root = root.left;
+  return root.text;
+}
+
 /**
  * Collect the identifier texts still used as VALUE references in the
  * transformed (non-import) statements: skips type positions, property-access
@@ -114,7 +122,11 @@ export function collectValueReferences(statements: readonly ts.Statement[]): Set
   const stack: Array<[ts.Node, ts.Node | undefined]> = [];
   for (const stmt of statements) {
     if (ts.isImportDeclaration(stmt)) continue;
-    if (ts.isImportEqualsDeclaration(stmt)) continue;
+    if (ts.isImportEqualsDeclaration(stmt)) {
+      const root = stmt.isTypeOnly ? undefined : importEqualsRoot(stmt);
+      if (root !== undefined) refs.add(root);
+      continue;
+    }
     stack.push([stmt, undefined]);
   }
   while (stack.length > 0) {
@@ -150,7 +162,12 @@ function collectAllReferences(statements: readonly ts.Statement[]): Set<string> 
   // Iterative, as collectValueReferences.
   const stack: Array<[ts.Node, ts.Node | undefined]> = [];
   for (const stmt of statements) {
-    if (ts.isImportDeclaration(stmt) || ts.isImportEqualsDeclaration(stmt)) continue;
+    if (ts.isImportDeclaration(stmt)) continue;
+    if (ts.isImportEqualsDeclaration(stmt)) {
+      const root = importEqualsRoot(stmt);
+      if (root !== undefined) refs.add(root);
+      continue;
+    }
     stack.push([stmt, undefined]);
   }
   while (stack.length > 0) {
@@ -282,8 +299,7 @@ export function cleanupMacroImports(
     }
     return before.has(name) && unusedAfter(name);
   };
-  const consumedByTag = (spec: ts.ImportSpecifier): boolean =>
-    !spec.isTypeOnly && appliedTagNames.has(spec.name.text) && unusedAfter(spec.name.text);
+  const consumedByTag = (name: string): boolean => appliedTagNames.has(name) && unusedAfter(name);
   const noMacroSpecifiers: ReadonlySet<ts.ImportSpecifier | "namespace" | "default"> = new Set();
   const result: ts.Statement[] = [];
 
@@ -315,10 +331,15 @@ export function cleanupMacroImports(
 
     const namedBindings = importClause.namedBindings;
     let newNamedBindings: ts.NamedImportBindings | undefined;
+    let onlyTypesLeft = false;
 
     if (namedBindings) {
       if (ts.isNamespaceImport(namedBindings)) {
-        if (tracked.has("namespace") && !stillReferenced.has(namedBindings.name.text)) {
+        const name = namedBindings.name.text;
+        if (
+          (tracked.has("namespace") && !stillReferenced.has(name)) ||
+          (mayHoldTagNames && consumedByTag(name))
+        ) {
           newNamedBindings = undefined;
         } else {
           newNamedBindings = namedBindings;
@@ -328,13 +349,23 @@ export function cleanupMacroImports(
           tracked.has(spec)
             ? stillReferenced.has(spec.name.text)
             : !(macroSpecifiers && consumedByExpansion(stmt, spec.name.text)) &&
-              !(mayHoldTagNames && consumedByTag(spec))
+              !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text))
         );
 
         if (remainingSpecifiers.length === namedBindings.elements.length) {
           newNamedBindings = namedBindings;
         } else if (remainingSpecifiers.length > 0) {
-          newNamedBindings = factory.updateNamedImports(namedBindings, remainingSpecifiers);
+          // `import { type A }` still runs the module under `verbatimModuleSyntax`,
+          // which only the removed names asked for. `import type { A }` does not.
+          onlyTypesLeft = !keepDefault && remainingSpecifiers.every((spec) => spec.isTypeOnly);
+          newNamedBindings = factory.updateNamedImports(
+            namedBindings,
+            onlyTypesLeft
+              ? remainingSpecifiers.map((spec) =>
+                  factory.updateImportSpecifier(spec, false, spec.propertyName, spec.name)
+                )
+              : remainingSpecifiers
+          );
         } else {
           newNamedBindings = undefined;
         }
@@ -358,7 +389,7 @@ export function cleanupMacroImports(
 
     const newImportClause = factory.updateImportClause(
       importClause,
-      importClause.isTypeOnly,
+      importClause.isTypeOnly || onlyTypesLeft,
       keepDefault ? importClause.name : undefined,
       newNamedBindings
     );

@@ -488,6 +488,45 @@ describe("recordMacroImport + cleanupMacroImports", () => {
     expect(named.elements.map((e) => e.name.text)).toEqual(["Clone"]);
   });
 
+  // Every name in the tag, no macro specifiers: what is left of the imports of `source`.
+  const importsLeft = (source: string, ...tagNames: string[]): string[] => {
+    const main = buildProgram({ "/main.ts": source }).files.get("/main.ts")!;
+    const statements = [...main.statements];
+    const cleaned = cleanupMacroImports(
+      ts.factory,
+      new Map(),
+      statements,
+      false,
+      new Set(tagNames)
+    );
+    const printer = ts.createPrinter();
+    return cleaned
+      .filter(ts.isImportDeclaration)
+      .map((s) => printer.printNode(ts.EmitHint.Unspecified, s, main));
+  };
+
+  it("keeps an import that `import C = Clone` or `export import` refers to", () => {
+    const decl = `import { Clone } from "typesugar";`;
+    expect(importsLeft(`${decl}\nimport C = Clone;\nexport { C };\n`, "Clone")).toEqual([decl]);
+    expect(importsLeft(`${decl}\nexport import D = Clone.Deep;\n`, "Clone")).toEqual([decl]);
+  });
+
+  // `import { type Eq } from "m"` is `import "m"` in the JavaScript under verbatimModuleSyntax.
+  it("leaves `import type` when only type-only names remain", () => {
+    expect(
+      importsLeft(`import { Clone, type Eq, type Ord as O } from "typesugar";\n`, "Clone")
+    ).toEqual([`import type { Eq, Ord as O } from "typesugar";`]);
+    // Nothing removed: as written.
+    const written = `import { type Eq } from "typesugar";`;
+    expect(importsLeft(written, "Clone")).toEqual([written]);
+  });
+
+  it("drops a namespace import only a tag named", () => {
+    expect(importsLeft(`import * as std from "typesugar";\n`, "std")).toEqual([]);
+    const used = `import * as std from "typesugar";`;
+    expect(importsLeft(`${used}\nstd.flow;\n`, "std")).toEqual([used]);
+  });
+
   // `/** @derive(Clone) */` names Clone in a comment, so no reference walk sees it.
   it("drops a specifier only an applied JSDoc tag named, from a macro module", () => {
     const { files } = buildProgram({

@@ -22,7 +22,7 @@ const OPTS: ts.CompilerOptions = {
 };
 
 const SRC = `import { tailrec, Eq, Clone, Debug, Ord } from "typesugar";
-import { Show } from "@typesugar/std";
+import { Show, Option } from "@typesugar/std";
 
 /** @tailrec */
 export function sum(n: number, acc: number): number {
@@ -40,6 +40,9 @@ export const notAType = 1;
 
 /** @impl Show<Point> */
 export const showPoint = { show: (p: Point) => String(p.x) };
+
+/** @impl Show<Option<Point>> */
+export const showMaybe = { show: (p: Point | null) => String(p?.x) };
 
 export type PointEq = Eq<Point>;
 `;

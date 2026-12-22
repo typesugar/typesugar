@@ -46,6 +46,7 @@ import {
   isJSDocDeriveActive,
   fileImportsModule,
   parseTypeInstantiation,
+  splitTopLevelTypeArgs,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -183,8 +184,8 @@ export interface JSDocExpansionOut {
 /**
  * The names a tag refers to by spelling them: its macro (`@tailrec`), the
  * derives it lists (`@derive(Eq, Clone)`), the typeclass of an instance
- * (`@impl Eq<Point>`). They are text in a comment, so no walk of the AST
- * finds them.
+ * and the type it is for (`@impl Eq<Option<Point>>`). They are text in a
+ * comment, so no walk of the AST finds them.
  */
 function namesInTag(source: AttributeSource): string[] {
   const names = [source.macroName];
@@ -194,11 +195,17 @@ function namesInTag(source: AttributeSource): string[] {
       ts.isStringLiteral(arg) &&
       (source.macroName === "impl" || source.macroName === "instance")
     ) {
-      const typeclass = parseTypeInstantiation(arg.text)?.base;
-      if (typeclass) names.push(typeclass);
+      names.push(...namesInType(arg.text));
     }
   }
   return names;
+}
+
+/** `Eq`, `Option` and `Point` in `Eq<Option<Point>>`; `std` for `std.Eq`. */
+function namesInType(text: string): string[] {
+  const type = parseTypeInstantiation(text);
+  const [root] = (type?.base ?? text).trim().split(".");
+  return [root, ...(type ? splitTopLevelTypeArgs(type.args).flatMap(namesInType) : [])];
 }
 
 export function tryExpandJSDocMacros(
