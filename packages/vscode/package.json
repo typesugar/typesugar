@@ -108,11 +108,11 @@
   "scripts": {
     "build": "tsup",
     "build:watch": "tsup --watch",
-    "clean": "rm -rf dist",
+    "clean": "rm -rf dist out",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run",
-    "test:integration": "vscode-test",
+    "test:integration": "rm -rf out && tsc -p test/integration && vscode-test",
     "test:watch": "vitest",
     "prepackage": "node scripts/bundle-ts-plugin.js",
     "package": "vsce package --no-dependencies && node scripts/inject-ts-plugin.js",
