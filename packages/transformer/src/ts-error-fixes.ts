@@ -18,7 +18,7 @@ import {
   type DiagnosticFix,
   type FixEdit,
 } from "@typesugar/core";
-import { JSDOC_MACRO_TAGS } from "@typesugar/transformer-core";
+import { isMacroModuleSpecifier, JSDOC_MACRO_TAGS } from "@typesugar/transformer-core";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
 const CANNOT_FIND_NAME = 2304;
@@ -95,6 +95,12 @@ function isValueRead(node: ts.Identifier): boolean {
   const parent = node.parent;
   if (ts.isPartOfTypeNode(node) || ts.isQualifiedName(parent)) return false;
   if (ts.isPropertyAccessExpression(parent)) return parent.expression === node;
+  // `export { x }` exports the value of `x`, `export { x as y } from "m"` reads nothing here.
+  if (ts.isExportSpecifier(parent)) {
+    const { isTypeOnly, moduleSpecifier } = parent.parent.parent;
+    const local = parent.propertyName ?? parent.name;
+    return local === node && !parent.isTypeOnly && !isTypeOnly && !moduleSpecifier;
+  }
   if (ts.isShorthandPropertyAssignment(parent)) return true;
   if (ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) return false;
   // The name of a declaration, property or parameter.
@@ -140,18 +146,34 @@ function decoratorToJSDocFix(sourceFile: ts.SourceFile, at: ts.Node): Diagnostic
   };
 }
 
-/** The JSDoc form of a macro decorator; undefined when it has none. */
+/** The macro a decorator's name is imported as from typesugar or a macro package. */
+function importedMacroName(name: string, sourceFile: ts.SourceFile): string | undefined {
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const named = stmt.importClause?.namedBindings;
+    if (!named || !ts.isNamedImports(named)) continue;
+    const el = named.elements.find((e) => e.name.text === name);
+    if (!el) continue;
+    return isMacroModuleSpecifier(stmt.moduleSpecifier.text)
+      ? (el.propertyName ?? el.name).text
+      : undefined;
+  }
+  return undefined;
+}
+
+/** The JSDoc form of a macro decorator; undefined when it has none, or isn't typesugar's. */
 function jsDocTagOf(decorator: ts.Decorator, sourceFile: ts.SourceFile): string | undefined {
   const { expression } = decorator;
   const call = ts.isCallExpression(expression) ? expression : undefined;
   const callee = call ? call.expression : expression;
-  if (!ts.isIdentifier(callee) || !JSDOC_MACRO_TAGS.has(callee.text)) return undefined;
+  const macro = ts.isIdentifier(callee) ? importedMacroName(callee.text, sourceFile) : undefined;
+  if (!macro || !JSDOC_MACRO_TAGS.has(macro)) return undefined;
   const args = call?.arguments ?? [];
-  if (args.length === 0) return `@${callee.text}`;
+  if (args.length === 0) return `@${macro}`;
   // Only a list of names means the same in both forms.
-  if (callee.text !== "derive" && callee.text !== "deriving") return undefined;
+  if (macro !== "derive" && macro !== "deriving") return undefined;
   if (!args.every(ts.isIdentifier)) return undefined;
-  return `@${callee.text}(${args.map((a) => printFixNode(a, sourceFile)).join(", ")})`;
+  return `@${macro}(${args.map((a) => printFixNode(a, sourceFile)).join(", ")})`;
 }
 
 function startOfNextToken(sourceFile: ts.SourceFile, pos: number): number {

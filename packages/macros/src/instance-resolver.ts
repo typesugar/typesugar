@@ -1370,6 +1370,7 @@ export function findShippedInstance(
     const name = sf === ctx.sourceFile ? undefined : packageNameOfSourceFile(sf);
     if (name?.startsWith("@typesugar/")) packages.add(name);
   }
+  const found = new Map<ts.Node | string, ShippedInstance>();
   for (const module of packages) {
     const entry = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
     const symbol = entry && entry !== ctx.sourceFile && checker.getSymbolAtLocation(entry);
@@ -1389,9 +1390,12 @@ export function findShippedInstance(
     const picked = pickResult(matches, ref.name, forType);
     if (picked?.kind === "ambiguous") return undefined;
     // `Point.Eq` is a companion: the type is what the file imports, not this.
-    if (picked && !picked.exportName.includes(".")) return { name: picked.exportName, module };
+    if (!picked || picked.exportName.includes(".")) continue;
+    // One instance a second package re-exports is still one.
+    const key = picked.origin ?? `${module} ${picked.exportName}`;
+    if (!found.has(key)) found.set(key, { name: picked.exportName, module });
   }
-  return undefined;
+  return found.size === 1 ? found.values().next().value : undefined;
 }
 
 // ============================================================================

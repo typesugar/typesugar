@@ -601,6 +601,18 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[]): number {
   return errorCount;
 }
 
+/** The error `tsc` reports for an output it can't write (TS5033). */
+function couldNotWrite(file: string, reason: string): ts.Diagnostic {
+  return {
+    category: ts.DiagnosticCategory.Error,
+    code: 5033,
+    file: undefined,
+    start: undefined,
+    length: undefined,
+    messageText: `Could not write file '${file}': ${reason}.`,
+  };
+}
+
 /**
  * Register built-in diagnostic suppression rules for the CLI pipeline.
  *
@@ -1117,7 +1129,21 @@ function build(options: CliOptions): void {
       ...declarationDiagnostics,
     ]);
   }
-  const errorCount = reportDiagnostics(allDiagnostics);
+  let errorCount = reportDiagnostics(allDiagnostics);
+  if (holdEmit && errorCount === 0) {
+    const unwritten: ts.Diagnostic[] = [];
+    for (const [file, text, bom, , ...rest] of heldWrites) {
+      const onError = (reason: string) => void unwritten.push(couldNotWrite(file, reason));
+      try {
+        const write = customWriteFile ?? host.writeFile.bind(host);
+        write(file, text, bom, onError, ...rest);
+      } catch (error) {
+        onError(error instanceof Error ? error.message : String(error));
+      }
+    }
+    errorCount += reportDiagnostics(unwritten);
+    allDiagnostics.push(...unwritten);
+  }
   jsonRun()?.report(
     allDiagnostics,
     { program, comprehensions: comprehensionRewrites, hktSources },
@@ -1126,11 +1152,6 @@ function build(options: CliOptions): void {
       ? toWrittenPositions(suppressed.map((s) => s.diagnostic))
       : undefined
   );
-  if (holdEmit && errorCount === 0) {
-    const write: ts.WriteFileCallback = customWriteFile ?? ((...a) => host.writeFile(...a));
-    for (const args of heldWrites) write(...args);
-  }
-
   if (diagnosticSetsFile) {
     const rulesRegistered = getDiagnosticSuppressionRules().length;
     const sets = collectDiagnosticSets({
@@ -2101,7 +2122,9 @@ function preprocessCommand(options: CliOptions): void {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+  const args = process.argv
+    .slice(2)
+    .flatMap((a) => (a.startsWith("--project=") ? ["--project", a.slice(10)] : [a]));
 
   if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
     printHelp();

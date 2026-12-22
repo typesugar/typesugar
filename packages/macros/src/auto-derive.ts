@@ -554,8 +554,13 @@ export function tryDeriveViaGeneric(
   }
 }
 
-/** Can `typeclass` be derived for a declared type? For `missingInstancesFix`. */
-export function tryDeriveForFix(ctx: MacroContext, typeclass: TypeclassArg): TryDerive {
+/**
+ * Can `typeclass` be derived for a declared type? For `missingInstancesFix`.
+ * Undefined when its strategy reads no field instances from scope (Show, Ord,
+ * Hash): giving a field's type one would not help.
+ */
+export function tryDeriveForFix(ctx: MacroContext, typeclass: TypeclassArg): TryDerive | undefined {
+  if (!getGenericDerivation(typeclassRefOf(typeclass))?.probeField) return undefined;
   return (_type, { name }) => {
     if (!name) return [];
     const symbol = ctx.typeChecker.getSymbolAtLocation(name);

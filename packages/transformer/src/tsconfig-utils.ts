@@ -25,7 +25,10 @@ export function readTsConfig(
   const parsed = ts.parseJsonConfigFileContent(
     configFile.config,
     ts.sys,
-    path.dirname(absolutePath)
+    path.dirname(absolutePath),
+    undefined,
+    // As tsc: `types` are looked up from the project, not the current directory.
+    absolutePath
   );
 
   if (parsed.errors.length > 0) {

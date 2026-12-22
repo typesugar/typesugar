@@ -32,8 +32,10 @@ import {
   globalResolutionScope,
   importEdit,
   isInOptedOutScope,
+  isSyntheticNode,
   resolveMarkerTypeclass,
   resolveModuleFileName,
+  sameTypeclassRef,
   typeclassModuleOf,
   TS9804,
   type DiagnosticFix,
@@ -225,19 +227,25 @@ export function emitOperatorSyntaxNotActivatedHint(
     .at(anchor)
     .withArgs({ operator, type: typeName, typeclass: tc, method: match.method })
     .help(activate + identityAlternative(operator))
-    .fix(specifier ? operatorActivationFix(ctx, specifier, operator) : undefined)
+    .fix(specifier ? operatorActivationFix(ctx, specifier, operator, match.typeclass) : undefined)
     .emit();
 }
+
+/** The operators TypeScript rejects on two objects. */
+const ARITHMETIC: ReadonlySet<string> = new Set(["+", "-", "*", "/", "%", "**"]);
 
 /**
  * The import that activates the operator. Safe only for arithmetic, which
  * TypeScript itself rejects on such operands: `===` may be meant as identity,
- * and `<` compares a `Date` natively, so for those a person decides.
+ * and `<` compares a `Date` natively, so for those a person decides. The
+ * import is for the whole file, so nor may another operator there have a
+ * meaning of its own that it would change.
  */
 function operatorActivationFix(
   ctx: MacroContextImpl,
   specifier: string,
-  operator: string
+  operator: string,
+  typeclass: TypeclassRef
 ): DiagnosticFix | undefined {
   if (!resolveModuleFileName(ctx.program, specifier, ctx.sourceFile)) return undefined;
   const edit = importEdit(ctx.sourceFile, specifier, []);
@@ -246,10 +254,44 @@ function operatorActivationFix(
       id: "activate-operator-syntax",
       description: `Add import "${specifier}"`,
       preferred: true,
-      safe: ["+", "-", "*", "/", "%", "**"].includes(operator),
+      safe: ARITHMETIC.has(operator) && !hasNativeOperatorUse(ctx, typeclass),
       edits: [edit],
     }
   );
+}
+
+/**
+ * Does the file use an operator of `typeclass` on an object where TypeScript
+ * accepts it as it is: a string added to one, a comparison, a unary minus?
+ */
+function hasNativeOperatorUse(ctx: MacroContextImpl, typeclass: TypeclassRef): boolean {
+  const checker = ctx.typeChecker;
+  const mapped = (op: string, arity: "binary" | "unary"): boolean =>
+    getInactiveOperatorCandidates(ctx.program, [], op, arity).some((c) =>
+      sameTypeclassRef(c.typeclass, typeclass)
+    );
+  const isObject = (e: ts.Expression): boolean => !isPrimitiveLike(checker.getTypeAtLocation(e));
+  const isString = (e: ts.Expression): boolean =>
+    (checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(e)).flags &
+      ts.TypeFlags.StringLike) !==
+    0;
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found || isSyntheticNode(n)) return;
+    if (ts.isBinaryExpression(n)) {
+      const op = ts.tokenToString(n.operatorToken.kind) ?? "";
+      if (op === "+" && mapped(op, "binary")) {
+        found = (isString(n.left) && isObject(n.right)) || (isObject(n.left) && isString(n.right));
+      } else if (!ARITHMETIC.has(op) && mapped(op, "binary")) {
+        found = isObject(n.left) && isObject(n.right);
+      }
+    } else if (ts.isPrefixUnaryExpression(n) && mapped(ts.tokenToString(n.operator)!, "unary")) {
+      found = isObject(n.operand);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(ctx.sourceFile);
+  return found;
 }
 
 /**

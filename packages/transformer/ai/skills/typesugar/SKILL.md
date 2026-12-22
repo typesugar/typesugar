@@ -43,9 +43,10 @@ npx typesugar fix                       # apply the fixes typesugar is sure of
 ```
 
 For type errors, run `fix` first (`--dry-run` shows a diff). It applies the
-fixes that `check --json` marks `preferred` and `safe`, checks again, and reports
-what remains. Each remaining diagnostic has its position, notes, help,
-explanation and any other `fixes`; review those before applying them.
+fixes that `check --json` marks `preferred` and `safe`, checks again, takes back
+any that add an error, and reports what remains. Run the tests afterwards. Each
+remaining diagnostic has its position, notes, help, explanation and any other
+`fixes`; review those before applying them.
 
 Most "typesugar is broken" reports are one of:
 

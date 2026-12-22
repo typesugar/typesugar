@@ -33,8 +33,9 @@ export interface DiagnosticFix {
   /** The fix to take when only one is taken. */
   preferred: boolean;
   /**
-   * The fix is the one mechanical answer: applying it needs nobody to check
-   * the result. `typesugar fix` applies only fixes that are preferred and safe.
+   * Applying it keeps the program's behaviour, its public API and the types it
+   * checks with, apart from the error it fixes. `typesugar fix` applies only
+   * fixes that are preferred and safe.
    */
   safe: boolean;
   edits: FixEdit[];
@@ -282,7 +283,7 @@ export function importEdit(
       const added = names.filter((n) => !have.has(n.name));
       if (added.length === 0) return undefined;
       const last = named.elements[named.elements.length - 1];
-      const at = last.end;
+      const end = named.elements.hasTrailingComma ? named.elements.end : last.end;
       const start = last.getStart(sourceFile);
       const multiline =
         sourceFile.getLineAndCharacterOfPosition(start).line !==
@@ -290,10 +291,14 @@ export function importEdit(
       const separator = multiline
         ? `,${newLineOf(sourceFile)}${indentAt(sourceFile, start)}`
         : ", ";
-      const newText = added
-        .map((n) => separator + printFixNode(specifier(n, clause.isTypeOnly), sourceFile))
-        .join("");
-      return { file, start: at, end: at, newText };
+      const printed = added.map((n) => printFixNode(specifier(n, clause.isTypeOnly), sourceFile));
+      // A comment after the last name is about that name: go before it.
+      if (ts.getTrailingCommentRanges(sourceFile.text, end)) {
+        const newText = printed.map((p) => p + separator).join("");
+        return { file, start, end: start, newText };
+      }
+      const newText = printed.map((p) => separator + p).join("");
+      return { file, start: last.end, end: last.end, newText };
     }
   }
 
@@ -313,7 +318,7 @@ export function importEdit(
   const nl = newLineOf(sourceFile);
 
   if (!options.first && imports.length > 0) {
-    const at = imports[imports.length - 1].end;
+    const at = endWithTrailingComments(sourceFile, imports[imports.length - 1]);
     return { file, start: at, end: at, newText: nl + printed };
   }
   // First in the file: after `"use client"`-style directives, which must stay
@@ -334,6 +339,11 @@ export function importEdit(
   // A blank line between the new import and code; none before another import.
   const gap = ts.isImportDeclaration(next) ? nl : nl + nl;
   return { file, start: at, end: at, newText: printed + gap };
+}
+
+/** The end of `stmt`, with the comments that follow it on its line. */
+function endWithTrailingComments(sourceFile: ts.SourceFile, stmt: ts.Statement): number {
+  return ts.getTrailingCommentRanges(sourceFile.text, stmt.end)?.at(-1)?.end ?? stmt.end;
 }
 
 /** `"use strict"`, `"use client"`: a string alone in a statement. */
@@ -441,7 +451,9 @@ export function addDeriveEdit(
     const open = sourceFile.text.indexOf("(", tag.tagName.end);
     const close = sourceFile.text.indexOf(")", tag.tagName.end);
     if (open !== tag.tagName.end || close < 0 || close > tag.end) return undefined;
-    return { file, start: close, end: close, newText: `, ${name}` };
+    const list = sourceFile.text.slice(open + 1, close).trim();
+    const separator = list === "" || list.endsWith(",") ? "" : ", ";
+    return { file, start: close, end: close, newText: separator + name };
   }
   return jsDocTagEdit(sourceFile, node, [`@derive(${name})`]);
 }

@@ -8,10 +8,15 @@
 
 `typesugar check --json` and `build --json` print one JSON document with each diagnostic's
 position in the source as written, notes, help, explanation and fixes, described by a JSON
-Schema in `@typesugar/transformer`. `typesugar fix` applies the fixes that need no review
-and checks again, `typesugar explain TS9001` prints an error's explanation offline, and the
+Schema in `@typesugar/transformer`. `typesugar fix` applies the fixes that should leave
+the rest of the program as it is, checks again and takes back any that add an error,
+`typesugar explain TS9001` prints an error's explanation offline, and the
 editor offers the same fixes.
 
 TS9106 on a JSDoc `@derive` is reported at the type instead of the top of the file, and names
 the instance to import when a package has one (`eqDate` for a `Date` field). A JSDoc
 `@derive` of a name that isn't imported is now a TS9060 warning instead of TS9999.
+
+`build` with `noEmitOnError` reports an output it can't write (TS5033) and exits 1; it
+reported success. `--project=<path>` works like `--project <path>`, and `types` in a
+tsconfig are found from its directory when a command runs in another one.

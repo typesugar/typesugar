@@ -13,13 +13,18 @@ export function parseErrorCode(text: string): number | undefined {
   return digits !== "" && Number.isInteger(code) && code > 0 ? code : undefined;
 }
 
+/** A catalogue text with its placeholders, such as `{typeclass}`, readable on their own. */
+function withoutPlaceholders(template: string): string {
+  return template.replace(/\{(\w+)\}/g, "<$1>");
+}
+
 function entryJson(d: DiagnosticDescriptor) {
   return {
     code: `TS${d.code}`,
     severity: d.severity,
     category: d.category,
-    message: d.messageTemplate,
-    explanation: d.explanation,
+    message: withoutPlaceholders(d.messageTemplate),
+    explanation: withoutPlaceholders(d.explanation),
     documentationUrl: d.seeAlso ?? null,
   };
 }
@@ -52,7 +57,9 @@ export function runExplain(args: readonly string[]): number {
       });
     } else {
       for (const d of entries)
-        console.log(`TS${d.code}  ${d.severity.padEnd(7)}  ${d.messageTemplate}`);
+        console.log(
+          `TS${d.code}  ${d.severity.padEnd(7)}  ${withoutPlaceholders(d.messageTemplate)}`
+        );
     }
     return 0;
   }
@@ -83,9 +90,9 @@ export function runExplain(args: readonly string[]): number {
         .map((d) =>
           [
             `TS${d.code} (${d.severity}, ${d.category})`,
-            d.messageTemplate,
+            withoutPlaceholders(d.messageTemplate),
             "",
-            d.explanation.trim(),
+            withoutPlaceholders(d.explanation).trim(),
             ...(d.seeAlso ? ["", `See ${d.seeAlso}`] : []),
           ].join("\n")
         )

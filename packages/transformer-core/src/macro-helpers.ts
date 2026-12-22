@@ -333,6 +333,21 @@ function importsMacroModule(sourceFile: ts.SourceFile): boolean {
   );
 }
 
+/** Does the file import something of a macro package that `@derive` could name? */
+function importsTypeclass(ctx: MacroContextImpl): boolean {
+  const { sourceFile, typeChecker, program } = ctx;
+  return sourceFile.statements.some((stmt) => {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) return false;
+    const named = stmt.importClause?.namedBindings;
+    return (
+      isMacroModuleSpecifier(stmt.moduleSpecifier.text) &&
+      !!named &&
+      ts.isNamedImports(named) &&
+      named.elements.some((e) => resolveTypeclassNameAt(typeChecker, e.name.text, stmt, program))
+    );
+  });
+}
+
 function reportInactiveJSDocDerive(
   ctx: MacroContextImpl,
   tag: ts.JSDocTag,
@@ -351,7 +366,11 @@ function reportInactiveJSDocDerive(
   // Import only names that are not already something else here.
   const taken = topLevelNames(ctx.sourceFile);
   if (missing.length === inactive.length && !missing.some((n) => taken.has(n.name))) {
-    notInScope.fix(addImportFix(ctx.program, ctx.sourceFile, missing));
+    const fix = addImportFix(ctx.program, ctx.sourceFile, missing);
+    // Importing the name turns the derive on. Where the file derives nothing
+    // of typesugar's yet, the tag may be another tool's.
+    if (fix && !importsTypeclass(ctx)) fix.safe = false;
+    notInScope.fix(fix);
   }
   notInScope.emit();
 }

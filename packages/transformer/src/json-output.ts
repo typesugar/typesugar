@@ -356,24 +356,8 @@ export class JsonRun {
     if (this.written) return;
     let diagnostics = new DiagnosticSerializer(this.root).serialize(this.failures);
     if (diagnostics.length === 0 && exitCode !== 0) {
-      diagnostics = [
-        {
-          code: null,
-          source: "typesugar",
-          severity: "error",
-          category: null,
-          message: this.lastErrors.join("\n").trim() || `typesugar exited with code ${exitCode}`,
-          notes: [],
-          help: null,
-          file: null,
-          start: null,
-          end: null,
-          related: [],
-          explanation: null,
-          documentationUrl: null,
-          fixes: [],
-        },
-      ];
+      const message = this.lastErrors.join("\n").trim();
+      diagnostics = [messageOnly(message || `typesugar exited with code ${exitCode}`)];
     }
     this.write(diagnostics, 0);
   }
@@ -390,6 +374,26 @@ export class JsonRun {
     };
     writeStdout(JSON.stringify(document, null, 2) + "\n");
   }
+}
+
+/** An error that is only a message, such as a bad option. */
+export function messageOnly(message: string): JsonDiagnostic {
+  return {
+    code: null,
+    source: "typesugar",
+    severity: "error",
+    category: null,
+    message,
+    notes: [],
+    help: null,
+    file: null,
+    start: null,
+    end: null,
+    related: [],
+    explanation: null,
+    documentationUrl: null,
+    fixes: [],
+  };
 }
 
 export function summarize(
@@ -422,9 +426,17 @@ export function startJsonRun(args: readonly string[]): void {
   const [command] = args;
   if (command !== "check" && command !== "build") return;
   if (!args.includes("--json") && !args.includes("--format=json")) return;
+  // Help is text: a document would say that a check passed.
+  if (args.includes("--help") || args.includes("-h")) return;
+  current = new JsonRun(command, projectArgument(args));
+}
+
+/** The tsconfig that `args` name. */
+export function projectArgument(args: readonly string[]): string {
   let project = "tsconfig.json";
   args.forEach((arg, i) => {
     if ((arg === "--project" || arg === "-p") && args[i + 1]) project = args[i + 1];
+    else if (arg.startsWith("--project=")) project = arg.slice("--project=".length);
   });
-  current = new JsonRun(command, project);
+  return project;
 }

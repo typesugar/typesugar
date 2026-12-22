@@ -1,10 +1,9 @@
 /**
  * Fixes for a missing or in-place-derived typeclass instance: `@derive` on a
  * type of the project or an import of an instance a package ships (TS9001,
- * TS9106, TS9107), and a declared `derived<...>()` const
- * in place of an instance `summon`/`implicit()` derived where it was used
- * (TS9009). A fix is offered only where the result is known to work; anything
- * else keeps the diagnostic's prose help.
+ * TS9106, TS9107), and a declared `derived<...>()` const in place of an instance
+ * `summon`/`implicit()` derived where it was used (TS9009). A fix is offered only
+ * where the result is known to work; anything else keeps the diagnostic's prose help.
  *
  * Imports nothing that imports `typeclass.ts` (no cycle). What a name means is
  * read from declarations through the checker; nothing here looks for something
@@ -111,8 +110,9 @@ export function missingInstancesFix(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
-  tryDerive: TryDerive
+  tryDerive: TryDerive | undefined
 ): { help?: string; fix?: DiagnosticFix } {
+  if (!tryDerive) return {};
   const byModule = new Map<string, Set<string>>();
   const lines = new Set<string>();
   for (const type of types) {
@@ -175,7 +175,11 @@ function addDeriveFix(
   if (declarations.size === 0) return undefined;
   const edits: FixEdit[] = [];
   const add = (edit: FixEdit): void => {
-    if (!edits.some((e) => e.file === edit.file && e.start === edit.start)) edits.push(edit);
+    // Two types of one file need its import once; an import and a tag can both go at its start.
+    const { file, start, newText } = edit;
+    if (!edits.some((e) => e.file === file && e.start === start && e.newText === newText)) {
+      edits.push(edit);
+    }
   };
   for (const decl of declarations) {
     const sf = decl.getSourceFile();
@@ -204,12 +208,12 @@ function importSpecifierOf(ctx: MacroContext, id: ts.Identifier): ts.ImportSpeci
 function isUsedElsewhere(
   ctx: MacroContext,
   specifier: ts.ImportSpecifier,
-  except: ts.Node
+  except: readonly ts.Node[]
 ): boolean {
   const symbol = ctx.typeChecker.getSymbolAtLocation(specifier.name);
   let used = false;
   const visit = (n: ts.Node): void => {
-    if (used || n === specifier || n === except) return;
+    if (used || n === specifier || except.includes(n)) return;
     if (
       ts.isIdentifier(n) &&
       n.text === specifier.name.text &&
@@ -225,13 +229,14 @@ function isUsedElsewhere(
 }
 
 /**
- * How to call `derived` in this file: its local name and the import it needs,
- * if any. With `replace`, that import specifier becomes `derived` instead.
+ * How to call `derived` in this file: its local name and the edit to the
+ * imports it needs, if any. `unused` is an import specifier (`summon`'s) the
+ * fix leaves without a use: `derived` takes its place, or it is removed.
  */
 function derivedCallee(
   ctx: MacroContext,
-  replace?: ts.ImportSpecifier
-): { name: string; edit?: FixEdit } | undefined {
+  unused?: ts.ImportSpecifier
+): { name: string; edits: FixEdit[] } | undefined {
   const sf = ctx.sourceFile;
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
@@ -241,17 +246,92 @@ function derivedCallee(
     const summoned = named.elements.some((e) => (e.propertyName ?? e.name).text === "summon");
     const module = stmt.moduleSpecifier.text;
     if (el && (summoned || module === "typesugar" || module === "@typesugar/macros")) {
-      return { name: el.name.text };
+      const removed = unused && removeSpecifierEdit(sf, unused);
+      return { name: el.name.text, edits: removed ? [removed] : [] };
     }
   }
   if (topLevelNames(sf).has("derived")) return undefined;
-  if (replace) {
-    const edit = replaceNodeEdit(replace, "derived", sf);
-    return edit && { name: "derived", edit };
+  if (unused) {
+    const edit = replaceNodeEdit(unused, "derived", sf);
+    return edit && { name: "derived", edits: [edit] };
   }
   if (!resolveModuleFileName(ctx.program, "typesugar", sf)) return undefined;
   const edit = importEdit(sf, "typesugar", [{ name: "derived" }]);
-  return edit && { name: "derived", edit };
+  return edit && { name: "derived", edits: [edit] };
+}
+
+/** Remove one name of an import; undefined when a comment would go with it. */
+function removeSpecifierEdit(
+  sf: ts.SourceFile,
+  specifier: ts.ImportSpecifier
+): FixEdit | undefined {
+  const { elements } = specifier.parent;
+  const clause = specifier.parent.parent;
+  const i = elements.indexOf(specifier);
+  const file = sf.fileName;
+  const hasComment = (from: number, to: number): boolean =>
+    sf.text.slice(from, to).replace(",", "").trim() !== "";
+  if (elements.length === 1) {
+    if (clause.name) return undefined;
+    const start = clause.parent.getStart(sf);
+    let end = clause.parent.end;
+    if (sf.text[end] === "\r") end++;
+    if (sf.text[end] === "\n") end++;
+    return { file, start, end, newText: "" };
+  }
+  if (i < elements.length - 1) {
+    const end = elements[i + 1].getStart(sf);
+    if (hasComment(specifier.end, end)) return undefined;
+    return { file, start: specifier.getStart(sf), end, newText: "" };
+  }
+  const start = elements[i - 1].end;
+  if (hasComment(start, specifier.getStart(sf))) return undefined;
+  return { file, start, end: specifier.end, newText: "" };
+}
+
+/** A TS9009 fix of one file, whose edits depend on the file's other ones. */
+interface InPlaceFix {
+  fix: DiagnosticFix;
+  /** The `summon` this fix replaces, and the import it comes from. */
+  callee?: ts.Identifier;
+  specifier?: ts.ImportSpecifier;
+  /** The edits apart from the imports'. */
+  own: FixEdit[];
+  /** `summon` becomes `derived` where it is; else a const is added. */
+  replaces: boolean;
+}
+
+/** The TS9009 fixes made in a file transform (its context). */
+const inPlaceFixes = new WeakMap<MacroContext, InPlaceFix[]>();
+
+/**
+ * Add a TS9009 fix, and settle the edits of all the file has so far: the last
+ * use of `summon` to go takes its import along, which `noUnusedLocals` would
+ * report. So consts that together are all its uses are one fix. Added consts
+ * go one at a time, after those: where each belongs depends on the ones
+ * before (an instance for a field must be above the one that uses it), which
+ * the next check knows. The ones that wait are not preferred.
+ *
+ * The fixes are changed in place: their diagnostics are already emitted, and
+ * read only once the file is done.
+ */
+function settleInPlaceFixes(ctx: MacroContext, added: InPlaceFix): DiagnosticFix {
+  const all = inPlaceFixes.get(ctx) ?? [];
+  all.push(added);
+  inPlaceFixes.set(ctx, all);
+  const replacing = all.filter((f) => f.replaces);
+  const next = replacing.length > 0 ? undefined : (all.find((f) => f.fix.safe) ?? all[0]);
+  for (const f of all) {
+    const together = f.replaces ? replacing.filter((o) => o.specifier === f.specifier) : [f];
+    const callees = together.flatMap((o) => o.callee ?? []);
+    const unused =
+      f.specifier && !isUsedElsewhere(ctx, f.specifier, callees) ? f.specifier : undefined;
+    const callee = derivedCallee(ctx, unused);
+    const own = unused ? together.flatMap((o) => o.own) : f.own;
+    f.fix.edits = [...(callee?.edits ?? []), ...own];
+    f.fix.preferred = f.replaces || f === next;
+  }
+  return added.fix;
 }
 
 /** `export const eqPoint = summon<Eq<Point>>()` → `... = derived<Eq<Point>>()`. */
@@ -261,27 +341,36 @@ export function summonToDerivedFix(
 ): DiagnosticFix | undefined {
   if (isSyntheticNode(call) || !ts.isIdentifier(call.expression)) return undefined;
   const specifier = importSpecifierOf(ctx, call.expression);
-  if (!specifier) return undefined;
-  const callee = derivedCallee(
-    ctx,
-    isUsedElsewhere(ctx, specifier, call.expression) ? undefined : specifier
-  );
+  const callee = specifier && derivedCallee(ctx);
   const edit = callee && replaceNodeEdit(call.expression, callee.name, ctx.sourceFile);
-  if (!callee || !edit) return undefined;
-  return {
+  if (!edit) return undefined;
+  const fix: DiagnosticFix = {
     id: "summon-to-derived",
     description: "Declare the instance with derived<...>()",
     preferred: true,
     safe: true,
-    edits: callee.edit ? [callee.edit, edit] : [edit],
+    edits: [],
   };
+  return settleInPlaceFixes(ctx, {
+    fix,
+    callee: call.expression,
+    specifier,
+    own: [edit],
+    replaces: true,
+  });
 }
 
 /**
- * Declare the instance once in this file, above the statement that uses it:
- * `export const eqPoint = derived<Eq<Point>>();`. `node` is the call the
- * instance was derived at, `instance` the type to derive (`Eq<Point>`), and
- * `expression` the derivation, read for what it refers to.
+ * Declare the instance once in this file and use it: `const eqPoint =
+ * derived<Eq<Point>>();`. `node` is the call the instance was derived at,
+ * `instance` the type to derive (`Eq<Point>`), and `expression` the
+ * derivation, read for what it refers to.
+ *
+ * The const goes directly after the imports, or after the last declaration
+ * the derivation refers to. Safe only when nothing can run before it: every
+ * statement above it only declares something, and no module this file imports
+ * imports it back (a cycle could call its functions first). It is not
+ * exported, which would change the module's API.
  */
 export function declareInstanceFix(
   ctx: MacroContext,
@@ -295,58 +384,201 @@ export function declareInstanceFix(
   const sf = ctx.sourceFile;
   let statement: ts.Node = node;
   while (statement.parent && !ts.isSourceFile(statement.parent)) statement = statement.parent;
-  if (!statement.parent) return undefined;
-  const index = sf.statements.indexOf(statement as ts.Statement);
-  if (index < 0 || !namesModuleTypes(ctx, instance)) return undefined;
+  const { statements } = sf;
+  const used = statements.indexOf(statement as ts.Statement);
+  if (used < 0 || !namesModuleTypes(ctx, instance)) return undefined;
 
   const name = suggestedInstanceName(typeclassName, typeName);
   if (mentions(sf, name)) return undefined;
-  // The const is initialised where it is written, so an instance it builds on
-  // must be declared above it.
-  const later = new Set<string>();
-  for (const stmt of sf.statements.slice(index)) {
-    if (ts.isImportDeclaration(stmt) || ts.isFunctionDeclaration(stmt)) continue;
-    for (const n of topLevelNames({ statements: [stmt] } as unknown as ts.SourceFile)) later.add(n);
-  }
-  if (refersTo(expression, later)) return undefined;
+
+  let at = 0;
+  while (at < statements.length && isPreamble(statements[at])) at++;
+  statements.forEach((stmt, i) => {
+    if (ts.isImportDeclaration(stmt)) return;
+    const names = topLevelNames({ statements: [stmt] } as unknown as ts.SourceFile);
+    if (refersTo(expression, names)) at = Math.max(at, i + 1);
+  });
+  // Used while the module loads, above what the instance is made from.
+  if (used < at && !isInert(ctx, statements[used])) return undefined;
+  // `summon<...>()` becomes the const's name; `implicit()` finds it in scope.
+  const isSummon = ts.isCallExpression(node) && node.typeArguments?.length === 1;
+  const safe =
+    statements.slice(0, at).every((stmt) => isInert(ctx, stmt)) &&
+    // An import further down is loaded first, but a CommonJS build binds it there.
+    !statements.slice(at).some(ts.isImportDeclaration) &&
+    !isInImportCycle(ctx.program, sf) &&
+    // Nothing written refers to a const that only `implicit()` finds.
+    (isSummon || ctx.program.getCompilerOptions().noUnusedLocals !== true);
 
   const callee = derivedCallee(ctx);
   if (!callee) return undefined;
   const f = ts.factory;
-  const annotated = ctx.program.getCompilerOptions().isolatedDeclarations === true;
   const declaration = f.createVariableStatement(
-    [f.createModifier(ts.SyntaxKind.ExportKeyword)],
+    undefined,
     f.createVariableDeclarationList(
       [
         f.createVariableDeclaration(
           name,
           undefined,
-          annotated ? instance : undefined,
-          f.createCallExpression(
-            f.createIdentifier(callee.name),
-            annotated ? undefined : [instance],
-            []
-          )
+          undefined,
+          f.createCallExpression(f.createIdentifier(callee.name), [instance], [])
         ),
       ],
       ts.NodeFlags.Const
     )
   );
-  const at = startWithAttachedComments(sf, statement as ts.Statement);
   const nl = newLineOf(sf);
+  const printed = printFixNode(declaration, sf);
+  const next = statements[at];
+  const pos = next ? startWithAttachedComments(sf, next) : statements[at - 1].end;
   const insert: FixEdit = {
     file: sf.fileName,
-    start: at,
-    end: at,
-    newText: printFixNode(declaration, sf) + nl + nl + indentAt(sf, at),
+    start: pos,
+    end: pos,
+    newText: next ? printed + nl + nl + indentAt(sf, pos) : nl + nl + printed,
   };
-  return {
+  const use = isSummon ? replaceNodeEdit(node, name, sf) : undefined;
+  const summon = isSummon && ts.isIdentifier(node.expression) ? node.expression : undefined;
+  const fix: DiagnosticFix = {
     id: "declare-derived-instance",
     description: `Declare ${name} with derived<...>()`,
     preferred: true,
-    safe: true,
-    edits: callee.edit ? [callee.edit, insert] : [insert],
+    safe,
+    edits: [],
   };
+  return settleInPlaceFixes(ctx, {
+    fix,
+    callee: summon,
+    specifier: summon && importSpecifierOf(ctx, summon),
+    own: use ? [insert, use] : [insert],
+    replaces: false,
+  });
+}
+
+/** An import, or a directive such as `"use strict"`. */
+function isPreamble(stmt: ts.Statement): boolean {
+  return (
+    ts.isImportDeclaration(stmt) ||
+    (ts.isExpressionStatement(stmt) && ts.isStringLiteral(stmt.expression))
+  );
+}
+
+/** Does `stmt` only declare something, without running any of the file's code? */
+function isInert(ctx: MacroContext, stmt: ts.Statement): boolean {
+  if (
+    isPreamble(stmt) ||
+    ts.isInterfaceDeclaration(stmt) ||
+    ts.isTypeAliasDeclaration(stmt) ||
+    ts.isFunctionDeclaration(stmt) ||
+    ts.isEmptyStatement(stmt) ||
+    ts.isExportDeclaration(stmt)
+  ) {
+    return true;
+  }
+  if (ts.canHaveModifiers(stmt) && ts.getModifiers(stmt)?.some(isDeclareModifier)) return true;
+  if (ts.isClassDeclaration(stmt)) {
+    return (
+      !stmt.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) &&
+      !ts.getDecorators(stmt)?.length &&
+      stmt.members.every(
+        (m) =>
+          !ts.isClassStaticBlockDeclaration(m) &&
+          !(m.name && ts.isComputedPropertyName(m.name)) &&
+          !(ts.canHaveDecorators(m) && ts.getDecorators(m)?.length) &&
+          !(ts.isPropertyDeclaration(m) && m.initializer && isStatic(m))
+      )
+    );
+  }
+  return (
+    ts.isVariableStatement(stmt) &&
+    stmt.declarationList.declarations.every(
+      (d) => ts.isIdentifier(d.name) && (!d.initializer || isInertValue(ctx, d.initializer))
+    )
+  );
+}
+
+function isStatic(member: ts.PropertyDeclaration): boolean {
+  return !!ts.getModifiers(member)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword);
+}
+
+function isDeclareModifier(modifier: ts.Modifier): boolean {
+  return modifier.kind === ts.SyntaxKind.DeclareKeyword;
+}
+
+/** A literal, a function, an object of those, or another declared instance. */
+function isInertValue(ctx: MacroContext, value: ts.Expression): boolean {
+  if (
+    ts.isParenthesizedExpression(value) ||
+    ts.isAsExpression(value) ||
+    ts.isSatisfiesExpression(value)
+  ) {
+    return isInertValue(ctx, value.expression);
+  }
+  if (ts.isObjectLiteralExpression(value)) {
+    return value.properties.every(
+      (p) =>
+        !!p.name &&
+        !ts.isComputedPropertyName(p.name) &&
+        (ts.isPropertyAssignment(p)
+          ? isInertValue(ctx, p.initializer)
+          : !ts.isShorthandPropertyAssignment(p))
+    );
+  }
+  if (ts.isCallExpression(value)) {
+    if (value.arguments.length > 0 || !ts.isIdentifier(value.expression)) return false;
+    const specifier = importSpecifierOf(ctx, value.expression);
+    const imported = specifier && (specifier.propertyName ?? specifier.name).text;
+    return imported === "derived" || imported === "summon";
+  }
+  return (
+    ts.isArrowFunction(value) ||
+    ts.isFunctionExpression(value) ||
+    ts.isLiteralExpression(value) ||
+    value.kind === ts.SyntaxKind.TrueKeyword ||
+    value.kind === ts.SyntaxKind.FalseKeyword ||
+    value.kind === ts.SyntaxKind.NullKeyword
+  );
+}
+
+const importCycles = new WeakMap<ts.Program, Map<ts.SourceFile, boolean>>();
+
+/** Does a module `file` imports, directly or not, import `file`? Types-only imports don't count. */
+function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
+  let known = importCycles.get(program);
+  if (!known) importCycles.set(program, (known = new Map()));
+  let cyclic = known.get(file);
+  if (cyclic === undefined) {
+    const checker = program.getTypeChecker();
+    const seen = new Set<ts.SourceFile>();
+    const pending = [file];
+    for (let next = pending.pop(); next; next = pending.pop()) {
+      for (const stmt of next.statements) {
+        const specifier = loadedSpecifier(stmt);
+        const target =
+          specifier && checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
+        if (!target || target.isDeclarationFile || seen.has(target)) continue;
+        seen.add(target);
+        pending.push(target);
+      }
+    }
+    known.set(file, (cyclic = seen.has(file)));
+  }
+  return cyclic;
+}
+
+function loadedSpecifier(stmt: ts.Statement): ts.Expression | undefined {
+  if (ts.isExportDeclaration(stmt)) return stmt.isTypeOnly ? undefined : stmt.moduleSpecifier;
+  if (!ts.isImportDeclaration(stmt)) return undefined;
+  const clause = stmt.importClause;
+  if (clause?.isTypeOnly) return undefined;
+  const named = clause?.namedBindings;
+  const onlyTypes =
+    !clause?.name &&
+    !!named &&
+    ts.isNamedImports(named) &&
+    named.elements.length > 0 &&
+    named.elements.every((e) => e.isTypeOnly);
+  return onlyTypes ? undefined : stmt.moduleSpecifier;
 }
 
 /** Does the file use `name` as an identifier anywhere? */

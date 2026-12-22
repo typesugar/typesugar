@@ -70,11 +70,11 @@
           "type": "string"
         },
         "preferred": {
-          "description": "The one to take when only one is taken.",
+          "description": "The one to take when only one is taken. A fix that has to wait for another in its file is not preferred until that one is applied.",
           "type": "boolean"
         },
         "safe": {
-          "description": "Needs no review. `typesugar fix` applies fixes that are preferred and safe.",
+          "description": "Applying it is meant to keep the program's behaviour, public API and other types as they are. `typesugar fix` applies fixes that are preferred and safe.",
           "type": "boolean"
         },
         "edits": {
@@ -389,6 +389,38 @@
             "additionalProperties": true
           }
         },
+        "rolledBack": {
+          "description": "Fixes tried and taken back, because the next check had an error the one before did not.",
+          "type": "array",
+          "items": {
+            "description": "One diagnostic's fix.",
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": ["string", "null"]
+              },
+              "file": {
+                "type": ["string", "null"]
+              },
+              "line": {
+                "description": "Where the diagnostic was when it was fixed.",
+                "type": ["integer", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "reason": {
+                "description": "The first error it would have added.",
+                "type": "string"
+              }
+            },
+            "required": ["code", "file", "line", "id", "description", "reason"],
+            "additionalProperties": true
+          }
+        },
         "changedFiles": {
           "type": "array",
           "items": {
@@ -416,6 +448,7 @@
         "limitReached",
         "summary",
         "applied",
+        "rolledBack",
         "changedFiles",
         "remaining"
       ],

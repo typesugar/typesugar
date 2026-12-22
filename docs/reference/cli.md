@@ -260,8 +260,10 @@ export type Sortable<A> = Ord<A> & Eq<A>;
   directory. `start` and `end` are `null` where the error has no place in your source.
 - **`source`** tells typesugar's codes from TypeScript's, which has a few of its own above
   TS9000. `category` and `explanation` are filled in for typesugar's.
-- **`fixes`** are alternatives. All `edits` of one fix apply together. `safe` means the
-  result needs no review; `typesugar fix` applies fixes that are `preferred` and `safe`.
+- **`fixes`** are alternatives. All `edits` of one fix apply together. `safe` means the fix
+  is meant to leave the program's behaviour, public API and other types as they are;
+  `typesugar fix` applies fixes that are `preferred` and `safe`. A fix that must wait for
+  another in the same file isn't `preferred` until that one is applied.
 - **`suppressed`** appears with `--show-suppressed-diagnostics`: TypeScript errors that
   macros make valid.
 
@@ -282,7 +284,7 @@ typesugar fix [options]
 - `-p, --project <path>` — Path to tsconfig.json
 - `--dry-run` — Print a unified diff and write nothing
 - `--code <TS9xxx>` — Fix only this code. Repeat it, or separate codes with commas.
-- `--max-rounds <n>` — Stop after `n` rounds of fixing (default: 10)
+- `--max-rounds <n>` — Stop after `n` rounds of fixing (default: 25)
 - `--check=expanded` — Check the expanded program between rounds (see `check`)
 - `--json` — Report what was applied and what remains (same schema as `check --json`)
 
@@ -291,17 +293,22 @@ only files of the project: never `node_modules`, a file outside the project, or 
 A fix is skipped if it overlaps another (the next round takes it) or would leave a file that
 doesn't parse. Text outside the edits, comments included, is left as it is.
 
-| Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                           |
-| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------ |
-| TS2304, TS2552: a typesugar name is not imported                                                             | Import it                                                              | Yes, if one module fits                    |
-| [TS9060](/errors/TS9060): JSDoc `@derive` of a name that isn't imported                                      | Import it as a type                                                    | Yes, if one module fits                    |
-| [TS9705](/errors/TS9705): no `import "typesugar/required"`                                                   | Add it, to the leaves of the import graph                              | Yes                                        |
-| [TS9009](/errors/TS9009): `summon`/`implicit()` derived an instance                                          | Declare it with `derived<...>()`                                       | Yes                                        |
-| [TS9001](/errors/TS9001), [TS9106](/errors/TS9106), [TS9107](/errors/TS9107): a field's type has no instance | Import the instance a package ships, or add `@derive` to your own type | Yes                                        |
-| [TS9224](/errors/TS9224): a macro's label syntax is not activated                                            | Import its syntax module                                               | Yes, unless the label could be a plain one |
-| [TS9804](/errors/TS9804): operator syntax is not activated                                                   | Import the operator's syntax module                                    | Arithmetic only                            |
-| TS1206: a macro decorator on an interface or function                                                        | Write it as a JSDoc tag                                                | With `--code TS1206`                       |
-| [TS9226](/errors/TS9226): a `match` misses cases                                                             | Add arms that throw                                                    | No, review them                            |
+If a round adds an error, `fix` takes back the fixes that touched the file with the new
+error (all of the round's, if none did) and carries on without them. It prints each as
+`Taken back`, with the error; `--json` lists them in `rolledBack`. The check can't see a
+change in what the program does, so run your tests after `fix`.
+
+| Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| TS2304, TS2552: a typesugar name is not imported                                                             | Import it                                                              | Yes, if one module fits, the file already imports from typesugar, and no project file imports the name from elsewhere |
+| [TS9060](/errors/TS9060): JSDoc `@derive` of a name that isn't imported                                      | Import it as a type                                                    | Yes, on the same terms, if the file already imports a typeclass                                                       |
+| [TS9705](/errors/TS9705): no `import "typesugar/required"`                                                   | Add it, to the leaves of the import graph                              | Yes                                                                                                                   |
+| [TS9009](/errors/TS9009): `summon`/`implicit()` derived an instance                                          | Declare it with `derived<...>()`, after the imports                    | Yes, unless other code could run before the declaration                                                               |
+| [TS9001](/errors/TS9001), [TS9106](/errors/TS9106), [TS9107](/errors/TS9107): a field's type has no instance | Import the instance a package ships, or add `@derive` to your own type | Yes                                                                                                                   |
+| [TS9224](/errors/TS9224): a macro's label syntax is not activated                                            | Import its syntax module                                               | Yes, unless the label could be a plain one                                                                            |
+| [TS9804](/errors/TS9804): operator syntax is not activated                                                   | Import the operator's syntax module                                    | Arithmetic only, and not if the file also uses the operators on such values natively (`value + "text"`)               |
+| TS1206: a macro decorator on an interface or function                                                        | Write it as a JSDoc tag                                                | With `--code TS1206`                                                                                                  |
+| [TS9226](/errors/TS9226): a `match` misses cases                                                             | Add arms that throw                                                    | No, review them                                                                                                       |
 
 TS1206 needs `--code` because typesugar accepts the decorator and hides the error; the JSDoc
 form is for plain `tsc` and other tools. The editor offers the same fixes, including the ones

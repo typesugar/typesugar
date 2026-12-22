@@ -140,8 +140,9 @@ npx typesugar fix               # apply the fixes typesugar is sure of
 
 `check --json` gives each error's position, notes, help, explanation and
 `fixes` (text edits). Run `fix` first (`--dry-run` shows a diff); it applies the
-fixes marked `preferred` and `safe` and reports what remains. Review any other
-fix in `fixes` before you apply it.
+fixes marked `preferred` and `safe`, takes back any that add an error, and
+reports what remains. Run the tests afterwards. Review any other fix in `fixes`
+before you apply it.
 
 - **"My macro didn't expand"** → the emitted code still contains
   `comptime(...)`/`@derive`, or a stub threw at runtime. Check, in order: is

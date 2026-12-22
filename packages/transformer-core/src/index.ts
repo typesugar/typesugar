@@ -121,6 +121,8 @@ export {
   hasInlinedCallSites,
 } from "./specialization.js";
 
+export { isMacroModuleSpecifier } from "./import-resolution.js";
+
 // JSDoc macro dispatch + derive expansion — the single shared implementation
 // (PEP-052 Wave 8). The legacy @typesugar/transformer delegates here instead
 // of keeping a clone.

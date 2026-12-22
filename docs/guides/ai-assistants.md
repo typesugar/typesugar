@@ -89,9 +89,9 @@ instructions — is preserved exactly.
 - [`typesugar check --json`](/reference/cli#json-output) prints one JSON document:
   each error's position in the source as written, notes, help, explanation, and
   text edits that fix it.
-- [`typesugar fix`](/reference/cli#fix) applies the edits that need no review and
-  checks again. `--dry-run` prints a diff; `--json` reports what was applied and
-  what remains.
+- [`typesugar fix`](/reference/cli#fix) applies the fixes that should leave the
+  rest of the program as it is, checks again, and takes back any that add an error.
+  `--dry-run` prints a diff; `--json` reports what was applied and what remains.
 - [`typesugar explain TS9001`](/reference/cli#explain) prints an error's
   explanation. It needs no network.
 

@@ -190,6 +190,14 @@ block has, which JSDoc tag is present. If you add type dispatch, resolve a
 typeclass instance from scope (PEP-062's principle) rather than a table
 keyed by type name, and say in a comment which comparison you used.
 
+Lookups keyed by a bare name that remain, each for a stated reason:
+
+- `modulesExporting(name)` (`@typesugar/core` `import-fixes.ts`): which typesugar
+  package to suggest for a name the file uses and nothing declares (TS2304, TS9060).
+  There is no declaration to resolve. It only words a suggested import, which
+  `typesugar fix` applies unasked only when the file already uses typesugar and the
+  project gives the name no other meaning.
+
 ## Calling the type checker on macro-generated nodes
 
 A synthesized AST node (`pos`/`end` of `-1`, never part of the `Program`

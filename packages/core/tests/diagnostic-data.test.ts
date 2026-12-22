@@ -31,6 +31,17 @@ describe("importEdit", () => {
     );
   });
 
+  it("leaves a comment with the name or the import it follows", () => {
+    const list = `import {\n  a, // about a\n} from "m";\n`;
+    expect(addImport(list, "m", [{ name: "b" }])).toBe(
+      `import {\n  b,\n  a, // about a\n} from "m";\n`
+    );
+    const line = `import { a } from "x"; // about x\nuse(a);\n`;
+    expect(addImport(line, "m", [{ name: "b" }])).toBe(
+      `import { a } from "x"; // about x\nimport { b } from "m";\nuse(a);\n`
+    );
+  });
+
   it("does not add a value to a type-only import", () => {
     expect(addImport(`import type { A } from "m";\n`, "m", [{ name: "b" }])).toBe(
       `import type { A } from "m";\nimport { b } from "m";\n`
@@ -89,6 +100,9 @@ describe("JSDoc edits", () => {
   it("extends the @derive there is, as a tag or a decorator", () => {
     expect(derive(`/** @derive(Show) */\ninterface P {}\n`)).toBe(
       `/** @derive(Show, Eq) */\ninterface P {}\n`
+    );
+    expect(derive(`/** @derive() */\ninterface P {}\n`)).toBe(
+      `/** @derive(Eq) */\ninterface P {}\n`
     );
     expect(derive(`@derive(Show)\nclass P {}\n`)).toBe(`@derive(Show, Eq)\nclass P {}\n`);
   });

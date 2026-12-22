@@ -6,6 +6,9 @@
  * macro packages and keeps per-program state) on the texts edited so far,
  * which reach it through {@link OVERLAY_ENV}. Files are written once, at the
  * end, so a run that fails part-way changes nothing.
+ *
+ * A round that adds an error is taken back: the fixes that touched the file
+ * with the new error (or all of them, when none did) are not tried again.
  */
 
 import { spawnSync } from "child_process";
@@ -17,7 +20,10 @@ import { parseErrorCode } from "./explain.js";
 import {
   isAutomatic,
   JSON_SCHEMA_VERSION,
+  messageOnly,
+  projectArgument,
   projectRelative,
+  summarize,
   writeStdout,
   type JsonDiagnostic,
   type JsonDocument,
@@ -30,7 +36,7 @@ import { unifiedDiff } from "./unified-diff.js";
 /** Names a JSON file of `{ [absolute path]: text }` to read instead of the disk. */
 export const OVERLAY_ENV = "TYPESUGAR_FIX_OVERLAY";
 
-const DEFAULT_ROUNDS = 10;
+const DEFAULT_ROUNDS = 25;
 
 /** In the checking process: serve the edited texts. */
 export function installOverlay(): void {
@@ -77,6 +83,11 @@ export function editsConflict(a: TextEdit, b: TextEdit): boolean {
   if (a.start === a.end) return a.start >= b.start && a.start <= b.end;
   if (b.start === b.end) return b.start >= a.start && b.start <= a.end;
   return a.start < b.end && b.start < a.end;
+}
+
+/** Two fixes inserting at one place, one of them a JSDoc tag that must stay next to its declaration? */
+function separatesJSDoc(a: TextEdit, b: TextEdit): boolean {
+  return a.start === b.start && [a, b].some((e) => e.newText.startsWith("/**"));
 }
 
 /** Apply edits that don't conflict; insertions in one place keep their order. */
@@ -143,6 +154,18 @@ interface AppliedFix {
   description: string;
 }
 
+/** A fix taken back, and the first error it would have added. */
+interface RolledBackFix extends AppliedFix {
+  reason: string;
+}
+
+/** An applied fix with what is needed to take it back. */
+interface Applied {
+  key: string;
+  fix: AppliedFix;
+  files: string[];
+}
+
 interface EditedFile {
   /** As read, without a byte order mark. */
   before: string;
@@ -169,8 +192,7 @@ OPTIONS:
 `;
 
 function usageError(message: string): never {
-  console.error(`${message}\nRun \`typesugar fix --help\` for the options.`);
-  process.exit(1);
+  throw new Error(`${message}\nRun \`typesugar fix --help\` for the options.`);
 }
 
 function parseFixArgs(args: readonly string[]): FixOptions {
@@ -253,6 +275,12 @@ function check(options: FixOptions, files: ReadonlyMap<string, EditedFile>, tmp:
   }
 }
 
+/** The fixes that give a type an instance at one use of it (TS9009). */
+const IN_PLACE_FIXES: ReadonlySet<string> = new Set([
+  "declare-derived-instance",
+  "summon-to-derived",
+]);
+
 /** Identifies one fix of one place, so that it is never applied twice. */
 function fixKey(d: JsonDiagnostic, fix: JsonFix, text: string | undefined): string {
   const line = d.start && text !== undefined ? text.split("\n")[d.start.line - 1] : "";
@@ -261,8 +289,11 @@ function fixKey(d: JsonDiagnostic, fix: JsonFix, text: string | undefined): stri
 
 class Fixer {
   readonly files = new Map<string, EditedFile>();
-  readonly applied: AppliedFix[] = [];
+  readonly applied: Applied[] = [];
+  readonly rolledBack: RolledBackFix[] = [];
   private readonly done = new Set<string>();
+  /** The texts and the number of fixes before the last round. */
+  private last = { texts: new Map<string, string>(), applied: 0 };
 
   constructor(
     private readonly root: string,
@@ -288,12 +319,17 @@ class Fixer {
   round(diagnostics: readonly JsonDiagnostic[]): number {
     const accepted = new Map<string, TextEdit[]>();
     const results = new Map<string, string>();
-    const taken: string[] = [];
-    for (const d of diagnostics) {
+    const taken: Applied[] = [];
+    const derives = (d: JsonDiagnostic) => d.fixes.some((f) => f.id === "add-derive");
+    const ordered = [...diagnostics.filter(derives), ...diagnostics.filter((d) => !derives(d))];
+    for (const d of ordered) {
       if (this.codes.size > 0 && !(d.code && this.codes.has(d.code))) continue;
       const fix = d.fixes.find(isAutomatic);
       if (!fix || fix.edits.length === 0) continue;
-      const own = d.file === null ? undefined : this.files.get(path.resolve(this.root, d.file));
+      // Both make an instance, perhaps of the same type: declare one only when no
+      // type is about to get its own.
+      if (IN_PLACE_FIXES.has(fix.id) && taken.some((t) => t.fix.id === "add-derive")) continue;
+      const own = d.file === null ? undefined : this.open(path.resolve(this.root, d.file));
       const key = fixKey(d, fix, own?.text);
       if (this.done.has(key)) continue;
       const proposal = this.propose(fix, accepted);
@@ -302,18 +338,79 @@ class Fixer {
         accepted.set(file, edits);
         results.set(file, text);
       }
-      taken.push(key);
-      this.applied.push({
-        code: d.code,
-        file: d.file,
-        line: d.start?.line ?? null,
-        id: fix.id,
-        description: fix.description,
+      taken.push({
+        key,
+        fix: {
+          code: d.code,
+          file: d.file,
+          line: d.start?.line ?? null,
+          id: fix.id,
+          description: fix.description,
+        },
+        files: [...proposal.keys()],
       });
     }
+    this.last = { texts: this.texts(), applied: this.applied.length };
     for (const [file, text] of results) this.files.get(file)!.text = text;
-    for (const key of taken) this.done.add(key);
+    for (const { key } of taken) this.done.add(key);
+    this.applied.push(...taken);
     return taken.length;
+  }
+
+  private texts(): Map<string, string> {
+    return new Map([...this.files].map(([file, { text }]) => [file, text]));
+  }
+
+  /**
+   * Errors of `after` that `before`, the check of the texts before the last
+   * round, does not have. An error is the same when its message is, wherever
+   * the edits moved it. A line that already had an error may have another: a
+   * name that can now be found is checked further.
+   */
+  addedErrors(before: JsonDocument, after: JsonDocument): JsonDiagnostic[] {
+    const errors = (d: JsonDocument) => d.diagnostics.filter((e) => e.severity === "error");
+    const message = (d: JsonDiagnostic) => JSON.stringify([d.file, d.code, d.message]);
+    const line = (d: JsonDiagnostic, texts: ReadonlyMap<string, string>) => {
+      if (d.file === null || !d.start) return undefined;
+      const file = path.resolve(this.root, d.file);
+      const text = texts.get(file) ?? ts.sys.readFile(file);
+      return JSON.stringify([d.file, text?.split("\n")[d.start.line - 1]?.trim()]);
+    };
+    const known = new Map<string, number>();
+    for (const d of errors(before)) known.set(message(d), (known.get(message(d)) ?? 0) + 1);
+    const lines = new Set(errors(before).map((d) => line(d, this.last.texts)));
+    const texts = this.texts();
+    return errors(after).filter((d) => {
+      const left = known.get(message(d)) ?? 0;
+      if (left > 0) {
+        known.set(message(d), left - 1);
+        return false;
+      }
+      const at = line(d, texts);
+      return at === undefined || !lines.has(at);
+    });
+  }
+
+  /** Take the last round back, and don't try again the fixes `added` blames. */
+  rollBack(added: readonly JsonDiagnostic[]): void {
+    for (const [file, edited] of this.files) {
+      edited.text = this.last.texts.get(file) ?? edited.before;
+    }
+    const round = this.applied.splice(this.last.applied);
+    const culprit = (applied: Applied) =>
+      added.find((d) => d.file && applied.files.includes(path.resolve(this.root, d.file)));
+    const anyBlamed = round.some(culprit);
+    for (const applied of round) {
+      const error = anyBlamed ? culprit(applied) : added[0];
+      if (!error) {
+        this.done.delete(applied.key);
+        continue;
+      }
+      const at = error.start ? `(${error.start.line},${error.start.column})` : "";
+      const where = error.file ? `${error.file}${at}: ` : "";
+      const reason = `${where}${error.code ? `${error.code}: ` : ""}${error.message}`;
+      this.rolledBack.push({ ...applied.fix, reason });
+    }
   }
 
   /** The files with all of `fix`'s edits added to the accepted ones, or undefined. */
@@ -330,6 +427,7 @@ class Fixer {
       // Several errors can have one fix (each use of a name not imported).
       if (!edits.some((o) => isSame(o, edit))) {
         if (edits.some((o) => editsConflict(o, edit))) return undefined;
+        if (accepted.get(file)?.some((o) => separatesJSDoc(o, edit))) return undefined;
         edits.push(edit);
       }
       next.set(file, { edits, text: "" });
@@ -373,7 +471,37 @@ function describe(d: JsonDiagnostic): string {
 
 /** Returns the exit code. */
 export function runFix(args: readonly string[]): number {
-  const options = parseFixArgs(args);
+  try {
+    return fixProject(parseFixArgs(args));
+  } catch (error) {
+    // `--json` has a document whatever stops the run.
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(message);
+    if (!args.includes("--json") && !args.includes("--format=json")) return 1;
+    const remaining = [messageOnly(message)];
+    printJson({
+      schemaVersion: JSON_SCHEMA_VERSION,
+      command: "fix",
+      project: projectArgument(args),
+      ok: false,
+      dryRun: args.includes("--dry-run"),
+      rounds: 0,
+      limitReached: false,
+      summary: { applied: 0, ...summarize(remaining, 0).summary },
+      applied: [],
+      rolledBack: [],
+      changedFiles: [],
+      remaining,
+    });
+    return 1;
+  }
+}
+
+function printJson(document: object): void {
+  writeStdout(JSON.stringify(document, null, 2) + "\n");
+}
+
+function fixProject(options: FixOptions): number {
   const root = path.dirname(path.resolve(options.project));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-fix-"));
   try {
@@ -390,7 +518,11 @@ export function runFix(args: readonly string[]): number {
         pending = count > 0;
         if (!pending) break;
         rounds++;
-        document = check(options, fixer.files, tmp);
+        const next = check(options, fixer.files, tmp);
+        const added = fixer.addedErrors(document, next);
+        // The check of the texts before the round still holds.
+        if (added.length > 0) fixer.rollBack(added);
+        else document = next;
       }
     }
     const changed = fixer?.changed() ?? [];
@@ -402,28 +534,24 @@ export function runFix(args: readonly string[]): number {
       : undefined;
     const limitReached = pending && rounds === options.maxRounds;
 
-    const applied = fixer?.applied ?? [];
+    const applied = (fixer?.applied ?? []).map((a) => a.fix);
+    const rolledBack = fixer?.rolledBack ?? [];
     if (options.json) {
-      writeStdout(
-        JSON.stringify(
-          {
-            schemaVersion: JSON_SCHEMA_VERSION,
-            command: "fix",
-            project: options.project,
-            ok: document.ok,
-            dryRun: options.dryRun,
-            rounds,
-            limitReached,
-            summary: { applied: applied.length, ...document.summary },
-            applied,
-            changedFiles: changed.map(([f]) => projectRelative(root, f)),
-            ...(diff === undefined ? {} : { diff }),
-            remaining: document.diagnostics,
-          },
-          null,
-          2
-        ) + "\n"
-      );
+      printJson({
+        schemaVersion: JSON_SCHEMA_VERSION,
+        command: "fix",
+        project: options.project,
+        ok: document.ok,
+        dryRun: options.dryRun,
+        rounds,
+        limitReached,
+        summary: { applied: applied.length, ...document.summary },
+        applied,
+        rolledBack,
+        changedFiles: changed.map(([f]) => projectRelative(root, f)),
+        ...(diff === undefined ? {} : { diff }),
+        remaining: document.diagnostics,
+      });
       return document.ok ? 0 : 1;
     }
 
@@ -431,6 +559,12 @@ export function runFix(args: readonly string[]): number {
     const verb = options.dryRun ? "Would apply" : "Applied";
     for (const a of applied) {
       console.error(`${verb}: ${a.file ?? ""}:${a.line ?? ""} ${a.code ?? ""} ${a.description}`);
+    }
+    for (const a of rolledBack) {
+      console.error(
+        `Taken back: ${a.file ?? ""}:${a.line ?? ""} ${a.code ?? ""} ${a.description}\n` +
+          `  = it would add an error: ${a.reason}`
+      );
     }
     if (applied.length === 0) console.error("Nothing to fix automatically.");
     for (const d of document.diagnostics) console.error(describe(d));
