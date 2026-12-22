@@ -1,0 +1,374 @@
+/**
+ * The fluent `match()` tests every pattern it accepts, and a last arm that
+ * needs no test keeps its names to itself. Each test compiles one program
+ * and runs the generated code.
+ */
+import { describe, it, expect } from "vitest";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
+import "@typesugar/macros";
+import "@typesugar/std/macros";
+import { TransformationPipeline } from "@typesugar/transformer";
+import { transformAndRun } from "./match-exec-helpers.js";
+
+type Fn = (...args: unknown[]) => unknown;
+
+/** Compile and run `code`, which must have no errors, and give its exported functions. */
+function run(code: string): Record<string, Fn> {
+  const r = transformAndRun(code);
+  expect(r.errors).toEqual([]);
+  expect(r.runError).toBeUndefined();
+  return r.exports as Record<string, Fn>;
+}
+
+/** An `Option`, a tagged `Either` and a hand-written `Email` extractor. */
+const FIXTURE = `import { match, type Destructure } from "@typesugar/std";
+type Option<A> = A | null;
+declare function Some<A>(value: A): Option<A>;
+declare const None: Option<never>;
+/**
+ * @impl Destructure<typeof Some, Option<unknown>, unknown>
+ * @destructure not-null -> self
+ */
+const destructureSome = { extract: (v: Option<unknown>): unknown => v };
+/**
+ * @impl Destructure<typeof None, Option<unknown>, unknown>
+ * @destructure null
+ */
+const destructureNone = { extract: (v: Option<unknown>): unknown => v };
+
+type Either<E, A> = { tag: "left"; left: E } | { tag: "right"; right: A };
+declare function Left<E>(left: E): Either<E, never>;
+declare function Right<A>(right: A): Either<never, A>;
+/**
+ * @impl Destructure<typeof Left, Either<unknown, unknown>, unknown>
+ * @destructure tag = "left" -> left
+ */
+const destructureLeft = { extract: (v: Either<unknown, unknown>): unknown => v };
+/**
+ * @impl Destructure<typeof Right, Either<unknown, unknown>, unknown>
+ * @destructure tag = "right" -> right
+ */
+const destructureRight = { extract: (v: Either<unknown, unknown>): unknown => v };
+
+declare function Email(user: string, domain: string): string;
+export const calls: string[] = [];
+/** @impl Destructure<typeof Email, string, [string, string]> */
+const destructureEmail = {
+  extract: (s: string): [string, string] | undefined => {
+    calls.push(s);
+    const [user, domain] = s.split("@");
+    return user && domain ? [user, domain] : undefined;
+  },
+};
+declare function Box(v: unknown): { v: unknown };
+/** @impl Destructure<typeof Box, { v: any }, any> */
+const destructureBox = { extract: (b: { v: any }): any => b.v };
+`;
+
+describe("match(): the last, untested arm has its own scope", () => {
+  it("may bind a name the scrutinee or an earlier arm uses", () => {
+    const m = run(`${FIXTURE}
+const find = (k: string): Option<string> => (k === "a" ? "b" : null);
+export const inScrutinee = (x: string) =>
+  match(find(x)).case(None).then("none").case(Some(x)).then(x);
+export const inEarlierResult = (x: string) => {
+  const o = find(x);
+  return match(o).case(None).then("miss " + x).case(Some(x)).then(x);
+};
+export const inEarlierGuard = (x: string) => {
+  const o = find(x);
+  return match(o)
+    .case(None).if(x === "z").then("z")
+    .case(None).then("none")
+    .case(Some(x)).then(x);
+};
+export const inAs = (x: string) =>
+  match(find(x)).case(None).then("none").case(Some(_)).as(x).then(x);
+`);
+    expect([m.inScrutinee("a"), m.inScrutinee("q")]).toEqual(["b", "none"]);
+    expect([m.inEarlierResult("a"), m.inEarlierResult("q")]).toEqual(["b", "miss q"]);
+    expect([m.inEarlierGuard("a"), m.inEarlierGuard("z"), m.inEarlierGuard("q")]).toEqual([
+      "b",
+      "z",
+      "none",
+    ]);
+    expect([m.inAs("a"), m.inAs("q")]).toEqual(["b", "none"]);
+  });
+
+  it("holds in a decision tree, at the top and inside a group", () => {
+    const m = run(`${FIXTURE}
+type Nested = Either<string, Either<string, number>>;
+const e = "outer";
+export const top = (r: Nested) =>
+  match(r)
+    .case(Right(Right(v))).then(String(v))
+    .case(Right(Left(m))).then(m + e)
+    .case(Left(e)).then(e);
+export const group = (r: Nested) =>
+  match(r)
+    .case(Left(m)).then(m + e)
+    .case(Right(Right(v))).then(v + e)
+    .case(Right(Left(e))).then(e);
+const next = (r: Nested): Nested => r;
+export const scrutinee = (r: Nested) =>
+  match(next(r))
+    .case(Left(m)).then(m)
+    .case(Right(Left(m))).then(m)
+    .case(Right(Right(r))).then(r);
+`);
+    const left = (v: unknown) => ({ tag: "left", left: v });
+    const right = (v: unknown) => ({ tag: "right", right: v });
+    const values = [left("a"), right(left("b")), right(right(3))];
+    expect(values.map((v) => m.top(v))).toEqual(["a", "bouter", "3"]);
+    expect(values.map((v) => m.group(v))).toEqual(["aouter", "b", "3outer"]);
+    expect(values.map((v) => m.scrutinee(v))).toEqual(["a", "b", 3]);
+  });
+
+  it("adds no block when no name collides", () => {
+    const r = transformAndRun(`${FIXTURE}
+export const f = (o: Option<string>) => match(o).case(None).then("none").case(Some(v)).then(v);
+`);
+    expect(r.code).toMatch(/return "none";\s*const v = [^;]+;\s*return v;/);
+  });
+});
+
+describe("match(): every accepted pattern is tested", () => {
+  it("a regex below the top level, and in .or()", () => {
+    const m = run(`${FIXTURE}
+type User = { name: string };
+export const inObject = (u: User) => match(u).case({ name: /^a/ }).then("a").else("no");
+export const inArray = (u: string[]) => match(u).case([/^a/]).then("a").else("no");
+export const inExtractor = (o: Option<string>) => match(o).case(Some(/^a/)).then("a").else("no");
+export const inType = (u: string | number) => match(u).case(String(/^a/)).then("a").else("no");
+export const alternatives = (u: string) => match(u).case(/^a/).or(/^b/).then("hit").else("no");
+export const withLiteral = (u: string) => match(u).case(/^a/).or("zed").then("hit").else("no");
+export const notAString = (u: { name: unknown }) => match(u).case({ name: /5/ }).then("5").else("no");
+export const global = (u: User) => match(u).case({ name: /a/g }).then("a").else("no");
+`);
+    expect([m.inObject({ name: "zed" }), m.inObject({ name: "abe" })]).toEqual(["no", "a"]);
+    expect([m.inArray(["zed"]), m.inArray(["abe"])]).toEqual(["no", "a"]);
+    expect([m.inExtractor("zed"), m.inExtractor("abe"), m.inExtractor(null)]).toEqual([
+      "no",
+      "a",
+      "no",
+    ]);
+    expect([m.inType("zed"), m.inType("abe"), m.inType(1)]).toEqual(["no", "a", "no"]);
+    expect(["a", "b", "zed"].map((s) => m.alternatives(s))).toEqual(["hit", "hit", "no"]);
+    expect(["abe", "zed", "q"].map((s) => m.withLiteral(s))).toEqual(["hit", "hit", "no"]);
+    expect(m.notAString({ name: 5 })).toBe("no");
+    expect([1, 2, 3].map(() => m.global({ name: "a" }))).toEqual(["a", "a", "a"]);
+  });
+
+  it("an array pattern reads the elements after a rest from the end", () => {
+    const m = run(`${FIXTURE}
+export const last = (xs: number[]) => match(xs).case([...init, z]).then([init, z]).else("none");
+export const middle = (xs: number[]) =>
+  match(xs).case([a, ...mid, y, z]).then([a, mid, y, z]).else("none");
+export const literalLast = (xs: number[]) => match(xs).case([..._, 9]).then("nine").else("no");
+export const tuple = (xs: [number, number, number]) => match(xs).case([...init, z]).then([init, z]);
+`);
+    expect([m.last([1, 2, 3]), m.last([1]), m.last([])]).toEqual([[[1, 2], 3], [[], 1], "none"]);
+    expect([m.middle([1, 2, 3, 4, 5]), m.middle([1, 2, 3]), m.middle([1, 2])]).toEqual([
+      [1, [2, 3], 4, 5],
+      [1, [], 2, 3],
+      "none",
+    ]);
+    expect([m.literalLast([1, 9]), m.literalLast([9, 1])]).toEqual(["nine", "no"]);
+    expect(m.tuple([1, 2, 3])).toEqual([[1, 2], 3]);
+  });
+
+  it("an array pattern as the rest continues the array", () => {
+    const m = run(`${FIXTURE}
+export const two = (xs: number[]) => match(xs).case([a, ...[b, c]]).then([a, b, c]).else("none");
+export const more = (xs: number[]) =>
+  match(xs).case([a, ...[b, ...rest]]).then([a, b, rest]).else("none");
+export const exact = (xs: number[]) => match(xs).case([a, b, ...[]]).then([a, b]).else("none");
+`);
+    expect([m.two([1, 2, 3]), m.two([1, 2]), m.two([1, 2, 3, 4])]).toEqual([
+      [1, 2, 3],
+      "none",
+      "none",
+    ]);
+    expect([m.more([1, 2, 3, 4]), m.more([1])]).toEqual([[1, 2, [3, 4]], "none"]);
+    expect([m.exact([1, 2]), m.exact([1, 2, 3])]).toEqual([[1, 2], "none"]);
+  });
+
+  it("every argument of a hand-written extractor, before anything is bound", () => {
+    const m = run(`${FIXTURE}
+export const literal = (s: string) =>
+  match(s).case(Email("admin", d)).then("admin at " + d).else("other");
+export const guarded = (s: string) =>
+  match(s).case(Email(u, "x.com")).if(u !== "bob").then(u).else("other");
+export const nested = (b: { v: any }) => match(b).case(Box({ a: { c } })).then(c).else("none");
+`);
+    expect(["admin@x.com", "bob@x.com", "nope"].map((s) => m.literal(s))).toEqual([
+      "admin at x.com",
+      "other",
+      "other",
+    ]);
+    expect(["amy@x.com", "bob@x.com", "amy@y.com"].map((s) => m.guarded(s))).toEqual([
+      "amy",
+      "other",
+      "other",
+    ]);
+    expect([{ a: { c: 1 } }, { a: null }, null].map((v) => m.nested({ v }))).toEqual([
+      1,
+      "none",
+      "none",
+    ]);
+  });
+
+  it("a hand-written extractor below the top level, and in .or()", () => {
+    const r = transformAndRun(`${FIXTURE}
+type User = { email: string; alt: string };
+export const wild = (u: User) => match(u).case({ email: Email(_, _) }).then("email").else("other");
+export const bound = (u: User) => match(u).case({ email: Email(_, d) }).then(d).else("other");
+export const two = (u: User) =>
+  match(u).case({ email: Email(a, "x.com"), alt: Email(b, _) }).then([a, b]).else("other");
+export const inBox = (b: { v: any }) => match(b).case(Box(Email(u, _))).then(u).else("other");
+export const alternatives = (s: string) =>
+  match(s).case(Email(_, _)).or("root").or(Email("a", _)).then("hit").else("other");
+`);
+    expect(r.errors).toEqual([]);
+    const m = r.exports as Record<string, Fn>;
+    const u = (email: string, alt = "") => ({ email, alt });
+    expect([m.wild(u("a@b")), m.wild(u("nope"))]).toEqual(["email", "other"]);
+    expect([m.bound(u("a@b")), m.bound(u("nope"))]).toEqual(["b", "other"]);
+    expect([
+      m.two(u("a@x.com", "b@c")),
+      m.two(u("a@y.com", "b@c")),
+      m.two(u("a@x.com", "nope")),
+    ]).toEqual([["a", "b"], "other", "other"]);
+    expect([m.inBox({ v: "a@b" }), m.inBox({ v: "nope" })]).toEqual(["a", "other"]);
+    expect(["a@b", "root", "nope"].map((s) => m.alternatives(s))).toEqual(["hit", "hit", "other"]);
+    // `extract` runs once per test, whatever is bound from its result.
+    const calls = r.exports.calls as string[];
+    calls.length = 0;
+    m.bound(u("a@b"));
+    expect(calls).toEqual(["a@b"]);
+  });
+
+  it("an extractor that always matches makes the whole .or() match", () => {
+    const m = run(`import { match, type Destructure } from "@typesugar/std";
+interface P { x: number }
+declare function P(x: number): P;
+/**
+ * @impl Destructure<typeof P, P, number>
+ * @destructure always -> x
+ */
+const destructureP = { extract: (p: P) => p.x };
+export const f = (p: P | null) => match(p).case(null).or(P(_)).then("any").else("no");
+`);
+    expect(m.f({ x: 1 })).toBe("any");
+  });
+
+  it.each([
+    ["two rests", `match(xs).case([...a, ...b]).then(1).else(0)`, "one rest"],
+    ["an array rest that is a call", `match(xs).case([a, ...Array(b)]).then(a).else(0)`, "rest"],
+    ["an object rest that is a pattern", `match(o).case({ a, ...{ b } }).then(a).else(0)`, "rest"],
+    ["an unsupported alternative", `match(xs).case(f()).or(null).then(1).else(0)`, "unsupported"],
+  ])("reports %s", (_name, expr, message) => {
+    const r = transformAndRun(`import { match } from "@typesugar/std";
+declare const xs: number[]; declare const o: { a: number; b: number }; declare function f(): number[];
+export const r = () => ${expr};
+`);
+    expect(r.errors.join("\n")).toContain(message);
+  });
+});
+
+describe("match(): coverage of a union without one tag per variant", () => {
+  const TYPES = `import { match } from "@typesugar/std";
+type Input = { type: "down" | "up"; key: string } | { type: "click"; x: number };
+type Shared = { type: "key"; dir: "up" } | { type: "key"; dir: "down" } | { type: "click"; x: number };
+`;
+  it("accepts arms that cover every member", () => {
+    const m = run(`${TYPES}
+export const unionTag = (e: Input) =>
+  match(e)
+    .case({ type: "down", key }).then("d" + key)
+    .case({ type: "up", key }).then("u" + key)
+    .case({ type: "click", x }).then("c" + x);
+export const sharedTag = (e: Shared) =>
+  match(e).case({ type: "key" }).then("key").case({ type: "click", x }).then("c" + x);
+`);
+    expect(m.unionTag({ type: "up", key: "k" })).toBe("uk");
+    expect(m.unionTag({ type: "click", x: 1 })).toBe("c1");
+    expect(m.sharedTag({ type: "key", dir: "down" })).toBe("key");
+  });
+
+  it("accepts them in a match: switch", () => {
+    const m = run(`import "@typesugar/std/syntax/match";
+type Input = { type: "down" | "up"; key: string } | { type: "click"; x: number };
+export const f = (e: Input): string => {
+  match: switch (e) {
+    case { type: "down", key }: return "d" + key;
+    case { type: "up", key }: return "u" + key;
+    case { type: "click", x }: return "c" + x;
+  }
+};
+`);
+    expect(m.f({ type: "up", key: "k" })).toBe("uk");
+  });
+
+  it("still reports a value no arm covers, and a lone object type", () => {
+    const missingTag = transformAndRun(`${TYPES}
+export const f = (e: Input) =>
+  match(e).case({ type: "down", key }).then(key).case({ type: "click", x }).then(x);
+`);
+    expect(missingTag.errors.join("\n")).toContain("TS9226");
+    const lone = transformAndRun(`import { match } from "@typesugar/std";
+interface Cfg { version: 1; name: string }
+export const f = (c: Cfg | null) => match(c).case({ version: 1, name }).then(name).case(null).then("");
+`);
+    expect(lone.errors.join("\n")).toContain("TS9226");
+  });
+});
+
+describe("match(): a rebuild sees the types as they are now", () => {
+  it("reports a variant added in another file, and accepts its removal", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const shape = path.join(here, "__match_rebuild_shape.ts");
+    const use = path.join(here, "__match_rebuild_use.ts");
+    const variants = (...kinds: string[]) =>
+      `export type Shape = ${kinds.map((k) => `{ kind: "${k}" }`).join(" | ")};\n`;
+    const files = new Map([
+      [shape, variants("a", "b")],
+      [
+        use,
+        `import { match } from "@typesugar/std";
+import type { Shape } from "./__match_rebuild_shape.js";
+export const f = (s: Shape) => match(s).case({ kind: "a" }).then(1).case({ kind: "b" }).then(2);
+`,
+      ],
+    ]);
+    const pipeline = new TransformationPipeline(
+      {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        strict: true,
+        skipLibCheck: true,
+        lib: ["lib.es2023.d.ts"],
+      },
+      [...files.keys()],
+      {
+        readFile: (f) => files.get(f) ?? ts.sys.readFile(f),
+        fileExists: (f) => files.has(f) || ts.sys.fileExists(f),
+      }
+    );
+    const errors = () =>
+      pipeline
+        .transform(use)
+        .diagnostics.filter((d) => d.severity === "error")
+        .map((d) => d.message);
+    expect(errors()).toEqual([]);
+    files.set(shape, variants("a", "b", "c"));
+    pipeline.invalidate(shape);
+    expect(errors().join("\n")).toContain('"c"');
+    files.set(shape, variants("a", "b"));
+    pipeline.invalidate(shape);
+    expect(errors()).toEqual([]);
+  });
+});

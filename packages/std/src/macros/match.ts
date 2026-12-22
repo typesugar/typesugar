@@ -43,6 +43,7 @@ import {
 } from "@typesugar/core";
 import {
   extractorErrorReported,
+  nodeCache,
   resolveExtractor,
   SELF_PAYLOAD,
   type ExtractorDef,
@@ -107,9 +108,25 @@ export type PatternInfo =
   | { kind: "array"; elements: ArrayElementPattern[]; hasRest: boolean }
   | { kind: "object"; properties: ObjectPropertyPattern[]; hasRest: boolean }
   | { kind: "type-constructor"; constructorName: string; binding: PatternInfo }
-  | { kind: "extractor"; extractorName: string; bindings: PatternInfo[]; def: ExtractorDef }
+  | {
+      kind: "extractor";
+      extractorName: string;
+      bindings: PatternInfo[];
+      def: ExtractorDef;
+      /** A custom extractor's call below an arm's top level, see {@link hoistExtractions}. */
+      extraction?: Extraction;
+    }
   | { kind: "regex"; node: ts.Expression }
-  | { kind: "unsupported"; node: ts.Expression; reason?: string };
+  | { kind: "unsupported"; node: ts.Node; reason?: string };
+
+/**
+ * How a test calls a custom extractor: `(_ext = instance.extract(v)) !==
+ * undefined`, or without the variable when no argument reads the result.
+ */
+interface Extraction {
+  instance: () => ts.Expression;
+  temp?: string;
+}
 
 // ============================================================================
 // Extractor Registry
@@ -194,7 +211,8 @@ export function calleeKind(callee: ts.Identifier): "constructor" | "value" | "mi
 function typeConstructorProblem(pattern: ts.CallExpression): string | undefined {
   const callee = pattern.expression as ts.Identifier;
   const name = callee.text;
-  if (extractorErrorReported(callee)) return undefined; // already an error
+  // Already an error: don't add a second one.
+  if (extractorContext && extractorErrorReported(extractorContext, callee)) return undefined;
   const noInstance =
     `no Destructure instance for ${name} is in scope, so ${name}(...) is a type test ` +
     `(\`value instanceof ${name}\`) that binds the whole value to one name`;
@@ -487,9 +505,24 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
       if (ts.isOmittedExpression(elem)) {
         elements.push({ pattern: { kind: "wildcard" }, isRest: false });
       } else if (ts.isSpreadElement(elem)) {
+        if (hasRest) {
+          return {
+            kind: "unsupported",
+            node: pattern,
+            reason: "an array pattern can have only one rest (`...name`)",
+          };
+        }
         hasRest = true;
+        const rest = analyzePattern(elem.expression);
         elements.push({
-          pattern: analyzePattern(elem.expression),
+          pattern:
+            patternCoversAll(rest) || rest.kind === "array" || rest.kind === "unsupported"
+              ? rest
+              : {
+                  kind: "unsupported",
+                  node: elem,
+                  reason: "the rest of an array pattern must be a name, _ or an array pattern",
+                },
           isRest: true,
         });
       } else {
@@ -510,8 +543,15 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
 
     for (const prop of pattern.properties) {
       if (ts.isSpreadAssignment(prop)) {
+        if (hasRest || !ts.isIdentifier(prop.expression)) {
+          return {
+            kind: "unsupported",
+            node: pattern,
+            reason: "the rest of an object pattern must be one name (`...name`)",
+          };
+        }
         hasRest = true;
-        const name = ts.isIdentifier(prop.expression) ? prop.expression.text : "__rest";
+        const name = prop.expression.text;
         properties.push({
           key: name,
           pattern: { kind: "variable", name },
@@ -812,11 +852,11 @@ function findDiscriminant(
  * the user sees that exhaustiveness/optimizations were skipped (deep review
  * #32) instead of the analysis silently disappearing.
  */
-const scrutineeTypeCache = new WeakMap<ts.Node, { type?: ts.Type }>();
+const scrutineeTypeCache = nodeCache<{ type?: ts.Type }>();
 
 /** @internal shared with match-switch.ts */
 export function getScrutineeType(ctx: MacroContext, scrutinee: ts.Expression): ts.Type | undefined {
-  const cached = scrutineeTypeCache.get(scrutinee);
+  const cached = scrutineeTypeCache.get(ctx.program, scrutinee);
   if (cached) return cached.type;
   let type: ts.Type | undefined;
   if (!isSyntheticNode(scrutinee)) {
@@ -830,7 +870,7 @@ export function getScrutineeType(ctx: MacroContext, scrutinee: ts.Expression): t
       );
     }
   }
-  scrutineeTypeCache.set(scrutinee, { type });
+  scrutineeTypeCache.set(ctx.program, scrutinee, { type });
   return type;
 }
 
@@ -892,7 +932,7 @@ interface ScrutineeReading {
   assertion?: () => ts.TypeNode | undefined;
 }
 
-const scrutineeReadingCache = new WeakMap<ts.Node, ScrutineeReading>();
+const scrutineeReadingCache = nodeCache<ScrutineeReading>();
 
 function isObjectLike(t: ts.Type): boolean {
   return (t.flags & ts.TypeFlags.Object) !== 0 || t.isIntersection();
@@ -926,10 +966,10 @@ function isLiteralLike(t: ts.Type): boolean {
  * stays as it was. The assertion is erased from the JavaScript.
  */
 function scrutineeReading(ctx: MacroContext, scrutinee: ts.Expression): ScrutineeReading {
-  const cached = scrutineeReadingCache.get(scrutinee);
+  const cached = scrutineeReadingCache.get(ctx.program, scrutinee);
   if (cached) return cached;
   const reading = computeScrutineeReading(ctx, scrutinee);
-  scrutineeReadingCache.set(scrutinee, reading);
+  scrutineeReadingCache.set(ctx.program, scrutinee, reading);
   return reading;
 }
 
@@ -1318,6 +1358,16 @@ export function findMissingCases(
     }
 
     case "non-enumerable":
+      // Several object types that no one field tells apart (a variant's tag is
+      // itself a union, two variants share a tag) have no list of variants,
+      // but the patterns can still cover them member by member.
+      if (
+        nestedObjects &&
+        (variantMembers(ctx, scrutinee)?.length ?? 0) >= 2 &&
+        coveredByExtractorTests(ctx, scrutinee, patterns, true)
+      ) {
+        return { kind: "complete" };
+      }
       return { kind: "not-enumerable" };
 
     case "unknown":
@@ -1425,9 +1475,11 @@ function arrayPatternCannotFail(
     : !variable && target.minLength === fixed.length && target.fixedLength === fixed.length;
   if (!lengthOk) return false;
   const elementTypes = variable ? undefined : checker.getTypeArguments(type as ts.TypeReference);
+  const restAt = rest ? p.elements.indexOf(rest) : fixed.length;
   return fixed.every((e, i) => {
     if (patternCoversAll(e.pattern)) return true;
-    const elementType = elementTypes?.[i];
+    // An element after the rest is matched from the tuple's end.
+    const elementType = elementTypes?.[i < restAt ? i : elementTypes.length - fixed.length + i];
     return (
       e.pattern.kind === "array" &&
       elementType !== undefined &&
@@ -2587,8 +2639,14 @@ function expandFluentMatchInner(
   // as an unsupported top-level pattern is.
   let nestedUnsupported = false;
   for (const arm of arms) {
-    for (const pat of [arm.pattern, ...arm.alternatives]) {
-      for (const bad of nestedUnsupportedPatterns(analyzePattern(pat), true)) {
+    // A pattern on its own in `.case()` is reported where the arm is emitted.
+    const alone = arm.alternatives.length === 0;
+    const parts = [
+      ...[arm.pattern, ...arm.alternatives].map((node) => ({ node, top: alone })),
+      ...(arm.asPattern ? [{ node: arm.asPattern, top: false }] : []),
+    ];
+    for (const { node, top } of parts) {
+      for (const bad of nestedUnsupportedPatterns(analyzePattern(node), top)) {
         ctx.reportError(
           bad.node,
           bad.reason
@@ -2814,68 +2872,10 @@ function collectBindings(
         ),
       ];
 
-    case "array": {
-      const stmts: ts.Statement[] = [];
-      const nonRestElements = pattern.elements.filter((e) => !e.isRest);
-      const restElement = pattern.elements.find((e) => e.isRest);
-
-      for (let i = 0; i < nonRestElements.length; i++) {
-        const elem = nonRestElements[i];
-        if (elem.pattern.kind === "wildcard") continue;
-
-        const elemAccess = f.createElementAccessExpression(accessor, i);
-
-        if (elem.pattern.kind === "variable") {
-          stmts.push(
-            f.createVariableStatement(
-              undefined,
-              f.createVariableDeclarationList(
-                [
-                  f.createVariableDeclaration(
-                    f.createIdentifier(elem.pattern.name),
-                    undefined,
-                    undefined,
-                    elemAccess
-                  ),
-                ],
-                ts.NodeFlags.Const
-              )
-            )
-          );
-        } else if (elem.pattern.kind === "literal") {
-          // Literal in array position — no binding, checked via condition
-        } else {
-          stmts.push(...collectBindings(f, elem.pattern, elemAccess));
-        }
-      }
-
-      if (restElement && restElement.pattern.kind === "variable") {
-        // const tail = accessor.slice(nonRestElements.length)
-        const sliceCall = f.createCallExpression(
-          f.createPropertyAccessExpression(accessor, "slice"),
-          undefined,
-          [f.createNumericLiteral(nonRestElements.length)]
-        );
-        stmts.push(
-          f.createVariableStatement(
-            undefined,
-            f.createVariableDeclarationList(
-              [
-                f.createVariableDeclaration(
-                  f.createIdentifier(restElement.pattern.name),
-                  undefined,
-                  undefined,
-                  sliceCall
-                ),
-              ],
-              ts.NodeFlags.Const
-            )
-          )
-        );
-      }
-
-      return stmts;
-    }
+    case "array":
+      return arrayParts(f, pattern, accessor).flatMap((part) =>
+        collectBindings(f, part.pattern, part.read())
+      );
 
     case "object": {
       const stmts: ts.Statement[] = [];
@@ -2982,10 +2982,13 @@ function collectBindings(
           stmts.push(...collectBindings(f, binding, fieldAccess));
         }
       } else if (def.kind === "custom") {
-        // Custom extractors: bindings apply to the extracted result.
-        // The temp variable for the result is set up in generateArmStatements;
-        // here we collect from the first binding against that temp.
-        // This path is handled in generateArmStatements for custom extractors.
+        // At an arm's top level generateCustomExtractorArm binds instead.
+        const temp = pattern.extraction?.temp;
+        if (temp !== undefined) {
+          for (const part of extractedParts(f, pattern, () => f.createIdentifier(temp))) {
+            stmts.push(...collectBindings(f, part.pattern, part.read()));
+          }
+        }
       }
 
       return stmts;
@@ -3031,45 +3034,24 @@ export function buildCondition(
         )
       );
 
-      const nonRestElements = pattern.elements.filter((e) => !e.isRest);
-      const hasRest = pattern.hasRest;
+      const elements = arrayParts(f, pattern, accessor);
+      const fixed = elements.filter((e) => !e.isRest).length;
+      const hasRest = fixed < elements.length;
 
       // Length check
-      if (hasRest) {
-        if (nonRestElements.length > 0) {
-          parts.push(
-            f.createBinaryExpression(
-              f.createPropertyAccessExpression(accessor, "length"),
-              ts.SyntaxKind.GreaterThanEqualsToken,
-              f.createNumericLiteral(nonRestElements.length)
-            )
-          );
-        }
-      } else {
+      if (!hasRest || fixed > 0) {
         parts.push(
           f.createBinaryExpression(
             f.createPropertyAccessExpression(accessor, "length"),
-            ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createNumericLiteral(nonRestElements.length)
+            hasRest ? ts.SyntaxKind.GreaterThanEqualsToken : ts.SyntaxKind.EqualsEqualsEqualsToken,
+            f.createNumericLiteral(fixed)
           )
         );
       }
 
-      // Literal element checks
-      for (let i = 0; i < nonRestElements.length; i++) {
-        const elem = nonRestElements[i];
-        if (elem.pattern.kind === "literal") {
-          parts.push(
-            literalCheck(f, f.createElementAccessExpression(accessor, i), elem.pattern.node)
-          );
-        } else if (elem.pattern.kind !== "wildcard" && elem.pattern.kind !== "variable") {
-          const nested = buildCondition(
-            f,
-            elem.pattern,
-            f.createElementAccessExpression(accessor, i)
-          );
-          if (nested) parts.push(nested);
-        }
+      for (const element of elements) {
+        const nested = buildCondition(f, element.pattern, element.read());
+        if (nested) parts.push(nested);
       }
 
       return parts.reduce((a, b) =>
@@ -3302,18 +3284,171 @@ export function buildCondition(
         );
       }
 
-      // Custom extractors: condition is handled in generateArmStatements
-      // with extract() call + undefined check
-      return undefined;
+      // Custom: `(_ext = instance.extract(v)) !== undefined`, then what the
+      // arguments test in the result.
+      const { extraction } = pattern;
+      if (!extraction) {
+        throw new Error(`match: ${pattern.extractorName}(...) was not prepared for a nested test`);
+      }
+      const { temp } = extraction;
+      const call = f.createCallExpression(
+        f.createPropertyAccessExpression(extraction.instance(), "extract"),
+        undefined,
+        [accessor]
+      );
+      const extracted = f.createBinaryExpression(
+        temp === undefined
+          ? call
+          : f.createParenthesizedExpression(f.createAssignment(f.createIdentifier(temp), call)),
+        ts.SyntaxKind.ExclamationEqualsEqualsToken,
+        f.createIdentifier("undefined")
+      );
+      const inner =
+        temp === undefined
+          ? []
+          : extractedParts(f, pattern, () => f.createIdentifier(temp)).flatMap(
+              (part) => buildCondition(f, part.pattern, part.read()) ?? []
+            );
+      return [extracted, ...inner].reduce((a, b) =>
+        f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b)
+      );
     }
 
     case "regex":
-      // Regex conditions are handled in generateRegexArmStatements
-      return undefined;
+      // A regex literal is a new object each time it is evaluated, so a `g` or
+      // `y` flag carries no `lastIndex` from one test to the next.
+      return f.createBinaryExpression(
+        f.createBinaryExpression(
+          f.createTypeOfExpression(accessor),
+          ts.SyntaxKind.EqualsEqualsEqualsToken,
+          f.createStringLiteral("string")
+        ),
+        ts.SyntaxKind.AmpersandAmpersandToken,
+        f.createCallExpression(f.createPropertyAccessExpression(pattern.node, "test"), undefined, [
+          accessor,
+        ])
+      );
 
     case "unsupported":
+      // Reported before anything is emitted (nestedUnsupportedPatterns).
       return undefined;
   }
+}
+
+/** A sub-pattern and the expression it reads. `read` gives a fresh node. */
+interface PatternPart {
+  pattern: PatternInfo;
+  read: () => ts.Expression;
+}
+
+/**
+ * The parts of an array pattern on `accessor`. An element after the rest is
+ * read from the end (`x[x.length - 1]`), and a rest that is an array pattern
+ * continues this one: `[a, ...[b, c]]` is `[a, b, c]`.
+ */
+function arrayParts(
+  f: ts.NodeFactory,
+  pattern: PatternInfo & { kind: "array" },
+  accessor: ts.Expression
+): (PatternPart & { isRest: boolean })[] {
+  const flatten = (p: PatternInfo & { kind: "array" }): ArrayElementPattern[] =>
+    p.elements.flatMap((e) => (e.isRest && e.pattern.kind === "array" ? flatten(e.pattern) : [e]));
+  const elements = flatten(pattern);
+  const restAt = elements.findIndex((e) => e.isRest);
+  const after = restAt === -1 ? 0 : elements.length - 1 - restAt;
+  return elements.map((e, i) => ({
+    ...e,
+    read: () => {
+      if (e.isRest) {
+        const bounds = [f.createNumericLiteral(restAt)] as ts.Expression[];
+        if (after > 0) {
+          bounds.push(
+            f.createPrefixUnaryExpression(ts.SyntaxKind.MinusToken, f.createNumericLiteral(after))
+          );
+        }
+        return f.createCallExpression(
+          f.createPropertyAccessExpression(accessor, "slice"),
+          undefined,
+          bounds
+        );
+      }
+      return f.createElementAccessExpression(
+        accessor,
+        restAt === -1 || i < restAt
+          ? f.createNumericLiteral(i)
+          : f.createBinaryExpression(
+              f.createPropertyAccessExpression(accessor, "length"),
+              ts.SyntaxKind.MinusToken,
+              f.createNumericLiteral(elements.length - i)
+            )
+      );
+    },
+  }));
+}
+
+/** A custom extractor's arguments: one reads the whole result, several read its elements. */
+function extractedParts(
+  f: ts.NodeFactory,
+  pattern: ExtractorPattern,
+  result: () => ts.Expression
+): PatternPart[] {
+  return pattern.bindings.map((binding, i) => ({
+    pattern: binding,
+    read: () =>
+      pattern.bindings.length === 1 ? result() : f.createElementAccessExpression(result(), i),
+  }));
+}
+
+/**
+ * Give every custom extractor in `pattern` the {@link Extraction} its test
+ * needs, and return the variables to declare before that test.
+ */
+function hoistExtractions(ctx: MacroContext, pattern: PatternInfo): ts.Statement[] {
+  const f = ctx.factory;
+  switch (pattern.kind) {
+    case "array":
+      return pattern.elements.flatMap((e) => hoistExtractions(ctx, e.pattern));
+    case "object":
+      return pattern.properties.flatMap((p) => hoistExtractions(ctx, p.pattern));
+    case "type-constructor":
+      return hoistExtractions(ctx, pattern.binding);
+    case "extractor": {
+      const nested = pattern.bindings.flatMap((b) => hoistExtractions(ctx, b));
+      if (pattern.def.kind !== "custom") return nested;
+      const instance = () => extractorInstance(ctx, pattern);
+      if (pattern.bindings.every((b) => b.kind === "wildcard")) {
+        pattern.extraction = { instance };
+        return nested;
+      }
+      const temp = ctx.tryShortName("_ext");
+      pattern.extraction = { instance, temp: temp.text };
+      return [
+        f.createVariableStatement(
+          undefined,
+          f.createVariableDeclarationList([f.createVariableDeclaration(temp)], ts.NodeFlags.Let)
+        ),
+        ...nested,
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
+/** The `Destructure` instance a custom extractor's `extract` is called on. */
+function extractorInstance(ctx: MacroContext, pattern: ExtractorPattern): ts.Expression {
+  return pattern.def.instance?.(ctx) ?? ctx.factory.createIdentifier(pattern.extractorName);
+}
+
+/** `statements` after the `declarations` they use, in a block when there are any. */
+function withDeclarations(
+  f: ts.NodeFactory,
+  declarations: ts.Statement[],
+  statements: ts.Statement[]
+): ts.Statement[] {
+  return declarations.length === 0
+    ? statements
+    : [f.createBlock([...declarations, ...statements], true)];
 }
 
 /** `typeof`/`instanceof`/`Array.isArray` test for a type-constructor pattern. */
@@ -3405,8 +3540,8 @@ function generateAsBindings(
  * Generate statements for an OR pattern arm: `.case(A).or(B).or(C).then(result)`
  * Produces: `if (condA || condB || condC) return result;`
  *
- * If any alternative is a wildcard or variable (always matches), the entire
- * OR is unconditional. Variable bindings inside OR alternatives are not
+ * If any alternative always matches (a wildcard, an `always` extractor), the
+ * entire OR is unconditional. Variable bindings inside OR alternatives are not
  * supported — only literals and wildcards are valid OR operands.
  */
 function generateOrArmStatements(
@@ -3418,6 +3553,7 @@ function generateOrArmStatements(
   scrutineeType?: ts.Type
 ): ts.Statement[] {
   const allPatterns = [arm.pattern, ...arm.alternatives];
+  const declarations: ts.Statement[] = [];
   const conditions: ts.Expression[] = [];
   let hasUnconditional = false;
 
@@ -3427,10 +3563,13 @@ function generateOrArmStatements(
       hasUnconditional = true;
       break;
     }
+    declarations.push(...hoistExtractions(ctx, analyzed));
     const cond = buildCondition(f, analyzed, scrutineeRef, skipObjectGuard, scrutineeType);
-    if (cond) {
-      conditions.push(cond);
+    if (!cond) {
+      hasUnconditional = true;
+      break;
     }
+    conditions.push(cond);
   }
 
   // `.as()` bindings are emitted before the guard so the guard and result
@@ -3446,7 +3585,7 @@ function generateOrArmStatements(
   );
   const bodyStmt = body.length === 1 ? body[0] : f.createBlock(body, true);
 
-  if (hasUnconditional || conditions.length === 0) {
+  if (hasUnconditional) {
     return [bodyStmt];
   }
 
@@ -3460,10 +3599,12 @@ function generateOrArmStatements(
       ts.SyntaxKind.AmpersandAmpersandToken,
       arm.guard
     );
-    return [f.createIfStatement(check, f.createReturnStatement(arm.result))];
+    return withDeclarations(f, declarations, [
+      f.createIfStatement(check, f.createReturnStatement(arm.result)),
+    ]);
   }
 
-  return [f.createIfStatement(combined, bodyStmt)];
+  return withDeclarations(f, declarations, [f.createIfStatement(combined, bodyStmt)]);
 }
 
 // ============================================================================
@@ -3549,14 +3690,14 @@ function generateRegexArmStatements(
 
 /**
  * Generate statements for a custom Destructure extractor pattern.
- * Calls `ExtractorName.extract(scrutinee)`, checks for undefined,
- * then binds the result and recurses into nested patterns.
+ * Calls `extract(scrutinee)` once, checks for undefined and the arguments'
+ * own tests, then binds.
  *
  * Generated shape:
  * ```
  * {
  *   const __ext = ExtractorName.extract(__m);
- *   if (__ext !== undefined) {
+ *   if (__ext !== undefined) { // && the arguments' own tests
  *     // bindings from nested patterns applied to __ext
  *     return result;
  *   }
@@ -3572,13 +3713,11 @@ function generateCustomExtractorArm(
   result: ts.Expression,
   asBindings: ts.Statement[]
 ): ts.Statement[] {
-  const extName = pattern.extractorName;
   const tempName = ctx.tryShortName("_ext");
 
   // const _ext = destructureX.extract(_m) — the Destructure instance, called once
-  const instance = pattern.def.instance?.(ctx) ?? f.createIdentifier(extName);
   const extractCall = f.createCallExpression(
-    f.createPropertyAccessExpression(instance, "extract"),
+    f.createPropertyAccessExpression(extractorInstance(ctx, pattern), "extract"),
     undefined,
     [scrutineeRef]
   );
@@ -3590,53 +3729,31 @@ function generateCustomExtractorArm(
     )
   );
 
-  const extRef = f.createIdentifier(tempName.text);
+  const extRef = () => f.createIdentifier(tempName.text);
+  const parts = extractedParts(f, pattern, extRef);
+  const declarations = parts.flatMap((part) => hoistExtractions(ctx, part.pattern));
 
-  // Collect bindings from the first nested pattern against __ext
-  const innerBindings: ts.Statement[] = [];
-  if (pattern.bindings.length === 1) {
-    innerBindings.push(...collectBindings(f, pattern.bindings[0], extRef));
-  } else if (pattern.bindings.length > 1) {
-    // Multiple positional bindings: treat __ext as tuple-like
-    for (let i = 0; i < pattern.bindings.length; i++) {
-      const binding = pattern.bindings[i];
-      const elemAccess = f.createElementAccessExpression(extRef, i);
-      innerBindings.push(...collectBindings(f, binding, elemAccess));
-    }
-  }
+  // _ext !== undefined, and what the arguments test, before anything is read
+  const condition = [
+    f.createBinaryExpression(
+      extRef(),
+      ts.SyntaxKind.ExclamationEqualsEqualsToken,
+      f.createIdentifier("undefined")
+    ) as ts.Expression,
+    ...parts.flatMap((part) => buildCondition(f, part.pattern, part.read()) ?? []),
+  ].reduce((a, b) => f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b));
 
-  const innerBody: ts.Statement[] = [...asBindings, ...innerBindings];
-
-  // Build nested conditions for non-trivial inner patterns
-  let nestedCondition: ts.Expression | undefined;
-  if (pattern.bindings.length === 1) {
-    nestedCondition = buildCondition(f, pattern.bindings[0], extRef);
-  }
-
-  if (guard && nestedCondition) {
-    innerBody.push(
-      f.createIfStatement(
-        f.createBinaryExpression(nestedCondition, ts.SyntaxKind.AmpersandAmpersandToken, guard),
-        f.createReturnStatement(result)
-      )
-    );
-  } else if (guard) {
-    innerBody.push(f.createIfStatement(guard, f.createReturnStatement(result)));
-  } else if (nestedCondition) {
-    innerBody.push(f.createIfStatement(nestedCondition, f.createReturnStatement(result)));
-  } else {
-    innerBody.push(f.createReturnStatement(result));
-  }
-
-  // if (__ext !== undefined) { ... }
-  const nullCheck = f.createBinaryExpression(
-    extRef,
-    ts.SyntaxKind.ExclamationEqualsEqualsToken,
-    f.createIdentifier("undefined")
+  const returned = f.createReturnStatement(result);
+  const body = f.createBlock(
+    [
+      ...asBindings,
+      ...parts.flatMap((part) => collectBindings(f, part.pattern, part.read())),
+      guard ? f.createIfStatement(guard, returned) : returned,
+    ],
+    true
   );
-  const ifStmt = f.createIfStatement(nullCheck, f.createBlock(innerBody, true));
 
-  return [f.createBlock([extDecl, ifStmt], true)];
+  return [f.createBlock([extDecl, ...declarations, f.createIfStatement(condition, body)], true)];
 }
 
 // ============================================================================
@@ -3722,6 +3839,7 @@ function generateArmStatements(
     case "array":
     case "object":
     case "type-constructor": {
+      const declarations = hoistExtractions(ctx, pattern);
       const condition = buildCondition(f, pattern, scrutineeRef, skipObjectGuard, scrutineeType);
       const bindings = collectBindings(f, pattern, scrutineeRef, scrutineeType);
 
@@ -3735,7 +3853,7 @@ function generateArmStatements(
       const body = f.createBlock(bodyStatements, true);
 
       if (condition) {
-        return [f.createIfStatement(condition, body)];
+        return withDeclarations(f, declarations, [f.createIfStatement(condition, body)]);
       }
       return [body];
     }
@@ -3748,6 +3866,7 @@ function generateArmStatements(
       }
 
       // Sum-variant and product extractors: inlined structural checks (zero-cost)
+      const declarations = hoistExtractions(ctx, pattern);
       const condition = buildCondition(f, pattern, scrutineeRef, skipObjectGuard, scrutineeType);
       const bindings = collectBindings(f, pattern, scrutineeRef, scrutineeType);
 
@@ -3760,7 +3879,7 @@ function generateArmStatements(
 
       const body = f.createBlock(bodyStatements, true);
       if (condition) {
-        return [f.createIfStatement(condition, body)];
+        return withDeclarations(f, declarations, [f.createIfStatement(condition, body)]);
       }
       return [body];
     }
@@ -3828,6 +3947,49 @@ export function isGuaranteedObjectType(
   return checkSingleType(type);
 }
 
+/**
+ * Append the statements of a branch that needs no test, in a block of their
+ * own when they declare a name the statements before them use:
+ * `const _m = find(x); const x = _m;` reads `x` before it is initialized.
+ */
+function pushInScope(f: ts.NodeFactory, statements: ts.Statement[], tail: ts.Statement[]): void {
+  const declared = declaredNames(tail);
+  if (declared.size > 0 && statements.some((s) => usesName(s, declared))) {
+    statements.push(f.createBlock(tail, true));
+  } else {
+    statements.push(...tail);
+  }
+}
+
+/** The names `statements` declare with `const`/`let`, not looking into blocks. */
+function declaredNames(statements: readonly ts.Statement[]): Set<string> {
+  const names = new Set<string>();
+  const add = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else for (const e of name.elements) if (ts.isBindingElement(e)) add(e.name);
+  };
+  for (const s of statements) {
+    if (ts.isVariableStatement(s)) s.declarationList.declarations.forEach((d) => add(d.name));
+  }
+  return names;
+}
+
+/** Does `node` use one of `names` from outside itself? A member name (`o.x`, `{ x: 1 }`) doesn't. */
+function usesName(node: ts.Node, names: ReadonlySet<string>): boolean {
+  if (ts.isIdentifier(node)) return names.has(node.text);
+  if (ts.isPropertyAccessExpression(node)) return usesName(node.expression, names);
+  if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name)) {
+    return usesName(node.initializer, names);
+  }
+  let free = names;
+  if (ts.isBlock(node)) {
+    const own = declaredNames(node.statements);
+    free = new Set([...names].filter((n) => !own.has(n)));
+    if (free.size === 0) return false;
+  }
+  return ts.forEachChild(node, (child) => usesName(child, free)) ?? false;
+}
+
 function generateIIFE(
   ctx: MacroContext,
   chainExpr: ts.Expression,
@@ -3877,16 +4039,12 @@ function generateIIFE(
     // Wave 5: the covering arm returns unconditionally: no test, only its
     // bindings (AS patterns and destructuring), and nothing after it.
     if (i === coveringIdx) {
-      if (arm.asPattern) {
-        const asBindings = generateAsBindings(f, arm.asPattern, scrutineeRef);
-        statements.push(...asBindings);
-      }
       const armPattern = analyzePattern(arm.pattern);
-      if (armPattern.kind !== "literal" && armPattern.kind !== "wildcard") {
-        const bindings = collectBindings(f, armPattern, scrutineeRef, scrutineeType);
-        statements.push(...bindings);
-      }
-      statements.push(f.createReturnStatement(arm.result));
+      pushInScope(f, statements, [
+        ...(arm.asPattern ? generateAsBindings(f, arm.asPattern, scrutineeRef) : []),
+        ...collectBindings(f, armPattern, scrutineeRef, scrutineeType),
+        f.createReturnStatement(arm.result),
+      ]);
       // Every later arm (and the else / MatchError) is unreachable.
       break;
     }
@@ -4283,7 +4441,7 @@ function emitTreeLevel(
     if (unit.kind === "group") {
       const g = emitTreeGroup(ctx, unit, accessor, level, skipObjectGuard, at, reserved);
       if (g.exits && treeLevelCovered(ctx, proof, [...covered, g.whole], at)) {
-        statements.push(...g.body);
+        pushInScope(f, statements, g.body);
         return { statements, exits: true };
       }
       statements.push(
@@ -4313,10 +4471,10 @@ function emitTreeLevel(
     }
     const contribution = coverageContribution(p);
     if (treeLevelCovered(ctx, proof, [...covered, ...contribution], at)) {
-      statements.push(
+      pushInScope(f, statements, [
         ...collectBindings(f, p, accessor(), type),
-        f.createReturnStatement(unit.arm.result)
-      );
+        f.createReturnStatement(unit.arm.result),
+      ]);
       return { statements, exits: true };
     }
     covered.push(...contribution);
@@ -4400,7 +4558,7 @@ function tryGenerateDecisionTree(
         reserved
       );
       if (g.exits && covers([...covered, g.whole])) {
-        statements.push(...g.body);
+        pushInScope(f, statements, g.body);
         done = true;
         break;
       }
@@ -4421,11 +4579,11 @@ function tryGenerateDecisionTree(
       const contribution = own.flatMap(coverageContribution);
       if (covers([...covered, ...contribution])) {
         // The covering arm: no test, only its bindings.
-        if (arm.asPattern) statements.push(...generateAsBindings(f, arm.asPattern, ref()));
-        if (p.kind !== "literal" && p.kind !== "wildcard") {
-          statements.push(...collectBindings(f, p, ref(), scrutineeType));
-        }
-        statements.push(f.createReturnStatement(arm.result));
+        pushInScope(f, statements, [
+          ...(arm.asPattern ? generateAsBindings(f, arm.asPattern, ref()) : []),
+          ...collectBindings(f, p, ref(), scrutineeType),
+          f.createReturnStatement(arm.result),
+        ]);
         done = true;
         break;
       }

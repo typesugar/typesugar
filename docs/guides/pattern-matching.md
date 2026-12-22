@@ -126,6 +126,10 @@ match(arr)
 | `[a, b]`          | Exactly length 2                 |
 | `[a, _, _]`       | Exactly length 3, only `a` bound |
 | `[head, ...tail]` | Length >= 1, rest captured       |
+| `[...init, last]` | Length >= 1, `last` from the end |
+| `[a, ...[b, c]]`  | The same as `[a, b, c]`          |
+
+A pattern has at most one rest, which is a name, `_` or another array pattern.
 
 Over a tuple type, an arm can't fail when it has the tuple's length and only bindings
 (`[x, y]` on `[number, number]`), or is `[head, ...tail]` on a tuple at least that long: it
@@ -169,6 +173,10 @@ declared as a discriminated union and narrowed by TypeScript to one variant: a s
 `.case({ kind: "circle", radius })` arm covers it. A plain object type with a literal-typed field
 (`interface Cfg { version: 1; name: string }`) is not a variant of anything, so it still needs
 `.else()`.
+
+A union needs no fallback when the arms cover each of its members, even if no single property has
+a different literal in each: with `type Input = { type: "down" | "up"; key: string } | { type: "click"; x: number }`,
+arms for `"down"`, `"up"` and `"click"` cover it.
 
 **Pattern semantics:**
 
@@ -345,6 +353,9 @@ match(str)
   }
 }
 ```
+
+A regex also tests inside another pattern (`{ name: /^a/ }`, `Some(/^a/)`) and in `.or()`, without
+capture groups: there `.as()` binds the whole matched value.
 
 ### Nested Patterns
 
@@ -907,6 +918,9 @@ export const destructureEmail = {
 match(input).case(Email({ user, domain })).then(`${user} at ${domain}`).else("invalid");
 // const _ext = destructureEmail.extract(_input); if (_ext !== undefined) { const user = _ext.user; ... }
 ```
+
+In the fluent form such an extractor also works inside another pattern (`{ email: Email(_) }`) and in
+`.or()`. Every argument is tested before any name is bound.
 
 The instance is imported where it is needed. A class with no instance in scope is a type
 pattern (`instanceof Name`) with one argument; more arguments, or a name that is not a class,
