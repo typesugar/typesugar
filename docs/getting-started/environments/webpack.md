@@ -139,8 +139,7 @@ next build
 
 ## With ts-loader
 
-If you're using `ts-loader` instead of the unplugin, use ts-loader 9 (ts-loader 10 needs
-TypeScript 7.1, which typesugar doesn't support):
+If you're using `ts-loader` instead of the unplugin:
 
 ```javascript
 // webpack.config.js

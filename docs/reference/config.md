@@ -204,7 +204,7 @@ devDependency so the server can find it. Its only option is `"verbose": true` (o
 ## Bundler Plugins (unplugin-typesugar)
 
 The same options apply to every bundler entry point (`unplugin-typesugar/vite`,
-`/esbuild`, `/webpack`, `/rollup`, `/rolldown`):
+`/esbuild`, `/webpack`, `/rollup`):
 
 ```typescript
 // vite.config.ts
