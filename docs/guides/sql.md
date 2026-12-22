@@ -818,6 +818,9 @@ const atomicProgram = ConnectionIO.execute(debitAccount)
 // If either fails, both are rolled back
 ```
 
+The program's own error is what you catch. If the rollback fails too, that second error is on
+it as `rollbackError`.
+
 ### ORM Integration with Queryable
 
 Use `fromQueryable` to integrate with Kysely, Drizzle, or other ORMs:
