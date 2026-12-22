@@ -17,6 +17,7 @@ import {
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
   packageNameOfFile,
+  cloneNodeDeep,
 } from "@typesugar/core";
 import {
   chooseExtensionMatch,
@@ -244,11 +245,11 @@ export function removeErasableSyntaxImports(
 type MacroImportBindings = ReadonlySet<ts.ImportSpecifier | "namespace" | "default">;
 
 /**
- * Does `decl`, whose every name is going, still have to run the file it
- * names? A project file that re-exports a package's macros (`export { comptime
- * } from "typesugar"`) is part of the program, so its other statements run. A
- * file that declares the macros itself is the compiler's, and is dropped with
- * them: it may import TypeScript.
+ * Does `decl`, which no value is imported by any more, still have to run the
+ * file it names? A project file that re-exports a package's macros (`export {
+ * comptime } from "typesugar"`) is part of the program, so its other statements
+ * run. One that exports a macro of the project's own is the compiler's, and is
+ * dropped: it may import TypeScript.
  */
 export function runsReexportingFile(
   typeChecker: ts.TypeChecker,
@@ -272,22 +273,25 @@ export function runsReexportingFile(
     return !!target?.getDeclarations()?.some((d) => inProject(d.getSourceFile()));
   };
   for (const used of macros) {
-    if (used === "namespace") {
-      const names = new Set(globalRegistry.getAll().map((m) => m.name));
-      const exported = typeChecker.getExportsOfModule(module);
-      if (exported.some((s) => names.has(s.name) && declaredInProject(s))) return false;
-    } else {
-      const name = used === "default" ? decl.importClause?.name : used.name;
-      if (name && declaredInProject(typeChecker.getSymbolAtLocation(name))) return false;
+    const name = used === "default" ? decl.importClause?.name : used === "namespace" || used.name;
+    if (typeof name === "object" && declaredInProject(typeChecker.getSymbolAtLocation(name))) {
+      return false;
     }
   }
-  return true;
+  const ownMacros = new Set<string>();
+  for (const m of globalRegistry.getAll()) {
+    if (!m.module || m.module === own) ownMacros.add(m.exportName ?? m.name);
+  }
+  return !typeChecker
+    .getExportsOfModule(module)
+    .some((s) => ownMacros.has(s.name) && declaredInProject(s));
 }
 
 /**
  * Remove what the imports in `macroImportSpecifiers` brought in for macros and
- * nothing uses any more. An import left without a name goes, or stays for its
- * file's own statements when `stillRuns` says so.
+ * nothing uses any more. An import left without a name goes. When `stillRuns`
+ * says that its file still runs, `import "./file"` stays, also beside an import
+ * of types, which TypeScript drops.
  */
 export function cleanupMacroImports(
   factory: ts.NodeFactory,
@@ -369,17 +373,32 @@ export function cleanupMacroImports(
       }
     }
 
-    if (!keepDefault && !newNamedBindings && stillRuns(stmt, tracked)) {
+    const removed = keepDefault !== hasDefaultImport || newNamedBindings !== namedBindings;
+    const kept = [
+      ...(keepDefault ? [importClause.name!.text] : []),
+      ...(!newNamedBindings
+        ? []
+        : ts.isNamespaceImport(newNamedBindings)
+          ? [newNamedBindings.name.text]
+          : newNamedBindings.elements.map((e) => e.name.text)),
+    ];
+    if (removed && !kept.some((n) => stillReferenced.has(n)) && stillRuns(stmt, tracked)) {
+      if (kept.length === 0) {
+        const { modifiers, moduleSpecifier, attributes } = stmt;
+        result.push(
+          factory.updateImportDeclaration(stmt, modifiers, undefined, moduleSpecifier, attributes)
+        );
+        continue;
+      }
+      const specifier = (stmt.moduleSpecifier as ts.StringLiteral).text;
       result.push(
-        factory.updateImportDeclaration(
-          stmt,
-          stmt.modifiers,
+        factory.createImportDeclaration(
           undefined,
-          stmt.moduleSpecifier,
-          stmt.attributes
+          undefined,
+          factory.createStringLiteral(specifier),
+          stmt.attributes && cloneNodeDeep(stmt.attributes)
         )
       );
-      continue;
     }
 
     if (!keepDefault && !newNamedBindings) {
@@ -616,8 +635,12 @@ export function fallbackNameLookupWithImports(
 ): MacroDefinition | undefined {
   const imp = findImportForName(sourceFile, name);
   const importedName = imp?.importedName ?? name;
-  // Only the name it is imported by: `import { flow as pipe }` is `flow`.
-  const candidates = candidatesFor(importedName, kind);
+  // Only the name it is imported by: `import { flow as pipe }` is `flow`. A
+  // default export has no name but the one the file gives it.
+  const candidates = [
+    ...candidatesFor(importedName, kind),
+    ...(importedName === "default" ? candidatesFor(name, kind) : []),
+  ];
   if (imp) {
     const found = macroImportedFrom(
       sourceFile,
@@ -663,7 +686,13 @@ function macroImportedFrom(
 function isRenamedImport(symbol: ts.Symbol): boolean {
   return !!symbol
     .getDeclarations()
-    ?.some((d) => ts.isImportSpecifier(d) && d.propertyName && d.propertyName.text !== d.name.text);
+    ?.some(
+      (d) =>
+        ts.isImportSpecifier(d) &&
+        d.propertyName &&
+        d.propertyName.text !== "default" &&
+        d.propertyName.text !== d.name.text
+    );
 }
 
 /** A name as a module exports it. */

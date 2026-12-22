@@ -91,6 +91,7 @@ describe("the same macro through every kind of import", () => {
 describe("the import that brought a macro in, once every use has expanded", () => {
   const PRELUDE = `(globalThis as any).preludeRan = ((globalThis as any).preludeRan ?? 0) + 1;
 export { comptime } from "typesugar";
+export type Conf = number;
 `;
   it.each([
     ["by name", `import { comptime } from "./prelude";\nexport const r = comptime(() => 6 * 7);\n`],
@@ -98,8 +99,17 @@ export { comptime } from "typesugar";
       "as a namespace",
       `import * as P from "./prelude";\nexport const r = P.comptime(() => 6 * 7);\n`,
     ],
-  ])("a project file that re-exports it still runs: %s", (_how, main) => {
-    const t = transformAll({ "prelude.ts": PRELUDE, "main.ts": main });
+    [
+      "with a type",
+      `import { comptime, type Conf } from "./prelude";\nexport const r: Conf = comptime(() => 6 * 7);\n`,
+    ],
+    [
+      "from a file with a function named like a macro",
+      `import * as P from "./prelude";\nexport const r = P.comptime(() => 6 * 7);\n`,
+      `export function pipe(n: number): number { return n; }\n`,
+    ],
+  ])("a project file that re-exports it still runs: %s", (_how, main, more = "") => {
+    const t = transformAll({ "prelude.ts": PRELUDE + more, "main.ts": main });
     expect(t.code["main.ts"]).toContain('import "./prelude"');
     const global = globalThis as { preludeRan?: number };
     delete global.preludeRan;
