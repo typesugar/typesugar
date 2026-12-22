@@ -553,38 +553,96 @@ export function fallbackNameLookupWithImports(
 ): MacroDefinition | undefined {
   const imp = findImportForName(sourceFile, name);
   const importedName = imp?.importedName ?? name;
-
-  if (imp) {
-    const exact = globalRegistry.getByModuleExport(imp.module, importedName, kind);
-    if (exact && exact.kind === kind) return exact;
-  }
-
   const candidates = [...candidatesFor(importedName, kind)];
   if (importedName !== name) {
     for (const m of candidatesFor(name, kind)) if (!candidates.includes(m)) candidates.push(m);
   }
-
   if (imp) {
-    const scoped = candidates.filter((m) => m.module !== undefined);
-    const sameModule = scoped.find((m) => m.module === imp.module);
-    if (sameModule) return sameModule;
-    const family = scoped.filter((m) => moduleMatchesMacro(imp.module, m.module!));
-    if (family.length === 1) return family[0];
-    if (family.length > 1) {
-      const declared = family.filter((m) => declaringModules.includes(m.module!));
-      if (declared.length === 1) return declared[0];
-      warnAmbiguous(
-        sourceFile,
-        name,
-        kind,
-        family,
-        `the import from "${imp.module}" does not say which`
-      );
-      return undefined;
-    }
+    const found = macroImportedFrom(
+      sourceFile,
+      name,
+      kind,
+      { module: imp.module, name: importedName },
+      candidates,
+      declaringModules
+    );
+    if (found !== undefined) return found ?? undefined;
   }
-
   return candidates.find((m) => m.module === undefined);
+}
+
+/**
+ * The macro that `export` (a name some module exports) means: steps 1 to 3 of
+ * {@link fallbackNameLookupWithImports}. `null` when several modules' macros
+ * fit and nothing says which (with a warning), undefined when none does.
+ */
+function macroImportedFrom(
+  sourceFile: ts.SourceFile,
+  name: string,
+  kind: MacroDefinition["kind"],
+  from: ModuleExport,
+  candidates: readonly MacroDefinition[],
+  declaringModules: readonly string[]
+): MacroDefinition | null | undefined {
+  const exact = globalRegistry.getByModuleExport(from.module, from.name, kind);
+  if (exact && exact.kind === kind) return exact;
+  const scoped = candidates.filter((m) => m.module !== undefined);
+  const sameModule = scoped.find((m) => m.module === from.module);
+  if (sameModule) return sameModule;
+  const family = scoped.filter((m) => moduleMatchesMacro(from.module, m.module!));
+  if (family.length <= 1) return family[0];
+  const declared = family.filter((m) => declaringModules.includes(m.module!));
+  if (declared.length === 1) return declared[0];
+  const why = `the import from "${from.module}" does not say which`;
+  warnAmbiguous(sourceFile, name, kind, family, why);
+  return null;
+}
+
+/** A name as a module exports it. */
+interface ModuleExport {
+  module: string;
+  name: string;
+}
+
+/**
+ * What `symbol`, used in `sourceFile`, is exported as by the packages it comes
+ * through, nearest first: `T.summon` with `import * as T from "typesugar"` is
+ * `typesugar`'s `summon`, and so is a `summon` imported from a project file
+ * that says `export { summon } from "typesugar"`. Follows the checker's
+ * aliases one at a time.
+ *
+ * Exports only: a method is not one, whatever its name and wherever it is
+ * declared. And only other packages': a package's own function that shares a
+ * macro's name, reached by a relative import, is that function.
+ */
+function packageExportsOf(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol
+): ModuleExport[] {
+  const own = resolveModuleSpecifier(sourceFile.fileName);
+  const out: ModuleExport[] = [];
+  const seen = new Set<ts.Symbol>();
+  for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
+    seen.add(s);
+    for (const decl of s.getDeclarations() ?? []) {
+      if (!isModuleExport(decl)) continue;
+      const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
+      if (module && module !== own) out.push({ module, name: s.name });
+    }
+    s = s.flags & ts.SymbolFlags.Alias ? typeChecker.getImmediateAliasedSymbol(s) : undefined;
+  }
+  return out;
+}
+
+/** `export { x }`, `export { x } from "…"`, or a function or variable at a file's top level. */
+function isModuleExport(decl: ts.Declaration): boolean {
+  if (ts.isExportSpecifier(decl)) return true;
+  const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+  return (
+    (ts.isFunctionDeclaration(statement) || ts.isVariableStatement(statement)) &&
+    ts.isSourceFile(statement.parent)
+  );
 }
 
 /** Does `sourceFile` import `mod` (or a subpath of it)? `wildcard` also accepts {@link moduleMatchesMacro}. */
@@ -780,6 +838,21 @@ export function resolveSymbolToMacro(
     if (byOriginalName) return byOriginalName;
   }
 
+  // No import of this file binds the name to a package: it is reached through
+  // a namespace (`T.summon`) or a project file that re-exports it. It means
+  // what importing it from the package that exports it means.
+  for (const from of packageExportsOf(typeChecker, sourceFile, symbol)) {
+    const candidates = candidatesFor(from.name, kind);
+    const found = macroImportedFrom(
+      sourceFile,
+      macroName,
+      kind,
+      from,
+      candidates,
+      declaringModules
+    );
+    if (found !== undefined) return found ?? undefined;
+  }
   return undefined;
 }
 

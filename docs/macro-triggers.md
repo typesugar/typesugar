@@ -42,6 +42,10 @@ M.comptime(() => ...);
 // Via renamed import
 import { comptime as ct } from "typesugar";
 ct(() => ...);
+
+// Via a file of your own that says: export { comptime } from "typesugar";
+import { comptime } from "./prelude";
+comptime(() => 1 + 2);
 ```
 
 **Registration:**
