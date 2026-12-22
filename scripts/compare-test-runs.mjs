@@ -9,6 +9,9 @@
  *
  *   gh run download <run id> --pattern 'test-results-*' --dir <results>
  *
+ * Check out the commit <results> came from: the list of files that should have run
+ * is read from the checkout.
+ *
  * An artifact is named `test-results-<suite>--<part>`. The parts of a suite split
  * its files between jobs, so a file in two parts of one suite is an error. The
  * `shards` suite must also hold every test file in the repository, except those in
@@ -34,11 +37,19 @@ const OTHER_SUITES = [
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const problems = [];
 
-/** Absolute paths come from the machine that ran the tests, so cut at the first top-level directory. */
-function repoPath(file) {
-  const m = /\/((?:packages|tests|integration)\/.+)$/.exec(file.replaceAll("\\", "/"));
-  if (!m) throw new Error(`not a path inside the repository: ${file}`);
-  return m[1];
+const testFiles = execFileSync("git", ["ls-files"], { cwd: repoRoot, encoding: "utf8" })
+  .split("\n")
+  .filter((f) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(f) && existsSync(join(repoRoot, f)));
+
+/** The results hold absolute paths from the machine that ran them. Finds its checkout from a file both have. */
+function checkoutRoot(names) {
+  const known = new Set(testFiles);
+  for (const name of names) {
+    for (let i = name.indexOf("/"); i !== -1; i = name.indexOf("/", i + 1)) {
+      if (known.has(name.slice(i + 1))) return name.slice(0, i + 1);
+    }
+  }
+  throw new Error("the results share no test file with this checkout");
 }
 
 /** suite -> file -> { parts, passed, skipped } */
@@ -49,10 +60,10 @@ function load(dir) {
     const files = suites.get(suite) ?? new Map();
     suites.set(suite, files);
     for (const json of readdirSync(join(dir, artifact)).filter((f) => f.endsWith(".json"))) {
-      for (const { name, assertionResults } of JSON.parse(
-        readFileSync(join(dir, artifact, json), "utf8")
-      ).testResults) {
-        const file = repoPath(name);
+      const { testResults } = JSON.parse(readFileSync(join(dir, artifact, json), "utf8"));
+      const root = checkoutRoot(testResults.map((r) => r.name));
+      for (const { name, assertionResults } of testResults) {
+        const file = name.slice(root.length);
         const entry = files.get(file) ?? { parts: [], passed: 0, skipped: 0 };
         files.set(file, entry);
         entry.parts.push(part);
@@ -75,11 +86,8 @@ function checkEachFileRanOnce(suites) {
   }
   const shards = suites.get("shards");
   if (!shards) return problems.push("no test-results-shards--* artifact");
-  const tracked = execFileSync("git", ["ls-files"], { cwd: repoRoot, encoding: "utf8" })
-    .split("\n")
-    .filter((f) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(f) && existsSync(join(repoRoot, f)))
-    .filter((f) => !OTHER_SUITES.some((dir) => f.startsWith(dir)));
-  for (const file of tracked) {
+  for (const file of testFiles) {
+    if (OTHER_SUITES.some((dir) => file.startsWith(dir))) continue;
     if (!shards.has(file)) problems.push(`shards: ${file} ran in no shard`);
   }
 }
