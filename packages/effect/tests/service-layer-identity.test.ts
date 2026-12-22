@@ -257,6 +257,25 @@ export const keep = userRepoLive;
   });
 });
 
+describe("messages name a service by its own name", () => {
+  it("when a module the consumer never imports declares another of that name", () => {
+    const files = {
+      // Before b's in the program's order, and unrelated to the consumer.
+      "src/a/db.ts": databaseModule("a"),
+      "src/b/db.ts": databaseModule("b"),
+      "src/repo.ts": FILES["src/repo.ts"].replace("./a/db.js", "./b/db.js"),
+      "src/app.ts": `import { resolveLayer } from "@typesugar/effect";
+import { userRepoLive, UserRepo } from "./repo.js";
+export const appLayer = resolveLayer<UserRepo>();
+export const keep = userRepoLive;
+`,
+    };
+    const errors = transformInOrder(["src/app.ts"], files)["src/app.ts"].errors.join("\n");
+    expect(errors).toMatch(/\[EFFECT001\] No layer provides `Database`/);
+    expect(errors).toMatch(/databaseLive \(.*[\\/]b[\\/]db\.ts\)/);
+  });
+});
+
 /** A module declaring `@service Database` and its layer, importing the decorators with `importLine`. */
 function databaseWith(importLine: string, tag = "a"): string {
   return `import { Effect } from "effect";
