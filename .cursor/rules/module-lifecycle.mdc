@@ -197,7 +197,7 @@ All 4 files should have matches.
 
 ## 6. Red Team Testing
 
-Every module must have adversarial tests at `tests/red-team-<name>.test.ts`.
+Every module must have adversarial tests, at `tests/red-team-<name>.test.ts` or in the package's own tests.
 
 ### Required Structure
 
@@ -246,7 +246,7 @@ describe("<Module> Edge Cases", () => {
 2. Create TODO entries in `sandbox/red-team/` for unresolved issues
 3. Reference findings in test comments: `// See FINDINGS.md #N`
 
-**Template:** Follow `tests/red-team-macros.test.ts`
+**Template:** Follow `tests/red-team-fp.test.ts`
 
 ## 7. Standard File Checklist
 
