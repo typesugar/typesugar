@@ -119,6 +119,7 @@ describe("Strict Output Mode", () => {
           fileName,
           extraRootFiles: [AMBIENT_FILE],
           strictOutput: true,
+          compilerOptions: { types: [] },
           readFile: (f: string) => {
             if (f === AMBIENT_FILE) return ambientContent;
             return ts.sys.readFile(f);
