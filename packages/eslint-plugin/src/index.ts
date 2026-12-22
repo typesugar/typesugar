@@ -60,6 +60,16 @@ const plugin: ESLint.Plugin = {
  */
 const TYPESCRIPT_FILES = ["**/*.ts", "**/*.tsx"];
 
+/**
+ * A macro label (`requires:`, `let:`, `match:`) is unused to ESLint, and
+ * `no-unused-labels --fix` deletes it, which deletes the macro. The full
+ * processor needs this too: a file it can't expand keeps its labels.
+ */
+const LABEL_RULES: Linter.RulesRecord = {
+  "no-unused-labels": "off",
+  "no-labels": "off",
+};
+
 // Flat config presets - Lightweight (fast, pattern-based)
 const recommendedConfig: Linter.Config = {
   name: "@typesugar/recommended",
@@ -75,11 +85,7 @@ const recommendedConfig: Linter.Config = {
       sourceType: "module",
     },
   },
-  rules: {
-    // Rules that are redundant after macro expansion
-    "no-unused-labels": "off", // requires:/ensures: blocks
-    "no-labels": "off",
-  },
+  rules: LABEL_RULES,
 };
 
 // Full config - uses actual typesugar transformer (slower but accurate)
@@ -96,10 +102,7 @@ const fullConfig: Linter.Config = {
       sourceType: "module",
     },
   },
-  rules: {
-    // With full transformation, we get proper expanded code
-    // so most rules can stay enabled
-  },
+  rules: LABEL_RULES,
 };
 
 // Strict config - enables additional checks
