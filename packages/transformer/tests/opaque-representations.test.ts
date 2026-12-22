@@ -5,11 +5,12 @@
  * `representation-probe.ts`). Runs the emitted JavaScript of each case.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
+import { registerProgramHost, valueAccessorOf } from "@typesugar/core";
 import { TransformationPipeline } from "../src/pipeline.js";
 import { REPRESENTATIONS, SHARED } from "./fixtures/opaque-representations.js";
 
@@ -27,7 +28,7 @@ const options: ts.CompilerOptions = {
 /** The errors at a declaration, of the cases that have one. */
 const REPORTED: Record<string, RegExp> = {
   // A template literal type: the string "number".
-  d_tick: /can't be its representation/,
+  d_tick: /isn't declared with the type in the tag/,
   q_unimp: /Can't tell whether/,
 };
 
@@ -138,5 +139,76 @@ export function W(s: Stats): W { return s as unknown as W; }`;
       ts.getPreEmitDiagnostics(program).map((d) => d.messageText),
     ]);
     expect(text).not.toContain("typesugar representation");
+  });
+
+  const VIRTUAL = "export interface Ref<T> { value: T }";
+  const REF = `/** @opaque Ref<number> */
+export interface W { readonly value: number }`;
+
+  /** What `value` of `W` in `w.ts` reads, for a program whose host `change` alters. */
+  function accessorIn(source: string, change: (host: ts.CompilerHost) => void) {
+    fs.writeFileSync(at("w.ts"), source);
+    const host = ts.createCompilerHost(options);
+    change(host);
+    const program = ts.createProgram([at("w.ts")], options, host);
+    registerProgramHost(program, host);
+    const opaque = program.getSourceFile(at("w.ts"))!.statements.find(ts.isInterfaceDeclaration)!;
+    return valueAccessorOf(opaque, /@opaque (.*) \*\//.exec(source)![1]!, program);
+  }
+
+  it("resolves a module as the program's own host does", () => {
+    const file = at("virtual-ref.ts");
+    const accessor = accessorIn(`import type { Ref } from "@app/ref";\n${REF}`, (host) => {
+      const { getSourceFile } = host;
+      host.getSourceFile = (f, version) =>
+        f === file ? ts.createSourceFile(f, VIRTUAL, version, true) : getSourceFile(f, version);
+      host.resolveModuleNameLiterals = (literals, from, _redirect, o) =>
+        literals.map(({ text }) =>
+          text === "@app/ref"
+            ? { resolvedModule: { resolvedFileName: file, extension: ts.Extension.Ts } }
+            : ts.resolveModuleName(text, from, o, host)
+        );
+    });
+    expect(accessor).toEqual({ reads: "member" });
+  });
+
+  it("warns when TypeScript fails, and erases the read", () => {
+    const gone = at("gone.ts");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const accessor = accessorIn(REF.replace("Ref<", `import("./gone.js").Ref<`), (host) => {
+        const { fileExists, readFile } = host;
+        host.fileExists = (f) => f === gone || fileExists(f);
+        host.readFile = (f) => {
+          if (f === gone) throw new Error("EACCES");
+          return readFile(f);
+        };
+      });
+      expect(accessor).toEqual({ reads: "representation", problem: "unknown" });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/could not ask TypeScript about .*'W'.*EACCES/)
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("says what to write for a nested opaque type spelled as its representation", () => {
+    const pipeline = pipelineOver({
+      "path.ts": `import "typesugar";
+/** @opaque number */
+export interface Meters { readonly value: number }
+/** @opaque Meters[] */
+export interface Path { readonly value: number[] }`,
+      "length.ts": `import "typesugar";
+import type { Path } from "./path.js";
+export const length = (p: Path) => p.value.length;`,
+    });
+    expect(pipeline.transform(at("length.ts")).code).toContain("(p: Path) => p.length");
+    const { diagnostics } = pipeline.transform(at("path.ts"));
+    expect(diagnostics.filter((d) => d.severity === "error").map((d) => d.message)).toEqual([
+      "[typesugar] 'value' of @opaque type 'Path' isn't declared with the type in the tag, " +
+        "'Meters[]'. Reads of it give the representation. Write 'value: Meters[]'.",
+    ]);
   });
 });

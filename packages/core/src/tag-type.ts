@@ -25,45 +25,48 @@ export interface TagType {
  * (`{number}`) are taken off.
  */
 export function typeInTag(comment: string): TagType | undefined {
+  // `Date. A date`: a full stop at the end of the type, not a qualified name.
+  for (const stop of comment.matchAll(/\.(?=\s|$)/g)) {
+    const sentence = comment.slice(0, stop.index);
+    const type = parseType(sentence);
+    if (type && sentence.trim() === type.text) return type;
+  }
   const type = parseType(comment);
   if (type && !hasUntypedMember(type.node)) return type;
   // `{number}` parses as an object with a member of that name.
   const braced = /^\s*\{/.exec(comment);
-  const inner = braced && parseType(comment.slice(braced[0].length), "}");
-  if (inner) return inner;
-  // `number.`: a full stop that ends the type would start a qualified name.
-  const stop = /\.(?=\s|$)/.exec(comment);
-  return type ?? (stop ? parseType(comment.slice(0, stop.index)) : undefined);
+  return (braced && parseType(comment.slice(braced[0].length), "}")) ?? type;
 }
 
 /** `text` up to the end of the type it starts with, which `followedBy` has to follow. */
-function parseType(text: string, followedBy = ""): TagType | undefined {
-  const before = "type __U = ";
+function parseType(comment: string, followedBy = ""): TagType | undefined {
+  const start = parseAlias(comment);
+  if (!start || !start.source.text.slice(start.node.end).trimStart().startsWith(followedBy)) {
+    return undefined;
+  }
+  // The parser ends `string [see the docs]` at `string [see`. What is cut off
+  // has to be a type by itself: no bracket left open, and no part missing.
+  const text = start.source.text.slice(start.node.pos, start.node.end).trim();
+  const whole = parseAlias(`${text};`);
+  if (!whole || whole.source.statements.length > 1 || whole.errors.length > 0) return undefined;
+  const { source, node } = whole;
+  return { text, node, textOf: (n) => source.text.slice(n.pos, n.end).trim() };
+}
+
+function parseAlias(
+  type: string
+): { source: ts.SourceFile; node: ts.TypeNode; errors: readonly unknown[] } | undefined {
   const source = ts.createSourceFile(
     "tag.ts",
-    before + text,
+    `type __U = ${type}`,
     ts.ScriptTarget.Latest,
     false,
     ts.ScriptKind.TS
   );
   const [statement] = source.statements;
   if (!statement || !ts.isTypeAliasDeclaration(statement)) return undefined;
-  const node = statement.type;
-  const { parseDiagnostics = [] } = source as unknown as {
-    parseDiagnostics?: readonly { start?: number }[];
-  };
-  if (parseDiagnostics.some((d) => (d.start ?? 0) < node.end) || hasMissingPart(node)) {
-    return undefined;
-  }
-  if (!source.text.slice(node.end).trimStart().startsWith(followedBy)) return undefined;
-  const textOf = (n: ts.Node): string => source.text.slice(n.pos, n.end).trim();
-  return { text: textOf(node), node, textOf };
-}
-
-/** Did the parser make up a name, as for `A extends` with nothing after it? */
-function hasMissingPart(node: ts.Node): boolean {
-  if (ts.isIdentifier(node) && node.pos === node.end) return true;
-  return ts.forEachChild(node, (n) => hasMissingPart(n) || undefined) ?? false;
+  const { parseDiagnostics } = source as unknown as { parseDiagnostics?: readonly unknown[] };
+  return { source, node: statement.type, errors: parseDiagnostics ?? [] };
 }
 
 function hasUntypedMember(node: ts.TypeNode): boolean {

@@ -610,7 +610,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        type, and asks its checker: does that type have a `value`, and is it, or that `value`,
        assignable to the declared one? For an `@opaque` type over another, the property leads on
        to the innermost representation. Only the answers are used: the second program is never
-       checked or emitted, and its types and text go nowhere else. It is made when a tag first
+       checked or emitted, and its types and text go nowhere else. It shares the first one's
+       SourceFiles only where the same copy of TypeScript made them. `tspc` runs `tsc.js` and the
+       editor its own copy, and two copies can't work on one SourceFile, so there each file is
+       parsed again, once. The second program is made when a tag first
        needs it, once per program, so an edit in the editor or in `watch` makes a new one. A tag
        that is a primitive, a literal, an unconstrained parameter of the type, or a union of
        those doesn't need it.
@@ -706,9 +709,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - TS9228 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
        give it. It looks at members the code names: a `Box` passed where a structural
        `{ value: number }` is expected, spread, taken with a rest (`const { ...r } = b`), or read
-       through a computed key is not reported (see "Before 1.0" below).
+       through a computed key is not reported (see "Before 1.0" above).
        A mapped view (`Partial<Box<number>>`) is reported even where the value is a real object,
        since the type doesn't say which it is.
+     - In the second program an `@opaque` interface has one more property, so a conditional type
+       that tests one (`T extends Meters`, `keyof Meters extends "value"`) can take its other branch.
      - A tag has no effect in a module that doesn't import `typesugar`, as with every macro. Its
        members then read `undefined` with nothing reported; the underlying view gave TS2551.
      - CommonJS output from the CLI doesn't bind an import a macro adds: with

@@ -347,6 +347,7 @@ export {
 export {
   askMember,
   hasMember,
+  isOwnSourceFile,
   type HasMember,
   type ValueAccessor,
 } from "./representation-probe.js";

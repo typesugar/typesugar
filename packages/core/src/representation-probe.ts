@@ -18,11 +18,17 @@
  * diagnostic, source map, `.d.ts` or cache can come from it. It is made when a
  * question first needs it, once per program: an edit in the editor or in
  * `watch` makes a new program, and with it a new P.
+ *
+ * A may be another copy of TypeScript's (`tspc` runs `tsc.js`, and the editor
+ * its own). Each copy numbers the symbols and nodes it has seen, on the objects
+ * themselves, so two copies can't work on one SourceFile. P then has its own
+ * parse of every file ({@link isOwnSourceFile}).
  */
 
 import * as ts from "typescript";
 import { typeInTag } from "./tag-type.js";
 import { declaredRepresentations } from "./type-rewrite-registry.js";
+import { hostOfProgram } from "./typeclass-ref.js";
 
 const REPRESENTATION = "typesugar representation";
 
@@ -120,7 +126,7 @@ export function askOnlyValue(
   constant: ts.VariableDeclaration
 ): string | undefined {
   return ask(program, opaque, tag, (probe) => {
-    const there = probe.counterpart(constant) as ts.VariableDeclaration | undefined;
+    const there = probe.counterpart(constant, ts.isVariableDeclaration);
     if (!there) return undefined;
     const parts = probe.partsOf(probe.checker.getTypeAtLocation(there.name));
     const [only, ...others] = new Set(
@@ -199,15 +205,17 @@ function ask<T>(
 class Probe {
   readonly checker: ts.TypeChecker;
   private readonly P: ts.Program;
+  private readonly added: Insertions;
 
   constructor(program: ts.Program, tags: Representations) {
-    this.P = programWithRepresentations(program, tags);
+    this.added = insertionsOf(tags);
+    this.P = programWithRepresentations(program, this.added);
     this.checker = this.P.getTypeChecker();
   }
 
   /** The type `declaration`, a node of A's, declares in P. */
   declaredType(declaration: ts.InterfaceDeclaration): ts.Type | undefined {
-    const there = this.counterpart(declaration) as ts.InterfaceDeclaration | undefined;
+    const there = this.counterpart(declaration, ts.isInterfaceDeclaration);
     const symbol = there && this.checker.getSymbolAtLocation(there.name);
     return symbol && this.checker.getDeclaredTypeOfSymbol(symbol);
   }
@@ -262,27 +270,60 @@ class Probe {
   }
 
   /**
-   * The node of P for a node of A: the same one in a file P shares. In one with
-   * a property added, the node in the same place. What is added comes last in
-   * its interface, so it moves nothing.
+   * The node of P, of the kind that `is` tells, for a node of A: the same one in
+   * a file they share, else the one in the same place. Only the position is
+   * taken from A's node, which another copy of TypeScript may have made.
    */
-  counterpart(node: ts.Node): ts.Node | undefined {
+  counterpart<T extends ts.Node>(node: T, is: (n: ts.Node) => n is T): T | undefined {
     const file = node.getSourceFile();
     const there = this.P.getSourceFile(file.fileName);
     if (!there || there === file) return there && node;
-    const path: number[] = [];
-    for (let n = node; n !== file; n = n.parent) path.push(childrenOf(n.parent).indexOf(n));
-    return path.reduceRight<ts.Node | undefined>((n, i) => n && childrenOf(n)[i], there);
+    const moved = (position: number): number =>
+      (this.added.get(file) ?? []).reduce(
+        (sum, { at, text }) => (at < position ? sum + text.length : sum),
+        position
+      );
+    const [pos, end] = [moved(node.pos), moved(node.end)];
+    const find = (n: ts.Node): T | undefined => {
+      if (n.pos > pos || n.end < end) return undefined;
+      return n.pos === pos && n.end === end && is(n) ? n : ts.forEachChild(n, find);
+    };
+    return find(there);
   }
 }
 
-function childrenOf(node: ts.Node): ts.Node[] {
-  const children: ts.Node[] = [];
-  ts.forEachChild(node, (c) => {
-    children.push(c);
-  });
-  return children;
+/** What is added to each file of A's, before the closing brace of an interface. */
+type Insertions = ReadonlyMap<ts.SourceFile, readonly { at: number; text: string }[]>;
+
+function insertionsOf(tags: Representations): Insertions {
+  const added = new Map<ts.SourceFile, { at: number; text: string }[]>();
+  for (const [declaration, comment] of tags) {
+    const tag = typeInTag(comment);
+    if (!tag) continue; // Reported by the macro.
+    const file = declaration.getSourceFile();
+    const at = declaration.end - 1; // its closing brace
+    if (file.text[at] !== "}") continue;
+    const text = `\n${JSON.stringify(REPRESENTATION)}: ${tag.text}\n`;
+    added.set(file, [...(added.get(file) ?? []), { at, text }]);
+  }
+  return added;
 }
+
+/**
+ * Did this copy of TypeScript make `file`? Another's can't go into a program
+ * made here. TypeScript doesn't document how to tell; if it no longer lets us,
+ * no file counts as our own, which is slower but right.
+ */
+export function isOwnSourceFile(file: ts.SourceFile): boolean {
+  const { objectAllocator } = ts as unknown as {
+    objectAllocator?: { getSourceFileConstructor?(): new () => ts.SourceFile };
+  };
+  const SourceFile = objectAllocator?.getSourceFileConstructor?.();
+  return SourceFile !== undefined && file instanceof SourceFile;
+}
+
+/** This copy's parse of another's file. An edit changes few of a program's files. */
+const reparsed = new WeakMap<ts.SourceFile, ts.SourceFile>();
 
 /** What a program keeps of the host it was made with (internal to TypeScript). */
 type HostOfProgram = Pick<ts.CompilerHost, "fileExists" | "readFile" | "directoryExists"> & {
@@ -300,19 +341,11 @@ interface MadeSourceFile extends ts.SourceFile {
   packageJsonScope?: unknown;
 }
 
-function programWithRepresentations(A: ts.Program, tags: Representations): ts.Program {
-  const added = new Map<ts.SourceFile, { at: number; text: string }[]>();
-  for (const [declaration, comment] of tags) {
-    const tag = typeInTag(comment);
-    if (!tag) continue; // Reported by the macro.
-    const file = declaration.getSourceFile();
-    const at = declaration.end - 1; // its closing brace
-    if (file.text[at] !== "}") continue;
-    const text = `\n${JSON.stringify(REPRESENTATION)}: ${tag.text}\n`;
-    added.set(file, [...(added.get(file) ?? []), { at, text }]);
-  }
-
+function programWithRepresentations(A: ts.Program, added: Insertions): ts.Program {
+  const isOwn = A.getSourceFiles().every(isOwnSourceFile);
   const kept = A as unknown as HostOfProgram;
+  // How that host resolves imports, which the program doesn't keep.
+  const resolver = hostOfProgram(A) as Partial<ts.CompilerHost> | undefined;
   const libs = A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName ?? "";
   const libDirectory = libs.slice(0, libs.lastIndexOf("/"));
   const host: ts.CompilerHost = {
@@ -320,7 +353,10 @@ function programWithRepresentations(A: ts.Program, tags: Representations): ts.Pr
       const known = A.getSourceFile(fileName) as MadeSourceFile | undefined;
       const file = (known?.redirectInfo?.unredirected ?? known) as MadeSourceFile | undefined;
       const insertions = file && added.get(file);
-      if (file && !insertions) return file;
+      if (file && !insertions) {
+        const own = isOwn ? file : reparsed.get(file);
+        if (own) return own;
+      }
       // A module that only a tag names (`import("./stats.js").Stats`) isn't in A.
       let text = file?.text ?? kept.readFile(fileName);
       if (text === undefined) return undefined;
@@ -339,8 +375,11 @@ function programWithRepresentations(A: ts.Program, tags: Representations): ts.Pr
         file?.scriptKind
       );
       made.version = file?.version;
+      if (file && !insertions) reparsed.set(file, made);
       return made;
     },
+    resolveModuleNames: resolver?.resolveModuleNames?.bind(resolver),
+    resolveModuleNameLiterals: resolver?.resolveModuleNameLiterals?.bind(resolver),
     fileExists: (f) => A.getSourceFile(f) !== undefined || kept.fileExists(f),
     readFile: (f) => A.getSourceFile(f)?.text ?? kept.readFile(f),
     directoryExists: kept.directoryExists && ((d) => kept.directoryExists!(d)),
@@ -355,7 +394,7 @@ function programWithRepresentations(A: ts.Program, tags: Representations): ts.Pr
   };
 
   // Making a program sets these on every file, the shared ones included.
-  const shared = A.getSourceFiles() as readonly MadeSourceFile[];
+  const shared = isOwn ? (A.getSourceFiles() as readonly MadeSourceFile[]) : [];
   const before = shared.map((f) => [f.packageJsonLocations, f.packageJsonScope] as const);
   try {
     return ts.createProgram({
@@ -363,7 +402,7 @@ function programWithRepresentations(A: ts.Program, tags: Representations): ts.Pr
       options: A.getCompilerOptions(),
       projectReferences: A.getProjectReferences(),
       host,
-      oldProgram: A,
+      oldProgram: isOwn ? A : undefined,
     });
   } finally {
     shared.forEach((f, i) => ([f.packageJsonLocations, f.packageJsonScope] = before[i]!));

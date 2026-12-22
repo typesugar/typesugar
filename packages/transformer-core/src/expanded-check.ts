@@ -41,6 +41,7 @@ import * as ts from "typescript";
 import {
   appliedDeriveTagNames,
   type ErasedReads,
+  isOwnSourceFile,
   isSyntheticNode,
   type RawSourceMap,
 } from "@typesugar/core";
@@ -265,7 +266,10 @@ export function checkExpandedProgram(
   // (PEP-060 item 3 Q1 (b)), with what the JavaScript erases as it was written.
   const readFile = (fileName: string): string | undefined =>
     lookup(fileName) ?? base.readFile(fileName);
-  const reuse = params.reuse ?? A;
+  // Not the files of another copy of TypeScript (`transformCode` with a program
+  // made by the caller's own): the two copies' numbering would collide.
+  const given = params.reuse ?? A;
+  const reuse = given.getSourceFiles().every(isOwnSourceFile) ? given : undefined;
   // Inherits the rest of `base` (a class instance's methods too, which a
   // spread would lose).
   const host: ts.CompilerHost = Object.create(base);
@@ -284,7 +288,7 @@ export function checkExpandedProgram(
         // host's empty lib files).
         return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
       }
-      const old = reuse.getSourceFile(fileName);
+      const old = reuse?.getSourceFile(fileName);
       if (old && old.text === text) return old;
       const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
       // Policy 4: the printer keeps a directive comment but not always on

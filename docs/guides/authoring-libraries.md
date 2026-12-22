@@ -308,7 +308,8 @@ Declare `value` with the type in the tag: `readonly value: number` on `@opaque n
 underlying type has a `value` itself (`@opaque { value: number; unit: string }`), `m.value`
 reads that field. A `value` that can be neither, such as `value: number` on `@opaque string`, is an
 error where it is declared. TypeScript decides what the type in the tag means, so it can be any
-type that is in scope at the interface, another `@opaque` type included.
+type that is in scope at the interface, another `@opaque` type included. Name an `@opaque` type
+inside another type as the tag does: `readonly value: Meters[]` on `@opaque Meters[]`, not `number[]`.
 
 A description can follow the type: `/** @opaque number - the distance in metres */`.
 

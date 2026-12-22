@@ -222,6 +222,17 @@ export interface Option<A extends object> {
     expect(alias("{ metres: number } The distance")).toBe("export type T = { metres: number };");
   });
 
+  it("takes JSDoc's braces off a type of any shape", () => {
+    const alias = (tag: string): string =>
+      transformDtsContent(
+        "t.d.ts",
+        `/** @opaque ${tag} */\nexport interface T {\n  a(): T;\n}\n`
+      ).content.split("\n")[1]!;
+    expect(alias("{A | null} the value")).toBe("export type T = A | null;");
+    expect(alias("{{ metres: number }}")).toBe("export type T = { metres: number };");
+    expect(alias("Date. A date")).toBe("export type T = Date;");
+  });
+
   it("leaves an interface whose tag names no type, and says so", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const input = "/** @opaque = 3 */\nexport interface T {\n  a(): T;\n}\n";

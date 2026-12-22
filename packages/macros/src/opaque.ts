@@ -332,15 +332,36 @@ function reportRepresentation(
   }
   const value = valueAccessorOf(target, underlying, ctx.program);
   if (!value?.problem) return;
+  // Without the library's types (the browser playground), `Date` has no meaning.
+  if (value.problem === "unknown" && !hasLibraryTypes(ctx.program)) return;
   const at = target.members.find((m) => m.name && m.name.getText() === "value") ?? target.name;
-  const [type] = underlying.split("\n");
-  const declare = "Declare 'value' with the type in the @opaque tag.";
-  const reads = `Reads of it give the ${value.reads === "member" ? "representation's own 'value'" : "representation"}. ${declare}`;
+  const [type, ...more] = typeInTag(underlying)!.text.split("\n");
+  const isMember = value.reads === "member";
+  // Only a type with an entry has its reads rewritten.
+  const reads = getTypeRewriteForDeclaration(ctx.program, target)
+    ? ` Reads of it give the representation${isMember ? "'s own 'value'" : ""}.`
+    : "";
+  if (value.problem === "unknown") {
+    ctx.reportError(
+      at,
+      `Can't tell whether 'value' of @opaque type '${name}' reads the representation, '${type}', or a member of it: ` +
+        `TypeScript finds no type for the tag.${reads} Check the names in the tag, and put ' - ' before a description.`
+    );
+    return;
+  }
+  const write = more.length > 0 ? "Declare it with the type in the tag" : `Write 'value: ${type}'`;
   ctx.reportError(
     at,
-    value.problem === "mismatch"
-      ? `'value' of @opaque type '${name}' can't be its representation, '${type}': the types have no value in common. ${reads}`
-      : `Can't tell whether 'value' of @opaque type '${name}' reads the representation, '${type}', or a member of it. ${reads}`
+    `'value' of @opaque type '${name}' isn't declared with the type in the tag, '${type}'` +
+      `${isMember ? ", or of that type's own 'value'" : ""}.${reads} ${write}${isMember ? ", or declare it as that member is" : ""}.`
+  );
+}
+
+/** Has the program TypeScript's library files, or types of its own in place of them (`noLib`)? */
+function hasLibraryTypes(program: ts.Program): boolean {
+  return (
+    program.getCompilerOptions().noLib === true ||
+    program.getSourceFiles().some((f) => program.isSourceFileDefaultLibrary(f) && f.text !== "")
   );
 }
 

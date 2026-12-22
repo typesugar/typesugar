@@ -71,7 +71,8 @@ PEP for migration):
   tag's type means. A tag is comment text, so the checker has no node for it:
   the text is added as a property of the interface, in a second `ts.Program`
   that shares the first one's other SourceFiles, and the files with a tag are
-  parsed again with `ts.createSourceFile`. A checker only takes types from a
+  parsed again with `ts.createSourceFile` (all of them, when another copy of
+  TypeScript made the first program, as under `tspc` or in the editor). A checker only takes types from a
   program's own source, so a `ts.factory` node can't be asked about instead.
   Only answers leave the module (does `value` read the representation or a
   member of it), never its types, nodes or text; it replaced code that worked
