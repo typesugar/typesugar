@@ -207,7 +207,7 @@ export { Queryable as QueryableCompanion } from "./queryable.js";
 // ============================================================================
 
 import { Fragment, SqlParam } from "./types.js";
-import { isFragmentLike, type FragmentLike } from "./dialect.js";
+import { isFragmentLike, separatorAfter, type FragmentLike } from "./dialect.js";
 import { TypedFragment } from "./typed-fragment.js";
 import type { SqlRow as _SqlRow } from "./meta.js";
 
@@ -231,7 +231,8 @@ function buildSegments(
       }
       resultParams.push(...(f.params as SqlParam[]));
       // Append the next segment to the last one
-      resultSegments[resultSegments.length - 1] += segments[i];
+      resultSegments[resultSegments.length - 1] +=
+        segments[i] === "" ? "" : separatorAfter(f, "") + segments[i];
     } else {
       // It's a plain parameter
       resultParams.push(interp as SqlParam);

@@ -30,6 +30,8 @@
  * @module
  */
 
+import { scanSql } from "./sql-text.js";
+
 /** A SQL dialect: how to render bound-parameter placeholders and quote identifiers. */
 export interface SqlDialect {
   readonly name: string;
@@ -37,6 +39,8 @@ export interface SqlDialect {
   placeholder(index: number): string;
   /** Quote a single identifier part (no dots). */
   quoteIdentPart(part: string): string;
+  /** The LIMIT to write before an OFFSET that has none, for a dialect that needs one. */
+  readonly noLimit?: string;
 }
 
 /** PostgreSQL — `$1, $2, …` placeholders, `"double quoted"` identifiers. */
@@ -51,6 +55,7 @@ export const mysql: SqlDialect = {
   name: "mysql",
   placeholder: () => "?",
   quoteIdentPart: (p) => `\`${p.replace(/`/g, "``")}\``,
+  noLimit: "18446744073709551615",
 };
 
 /** SQLite — `?` placeholders, `"double quoted"` identifiers. */
@@ -58,6 +63,7 @@ export const sqlite: SqlDialect = {
   name: "sqlite",
   placeholder: () => "?",
   quoteIdentPart: (p) => `"${p.replace(/"/g, '""')}"`,
+  noLimit: "-1",
 };
 
 /** Built-in dialects by name. */
@@ -174,6 +180,12 @@ export function assertFragment(v: unknown, what: string): asserts v is FragmentL
   }
 }
 
+/** What to put after `left` before more SQL: a newline if `left` ends in a `--` comment. */
+export function separatorAfter(left: FragmentLike, separator: string): string {
+  if (!left.segments.some((s) => s.includes("--"))) return separator;
+  return scanSql(left.segments.join("?")).endsInLineComment ? "\n" : separator;
+}
+
 /**
  * Render segments + params to `{ text, params }` for a dialect.
  *
@@ -207,6 +219,7 @@ function renderInto(frag: FragmentLike, d: SqlDialect, out: string[], params: un
       const p = ps[i];
       if (isFragmentLike(p)) {
         renderInto(p, d, out, params);
+        if (segments[i + 1] !== "") out.push(separatorAfter(p, ""));
       } else if (isDialectText(p)) {
         out.push(p.render(d));
       } else {

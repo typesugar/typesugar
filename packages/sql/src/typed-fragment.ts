@@ -350,32 +350,12 @@ export function intercalateTyped<P extends readonly unknown[], R>(
     return emptyTyped as unknown as TypedFragment<P[], R>;
   }
 
-  const allSegments: string[] = [];
-  const allParams: SqlParam[] = [];
-
-  for (let i = 0; i < fragments.length; i++) {
-    const frag = fragments[i];
-    if (i > 0) {
-      // Add separator
-      allSegments[allSegments.length - 1] += sep.segments[0];
-      for (let j = 1; j < sep.segments.length; j++) {
-        allSegments.push(sep.segments[j]);
-      }
-      allParams.push(...sep.params);
-    }
-    // Add fragment
-    if (allSegments.length === 0) {
-      allSegments.push(...frag.segments);
-    } else {
-      allSegments[allSegments.length - 1] += frag.segments[0];
-      for (let j = 1; j < frag.segments.length; j++) {
-        allSegments.push(frag.segments[j]);
-      }
-    }
-    allParams.push(...frag.params);
-  }
-
-  return new TypedFragment(allSegments, allParams);
+  return typed(
+    Fragment.intercalate(
+      sep.toFragment(),
+      fragments.map((f) => f.toFragment())
+    )
+  );
 }
 
 /** The untyped result of a combinator, with the types the combinator's signature gives it. */
@@ -396,12 +376,12 @@ export function andTyped<Fs extends readonly TypedFragment<readonly unknown[], U
 
 /**
  * Join typed fragments with OR, wrapped in parentheses (like `Fragment.or`) so
- * `andTyped(orTyped(a, b), c)` keeps the intended precedence.
+ * `andTyped(orTyped(a, b), c)` keeps the intended precedence. Throws if every
+ * condition is empty.
  */
 export function orTyped<Fs extends readonly TypedFragment<readonly unknown[], Unit>[]>(
   ...fragments: Fs
 ): TypedFragment<ConcatParams<Fs>, Unit> {
-  if (fragments.length === 0) return emptyTyped as unknown as TypedFragment<ConcatParams<Fs>, Unit>;
   return typed(Fragment.or(fragments));
 }
 

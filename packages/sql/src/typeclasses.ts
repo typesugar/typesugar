@@ -339,10 +339,13 @@ export namespace Get {
 
   /** Make a Get nullable — handle SQL NULL explicitly. */
   export function nullable<A>(ga: Get<A>): Get<A | null> {
-    return makeGet(
-      (v: unknown) => (v === null || v === undefined ? null : ga.get(v)),
-      [...ga.sqlTypes, "NULL"]
-    );
+    return {
+      _tag: "Get",
+      get: (v: unknown) => (v == null ? null : ga.get(v)),
+      // NULL is a value here; anything else must still decode.
+      unsafeGet: (v: unknown) => (v == null ? null : ga.unsafeGet(v)),
+      sqlTypes: [...ga.sqlTypes, "NULL"],
+    };
   }
 
   /** Make a Get optional — map NULL to undefined. */

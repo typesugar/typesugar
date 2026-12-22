@@ -709,11 +709,8 @@ describe("SQL DSL Edge Cases", () => {
       expect(frag.values).toEqual(["Alice", 30, "Bob", 25]);
     });
 
-    it("Fragment.values should handle empty rows", () => {
-      const frag = Fragment.values([]);
-
-      expect(frag.text).toBe("VALUES ");
-      expect(frag.values).toEqual([]);
+    it("Fragment.values should reject empty rows", () => {
+      expect(() => Fragment.values([])).toThrow(/at least one row/);
     });
 
     it("Fragment.set should create SET clause", () => {

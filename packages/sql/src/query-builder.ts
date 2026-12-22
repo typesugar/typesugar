@@ -12,7 +12,7 @@
  */
 
 import { Fragment, type Identifier, identifierFragment, toFragment } from "./types.js";
-import { type DialectLike, type FragmentLike, renderFragment } from "./dialect.js";
+import { DialectText, type DialectLike, type FragmentLike, renderFragment } from "./dialect.js";
 
 /**
  * Start building a SELECT query with type inference.
@@ -30,6 +30,14 @@ export function select<R>(
 }
 
 const ORDER_TERM = /^(.+?)(\s+(ASC|DESC))?(\s+NULLS\s+(FIRST|LAST))?$/i;
+
+/** `OFFSET n` with no LIMIT of its own: MySQL and SQLite accept that only after one. */
+function offsetWithoutLimit(n: number): Fragment {
+  const text = new DialectText((d) =>
+    d.noLimit === undefined ? `OFFSET ${n}` : `LIMIT ${d.noLimit} OFFSET ${n}`
+  );
+  return new Fragment(["", ""], [text as never]);
+}
 
 export class SelectBuilder<R> {
   private _columns: Fragment[];
@@ -113,7 +121,13 @@ export class SelectBuilder<R> {
     if (this._orderBy.length > 0)
       frag = frag.append(Fragment.raw("ORDER BY")).append(Fragment.commas(this._orderBy));
     if (this._limit !== null) frag = frag.append(Fragment.raw(`LIMIT ${this._limit}`));
-    if (this._offset !== null) frag = frag.append(Fragment.raw(`OFFSET ${this._offset}`));
+    if (this._offset !== null) {
+      frag = frag.append(
+        this._limit === null
+          ? offsetWithoutLimit(this._offset)
+          : Fragment.raw(`OFFSET ${this._offset}`)
+      );
+    }
     return frag;
   }
 

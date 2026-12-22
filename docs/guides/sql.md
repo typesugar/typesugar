@@ -331,6 +331,15 @@ types combine: ``andTyped(sql$`name = ${"Alice"}`, sql$`age > ${21}`)`` is a
 `TypedFragment<[string, number], void>`. In `whereAndTyped`, a `null`,
 `undefined` or `false` condition contributes no parameters.
 
+When there are several conditions, each gets its own parentheses, so a condition that
+contains an `OR` keeps its meaning. Empty fragments (what `whenTyped(false, …)` gives) are
+skipped. With nothing left to join, `andTyped` and `whereAndTyped` give the empty fragment,
+and `orTyped` throws, because "any of no conditions" is false and dropping it would match
+every row. `Fragment.and`, `Fragment.whereAnd` and `Fragment.or` do the same.
+
+`Fragment.set({ name, email })` leaves out a field whose value is `undefined` and writes
+`NULL` for `null`. It throws when no field is left, and `Fragment.values([])` throws too.
+
 ## The sql$ Macro — Compile-Time Type Inference
 
 The `sql$` macro parses SQL at compile time to infer parameter and result types.
@@ -382,6 +391,9 @@ A column, table or ORDER BY name is a plain identifier or a [`Fragment.ident(...
 anything else throws. Conditions (`where`, and the `on` of `join`/`leftJoin`) are fragments, so
 the values in them stay bound parameters. For a condition you hold as a string and control,
 use `Fragment.raw(text)`, never with user input.
+
+`offset(n)` without `limit(n)` works in every dialect: MySQL and SQLite, which have no
+`OFFSET` on its own, get a `LIMIT` that never cuts anything off.
 
 ## Dialects and Identifiers
 
@@ -1028,7 +1040,8 @@ When used with the typesugar transformer, additional compile-time features are a
 const bad = sql`SELECT * FROM users WHERE (id = ${1}`;
 ```
 
-The checks are warnings, not errors, and they are syntactic only (for example,
+The checks cover `sql` and `sql$`, skip string literals and comments, and are warnings, not
+errors. They are syntactic only (for example,
 `` sql`DELETE FROM users` `` gets no diagnostic).
 
 ### Type Inference

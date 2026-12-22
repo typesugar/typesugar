@@ -37,7 +37,9 @@ import {
   isFragmentLike,
   quoteIdent,
   renderFragment,
+  separatorAfter,
 } from "./dialect.js";
+import { hasReturning } from "./sql-text.js";
 
 // ============================================================================
 // Param Types
@@ -126,7 +128,7 @@ export class Fragment {
     // Merge the last segment of `this` with the first segment of `other`
     const newSegments = [
       ...this.segments.slice(0, -1),
-      this.segments[this.segments.length - 1] + other.segments[0],
+      this.segments[this.segments.length - 1] + separatorAfter(this, "") + other.segments[0],
       ...other.segments.slice(1),
     ];
     return new Fragment(newSegments, [...this.params, ...other.params]);
@@ -148,9 +150,17 @@ export class Fragment {
     );
   }
 
-  /** Join conditions with OR, in parentheses. Empty fragments are skipped. */
+  /**
+   * Join conditions with OR, in parentheses. Empty fragments are skipped. Throws
+   * if nothing is left: "any of no conditions" matches no row, but as an empty
+   * fragment it would match every row.
+   */
   static or(fragments: readonly FragmentLike[]): Fragment {
-    return Fragment.intercalate(Fragment.raw(" OR "), nonEmptyFragments(fragments)).parens();
+    const conditions = nonEmptyFragments(fragments);
+    if (conditions.length === 0) {
+      throw new Error("Fragment.or needs at least one non-empty condition");
+    }
+    return Fragment.intercalate(Fragment.raw(" OR "), conditions).parens();
   }
 
   /** Join fragments with a separator */
@@ -176,7 +186,7 @@ export class Fragment {
     // Join with a space between the last segment of a and first segment of b
     const newSegments = [
       ...a.segments.slice(0, -1),
-      a.segments[a.segments.length - 1] + " " + b.segments[0],
+      a.segments[a.segments.length - 1] + separatorAfter(a, " ") + b.segments[0],
       ...b.segments.slice(1),
     ];
     return new Fragment(newSegments, [...a.params, ...b.params]);
@@ -226,9 +236,10 @@ export class Fragment {
   /**
    * VALUES clause for bulk inserts.
    *
-   * @param rows - Array of row tuples
+   * @param rows - Array of row tuples; at least one
    */
   static values(rows: SqlParam[][]): Fragment {
+    if (rows.length === 0) throw new Error("Fragment.values needs at least one row");
     const rowFragments = rows.map((row) => {
       const inner = Fragment.commas(row.map((v) => Fragment.param(v)));
       return inner.parens();
@@ -239,12 +250,15 @@ export class Fragment {
   }
 
   /**
-   * SET clause for updates: `SET col1 = $1, col2 = $2`
+   * SET clause for updates: `SET col1 = $1, col2 = $2`. An `undefined` value is
+   * skipped, as in `setTyped`; use `null` to write NULL. Throws if none is left.
    */
-  static set(assignments: Record<string, SqlParam>): Fragment {
-    const frags = Object.entries(assignments).map(
-      ([col, val]) => new Fragment([`${assertSafeIdentifier(col, "column name")} = `, ""], [val])
-    );
+  static set(assignments: Record<string, SqlParam | undefined>): Fragment {
+    const frags = Object.entries(assignments).flatMap(([col, val]) => {
+      const name = assertSafeIdentifier(col, "column name");
+      return val === undefined ? [] : [new Fragment([`${name} = `, ""], [val])];
+    });
+    if (frags.length === 0) throw new Error("Fragment.set needs at least one defined value");
     return Fragment.raw("SET ").appendNoSpace(Fragment.commas(frags));
   }
 
@@ -286,8 +300,12 @@ export class Fragment {
   /** String representation for debugging */
   toString(): string {
     const { text, params } = this.query;
-    return `Fragment(${text}, [${params.map((p) => JSON.stringify(p)).join(", ")}])`;
+    return `Fragment(${text}, [${params.map(showParam).join(", ")}])`;
   }
+}
+
+function showParam(p: unknown): string | undefined {
+  return JSON.stringify(p, (_key, v: unknown) => (typeof v === "bigint" ? `${v}n` : v));
 }
 
 // ============================================================================
@@ -331,7 +349,7 @@ export function withReturning(
 ): FragmentLike {
   const names = columns.map((c) => identifierFragment(c, "RETURNING column"));
   // On the rendered SQL, so that a RETURNING inside a nested fragment counts.
-  if (/\bRETURNING\b/i.test(renderFragment(statement).text)) return statement;
+  if (hasReturning(renderFragment(statement).text)) return statement;
   return toFragment(statement, "The statement").append(
     Fragment.raw("RETURNING").append(Fragment.commas(names))
   );

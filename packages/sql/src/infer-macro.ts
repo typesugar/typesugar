@@ -49,6 +49,8 @@
 import * as ts from "typescript";
 import { defineExpressionMacro, type MacroContext, isSyntheticNode } from "@typesugar/core";
 import { runtimeRef } from "./derive-common.js";
+import { warnAboutSql } from "./macro.js";
+import { returnsRows } from "./sql-text.js";
 
 // ============================================================================
 // SQL Statement Types
@@ -61,7 +63,8 @@ interface ParsedSql {
   tables: string[];
   columns: string[] | "*";
   paramCount: number;
-  isReturning: boolean;
+  /** Whether running it gives rows (a SELECT, a WITH ending in one, or a RETURNING). */
+  returnsRows: boolean;
 }
 
 // ============================================================================
@@ -111,10 +114,7 @@ function parseSql(sql: string): ParsedSql {
   // Count parameters (? placeholders after transformation)
   const paramCount = (sql.match(/\?/g) || []).length;
 
-  // Check for RETURNING clause
-  const isReturning = /\bRETURNING\b/i.test(sql);
-
-  return { type, tables, columns, paramCount, isReturning };
+  return { type, tables, columns, paramCount, returnsRows: returnsRows(sql) };
 }
 
 /**
@@ -232,6 +232,7 @@ function expandTaggedTemplate(
     // No interpolations: sql$`SELECT 1`
     const sqlText = template.text;
     const parsed = parseSql(sqlText);
+    warnAboutSql(ctx, template, sqlText);
 
     return createTypedFragmentCall(ctx, [sqlText], [], parsed, explicitResultType);
   }
@@ -258,6 +259,7 @@ function expandTemplate(
   if (ts.isNoSubstitutionTemplateLiteral(template)) {
     const sqlText = template.text;
     const parsed = parseSql(sqlText);
+    warnAboutSql(ctx, template, sqlText);
     return createTypedFragmentCall(ctx, [sqlText], [], parsed, explicitResultType);
   }
 
@@ -298,6 +300,7 @@ function expandTemplate(
   }, "");
 
   const parsed = parseSql(fullSql);
+  warnAboutSql(ctx, template, fullSql);
 
   return createTypedFragmentCall(
     ctx,
@@ -312,11 +315,12 @@ function expandTemplate(
 /**
  * One interpolation's contribution to the parameter tuple: a single bound
  * value, or a spliced-in fragment whose own params are spread (`...P2` for a
- * `TypedFragment<P2, _>`, `...unknown[]` for an untyped `Fragment`).
+ * `TypedFragment<P2, _>`, `...unknown[]` for an untyped `Fragment`). A union of
+ * typed fragments, as `whenTyped` gives, spreads the union of their params.
  */
 type ParamSlot =
   | { kind: "value"; type: ts.Type | undefined }
-  | { kind: "spread"; params: ts.Type | undefined };
+  | { kind: "spread"; params: readonly ts.Type[] | undefined };
 
 /**
  * The `Fragment` and `TypedFragment` classes, as symbols: the exports of the
@@ -344,13 +348,16 @@ function classifyInterpolation(
   type: ts.Type,
   tag: ts.Expression
 ): ParamSlot {
-  const symbol = type.getSymbol();
-  const classes = symbol ? fragmentClasses(checker, tag) : {};
-  if (symbol && symbol === classes.typedFragment) {
-    const args = checker.getTypeArguments(type as ts.TypeReference);
-    return { kind: "spread", params: args[0] };
+  const members = type.isUnion?.() ? type.types : [type];
+  const classes = members.some((t) => t.getSymbol()) ? fragmentClasses(checker, tag) : {};
+  const isTyped = (t: ts.Type) => !!classes.typedFragment && t.symbol === classes.typedFragment;
+  const isUntyped = (t: ts.Type) => !!classes.fragment && t.symbol === classes.fragment;
+  if (members.every(isTyped)) {
+    const params = members.map((t) => checker.getTypeArguments(t as ts.TypeReference)[0]);
+    return { kind: "spread", params };
   }
-  if (symbol && symbol === classes.fragment) return { kind: "spread", params: undefined };
+  // A fragment in some cases and a value in others contributes any number of params.
+  if (members.some((t) => isTyped(t) || isUntyped(t))) return { kind: "spread", params: undefined };
   // Widen literal types: `${0}` binds a number, not the literal `0` — a
   // literal param type would make andTyped/orTyped over fragments built from
   // different literals (`${0}` and `${1}`) fail to type-check.
@@ -376,16 +383,19 @@ function createTypedFragmentCall(
   // to `unknown` rather than leaving a hole that crashes the printer (SQL-18).
   let paramTypeTuple: ts.TypeNode;
   if (paramTypes && paramTypes.length > 0) {
-    const toNode = (t: ts.Type | undefined): ts.TypeNode | undefined =>
-      t ? typeChecker.typeToTypeNode(t, undefined, ts.NodeBuilderFlags.NoTruncation) : undefined;
+    const toNode = (t: ts.Type | undefined): ts.TypeNode =>
+      (t && typeChecker.typeToTypeNode(t, undefined, ts.NodeBuilderFlags.NoTruncation)) ??
+      unknownType();
     paramTypeTuple = factory.createTupleTypeNode(
-      paramTypes.map((slot) =>
-        slot.kind === "value"
-          ? (toNode(slot.type) ?? unknownType())
-          : factory.createRestTypeNode(
-              toNode(slot.params) ?? factory.createArrayTypeNode(unknownType())
-            )
-      )
+      paramTypes.map((slot) => {
+        if (slot.kind === "value") return toNode(slot.type);
+        if (!slot.params)
+          return factory.createRestTypeNode(factory.createArrayTypeNode(unknownType()));
+        const nodes = slot.params.map(toNode);
+        return factory.createRestTypeNode(
+          nodes.length === 1 ? nodes[0] : factory.createUnionTypeNode(nodes)
+        );
+      })
     );
   } else {
     paramTypeTuple = factory.createTupleTypeNode([]);
@@ -395,7 +405,7 @@ function createTypedFragmentCall(
   let resultType: ts.TypeNode;
   if (explicitResultType) {
     resultType = explicitResultType;
-  } else if (parsed.type === "SELECT" || parsed.isReturning) {
+  } else if (parsed.returnsRows) {
     // Column types are not inferred: Record<string, unknown>
     // (= SqlRow), built inline so no type-only import is needed.
     resultType = factory.createTypeReferenceNode("Record", [
