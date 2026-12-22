@@ -35,7 +35,11 @@ function wordProvider(file = "words.txt") {
   return { load, macro };
 }
 
-function expand(macro: ReturnType<typeof wordProvider>["macro"], source: string) {
+function expand(
+  macro: ReturnType<typeof wordProvider>["macro"],
+  source: string,
+  onDependency = () => {}
+) {
   const sourceFile = ts.createSourceFile(
     path.join(root, "src/a.ts"),
     source,
@@ -49,7 +53,10 @@ function expand(macro: ReturnType<typeof wordProvider>["macro"], source: string)
   const ctx = {
     sourceFile,
     program: { getCompilerOptions: () => ({}), getCurrentDirectory: () => "/" },
-    addDependency: (file: string) => dependencies.push(file),
+    addDependency: (file: string) => {
+      dependencies.push(file);
+      onDependency();
+    },
     reportError: (at: ts.Node, message: string) =>
       errors.push({ at: source.slice(at.pos, at.end), message }),
   } as unknown as MacroContext;
@@ -67,6 +74,19 @@ describe("defineSchemaProvider", () => {
     expect(expand(macro, "word`red`").errors).toHaveLength(1);
     expect(expand(macro, "word`blue`").errors).toEqual([]);
     expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't keep a schema under another version's hash", () => {
+    const { macro } = wordProvider();
+    const words = path.join(root, "words.txt");
+    // Changed between the hash of the file and the read of it, then put back.
+    let uses = 0;
+    const during = expand(macro, "word`red`", () => {
+      if (++uses === 2) fs.writeFileSync(words, "blue");
+    });
+    expect(during.errors).toHaveLength(1);
+    fs.writeFileSync(words, "red green");
+    expect(expand(macro, "word`red`").errors).toEqual([]);
   });
 
   it("makes every call site depend on the schema, cached or not", () => {

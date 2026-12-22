@@ -57,7 +57,9 @@ export function defineSchemaProvider<Schema, Inputs extends SchemaInputs = Schem
     const hashes = inputs.files.map((file) => site.hash(file) ?? "missing").join("\0");
     let entry = loaded.get(key);
     if (entry?.hashes !== hashes) {
-      entry = { hashes, ...load(site, inputs) };
+      // Kept under the hashes of what was read: a file can change after `hash`.
+      const files = inputs.files.map((file) => site.read(file));
+      entry = { hashes: files.map((file) => file.hash).join("\0"), ...load(site, files) };
       loaded.set(key, entry);
     }
     if ("error" in entry) throw entry.error;
@@ -65,14 +67,12 @@ export function defineSchemaProvider<Schema, Inputs extends SchemaInputs = Schem
   }
 
   // A broken schema is remembered too, so it isn't parsed again per call site.
-  function load(site: SchemaSite, inputs: Inputs): { schema: Schema } | { error: SchemaError } {
+  function load(
+    site: SchemaSite,
+    files: readonly SchemaFile[]
+  ): { schema: Schema } | { error: SchemaError } {
     try {
-      return {
-        schema: provider.load(
-          inputs.files.map((file) => site.read(file)),
-          site
-        ),
-      };
+      return { schema: provider.load(files, site) };
     } catch (error) {
       if (error instanceof SchemaError) return { error };
       throw error;
