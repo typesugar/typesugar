@@ -36,9 +36,13 @@ export function keptFormOf(node: ts.Node): ts.Expression | undefined {
  */
 export function withKeptForms<T extends ts.Node>(tree: T, context: ts.TransformationContext): T {
   if (!eraseLateEnabled()) return tree;
-  const visit = (node: ts.Node): ts.Node => {
-    const call = kept.get(node);
-    return ts.visitEachChild(call ?? node, visit, context);
+  // Where an erasure had no type to assert, the erased node IS the argument
+  // (`Box(x)` → `x`), so the kept call holds its own key: its direct
+  // children are visited without substituting that node again.
+  const visit = (node: ts.Node, self?: ts.Node): ts.Node => {
+    const call = node === self ? undefined : kept.get(node);
+    if (call) return ts.visitEachChild(call, (child) => visit(child, node), context);
+    return ts.visitEachChild(node, (child) => visit(child), context);
   };
-  return ts.visitEachChild(tree, visit, context);
+  return ts.visitEachChild(tree, (child) => visit(child), context);
 }
