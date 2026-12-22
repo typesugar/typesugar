@@ -11,7 +11,7 @@ npm install @typesugar/contracts @typesugar/type-system
 ```
 
 ```typescript
-import "@typesugar/contracts/syntax"; // turns on requires: / ensures: blocks
+import "@typesugar/contracts/syntax"; // turns on requires: / ensures: / assert: blocks
 import type { Positive } from "@typesugar/type-system";
 
 function add(a: Positive, b: Positive): number {

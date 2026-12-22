@@ -404,10 +404,11 @@ npm install @typesugar/contracts
 ```typescript
 requires:; // labeled block
 ensures:; // labeled block
+assert:; // labeled block, anywhere in the function body
 invariant(); // decorator
 old();
 (setContractConfig, getContractConfig);
-(PreconditionError, PostconditionError, InvariantError);
+(PreconditionError, PostconditionError, AssertionError, InvariantError);
 ```
 
 **Inspired by:** Eiffel contracts, Coq proofs

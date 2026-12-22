@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 and 2 implemented
+**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 3 implemented
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -305,6 +305,12 @@ For `add` above, the goal becomes `a + b > 0`, which `a > 0` and `b > 0` prove. 
 has `n < 0` and the goal `-n >= 0`, which holds. The second has `!(n < 0)` and the goal `n >= 0`, which
 does not follow: `abs(NaN)` returns `NaN`, so the runtime check stays, correctly. With `n: Finite` both
 paths prove.
+
+**Bodies that give no facts.** A body another macro has rebuilt (a public method of an `@invariant`
+class), a body that names `eval` or `arguments`, any body in a file that activates or declares a typeclass with
+operators (`a === b` may then call an instance), and any body compiled without `strictNullChecks`.
+Constants are looked up only in the file being compiled, because a build does not redo a file when
+the value of a constant it imports changes. Prover plugins are not asked about `assert:` or per-exit goals.
 
 **New prover rules.** `a + b > 0` proves today. These do not, and need rules with their own fuzz cases:
 

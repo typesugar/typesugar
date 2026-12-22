@@ -233,7 +233,7 @@ function tryProveCompileTime(
           method: "plugin",
           reason: `${plugin.name}: ${pluginResult.reason ?? "proven"}`,
           // It doesn't say which facts it used, so all of them.
-          trusts: [{ source: `plugin:${plugin.name}` }, ...facts.map(trustOf)],
+          trusts: [{ source: `plugin:${plugin.name}` }, ...facts.flatMap(trustOf)],
         };
       }
     }
@@ -354,7 +354,7 @@ export async function tryProveAsync(
           proven: true,
           method: "plugin",
           reason: `${plugin.name}: ${pluginResult.reason ?? "proven"}`,
-          trusts: [{ source: `plugin:${plugin.name}` }, ...facts.map(trustOf)],
+          trusts: [{ source: `plugin:${plugin.name}` }, ...facts.flatMap(trustOf)],
         };
       }
     } catch {
@@ -421,8 +421,11 @@ function proveFromFacts(
  * none can be left out, so the answer names what the removed check depends on
  * and nothing else. (A layer's own `usedFacts` can include every fact it
  * looked at.) The proof returned is the one from that set.
+ *
+ * Only the layers that need nothing but the facts: `body-facts.ts` calls this
+ * for a point inside a function, where prover plugins are not asked.
  */
-function proveWithTrust(goal: string, facts: TypeFact[]): ProofResult {
+export function proveWithTrust(goal: string, facts: TypeFact[]): ProofResult {
   let proof = proveFromFacts(goal, facts);
   if (!proof.proven) return proof;
   let needed = facts;
@@ -435,18 +438,23 @@ function proveWithTrust(goal: string, facts: TypeFact[]): ProofResult {
     ...proof,
     trusts: [
       ...(proof.customRule === undefined ? [] : [{ source: `custom-rule:${proof.customRule}` }]),
-      ...needed.map(trustOf),
+      ...needed.flatMap(trustOf),
     ],
   };
 }
 
-function trustOf(fact: TypeFact): TrustedFact {
-  return {
-    source: fact.source ?? "given",
-    variable: fact.variable,
-    type: fact.refinement,
-    predicate: fact.predicate,
-  };
+/** What believing `fact` relies on. */
+export function trustOf(fact: TypeFact): readonly TrustedFact[] {
+  return (
+    fact.trusts ?? [
+      {
+        source: fact.source ?? "given",
+        variable: fact.variable,
+        type: fact.refinement,
+        predicate: fact.predicate,
+      },
+    ]
+  );
 }
 
 // ============================================================================

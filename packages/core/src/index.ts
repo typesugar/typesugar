@@ -243,6 +243,9 @@ export { hasJsDocTag, withJsDocTag } from "./jsdoc-tags.js";
 // What an assignment, `++` or loop header writes to
 export { assignmentTargets } from "./assignment-targets.js";
 
+// The labeled statements of a function body, at any depth
+export { labeledStatementsIn } from "./labeled-statements.js";
+
 // Checks that read a whole file, registered by a package's ./macros entry
 export { registerFileCheck, runFileChecks, type FileCheck } from "./file-checks.js";
 

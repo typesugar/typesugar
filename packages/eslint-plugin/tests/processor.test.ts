@@ -168,6 +168,21 @@ function bar(): number {
         expect(result[0]).toContain("/*");
         expect(result[0]).toContain("ensures");
       });
+
+      it("should comment out assert: blocks anywhere, leaving the code around them valid", () => {
+        const source = `
+function baz(x: number) {
+  if (x > 9) assert: { x > 10; }
+  while (x > 5) {
+    assert: { x > 6; }
+    x--;
+  }
+  return x;
+}`;
+        const [code] = processor.preprocess(source, "test.ts") as string[];
+        expect(code).toContain("if (x > 9) /* assert: { x > 10; } */;");
+        expect(code).toMatch(/\/\* assert: \{ x > 6; \} \*\/\s+x--;/);
+      });
     });
 
     describe("HKT syntax handling", () => {

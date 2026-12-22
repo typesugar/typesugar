@@ -49,7 +49,7 @@ for (const def of [
   defineAttributeMacro({
     name: "contract",
     validTargets: ["function", "method"],
-    triggerLabels: ["requires", "ensures"],
+    triggerLabels: ["requires", "ensures", "assert"],
     syntaxModule: "@typesugar/contracts/syntax",
     expand: (_ctx, _decorator, target) => target,
   }),
@@ -907,7 +907,7 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
     const sf = program.getSourceFile(fileName)!;
     const diags = program
       .getSemanticDiagnostics(sf)
-      .filter((d) => d.code === 2304 || d.code === 7006);
+      .filter((d) => [2304, 7006, 2695].includes(d.code));
     return { program, sf, checker: program.getTypeChecker(), diags };
   }
 
@@ -957,6 +957,39 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
       { text: "missing", suppressed: false },
       { text: "result", suppressed: false },
     ]);
+  });
+
+  it("suppresses the unused left side of a condition's message, and of no other comma", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `export function f(n: number, m: number): number {`,
+        `  requires: { (n > 0, "n"); (n > 1, m); }`,
+        `  ensures: (r) => { (n > 2, "r"); }`,
+        `  if (n > 9) { assert: { ((n > 3), "a"); } }`,
+        `  other: { (n > 4, "o"); }`,
+        `  requires: { ((n > 5, m), "nested"); }`,
+        `  return (n > 6, m);`,
+        `}`,
+      ].join("\n"),
+      "contract-messages"
+    );
+    const suppressed = diags
+      .filter((d) => d.code === 2695)
+      .map((d) => [
+        sf.text.slice(d.start!, d.start! + d.length!),
+        rule.shouldSuppress(d, checker, sf, { program }),
+      ]);
+    expect(Object.fromEntries(suppressed)).toEqual({
+      "n > 0": true,
+      "n > 1": false,
+      "n > 2": true,
+      "(n > 3)": true,
+      "n > 4": false,
+      "n > 5": false,
+      "(n > 5, m)": true,
+      "n > 6": false,
+    });
   });
 });
 

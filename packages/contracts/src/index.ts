@@ -6,7 +6,7 @@
  * - `requires(condition, message?)` — Precondition (inline)
  * - `ensures(condition, message?)` — Postcondition (inline)
  * - `old(expr)` — Capture pre-call value (inside ensures)
- * - `@contract` — Decorator enabling requires:/ensures: labeled blocks
+ * - `@contract` — Decorator enabling requires:/ensures:/assert: labeled blocks
  * - `@invariant(predicate, message?)` — Class invariant
  * - `comptime(() => expr)` — Compile-time constant evaluation
  *
@@ -180,6 +180,7 @@ export {
   ContractError,
   PreconditionError,
   PostconditionError,
+  AssertionError,
   InvariantError,
 } from "./runtime/errors.js";
 

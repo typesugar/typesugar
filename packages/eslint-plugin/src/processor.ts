@@ -50,8 +50,8 @@ const MACRO_DECORATORS = new Set([
   "reflect",
 ]);
 
-/** Contract-block labels (`requires: { ... }`, `ensures: { ... }`). */
-const CONTRACT_LABELS = new Set(["requires", "ensures"]);
+/** Contract-block labels (`requires: { ... }`, `ensures: { ... }`, `assert: { ... }`). */
+const CONTRACT_LABELS = new Set(["requires", "ensures", "assert"]);
 
 /**
  * Edits that wrap `[start, end)` of `text` in a block comment: insert "/* "
@@ -93,6 +93,10 @@ function collectMacroSyntaxEdits(fileName: string, text: string): TextEdit[] {
       ts.isBlock(node.statement)
     ) {
       edits.push(...commentOutEdits(text, node.getStart(sf), node.getEnd()));
+      // `if (x) assert: { ... }`: something must stay for the `if` to run.
+      if (!ts.isBlock(node.parent) && !ts.isCaseOrDefaultClause(node.parent)) {
+        edits.push({ start: node.getEnd(), end: node.getEnd(), text: ";" });
+      }
       return;
     }
     ts.forEachChild(node, visit);
@@ -190,6 +194,7 @@ function usesTypesugar(text: string): boolean {
     text.includes("comptime(") ||
     text.includes("requires:") ||
     text.includes("ensures:") ||
+    text.includes("assert:") ||
     text.includes("@operators") ||
     text.includes("@reflect") ||
     hasHKTPatterns(text) // HKT type-parameter syntax (F<A>)

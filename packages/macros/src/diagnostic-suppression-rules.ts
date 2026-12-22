@@ -2239,7 +2239,7 @@ function matchSwitchLabels(program: ts.Program, sourceFile: ts.SourceFile): Read
 }
 
 // ===========================================================================
-// ContractBlock — contracts' `ensures:` result binding
+// ContractBlock — contracts' `ensures:` result binding and condition messages
 // ===========================================================================
 
 /**
@@ -2291,6 +2291,43 @@ function ensuresArrow(statement: ts.Statement): ts.ArrowFunction | undefined {
     : undefined;
 }
 
+/** "Left side of comma operator is unused and has no side effects." */
+const TS_UNUSED_COMMA_LEFT = 2695;
+
+/**
+ * Is `node` the condition of `(condition, "message");`, a statement of a
+ * contract block? `labels` are the file's names for the contract labels. A
+ * comma anywhere else, a nested one included, is reported.
+ */
+function isConditionWithMessage(node: ts.Node, labels: ReadonlySet<string>): boolean {
+  let left = node;
+  while (!isCommaOperator(left.parent) || left.parent.left !== left) {
+    if (!left.parent || !ts.isExpression(left.parent)) return false;
+    left = left.parent;
+  }
+  if (!ts.isStringLiteralLike(left.parent.right)) return false;
+  let whole: ts.Node = left.parent;
+  while (ts.isParenthesizedExpression(whole.parent)) whole = whole.parent;
+  // `requires: { (c, "m"); }`, `requires: (c, "m");`, `ensures: (r) => { (c, "m"); }`
+  // and `ensures: (r) => (c, "m")`: nothing else is between the two and the label.
+  if (ts.isExpressionStatement(whole.parent)) whole = whole.parent;
+  if (ts.isBlock(whole.parent)) whole = whole.parent;
+  if (ts.isArrowFunction(whole.parent) && whole.parent.body === whole) whole = whole.parent;
+  if (ts.isArrowFunction(whole)) {
+    if (ts.isExpressionStatement(whole.parent)) whole = whole.parent;
+    if (ts.isBlock(whole.parent)) whole = whole.parent;
+  }
+  return ts.isLabeledStatement(whole.parent) && labels.has(whole.parent.label.text);
+}
+
+function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression {
+  return (
+    node !== undefined &&
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.CommaToken
+  );
+}
+
 /**
  * Create the ContractBlock diagnostic suppression rule.
  *
@@ -2306,6 +2343,9 @@ function ensuresArrow(statement: ts.Statement): ts.ArrowFunction | undefined {
  * - TS7006 "Parameter implicitly has an 'any' type" for the arrow form's
  *   parameter written without a type (`ensures: (result) => { ... }`): the
  *   macro binds it to the return value.
+ * - TS2695 "Left side of comma operator is unused" for a condition with a
+ *   message (`requires: { (n > 0, "n must be positive"); }`), in any contract
+ *   block: the macro turns it into a check and its error.
  *
  * Needs the program in the evaluation context (for the activation check);
  * without it nothing is suppressed.
@@ -2313,12 +2353,20 @@ function ensuresArrow(statement: ts.Statement): ts.ArrowFunction | undefined {
 export function createContractBlockRule(): DiagnosticSuppressionRule {
   return {
     name: "ContractBlock",
-    errorCodes: [2304, 7006],
+    errorCodes: [2304, 7006, TS_UNUSED_COMMA_LEFT],
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
-      if (!node || isSyntheticNode(node) || !ts.isIdentifier(node)) return false;
+      if (!node || isSyntheticNode(node)) return false;
+      if (diagnostic.code === TS_UNUSED_COMMA_LEFT) {
+        const { program } = context;
+        return isConditionWithMessage(
+          node,
+          labelsBoundTo(program, sourceFile, "@typesugar/contracts", "contract")
+        );
+      }
+      if (!ts.isIdentifier(node)) return false;
       const labels = ensuresLabels(context.program, sourceFile);
       if (labels.size === 0) return false;
       const ensures = enclosingEnsures(node, labels);

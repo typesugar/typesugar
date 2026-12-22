@@ -1092,7 +1092,7 @@ Import the labels with a side-effect import of the macro's syntax module,
 which brings in all of its labels under their own names:
 
   import "@typesugar/std/syntax/do";        // let:/seq:/par:/all: comprehensions
-  import "@typesugar/contracts/syntax";     // requires:/ensures: contract blocks
+  import "@typesugar/contracts/syntax";     // requires:/ensures:/assert: contract blocks
 
 or import one by name to give it another name in this file:
 

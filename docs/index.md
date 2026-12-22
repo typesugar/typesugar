@@ -151,7 +151,7 @@ If you're into FP, typesugar has you covered:
 ```typescript
 // Label syntax is opt-in per file, like operator syntax above
 import "@typesugar/std/syntax/do"; // let:/yield: comprehensions
-import "@typesugar/contracts/syntax"; // requires:/ensures: blocks
+import "@typesugar/contracts/syntax"; // requires:/ensures:/assert: blocks
 
 // HKT with F<A> syntax (the transformer rewrites F<A> to Kind<F, A>)
 interface Functor<F> {
@@ -427,11 +427,11 @@ function debug() {
 
 ### Type Safety & Contracts
 
-| Package                                                   | Description                                |
-| --------------------------------------------------------- | ------------------------------------------ |
-| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types |
-| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `@invariant`      |
-| [@typesugar/validate](/reference/packages#validate)       | Schema validation macros                   |
+| Package                                                   | Description                                      |
+| --------------------------------------------------------- | ------------------------------------------------ |
+| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types       |
+| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `assert:`, `@invariant` |
+| [@typesugar/validate](/reference/packages#validate)       | Schema validation macros                         |
 
 ### Data Structures & Algorithms
 

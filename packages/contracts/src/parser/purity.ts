@@ -313,6 +313,36 @@ export function selfSubject(
   return { name: name.text, type: program.getTypeChecker().getTypeAtLocation(target) };
 }
 
+/** Is `callee`, resolved to the lib's `declaration`, on the lists above? */
+function isListedBuiltin(callee: ts.Expression, declaration: ts.Declaration): boolean {
+  const container = containerName(declaration);
+  const name = memberName(declaration);
+  if (container === undefined) return name !== undefined && PURE_GLOBALS.has(name);
+  if (container === "RegExp" && name === "test") {
+    return ts.isPropertyAccessExpression(callee) && isStatelessRegExp(callee.expression);
+  }
+  // `Number(x)`: the call signature of NumberConstructor.
+  if (name === undefined && ts.isCallSignatureDeclaration(declaration)) {
+    return PURE_GLOBALS.has(container.replace(/Constructor$/, ""));
+  }
+  return name !== undefined && (PURE_MEMBERS[container]?.includes(name) ?? false);
+}
+
+/**
+ * Does `call` call one of the listed built-ins? (Not a `@pure` function: that
+ * one may read state, so what it returned says nothing about the next call.)
+ */
+export function callsBuiltin(program: ts.Program, call: ts.CallExpression): boolean {
+  if (isSyntheticNode(call)) return false;
+  const declaration = program.getTypeChecker().getResolvedSignature(call)?.declaration;
+  return (
+    declaration !== undefined &&
+    !ts.isJSDocSignature(declaration) &&
+    program.isSourceFileDefaultLibrary(declaration.getSourceFile()) &&
+    isListedBuiltin(unwrap(call.expression), declaration)
+  );
+}
+
 function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subject): Resolver {
   const checker = program.getTypeChecker();
   const isLib = (d: ts.Declaration) => program.isSourceFileDefaultLibrary(d.getSourceFile());
@@ -391,20 +421,9 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
 
     // A user's file can merge declarations into a lib interface; what is
     // called must be the lib's own.
-    return (chosen ? [chosen] : [...declarations]).every((d) => {
-      if (!isLib(d)) return false;
-      const container = containerName(d);
-      const name = memberName(d);
-      if (container === undefined) return name !== undefined && PURE_GLOBALS.has(name);
-      if (container === "RegExp" && name === "test") {
-        return ts.isPropertyAccessExpression(callee) && isStatelessRegExp(callee.expression);
-      }
-      // `Number(x)`: the call signature of NumberConstructor.
-      if (name === undefined && ts.isCallSignatureDeclaration(d)) {
-        return PURE_GLOBALS.has(container.replace(/Constructor$/, ""));
-      }
-      return name !== undefined && (PURE_MEMBERS[container]?.includes(name) ?? false);
-    });
+    return (chosen ? [chosen] : [...declarations]).every(
+      (d) => isLib(d) && isListedBuiltin(callee, d)
+    );
   };
 
   /** May a value of `type` be called? */

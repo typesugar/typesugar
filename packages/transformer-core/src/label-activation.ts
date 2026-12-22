@@ -133,7 +133,8 @@ export function getActivatedLabeledBlock(
 /**
  * The trigger-label attribute macro (`@contract` for `requires:`) a labeled
  * statement in a function body means in this file, when the statement has the
- * shape trigger labels take. Unlike {@link getActivatedLabeledBlock}, never
+ * shape trigger labels take, or is any expression (`requires: x > 0;`: an
+ * imported label on one can mean nothing else). Unlike {@link getActivatedLabeledBlock}, never
  * hints: the caller decides when an unimported trigger label is worth one
  * (see {@link unimportedTriggerLabelOffers}).
  */
@@ -143,7 +144,12 @@ export function getActivatedTriggerLabel(
 ): { macro: AttributeMacro; binding: LabelBinding } | undefined {
   const binding = getLabelBinding(ctx, stmt.label.text);
   if (!binding || binding.macro.kind !== "attribute") return undefined;
-  if (!statementFitsLabelMacro(stmt.statement, binding.macro)) return undefined;
+  if (
+    !statementFitsLabelMacro(stmt.statement, binding.macro) &&
+    !ts.isExpressionStatement(stmt.statement)
+  ) {
+    return undefined;
+  }
   return { macro: binding.macro, binding };
 }
 

@@ -166,7 +166,7 @@ interface Show<A> {
   show(a: A): string;
 }
 
-// ✅ Contract on a function — no tag needed: the requires:/ensures: blocks
+// ✅ Contract on a function — no tag needed: the requires:/ensures:/assert: blocks
 //    are auto-detected in files that import "@typesugar/contracts/syntax"
 //    (see the Design by Contract guide)
 import "@typesugar/contracts/syntax";
