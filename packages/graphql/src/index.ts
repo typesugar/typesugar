@@ -55,8 +55,7 @@ function notTransformed(): never {
  * The declared type is what a check of the source as written sees. The
  * expansion has the exact one.
  */
-export const gql: GqlTag & { readonly [project: string]: GqlTag } = /* @__PURE__ */ new Proxy(
-  notTransformed as GqlTag & { readonly [project: string]: GqlTag },
+export const gql = /* @__PURE__ */ new Proxy(notTransformed, {
   // Without the transform, gql.billing`...` gives the same error as gql`...`.
-  { get: () => notTransformed }
-);
+  get: () => notTransformed,
+}) as unknown as GqlTag & { readonly [project: string]: GqlTag };
