@@ -345,10 +345,7 @@ function init(modules: { typescript: typeof ts }) {
 
     /**
      * Files macros read, across every cached transform, each with a watcher.
-     * tsserver only re-syncs its program when the project version changes,
-     * and saving a file outside the program doesn't change it, so the
-     * project version is extended with these files' stamps (below) and a
-     * watcher marks the project dirty when one changes, so open files
+     * A watcher marks the project dirty when one changes, so open files
      * refresh without a keystroke. Recomputed from the live transform cache
      * after each transform, so a file no transform reads any more is
      * dropped.
@@ -381,6 +378,15 @@ function init(modules: { typescript: typeof ts }) {
         );
       }
     }
+    /** The current stamp of every file macros read. */
+    function readFileStamps(): string {
+      return [...readFileWatchers.keys()]
+        .sort()
+        .map((file) => `${file}=${dependencyVersion(file, true)}`)
+        .join("|");
+    }
+    /** `readFileStamps()` when the project was last updated. */
+    let syncedReadFileStamps = "";
     function closeReadFileWatchers(): void {
       for (const watcher of readFileWatchers.values()) watcher?.close();
       readFileWatchers.clear();
@@ -793,20 +799,35 @@ function init(modules: { typescript: typeof ts }) {
     originalHost.getScriptSnapshot = wrappedGetScriptSnapshot;
     originalHost.getScriptVersion = wrappedGetScriptVersion;
 
-    // The language service skips re-syncing its program while the project
-    // version is unchanged, which it is after saving a file only a macro
-    // reads. Adding those files' stamps makes the next request re-sync,
-    // re-check their versions and re-expand the files that read them.
+    // The language service re-syncs its program only when the project changed,
+    // and saving a file only a macro reads doesn't change it. How it asks
+    // depends on the host:
+    //
+    // - tsserver's project updates only if it is marked dirty, and is asked
+    //   through `updateFromProject` before each request. The watcher marks it,
+    //   but a request can arrive before the watcher does.
+    // - Any other host is asked for its project version, so the read files'
+    //   stamps are added to that.
+    //
+    // Either way the next request re-expands the files that read them.
+    const syncingHost = originalHost as { updateFromProject?: () => void };
+    if (syncingHost.updateFromProject) {
+      const boundUpdateFromProject = syncingHost.updateFromProject.bind(originalHost);
+      syncingHost.updateFromProject = (): void => {
+        if (readFileStamps() !== syncedReadFileStamps) {
+          (info.project as { markAsDirty?: () => void }).markAsDirty?.();
+        }
+        boundUpdateFromProject();
+        // Afterwards: the update can change which files are read.
+        syncedReadFileStamps = readFileStamps();
+      };
+    }
     if (originalHost.getProjectVersion) {
       const boundGetProjectVersion = originalHost.getProjectVersion.bind(originalHost);
       originalHost.getProjectVersion = (): string => {
         const base = boundGetProjectVersion();
         if (readFileWatchers.size === 0) return base;
-        const stamps = [...readFileWatchers.keys()]
-          .sort()
-          .map((file) => `${file}=${dependencyVersion(file, true)}`)
-          .join("|");
-        return `${base}-reads-${hashContent(stamps)}`;
+        return `${base}-reads-${hashContent(readFileStamps())}`;
       };
     }
 
@@ -2223,6 +2244,7 @@ function init(modules: { typescript: typeof ts }) {
     } catch (error) {
       log(`Error forcing project refresh: ${error}`);
     }
+    syncedReadFileStamps = readFileStamps();
 
     return proxy;
   }
