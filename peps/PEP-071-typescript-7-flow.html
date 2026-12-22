@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-071: TypeScript 7 support, flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b6470;
+        --line: #9aa3ad;
+        --panel: #ffffff;
+        --border: #d7dbe0;
+        --shared: #eef1f5;
+        --today: #fdecea;
+        --todayb: #c0504d;
+        --prop: #e6f4ea;
+        --propb: #2f7d4a;
+        --out: #eaf1fb;
+        --outb: #2f5f9e;
+        --host: #f5f0e6;
+        --hostb: #8a6d3b;
+        --focus: #1f6feb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181c;
+          --fg: #e6e8eb;
+          --muted: #9aa4ae;
+          --line: #6b7480;
+          --panel: #1d2126;
+          --border: #333a42;
+          --shared: #252b32;
+          --today: #3a2423;
+          --todayb: #e0786f;
+          --prop: #1f3326;
+          --propb: #6cc38a;
+          --out: #1f2a3a;
+          --outb: #7fa8e0;
+          --host: #332c20;
+          --hostb: #d2b37a;
+          --focus: #58a6ff;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          15px/1.45 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      header {
+        padding: 16px 20px 8px;
+      }
+      h1 {
+        font-size: 19px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+        max-width: 980px;
+      }
+      .bar {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 8px 20px;
+      }
+      .toggle {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .toggle button {
+        border: 0;
+        background: var(--panel);
+        color: var(--fg);
+        padding: 7px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .toggle button[aria-pressed="true"] {
+        background: var(--fg);
+        color: var(--bg);
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        flex-wrap: wrap;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 5px;
+        vertical-align: -1px;
+        border: 1.5px solid;
+      }
+      .lg-shared::before {
+        background: var(--shared);
+        border-color: var(--line) !important;
+      }
+      .lg-today::before {
+        background: var(--today);
+        border-color: var(--todayb) !important;
+      }
+      .lg-prop::before {
+        background: var(--prop);
+        border-color: var(--propb) !important;
+      }
+      .lg-out::before {
+        background: var(--out);
+        border-color: var(--outb) !important;
+      }
+      .lg-host::before {
+        background: var(--host);
+        border-color: var(--hostb) !important;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 0;
+        min-height: 660px;
+      }
+      @media (max-width: 1000px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      .canvas {
+        padding: 6px 12px 20px 20px;
+        overflow: auto;
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        min-width: 900px;
+        display: block;
+      }
+      .node rect {
+        stroke-width: 1.5;
+        rx: 8;
+      }
+      .node text {
+        font-size: 13px;
+        fill: var(--fg);
+        pointer-events: none;
+      }
+      .node text.sub {
+        font-size: 11px;
+        fill: var(--muted);
+      }
+      .node {
+        cursor: pointer;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .node:focus rect,
+      .node.sel rect {
+        stroke: var(--focus);
+        stroke-width: 3;
+      }
+      .k-shared rect {
+        fill: var(--shared);
+        stroke: var(--line);
+      }
+      .k-today rect {
+        fill: var(--today);
+        stroke: var(--todayb);
+      }
+      .k-prop rect {
+        fill: var(--prop);
+        stroke: var(--propb);
+      }
+      .k-out rect {
+        fill: var(--out);
+        stroke: var(--outb);
+      }
+      .k-host rect {
+        fill: var(--host);
+        stroke: var(--hostb);
+      }
+      .edge {
+        fill: none;
+        stroke: var(--line);
+        stroke-width: 1.6;
+      }
+      .edge-label {
+        font-size: 11px;
+        fill: var(--muted);
+      }
+      .lane {
+        font-size: 12px;
+        fill: var(--muted);
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      aside {
+        border-left: 1px solid var(--border);
+        background: var(--panel);
+        padding: 16px 18px 28px;
+        overflow: auto;
+        max-height: 900px;
+        position: sticky;
+        top: 0;
+      }
+      @media (max-width: 1000px) {
+        aside {
+          border-left: 0;
+          border-top: 1px solid var(--border);
+          max-height: none;
+          position: static;
+        }
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .kind {
+        color: var(--muted);
+        font-size: 12px;
+        margin-bottom: 10px;
+      }
+      aside h3 {
+        font-size: 13px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 14px 0 4px;
+      }
+      aside p,
+      aside li {
+        margin: 0 0 6px;
+      }
+      aside ul {
+        padding-left: 18px;
+        margin: 0;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols > div {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      .cols > div.t {
+        border-color: var(--todayb);
+      }
+      .cols > div.p {
+        border-color: var(--propb);
+      }
+      .cols h3 {
+        margin-top: 0;
+      }
+      code {
+        font:
+          12.5px ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+      }
+      .hint {
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-071: a project on TypeScript 7.1</h1>
+      <p>
+        From the source to errors, JavaScript and <code>.d.ts</code>, today and as proposed. Click a
+        step (or focus it and press Enter) to see today beside the proposal, with its inputs,
+        outputs, decisions and checks. Program A is the program macros query. Program B is the
+        program over the expanded text.
+      </p>
+    </header>
+    <div class="bar">
+      <div class="toggle" role="group" aria-label="View">
+        <button type="button" id="btn-today" aria-pressed="false">Today</button>
+        <button type="button" id="btn-prop" aria-pressed="true">Proposed</button>
+      </div>
+      <div class="legend">
+        <span class="lg-shared">in both</span>
+        <span class="lg-today">today only</span>
+        <span class="lg-prop">proposed only</span>
+        <span class="lg-out">output</span>
+        <span class="lg-host">host / consumer</span>
+      </div>
+    </div>
+    <main>
+      <div class="canvas">
+        <svg id="flow" viewBox="0 70 1240 540" role="img" aria-label="Flow diagram"></svg>
+      </div>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      "use strict";
+      const W = 158,
+        H = 58;
+      // kind: shared | today | prop | out | host. views: which view shows it.
+      const nodes = [
+        {
+          id: "inst",
+          label: "Install",
+          sub: "which TypeScript, whose",
+          x: 20,
+          y: 90,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "src",
+          label: "Source",
+          sub: "plain .ts and .tsx",
+          x: 20,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "progA",
+          label: "Program A",
+          sub: "typesugar's own 6.0",
+          x: 222,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+          subToday: "the project's 5.9 or 6",
+        },
+        {
+          id: "approve",
+          label: "Macro approval",
+          sub: "PEP-055",
+          x: 424,
+          y: 90,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "expand",
+          label: "Macro expansion",
+          sub: "text and a map back",
+          x: 424,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "trial",
+          label: "Macros on 7.1",
+          sub: "a trial, Wave 5",
+          x: 20,
+          y: 400,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "b6",
+          label: "Program B",
+          sub: "5.9 or 6, --strict only",
+          x: 626,
+          y: 90,
+          kind: "today",
+          views: ["today"],
+        },
+        {
+          id: "b",
+          label: "Program B",
+          sub: "the project's 5.9, 6 or 7.1",
+          x: 626,
+          y: 250,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "lsp",
+          label: "typesugar lsp",
+          sub: "in front of tsc --lsp",
+          x: 626,
+          y: 400,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "rules",
+          label: "Eight rules",
+          sub: "map, attribute, filter",
+          x: 828,
+          y: 90,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "diag",
+          label: "Errors",
+          sub: "at the source line",
+          x: 1060,
+          y: 90,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        {
+          id: "js",
+          label: "JavaScript",
+          sub: "and source maps",
+          x: 1060,
+          y: 250,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        {
+          id: "dts",
+          label: ".d.ts",
+          sub: "with generated members",
+          x: 1060,
+          y: 400,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        {
+          id: "cli",
+          label: "Command line",
+          sub: "check, build, watch",
+          x: 20,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "bundlers",
+          label: "Bundlers",
+          sub: "Vite, tsup and others",
+          x: 222,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "eslint",
+          label: "ESLint",
+          sub: "lints the expansion",
+          x: 424,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "ed7",
+          label: "Editor on 7.1",
+          sub: "VS Code and others",
+          x: 626,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "ed6",
+          label: "Editor on 5.9 or 6",
+          sub: "tsserver plugin",
+          x: 828,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+      ];
+      const edges = [
+        ["inst", "progA", "both", "the engine's TypeScript"],
+        ["src", "progA", "both"],
+        ["progA", "expand", "both"],
+        ["approve", "expand", "both"],
+        ["expand", "b6", "today"],
+        ["b6", "rules", "today"],
+        ["expand", "js", "today"],
+        ["expand", "dts", "today"],
+        ["expand", "b", "prop"],
+        ["b", "rules", "prop"],
+        ["rules", "diag", "both"],
+        ["b", "js", "prop"],
+        ["b", "dts", "prop"],
+        ["expand", "lsp", "prop"],
+        ["expand", "bundlers", "both"],
+        ["expand", "eslint", "both"],
+        ["lsp", "ed7", "prop"],
+        ["trial", "progA", "prop"],
+      ];
+      const panels = {
+        inst: {
+          title: "Install",
+          kind: "npm, pnpm or yarn",
+          today:
+            "<p>Every typesugar package accepts <code>typescript</code> 5.9 to 6. With 7.1.2, the current <code>latest</code>, <code>npm install</code> fails with ERESOLVE and installs nothing.</p>",
+          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. The project keeps whatever version it has.</p>",
+          inputs: [
+            "The project's <code>typescript</code>, if any",
+            "<code>@typescript/typescript6</code>",
+          ],
+          outputs: ["One 6.x compiler that every typesugar package shares"],
+          decisions: ["D4: always our own copy, or only when the project is on 7"],
+          checks: [
+            "Tested with npm and three stand-in packages: one shared instance, one copy",
+            "Wave 1: npm, pnpm, yarn, and a macro package from outside the repository",
+          ],
+        },
+        src: {
+          title: "Source",
+          kind: "Input",
+          today: "<p>Ordinary <code>.ts</code> and <code>.tsx</code> files.</p>",
+          prop: "<p>The same. No new file extension.</p>",
+          inputs: ["The files <code>tsconfig.json</code> names"],
+          outputs: ["Text for program A", "The text that errors and source maps point at"],
+          decisions: ["D3: bring back <code>.sts</code> for content mappers? Recommended: no"],
+          checks: ["TypeScript 7.1 refuses a content mapper for <code>.ts</code> (TS18066)"],
+        },
+        approve: {
+          title: "Macro approval",
+          kind: "Security",
+          today:
+            "<p>A package in <code>node_modules</code> can run macros only after the user approves it (PEP-055).</p>",
+          prop: "<p>The same check in the same place: the engine loads macro packages, whichever host started it. <code>typesugar lsp</code> also runs only in a workspace VS Code trusts.</p>",
+          inputs: ["<code>typesugar.config.ts</code>"],
+          outputs: ["The set of macro packages that may run"],
+          decisions: ["None: PEP-055 stands"],
+          checks: ["Wave 3: an unapproved package doesn't run from the language server"],
+        },
+        progA: {
+          title: "Program A",
+          kind: "The program macros query",
+          today:
+            "<p>Built with the project's TypeScript, 5.9 or 6. A macro asks it for types one call at a time: 367 to 4,959 calls for one example project.</p>",
+          prop: "<p>Built with typesugar's own 6.0.x, for every project. The macros don't change.</p>",
+          inputs: ["Source text", "The project's compiler options"],
+          outputs: ["Answers for macros", "Syntax errors"],
+          decisions: ["D1: stay on TypeScript 6 for macros"],
+          checks: [
+            "The check corpus gives the same errors with the engine on 5.9.3 and 6.0.3",
+            "About 60% of the CPU left after this change is spent here",
+          ],
+        },
+        expand: {
+          title: "Macro expansion",
+          kind: "Transformer and printer",
+          today:
+            "<p>Macros rewrite the files that use them. Each result is printed, with a map back to the source.</p>",
+          prop: "<p>The same.</p>",
+          inputs: ["Program A", "Approved macros"],
+          outputs: ["Expanded text for each changed file", "A map from it to the source"],
+          decisions: [],
+          checks: [
+            "The expanded text of all six example projects type-checks the same on 5.9 and 7.1",
+          ],
+        },
+        trial: {
+          title: "Macros on the 7.1 API",
+          kind: "A trial, only if speed matters",
+          today: "<p>Doesn't exist.</p>",
+          prop: "<p>Program A would move to 7.1 too, so TypeScript 6 could go. Each question to 7.1 is a round trip to another process, so macros would have to ask in batches.</p>",
+          inputs: ["Program A's questions"],
+          outputs: ["The same expansion"],
+          decisions: [
+            "D1: not the first step",
+            "Go on only if a whole <code>check</code> uses at most half the CPU",
+          ],
+          checks: [
+            "1,000 sites of three rewritten macros: 155-203 ms of CPU batched, 573-950 ms one at a time, 232-350 ms on TypeScript 6",
+            "Output identical in all three",
+          ],
+        },
+        b6: {
+          title: "Program B",
+          kind: "The program over the expanded text",
+          today:
+            "<p><code>check --strict</code> type-checks the expanded text with TypeScript 5.9 or 6. The default <code>check</code> looks at the source instead, and at the expansion only where it can't. JavaScript and <code>.d.ts</code> are written separately, so they don't come from the program that was checked.</p>",
+          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
+          inputs: ["Expanded text"],
+          outputs: ["Raw errors"],
+          decisions: ["PEP-060 item 3 makes this check the default"],
+          checks: [],
+        },
+        b: {
+          title: "Program B",
+          kind: "The program over the expanded text",
+          today:
+            "<p><code>check --strict</code> type-checks the expanded text with TypeScript 5.9 or 6. The default <code>check</code> looks at the source instead, and at the expansion only where it can't. JavaScript and <code>.d.ts</code> are written separately, so they don't come from the program that was checked.</p>",
+          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
+          inputs: ["Expanded text", "<code>tsconfig.json</code>"],
+          outputs: ["Raw errors", "JavaScript and <code>.d.ts</code>"],
+          decisions: ["D1: this is the proposal", "Starts after PEP-060 item 3 W3"],
+          checks: [
+            "Check corpus: the same 22 errors on 5.9 and 7.1; one is reported on the name instead of the whole import",
+            "Six example projects: same errors, and the built programs print the same output",
+            "7.1's own process uses 0.2-0.8 s of CPU",
+          ],
+        },
+        rules: {
+          title: "Eight rules",
+          kind: "typesugar's diagnostic policy (PEP-060 item 3)",
+          today:
+            "<p>Map each error to the source, place errors in generated code at the macro call, apply <code>@ts-expect-error</code> where it was written, drop repeats, and so on.</p>",
+          prop: "<p>The same code. Errors from 7.1 are converted to the shape the rules expect.</p>",
+          inputs: ["Raw errors", "The map to the source"],
+          outputs: ["Errors to report"],
+          decisions: [
+            "<code>erasableSyntaxOnly</code> (TS1294) inside generated code is dropped (D6)",
+          ],
+          checks: ["The corpus marks where each error must appear"],
+        },
+        diag: {
+          title: "Errors",
+          kind: "Output",
+          today: "<p>At the line the user wrote.</p>",
+          prop: "<p>The same, whichever TypeScript the project has.</p>",
+          inputs: ["The eight rules"],
+          outputs: ["Terminal, editor"],
+          decisions: [],
+          checks: ["<code>fp-domain</code>: TS18047 at line 336, column 39, on both"],
+        },
+        js: {
+          title: "JavaScript",
+          kind: "Output",
+          today: "<p>Written by TypeScript 5.9 or 6.</p>",
+          prop: "<p>Written by the program that was checked. With a bundler, the bundler still writes it.</p>",
+          inputs: ["Program B"],
+          outputs: ["<code>.js</code> and source maps"],
+          decisions: [],
+          checks: [
+            "Six example projects run and print the same output, apart from build timestamps",
+          ],
+        },
+        dts: {
+          title: ".d.ts",
+          kind: "Output",
+          today: "<p>Written by TypeScript 5.9 or 6, with the members macros generate.</p>",
+          prop: "<p>Written by the program that was checked.</p>",
+          inputs: ["Program B"],
+          outputs: ["<code>.d.ts</code> files"],
+          decisions: [],
+          checks: ["Written for all six examples; not compared line by line with today's"],
+        },
+        lsp: {
+          title: "typesugar lsp",
+          kind: "A language server",
+          today: "<p>Doesn't exist.</p>",
+          prop: "<p>Starts the project's <code>tsc --lsp</code>, gives it expanded text instead of what is in the editor, and maps positions both ways.</p>",
+          inputs: ["Editor requests", "Expanded text and maps, from unsaved buffers too"],
+          outputs: ["Errors, hover, definition, completion, rename"],
+          decisions: [
+            "D2: this, instead of the content mappers PEP-060 D5 chose",
+            "How VS Code starts it on Windows, where it needs an <code>.exe</code>",
+          ],
+          checks: [
+            "Prototype on four files with a scripted client: everything worked except renaming a name that <code>let:</code> or <code>match</code> binds",
+            "Not yet run inside VS Code",
+          ],
+        },
+        cli: {
+          title: "Command line",
+          kind: "Host",
+          today:
+            "<p>In a project on 7 it can't be installed; if it is forced in, it stops with <q>TypeScript 7.x is not supported</q>.</p>",
+          prop: "<p>Works in a project on 7.1 from Wave 1 (checking with 6.0), and with the project's 7.1 from Wave 2.</p>",
+          inputs: ["All outputs"],
+          outputs: [],
+          decisions: ["D5: Waves 1 and 2 before 1.0"],
+          checks: ["CPU 1-16% below today's <code>check --strict</code>"],
+        },
+        bundlers: {
+          title: "Bundlers",
+          kind: "Host",
+          today:
+            "<p>The plugin expands each file and the bundler compiles it. Can't be installed beside TypeScript 7.</p>",
+          prop: "<p>The same, on typesugar's own TypeScript 6. Works from Wave 1. The plugin's <code>strict</code> option checks with the project's compiler from Wave 2.</p>",
+          inputs: ["Expanded text"],
+          outputs: ["The bundle"],
+          decisions: [],
+          checks: ["Wave 1: a Vite project on 7.1.2 builds"],
+        },
+        eslint: {
+          title: "ESLint",
+          kind: "Host",
+          today: "<p>The plugin lints expanded text and maps positions back.</p>",
+          prop: "<p>The same. typescript-eslint 8.77 doesn't accept TypeScript 7 yet, so its own typed rules still need TypeScript 6.</p>",
+          inputs: ["Expanded text"],
+          outputs: ["Lint messages"],
+          decisions: [],
+          checks: [],
+        },
+        ed7: {
+          title: "Editor on TypeScript 7.1",
+          kind: "Host",
+          today: "<p>No support. TypeScript 7 has no tsserver plugins.</p>",
+          prop: "<p>Uses <code>typesugar lsp</code>. In VS Code, the TypeScript extension would start it through <code>js/ts.tsdk.path</code>.</p>",
+          inputs: ["<code>typesugar lsp</code>"],
+          outputs: [],
+          decisions: ["D2: build this, or keep editors on TypeScript 6"],
+          checks: ["Wave 3: the editor integration suite passes against it"],
+        },
+        ed6: {
+          title: "Editor on TypeScript 5.9 or 6",
+          kind: "Host",
+          today: "<p>The tsserver plugin.</p>",
+          prop: "<p>The same plugin. Its macros run on typesugar's 6.0 while the editor may run another version, which Wave 1 has to test.</p>",
+          inputs: ["The plugin's own expansion"],
+          outputs: [],
+          decisions: [],
+          checks: ["Wave 1: the plugin works when the two versions differ"],
+        },
+      };
+
+      let view = "prop";
+      let selected = "b";
+      const svg = document.getElementById("flow");
+      const NS = "http://www.w3.org/2000/svg";
+      const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+
+      function el(name, attrs, parent) {
+        const e = document.createElementNS(NS, name);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        if (parent) parent.appendChild(e);
+        return e;
+      }
+
+      function anchor(a, b) {
+        // Connect from the side of a facing b to the side of b facing a.
+        const ac = { x: a.x + W / 2, y: a.y + H / 2 },
+          bc = { x: b.x + W / 2, y: b.y + H / 2 };
+        const dx = bc.x - ac.x,
+          dy = bc.y - ac.y;
+        if (Math.abs(dx) * H > Math.abs(dy) * W) {
+          const s = Math.sign(dx);
+          return [{ x: ac.x + (s * W) / 2, y: ac.y }, { x: bc.x - (s * W) / 2, y: bc.y }, "h"];
+        }
+        const s = Math.sign(dy);
+        return [{ x: ac.x, y: ac.y + (s * H) / 2 }, { x: bc.x, y: bc.y - (s * H) / 2 }, "v"];
+      }
+
+      function render() {
+        svg.textContent = "";
+        const defs = el("defs", {}, svg);
+        const m = el(
+          "marker",
+          {
+            id: "arrow",
+            viewBox: "0 0 10 10",
+            refX: "9",
+            refY: "5",
+            markerWidth: "7",
+            markerHeight: "7",
+            orient: "auto-start-reverse",
+          },
+          defs
+        );
+        el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--line)" }, m);
+        el("text", { x: 1020, y: 574, class: "lane" }, svg).textContent = "WHO CONSUMES IT";
+        el(
+          "line",
+          {
+            x1: 20,
+            y1: 512,
+            x2: 1220,
+            y2: 512,
+            stroke: "var(--border)",
+            "stroke-dasharray": "4 4",
+          },
+          svg
+        );
+
+        for (const [from, to, v, label] of edges) {
+          if (v !== "both" && v !== view) continue;
+          const a = byId[from],
+            b = byId[to];
+          if (!a.views.includes(view) || !b.views.includes(view)) continue;
+          const [p, q, dir] = anchor(a, b);
+          const d =
+            dir === "h"
+              ? `M${p.x},${p.y} C${(p.x + q.x) / 2},${p.y} ${(p.x + q.x) / 2},${q.y} ${q.x},${q.y}`
+              : `M${p.x},${p.y} C${p.x},${(p.y + q.y) / 2} ${q.x},${(p.y + q.y) / 2} ${q.x},${q.y}`;
+          el("path", { d, class: "edge", "marker-end": "url(#arrow)" }, svg);
+          if (label) {
+            const t = el(
+              "text",
+              { x: (p.x + q.x) / 2 + 4, y: (p.y + q.y) / 2 - 5, class: "edge-label" },
+              svg
+            );
+            t.textContent = label;
+          }
+        }
+        // One dashed line instead of an arrow to each host.
+        el(
+          "path",
+          {
+            d: "M1139,458 L1139,500 L99,500 L99,540",
+            class: "edge",
+            "stroke-dasharray": "5 4",
+            "marker-end": "url(#arrow)",
+          },
+          svg
+        );
+        el("text", { x: 800, y: 494, class: "edge-label" }, svg).textContent =
+          "the command line uses these outputs";
+
+        for (const n of nodes) {
+          if (!n.views.includes(view)) continue;
+          const g = el(
+            "g",
+            {
+              class: `node k-${n.kind}${n.id === selected ? " sel" : ""}`,
+              tabindex: "0",
+              role: "button",
+              "aria-label": `${n.label}: open details`,
+            },
+            svg
+          );
+          el("rect", { x: n.x, y: n.y, width: W, height: H, rx: 8 }, g);
+          const t = el("text", { x: n.x + 10, y: n.y + (n.sub ? 24 : 34) }, g);
+          t.textContent = n.label;
+          if (n.sub) {
+            const s = el("text", { x: n.x + 10, y: n.y + 42, class: "sub" }, g);
+            s.textContent = (view === "today" && n.subToday) || n.sub;
+          }
+          const open = () => {
+            selected = n.id;
+            render();
+            showPanel(n.id);
+          };
+          g.addEventListener("click", open);
+          g.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              open();
+            }
+          });
+        }
+      }
+
+      function list(items) {
+        return items && items.length
+          ? `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>`
+          : '<p class="hint">None.</p>';
+      }
+
+      function showPanel(id) {
+        const p = panels[id];
+        document.getElementById("panel").innerHTML = `
+    <h2>${p.title}</h2><div class="kind">${p.kind}</div>
+    <div class="cols"><div class="t"><h3>Today</h3>${p.today}</div><div class="p"><h3>Proposed</h3>${p.prop}</div></div>
+    <h3>Inputs</h3>${list(p.inputs)}
+    <h3>Outputs</h3>${list(p.outputs)}
+    <h3>Decisions</h3>${list(p.decisions)}
+    <h3>Checks</h3>${list(p.checks)}`;
+      }
+
+      function setView(v) {
+        view = v;
+        document.getElementById("btn-today").setAttribute("aria-pressed", String(v === "today"));
+        document.getElementById("btn-prop").setAttribute("aria-pressed", String(v === "prop"));
+        if (!byId[selected].views.includes(v)) selected = v === "today" ? "b6" : "b";
+        render();
+        showPanel(selected);
+      }
+      document.getElementById("btn-today").addEventListener("click", () => setView("today"));
+      document.getElementById("btn-prop").addEventListener("click", () => setView("prop"));
+      const start = new URLSearchParams(location.search).get("view");
+      setView(start === "today" ? "today" : "prop");
+    </script>
+  </body>
+</html>
