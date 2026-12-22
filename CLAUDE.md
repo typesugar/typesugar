@@ -108,7 +108,8 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   labeled block in expression position (`const r = sum: {…}`, PEP-066). It edits the user's
   text with `MagicString` before the program is parsed, because such a block does not parse:
   the error-recovered AST has lost the block's shape, so there is no AST to repair. It moves
-  the user's own text and adds only a statement that reads a tag; everything after the
+  the user's own text and adds only a statement that reads a tag, or an arrow around the
+  block that returns it (`f(x(), sum: {…})`); everything after the
   reparse (filling the tag, collapsing it) is AST-based (`transformer-core` `label-value.ts`).
 
 ## Guard every file the transformer must run on

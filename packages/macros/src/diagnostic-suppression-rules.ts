@@ -40,6 +40,7 @@ import {
   deriveTagNames,
   isJSDocTagAtLineStart,
   isLabelValueTag,
+  isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
 } from "@typesugar/core";
@@ -1093,7 +1094,7 @@ function findEnclosingFunction(
     if (
       ts.isFunctionDeclaration(current) ||
       ts.isMethodDeclaration(current) ||
-      ts.isArrowFunction(current)
+      (ts.isArrowFunction(current) && !isLabelValueWrapper(current))
     ) {
       return current;
     }
@@ -3819,7 +3820,7 @@ function findEnclosingFunctionFromNode(
     if (
       ts.isFunctionDeclaration(current) ||
       ts.isMethodDeclaration(current) ||
-      ts.isArrowFunction(current) ||
+      (ts.isArrowFunction(current) && !isLabelValueWrapper(current)) ||
       ts.isFunctionExpression(current)
     ) {
       return current;
