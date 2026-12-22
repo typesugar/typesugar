@@ -465,6 +465,18 @@ export class FileBindingCache {
   }
 
   /**
+   * The local name of a plain value default import of `from` that no other
+   * binding in the file shadows: the only form a reference to the module's
+   * `default` export may reuse (`default` itself is a reserved word).
+   */
+  private reusableDefaultImport(from: string): string | undefined {
+    for (const [local, b] of this.importBindings) {
+      if (b.kind === "default" && b.module === from && !this.localDecls.has(local)) return local;
+    }
+    return undefined;
+  }
+
+  /**
    * Whether `name` is bound anywhere in the file — by an import of any form, a
    * declaration/parameter at any depth, or a plain import this pass already
    * registered. Used by `MacroContext.tryShortName` (deep review core #44).
@@ -555,6 +567,8 @@ export class FileBindingCache {
    *   MODULE's export (e.g. a companion named `File`), so it is imported.
    * - Already imported as a plain value named import of `symbol` from the same
    *   module → bare identifier (reuse).
+   * - `default` → the file's own default import of the module, else an aliased
+   *   import (`import { default as __default_ts0__ }`).
    * - Name already bound (an import of another module or kind — `import type`,
    *   default, namespace, `import =` — a declaration or parameter anywhere in
    *   the file, or a plain import of another module registered earlier this
@@ -565,6 +579,11 @@ export class FileBindingCache {
     // No KNOWN_GLOBALS fast path: `ensureImport` is always asked for a MODULE's
     // export. A user companion named `File`/`Request`/`Worker` must be imported,
     // not silently resolved to the runtime global (deep review core #27).
+
+    if (symbol === "default") {
+      const local = this.reusableDefaultImport(from);
+      return local ? ts.factory.createIdentifier(local) : this.getOrCreateAlias(symbol, from);
+    }
 
     if (this.isReusableImport(symbol, from)) {
       // Already imported as a value, by name, from the same module — reuse it bare.
@@ -713,8 +732,8 @@ export class FileBindingCache {
           ? (decl.propertyName ?? decl.name).text
           : "default";
         const ref = this.ensureImport(exported, importDecl.moduleSpecifier.text);
-        // A bare result would be the shadowed name again (or `default`).
-        if (ref.text !== name && ref.text !== exported) return ref;
+        // A bare result would be the shadowed name again.
+        if (ref.text !== name) return ref;
       }
     }
     return this.aliasModuleBinding(moduleSymbol, at);
