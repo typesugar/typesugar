@@ -43,7 +43,21 @@
 
 import { type Acc, emptyAcc, snoc, accToArray } from "./internal/acc.js";
 import type { Kind } from "./hkt.js";
-import type { OptionF, ArrayF, PromiseF, EitherF } from "./hkt.js";
+import type {
+  OptionF,
+  ArrayF,
+  PromiseF,
+  EitherF,
+  ListF,
+  NonEmptyListF,
+  ValidatedF,
+  StateF,
+  ReaderF,
+  WriterF,
+  IOF,
+  TypeFunction,
+  Apply as Applied,
+} from "./hkt.js";
 import type { Functor } from "./typeclasses/functor.js";
 import type { Applicative } from "./typeclasses/applicative.js";
 import type { Monad } from "./typeclasses/monad.js";
@@ -64,6 +78,22 @@ import { Left, Right, isLeft, isRight } from "./data/either.js";
 // ============================================================================
 
 /**
+ * `Applicative<F>` with each `Kind<F, A>` computed to the concrete type.
+ * `_F` never exists at run time: it lets `traverseArray` read `F` from an instance.
+ */
+export type ApplicativeOf<F extends TypeFunction> = {
+  readonly _F?: F;
+  readonly map: <A, B>(fa: Applied<F, A>, f: (a: A) => B) => Applied<F, B>;
+  readonly pure: <A>(a: A) => Applied<F, A>;
+  readonly ap: <A, B>(fab: Applied<F, (a: A) => B>, fa: Applied<F, A>) => Applied<F, B>;
+};
+
+/** `Monad<F>` with each `Kind<F, A>` computed to the concrete type. */
+export type MonadOf<F extends TypeFunction> = ApplicativeOf<F> & {
+  readonly flatMap: <A, B>(fa: Applied<F, A>, f: (a: A) => Applied<F, B>) => Applied<F, B>;
+};
+
+/**
  * Concrete Functor type for Option (expanded from Functor<OptionF>)
  */
 type OptionFunctor = {
@@ -74,6 +104,7 @@ type OptionFunctor = {
  * Concrete Monad type for Option (expanded from Monad<OptionF>)
  */
 type OptionMonad = {
+  readonly _F?: OptionF;
   readonly map: <A, B>(fa: Option<A>, f: (a: A) => B) => Option<B>;
   readonly flatMap: <A, B>(fa: Option<A>, f: (a: A) => Option<B>) => Option<B>;
   readonly pure: <A>(a: A) => Option<A>;
@@ -128,6 +159,7 @@ type ArrayFunctor = {
  * Concrete Monad type for Array (expanded from Monad<ArrayF>)
  */
 type ArrayMonad = {
+  readonly _F?: ArrayF;
   readonly map: <A, B>(fa: A[], f: (a: A) => B) => B[];
   readonly flatMap: <A, B>(fa: A[], f: (a: A) => B[]) => B[];
   readonly pure: <A>(a: A) => A[];
@@ -182,6 +214,7 @@ type PromiseFunctor = {
  * Concrete Monad type for Promise (expanded from Monad<PromiseF>)
  */
 type PromiseMonad = {
+  readonly _F?: PromiseF;
   readonly map: <A, B>(fa: Promise<A>, f: (a: A) => B) => Promise<B>;
   readonly flatMap: <A, B>(fa: Promise<A>, f: (a: A) => Promise<B>) => Promise<B>;
   readonly pure: <A>(a: A) => Promise<A>;
@@ -200,6 +233,7 @@ type EitherFunctor<E> = {
  * Concrete Monad type for Either<E, _> (expanded from Monad<EitherF<E>>)
  */
 type EitherMonad<E> = {
+  readonly _F?: EitherF<E>;
   readonly map: <A, B>(fa: Either<E, A>, f: (a: A) => B) => Either<E, B>;
   readonly flatMap: <A, B>(fa: Either<E, A>, f: (a: A) => Either<E, B>) => Either<E, B>;
   readonly pure: <A>(a: A) => Either<E, A>;
@@ -329,6 +363,9 @@ export const optionAlternative: OptionAlternative = {
 // ============================================================================
 // Array Instances
 // ============================================================================
+//
+// Callbacks are wrapped so they get only the arguments the typeclass promises:
+// Array's own methods also pass the index, which `parseInt` or `Math.max` would use.
 
 /**
  * Functor instance for Array
@@ -541,11 +578,22 @@ export function eitherSemigroupK<E>(): EitherSemigroupK<E> {
 // These can be registered with @typesugar/std when needed for let:/yield: macro support.
 
 import type { List } from "./data/list.js";
-import { map as listMap, flatMap as listFlatMap } from "./data/list.js";
+import { of as listOf, map as listMap, flatMap as listFlatMap } from "./data/list.js";
+import type { NonEmptyList } from "./data/nonempty-list.js";
+import { NEL } from "./data/nonempty-list.js";
+import { State } from "./data/state.js";
+import { Reader } from "./data/reader.js";
+import { Writer } from "./data/writer.js";
+import type { Semigroup, Monoid } from "./typeclasses/semigroup.js";
 import type { IO } from "./io/io.js";
 import { IO as IONamespace } from "./io/io.js";
 import type { Validated } from "./data/validated.js";
-import { map as validatedMap, andThen as validatedFlatMap } from "./data/validated.js";
+import {
+  Valid,
+  map as validatedMap,
+  ap as validatedAp,
+  andThen as validatedFlatMap,
+} from "./data/validated.js";
 
 /**
  * FlatMap instance for Option.
@@ -579,6 +627,11 @@ export function flatMapEither<E>() {
       isRight(fa) ? Right(f(fa.right)) : (fa as Left<E, B>),
     flatMap: <A, B>(fa: Either<E, A>, f: (a: A) => Either<E, B>): Either<E, B> =>
       isRight(fa) ? f(fa.right) : (fa as Left<E, B>),
+    /** FlatMap extends Apply: the first Left of `fab`, `fa`, or the function applied. */
+    ap: <A, B>(fab: Either<E, (a: A) => B>, fa: Either<E, A>): Either<E, B> => {
+      if (isLeft(fab)) return fab as Left<E, B>;
+      return isRight(fa) ? Right(fab.right(fa.right)) : (fa as Left<E, B>);
+    },
   };
 }
 
@@ -627,11 +680,6 @@ export const flatMapIO = {
 export const flatMapList = {
   _tag: "List" as const,
   map: <A, B>(fa: List<A>, f: (a: A) => B): List<B> => listMap(fa, f),
-    /** FlatMap extends Apply: the first Left of `fab`, `fa`, or the function applied. */
-    ap: <A, B>(fab: Either<E, (a: A) => B>, fa: Either<E, A>): Either<E, B> => {
-      if (isLeft(fab)) return fab as Left<E, B>;
-      return isRight(fa) ? Right(fab.right(fa.right)) : (fa as Left<E, B>);
-    },
   flatMap: <A, B>(fa: List<A>, f: (a: A) => List<B>): List<B> => listFlatMap(fa, f),
   /** FlatMap extends Apply: every function of `fab` applied to every value of `fa`. */
   ap: <A, B>(fab: List<(a: A) => B>, fa: List<A>): List<B> =>
@@ -656,6 +704,9 @@ export function flatMapValidated<E>() {
     map: <A, B>(fa: Validated<E, A>, f: (a: A) => B): Validated<E, B> => validatedMap(fa, f),
     flatMap: <A, B>(fa: Validated<E, A>, f: (a: A) => Validated<E, B>): Validated<E, B> =>
       validatedFlatMap(fa, f),
+    /** Agrees with `flatMap`, so it stops at the first error too. */
+    ap: <A, B>(fab: Validated<E, (a: A) => B>, fa: Validated<E, A>): Validated<E, B> =>
+      validatedFlatMap(fab, (f) => validatedMap(fa, f)),
   };
 }
 
@@ -674,6 +725,80 @@ export const fpFlatMapInstances = {
 } as const;
 
 // ============================================================================
+// Monad and Applicative Instances for the Other Data Types
+// ============================================================================
+
+/** Monad instance for List. */
+/** @impl import("./typeclasses/monad.js").Monad<ListF> */
+export const listMonad: MonadOf<ListF> = {
+  map: listMap,
+  flatMap: listFlatMap,
+  pure: <A>(a: A): List<A> => listOf(a),
+  ap: flatMapList.ap,
+};
+
+/** Monad instance for NonEmptyList. */
+/** @impl import("./typeclasses/monad.js").Monad<NonEmptyListF> */
+export const nonEmptyListMonad: MonadOf<NonEmptyListF> = {
+  map: NEL.map,
+  flatMap: NEL.flatMap,
+  pure: <A>(a: A): NonEmptyList<A> => NEL.singleton(a),
+  ap: NEL.ap,
+};
+
+/** Monad instance for IO. `ap` runs one program after the other: see `IO.both` for parallel. */
+/** @impl import("./typeclasses/monad.js").Monad<IOF> */
+export const ioMonad: MonadOf<IOF> = {
+  map: flatMapIO.map,
+  flatMap: flatMapIO.flatMap,
+  pure: <A>(a: A): IO<A> => IONamespace.pure(a),
+  ap: flatMapIO.ap,
+};
+
+/** Create a Monad for State with a fixed state type S. */
+export function stateMonad<S>(): MonadOf<StateF<S>> {
+  return {
+    map: (fa, f) => fa.map(f),
+    flatMap: (fa, f) => fa.flatMap(f),
+    pure: <A>(a: A) => State.pure<S, A>(a),
+    ap: (fab, fa) => fab.flatMap((f) => fa.map(f)),
+  };
+}
+
+/** Create a Monad for Reader with a fixed environment type R. */
+export function readerMonad<R>(): MonadOf<ReaderF<R>> {
+  return {
+    map: (fa, f) => fa.map(f),
+    flatMap: (fa, f) => fa.flatMap(f),
+    pure: <A>(a: A) => Reader.pure<R, A>(a),
+    ap: (fab, fa) => fab.flatMap((f) => fa.map(f)),
+  };
+}
+
+/** Create a Monad for Writer; `W` combines the logs. */
+export function writerMonad<W>(W: Monoid<W>): MonadOf<WriterF<W>> {
+  return {
+    map: (fa, f) => fa.map(f),
+    flatMap: (fa, f) => fa.flatMap(f, W),
+    pure: <A>(a: A) => Writer.pure(a, W),
+    ap: (fab, fa) => fab.flatMap((f) => fa.map(f), W),
+  };
+}
+
+/**
+ * Create an Applicative for Validated; `S` combines the errors, so `ap` reports
+ * those of both sides. There is no Monad: its `flatMap` could only report the
+ * first (see `flatMapValidated`).
+ */
+export function validatedApplicative<E>(S: Semigroup<E>): ApplicativeOf<ValidatedF<E>> {
+  return {
+    map: validatedMap,
+    pure: <A>(a: A): Validated<E, A> => Valid(a),
+    ap: (fab, fa) => validatedAp(fab, fa, S),
+  };
+}
+
+// ============================================================================
 // = implicit() Examples
 // ============================================================================
 // These functions demonstrate patterns designed for use with the = implicit()
@@ -690,7 +815,7 @@ export const fpFlatMapInstances = {
  * Without = implicit():
  * ```ts
  * // Must pass Applicative explicitly
- * const result = traverseArray(optionApplicative)([1, 2, 3], n => Some(n * 2));
+ * const result = traverseArray(optionMonad)([1, 2, 3], n => Some(n * 2));
  * ```
  *
  * With = implicit() (when transformer is active):
@@ -704,10 +829,13 @@ export const fpFlatMapInstances = {
  *
  * @param G - The Applicative instance for the effect type
  */
-    /** Agrees with `flatMap`, so it stops at the first error too. */
-    ap: <A, B>(fab: Validated<E, (a: A) => B>, fa: Validated<E, A>): Validated<E, B> =>
-      validatedFlatMap(fab, (f) => validatedMap(fa, f)),
-export function traverseArray<G>(G: Applicative<G>) {
+export function traverseArray<G>(
+  G: Applicative<G>
+): <A, B>(xs: A[], f: (a: A) => Kind<G, B>) => Kind<G, B[]>;
+export function traverseArray<F extends TypeFunction>(
+  F: ApplicativeOf<F>
+): <A, B>(xs: A[], f: (a: A) => Applied<F, B>) => Applied<F, B[]>;
+export function traverseArray<G>(G: Applicative<G>): unknown {
   return <A, B>(xs: A[], f: (a: A) => Kind<G, B>): Kind<G, B[]> => arrayTraverse.traverse(G)(xs, f);
 }
 
@@ -717,7 +845,7 @@ export function traverseArray<G>(G: Applicative<G>) {
  * @example
  * Without = implicit():
  * ```ts
- * const result = sequenceArray(optionApplicative)([Some(1), Some(2), Some(3)]);
+ * const result = sequenceArray(optionMonad)([Some(1), Some(2), Some(3)]);
  * // → Some([1, 2, 3])
  * ```
  *
@@ -729,7 +857,11 @@ export function traverseArray<G>(G: Applicative<G>) {
  * // Transforms to: sequenceArray([Some(1), Some(2), Some(3)], optionApplicative)
  * ```
  */
-export function sequenceArray<G>(G: Applicative<G>) {
+export function sequenceArray<G>(G: Applicative<G>): <A>(xs: Kind<G, A>[]) => Kind<G, A[]>;
+export function sequenceArray<F extends TypeFunction>(
+  F: ApplicativeOf<F>
+): <A>(xs: Applied<F, A>[]) => Applied<F, A[]>;
+export function sequenceArray<G>(G: Applicative<G>): unknown {
   return <A>(xs: Kind<G, A>[]): Kind<G, A[]> => arrayTraverse.traverse(G)(xs, (x) => x);
 }
 

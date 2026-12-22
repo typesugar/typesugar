@@ -261,6 +261,16 @@ export {
   optionMonad,
   optionFoldable,
   arrayTraverse,
+  arrayMonad,
+  promiseMonad,
+  eitherMonad,
+  listMonad,
+  nonEmptyListMonad,
+  ioMonad,
+  stateMonad,
+  readerMonad,
+  writerMonad,
+  validatedApplicative,
 } from "./instances.js";
 
 // ============================================================================
