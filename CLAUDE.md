@@ -104,6 +104,12 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   back to printing a snippet for the user to add by hand (writes nothing)
   for any config-file shape it doesn't recognize — see the file for the
   exact cases.
+- `packages/transformer/src/arrow-comprehension-preprocess.ts` — the text rewrite for a
+  labeled block in expression position (`const r = sum: {…}`, PEP-066). It edits the user's
+  text with `MagicString` before the program is parsed, because such a block does not parse:
+  the error-recovered AST has lost the block's shape, so there is no AST to repair. It moves
+  the user's own text and adds only a statement that reads a tag; everything after the
+  reparse (filling the tag, collapsing it) is AST-based (`transformer-core` `label-value.ts`).
 
 ## Guard every file the transformer must run on
 
@@ -214,15 +220,12 @@ If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label,
 operator), either resolve it through the file's imports or add it here as a further
 exception with its reason.
 
-Label lookups keyed by bare name that remain, each for a stated reason:
+The label lookup keyed by bare name that remains, and its reason:
 
-- `MacroRegistry.findLabelMacros(label)`: only to word the TS9224 hint for a label the
-  file does NOT import (which packages offer it). It never decides what a label means;
+- `MacroRegistry.findLabelMacros(label)`, and the label names
+  `unimportedLabelExpressionHints` (`label-expression-gate.ts`) looks for: only to place and
+  word the TS9224 hint for a label the file does NOT import (which packages offer it). It never decides what a label means;
   the file's label table (`@typesugar/core` `label-scope.ts`) does.
-- The expression-position text preprocessor (`arrow-comprehension-preprocess.ts`,
-  gated by `comprehension-gate.ts`) matches the literal labels `let`/`seq`/`par`/`all`,
-  because it rewrites text before there is an AST to resolve. The gate requires the
-  file's imports to bind one of those names; PEP-066 Wave 1 replaces the rewrite.
 
 ## Calling the type checker on macro-generated nodes
 

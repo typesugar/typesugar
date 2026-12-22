@@ -506,7 +506,9 @@ defineLabeledBlockMacro({
 });
 ```
 
-**Transformer Location:** `visitStatementContainer()` in `packages/transformer-core/src/transformer.ts`
+**Values:** a macro that defines `expandExpression` (returning an expression) instead of `expand` also works as a value: `const r = let: { ... }`, `return let: { ... }`, an arrow body and `export default`. See [Labeled Block Macros → Returning a value](./writing-macros/labeled-block-macros.md#returning-a-value).
+
+**Transformer Location:** `visitStatementContainer()` in `packages/transformer-core/src/transformer.ts`; values: `packages/transformer/src/label-expression-gate.ts` and `packages/transformer-core/src/label-value.ts`
 
 ---
 

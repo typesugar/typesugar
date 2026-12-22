@@ -79,7 +79,7 @@ describe("a comprehension that fails to expand keeps its yield: continuation", (
     const diags = [...ls.getSemanticDiagnostics(file), ...ls.getSyntacticDiagnostics(file)];
     // What check reports, at the positions written: the undefined names in
     // both continuations and the two expansion failures -- and nothing on the
-    // preprocessor's `__letyield_N` tag or the unexpanded block's own syntax.
+    // preprocessor's `__labelvalue_N` tag or the unexpanded block's own syntax.
     const reported = diags
       .map((d) => `${d.code} ${FAILING.slice(d.start!, d.start! + d.length!)}`)
       .sort();

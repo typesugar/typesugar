@@ -45,7 +45,12 @@ import {
   type OriginSpan,
 } from "@typesugar/transformer-core";
 import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
-import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
+import {
+  labelExpressionSyntaxOf,
+  mayContainLabelExpression,
+  unimportedLabelExpressionHints,
+  type LabelExpressionSyntax,
+} from "./label-expression-gate.js";
 import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
 import {
@@ -61,7 +66,7 @@ import {
   computeCacheConfigKey,
 } from "./cache.js";
 import {
-  preprocessExpressionComprehensions,
+  preprocessLabelExpressions,
   type PreprocessResult,
   type PreprocessDiagnostic,
 } from "./arrow-comprehension-preprocess.js";
@@ -615,47 +620,6 @@ export function macroTransformerFactory(
 /**
  * Diagnostic from macro expansion
  */
-/**
- * TS9224 at each expression-position comprehension (`(x) => par: {…} yield:
- * {…}`) of a file that has not activated the comprehension label syntax, for
- * which the rewrite was therefore skipped. The block form gets the same hint
- * from the transformer's labeled-block dispatch (label-activation.ts); this
- * form never reaches it, because unrewritten it does not parse as a labeled
- * statement. Only labels a loaded macro registers, and not in a file that
- * opted out of macros. The rewrite itself is a dry run here: its text is
- * discarded.
- */
-function comprehensionNotActivatedHints(code: string, fileName: string): PreprocessDiagnostic[] {
-  if (!mayContainComprehension(code)) return [];
-  const sites = preprocessExpressionComprehensions(code, fileName).sites ?? [];
-  if (sites.length === 0) return [];
-  const scanFile = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false);
-  if (isInOptedOutScope(scanFile, scanFile, globalResolutionScope, "macros")) return [];
-  const hints: PreprocessDiagnostic[] = [];
-  for (const site of sites) {
-    const offers = globalRegistry
-      .findLabelMacros(site.label)
-      .filter((m) => m.kind === "labeled-block");
-    if (offers.length === 0) continue;
-    const modules = [...new Set(offers.flatMap((m) => (m.syntaxModule ? [m.syntaxModule] : [])))];
-    const help =
-      modules.length > 0
-        ? `Add \`import "${modules[0]}";\` to bring ${site.label}: into this file.`
-        : `Import ${site.label} from the syntax module of the ${offers[0].name} macro.`;
-    const macroNames = [...new Set(offers.map((m) => m.name))].join(" / ");
-    hints.push({
-      code: TS9224.code,
-      start: site.start,
-      length: site.length,
-      message:
-        `[typesugar] [TS9224] '${site.label}:' matches the ${macroNames} macro, but this file ` +
-        `does not import it\n  = help: ${help}`,
-      severity: "warning",
-    });
-  }
-  return hints;
-}
-
 export interface TransformDiagnostic {
   file: string;
   start: number;
@@ -1440,27 +1404,21 @@ export class TransformationPipeline {
     const preprocessMap = preprocessed?.map ?? null;
     let codeForTransform = preprocessed?.code ?? original;
 
-    // Expression-position comprehension preprocessing: rewrite arrow-body,
-    // `return`, and `export default` uses of `let:/yield:` into shapes the
-    // `const x = let;`-merge path can handle, and emit TS9223 for `yield:`
-    // inside generator functions. See arrow-comprehension-preprocess.ts.
-    //
-    // PEP-052 gate: the text rewrite commits to do-notation before the AST
-    // gate can run — in a file that never activates the comprehension macros
-    // the gated merge would refuse to repair the rewrite, emitting mangled
-    // synthetic code instead of leaving the source untouched. Scan activation
-    // first (the scan re-runs later in the transformer; it is idempotent) and
-    // skip the rewrite when neither comprehension macro is activated.
-    const compResult: PreprocessResult = this.isComprehensionSyntaxActivated(
-      normalizedFileName,
-      codeForTransform
-    )
-      ? preprocessExpressionComprehensions(codeForTransform, normalizedFileName)
-      : {
-          source: codeForTransform,
-          changed: false,
-          diagnostics: comprehensionNotActivatedHints(codeForTransform, normalizedFileName),
-        };
+    // Labeled blocks in expression position (`const r = let: {...}`, PEP-066):
+    // move them to statement position and report TS9223 for `yield:` inside a
+    // generator (arrow-comprehension-preprocess.ts). Only for the labels the
+    // file imports whose macro returns a value: the text rewrite commits to
+    // the macro before the AST dispatch can run, so the imports are scanned
+    // first (the scan re-runs later in the transformer; it is idempotent).
+    const labelSyntax = this.labelExpressionSyntax(normalizedFileName, codeForTransform);
+    const rewritten = preprocessLabelExpressions(codeForTransform, normalizedFileName, labelSyntax);
+    const compResult: PreprocessResult = {
+      ...rewritten,
+      diagnostics: [
+        ...rewritten.diagnostics,
+        ...unimportedLabelExpressionHints(codeForTransform, normalizedFileName, labelSyntax),
+      ],
+    };
     let compMap: RawSourceMap | null = null;
     if (compResult.changed) {
       codeForTransform = compResult.source;
@@ -2020,28 +1978,22 @@ export class TransformationPipeline {
   private oldProgram: ts.Program | null = null;
 
   /**
-   * PEP-052: whether either do-notation comprehension macro (`let:`/`par:`)
-   * has its label syntax activated in the file. Used to gate the
-   * expression-comprehension TEXT preprocessor, which otherwise commits to
-   * do-notation before the AST-level activation gate can run. Scans the
-   * program's copy of the file (falling back to a detached parse when the
-   * file is not in the program — the registry `syntaxModule` text fallback
-   * still applies there). The scan re-runs later in the transformer and is
-   * idempotent.
+   * The labels the file can use in expression position (label-expression-gate.ts,
+   * shared with the CLI). Scans the program's copy of the file, or a detached
+   * parse when the file is not in the program (labels then match by exact
+   * `syntaxModule` specifier). The scan re-runs later in the transformer and
+   * is idempotent.
    */
-  private isComprehensionSyntaxActivated(fileName: string, code: string): boolean {
-    // Cheap text pre-filter: the activation scan (a full import walk, which
-    // the transformer repeats later) is only worth paying for files that can
-    // possibly contain a comprehension label. Everything else skips both the
-    // scan AND the preprocessor.
-    if (!mayContainComprehension(code)) return false;
+  private labelExpressionSyntax(fileName: string, code: string): LabelExpressionSyntax {
+    // Cheap text pre-filter: most files skip the import scan.
+    if (!mayContainLabelExpression(code)) return new Map();
     const scanFile =
       this.program?.getSourceFile(fileName) ??
       ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false);
-    // The program-wide macro packages first (review finding #9); the gate,
-    // shared with the CLI (comprehension-gate.ts), loads the file's own.
+    // The program-wide macro packages first (review finding #9); the gate
+    // loads the file's own.
     this.ensureTransformerFactory();
-    return isComprehensionSyntaxActivatedIn(scanFile, this.program ?? undefined, this.verbose);
+    return labelExpressionSyntaxOf(scanFile, this.program ?? undefined, this.verbose);
   }
 
   /** Drop the Program (and the factory bound to it); rebuilt lazily. */

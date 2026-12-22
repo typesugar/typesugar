@@ -58,10 +58,14 @@ import {
   createMacroErrorExpression as createMacroErrorExpr,
   createMacroErrorStatement as createMacroErrorStmt,
   updateNodeDecorators,
-  tryExtractCompReturnExpr,
-  collapseCompValueSlots,
-  isPreprocessedCompWrapperBlock,
 } from "./transformer-utils.js";
+import {
+  collapseLabelValues,
+  expandLabeledBlock,
+  labelValueReturnedBy,
+  reportUnfilledLabelValues,
+  valueSlotAt,
+} from "./label-value.js";
 
 import {
   recordMacroImport,
@@ -594,7 +598,7 @@ class MacroTransformer {
     // here, skipping both); the comprehension-body simplification below is
     // applied to the RESULT of that normal visit.
     if (ts.isArrowFunction(node) && ts.isBlock(node.body)) {
-      return this.simplifyComprehensionArrow(this.visitDispatch(node));
+      return this.simplifyLabelValueArrow(this.visitDispatch(node));
     }
 
     if (ts.isBinaryExpression(node) && ts.isBinaryExpression(node.left)) {
@@ -684,17 +688,20 @@ class MacroTransformer {
     return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
   }
 
+  /** Tags of labeled blocks whose expansion failed, and reported it. */
+  private failedLabelValues = new Set<string>();
+
   /**
    * Simplify arrow bodies of the shape
-   *   (params) => { const __letyield_N = EXPR; return __letyield_N; }
+   *   (params) => { const __labelvalue_N = EXPR; return __labelvalue_N; }
    * to
    *   (params) => EXPR
-   * This cleans up the block produced by `arrow-comprehension-preprocess.ts`
-   * after the const-x-equals-let merge has expanded the comprehension.
+   * This cleans up the block `arrow-comprehension-preprocess.ts` makes of a
+   * labeled block used as an arrow's body, once it has expanded.
    */
-  private simplifyComprehensionArrow(visited: ts.Node | ts.Node[]): ts.Node | ts.Node[] {
+  private simplifyLabelValueArrow(visited: ts.Node | ts.Node[]): ts.Node | ts.Node[] {
     if (!Array.isArray(visited) && ts.isArrowFunction(visited) && ts.isBlock(visited.body)) {
-      const simplified = tryExtractCompReturnExpr(visited.body);
+      const simplified = labelValueReturnedBy(visited.body);
       if (simplified) {
         return this.ctx.factory.updateArrowFunction(
           visited,
@@ -801,35 +808,6 @@ class MacroTransformer {
       | undefined;
 
     for (let i = 0; i < statements.length; i++) {
-      // ---------------------------------------------------------------
-      // Expression-position comprehension wrapper: flatten the Block
-      // emitted by `arrow-comprehension-preprocess.ts`.
-      //
-      // The preprocessor wraps `(x) => let:/yield:` (and the return/await/
-      // export-default variants) in a double `{ { ... } }` block so the
-      // parser's error-recovery consumes the stray `}` from the user's
-      // `let:` block without closing the enclosing function body. Here we
-      // splice the inner Block's statements into the outer statement list
-      // so the existing `const x = let;` merge (below) sees the broken
-      // VariableStatement, its bind siblings, and the trailing
-      // `LabeledStatement` continuation all at the same level.
-      //
-      // We only flatten when the Block's first statement matches the
-      // broken pattern *and* names a `__letyield_` synthetic tag, so
-      // ordinary user-written blocks are never rewritten.
-      // ---------------------------------------------------------------
-      {
-        const outer = statements[i];
-        if (
-          ts.isBlock(outer) &&
-          outer.statements.length >= 2 &&
-          isPreprocessedCompWrapperBlock(outer)
-        ) {
-          statements.splice(i, 1, ...outer.statements);
-          modified = true;
-        }
-      }
-
       const stmt = statements[i];
 
       // ---------------------------------------------------------------
@@ -946,10 +924,12 @@ class MacroTransformer {
                   }
 
                   try {
-                    const result = this.ctx.hygiene.withScope(() =>
-                      macro.expand(this.ctx, syntheticLabel, continuation)
-                    );
-                    let expanded = Array.isArray(result) ? result : [result];
+                    let expanded = expandLabeledBlock(
+                      this.ctx,
+                      macro,
+                      syntheticLabel,
+                      continuation
+                    ).statements;
 
                     // Wrap in variable declaration: const x = <expanded expr>
                     if (expanded.length === 1 && ts.isExpressionStatement(expanded[0])) {
@@ -1064,11 +1044,12 @@ class MacroTransformer {
           }
 
           const invocationFrom = pendingVarDecl?.stmt;
+          // The tag the next statement reads this block's value through, when
+          // it was written in expression position (label-value.ts).
+          const slot = valueSlotAt(statements, i + 1);
           try {
-            const result = this.ctx.hygiene.withScope(() =>
-              macro.expand(this.ctx, stmt, continuation)
-            );
-            let expanded = Array.isArray(result) ? result : [result];
+            const expansion = expandLabeledBlock(this.ctx, macro, stmt, continuation, slot);
+            let expanded = expansion.statements;
 
             // A macro that could not expand returns its main block unchanged,
             // after reporting why (let:/par: do this on every failure path).
@@ -1078,6 +1059,7 @@ class MacroTransformer {
             // it (an undefined name in `yield:`) that `check` does. A held
             // `const x = let` goes back in front, in its original place.
             if (expanded.includes(stmt)) {
+              if (slot) this.failedLabelValues.add(slot);
               if (pendingVarDecl) {
                 expanded = [pendingVarDecl.stmt, ...expanded];
                 pendingVarDecl = undefined;
@@ -1106,19 +1088,18 @@ class MacroTransformer {
               expanded = [newVarStmt];
               pendingVarDecl = undefined;
             } else if (
-              // Value-producing comprehension at statement position — the result
-              // is discarded. Warn (TS9222). For lazy types (Effect, Iterable)
-              // this means side effects never run. See LabeledBlockMacro.valueProducing.
-              macro.valueProducing === true &&
-              expanded.length === 1 &&
-              ts.isExpressionStatement(expanded[0])
+              // A value nothing reads. Warn (TS9222): for lazy types (Effect,
+              // Iterable) this means side effects never run.
+              expansion.discarded
             ) {
+              const next = macro.continuationLabels?.[0];
+              const form = `${labelName}: { ... }${next ? ` ${next}: { ... }` : ""}`;
               this.ctx
                 .diagnostic(TS9222)
                 .at(stmt)
                 .withArgs({ label: labelName })
                 .help(
-                  `Assign it (const result = ${labelName}: { ... } yield: { ... }), ` +
+                  `Assign it (const result = ${form}), ` +
                     `or return it from an arrow function (\`=>\` then ${labelName}: on the next line).`
                 )
                 .emit();
@@ -1151,6 +1132,7 @@ class MacroTransformer {
               );
             }
           } catch (error) {
+            if (slot) this.failedLabelValues.add(slot);
             this.ctx.reportError(stmt, `Labeled block macro expansion failed: ${error}`);
             newStatements.push(
               createMacroErrorStmt(
@@ -1222,12 +1204,12 @@ class MacroTransformer {
             }
             modified = true;
           } else {
-            // Collapse synthesized `{ const __letyield_N = EXPR; return __letyield_N; }`
+            // Collapse synthesized `{ const __labelvalue_N = EXPR; return __labelvalue_N; }`
             // Block statements (from `arrow-comprehension-preprocess.ts`'s
             // `return`-pattern rewrite) back into a single `return EXPR;`.
             let out: ts.Statement = visited;
             if (ts.isBlock(out)) {
-              const ret = tryExtractCompReturnExpr(out);
+              const ret = labelValueReturnedBy(out);
               if (ret) {
                 out = this.ctx.factory.createReturnStatement(ret);
                 modified = true;
@@ -1239,7 +1221,7 @@ class MacroTransformer {
       }
     }
 
-    const collapsed = collapseCompValueSlots(this.ctx.factory, newStatements);
+    const collapsed = collapseLabelValues(this.ctx.factory, newStatements);
     if (collapsed !== newStatements) modified = true;
 
     let cleanedStatements = ts.isSourceFile(node)
@@ -1359,6 +1341,7 @@ class MacroTransformer {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
+      reportUnfilledLabelValues(this.ctx, cleanedStatements, this.failedLabelValues);
       this.reportUnresolvedSyntaxMarkers();
     }
 
