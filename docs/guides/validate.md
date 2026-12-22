@@ -56,6 +56,20 @@ const user = assertUser(data); // throws if invalid
 console.log(user.name); // user is typed as User
 ```
 
+An invalid value throws a `ValidationFailedError`. Its `errors` property lists every problem:
+
+```typescript
+import { assert, ValidationFailedError } from "@typesugar/validate";
+
+try {
+  assert<User>({ name: "Ada", age: "36" });
+} catch (e) {
+  if (!(e instanceof ValidationFailedError)) throw e;
+  console.error(e.message); // Validation failed: $.age: expected number
+  console.error(e.errors); // [{ path: "$.age", message: "expected number" }]
+}
+```
+
 `assertType<T>()` is the same macro under another name (the name typescript-is and
 typia use). Use it in files that also import `@typesugar/testing`'s `assert`; see
 [Using validate and testing together](#using-validate-and-testing-together).
@@ -296,12 +310,12 @@ package's `.d.ts` has no method bodies to inline.
 
 ### Macros
 
-| Macro             | Description                                                       |
-| ----------------- | ----------------------------------------------------------------- |
-| `is<T>()`         | Generate a type guard `(x: unknown) => x is T`                    |
-| `assert<T>()`     | Generate an assertion `(x: unknown) => T` that throws on failure  |
-| `assertType<T>()` | Alias of `assert<T>()`                                            |
-| `validate<T>()`   | Generate a validator returning `ValidatedNel<ValidationError, T>` |
+| Macro             | Description                                                                     |
+| ----------------- | ------------------------------------------------------------------------------- |
+| `is<T>()`         | Generate a type guard `(x: unknown) => x is T`                                  |
+| `assert<T>()`     | Generate an assertion `(x: unknown) => T` that throws a `ValidationFailedError` |
+| `assertType<T>()` | Alias of `assert<T>()`                                                          |
+| `validate<T>()`   | Generate a validator returning `ValidatedNel<ValidationError, T>`               |
 
 Each macro also takes the value to check as its one argument: `is<T>(x)` returns
 a boolean that narrows `x`, `assert<T>(x)` and `assertType<T>(x)` return `x` typed
@@ -309,12 +323,13 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 ### Types
 
-| Type              | Description                                  |
-| ----------------- | -------------------------------------------- |
-| `Schema<F>`       | Typeclass for validation libraries           |
-| `NativeSchema`    | Specialized Schema for native validators     |
-| `Validator<A>`    | Type guard function `(x: unknown) => x is A` |
-| `ValidationError` | Error with `path` and `message` fields       |
+| Type                    | Description                                                |
+| ----------------------- | ---------------------------------------------------------- |
+| `Schema<F>`             | Typeclass for validation libraries                         |
+| `NativeSchema`          | Specialized Schema for native validators                   |
+| `Validator<A>`          | Type guard function `(x: unknown) => x is A`               |
+| `ValidationError`       | Error with `path` and `message` fields                     |
+| `ValidationFailedError` | Thrown by `assert<T>()`; `errors` is a `ValidationError[]` |
 
 ### Functions
 
@@ -337,18 +352,24 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 | `string`, `number`, `boolean`, `bigint`, `symbol` | `typeof`                                                                                                                         |
 | literals, enums, `null`, `undefined`              | `===` against each allowed value                                                                                                 |
 | unions (incl. discriminated unions, `T \| null`)  | any member matches                                                                                                               |
-| objects / interfaces                              | non-null object, then every property (optional ones may be absent)                                                               |
+| objects / interfaces                              | non-null object, then every property. Only an optional key may be missing: `{ a: number \| undefined }` needs the key `a`        |
 | index signatures                                  | every own enumerable key the signature covers: all keys, numeric keys, or keys matching a pattern such as `` `data-${string}` `` |
+| records (a `string` index signature)              | as above, and the value must be a plain object or class instance, not an array, `Map` or `Date`                                  |
 | functions, methods, constructors                  | `typeof === "function"`, then any properties the type declares on the function                                                   |
-| arrays, tuples                                    | `Array.isArray`, tuple length, every element                                                                                     |
-| `Date`, `Map`, `Set`, `RegExp`, typed arrays, ... | `instanceof`                                                                                                                     |
+| arrays, tuples                                    | `Array.isArray`, tuple length, every element. A hole counts as `undefined`                                                       |
+| `Map`, `Set`, `ReadonlyMap`, `ReadonlySet`        | `instanceof`, then every key and value                                                                                           |
+| `Date`, `RegExp`, typed arrays, ...               | `instanceof`                                                                                                                     |
 | recursive types                                   | one generated function per type; error paths point inside it                                                                     |
 | branded primitives (`string & { __brand: "X" }`)  | the primitive part only (brands have no runtime value)                                                                           |
 
-Types that cannot be checked precisely — type parameters, template literal
-types, `unique symbol`, variadic tuples, and similar — are a **compile-time
-error**. The generated check for them rejects every value, so an ignored
-error fails closed rather than accepting anything.
+Types that cannot be checked precisely are a **compile-time error**: type
+parameters and mapped types over one (`Partial<T>`), a type TypeScript could not
+resolve (a missing import), template literal types, `unique symbol`, variadic
+tuples, and similar. The generated check for them rejects every value, so an
+ignored error fails closed rather than accepting anything.
+
+With `exactOptionalPropertyTypes`, an optional key may be missing but may not
+hold `undefined`, unless its type includes `undefined`.
 
 Some values pass because TypeScript's types allow them:
 
@@ -358,7 +379,8 @@ Some values pass because TypeScript's types allow them:
 ## Current Limitations
 
 - **Object types need an object**: TypeScript lets `"abc"` be a `{ length: number }` and `5` be a `{}`; the check rejects both.
-- **Index patterns** can have one `string` or `number` placeholder. Keys matching any other pattern are not checked, and the macro reports a warning.
+- **Index patterns** can have one `string` or `number` placeholder. Any other pattern is a compile-time error.
+- **`Promise`, `WeakMap` and `WeakSet` contents are not checked**: they can't be read synchronously.
 - **Cyclic values** of a recursive type overflow the stack. `JSON.parse` never produces one.
 - **Symbol-keyed and `#private` members are skipped**: they cannot be read off
   arbitrary input.
