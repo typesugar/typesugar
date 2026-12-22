@@ -743,11 +743,16 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const name = sourceText(inSource[0].fileName, inSource[0].textSpan);
     // By its path: TypeScript also calls a file external when a link in
     // `node_modules` leads to it, as to another package of the workspace.
+    // Declarations that only an import reaches are what a package was built to:
+    // they may mention another type of this name, and a rename in them is refused.
+    const roots = new Set(ctx.sourceHost.getScriptFileNames());
     const files = program
       .getSourceFiles()
       .filter(
         (file) =>
-          !program.isSourceFileDefaultLibrary(file) && !file.fileName.includes("/node_modules/")
+          !program.isSourceFileDefaultLibrary(file) &&
+          !file.fileName.includes("/node_modules/") &&
+          (!file.isDeclarationFile || roots.has(file.fileName))
       );
     const fileNames = new Set(files.map((file) => file.fileName));
     if (

@@ -1396,6 +1396,27 @@ describe("a rename of a type that generated code names", () => {
     expect(proxy.findRenameLocations(MAIN, position, false, false, {})?.length).toBe(count);
   });
 
+  it("isn't refused for another type of that name in a linked package's declarations", () => {
+    const main = `import { n } from "@ws/built";\n${unmarked(ALIASED)}export const m = n;\n`;
+    const files = sources(main);
+    files.set(
+      path.join(LINKED, "built", "package.json"),
+      '{"name":"@ws/built","types":"index.d.ts"}'
+    );
+    files.set(
+      path.join(LINKED, "built", "index.d.ts"),
+      "/** @sample Vec */\nexport declare const n: number;\n"
+    );
+    const { proxy, languageService } = createPlugin(files);
+    const names = languageService
+      .getProgram()!
+      .getSourceFiles()
+      .map((file) => file.fileName);
+    expect(names).toContain(path.join(LINKED, "built", "index.d.ts"));
+    const position = main.indexOf("Vec =");
+    expect(proxy.findRenameLocations(MAIN, position, false, false, {})).toHaveLength(2);
+  });
+
   it("runs no comptime code when another project may", () => {
     const main = `import { comptime } from "typesugar";
 ${unmarked(ALIASED)}export const answer = comptime(() => 6 * 7);
