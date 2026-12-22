@@ -20,6 +20,11 @@
  * Build: npx tspc && node dist/examples/showcase.js
  */
 
+import "@typesugar/core/required";
+import "@typesugar/std/syntax/do";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/monoid/ops";
+import "@typesugar/std/syntax/ord/ops";
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";
 
 import {
@@ -33,6 +38,8 @@ import {
   type Ordering,
   type Semigroup,
   type Monoid,
+  type Show,
+  type Destructure,
   LT,
   EQ_ORD,
   GT,
@@ -518,114 +525,43 @@ const listResult = match([1, 2, 3] as number[])
 assert(listResult === "starts with 1, 2");
 
 // ============================================================================
-// 11. DO-NOTATION — let:/yield: and par:/yield: comprehensions
+// 11. DO-NOTATION — let:, par: and yield:
 // ============================================================================
 
-// FlatMap is pre-registered for Array, Promise, and other types.
-// The comprehension macros desugar to flatMap/map chains at compile time.
-//
-// NOTE: These examples show the *output* of the transformations, since
-// the let:/yield: and par:/yield: syntax requires the typesugar transformer.
+// `<<` takes the value out of a container, `=` names a plain value, and an
+// empty `if` keeps only the values that pass it.
 
-// --------------------------------------------------------------------------
-// 11.1 Sequential Comprehensions (let:/yield:)
-// --------------------------------------------------------------------------
-
-// Basic array comprehension (cartesian product):
-//   let: { x << [1, 2, 3]; y << [x * 10, x * 20] }
-//   yield: ({ x, y })
-// Compiles to:
-const arrayComprehension = [1, 2, 3].flatMap((x) =>
-  [x * 10, x * 20].map((y) => ({ x, y }))
-);
-assert(arrayComprehension.length === 6);
-assert(arrayComprehension[0].x === 1 && arrayComprehension[0].y === 10);
-
-// Promise chaining (sequential):
-//   let: { user << fetchUser(id); posts << fetchPosts(user.id) }
-//   yield: ({ user, posts })
-// Compiles to:
-async function sequentialFetch() {
-  const result = await Promise.resolve({ id: 1, name: "Alice" }).then((user) =>
-    Promise.resolve([{ userId: user.id, title: "Post" }]).then((posts) => ({
-      user,
-      posts,
-    }))
-  );
-  assert(result.user.name === "Alice");
-  assert(result.posts.length === 1);
+// Arrays: every combination that passes the guard
+const triples = let: {
+  a << [3, 4, 5, 6];
+  b << [4, 5, 6, 7, 8];
+  sum = a * a + b * b;
+  c << [5, 10];
+  if (sum === c * c) {}
 }
+yield: `${a},${b},${c}`;
+assert(triples.join(" ") === "3,4,5 6,8,10");
 
-// Guards (filtering):
-//   let: { x << [1, 2, 3, 4, 5]; if (x % 2 === 0) {} }
-//   yield: { x }
-// Compiles to:
-const filtered = [1, 2, 3, 4, 5].map((x) => (x % 2 === 0 ? x : undefined)).filter((x) => x !== undefined);
-assert(filtered.length === 2);
-assert(filtered[0] === 2 && filtered[1] === 4);
+// Promises: `let:` waits for each step, `par:` starts its steps together, and
+// `||` gives a step a fallback for when it fails
+const fetchUser = async (id: number) => ({ id, name: "Ada" });
+const fetchPosts = async (userId: number) => [`Notes ${userId}`, "Draft"];
+const fetchPlan = async (_userId: number): Promise<string> => {
+  throw new Error("503");
+};
 
-// Pure map step (IIFE):
-//   let: { x << [1, 2, 3]; doubled = x * 2; y << [doubled + 1] }
-//   yield: { y }
-// Compiles to:
-const withPureMap = [1, 2, 3].flatMap((x) =>
-  ((doubled) => [doubled + 1].map((y) => y))(x * 2)
-);
-assert(withPureMap[0] === 3); // (1*2)+1
-
-// Discard binding:
-//   let: { _ << sideEffect(); x << getValue() }
-//   yield: { x }
-// The _ binding executes but its value is ignored
-
-// --------------------------------------------------------------------------
-// 11.2 Parallel Comprehensions (par:/yield:)
-// --------------------------------------------------------------------------
-
-// Promise.all (parallel execution):
-//   par: { a << fetchA(); b << fetchB(); c << fetchC() }
-//   yield: ({ a, b, c })
-// Compiles to:
-async function parallelFetch() {
-  const result = await Promise.all([
-    Promise.resolve("Alice"),
-    Promise.resolve(30),
-    Promise.resolve(["admin"]),
-  ]).then(([name, age, roles]) => ({ name, age, roles }));
-  assert(result.name === "Alice");
-  assert(result.age === 30);
-  assert(result.roles[0] === "admin");
-}
-
-// Applicative combination (.map/.ap):
-//   par: { a << Box(10); b << Box(20) }
-//   yield: { a + b }
-// Compiles to:
-class Box<A> {
-  constructor(public readonly value: A) {}
-  map<B>(f: (a: A) => B): Box<B> {
-    return new Box(f(this.value));
+const profile = let: {
+  user << fetchUser(7);
+  par: {
+    posts << fetchPosts(user.id);
+    likes << Promise.resolve(3);
   }
-  ap<X, B>(this: Box<(x: X) => B>, boxX: Box<X>): Box<B> {
-    return new Box(this.value(boxX.value));
-  }
+  plan << fetchPlan(user.id) || Promise.resolve("free");
 }
+yield: `${user.name} (${plan}): ${posts.length} posts, ${likes} likes`;
+assert((await profile) === "Ada (free): 2 posts, 3 likes");
 
-const applicativeResult = new Box(10)
-  .map((a: number) => (b: number) => a + b)
-  .ap(new Box(20));
-assert(applicativeResult.value === 30);
-
-// Error accumulation with Validation:
-//   par: { name << valid("Alice"); age << invalid("age required") }
-//   yield: ({ name, age })
-// Unlike let:, par: accumulates ALL errors from all bindings
-
-// --------------------------------------------------------------------------
-// 11.3 Custom FlatMap Instances
-// --------------------------------------------------------------------------
-
-// Define a custom monad for use with let:/yield:
+// Your own type: put a FlatMap instance in scope
 class Task<T> {
   constructor(public readonly run: () => T) {}
   map<U>(f: (t: T) => U): Task<U> {
@@ -636,22 +572,18 @@ class Task<T> {
   }
 }
 
-// An `@impl FlatMap<Task>` instance in scope (declared in this file, or
-// exported by an imported module) makes Task usable in let:/yield: —
-// resolution is scope-based (PEP-052), no registration call needed.
 /** @impl FlatMap<Task> */
 export const flatMapTask = {
   map: (ta: Task<unknown>, f: (a: unknown) => unknown) => ta.map(f),
   flatMap: (ta: Task<unknown>, f: (a: unknown) => Task<unknown>) => ta.flatMap(f),
 };
 
-// Now Task works with let:/yield:
-//   let: { x << new Task(() => 10); y << new Task(() => x * 2) }
-//   yield: { y }
-const taskResult = new Task(() => 10).flatMap((x) =>
-  new Task(() => x * 2).map((y) => y)
-);
-assert(taskResult.run() === 20);
+const task = let: {
+  x << new Task(() => 10);
+  y << new Task(() => x * 2);
+}
+yield: x + y;
+assert(task.run() === 30);
 
 // ============================================================================
 // 12. TYPE-LEVEL ASSERTIONS — verifying typeclass shapes
@@ -676,53 +608,39 @@ typeAssert<Extends<typeof GT, Ordering>>();
 typeAssert<Equal<ReturnType<typeof pair<number, string>>, readonly [number, string]>>();
 
 // ============================================================================
-// 13. TRANSFORMER FEATURES — @op Operator Dispatch Setup
+// 13. OPERATORS — ===, < and + on your own types
 // ============================================================================
 
-// The @typesugar/std typeclasses use @op JSDoc tags for operator dispatch.
-// When the transformer is active:
-//   - `a === b` on custom types → `eqInstance.equals(a, b)`
-//   - `a < b`   on custom types → `ordInstance.lessThan(a, b)`
-//   - `a + b`   on custom types → `semigroupInstance.combine(a, b)` or `numericInstance.add(a, b)`
-//
-// Std instances are resolved from scope (PEP-052) — importing @typesugar/std brings:
-// 1. Typeclass definitions with their @op syntax mappings (Eq→"===", Ord→"<", etc.)
-// 2. Primitive instances (eqNumber, ordNumber, semigroupNumber, etc.)
-//
-// This enables the transformer's `tryRewriteTypeclassOperator()` to resolve instances.
+// The `syntax/*/ops` imports at the top of this file turn the operators on.
+// Each one calls the instance in scope for the operand's type.
 
-// Example: How @op annotations work in interface definitions
-//
-// interface Eq<A> {
-//   /** @op === */ equals(a: A, b: A): boolean;
-//   /** @op !== */ notEquals(a: A, b: A): boolean;
-// }
-//
-// interface Ord<A> extends Eq<A> {
-//   /** @op < */ lessThan(a: A, b: A): boolean;
-//   /** @op <= */ lessThanOrEqual(a: A, b: A): boolean;
-//   /** @op > */ greaterThan(a: A, b: A): boolean;
-//   /** @op >= */ greaterThanOrEqual(a: A, b: A): boolean;
-// }
-//
-// interface Numeric<A> {
-//   /** @op + */ add(a: A, b: A): A;
-//   /** @op - */ sub(a: A, b: A): A;
-//   /** @op * */ mul(a: A, b: A): A;
-// }
+/** @derive(Eq, Ord, Show) */
+interface Version {
+  major: number;
+  minor: number;
+}
 
-// When the transformer sees `point1 === point2` in a file that imports
-// "@typesugar/std/syntax/eq/ops", and Point has an Eq instance in scope:
-// 1. Finds the typeclass method tagged `@op ===` (Eq.equals)
-// 2. Resolves Eq<Point> from scope: an @impl or @derive in this file, a
-//    derived<Eq<Point>>() const, or one of those imported from another module
-// 3. Rewrites to: Point.Eq.equals(point1, point2) (or eqPoint.equals(...))
-//
-// To enable operator dispatch for custom types:
-// 1. Use @derive(Eq, Ord) on the type (recommended)
-// 2. Write an instance: /** @impl Eq<Point> */ const eqPoint: Eq<Point> = { ... }
-// 3. For a type you don't own: export const eqPoint = derived<Eq<Point>>();
-// and activate the operator syntax: import "@typesugar/std/syntax/eq/ops";
+const v1_2: Version = { major: 1, minor: 2 };
+const v1_10: Version = { major: 1, minor: 10 };
+assert(v1_2 === { major: 1, minor: 2 }); // compares the fields, not the reference
+assert(v1_2 !== v1_10);
+assert(v1_2 < v1_10); // field by field, in the order they are declared
+assert(Version.Show.show(v1_10) === "Version(major = 1, minor = 10)");
+
+interface Money {
+  cents: number;
+}
+
+/** @impl Monoid<Money> */
+const addMoney: Monoid<Money> = {
+  empty: () => ({ cents: 0 }),
+  combine: (a, b) => ({ cents: a.cents + b.cents }),
+};
+
+const lunch: Money = { cents: 1850 };
+const coffee: Money = { cents: 450 };
+const bill: Money = lunch + coffee + coffee;
+assert(bill.cents === 2750);
 
 // ============================================================================
 // 14. = implicit() — Auto-Resolution of Typeclass Instances
@@ -817,147 +735,29 @@ assert(combineAll([1, 2, 3, 4], semigroupNumber, 0) === 10);
 assert(combineAll(["hello", " ", "world"], semigroupString, "") === "hello world");
 
 // ============================================================================
-// 15. SUM TYPE DERIVATION — @derive on Discriminated Unions
+// 15. DERIVING ON UNIONS — @derive on a discriminated union
 // ============================================================================
 
-// The derive macro supports discriminated unions (sum types) in addition to
-// product types (records). When you @derive(Eq, Ord) on a union, it:
-// 1. Checks the discriminant field first
-// 2. Only compares same-variant fields when discriminants match
+// Eq compares the tag first, then the fields of that variant. Destructure gives
+// each variant a constructor that is also a pattern in match().
 
-// --------------------------------------------------------------------------
-// 15.1 Example: Result<T, E> Sum Type
-// --------------------------------------------------------------------------
+/** @derive(Eq, Destructure) */
+type Payment =
+  | { kind: "cash"; amount: number }
+  | { kind: "card"; amount: number; last4: string };
 
-// A simple Result type (similar to Rust's Result or fp-ts Either):
-type Result<T, E> =
-  | { readonly _tag: "Ok"; readonly value: T }
-  | { readonly _tag: "Err"; readonly error: E };
+const paid: Payment = { kind: "card", amount: 12, last4: "4242" };
+const paidAgain: Payment = { kind: "card", amount: 12, last4: "4242" };
+const paidCash: Payment = { kind: "cash", amount: 12 };
+assert(paid === paidAgain);
+assert(paid !== paidCash);
 
-// Constructors:
-const Ok = <T>(value: T): Result<T, never> => ({ _tag: "Ok", value });
-const Err = <E>(error: E): Result<never, E> => ({ _tag: "Err", error });
-
-// Manual Eq instance for Result (shows what @derive(Eq) would generate):
-function eqResult<T, E>(eqT: Eq<T>, eqE: Eq<E>): Eq<Result<T, E>> {
-  return {
-    equals: ((a, b) => {
-      // Check discriminant first
-      if (a._tag !== b._tag) return false;
-      // Compare variant-specific fields
-      if (a._tag === "Ok" && b._tag === "Ok") {
-        return eqT.equals(a.value, b.value);
-      }
-      if (a._tag === "Err" && b._tag === "Err") {
-        return eqE.equals(a.error, b.error);
-      }
-      return false;
-    }) as Eq<Result<T, E>>["equals"],
-    notEquals: ((a, b) => !eqResult(eqT, eqE).equals(a, b)) as Eq<Result<T, E>>["notEquals"],
-  };
-}
-
-const eqResultNumStr = eqResult(eqNumber, eqString);
-
-// Same variant, same value → equal
-assert(eqResultNumStr.equals(Ok(42), Ok(42)) === true);
-assert(eqResultNumStr.equals(Err("oops"), Err("oops")) === true);
-
-// Same variant, different value → not equal
-assert(eqResultNumStr.equals(Ok(42), Ok(99)) === false);
-assert(eqResultNumStr.equals(Err("a"), Err("b")) === false);
-
-// Different variants → not equal
-assert(eqResultNumStr.equals(Ok(42), Err("fail") as Result<number, string>) === false);
-
-// --------------------------------------------------------------------------
-// 15.2 Example: Tree<A> Recursive Sum Type
-// --------------------------------------------------------------------------
-
-// Recursive types demonstrate depth of derivation:
-type Tree<A> =
-  | { readonly _tag: "Leaf"; readonly value: A }
-  | { readonly _tag: "Branch"; readonly left: Tree<A>; readonly right: Tree<A> };
-
-const Leaf = <A>(value: A): Tree<A> => ({ _tag: "Leaf", value });
-const Branch = <A>(left: Tree<A>, right: Tree<A>): Tree<A> => ({ _tag: "Branch", left, right });
-
-// Manual recursive Eq (what @derive(Eq) would generate with recursion):
-function eqTree<A>(eqA: Eq<A>): Eq<Tree<A>> {
-  const eq: Eq<Tree<A>> = {
-    equals: ((a, b) => {
-      if (a._tag !== b._tag) return false;
-      if (a._tag === "Leaf" && b._tag === "Leaf") {
-        return eqA.equals(a.value, b.value);
-      }
-      if (a._tag === "Branch" && b._tag === "Branch") {
-        return eq.equals(a.left, b.left) && eq.equals(a.right, b.right);
-      }
-      return false;
-    }) as Eq<Tree<A>>["equals"],
-    notEquals: ((a, b) => !eq.equals(a, b)) as Eq<Tree<A>>["notEquals"],
-  };
-  return eq;
-}
-
-const eqTreeNum = eqTree(eqNumber);
-
-const tree1: Tree<number> = Branch(Leaf(1), Branch(Leaf(2), Leaf(3)));
-const tree2: Tree<number> = Branch(Leaf(1), Branch(Leaf(2), Leaf(3)));
-const tree3: Tree<number> = Branch(Leaf(1), Leaf(99));
-
-assert(eqTreeNum.equals(tree1, tree2) === true);
-assert(eqTreeNum.equals(tree1, tree3) === false);
-
-// --------------------------------------------------------------------------
-// 15.3 @derive Usage (With Transformer)
-// --------------------------------------------------------------------------
-
-// When the transformer is active, you can use @derive directly:
-//
-// @derive(Eq, Ord)
-// type Option<A> =
-//   | { readonly _tag: "None" }
-//   | { readonly _tag: "Some"; readonly value: A };
-//
-// // The transformer generates:
-// // - eqOption<A>(eqA: Eq<A>): Eq<Option<A>>
-// // - ordOption<A>(ordA: Ord<A>): Ord<Option<A>>
-//
-// // Operators then work automatically:
-// const opt1: Option<number> = { _tag: "Some", value: 42 };
-// const opt2: Option<number> = { _tag: "Some", value: 42 };
-// opt1 === opt2; // Compiles to: eqOption(eqNumber).equals(opt1, opt2)
-
-// ============================================================================
-// 16. COMPLETE TRANSFORMER INTEGRATION — How It All Fits Together
-// ============================================================================
-
-// Summary of transformer features demonstrated in this showcase:
-//
-// 1. **@op Annotations** (Section 4, 5, 14)
-//    - Typeclasses define which operators map to which methods via @op JSDoc
-//    - `Eq<A>.equals → ===`, `Ord<A>.lessThan → <`, `Numeric<A>.add → +`
-//
-// 2. **Instance Resolution** (Section 14)
-//    - std instances are resolved from scope (PEP-052), no registration
-//    - Enables summon<Eq<number>>(), = implicit() and operator dispatch
-//
-// 3. **= implicit() Pattern** (Section 15)
-//    - Generic functions with = implicit() default typeclass params
-//    - Transformer fills in instances at call sites
-//
-// 3. **Sum Type Derivation** (Section 16)
-//    - @derive works on discriminated unions
-//    - Generates discriminant-first comparison logic
-//
-// 4. **Auto-Specialization** (Section 15.2)
-//    - Always on — passing a known instance auto-inlines its methods
-//    - No annotation or extra call needed
-//
-// 5. **let:/yield: and par:/yield:** (Section 12)
-//    - Do-notation via FlatMap typeclass
-//    - FlatMap instance resolved from scope
+const receipt = (p: Payment) =>
+  match(p)
+    .case(Cash(amount)).then(`$${amount} in cash`)
+    .case(Card(amount, last4)).then(`$${amount} on card ${last4}`);
+assert(receipt(Card(12, "4242")) === "$12 on card 4242");
+assert(receipt(Cash(5)) === "$5 in cash");
 
 // ============================================================================
 // SHOWCASE COMPLETE
