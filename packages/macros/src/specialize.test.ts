@@ -423,6 +423,16 @@ describe("classifyInlineFailure", () => {
     expect(classifyInlineFailure(block)).toBe("loop");
   });
 
+  it("detects do-while loop", () => {
+    const block = parseBlock(`{ do { x--; } while (x > 0); return x; }`);
+    expect(classifyInlineFailure(block)).toBe("loop");
+  });
+
+  it("detects a plain for (;;) loop", () => {
+    const block = parseBlock(`{ for (let i = 0; i < 3; i++) { use(i); } return 0; }`);
+    expect(classifyInlineFailure(block)).toBe("loop");
+  });
+
   it("detects for-of loop", () => {
     const block = parseBlock(`{ for (const x of items) {} return 0; }`);
     expect(classifyInlineFailure(block)).toBe("loop");

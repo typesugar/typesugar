@@ -23,6 +23,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
+import { tailrec } from "./runtime-stubs.js";
 import { tailrecAttribute } from "./tailrec.js";
 
 // ---------------------------------------------------------------------------
@@ -745,5 +746,12 @@ describe("printed output sanity check", () => {
         ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "fact2"
     );
     expect(remaining).toBe(0);
+  });
+});
+
+describe("tailrec runtime stub", () => {
+  it("as a decorator in untransformed code, returns its target", () => {
+    const target = function myFn() {};
+    expect(tailrec(target)).toBe(target);
   });
 });
