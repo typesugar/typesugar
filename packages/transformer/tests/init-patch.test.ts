@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { patchBundlerConfig, injectPluginIntoConfig } from "../src/init.js";
+import { detectStack, patchBundlerConfig, injectPluginIntoConfig } from "../src/init.js";
 
 describe("injectPluginIntoConfig", () => {
   it("patches an ESM vite config with an existing plugins array", () => {
@@ -80,7 +80,7 @@ export default defineConfig({ build: { target: "es2020" } });
     expect(injectPluginIntoConfig(input, "vite")).toBeUndefined();
   });
 
-  it("prepends the import when only multi-line imports exist (safe anchor fallback)", () => {
+  it("adds the import after a multi-line import", () => {
     const input = `import {
   defineConfig,
 } from "vite";
@@ -89,12 +89,119 @@ export default defineConfig({
   plugins: [],
 });
 `;
-    const result = injectPluginIntoConfig(input, "vite");
-    expect(result).toBeDefined();
-    // No single-line import to anchor after — plugin import lands at the top,
-    // never in the middle of the multi-line import.
-    expect(result!.split("\n")[0]).toBe('import typesugar from "unplugin-typesugar/vite";');
-    expect(result).toContain("plugins: [typesugar()]");
+    expect(injectPluginIntoConfig(input, "vite")).toBe(`import {
+  defineConfig,
+} from "vite";
+import typesugar from "unplugin-typesugar/vite";
+
+export default defineConfig({
+  plugins: [typesugar()],
+});
+`);
+  });
+
+  it.each([
+    [
+      "PostCSS's plugins",
+      "vite",
+      `export default { css: { postcss: { plugins: [autoprefixer()] } }, plugins: [react()] };\n`,
+      `plugins: [autoprefixer()] } }, plugins: [typesugar(), react()]`,
+    ],
+    [
+      "webpack's resolve plugins",
+      "webpack",
+      `module.exports = { resolve: { plugins: [paths()] }, plugins: [html()] };\n`,
+      `resolve: { plugins: [paths()] }, plugins: [typesugar(), html()]`,
+    ],
+    [
+      "an array in a comment",
+      "vite",
+      `// was: plugins: [vue()]\nexport default { plugins: [react()] };\n`,
+      `// was: plugins: [vue()]\nexport default { plugins: [typesugar(), react()] }`,
+    ],
+  ] as const)(
+    "adds the plugin to the config's own array, not to %s",
+    (_, bundler, input, expected) => {
+      expect(injectPluginIntoConfig(input, bundler)).toContain(expected);
+    }
+  );
+
+  it("returns undefined when the only plugins array belongs to something else", () => {
+    const input = `export default { css: { postcss: { plugins: [autoprefixer()] } } };\n`;
+    expect(injectPluginIntoConfig(input, "vite")).toBeUndefined();
+  });
+
+  it.each([
+    ["an arrow function", `export default defineConfig(({ mode }) => ({ plugins: [react()] }));`],
+    [
+      "a function body",
+      `export default defineConfig(() => {\n  return { plugins: [react()] };\n});`,
+    ],
+    ["a const", `const config: UserConfig = { plugins: [react()] };\nexport default config;`],
+    ["satisfies", `export default { plugins: [react()] } satisfies UserConfig;`],
+  ])("finds the config in %s", (_, input) => {
+    expect(injectPluginIntoConfig(input, "vite")).toContain("plugins: [typesugar(), react()]");
+  });
+
+  it.each([
+    ["an array of configs", `export default [{ plugins: [a()] }, { plugins: [b()] }];`],
+    [
+      "two returns",
+      `export default () => { if (x) return { plugins: [a()] }; return { plugins: [] }; };`,
+    ],
+    ["a spread that may replace the array", `export default { plugins: [a()], ...base };`],
+  ])("leaves %s to the user", (_, input) => {
+    expect(injectPluginIntoConfig(input, "rollup")).toBeUndefined();
+  });
+
+  it("keeps a #! line and a directive first", () => {
+    expect(
+      injectPluginIntoConfig(`#!/usr/bin/env node\nexport default { plugins: [] };\n`, "rollup")
+    ).toMatch(/^#!\/usr\/bin\/env node\nimport typesugar /);
+    expect(
+      injectPluginIntoConfig(`"use strict";\nmodule.exports = { plugins: [] };\n`, "webpack")
+    ).toMatch(/^"use strict";\nconst typesugar = require/);
+  });
+});
+
+describe("detectStack", () => {
+  let tmpDir: string;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-init-stack-"));
+  });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each(["bun.lock", "bun.lockb"])("detects bun from %s", (lockFile) => {
+    fs.writeFileSync(path.join(tmpDir, lockFile), "");
+    expect(detectStack(tmpDir).packageManager).toBe("bun");
+  });
+
+  it.each([
+    ["vite", "vite.config.mjs"],
+    ["vite", "vite.config.mts"],
+    ["webpack", "webpack.config.cjs"],
+    ["webpack", ".webpack/webpack.config.js"],
+    ["rollup", "rollup.config.mjs"],
+  ])("finds %s's %s", (bundler, file) => {
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ devDependencies: { [bundler]: "*" } })
+    );
+    fs.mkdirSync(path.dirname(path.join(tmpDir, file)), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, file), "");
+    expect(detectStack(tmpDir).configFile).toBe(file);
+  });
+
+  it("finds the file Vite loads when there are two", () => {
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ devDependencies: { vite: "*" } })
+    );
+    fs.writeFileSync(path.join(tmpDir, "vite.config.ts"), "");
+    fs.writeFileSync(path.join(tmpDir, "vite.config.js"), "");
+    expect(detectStack(tmpDir).configFile).toBe("vite.config.js");
   });
 });
 
@@ -170,6 +277,16 @@ describe("patchBundlerConfig", () => {
 
     expect(result.patched).toBe(false);
     expect(fs.readFileSync(configPath, "utf-8")).toBe(original);
+  });
+
+  it("does not overwrite an esbuild project's own build.js", () => {
+    const original = `require("esbuild").build({ entryPoints: ["src/main.ts"] });\n`;
+    fs.writeFileSync(path.join(tmpDir, "build.js"), original);
+
+    const result = patchBundlerConfig(tmpDir, "esbuild", detectStack(tmpDir).configFile);
+
+    expect(result).toEqual({ created: false, patched: false, file: "build.js" });
+    expect(fs.readFileSync(path.join(tmpDir, "build.js"), "utf-8")).toBe(original);
   });
 
   it("does nothing for next (unsupported) and none", () => {

@@ -8,7 +8,14 @@ import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
+import MagicString from "magic-string";
 import { findAiDir, scaffoldAiContext } from "./ai-context.js";
+import {
+  findConfigProperty,
+  findExportedConfig,
+  parseConfigFile,
+  unwrapConfig,
+} from "./config-object.js";
 
 interface PackageJson {
   name?: string;
@@ -161,7 +168,38 @@ async function select<T extends string>(
   return options[0].value;
 }
 
-function detectStack(cwd: string): DetectedStack {
+/**
+ * The config files each bundler looks for, in its own order: the first one
+ * that exists is the one it loads. esbuild has none.
+ */
+const CONFIG_FILES: Record<string, { names: string[]; extensions: string[] }> = {
+  next: { names: ["next.config"], extensions: ["js", "mjs", "ts", "mts"] },
+  vite: { names: ["vite.config"], extensions: ["js", "mjs", "ts", "cjs", "mts", "cts"] },
+  webpack: {
+    names: ["webpack.config", ".webpack/webpack.config", ".webpack/webpackfile"],
+    extensions: ["js", "mjs", "cjs", "ts", "cts", "mts"],
+  },
+  rollup: { names: ["rollup.config"], extensions: ["mjs", "cjs", "ts", "js"] },
+};
+
+function findBundlerConfig(cwd: string, bundler: string): string | undefined {
+  const { names, extensions } = CONFIG_FILES[bundler] ?? { names: [], extensions: [] };
+  return names
+    .flatMap((name) => extensions.map((extension) => `${name}.${extension}`))
+    .find((file) => fs.existsSync(path.join(cwd, file)));
+}
+
+/** Does a bundler config in `cwd` load the typesugar plugin? */
+export function bundlerConfigUsesTypesugar(cwd: string): boolean {
+  return Object.keys(CONFIG_FILES).some((bundler) => {
+    const file = findBundlerConfig(cwd, bundler);
+    if (file === undefined) return false;
+    const text = fs.readFileSync(path.join(cwd, file), "utf-8");
+    return importsTypesugarPlugin(parseConfigFile(file, text));
+  });
+}
+
+export function detectStack(cwd: string): DetectedStack {
   const pkgPath = path.join(cwd, "package.json");
   const pkg: PackageJson = fs.existsSync(pkgPath)
     ? JSON.parse(fs.readFileSync(pkgPath, "utf-8"))
@@ -174,46 +212,12 @@ function detectStack(cwd: string): DetectedStack {
     packageManager = "pnpm";
   } else if (fs.existsSync(path.join(cwd, "yarn.lock"))) {
     packageManager = "yarn";
-  } else if (fs.existsSync(path.join(cwd, "bun.lockb"))) {
+  } else if (["bun.lock", "bun.lockb"].some((file) => fs.existsSync(path.join(cwd, file)))) {
     packageManager = "bun";
   }
 
-  let bundler: DetectedStack["bundler"] = "none";
-  let configFile: string | undefined;
-
-  if (allDeps["next"]) {
-    bundler = "next";
-    if (fs.existsSync(path.join(cwd, "next.config.ts"))) {
-      configFile = "next.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "next.config.mjs"))) {
-      configFile = "next.config.mjs";
-    } else if (fs.existsSync(path.join(cwd, "next.config.js"))) {
-      configFile = "next.config.js";
-    }
-  } else if (allDeps["vite"]) {
-    bundler = "vite";
-    if (fs.existsSync(path.join(cwd, "vite.config.ts"))) {
-      configFile = "vite.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "vite.config.js"))) {
-      configFile = "vite.config.js";
-    }
-  } else if (allDeps["webpack"]) {
-    bundler = "webpack";
-    if (fs.existsSync(path.join(cwd, "webpack.config.ts"))) {
-      configFile = "webpack.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "webpack.config.js"))) {
-      configFile = "webpack.config.js";
-    }
-  } else if (allDeps["esbuild"]) {
-    bundler = "esbuild";
-  } else if (allDeps["rollup"]) {
-    bundler = "rollup";
-    if (fs.existsSync(path.join(cwd, "rollup.config.ts"))) {
-      configFile = "rollup.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "rollup.config.js"))) {
-      configFile = "rollup.config.js";
-    }
-  }
+  const bundlers = ["next", "vite", "webpack", "esbuild", "rollup"] as const;
+  const bundler = bundlers.find((name) => allDeps[name]) ?? "none";
 
   return {
     packageManager,
@@ -221,7 +225,7 @@ function detectStack(cwd: string): DetectedStack {
     hasTypeScript: "typescript" in allDeps,
     hasTsConfig: fs.existsSync(path.join(cwd, "tsconfig.json")),
     hasTsPatch: "ts-patch" in allDeps,
-    configFile,
+    configFile: findBundlerConfig(cwd, bundler),
   };
 }
 
@@ -451,15 +455,20 @@ export function patchBundlerConfig(
 
   if (!configFile) {
     const newFile = defaultFiles[bundler];
-    const fullPath = path.join(cwd, newFile);
-    fs.writeFileSync(fullPath, generators[bundler]());
-    return { created: true, patched: false, file: newFile };
+    try {
+      // `wx`: a file of that name is the user's, such as an esbuild project's build script.
+      fs.writeFileSync(path.join(cwd, newFile), generators[bundler](), { flag: "wx" });
+      return { created: true, patched: false, file: newFile };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      configFile = newFile;
+    }
   }
 
   const fullPath = path.join(cwd, configFile);
   const content = fs.readFileSync(fullPath, "utf-8");
 
-  if (content.includes("unplugin-typesugar")) {
+  if (importsTypesugarPlugin(parseConfigFile(configFile, content))) {
     return { created: false, patched: false, alreadyConfigured: true, file: configFile };
   }
 
@@ -469,7 +478,7 @@ export function patchBundlerConfig(
     return { created: false, patched: false, file: configFile };
   }
 
-  const patched = injectPluginIntoConfig(content, bundler);
+  const patched = injectPluginIntoConfig(content, bundler, configFile);
   if (patched === undefined) {
     return { created: false, patched: false, file: configFile };
   }
@@ -478,60 +487,127 @@ export function patchBundlerConfig(
   return { created: false, patched: true, file: configFile };
 }
 
+/** Does the config already load the plugin, from `unplugin-typesugar` or through `typesugar`? */
+function importsTypesugarPlugin(sourceFile: ts.SourceFile): boolean {
+  const isPlugin = (node: ts.Node | undefined): boolean =>
+    node !== undefined &&
+    ts.isStringLiteralLike(node) &&
+    /^(unplugin-)?typesugar\/(vite|webpack|esbuild|rollup)$/.test(node.text);
+  const visit = (node: ts.Node): boolean => {
+    if (ts.isImportDeclaration(node)) return isPlugin(node.moduleSpecifier);
+    if (ts.isCallExpression(node) && isPlugin(node.arguments[0])) return true;
+    return ts.forEachChild(node, visit) ?? false;
+  };
+  return visit(sourceFile);
+}
+
 /**
- * Textually inject the typesugar unplugin into an existing bundler config:
- * add the import/require after the last single-line import/require, and
- * insert `typesugar()` as the first element of the first `plugins: [...]`
- * array. Returns undefined when the config has no recognizable plugins
- * array — the caller then falls back to the "add it manually" hint, which
- * becomes the exception rather than the silent default.
+ * The object literal a bundler config evaluates to: exported as it is, from
+ * `defineConfig(...)`, from a function's only `return`, or through a `const`.
+ * Undefined for any other shape, such as an array of configs.
+ */
+function findBundlerConfigObject(
+  expression: ts.Expression,
+  sourceFile: ts.SourceFile
+): ts.ObjectLiteralExpression | undefined {
+  const expr = unwrapConfig(expression);
+  if (ts.isObjectLiteralExpression(expr)) return expr;
+  if (ts.isIdentifier(expr)) {
+    const initializer = sourceFile.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((stmt) => [...stmt.declarationList.declarations])
+      .find((d) => ts.isIdentifier(d.name) && d.name.text === expr.text)?.initializer;
+    // One step: a chain (or a cycle) of names is not worth following.
+    return initializer && !ts.isIdentifier(initializer)
+      ? findBundlerConfigObject(initializer, sourceFile)
+      : undefined;
+  }
+  if (ts.isArrowFunction(expr) && !ts.isBlock(expr.body)) {
+    return findBundlerConfigObject(expr.body, sourceFile);
+  }
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+    const returned: Array<ts.Expression | undefined> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node)) returned.push(node.expression);
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(expr.body, visit);
+    const [only] = returned;
+    const value = returned.length === 1 && only ? unwrapConfig(only) : undefined;
+    return value && ts.isObjectLiteralExpression(value) ? value : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Add the typesugar plugin to an existing bundler config: `typesugar()` as the
+ * first element of the config's own `plugins: [...]`, and its import (or
+ * `require`) after the last one. Undefined when the config has no such array;
+ * the caller then prints how to add it by hand.
  *
- * Deliberately textual, not AST-based: this runs inside a USER's project
- * against a config file we don't control, and the edit is two anchored
- * insertions into real, human-authored source — the same "patch one small
- * region, leave the rest byte-for-byte untouched" reasoning as
- * config-writer.ts (see CLAUDE.md). A parse-and-reprint would destroy the
- * user's comments and formatting.
+ * The syntax tree says where; the two insertions go into the text, which
+ * leaves the user's comments and formatting as they are.
  */
 export function injectPluginIntoConfig(
   content: string,
-  bundler: "vite" | "webpack" | "rollup"
+  bundler: "vite" | "webpack" | "rollup",
+  fileName = `${bundler}.config.ts`
 ): string | undefined {
-  const pluginsMatch = /\bplugins\s*:\s*\[/.exec(content);
-  if (!pluginsMatch) return undefined;
+  const sourceFile = parseConfigFile(fileName, content);
+  const exported = findExportedConfig(sourceFile);
+  const config = exported && findBundlerConfigObject(exported.expression, sourceFile);
+  const plugins = config && findConfigProperty(config, "plugins");
+  if (!plugins || typeof plugins === "string") return undefined;
+  if (!ts.isArrayLiteralExpression(plugins.initializer)) return undefined;
 
-  // CJS configs (module.exports, no ESM imports) need a require; unplugin's
-  // CJS entry exposes the factory on `.default`.
-  const isCjs = /\bmodule\.exports\b/.test(content) && !/^\s*import\b/m.test(content);
-  const importLine = isCjs
+  const s = new MagicString(content);
+  const { elements } = plugins.initializer;
+  s.appendLeft(
+    plugins.initializer.getStart(sourceFile) + 1,
+    `typesugar()${elements.length > 0 ? ", " : ""}`
+  );
+
+  // unplugin's CommonJS entry has the factory on `.default`.
+  const imports = sourceFile.statements.filter(ts.isImportDeclaration);
+  const useRequire = exported.commonJs && imports.length === 0;
+  const importLine = useRequire
     ? `const typesugar = require("unplugin-typesugar/${bundler}").default;`
     : `import typesugar from "unplugin-typesugar/${bundler}";`;
-
-  // 1. Insert typesugar() as the first plugins element (no separator needed
-  //    before a closing bracket — trailing comma is valid otherwise).
-  const insertPos = pluginsMatch.index + pluginsMatch[0].length;
-  const separator = /^\s*\]/.test(content.slice(insertPos)) ? "" : ", ";
-  let result = content.slice(0, insertPos) + "typesugar()" + separator + content.slice(insertPos);
-
-  // 2. Insert the import after the last SINGLE-LINE import/require (a
-  //    multi-line import's opening line is not a safe anchor; if only those
-  //    exist, prepend at the very top, which is always safe).
-  const lines = result.split("\n");
-  const anchorRe = isCjs
-    ? /^\s*(?:const|let|var)\s+.*=\s*require\(.*\);?\s*$/
-    : /^\s*import\b.*(?:from\s*["'][^"']+["']|["'][^"']+["'])\s*;?\s*$/;
-  let lastAnchor = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (anchorRe.test(lines[i])) lastAnchor = i;
-  }
-  if (lastAnchor >= 0) {
-    lines.splice(lastAnchor + 1, 0, importLine);
+  const anchor = useRequire
+    ? sourceFile.statements.filter((stmt) => isPrologue(stmt) || isRequire(stmt)).at(-1)
+    : imports.at(-1);
+  if (anchor) {
+    const comments = ts.getTrailingCommentRanges(content, anchor.getEnd());
+    s.appendLeft(comments?.at(-1)?.end ?? anchor.getEnd(), `\n${importLine}`);
   } else {
-    lines.unshift(importLine);
+    // A `#!` line must stay first.
+    const start = ts.getShebang(content)?.length;
+    if (start === undefined) s.prepend(`${importLine}\n`);
+    else s.appendLeft(start, `\n${importLine}`);
   }
-  result = lines.join("\n");
+  return s.toString();
+}
 
-  return result;
+/** `"use strict";` */
+function isPrologue(stmt: ts.Statement): boolean {
+  return ts.isExpressionStatement(stmt) && ts.isStringLiteral(stmt.expression);
+}
+
+/** `const x = require("...")`, with or without a property read or call on the result. */
+function isRequire(stmt: ts.Statement): boolean {
+  const init = ts.isVariableStatement(stmt)
+    ? stmt.declarationList.declarations[0]?.initializer
+    : undefined;
+  let expr: ts.Expression | undefined = init;
+  while (expr) {
+    if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
+      return expr.expression.text === "require";
+    }
+    if (!ts.isCallExpression(expr) && !ts.isPropertyAccessExpression(expr)) return false;
+    expr = expr.expression;
+  }
+  return false;
 }
 
 export function createExampleFile(cwd: string): void {
@@ -597,7 +673,12 @@ console.log(\`JSON: \${JSON.stringify(user1.toJson())}\`);
   fs.writeFileSync(examplePath, content);
 }
 
-function getPackagesForPersona(
+/**
+ * `runtime` lists every package `createExampleFile`'s file imports: a strict
+ * package manager such as pnpm doesn't make a dependency's own dependencies
+ * importable.
+ */
+export function getPackagesForPersona(
   persona: Persona,
   bundler: DetectedStack["bundler"]
 ): { runtime: string[]; dev: string[] } {
@@ -613,13 +694,13 @@ function getPackagesForPersona(
 
     case "app-developer":
       return {
-        runtime: ["typesugar", "@typesugar/derive", "@typesugar/reflect"],
+        runtime: ["typesugar", "@typesugar/std"],
         dev,
       };
 
     case "extension-author":
       return {
-        runtime: ["typesugar", "@typesugar/core"],
+        runtime: ["typesugar", "@typesugar/std", "@typesugar/core"],
         dev: [...dev, "@typesugar/testing"],
       };
   }
@@ -750,8 +831,9 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
       execSync(installCmd, { cwd, stdio: "inherit" });
       success("Packages installed");
     } catch {
-      error("Package installation failed");
-      log(`\nRun manually: ${installCmd}`);
+      error("Package installation failed, so nothing was configured.");
+      log(`\nFix the error above and run typesugar init again. The command was:\n  ${installCmd}`);
+      process.exit(1);
     }
   }
 
