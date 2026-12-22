@@ -58,7 +58,9 @@ const IDLE = "Idle";
 const NAMES = { done: "Done" } as const;
 enum Start { State = "Idle" }
 class Names { static readonly IDLE = "Idle"; }
-const FROZEN = Object.freeze({ done: "Done" });
+const GROUPS = { end: { done: NAMES.done } } as const;
+const ANNOTATED: { start: "start" } = { start: "start" };
+const ALIAS = IDLE;
 
 export const plain = stateMachine\`${SM_DSL}\`;
 export const next = plain.create().transition("start");
@@ -75,10 +77,14 @@ export const fromConst = stateMachine\`
   @terminal \${NAMES.done}
   \${IDLE} --start--> \${NAMES.done}
 \`;
+export const fromAlias = stateMachine\`
+  @terminal Done
+  \${ALIAS} --start--> Done
+\`;
 export const fromEnum = stateMachine\`
   @initial \${Start.State}
-  @terminal \${FROZEN.done}
-  \${Names.IDLE} --start--> Done
+  @terminal \${GROUPS.end.done}
+  \${Names.IDLE} --\${ANNOTATED.start}--> Done
 \`;
 export const typed = stateMachine<"Idle" | "Running" | "Done", "start" | "stop">\`${SM_DSL}\`;
 export const narrowed = typed.create<"Idle", "start">().current;
@@ -109,6 +115,7 @@ ${dense.join("\n")}
     expect(out.fromConst.__verified).toBe(true);
     expect(out.fromConst.states).toEqual(["Idle", "Done"]);
     expect(out.fromConst.initial).toBe("Idle");
+    expect(out.fromAlias.__verified).toBe(true);
     expect(out.fromEnum.__verified).toBe(true);
   });
 
@@ -196,6 +203,42 @@ const viewed = () => {
 };
 export const viewedInitial = viewed().initial;
 
+type Boxed = { state: "Idle" } | { state: "Running" };
+const outer: { inner: Boxed } = { inner: { state: "Idle" } };
+const advanceInner = () => { outer.inner = { state: "Running" }; };
+outer.inner = { state: "Idle" };
+advanceInner();
+export const receiver = stateMachine\`
+  @initial \${outer.inner.state}
+  @terminal Done
+  Idle --start--> Running
+  Running --stop--> Done
+\`;
+
+current = "Idle";
+advance();
+const inferred = current;
+const holder = { state: current };
+export const copied = stateMachine\`
+  @initial \${inferred}
+  @terminal Done
+  Idle --start--> Running
+  Running --stop--> Done
+\`;
+export const held = stateMachine\`
+  @initial \${holder.state}
+  @terminal Done
+  Idle --start--> Running
+  Running --stop--> Done
+\`;
+
+const missing: { state: "Idle" } | undefined = [{ state: "Idle" as const }][1];
+export const optional = () => stateMachine\`
+  @initial \${missing?.state}
+  @terminal Done
+  Idle --start--> Done
+\`;
+
 export let loads = 0;
 const load = (): { readonly name: "Idle" } => { loads++; return { name: "Idle" }; };
 export const loaded = stateMachine\`
@@ -228,7 +271,7 @@ export const loaded = stateMachine\`
   });
 
   it("warns when an interpolation hides the machine, and keeps the type arguments", () => {
-    expect(all.match(/not verified at build time/g)).toHaveLength(5);
+    expect(all.match(/not verified at build time/g)).toHaveLength(9);
     expect(all).not.toMatch(/Type 'string' is not assignable/);
     expect(out.dynamic.states).toEqual(["Idle", "Done"]);
     expect(out.dynamicState).toBe("Idle");
@@ -238,6 +281,10 @@ export const loaded = stateMachine\`
     expect(out.reassigned.initial).toBe("Running");
     expect(out.mutated.initial).toBe("Running");
     expect(out.viewedInitial).toBe("Running");
+    expect(out.receiver.initial).toBe("Running");
+    expect(out.copied.initial).toBe("Running");
+    expect(out.held.initial).toBe("Running");
+    expect(out.optional().initial).toBe("undefined");
     expect([out.loaded.initial, out.loads]).toEqual(["Idle", 1]);
   });
 });

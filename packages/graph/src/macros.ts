@@ -185,47 +185,94 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
 
 /**
  * The text an interpolation adds to the template, when it is known at build
- * time: a literal, or a fixed name declared with a single string or number
- * literal type. The type at the use won't do: it can be narrowed by an
- * assignment that a function call has since undone.
+ * time: a literal, or a name declared with a single string or number literal
+ * type. The type at the use won't do: it can be narrowed by an assignment that
+ * a function call has since undone.
  */
 function staticValue(ctx: MacroContext, expr: ts.Expression): string | undefined {
   if (ts.isStringLiteralLike(expr) || ts.isNumericLiteral(expr)) return expr.text;
   // A synthetic node is outside the checker's contract.
   if (isSyntheticNode(expr)) return undefined;
-  const symbol = fixedSymbol(ctx.typeChecker, expr);
-  const type = symbol && ctx.typeChecker.getTypeOfSymbol(symbol);
+  const type = declaredType(ctx.typeChecker, expr, new Set());
   return type && (type.isStringLiteral() || type.isNumberLiteral())
     ? String(type.value)
     : undefined;
 }
 
 /**
- * The symbol `expr` names, when reading it has no effects and can only give one
- * object: a `const`, an enum, a class, a namespace, or a property reached
- * through those. A property that can be assigned still qualifies, because its
- * declared type limits what it can hold. Calls and getters don't.
+ * The declared type of the `const`, enum, class or namespace that `expr` names,
+ * or of a property reached through one. Undefined when `expr` is anything else,
+ * or when TypeScript inferred the type from an expression, because that type can
+ * be narrowed too. `seen` stops at a `const` defined in terms of itself.
  */
-function fixedSymbol(checker: ts.TypeChecker, expr: ts.Expression): ts.Symbol | undefined {
-  const isProperty = ts.isPropertyAccessExpression(expr);
-  if (!isProperty && !ts.isIdentifier(expr)) return undefined;
-  if (isProperty && !fixedSymbol(checker, expr.expression)) return undefined;
-  const named = checker.getSymbolAtLocation(expr);
+function declaredType(
+  checker: ts.TypeChecker,
+  expr: ts.Expression,
+  seen: Set<ts.Declaration>
+): ts.Type | undefined {
+  let named: ts.Symbol | undefined;
+  if (ts.isIdentifier(expr)) {
+    named = checker.getSymbolAtLocation(expr);
+  } else if (ts.isPropertyAccessExpression(expr) && !expr.questionDotToken) {
+    const receiver = declaredType(checker, expr.expression, seen);
+    named = receiver && checker.getPropertyOfType(receiver, expr.name.text);
+  }
   const symbol =
     named && named.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(named) : named;
   if (!symbol) return undefined;
-  if (symbol.flags & ts.SymbolFlags.Variable) {
-    const declaration = symbol.valueDeclaration;
-    const flags = declaration && ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped;
-    return flags === ts.NodeFlags.Const ? symbol : undefined;
-  }
-  const fixed =
+  const container =
     ts.SymbolFlags.Enum |
     ts.SymbolFlags.EnumMember |
     ts.SymbolFlags.Class |
-    ts.SymbolFlags.ValueModule |
-    (isProperty ? ts.SymbolFlags.Property : 0);
-  return symbol.flags & fixed ? symbol : undefined;
+    ts.SymbolFlags.ValueModule;
+  const declarations = symbol.declarations ?? [];
+  const isDeclared =
+    (symbol.flags & container) !== 0 ||
+    (declarations.length > 0 && declarations.every((d) => fixesType(checker, d, seen)));
+  return isDeclared ? checker.getTypeOfSymbol(symbol) : undefined;
+}
+
+/** Whether a `const` or property gets its type from an annotation or a literal. */
+function fixesType(
+  checker: ts.TypeChecker,
+  declaration: ts.Declaration,
+  seen: Set<ts.Declaration>
+): boolean {
+  if (seen.has(declaration)) return false;
+  seen.add(declaration);
+  if (ts.isPropertySignature(declaration)) return true;
+  if (ts.isPropertyAssignment(declaration)) {
+    return isLiteralValue(checker, declaration.initializer, seen);
+  }
+  if (ts.isVariableDeclaration(declaration)) {
+    const scope = ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped;
+    if (scope !== ts.NodeFlags.Const) return false;
+  } else if (!ts.isPropertyDeclaration(declaration)) {
+    return false;
+  }
+  const { type, initializer } = declaration;
+  // An ambient `const` has no initializer.
+  return !!type || !initializer || isLiteralValue(checker, initializer, seen);
+}
+
+/** Whether `expr` is a literal, an object literal, or a name declared as one. */
+function isLiteralValue(
+  checker: ts.TypeChecker,
+  expr: ts.Expression,
+  seen: Set<ts.Declaration>
+): boolean {
+  if (
+    ts.isParenthesizedExpression(expr) ||
+    ts.isSatisfiesExpression(expr) ||
+    (ts.isAssertionExpression(expr) && ts.isConstTypeReference(expr.type))
+  ) {
+    return isLiteralValue(checker, expr.expression, seen);
+  }
+  if (ts.isStringLiteralLike(expr) || ts.isNumericLiteral(expr)) return true;
+  if (ts.isObjectLiteralExpression(expr)) {
+    return !expr.properties.some((p) => ts.isSpreadAssignment(p));
+  }
+  return declaredType(checker, expr, seen) !== undefined;
 }
 
 /**
