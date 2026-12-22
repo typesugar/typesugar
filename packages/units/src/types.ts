@@ -423,23 +423,23 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
   }
 
   /**
-   * Convert to a different unit of the same dimensions, for display.
+   * The same quantity, displayed in a different unit of the same dimensions.
    *
-   * The result's `value` is the number of target units, not the SI value, so use
-   * it to print or read a number, not in further arithmetic. {@link in} returns
-   * the number directly.
+   * `value` stays the SI value, so the result works in further arithmetic. Use
+   * {@link in} to get the number of target units.
    *
    * @param targetConstructor - A unit constructor function (e.g., kilometers, miles)
-   * @returns A new Unit with the value expressed in the target unit
+   * @returns The same quantity, printed in the target unit
    *
    * @example
    * ```typescript
-   * meters(1000).to(kilometers) // → Unit(1, "km")
-   * hours(2).to(minutes)        // → Unit(120, "min")
+   * meters(1000).to(kilometers).toString() // → "1 km"
+   * meters(1000).to(kilometers).value      // → 1000, still meters
    * ```
    */
   to(targetConstructor: (v: number) => Unit<D>): Unit<D> {
-    return new Unit(this.in(targetConstructor), targetConstructor(1).symbol);
+    const { factor, offset } = scaleOf(targetConstructor);
+    return new Unit(this.value, targetConstructor(1).symbol, factor, offset);
   }
 
   /**

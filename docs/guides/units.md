@@ -93,7 +93,7 @@ console.log(f.value); // 0.3048 (stored as meters)
 ## Conversion
 
 `.in()` returns the number of another unit of the same dimension. `.to()` returns
-a quantity to print in that unit:
+the same quantity, printed in that unit:
 
 ```typescript
 import { kilometers, meters, feet, miles } from "@typesugar/units";
@@ -118,8 +118,8 @@ workday.to(minutes).toString(); // "480 min"
 // workday.in(meters);  // ✗ Compile error: can't convert time to length
 ```
 
-> **Warning**: Don't calculate with the result of `.to()`, or compare it. Its `.value` is the converted number, not the SI value that
-> `add`, `mul`, `equals`, `<` and the rest expect. Do the arithmetic first and convert last.
+`.to()` doesn't change `.value`, which is always in SI units, so its result works in further arithmetic:
+`meters(1000).to(kilometers).add(meters(1))` is `1.001 km`.
 
 Temperatures convert with their offset: `celsius(0).in(kelvin)` is `273.15`. `sub` on two temperatures gives a difference
 that prints without the offset, but `.in()` and `.to()` treat it as a temperature and apply the offset again.
