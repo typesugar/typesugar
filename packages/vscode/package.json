@@ -131,6 +131,7 @@
     "test:unit": "vitest run",
     "test:integration": "rm -rf out && tsc -p test/integration && vscode-test",
     "test:watch": "vitest",
+    "prepackage": "tsup",
     "package": "node scripts/package.mjs"
   },
   "devDependencies": {

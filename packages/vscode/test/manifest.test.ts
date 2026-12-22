@@ -15,6 +15,11 @@ describe("package.json contributions", () => {
     expect(pkg.activationEvents).toEqual(["onLanguage:typescript", "onLanguage:typescriptreact"]);
   });
 
+  // .github/workflows/release.yml runs these by name.
+  it("has the scripts the release runs", () => {
+    expect(Object.keys(pkg.scripts)).toEqual(expect.arrayContaining(["prepackage", "package"]));
+  });
+
   it("registers the tsserver plugin", () => {
     expect(pkg.contributes.typescriptServerPlugins).toEqual([
       { name: "@typesugar/ts-plugin", enableForWorkspaceTypeScriptVersions: true },
