@@ -117,11 +117,11 @@
   "scripts": {
     "build": "tsup",
     "build:watch": "tsup --watch",
-    "clean": "rm -rf dist",
+    "clean": "rm -rf dist out",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run",
-    "test:integration": "vscode-test",
+    "test:integration": "rm -rf out && tsc -p test/integration && vscode-test",
     "test:watch": "vitest",
     "package": "node scripts/package.mjs"
   },
