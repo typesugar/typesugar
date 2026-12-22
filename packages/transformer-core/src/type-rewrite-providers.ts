@@ -160,8 +160,9 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
 /**
  * The entry for an `@opaque` type in a `.d.ts`: methods are the exported
  * functions whose first parameter is the type, constructors the PascalCase
- * functions whose signature proves they return their argument as it is, constants
- * the PascalCase ones whose type allows one value (`None: Option<never>`). "Is the type" is symbol identity.
+ * functions whose signature proves they return their argument as it is, and
+ * constants the PascalCase ones whose type allows one value (`None:
+ * Option<never>`). "Is the type" is symbol identity.
  */
 function deriveDtsOpaqueRewrite(
   declaration: TypeRewriteDeclaration,
