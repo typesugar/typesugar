@@ -14,8 +14,10 @@
  * A type describes a value when it was made; a fact must hold where it is
  * used. So a parameter gives facts only when nothing between the two can break
  * them: its base is an immutable primitive, or the refined type says its values
- * are `@frozen` (then only facts about the value's own properties). A
- * `NonEmptyArray` gives none, because `xs.pop()` is legal on it.
+ * are `@frozen` (then only facts about the value's own properties, where those
+ * hold primitives). A `NonEmptyArray` gives none, because `xs.pop()` is legal
+ * on it. Nor does a parameter that can receive a value its type excludes with
+ * no cast (`./receivers.ts`).
  *
  * This module imports `typescript` and is therefore part of the
  * `@typesugar/contracts/macros` (build-time) entry — never the `.` runtime entry.
@@ -24,9 +26,10 @@
 import * as ts from "typescript";
 import { isSyntheticNode, refinedBrandOf, type MacroContext } from "@typesugar/core";
 import type { TypeFact } from "./type-facts.js";
+import { checksFunctionParameters, mayReceiveWiderValue } from "./receivers.js";
 import {
   canBeNullish,
-  isField,
+  fixedPropertyType,
   isImmutablePrimitive,
   isRedeclared,
   namesAssignedIn,
@@ -34,6 +37,7 @@ import {
 import {
   resolveRefinement,
   refinementFacts,
+  markPropertyReported,
   takeUnreportedProblems,
   type RefinementUse,
 } from "./refinement-index.js";
@@ -71,7 +75,7 @@ export function extractParameterRefinements(
   // A later parameter's default can assign this one before the body starts:
   // `(x: Positive, y = (x = -5 as Positive))`.
   const assigned = namesAssignedIn(fn.parameters);
-  if (!assigned) return out;
+  if (!assigned || !checksFunctionParameters(ctx.program.getCompilerOptions())) return out;
 
   for (const param of fn.parameters) {
     // Destructuring patterns and rest parameters have no single name the
@@ -90,6 +94,8 @@ export function extractParameterRefinements(
     // undefined with no cast; and `var x` in the body is this same variable.
     if (canBeNullish(ctx.typeChecker, type) || isRedeclared(ctx.typeChecker, param)) continue;
 
+    if (mayReceiveWiderValue(ctx.typeChecker, param)) continue;
+
     const use = resolveRefinement(ctx.program, type, param.type);
     if (!use) continue;
     for (const problem of takeUnreportedProblems(ctx.program, use.refinement)) {
@@ -97,6 +103,18 @@ export function extractParameterRefinements(
     }
     const immutable = isImmutablePrimitive(type);
     if (!immutable && !use.refinement.frozen) continue;
+    const fixedProperty = (name: string): ts.Type | undefined => {
+      const held = fixedPropertyType(ctx.program, type, name, param);
+      if (!held && markPropertyReported(ctx.program, use.refinement, name)) {
+        ctx.reportWarning(
+          param,
+          `Refined type ${use.refinement.name}: @frozen: '${name}' can change in a frozen value ` +
+            `(it holds an object, or reads state outside the value's own properties), so a ` +
+            `predicate that reads it gives no facts`
+        );
+      }
+      return held;
+    };
     out.push({
       parameter: param,
       name: paramName,
@@ -105,7 +123,8 @@ export function extractParameterRefinements(
         // The function as written: `fn` may be rebuilt by another macro, but
         // its parameters keep their place in the original.
         scope: scopeOf(param),
-        isFixedProperty: immutable ? undefined : (name) => isField(type, name),
+        type,
+        fixedProperty: immutable ? undefined : fixedProperty,
       }),
     });
   }

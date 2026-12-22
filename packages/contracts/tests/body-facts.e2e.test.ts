@@ -15,11 +15,37 @@ const HEADER = `import "@typesugar/contracts/syntax";
 import { old, requires, ensures } from "@typesugar/contracts";
 import { comptime } from "@typesugar/macros";
 import { pure, unsafeRefine, Vec } from "@typesugar/type-system";
-import type { Positive, Finite, NonNegative } from "@typesugar/type-system";
+import type { Positive, Finite, NonNegative, Refined } from "@typesugar/type-system";
 interface Box { n: number }
 declare function next(): number;
 declare function reset(b: Box): boolean;
 `;
+
+class MeddlingMap extends Map<string, number> {
+  constructor(private readonly box: { n: number }) {
+    super();
+  }
+  override get(): undefined {
+    this.box.n = -1;
+  }
+  override has(): boolean {
+    this.box.n = -1;
+    return true;
+  }
+}
+class MeddlingArray extends Array<number> {
+  constructor(private readonly box: { n: number }) {
+    super();
+  }
+  override includes(): boolean {
+    this.box.n = -1;
+    return true;
+  }
+  override [Symbol.iterator](): ReturnType<number[][typeof Symbol.iterator]> {
+    this.box.n = -1;
+    return super[Symbol.iterator]();
+  }
+}
 
 /** Every check in these is proven: function text by the name of the case. */
 const REMOVED: Record<string, string> = {
@@ -215,6 +241,57 @@ const KEPT: Record<string, [fn: string, breaks?: readonly unknown[]]> = {
   ],
   "a using that disposes": [
     `(b: Box): number { if (b.n > 0) { { using held = disposing(b); } assert: { b.n > 0; } } return 1; }`,
+    [{ n: 1 }],
+  ],
+  "a using in the head of a for": [
+    `(b: Box): Box { ensures: { result.n > 0; } for (using held = disposing(b); ; ) { if (b.n > 0) return b; throw new Error("no"); } }`,
+    [{ n: 1 }],
+  ],
+  "a using in the head of a for, after it": [
+    `(b: Box): number { if (b.n > 0) { for (using held = disposing(b); ; ) break; assert: { b.n > 0; } } return 1; }`,
+    [{ n: 1 }],
+  ],
+  "a using in the head of a for...of": [
+    `(b: Box): number { ensures: { b.n > 0; } for (using held of [disposing(b)]) { if (b.n > 0) return 1; } throw new Error("no"); }`,
+    [{ n: 1 }],
+  ],
+  "a using in the head of a for...of a tuple, after it": [
+    `(b: Box): number { if (b.n > 0) { for (using held of [disposing(b)] as const) {} assert: { b.n > 0; } } return 1; }`,
+    [{ n: 1 }],
+  ],
+  "a using in an earlier clause of a switch": [
+    `(b: Box, k: number): number { ensures: { b.n > 0; } switch (k) { case 1: using held = disposing(b); case 2: if (b.n > 0) return 1; } throw new Error("no"); }`,
+    [{ n: 1 }, 1],
+  ],
+  // --- methods a subclass has its own of ------------------------------------------------
+  "a method of a Map": [
+    `(m: Map<string, number>, b: Box): number { if (b.n > 0) { m.get("a"); assert: { b.n > 0; } } return 1; }`,
+    MEDDLING((b) => new MeddlingMap(b)),
+  ],
+  "a method of an array": [
+    `(xs: number[], b: Box): number { if (b.n > 0) { xs.includes(1); assert: { b.n > 0; } } return 1; }`,
+    MEDDLING((b) => new MeddlingArray(b)),
+  ],
+  "a method in the value returned": [
+    `(m: Map<string, number>, b: Box): boolean { ensures: { b.n > 0; } if (b.n > 0) return m.has("a"); throw new Error("no"); }`,
+    MEDDLING((b) => new MeddlingMap(b)),
+  ],
+  "iterating an array": [
+    `(xs: number[], b: Box): number { if (b.n > 0) { for (const x of xs) {} assert: { b.n > 0; } } return 1; }`,
+    MEDDLING((b) => new MeddlingArray(b)),
+  ],
+  "destructuring an array": [
+    `(xs: number[], b: Box): number { if (b.n > 0) { const [x] = xs; assert: { b.n > 0; } } return 1; }`,
+    MEDDLING((b) => new MeddlingArray(b)),
+  ],
+  "a function with a built-in's type": [
+    `(test: typeof isNaN, b: Box): number { if (b.n > 0) { test(1); assert: { b.n > 0; } } return 1; }`,
+    MEDDLING((b) => () => (b.n = -1) > 0),
+  ],
+  // --- properties that freezing does not fix ----------------------------------------------
+  "the size of a frozen Map": [
+    `(m: FullMap): number { if (m.size > 0) { empty(m); assert: { m.size > 0; } } return 1; }`,
+    [Object.freeze(new Map([["a", 1]]))],
   ],
   // --- scopes and operators ---------------------------------------------------------------
   "a precondition about an outer variable of the same name": [
@@ -242,6 +319,11 @@ function VALUE_OF(): readonly unknown[] {
   const box = { n: 1 };
   return [box, { valueOf: () => (box.n = -1) }];
 }
+/** An object whose methods change a box, and the box. */
+function MEDDLING(make: (b: { n: number }) => unknown): readonly unknown[] {
+  const box = { n: 1 };
+  return [make(box), box];
+}
 
 const SUPPORT = `
 import { FAR } from "./far.js";
@@ -262,7 +344,13 @@ class Trap {
   get spring(): number { this.box.n = -1; return 1; }
   get count(): number { return ++this.calls; }
 }
-declare function disposing(b: Box): Disposable;
+function disposing(b: Box): Disposable { return { [Symbol.dispose]() { b.n = -1; } }; }
+/**
+ * @refinement $.size > 0
+ * @frozen
+ */
+type FullMap = Refined<Map<string, number>, "FullMap">;
+function empty(m: Map<string, number>): void { m.clear(); }
 `;
 
 /** `===` is `Eq<Level>`'s here, which finds all levels equal. */

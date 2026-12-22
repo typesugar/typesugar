@@ -56,9 +56,10 @@
  *        one side is known finite (`Infinity - Infinity` is NaN);
  *      - the mirror-image upper-bound versions.
  *
- * Variables are assumed to hold numbers (the facts come from refined NUMBER
- * types); a var-to-var comparison of two strings is lexicographic, which the
- * engine does not model.
+ * Variables are taken for numbers unless a fact says otherwise
+ * (`TypeFact.valueTypes`). A bigint is ordered like a number, but its sums do
+ * not round, so rule 4 leaves it out. Atoms about any other value are not used:
+ * strings compare as text.
  *
  * A property test (`tests/prover-soundness.test.ts`) fuzzes random facts and
  * goals and asserts no proven goal is falsified by a satisfying assignment.
@@ -301,6 +302,8 @@ interface FactBase {
   constraints: Constraint[];
   /** Variables appearing in a used comparison atom (hence not NaN). */
   mentioned: Set<string>;
+  /** Variables that do not hold numbers. */
+  notNumbers: Set<string>;
   /** Variables known finite (`Number.isFinite(v)`, `Number.isInteger(v)`, ...). */
   finite: Set<string>;
   /** Numeric literals appearing in used atoms — candidate bounds. */
@@ -316,6 +319,7 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
   const base: FactBase = {
     constraints: [],
     mentioned: new Set(),
+    notNumbers: new Set(),
     finite: new Set(),
     constants: new Set([0]),
     usedFacts: [],
@@ -332,6 +336,15 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
       if (t.kind === "num" && Number.isFinite(t.value)) base.constants.add(t.value);
     }
   };
+  const unordered = new Set<string>();
+  for (const fact of facts) {
+    for (const [path, type] of Object.entries(fact.valueTypes ?? {})) {
+      if (type !== "number") base.notNumbers.add(path);
+      if (type === "other") unordered.add(path);
+    }
+  }
+  const isUnordered = (atom: Atom): boolean =>
+    [...termVars(atom.left), ...termVars(atom.right)].some((v) => unordered.has(v));
   for (const fact of facts) {
     const e = parsePredicate(fact.predicate);
     if (!e) continue;
@@ -339,6 +352,7 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
     for (const part of conjuncts(e)) {
       base.conjunctKeys.set(exprKey(part), fact);
       const atom = toAtom(part);
+      if (atom && isUnordered(atom)) continue;
       if (atom) {
         use(atom, fact);
         for (const v of [...termVars(atom.left), ...termVars(atom.right)]) {
@@ -350,7 +364,7 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
       }
       const opposed = opposite(part);
       const oppositeAtom = opposed && toAtom(opposed);
-      if (oppositeAtom) negated.push({ atom: oppositeAtom, fact });
+      if (oppositeAtom && !isUnordered(oppositeAtom)) negated.push({ atom: oppositeAtom, fact });
       if (part.kind === "call" && part.args.length === 1) {
         const callee = variablePath(part.callee);
         const arg = variablePath(part.args[0]);
@@ -523,7 +537,8 @@ function toSumGoal(e: Expr): SumGoal | undefined {
 
 function proveSum(base: FactBase, g: SumGoal): string | undefined {
   for (const s of [g.a, g.b]) {
-    if (s.term.kind === "var" && !base.mentioned.has(s.term.name)) return undefined;
+    if (s.term.kind !== "var") continue;
+    if (!base.mentioned.has(s.term.name) || base.notNumbers.has(s.term.name)) return undefined;
   }
   if (g.op === ">" || g.op === ">=") return proveSumLower(base, g.a, g.b, g.op === ">", g.k);
   // a + b < k  ⟺  (-a) + (-b) > -k   (round-to-nearest is sign-symmetric)

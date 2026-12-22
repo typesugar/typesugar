@@ -36,7 +36,7 @@ import { extractParameterRefinements } from "./extract.js";
 import { proveWithTrust, trustOf, type ProofResult } from "./index.js";
 import type { TypeFact } from "./type-facts.js";
 import { Terms, type Place, type Term } from "./terms.js";
-import { isArrayOrString, unwrap } from "./values.js";
+import { isPrimitive, unwrap } from "./values.js";
 import { FunctionVariables } from "./variables.js";
 
 /** Something known at a point, and what would end it. */
@@ -222,7 +222,8 @@ export class BodyFacts {
           term.expr,
           truth ? text : `!(${text})`,
           term.readsObject,
-          trusts
+          trusts,
+          term.valueTypes
         ),
         variables: term.variables,
         untilEffect: term.untilEffect,
@@ -303,6 +304,7 @@ export class BodyFacts {
       readsObject: false,
       untilEffect: false,
       mayBeMissing: false,
+      valueTypes: {},
     };
   }
 
@@ -313,9 +315,7 @@ export class BodyFacts {
   private statements(statements: readonly ts.Statement[], before: State, isLast: boolean): State {
     let state = before;
     // `using x` disposes of `x` when the block ends, however it ends.
-    const disposes = statements.some(
-      (s) => ts.isVariableStatement(s) && isUsing(s.declarationList)
-    );
+    const disposes = statements.some(declaresUsing);
     for (const statement of statements) {
       state = this.statement(statement, state, isLast && !disposes);
     }
@@ -372,17 +372,21 @@ export class BodyFacts {
       if (s.catchClause) this.statement(s.catchClause.block, base, throughFinally);
       if (s.finallyBlock) this.statement(s.finallyBlock, base, isLast);
     } else if (ts.isSwitchStatement(s)) {
-      for (const clause of s.caseBlock.clauses) this.statements(clause.statements, base, isLast);
+      // The clauses share a scope: `using x` in one is disposed of after any later one.
+      const disposes = s.caseBlock.clauses.some((c) => c.statements.some(declaresUsing));
+      for (const clause of s.caseBlock.clauses) {
+        this.statements(clause.statements, base, isLast && !disposes);
+      }
     } else if (ts.isWhileStatement(s)) {
       this.statement(s.statement, this.assume(base, s.expression, true), isLast);
     } else if (ts.isForStatement(s)) {
       const start = s.condition ? this.assume(base, s.condition, true) : base;
-      this.statement(s.statement, start, isLast);
+      this.statement(s.statement, start, isLast && !disposesOf(s.initializer));
     } else if (ts.isForOfStatement(s)) {
       // Returning closes the iterator, which runs its code.
       const type = this.checker.getTypeAtLocation(s.expression);
-      const closes = s.awaitModifier !== undefined || !isArrayOrString(this.checker, type);
-      this.statement(s.statement, base, isLast && !closes);
+      const closes = s.awaitModifier !== undefined || !isPrimitive(type);
+      this.statement(s.statement, base, isLast && !closes && !disposesOf(s.initializer));
     } else {
       this.statement(s.statement, base, isLast);
     }
@@ -430,6 +434,13 @@ function operatorsMayDispatch(ctx: MacroContext): boolean {
   );
 }
 
+const declaresUsing = (s: ts.Statement): boolean =>
+  ts.isVariableStatement(s) && isUsing(s.declarationList);
+
+/** Does a loop with `initializer` dispose of a resource when it is left? */
+const disposesOf = (initializer: ts.ForInitializer | undefined): boolean =>
+  initializer !== undefined && ts.isVariableDeclarationList(initializer) && isUsing(initializer);
+
 const EFFECT: Changes = { variables: new Set(), effect: true, mayReturn: false };
 
 const and = (left: Expr, right: Expr): Expr => ({ kind: "binary", op: "&&", left, right });
@@ -440,11 +451,13 @@ function bodyFact(
   expr: Expr,
   shown: string,
   readsObject: boolean,
-  trusts: readonly TrustedFact[]
+  trusts: readonly TrustedFact[],
+  valueTypes: Term["valueTypes"] = {}
 ): TypeFact {
   return {
     variable,
     predicate: exprKey(expr),
+    valueTypes,
     source: "body",
     trusts: [
       { source: "body", predicate: shown },

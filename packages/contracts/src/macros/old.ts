@@ -29,6 +29,7 @@ import {
   declaredExportOf,
   defineExpressionMacro,
   globalRegistry,
+  isSyntheticNode,
   MacroContext,
 } from "@typesugar/core";
 
@@ -48,15 +49,22 @@ export interface OldCapture {
 /**
  * Scan an expression tree for old() calls and collect captures.
  * Returns the expression with old(expr) replaced by variable references,
- * and the list of captures that need to be hoisted.
+ * and the list of captures that need to be hoisted. `result` is the name the
+ * postcondition gives the returned value.
+ *
+ * The argument runs once, when the function is entered. An `old()` that cannot
+ * is reported: one that reads what exists only later, or one that could throw
+ * at entry although the condition guards it (`x === null || old(x.n) > 0`).
  */
 export function extractOldCaptures(
   ctx: MacroContext,
-  expression: ts.Expression
+  expression: ts.Expression,
+  result?: string
 ): { rewritten: ts.Expression; captures: OldCapture[] } {
   const captures: OldCapture[] = [];
 
-  function visit(node: ts.Node): ts.Node {
+  /** `guarded`: only evaluated for some values, behind `&&`, `||`, `??` or `?:`. */
+  function visit(node: ts.Node, guarded: boolean): ts.Node {
     if (ts.isCallExpression(node) && isOld(ctx, node.expression)) {
       if (node.arguments.length !== 1) {
         ctx.reportError(node, "old() expects exactly one argument");
@@ -64,6 +72,23 @@ export function extractOldCaptures(
       }
 
       const arg = node.arguments[0];
+      const late = findLateName(ctx, arg, expression, result);
+      if (late) {
+        ctx.reportError(
+          node,
+          `old() is evaluated when the function is entered, and \`${late}\` does not exist yet. ` +
+            `Take the old value of the whole array or object instead: old(xs.slice())[i].`
+        );
+        return arg;
+      }
+      if (guarded && reliesOnGuard(ctx, arg)) {
+        ctx.reportError(
+          node,
+          `old() is evaluated when the function is entered, whatever the condition around it says, ` +
+            `so it can throw here. Move the test inside it: old(x === null ? null : x.n).`
+        );
+        return arg;
+      }
       const varName = ctx.generateUniqueName("old");
       const sourceText = arg.getText?.() ?? "expr";
 
@@ -76,11 +101,107 @@ export function extractOldCaptures(
       return varName;
     }
 
-    return ts.visitEachChild(node, visit, ctx.transformContext);
+    return ts.visitEachChild(
+      node,
+      (child) => visit(child, guarded || isGuarded(node, child)),
+      ctx.transformContext
+    );
   }
 
-  const rewritten = ts.visitNode(expression, visit) as ts.Expression;
+  const rewritten = ts.visitNode(expression, (node) => visit(node, false)) as ts.Expression;
   return { rewritten, captures };
+}
+
+/** Does `parent` evaluate its operand `child` only for some values? */
+function isGuarded(parent: ts.Node, child: ts.Node): boolean {
+  if (ts.isConditionalExpression(parent)) return child !== parent.condition;
+  return (
+    ts.isBinaryExpression(parent) &&
+    child === parent.right &&
+    [
+      ts.SyntaxKind.AmpersandAmpersandToken,
+      ts.SyntaxKind.BarBarToken,
+      ts.SyntaxKind.QuestionQuestionToken,
+    ].includes(parent.operatorToken.kind)
+  );
+}
+
+/** A name in `argument` for something the condition declares, or for the result. */
+function findLateName(
+  ctx: MacroContext,
+  argument: ts.Expression,
+  condition: ts.Expression,
+  result: string | undefined
+): string | undefined {
+  const within = (node: ts.Node, outer: ts.Node) => {
+    for (let n: ts.Node = node; n; n = n.parent) if (n === outer) return true;
+    return false;
+  };
+  const visit = (node: ts.Node): string | undefined => {
+    if (ts.isIdentifier(node) && !isSyntheticNode(node) && !isPropertyName(node)) {
+      const symbol = ts.isShorthandPropertyAssignment(node.parent)
+        ? ctx.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
+        : ctx.typeChecker.getSymbolAtLocation(node);
+      const declarations = (symbol?.declarations ?? []).filter((d) => !within(d, argument));
+      if (declarations.some((d) => within(d, condition))) return node.text;
+      if (node.text === result && declarations.length === (symbol?.declarations ?? []).length) {
+        return node.text;
+      }
+    }
+    return ts.forEachChild(node, visit);
+  };
+  return visit(argument);
+}
+
+/** `p` in `o.p` or `{ p: 1 }`: not a variable. */
+function isPropertyName(node: ts.Identifier): boolean {
+  const { parent } = node;
+  return (
+    (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+    (ts.isPropertyAssignment(parent) && parent.name === node)
+  );
+}
+
+/**
+ * Does `argument` rely on a test outside it: does it use a value as a type the
+ * test narrowed it to (`x` as not null in `x === null || old(x.n) > 0`)? One
+ * that makes its own test (`old(x?.n)`) doesn't. An `any` may be anything, so
+ * reading a property of it does.
+ */
+function reliesOnGuard(ctx: MacroContext, argument: ts.Expression): boolean {
+  const checker = ctx.typeChecker;
+  const isNarrowed = (node: ts.Expression): boolean => {
+    if (isSyntheticNode(node)) return true;
+    const now = checker.getTypeAtLocation(node);
+    if (now.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+    const symbol = checker.getSymbolAtLocation(node);
+    const declaration = symbol?.valueDeclaration;
+    if (!symbol || !declaration) return false;
+    let declared = checker.getTypeOfSymbolAtLocation(symbol, declaration);
+    // A default value replaces `undefined`.
+    if (ts.isParameter(declaration) && declaration.initializer) {
+      declared = checker.getNonNullableType(declared);
+    }
+    const left = now.isUnion() ? now.types : [now];
+    return (declared.isUnion() ? declared.types : [declared]).some(
+      (t) => !(t.flags & ts.TypeFlags.Literal) && !left.includes(t) && declared !== now
+    );
+  };
+  /** Is `node` read from, called, or passed on, so that its type matters? */
+  const isUsed = (node: ts.Expression): boolean => {
+    const { parent } = node;
+    if (node === argument || !ts.isExpression(parent)) return false;
+    if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) {
+      return parent.expression === node && !parent.questionDotToken;
+    }
+    return ts.isCallExpression(parent) ? !parent.questionDotToken : ts.isSpreadElement(parent);
+  };
+  const visit = (node: ts.Node): boolean => {
+    if (ts.isTypeNode(node)) return false;
+    if (ts.isExpression(node) && isUsed(node) && isNarrowed(node)) return true;
+    return ts.forEachChild(node, (child) => !isGuarded(node, child) && visit(child)) ?? false;
+  };
+  return visit(argument);
 }
 
 /** Is `callee` this package's `old`, under whatever name the file imports it? */

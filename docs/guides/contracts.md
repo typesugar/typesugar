@@ -90,16 +90,22 @@ requires: {
 ```
 
 A condition may read, compute and compare. These are errors anywhere in it, functions passed to a
-call included: assignment, `++`/`--`, `delete`, `new`, `await`, `yield`, tagged templates, looping over
-or spreading an iterator, and a call to anything but:
+call included:
 
-- a function or method marked `@pure`: the decorator from
-  [`@typesugar/type-system`](/guides/type-system#effect-system-annotations), or the JSDoc tag;
-- a built-in that only computes a result: `Math` (not `random`), `Number.isFinite` and its siblings,
-  `Array.isArray`, `Object.keys`, the readers of arrays, strings, `Map` and `Set` (`includes`,
-  `every`, `slice`, `startsWith`, `has`, ...), and `.test` on a regular expression literal without
-  the `g` or `y` flag;
-- `old(...)` and `comptime(...)`.
+- assignment, `++`/`--` and `delete`, except of a variable a callback in the condition declares, or of
+  an object it creates;
+- `new`, except of a built-in value (`new Set(xs)`, `new Date(ms)`; not `new Date()`, which reads the clock);
+- `await`, `yield`, `using` and tagged templates;
+- using up an iterator: looping over it, spreading it, destructuring it, or passing it to `Array.from`;
+- a call to anything but:
+  - a function or method marked `@pure`: the decorator from
+    [`@typesugar/type-system`](/guides/type-system#effect-system-annotations), or the JSDoc tag. For a
+    method of a union, every member's must be marked;
+  - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
+    dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
+    its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, and `.test` on a regular expression without
+    the `g` or `y` flag, written in place or held in a `const`;
+  - `old(...)` and `comptime(...)`.
 
 ```typescript
 /** @pure */
@@ -108,13 +114,26 @@ function isSorted(xs: readonly number[]): boolean {
 }
 ```
 
-`@pure` is your promise. The macro reports a write to anything but the function's own variables and a call
-to a function marked `@effect(...)`; a call to a function marked neither way is allowed, so it is up to
-you that the function has no effects.
+`@pure` is your promise. The macro reports a write to anything but the function's own variables and the
+objects it creates, and a call to a function marked `@effect(...)`; a call to a function marked neither way
+is allowed, so it is up to you that the function has no effects.
 
-Reading a property that runs a getter is a warning, unless the getter is marked `@pure`.
-Operators and template literals can call an object's `valueOf` or `toString`; those are not checked.
-An extension method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
+Reading a property that runs a getter is a warning, unless the getter is marked `@pure`. An extension
+method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
+
+#### Effects that are not found
+
+These run code that the check does not look at. If that code has an effect, the program behaves
+differently once the check is proven or stripped:
+
+- a `valueOf`, `toString` or `toJSON` method, called by an operator, a template literal, `String(x)`,
+  `join` or `JSON.stringify`;
+- getters read by `Object.values(o)`, `Object.entries(o)`, `JSON.stringify(o)` or `{ ...o }`;
+- a subclass's method that overrides a `@pure` one;
+- the test of a refinement you define, run by its `is()`;
+- inside a `@pure` function, a built-in that changes its argument (`xs.sort()`, `it.next()`) or an unmarked
+  function;
+- a function held in a variable or property whose type is that of a `@pure` function.
 
 ## Preconditions (requires)
 
@@ -199,6 +218,18 @@ function increment(counter: { value: number }): void {
     counter.value === old(counter.value) + 1;
   }
   counter.value++;
+}
+```
+
+The argument runs once, when the function is entered, whatever the condition around it says. Two uses
+that can't work are errors:
+
+```typescript
+ensures: {
+  xs.every((x, i) => x >= old(xs[i])); // ✗ i does not exist at entry
+  xs.every((x, i) => x >= old(xs.slice())[i]); // ✓
+  node === null || node.n > old(node.n); // ✗ throws at entry when node is null
+  node === null || node.n > old(node?.n ?? 0); // ✓
 }
 ```
 
@@ -342,8 +373,9 @@ literals (plus negation and two-term sums/differences, with IEEE floating-point�
 rules), treats facts from refined parameter types as holding at function
 entry, and takes none from a parameter whose value can change after it was
 refined (an array or object, unless its type is
-[`@frozen`](/guides/contracts-refined#values-that-can-change)) or that can be
-`undefined`, or that another parameter's default value assigns. Anything else falls back to a runtime check.
+[`@frozen`](/guides/contracts-refined#values-that-can-change)) or that
+[can receive a value its type excludes](/guides/contracts-refined#parameters-that-give-no-facts),
+`undefined` included, or that another parameter's default value assigns. Anything else falls back to a runtime check.
 
 ### Facts from the function body
 
@@ -437,20 +469,35 @@ take(Positive.refine(JSON.parse(text).level)); // ✓ checked
 take(unsafeRefine<Positive>(5)); // ✓ not checked, and in the report
 ```
 
-The same goes for a type that holds a refined one: an array, tuple, promise or record of it, or an object with
-a property of it, one level deep. The report lists every `unsafeRefine`, every `Vec.from<T, N>(array)`
+The same goes for a type that holds a refined one: an array, tuple, set, iterable, promise or record of it, or an
+object with a property of it, one level deep. A cast is accepted when the value's own type already says that
+the part is refined: `(shape as Circle).radius`, or `p as Positive` from `Positive | undefined`. Writing through a cast
+(`(p as number) = -5`) is an error too.
+
+The report lists every `unsafeRefine`, every `Vec.from<T, N>(array)`
 (which takes the length on trust), and every refinement you define.
 
 These routes are not found, so a value that came through one can break a proven condition:
 
-- a cast to a type parameter with no refined bound (`x as T`), or a type guard of your own that returns
-  `true` for the wrong values;
-- a refinement whose test is weaker than its `@refinement`, a wrong `@widens`, or two refinements that share
-  one brand string;
-- a refined value more than one level deep in what is cast or is `any`, or inside a `Map` or `Set`;
-- a value that is missing where its type says it is there: `list[7]`, `x!`, a variable read before it is
-  assigned;
-- a function whose type returns `any` passed where one returning a refined type is expected;
+- **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, and so
+  does passing `positives` to a function that takes `number[]` and writes to it. A property is the same:
+  `const n: { p: number } = o; n.p = -5`.
+- **A generic function that returns what it is asked for.** `function parse<T>(s: string): T { return JSON.parse(s) }` makes `parse<Positive>("-5")` a `Positive`. So does a cast to a type parameter with no refined
+  bound (`x as T`), or to a conditional type.
+- **A function given values its parameter type excludes**: one passed where its argument is `any`
+  (`anys.map(take)`, `promise.then(take)`, `const g: (x: any) => number = take`), or a method reached through an
+  interface that declares a wider parameter, unless its class says `implements`.
+- **A function whose type is wrong about its result**: one that returns `any` passed where one returning a
+  refined type is expected, an overload whose implementation returns `number`, or a type guard of your own that
+  returns `true` for the wrong values.
+- **`Object.assign(o, { level: -5 })`**, and spreading a `Partial<Config>` whose property is `undefined`.
+- **A refinement that says too much**: a test weaker than its `@refinement`, a wrong `@widens`, or two
+  refinements that share one brand string.
+- **A length read from a tuple that has grown**: `Vec.tuple(...t)` after `t.push(3)`, or `Vec.from(t)` through a
+  `readonly` alias.
+- **A refined value deeper than one level** in what is cast or is `any`, such as the values of a `Map`.
+- **A value that is missing** where its type says it is there: `list[7]`, `x!`, a variable read before it is
+  assigned.
 - `// @ts-ignore`, `// @ts-expect-error`, a file with `"use no typesugar"`, a wrong declaration file, and
   JavaScript.
 
@@ -591,7 +638,8 @@ conjuncts of the forms below are used, anything else is ignored):
 - Two-term sums/differences against a literal: `x >= a ∧ y >= b → x + y >= a + b`
   (with the bound sum computed in floating point), `x > y → x - y > 0`, and
   `x >= y → x - y >= 0` only when one side is known finite
-  (`Infinity - Infinity` is `NaN`)
+  (`Infinity - Infinity` is `NaN`). Sums of numbers only: a `bigint` sum does not
+  round. For facts you pass by hand, `valueTypes: { x: "bigint" }` says so
 - A goal variable must appear in some usable fact (otherwise it could be
   `NaN`, for which even `x <= x` is false)
 

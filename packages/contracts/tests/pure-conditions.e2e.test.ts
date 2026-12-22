@@ -15,12 +15,15 @@ const HEADER = `import "@typesugar/contracts/syntax";
 import { old, requires as req, ensures as ens, invariant } from "@typesugar/contracts";
 import { comptime } from "@typesugar/macros";
 import { pure, unsafeRefine, type Positive, type Port, Positive as Pos } from "@typesugar/type-system";
-import { tagged, untagged, isEven, hidden, Box, box, state } from "./lib.js";
+import {
+  tagged, untagged, isEven, hidden, memoized, Box, box, state, WORD, WORDS, Even, Clean, Dirty,
+} from "./lib.js";
 `;
 
 /** Everything a condition below may refer to. */
 const PARAMS =
-  "x: number, xs: number[], s: string, o: { n: number }, it: Iterator<number> & Iterable<number>, any: any";
+  "x: number, xs: number[], s: string, o: { n: number }, it: Iterator<number> & Iterable<number>, any: any, " +
+  "d: Date, m: Map<string, number>, set: Set<number>, big: bigint, either: Clean | Dirty, cmp: Clean['ok'] | Dirty['ok']";
 
 const LIB = `import { pure } from "@typesugar/type-system";
 import { pure as clean } from "@typesugar/type-system";
@@ -49,6 +52,17 @@ export class Box {
   @pure get depth(): number { return this.n; }
 }
 export const box = new Box(1);
+export class Clean {
+  /** @pure */
+  ok(): boolean { return true; }
+}
+export class Dirty { ok(): boolean { return ++state.n > 0; } }
+const memo = <A, B>(f: (a: A) => B) => f;
+/** @pure */
+export const memoized = memo((n: number) => n > 0);
+export const WORD = /^\\w+$/i;
+export const WORDS = /\\w+/g;
+export class Even { static [Symbol.hasInstance](n: unknown): boolean { return ++state.n > 0; } }
 `;
 
 const REJECTED: Record<string, [condition: string, message: RegExp]> = {
@@ -58,7 +72,9 @@ const REJECTED: Record<string, [condition: string, message: RegExp]> = {
   increment: ["x++ > 0", /assigns to x/],
   decrement: ["--o.n > 0", /assigns to o\.n/],
   delete: ["delete any.n", /deletes any\.n/],
-  new: ["new Set(xs).size === 1", /runs a constructor/],
+  "new, of a class of the user's": ["new Box(1).n === 1", /runs a constructor/],
+  "new Date(), which reads the clock": ["new Date() > d", /runs a constructor/],
+  "new Set of an iterator": ["new Set(it).size === 1", /runs a constructor/],
   "tagged template": ["any`a`", /template tag any/],
   "dynamic import": ["!!import('./lib.js')", /calls import/],
   "a mutating method": ["xs.pop() !== undefined", /calls xs\.pop/],
@@ -84,6 +100,30 @@ const REJECTED: Record<string, [condition: string, message: RegExp]> = {
     "xs.every((n) => { for (const i of it) if (i === n) return false; return true; })",
     /iterates it/,
   ],
+  "one member of a union is not @pure": ["either.ok()", /calls either\.ok/],
+  "a function that may be one of two": ["cmp()", /calls cmp/],
+  "a choice of two functions": ["(x > 0 ? tagged : untagged)(x)", /calls \(x > 0/],
+  "destructuring an iterator parameter": ["[it].every(([first]) => first === 1)", /may use it up/],
+  "destructuring an iterator": [
+    "xs.every((n) => { const [first] = it; return first === n; })",
+    /iterates it/,
+  ],
+  "assigning from an iterator": [
+    "xs.every((n) => { let first = 0; [first] = it; return first === n; })",
+    /iterates it/,
+  ],
+  "Array.from of an iterator": ["Array.from(it).length > 0", /calls Array\.from/],
+  "a named regular expression with a position": ["WORDS.test(s)", /calls WORDS\.test/],
+  "replace with a shared position": ["s.replace(WORDS, '') === s", /calls s\.replace/],
+  "its own instanceof": ["o instanceof (Even as any as typeof Even)", /Symbol\.hasInstance/],
+  using: [
+    "xs.every((n) => { using r = any as Disposable; return n > 0; })",
+    /disposes of a resource/,
+  ],
+  "a callback that writes outside itself": [
+    "xs.every((n) => { let c = 0; c++; o.n = c; return true; })",
+    /assigns to o\.n/,
+  ],
   "an effect inside old()": ["old(xs.pop()) !== 1", /calls xs\.pop/],
 };
 
@@ -106,6 +146,22 @@ const ACCEPTED: Record<string, string> = {
   "comptime, whatever it does":
     "x < comptime(() => { let n = 0; for (let i = 0; i < 4; i++) n += i; return n; })",
   "a local loop variable is not needed": "xs.filter((n) => n > 0).length === xs.length",
+  "a callback's own variables":
+    "xs.every((n) => { let c = 0; const seen: boolean[] = []; for (let j = 0; j < 3; j++) { c += n; seen[j] = true; } return c > 0; })",
+  "a tagged const that holds a call's result": "memoized(x)",
+  "building a collection":
+    "new Set(xs).size === xs.length && new Map(Object.entries(o)).has('n') && new Date(x) < d",
+  "copies and iterators made here":
+    "Array.from(m).length > 0 && [...m.keys()].length > 0 && [...xs.entries()].every(([i, n]) => i < n) && Array.from({ length: 2 }, (_, i) => i).includes(1)",
+  dates: "d.getTime() > 0 && d.toISOString() !== '' && Date.UTC(x) > 0",
+  "more string readers":
+    "s.match(/a/g) !== null && s.search('a') >= 0 && s.replace(/ /g, '') === s && s.localeCompare('a') < 0 && s.toLocaleLowerCase() === s && [...s.matchAll(/a/g)].length > 0",
+  "a named regular expression":
+    "WORD.test(s) && s.replace(WORD, '') === '' && WORD.exec(s) !== null",
+  "more numbers": "Number.parseFloat(s) > 0 && Number.parseInt(s, 10) > 0 && big.toString() !== ''",
+  objects:
+    "JSON.stringify(o) !== '' && o.hasOwnProperty('n') && Object.getOwnPropertyNames(o).length > 0 && Object.fromEntries(m) !== null && Object.getPrototypeOf(o) !== null",
+  "an ordinary instanceof": "d instanceof Date && box instanceof Box",
 };
 
 const slug = (name: string) => name.replace(/[^a-z]+/gi, "-");
@@ -139,8 +195,43 @@ export function listed(xs: number[]): number[] {
 export function implicit(s: string): string { ensures: { result.trim() === result; result.startsWith("a"); } return s; }
 export async function later(s: string): Promise<string> { ensures: (r) => { r.trim() === r; } return s; }
 export function boxed(b: Box): Box { ensures: (r) => { r.isFull(); r.level > 0; } return b; }
-@invariant((self) => self.items.includes(1) && self.ok())
+export function trimmed(xs: string[]): string[] {
+  ensures: (r) => { r.every((s) => s.trim() === s); r.filter((s) => s !== "").every((s) => s.trim() === s); r.map((s) => s.trim()).includes("a"); }
+  return xs;
+}
+interface Named { readonly names: string[]; readonly boxes: Box[] }
+export function nested(x: Named): Named {
+  ensures: { result.names.every((s) => s.startsWith("a")); result.boxes.every(({ n }, i) => result.boxes[i].isFull() && n > 0); result.boxes.every((b) => { const c = b; return c.isFull(); }); }
+  return x;
+}
+export function pairs(x: Map<string, number>): Map<string, number> { ensures: { [...result].every(([k, v]) => k.trim() === k && v.toFixed(0) !== ""); } return x; }
+export function dated(x: Date): Date { ensures: { result.getTime() > 0; } return x; }
+@invariant((self) => self.items.includes(1) && self.ok() && self.items.every((n) => n.toFixed(0) !== ""))
 export class Holds { items = [1]; @pure ok(): boolean { return true; } }
+`,
+  // \`result\` is what the function returns, whatever else has the name.
+  "result-shadows.ts": `${HEADER}
+const result = new Map<number, number>();
+class Counts { n = 0; get(_: number): number { return ++this.n; } }
+export function f(): Counts { ensures: { result.get(1) > 0; } return new Counts(); }
+export const size = result.size;
+`,
+  "old-early.ts": `${HEADER}
+type N = { n: number };
+export function guarded(x: N | null): void { ensures: { x === null || old(x.n) >= 0; } }
+export function chosen(x?: N): void { ensures: { x ? old(x.n) >= 0 : true; } }
+export function late(xs: number[]): void { ensures: { xs.every((v, i) => v === old(xs[i])); } }
+export function returned(x: N): N { ensures: { result.n > old(result.n); } return x; }
+`,
+  "old-fine.ts": `${HEADER}
+type N = { n: number };
+@pure
+function positive(n: number): boolean { return n > 0; }
+export function guarded(x: N, done: boolean): void { ensures: { done || x.n === old(x.n) + 1; } if (!done) x.n++; }
+export function moved(x: N | null): void { ensures: { x === null || x.n === old(x === null ? null : x.n); } }
+export function called(xs: number[], flag: boolean, by = 1): void { ensures: { flag || old(positive(xs.length + by)) || xs.length > 0; flag || old(String(flag)) === "false"; } }
+export function each(xs: number[]): void { ensures: { xs.every((v, i) => v === old(xs.slice())[i]); } }
+export function own(xs: number[]): void { ensures: { old(xs.map((v) => v + 1)).length === xs.length; } }
 `,
   "invariant-impure-method.ts": `${HEADER}
 @invariant((self) => self.n >= 0)
@@ -151,13 +242,20 @@ export function popped(xs: number[]): number[] { ensures: (r) => { r.pop() === 1
 export function callback(xs: number[]): number[] { ensures: (r) => { r.every(untagged); } return xs; }
 export function grows(b: Box): Box { ensures: (r) => { r.grow(); } return b; }
 export function shadowed(xs: any[]): number[] { ensures: (r) => { xs.every((r) => r.trim()); } return xs; }
+export function inner(b: Box[]): Box[] { ensures: { result.every((b) => b.grow()); } return b; }
 export function unknown(xs: any): any { ensures: (r) => { r.includes(1); } return xs; }
 export function used(xs: Set<number>): IterableIterator<number> { ensures: (r) => { [...r].length > 0; } return xs.values(); }
 @invariant((self) => self.items.pop() === 1)
 export class Pops { items = [1]; }
 `,
+  "tagged-let.ts": `${HEADER}
+/** @pure */
+let check = (n: number): boolean => n > 0;
+check = untagged;
+export function f(x: number): number { requires: { check(x); } return x; }
+`,
   "getter.ts": `${HEADER}
-export function f(b: Box): number { requires: { b.size > 0; } return b.n; }
+export function f(b: Box): number { requires: { b.size > 0; [b].every(({ size }) => size > 0); } return b.n; }
 `,
   // contracts-3: a condition, a default or an earlier call changes the value.
   "impure-first.ts": `${HEADER}
@@ -273,14 +371,19 @@ describe("the value a postcondition or an invariant is about", () => {
     expect(errors[0]).toMatch(/@pure function 'bump' writes to this\.n/);
   });
 
+  it("is the returned value, not a variable of that name in the file", () => {
+    expect(project.transform("result-shadows.ts").errors.join()).toMatch(/calls result\.get/);
+  });
+
   it("is checked like any other", () => {
     const { errors } = project.transform("result-impure.ts");
     const impure = errors.filter((e) => /must be pure/.test(e));
-    expect(impure).toHaveLength(7);
+    expect(impure).toHaveLength(8);
     for (const what of [
       "calls r.pop",
       "passes untagged",
       "calls r.grow",
+      "calls b.grow",
       "calls r.trim",
       "calls r.includes",
       "iterates r",
@@ -291,11 +394,41 @@ describe("the value a postcondition or an invariant is about", () => {
   });
 });
 
+describe("a @pure tag on a let", () => {
+  it("is an error, and does not make a call of it pure", () => {
+    const { errors } = project.transform("tagged-let.ts");
+    expect(errors.filter((e) => /only be applied to .*const variables/.test(e))).toHaveLength(1);
+    expect(errors.filter((e) => /calls check, which is not declared @pure/.test(e))).toHaveLength(
+      1
+    );
+  });
+});
+
+describe("old() runs at entry", () => {
+  it("so one that reads a later value, or relies on a guard, is an error", () => {
+    const { errors } = project.transform("old-early.ts");
+    expect(errors).toHaveLength(4);
+    expect(errors.filter((e) => /it can throw here/.test(e))).toHaveLength(2);
+    expect(errors.filter((e) => /`i` does not exist yet/.test(e))).toHaveLength(1);
+    expect(errors.filter((e) => /`result` does not exist yet/.test(e))).toHaveLength(1);
+  });
+
+  it("and one that can run there is not", () => {
+    expect(project.transform("old-fine.ts").errors).toEqual([]);
+    const m = project.load("old-fine.ts");
+    expect(() => m.guarded({ n: 1 }, false)).not.toThrow();
+    expect(() => m.moved(null)).not.toThrow();
+    expect(() => m.each([1, 2])).not.toThrow();
+    expect(() => m.own([1])).not.toThrow();
+  });
+});
+
 describe("a getter", () => {
   it("not marked @pure is a warning", () => {
     const { errors, warnings } = project.transform("getter.ts");
     expect(errors).toEqual([]);
     expect(warnings.filter((w) => /reads b\.size, a getter/.test(w))).toHaveLength(1);
+    expect(warnings.filter((w) => /reads size, a getter/.test(w))).toHaveLength(1);
   });
 
   it("gives no facts about a @frozen value", () => {

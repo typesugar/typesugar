@@ -5,7 +5,11 @@
 
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import * as contracts from "@typesugar/contracts";
-import { contractsReportFor, type ContractConditionRecord } from "@typesugar/core";
+import {
+  contractsReportFor,
+  recordContractCondition,
+  type ContractConditionRecord,
+} from "@typesugar/core";
 import { ContractProject } from "./helpers/contract-project.js";
 
 const HEADER = `import "@typesugar/contracts/syntax";
@@ -41,6 +45,21 @@ export const Even = refinement<number, "Even">((n) => n % 2 === 0, "Even");
 export const port = unsafeRefine<Port>(80);
 export const three = Vec.from<number, 3>([1, 2, 3]);
 export const checked = Vec.from([1, 2, 3], 3);
+`,
+  "direct.ts": `export * as TS from "@typesugar/type-system";
+export { unsafeRefine as trust } from "@typesugar/type-system";
+`,
+  "by-other-ways.ts": `${HEADER}
+import * as Direct from "@typesugar/type-system";
+import { TS, trust } from "./direct.js";
+export const renamed = trust<Port>(1);
+export const reexported = TS.unsafeRefine<Port>(2);
+export const quoted = Direct["unsafeRefine"]<Port>(3);
+const { unsafeRefine: pulled } = Direct;
+export const taken = pulled<Port>(4);
+export const loaded = async () => (await import("@typesugar/type-system")).unsafeRefine<Port>(5);
+const own = { unsafeRefine: (n: number) => n };
+export const unrelated = own.unsafeRefine(6);
 `,
 });
 
@@ -144,7 +163,43 @@ describe("every condition is recorded once", () => {
   });
 });
 
+describe("conditions that share a place", () => {
+  it("are recorded one by one: a generated one is placed at its owner", () => {
+    const { program } = project;
+    const file = program.getSourceFiles().find((f) => f.fileName.endsWith("direct.ts"))!;
+    const record = (condition: string, outcome: "removed" | "kept") =>
+      recordContractCondition(program, {
+        ...{ file, start: 0, length: 1, kind: "requires", owner: "f", trusts: [] },
+        condition,
+        outcome,
+      });
+    record("x > 0", "removed");
+    record("y > 0", "kept");
+    record("y > 0", "kept"); // the same file, transformed again
+    const found = contractsReportFor(program).conditions.filter((c) => c.file === file);
+    expect(found.map((c) => [c.condition, c.outcome])).toEqual([
+      ["x > 0", "removed"],
+      ["y > 0", "kept"],
+    ]);
+  });
+});
+
 describe("the places a refined value is made unchecked", () => {
+  it("are found by what is called, however the file reaches it", () => {
+    expect(project.transform("by-other-ways.ts").errors).toEqual([]);
+    const { uncheckedRoutes } = contractsReportFor(project.program);
+    const lines = uncheckedRoutes
+      .filter((r) => r.file.fileName.endsWith("by-other-ways.ts"))
+      .map((r) => r.file.text.slice(r.start, r.start + r.length));
+    expect(lines).toEqual([
+      "trust",
+      "TS.unsafeRefine",
+      'Direct["unsafeRefine"]',
+      "unsafeRefine: pulled",
+      expect.stringContaining("import("),
+    ]);
+  });
+
   it("are recorded, with the refined type", () => {
     expect(project.transform("routes.ts").errors).toEqual([]);
     const { uncheckedRoutes } = contractsReportFor(project.program);

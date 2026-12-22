@@ -15,11 +15,12 @@ import {
   type ExpressionMacro,
   type MacroContext,
 } from "@typesugar/core";
-import { callsBuiltin } from "../parser/purity.js";
+import { callsBuiltin, isLibSymbol } from "./builtin-calls.js";
 import { exprKey, type BinaryOp, type Expr } from "./expr.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
 import { resolveRefinement } from "./refinement-index.js";
-import { isField } from "./stability.js";
+import { fixedPropertyType, isField } from "./stability.js";
+import type { ValueType } from "./type-facts.js";
 import { kindOf, unwrap, type Kind } from "./values.js";
 import { variableOf, type FunctionVariables } from "./variables.js";
 
@@ -36,6 +37,8 @@ export interface Term {
   readonly untilEffect: boolean;
   /** May it be undefined whatever its type says (an element past the end)? */
   readonly mayBeMissing: boolean;
+  /** The paths in it that do not hold numbers, for the rules that need them to. */
+  readonly valueTypes: Readonly<Record<string, ValueType>>;
 }
 
 /** Where a condition is read. */
@@ -183,7 +186,26 @@ export class Terms {
       readsObject: parts.some((p) => p.readsObject),
       untilEffect: parts.some((p) => p.untilEffect),
       mayBeMissing: false,
+      valueTypes: Object.assign({}, ...parts.map((p) => p.valueTypes)),
     };
+  }
+
+  /** What `term`, a variable or a property, holds, for the prover's rules. */
+  private withValueType(term: Term): Term {
+    if (term.kind === "number") return term;
+    return { ...term, valueTypes: { ...term.valueTypes, [exprKey(term.expr)]: "other" } };
+  }
+
+  /** Is `node` read from the return value? The checker takes its name for another variable. */
+  private isOfResult(node: ts.Expression, place: Place): boolean {
+    const from = unwrap(node);
+    if (ts.isIdentifier(from)) return from.text === place.result?.name;
+    return (
+      (ts.isPropertyAccessExpression(from) ||
+        ts.isElementAccessExpression(from) ||
+        ts.isCallExpression(from)) &&
+      this.isOfResult(from.expression, place)
+    );
   }
 
   private literal(node: ts.Expression): Expr | undefined {
@@ -222,15 +244,11 @@ export class Terms {
     // A `let` holding an object: its facts would be about the object's state.
     if (lasting === "local" && term.kind === "other") return undefined;
     this.noteConstant(variable, declaration, term.kind);
-    return { ...term, variables: new Set([variable]) };
+    return this.withValueType({ ...term, variables: new Set([variable]) });
   }
 
   private isGlobal(symbol: ts.Symbol): boolean {
-    const declarations = symbol.declarations ?? [];
-    return (
-      declarations.length > 0 &&
-      declarations.every((d) => this.ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()))
-    );
+    return isLibSymbol(this.ctx.program, symbol);
   }
 
   private readProperty(node: ts.PropertyAccessExpression, place: Place): Term | undefined {
@@ -248,23 +266,25 @@ export class Terms {
     const property = this.checker.getPropertyOfType(type, name);
     if (!property || !isField(type, name)) return undefined;
     // Asked where it is read, the type is as narrow as it gets; a property of
-    // `result`, which the checker calls `any`, only has the declared one.
-    const here = this.checker.getTypeAtLocation(node);
-    const of =
-      here.flags & ts.TypeFlags.Any ? this.checker.getTypeOfSymbolAtLocation(property, node) : here;
-    // `@frozen` values (a `Vec`) are frozen, so their own properties stay.
-    const frozen = resolveRefinement(this.ctx.program, type)?.refinement.frozen === true;
-    return {
+    // `result` only has the declared one.
+    const of = this.isOfResult(node, place)
+      ? this.checker.getTypeOfSymbolAtLocation(property, node)
+      : this.checker.getTypeAtLocation(node);
+    // A `@frozen` value (a `Vec`) is frozen, which fixes some of its properties.
+    const isFixed =
+      resolveRefinement(this.ctx.program, type)?.refinement.frozen === true &&
+      fixedPropertyType(this.ctx.program, type, name, node) !== undefined;
+    return this.withValueType({
       ...this.term(expr, of, [object]),
       readsObject: true,
-      untilEffect: object.untilEffect || !frozen,
+      untilEffect: object.untilEffect || !isFixed,
       mayBeMissing: true,
-    };
+    });
   }
 
   /** `xs[i]`, under a name of its own: the prover has no elements. */
   private readElement(node: ts.ElementAccessExpression, place: Place): Term | undefined {
-    if (ts.isOptionalChain(node)) return undefined;
+    if (ts.isOptionalChain(node) || this.isOfResult(node, place)) return undefined;
     const object = this.read(node.expression, place);
     const index = this.read(node.argumentExpression, place);
     if (!object || !index || (index.kind !== "number" && index.kind !== "string")) return undefined;
@@ -281,12 +301,12 @@ export class Terms {
     const path = `${exprKey(object.expr)}[${exprKey(index.expr)}]`;
     let name = this.elements.get(path);
     if (name === undefined) this.elements.set(path, (name = this.unused("element")));
-    return {
+    return this.withValueType({
       ...this.term({ kind: "id", name }, here, [object, index]),
       readsObject: true,
       untilEffect: !isString || object.untilEffect || index.untilEffect,
       mayBeMissing: true,
-    };
+    });
   }
 
   private readUnary(node: ts.PrefixUnaryExpression, place: Place): Term | undefined {
@@ -351,7 +371,7 @@ export class Terms {
 
   /** A built-in a condition may call, of primitives: the same arguments give the same result. */
   private readCall(node: ts.CallExpression, place: Place): Term | undefined {
-    if (ts.isOptionalChain(node) || !callsBuiltin(this.ctx.program, node)) return undefined;
+    if (this.isOfResult(node, place) || !callsBuiltin(this.ctx.program, node)) return undefined;
     const callee = unwrap(node.expression);
     const args: Term[] = [];
     for (const argument of node.arguments) {

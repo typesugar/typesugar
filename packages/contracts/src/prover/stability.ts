@@ -8,16 +8,20 @@
 
 import * as ts from "typescript";
 import { assignmentTargets, isSyntheticNode } from "@typesugar/core";
+import type { ValueType } from "./type-facts.js";
 
 const PRIMITIVE =
   ts.TypeFlags.NumberLike |
   ts.TypeFlags.StringLike |
   ts.TypeFlags.BigIntLike |
-  ts.TypeFlags.BooleanLike;
+  ts.TypeFlags.BooleanLike |
+  ts.TypeFlags.Undefined |
+  ts.TypeFlags.Null;
 
 /** Is every value of `type` a primitive, so that nothing can change it in place? */
 export function isImmutablePrimitive(type: ts.Type): boolean {
   if (type.flags & PRIMITIVE) return true;
+  if (type.isUnion()) return type.types.every(isImmutablePrimitive);
   // Refined<number, B> = number & { [brand] }: primitive if a member is.
   if (type.isIntersection()) return type.types.some((t) => (t.flags & PRIMITIVE) !== 0);
   return false;
@@ -68,4 +72,50 @@ export function namesAssignedIn(roots: Iterable<ts.Node>): ReadonlySet<string> |
 export function isField(type: ts.Type, name: string): boolean {
   const declarations = type.getProperty(name)?.declarations;
   return declarations !== undefined && !declarations.some(ts.isGetAccessorDeclaration);
+}
+
+/**
+ * The type of property `name` of a frozen value of `type`, if freezing the
+ * value fixes it; undefined if it can still change:
+ *
+ * - it holds an object (`r.start.setTime(0)` on a frozen `{ start: Date }`);
+ * - it is a getter, or a standard class's property (`Map`'s `size`), which
+ *   reads state that freezing does not touch. An array's or a string's own
+ *   `length` is the exception.
+ */
+export function fixedPropertyType(
+  program: ts.Program,
+  type: ts.Type,
+  name: string,
+  location: ts.Node
+): ts.Type | undefined {
+  const checker = program.getTypeChecker();
+  const property = checker.getPropertyOfType(type, name);
+  if (!property) return undefined;
+  const isStored =
+    isField(type, name) &&
+    ((name === "length" && hasStoredLength(checker, type)) ||
+      !property.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile())));
+  const held = checker.getTypeOfSymbolAtLocation(property, location);
+  return isStored && isImmutablePrimitive(held) ? held : undefined;
+}
+
+/** Is `type` an array, a tuple or a string? */
+function hasStoredLength(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.some((t) => hasStoredLength(checker, t));
+  return (
+    (type.flags & ts.TypeFlags.StringLike) !== 0 ||
+    checker.isArrayType(type) ||
+    checker.isTupleType(type)
+  );
+}
+
+/** What the prover's order and sum rules may take a value of `type` for. */
+export function valueTypeOf(type: ts.Type): ValueType {
+  const all = (flags: ts.TypeFlags, t: ts.Type = type): boolean =>
+    (t.flags & flags) !== 0 ||
+    (t.isUnion() && t.types.every((member) => all(flags, member))) ||
+    (t.isIntersection() && t.types.some((member) => all(flags, member)));
+  if (all(ts.TypeFlags.NumberLike)) return "number";
+  return all(ts.TypeFlags.BigIntLike) ? "bigint" : "other";
 }

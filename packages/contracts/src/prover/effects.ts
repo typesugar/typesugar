@@ -7,8 +7,10 @@
  * list: literals; reading a name, a property or an element, unless it runs a
  * getter; operators whose operands are primitives, or that never convert them
  * (`===`, `!`, `&&`, `typeof`); assigning a local variable; array and object
- * literals without a spread; creating a function; iterating an array or a
- * string; and the built-ins a contract condition may call, without a callback.
+ * literals without a spread; creating a function; iterating a string; and the
+ * built-ins a condition may call, on a primitive or a global object and with
+ * primitive arguments. A method of any other object is not on the list, nor is
+ * iterating an array: a subclass may have its own.
  */
 
 import * as ts from "typescript";
@@ -19,7 +21,7 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import type { ContractLabelKind } from "../parser/contract-block.js";
-import { callsBuiltin } from "../parser/purity.js";
+import { callsBuiltin } from "./builtin-calls.js";
 import { isArrayOrString, isPrimitive, kindOf, unwrap } from "./values.js";
 import { variableOf } from "./variables.js";
 
@@ -34,8 +36,6 @@ export interface Changes {
 
 /** Macros that expand to an expression and never return: contracts' own, type-system's, comptime. */
 const EXPRESSION_ONLY = new Set(["@typesugar/contracts", "@typesugar/type-system"]);
-/** Array readers that convert elements to strings, or ask them how to be joined. */
-const CONVERTS_ELEMENTS = new Set(["concat", "flat", "join"]);
 
 export class Effects {
   private readonly checker: ts.TypeChecker;
@@ -100,9 +100,9 @@ export class Effects {
     if (ts.isTemplateSpan(n)) return !this.isPrimitive(n.expression);
     if (ts.isComputedPropertyName(n)) return !this.isPrimitive(n.expression);
     if (ts.isForOfStatement(n)) {
-      return n.awaitModifier !== undefined || !this.isArrayOrString(n.expression);
+      return n.awaitModifier !== undefined || !this.isPrimitive(n.expression);
     }
-    if (ts.isArrayBindingPattern(n)) return !this.isArrayOrString(n);
+    if (ts.isArrayBindingPattern(n)) return true; // iterates
     if (ts.isObjectBindingPattern(n)) return n.elements.some((e) => this.bindsByCode(n, e));
     if (ts.isVariableDeclarationList(n)) return isUsing(n);
     return (
@@ -126,10 +126,6 @@ export class Effects {
 
   private isPrimitive(node: ts.Expression): boolean {
     return isPrimitive(this.checker.getTypeAtLocation(node));
-  }
-
-  private isArrayOrString(node: ts.Node): boolean {
-    return isArrayOrString(this.checker, this.checker.getTypeAtLocation(node));
   }
 
   /** Could this operator call `valueOf`, `toString`, a proxy's trap or `Symbol.hasInstance`? */
@@ -199,18 +195,11 @@ export class Effects {
     return this.runsGetter(this.checker.getPropertyOfType(type, name.text));
   }
 
-  /** A listed built-in with only primitive arguments, so with no callback and nothing to convert. */
   private isHarmlessCall(call: ts.CallExpression): boolean {
-    if (!callsBuiltin(this.ctx.program, call)) return false;
-    const callee = unwrap(call.expression);
-    if (
-      ts.isPropertyAccessExpression(callee) &&
-      CONVERTS_ELEMENTS.has(callee.name.text) &&
-      !this.isPrimitive(callee.expression)
-    ) {
-      return false;
-    }
-    return call.arguments.every((a) => !ts.isSpreadElement(a) && this.isPrimitive(a));
+    return (
+      callsBuiltin(this.ctx.program, call) &&
+      call.arguments.every((a) => !ts.isSpreadElement(a) && this.isPrimitive(a))
+    );
   }
 
   private runsAtBuild(call: ts.CallExpression): boolean {

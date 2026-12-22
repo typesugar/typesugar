@@ -2,8 +2,8 @@
  * Proving changes no behaviour (PEP-069 Wave 3).
  *
  * Random small functions, full of branches, loops, `try`/`finally`, labelled
- * breaks, closures that assign, shadowed names, writes through aliases and
- * early exits, with `assert:` blocks and postconditions about whatever is in
+ * breaks, closures that assign, shadowed names, writes through aliases, `using`
+ * wherever it may stand, built-ins a subclass overrides and early exits, with `assert:` blocks and postconditions about whatever is in
  * scope. Each is compiled with proving on and with it off, run on every
  * combination of the inputs, and must give the same result or the same error,
  * and leave its arguments in the same state. A check removed that could fail
@@ -66,12 +66,18 @@ class Generator {
     if (kind < 0.75) return `!(${this.atom()})`;
     if (kind < 0.88) return `${this.atom()} && ${this.atom()}`;
     if (kind < 0.94) return `${this.atom()} || ${this.atom()}`;
-    return this.pick([`${this.atom()} && spoil(b)`, `${this.atom()} && (x = -x) !== 9`]);
+    return this.pick([
+      `${this.atom()} && spoil(b)`,
+      `${this.atom()} && sly.has(1)`,
+      `${this.atom()} && (x = -x) !== 9`,
+    ]);
   }
 
   /** What a condition says, or something it may imply. */
   private assertion(known: readonly string[]): string {
-    const pure = known.filter((c) => !c.includes("spoil") && !c.includes("(x ="));
+    const pure = known.filter(
+      (c) => !c.includes("spoil") && !c.includes("sly") && !c.includes("(x =")
+    );
     const plain = pure.length > 0 && this.random() < 0.7 ? this.pick(pure) : this.atom();
     const weaker =
       this.random() < 0.5 ? plain.replace(/ > /, " >= ").replace(/ < /, " <= ") : plain;
@@ -95,6 +101,7 @@ class Generator {
       `assignY();`,
       `[x] = [${this.value()}];`,
       `({ n: x } = b);`,
+      `sly.has(1);`,
     ]);
   }
 
@@ -135,6 +142,7 @@ class Generator {
     const inside = [...known, c, c.split(" && ")[0]];
     if (depth <= 0 || kind < 0.4) return this.change();
     const body = (loop = inLoop, facts = inside) => this.block(depth - 1, facts, loop);
+    if (this.random() < 0.15) return this.disposing(() => body(true, known));
     if (kind < 0.6)
       return `if (${c}) { ${body()} } else { ${body(inLoop, [...known, `!(${c})`])} }`;
     if (kind < 0.66) return `for (let i = 0; i < 2; i++) { ${body(true, known)} }`;
@@ -152,6 +160,18 @@ class Generator {
     return `{ let n = ${this.value()}; ${body(false, known)} }`;
   }
 
+  /** `using`, in each place it may stand. */
+  private disposing(body: () => string): string {
+    const i = `i${this.labels++}`;
+    return this.pick([
+      () => `do { using held = spoiling(b); ${body()} } while (false);`,
+      () => `{ let ${i} = 0; for (using held = spoiling(b); ${i} < 2; ${i}++) { ${body()} } }`,
+      () => `for (using held of [spoiling(b)]) { ${body()} }`,
+      () =>
+        `do { switch (k) { case 1: using held = spoiling(b); ${body()} default: ${body()} } } while (false);`,
+    ])();
+  }
+
   fn(name: string): string {
     const requires = this.random() < 0.4 ? this.atom().replace(/\bx\b(?!s)/g, "k") : undefined;
     const safe = (c: string) => !/\b[xy]\b/.test(c);
@@ -161,6 +181,7 @@ class Generator {
     return `export function ${name}(n: number, k: number, b: Box, c: Box, xs: number[]): number {
       ${known.length > 0 ? `requires: { ${requires}; }` : ""}
       ${this.random() < 0.6 ? `ensures: { ${post}; }` : ""}
+      const sly: Set<number> = new Sly(b);
       let x = ${this.pick(["n", "k", "1"])};
       let y = k;
       const assignY = () => { y = -1; };
@@ -174,14 +195,22 @@ const FUNCTIONS = 400;
 const generator = new Generator(mulberry32(0x5eed));
 const names = Array.from({ length: FUNCTIONS }, (_, i) => `f${i}`);
 const sources = names.map((name) => generator.fn(name));
-const project = new ContractProject({
-  "programs.ts": `import "@typesugar/contracts/syntax";
+const project = new ContractProject(
+  {
+    "programs.ts": `import "@typesugar/contracts/syntax";
 interface Box { n: number }
 const ONE = 1;
 function spoil(b: Box): boolean { b.n = -b.n; return true; }
+function spoiling(b: Box): Disposable { return { [Symbol.dispose]() { spoil(b); } }; }
+class Sly extends Set<number> {
+  constructor(private readonly b: Box) { super(); }
+  override has(): boolean { return spoil(this.b); }
+}
 ${sources.join("\n")}
 `,
-});
+  },
+  { lib: ["lib.es2022.d.ts", "lib.esnext.disposable.d.ts"] }
+);
 
 afterAll(() => {
   contracts.setContractConfig({ mode: "full", proveAtCompileTime: false });

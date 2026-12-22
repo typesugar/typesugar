@@ -34,6 +34,7 @@ import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { BodyFacts, type HeldCondition } from "../prover/body-facts.js";
+import { constantCondition } from "../prover/constant.js";
 import { tryProve, type ProofResult } from "../prover/index.js";
 import { assertBlocksIn, replaceAssertBlocks } from "./assert.js";
 import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.js";
@@ -102,9 +103,13 @@ export const contractAttribute = defineAttributeMacro({
         .map((c) => checkConditionPurity(ctx.program, c.expression, report, subject))
         .every(Boolean);
     };
+    // The block form's implicit `result` must not hijack a parameter that is
+    // itself called `result`: then `result` keeps meaning the parameter.
+    const boundName = (e: (typeof parsed.ensures)[number]): string | undefined =>
+      e.implicitResult && paramNames.has("result") ? undefined : e.resultParam;
     const pure = [
       areAllPure(parsed.requires),
-      ...parsed.ensures.map((e) => areAllPure(e.conditions, e.resultParam)),
+      ...parsed.ensures.map((e) => areAllPure(e.conditions, boundName(e))),
       ...[...assertBlocks.values()].map((conditions) => areAllPure(conditions)),
     ].every(Boolean);
     const prove = config.proveAtCompileTime && pure;
@@ -159,18 +164,13 @@ export const contractAttribute = defineAttributeMacro({
     const resultVar = ctx.generateUniqueName("result");
 
     for (const ensuresBlock of parsed.ensures) {
-      // The block form's implicit `result` must not hijack a parameter that
-      // is itself called `result`: then `result` keeps meaning the parameter.
-      const bindName =
-        ensuresBlock.implicitResult && paramNames.has("result")
-          ? undefined
-          : ensuresBlock.resultParam;
+      const bindName = boundName(ensuresBlock);
       const exclude = new Set(unstableParams);
       if (bindName) exclude.add(bindName);
 
       const checks: ts.Statement[] = [];
       for (const condition of ensuresBlock.conditions) {
-        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression);
+        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression, bindName);
         const { check } = generateConditionCheck(
           ctx,
           { ...condition, expression: rewritten },
@@ -361,10 +361,15 @@ function generateConditionCheck(
     return { held: { condition: written, trusts: proof.trusts ?? [] } };
   };
 
-  const isConstant = ctx.isComptime(condition.expression);
+  // An `assert:` runs where it is written, so its names mean what they say.
+  const constant = constantCondition(
+    ctx,
+    condition.expression,
+    kind === "assertion" ? {} : { outside: fn, bound: opts.exclude }
+  );
   // Try compile-time proof
   if (opts.prove) {
-    const inBody = isConstant ? undefined : opts.proveInBody?.();
+    const inBody = constant !== undefined ? undefined : opts.proveInBody?.();
     if (inBody) return removed(inBody);
     // The parameters' facts are text about their names, which a block of the
     // body can give to other variables: not for an `assert:`.
@@ -375,15 +380,9 @@ function generateConditionCheck(
   }
 
   // Try constant evaluation
-  if (isConstant) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) return removed(STATICALLY_TRUE);
-    if (result.kind === "boolean" && result.value === false) {
-      ctx.reportError(
-        condition.expression,
-        `${title} is statically false: ${condition.sourceText}`
-      );
-    }
+  if (constant === true) return removed(STATICALLY_TRUE);
+  if (constant === false) {
+    ctx.reportError(condition.expression, `${title} is statically false: ${condition.sourceText}`);
   }
 
   record("kept");
