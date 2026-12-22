@@ -137,12 +137,15 @@ export function toMermaid(sm: StateMachineDefinition): string {
   // Mermaid IDs are plain words. Any other name gets a generated ID and keeps
   // its text as the label.
   const isPlain = (name: string): boolean =>
-    /^[A-Za-z]\w*$/.test(name) && !MERMAID_WORDS.has(name.toLowerCase());
+    /^[A-Za-z]\w*$/.test(name) &&
+    !/direction$/i.test(name) &&
+    !MERMAID_WORDS.has(name.toLowerCase());
   const escape = (text: string): string =>
     text
       .replace(/[^\p{L}\p{N} _.,-]/gu, (c) => `#${c.codePointAt(0)};`)
-      // Mermaid reads "direction TB" as a statement wherever it is in a line.
-      .replace(/d(?=irection\s)/gi, (c) => `#${c.codePointAt(0)};`);
+      // Mermaid reads "direction TB" as a statement wherever it is in a line,
+      // even with the line break between the two words.
+      .replace(/d(?=irection(?:\s|$))/gi, (c) => `#${c.codePointAt(0)};`);
 
   const names = new Set([
     sm.initial,

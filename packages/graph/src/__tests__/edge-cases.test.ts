@@ -275,6 +275,22 @@ describe("toMermaid", () => {
     );
   });
 
+  it('keeps a trailing "direction" from joining the next line', () => {
+    const sm = defineStateMachine([
+      { from: "Redirection", event: "change direction", to: "B" },
+      { from: "TB", event: "go", to: "B" },
+    ]);
+    expect(toMermaid(sm)).toBe(
+      [
+        "stateDiagram-v2",
+        '  state "Re#100;irection" as s1',
+        "  [*] --> s1",
+        "  s1 --> B: change #100;irection",
+        "  TB --> B: go",
+      ].join("\n")
+    );
+  });
+
   it("draws a state that only a transition names", () => {
     const sm = { states: ["A"], transitions: [{ from: "A", event: "go", to: "C" }], initial: "A" };
     expect(toMermaid(sm)).toContain("A --> C: go");
