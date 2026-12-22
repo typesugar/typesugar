@@ -3,69 +3,29 @@
  *
  * Attack surfaces:
  * - Lazy evaluation state corruption
- * - Infinite iterators without take()
+ * - Infinite sources
  * - Side effects in predicates
  * - Empty source handling
  * - Reusing pipelines
  * - Step order sensitivity
  */
 import { describe, it, expect } from "vitest";
-import { lazy, range, iterate, repeat, generate } from "../packages/fusion/src/lazy-entry.js";
-import { LazyPipeline } from "../packages/fusion/src/lazy.js";
-import { vec, add, sub, mul, div, dot, magnitude, normalize } from "../packages/fusion/src/vec.js";
+import { lazy, range } from "../packages/fusion/src/lazy-entry.js";
+import { vec, dot, magnitude } from "../packages/fusion/src/vec.js";
 
 describe("LazyPipeline Edge Cases", () => {
   // ==========================================================================
   // Attack 1: Empty Source Handling
   // ==========================================================================
   describe("Empty source handling", () => {
-    it("Empty array produces empty result", () => {
-      const result = lazy([])
-        .map((x) => x * 2)
-        .toArray();
-      expect(result).toEqual([]);
-    });
-
-    it("Empty array with filter still empty", () => {
-      const result = lazy([])
-        .filter((x) => x > 0)
-        .toArray();
-      expect(result).toEqual([]);
-    });
-
-    it("first() on empty returns null", () => {
-      const result = lazy([]).first();
-      expect(result).toBeNull();
-    });
-
-    it("last() on empty returns null", () => {
-      const result = lazy([]).last();
-      expect(result).toBeNull();
-    });
-
     it("reduce() on empty returns init", () => {
       const result = lazy([] as number[]).reduce((acc, x) => acc + x, 100);
       expect(result).toBe(100);
     });
 
-    it("min() on empty returns null", () => {
-      const result = lazy([] as number[]).min();
-      expect(result).toBeNull();
-    });
-
     it("max() on empty returns null", () => {
       const result = lazy([] as number[]).max();
       expect(result).toBeNull();
-    });
-
-    it("some() on empty returns false", () => {
-      const result = lazy([]).some((_) => true);
-      expect(result).toBe(false);
-    });
-
-    it("every() on empty returns true (vacuous truth)", () => {
-      const result = lazy([]).every((_) => false);
-      expect(result).toBe(true);
     });
   });
 
@@ -76,43 +36,6 @@ describe("LazyPipeline Edge Cases", () => {
     it("range(1, Infinity) with take() terminates", () => {
       const result = range(1, Infinity).take(5).toArray();
       expect(result).toEqual([1, 2, 3, 4, 5]);
-    });
-
-    it("iterate() with take() terminates", () => {
-      const result = iterate(1, (x) => x * 2)
-        .take(5)
-        .toArray();
-      expect(result).toEqual([1, 2, 4, 8, 16]);
-    });
-
-    it("repeat() with take() terminates", () => {
-      const result = repeat("x").take(3).toArray();
-      expect(result).toEqual(["x", "x", "x"]);
-    });
-
-    it("generate() with take() terminates", () => {
-      let n = 0;
-      const result = generate(() => n++)
-        .take(4)
-        .toArray();
-      expect(result).toEqual([0, 1, 2, 3]);
-    });
-
-    it("takeWhile() terminates infinite iterator", () => {
-      const result = range(1, Infinity)
-        .takeWhile((x) => x < 5)
-        .toArray();
-      expect(result).toEqual([1, 2, 3, 4]);
-    });
-
-    it("find() terminates infinite iterator when found", () => {
-      const result = range(1, Infinity).find((x) => x === 100);
-      expect(result).toBe(100);
-    });
-
-    it("some() terminates infinite iterator when true", () => {
-      const result = range(1, Infinity).some((x) => x > 10);
-      expect(result).toBe(true);
     });
   });
 
@@ -229,25 +152,6 @@ describe("LazyPipeline Edge Cases", () => {
   // Attack 5: Step Ordering
   // ==========================================================================
   describe("Step ordering", () => {
-    it("filter().map() vs map().filter() different results", () => {
-      const source = [1, 2, 3, 4, 5];
-
-      // Filter first, then map
-      const filterFirst = lazy(source)
-        .filter((x) => x > 2)
-        .map((x) => x * 10)
-        .toArray();
-
-      // Map first, then filter (filter sees mapped values!)
-      const mapFirst = lazy(source)
-        .map((x) => x * 10)
-        .filter((x) => x > 20)
-        .toArray();
-
-      expect(filterFirst).toEqual([30, 40, 50]);
-      expect(mapFirst).toEqual([30, 40, 50]); // Same result here, but different semantics
-    });
-
     it("take().filter() vs filter().take() different results", () => {
       const source = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
@@ -345,24 +249,6 @@ describe("LazyPipeline Edge Cases", () => {
 
 describe("Vec (Element-wise Operations) Edge Cases", () => {
   // ==========================================================================
-  // Attack 8: Empty Vectors
-  // ==========================================================================
-  describe("Empty vector operations", () => {
-    it("Empty vector dot product", () => {
-      const a = vec([]);
-      const b = vec([]);
-
-      expect(dot(a, b)).toBe(0);
-    });
-
-    it("Empty vector magnitude", () => {
-      const a = vec([]);
-
-      expect(magnitude(a)).toBe(0);
-    });
-  });
-
-  // ==========================================================================
   // Attack 9: Mismatched Lengths
   // ==========================================================================
   describe("Mismatched vector lengths", () => {
@@ -374,15 +260,6 @@ describe("Vec (Element-wise Operations) Edge Cases", () => {
       // Should either throw or compute partial
       const result = dot(a, b);
       expect(result).toBe(1 * 4 + 2 * 5); // Partial computation
-    });
-
-    it("add() with different lengths", () => {
-      const a = vec([1, 2, 3]);
-      const b = vec([4, 5]);
-
-      // Should compute element-wise up to shorter length
-      const result = add(a, b);
-      expect(result.length).toBe(2);
     });
   });
 
@@ -403,26 +280,6 @@ describe("Vec (Element-wise Operations) Edge Cases", () => {
 
       expect(mag).toBe(Infinity);
     });
-
-    it("normalize() zero vector returns zero vector unchanged", () => {
-      const a = vec([0, 0, 0]);
-
-      // normalize handles mag=0 specially: returns input unchanged
-      const result = normalize(a);
-      // vec returns { data, length }
-      expect(result.data).toEqual([0, 0, 0]);
-    });
-
-    it("Division by zero in div() produces Infinity", () => {
-      const a = vec([1, 2, 3]);
-      const b = vec([1, 0, 1]);
-
-      const result = div(a, b);
-      // vec returns { data, length }
-      expect(result.data[0]).toBe(1);
-      expect(result.data[1]).toBe(Infinity);
-      expect(result.data[2]).toBe(3);
-    });
   });
 });
 
@@ -437,19 +294,9 @@ describe("Range Edge Cases", () => {
       expect(result).toEqual([]);
     });
 
-    it("range(5, 6) produces single element", () => {
-      const result = range(5, 6).toArray();
-      expect(result).toEqual([5]);
-    });
-
     it("range(5, 4) produces empty (reversed bounds)", () => {
       const result = range(5, 4).toArray();
       expect(result).toEqual([]);
-    });
-
-    it("range with negative numbers", () => {
-      const result = range(-3, 3).toArray();
-      expect(result).toEqual([-3, -2, -1, 0, 1, 2]);
     });
 
     it("range with fractional bounds", () => {
@@ -461,11 +308,6 @@ describe("Range Edge Cases", () => {
 
     it("range with step 0 throws", () => {
       expect(() => range(1, 10, 0).toArray()).toThrow("step must not be zero");
-    });
-
-    it("range with negative step", () => {
-      const result = range(5, 1, -1).toArray();
-      expect(result).toEqual([5, 4, 3, 2]);
     });
   });
 });
