@@ -46,246 +46,85 @@ import {
   atmospheres,
   units,
 } from "../src/index.js";
+import * as unitsModule from "../src/index.js";
 
 // ==========================================================================
 // 1. Unit Constructors
 // ==========================================================================
 
+/**
+ * Each unit's size in SI units, from its definition: the international foot,
+ * inch, mile and pound (1959), the thermochemical calorie, the standard
+ * atmosphere. [constructor, SI size, symbol, SI value of zero]
+ */
+const DEFINITIONS: [(v: number) => Unit<any>, number, string, number?][] = [
+  [meters, 1, "m"],
+  [kilometers, 1000, "km"],
+  [centimeters, 0.01, "cm"],
+  [millimeters, 0.001, "mm"],
+  [feet, 0.3048, "ft"],
+  [inches, 0.0254, "in"],
+  [miles, 1609.344, "mi"],
+  [kilograms, 1, "kg"],
+  [grams, 0.001, "g"],
+  [milligrams, 1e-6, "mg"],
+  [pounds, 0.45359237, "lb"],
+  [seconds, 1, "s"],
+  [minutes, 60, "min"],
+  [hours, 3600, "h"],
+  [days, 86400, "d"],
+  [milliseconds, 0.001, "ms"],
+  [metersPerSecond, 1, "m/s"],
+  [kilometersPerHour, 1000 / 3600, "km/h"],
+  [milesPerHour, 1609.344 / 3600, "mph"],
+  [metersPerSecondSquared, 1, "m/s²"],
+  [newtons, 1, "N"],
+  [joules, 1, "J"],
+  [kilojoules, 1000, "kJ"],
+  [calories, 4.184, "cal"],
+  [kilocalories, 4184, "kcal"],
+  [watts, 1, "W"],
+  [kilowatts, 1000, "kW"],
+  [kelvin, 1, "K"],
+  [celsius, 1, "°C", 273.15],
+  [fahrenheit, 5 / 9, "°F", 459.67 * (5 / 9)],
+  [hertz, 1, "Hz"],
+  [kilohertz, 1e3, "kHz"],
+  [megahertz, 1e6, "MHz"],
+  [gigahertz, 1e9, "GHz"],
+  [volts, 1, "V"],
+  [millivolts, 0.001, "mV"],
+  [kilovolts, 1000, "kV"],
+  [ohms, 1, "Ω"],
+  [kilohms, 1000, "kΩ"],
+  [megohms, 1e6, "MΩ"],
+  [pascals, 1, "Pa"],
+  [kilopascals, 1000, "kPa"],
+  [atmospheres, 101325, "atm"],
+];
+
 describe("Unit Constructors", () => {
-  describe("Length", () => {
-    it("meters stores value directly (SI base)", () => {
-      const u = meters(5);
-      expect(u.value).toBe(5);
-      expect(u.symbol).toBe("m");
-    });
-
-    it("kilometers stores value * 1000", () => {
-      const u = kilometers(3);
-      expect(u.value).toBe(3000);
-      expect(u.symbol).toBe("km");
-    });
-
-    it("centimeters stores value / 100", () => {
-      const u = centimeters(250);
-      expect(u.value).toBe(2.5);
-      expect(u.symbol).toBe("cm");
-    });
-
-    it("millimeters stores value / 1000", () => {
-      const u = millimeters(5000);
-      expect(u.value).toBe(5);
-      expect(u.symbol).toBe("mm");
-    });
-
-    it("feet stores value * 0.3048", () => {
-      const u = feet(10);
-      expect(u.value).toBeCloseTo(3.048, 6);
-      expect(u.symbol).toBe("ft");
-    });
-
-    it("inches stores value * 0.0254", () => {
-      const u = inches(12);
-      expect(u.value).toBeCloseTo(0.3048, 6);
-      expect(u.symbol).toBe("in");
-    });
-
-    it("miles stores value * 1609.344", () => {
-      const u = miles(1);
-      expect(u.value).toBeCloseTo(1609.344, 6);
-      expect(u.symbol).toBe("mi");
-    });
+  it.each(DEFINITIONS)("%o has size %d (%s)", (unit, size, symbol, zero = 0) => {
+    // A few units in the last place: a rounded constant fails, float division doesn't.
+    const near = (actual: number, expected: number) =>
+      expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1e-15 * Math.abs(expected) * 2);
+    for (const n of [0, 1, 250]) near(unit(n).value, zero + n * size);
+    expect(unit(1).symbol).toBe(symbol);
+    expect(unit(12.5).toString()).toBe(`12.5 ${symbol}`);
   });
 
-  describe("Mass", () => {
-    it("kilograms stores value directly (SI base)", () => {
-      const u = kilograms(10);
-      expect(u.value).toBe(10);
-      expect(u.symbol).toBe("kg");
-    });
-
-    it("grams stores value / 1000", () => {
-      const u = grams(500);
-      expect(u.value).toBe(0.5);
-      expect(u.symbol).toBe("g");
-    });
-
-    it("milligrams stores value / 1e6", () => {
-      const u = milligrams(1e6);
-      expect(u.value).toBe(1);
-      expect(u.symbol).toBe("mg");
-    });
-
-    it("pounds stores value * 0.453592", () => {
-      const u = pounds(1);
-      expect(u.value).toBeCloseTo(0.453592, 6);
-      expect(u.symbol).toBe("lb");
-    });
+  it("covers every constructor the package exports", () => {
+    const { Unit: _u, units: _t, assertSameDimensions: _a, ...constructors } = unitsModule as any;
+    expect(Object.values(constructors).filter((c) => typeof c === "function").length).toBe(
+      DEFINITIONS.length
+    );
   });
 
-  describe("Time", () => {
-    it("seconds stores value directly (SI base)", () => {
-      const u = seconds(60);
-      expect(u.value).toBe(60);
-      expect(u.symbol).toBe("s");
-    });
-
-    it("minutes stores value * 60", () => {
-      const u = minutes(2);
-      expect(u.value).toBe(120);
-      expect(u.symbol).toBe("min");
-    });
-
-    it("hours stores value * 3600", () => {
-      const u = hours(1);
-      expect(u.value).toBe(3600);
-      expect(u.symbol).toBe("h");
-    });
-
-    it("days stores value * 86400", () => {
-      const u = days(1);
-      expect(u.value).toBe(86400);
-      expect(u.symbol).toBe("d");
-    });
-
-    it("milliseconds stores value / 1000", () => {
-      const u = milliseconds(500);
-      expect(u.value).toBe(0.5);
-      expect(u.symbol).toBe("ms");
-    });
-  });
-
-  describe("Velocity", () => {
-    it("metersPerSecond stores value directly", () => {
-      const u = metersPerSecond(10);
-      expect(u.value).toBe(10);
-      expect(u.symbol).toBe("m/s");
-    });
-
-    it("kilometersPerHour stores value / 3.6", () => {
-      const u = kilometersPerHour(36);
-      expect(u.value).toBeCloseTo(10, 6);
-      expect(u.symbol).toBe("km/h");
-    });
-
-    it("milesPerHour stores value * 0.44704", () => {
-      const u = milesPerHour(60);
-      expect(u.value).toBeCloseTo(26.8224, 4);
-      expect(u.symbol).toBe("mph");
-    });
-  });
-
-  describe("Energy", () => {
-    it("joules stores value directly (SI base)", () => {
-      expect(joules(100).value).toBe(100);
-    });
-
-    it("kilojoules stores value * 1000", () => {
-      expect(kilojoules(5).value).toBe(5000);
-    });
-
-    it("calories stores value * 4.184", () => {
-      expect(calories(1).value).toBeCloseTo(4.184, 6);
-    });
-
-    it("kilocalories stores value * 4184", () => {
-      expect(kilocalories(1).value).toBe(4184);
-    });
-  });
-
-  describe("Power", () => {
-    it("watts stores value directly (SI base)", () => {
-      expect(watts(100).value).toBe(100);
-    });
-
-    it("kilowatts stores value * 1000", () => {
-      expect(kilowatts(2).value).toBe(2000);
-    });
-  });
-
-  describe("Pressure", () => {
-    it("pascals stores value directly (SI base)", () => {
-      expect(pascals(100).value).toBe(100);
-    });
-
-    it("kilopascals stores value * 1000", () => {
-      expect(kilopascals(5).value).toBe(5000);
-    });
-
-    it("atmospheres stores value * 101325", () => {
-      expect(atmospheres(1).value).toBe(101325);
-    });
-  });
-
-  describe("Temperature", () => {
-    it("kelvin stores value directly", () => {
-      expect(kelvin(273.15).value).toBe(273.15);
-    });
-
-    it("celsius stores value internally as kelvin", () => {
-      expect(celsius(0).value).toBeCloseTo(273.15, 6);
-      expect(celsius(100).value).toBeCloseTo(373.15, 6);
-    });
-
-    it("fahrenheit stores value internally as kelvin", () => {
-      expect(fahrenheit(32).value).toBeCloseTo(273.15, 6);
-      expect(fahrenheit(212).value).toBeCloseTo(373.15, 6);
-    });
-  });
-
-  describe("Frequency", () => {
-    it("hertz stores value directly (SI base)", () => {
-      expect(hertz(440).value).toBe(440);
-      expect(hertz(440).symbol).toBe("Hz");
-    });
-
-    it("kilohertz stores value * 1e3", () => {
-      expect(kilohertz(1).value).toBe(1000);
-      expect(kilohertz(1).symbol).toBe("kHz");
-    });
-
-    it("megahertz stores value * 1e6", () => {
-      expect(megahertz(1).value).toBe(1e6);
-      expect(megahertz(1).symbol).toBe("MHz");
-    });
-
-    it("gigahertz stores value * 1e9", () => {
-      expect(gigahertz(1).value).toBe(1e9);
-      expect(gigahertz(1).symbol).toBe("GHz");
-    });
-  });
-
-  describe("Voltage", () => {
-    it("volts stores value directly (SI base)", () => {
-      expect(volts(5).value).toBe(5);
-      expect(volts(5).symbol).toBe("V");
-    });
-
-    it("millivolts stores value / 1000", () => {
-      expect(millivolts(500).value).toBe(0.5);
-      expect(millivolts(500).symbol).toBe("mV");
-    });
-
-    it("kilovolts stores value * 1000", () => {
-      expect(kilovolts(1).value).toBe(1000);
-      expect(kilovolts(1).symbol).toBe("kV");
-    });
-  });
-
-  describe("Resistance", () => {
-    it("ohms stores value directly (SI base)", () => {
-      expect(ohms(100).value).toBe(100);
-      expect(ohms(100).symbol).toBe("Ω");
-    });
-
-    it("kilohms stores value * 1000", () => {
-      expect(kilohms(4.7).value).toBe(4700);
-      expect(kilohms(4.7).symbol).toBe("kΩ");
-    });
-
-    it("megohms stores value * 1e6", () => {
-      expect(megohms(1).value).toBe(1e6);
-      expect(megohms(1).symbol).toBe("MΩ");
-    });
+  it("agrees with the fixed points of the temperature scales", () => {
+    expect(fahrenheit(32).value).toBeCloseTo(273.15, 10);
+    expect(fahrenheit(212).value).toBeCloseTo(373.15, 10);
+    expect(fahrenheit(-40).value).toBeCloseTo(celsius(-40).value, 10);
+    expect(fahrenheit(-459.67).value).toBeCloseTo(0, 10);
   });
 });
 
@@ -720,6 +559,26 @@ describe(".to() conversion", () => {
   });
 });
 
+describe(".in() conversion", () => {
+  it("returns the number of target units", () => {
+    expect(meters(1500).in(kilometers)).toBe(1.5);
+    expect(hours(2).in(minutes)).toBe(120);
+    expect(miles(1).in(meters)).toBe(1609.344);
+    expect(celsius(100).in(fahrenheit)).toBeCloseTo(212, 10);
+    expect(fahrenheit(32).in(celsius)).toBeCloseTo(0, 10);
+    expect(kilowatts(11).mul(minutes(45)).in(kilojoules)).toBe(29700);
+  });
+
+  it("round-trips through every constructor", () => {
+    for (const [unit] of DEFINITIONS) expect(unit(12.5).in(unit)).toBeCloseTo(12.5, 10);
+  });
+
+  it("works with a caller's own constructor that sets no display factor", () => {
+    const yards = (v: number) => new Unit(v * 0.9144, "yd") as ReturnType<typeof meters>;
+    expect(meters(9.144).in(yards)).toBeCloseTo(10, 12);
+  });
+});
+
 // ==========================================================================
 // 4. Scale and Neg
 // ==========================================================================
@@ -793,6 +652,23 @@ describe("equals", () => {
   });
 });
 
+describe("ordering", () => {
+  it("compares quantities as numbers, whatever their display unit", () => {
+    expect(meters(10) < meters(9)).toBe(false);
+    expect(meters(5) < kilometers(1)).toBe(true);
+    expect(kilometers(1) >= meters(1000)).toBe(true);
+    const sorted = [kilometers(1), meters(5), meters(20), meters(9)].sort((a, b) =>
+      a < b ? -1 : a > b ? 1 : 0
+    );
+    expect(sorted.map(String)).toEqual(["5 m", "9 m", "20 m", "1 km"]);
+  });
+
+  it("still converts to text as text", () => {
+    expect(`${meters(5)}`).toBe("5 m");
+    expect("" + meters(5)).toBe("5 m");
+  });
+});
+
 // ==========================================================================
 // 6. toString
 // ==========================================================================
@@ -820,6 +696,20 @@ describe("toString", () => {
     expect(celsius(20).toString()).toBe("20 °C");
     expect(fahrenheit(212).toString()).toBe("212 °F");
     expect(units`100 km/h`.toString()).toBe("100 km/h");
+  });
+
+  it("prints temperatures without float noise", () => {
+    const wrong: string[] = [];
+    for (const [unit, symbol] of [
+      [celsius, "°C"],
+      [fahrenheit, "°F"],
+    ] as const) {
+      for (let tenths = -500; tenths <= 1500; tenths++) {
+        const text = unit(tenths / 10).toString();
+        if (text !== `${tenths / 10} ${symbol}`) wrong.push(text);
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 
   it("arithmetic keeps the left operand's display unit", () => {
@@ -872,7 +762,7 @@ describe("units tagged template", () => {
 
   it("parses short unit names", () => {
     expect(units`1 kg`.value).toBe(1);
-    expect(units`1 lb`.value).toBeCloseTo(0.453592, 6);
+    expect(units`1 lb`.value).toBe(0.45359237);
     expect(units`1 ft`.value).toBeCloseTo(0.3048, 6);
   });
 
