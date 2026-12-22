@@ -20,6 +20,7 @@
  * ```
  */
 
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import type { Options } from "tsup";
@@ -54,7 +55,19 @@ const cliDts = new WeakMap<Options, { dts: Options["dts"] }>();
 export function withTypesugar(
   options: Options,
   pluginOptions?: TypesugarPluginOptions
-): (overrides?: Options) => Promise<Options> {
+): (overrides?: Options) => Promise<Options>;
+export function withTypesugar(
+  options: Options[],
+  pluginOptions?: TypesugarPluginOptions
+): (overrides?: Options) => Promise<Options[]>;
+export function withTypesugar(
+  options: Options | Options[],
+  pluginOptions?: TypesugarPluginOptions
+): (overrides?: Options) => Promise<Options | Options[]> {
+  if (Array.isArray(options)) {
+    const configs = options.map((o) => withTypesugar(o, pluginOptions));
+    return (overrides = {}) => Promise.all(configs.map((config) => config(overrides)));
+  }
   return async (overrides = {}) => {
     // The CLI's `dts` as tsup passed it (see below: it is removed from the
     // shared options object once declarations are computed).
@@ -65,16 +78,14 @@ export function withTypesugar(
       ...overrides,
       ...(fromCli.dts !== undefined ? { dts: fromCli.dts } : {}),
     };
+    const tsconfig = pluginOptions?.tsconfig ?? merged.tsconfig;
     const config: Options = {
       ...merged,
       esbuildPlugins: [
         ...(merged.esbuildPlugins ?? []),
         // unplugin and tsup may type esbuild's Plugin from different esbuild
         // versions; the runtime contract is the same.
-        unplugin.esbuild({
-          tsconfig: merged.tsconfig,
-          ...pluginOptions,
-        }) as unknown as EsbuildPlugin,
+        unplugin.esbuild({ ...pluginOptions, tsconfig }) as unknown as EsbuildPlugin,
       ],
     };
     if (!merged.dts) return config;
@@ -83,8 +94,8 @@ export function withTypesugar(
     }
 
     const cwd = process.cwd();
-    const project = merged.tsconfig ?? "tsconfig.json";
-    const cacheDir = path.resolve(cwd, DTS_CACHE_DIR, safeName(merged.name ?? "default"));
+    const project = tsconfig ?? "tsconfig.json";
+    const cacheDir = path.resolve(cwd, DTS_CACHE_DIR, cacheName(merged, project));
     const dts: DtsConfig =
       merged.dts === true
         ? {}
@@ -158,7 +169,14 @@ export function withTypesugar(
 function toObjectEntry(entry: Entry): Record<string, string> {
   if (typeof entry === "string") entry = [entry];
   if (!Array.isArray(entry)) return entry;
-  const files = entry.flatMap(expandGlob).map((e) => e.replace(/\\/g, "/"));
+  const excluded = new Set(
+    entry.filter(isNegated).flatMap((e) => expandGlob(e.slice(1)).map((f) => path.normalize(f)))
+  );
+  const files = entry
+    .filter((e) => !isNegated(e))
+    .flatMap(expandGlob)
+    .filter((f) => !excluded.has(path.normalize(f)))
+    .map((e) => e.replace(/\\/g, "/"));
   if (files.length === 1) {
     return { [path.basename(files[0]).replace(/\.[^.]+$/, "")]: files[0] };
   }
@@ -172,6 +190,11 @@ function toObjectEntry(entry: Entry): Record<string, string> {
     out[key] = file;
   }
   return out;
+}
+
+/** `!src/**\/*.test.ts`, but not the extglob `!(a|b).ts`. */
+function isNegated(pattern: string): boolean {
+  return pattern.startsWith("!") && pattern[1] !== "(";
 }
 
 function lowestCommonAncestor(files: string[]): string {
@@ -204,6 +227,10 @@ function expandGlob(pattern: string): string[] {
   return globSync(pattern).sort();
 }
 
-function safeName(name: string): string {
-  return name.replace(/[^A-Za-z0-9._-]/g, "_");
+/** The config's directory in DTS_CACHE_DIR: its own, as each build empties it first. */
+function cacheName(options: Options, project: string): string {
+  const { name = "default", entry, entryPoints, dts, outDir } = options;
+  const id = JSON.stringify([entry, entryPoints, dts, outDir, project]);
+  const hash = createHash("sha256").update(id).digest("hex").slice(0, 8);
+  return `${name.replace(/[^A-Za-z0-9._-]/g, "_")}-${hash}`;
 }
