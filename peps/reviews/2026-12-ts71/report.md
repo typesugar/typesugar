@@ -195,39 +195,44 @@ and the seven set functions in `extensions/map.ts`, such as `setUnion` (`Set.pro
 
 `@typescript/typescript-wasip1-wasm` 7.1.2, from Microsoft's npm account and named in the 7.1 announcement. `lib/tsc.wasm` is 53.7 MB, 13.6 MB gzipped; `typescript.js` 6 is 9.1 MB and 1.6 MB.
 
-A full check of expanded text. All engines report the same number of errors. CPU seconds, median (range), at a load average of 155 to 290; memory is the largest process.
+A full check of expanded text. All engines report the same number of errors. CPU seconds, median (range) or both runs, at a load average of 155 to 290. TypeScript 6 and the WebAssembly build check twice in one
+process; native 7.1 is a separate `tsc --noEmit --singleThreaded`, because the WebAssembly build has no threads.
 
-| Project                                      | TypeScript 6.0.3 | 7.1, one thread  | 7.1 as WebAssembly |
-| -------------------------------------------- | ---------------- | ---------------- | ------------------ |
-| `rest-api`, 130 files with libraries, 3 runs | 3.0 (3.0-3.7)    | 0.16 (0.14-0.18) | 7.9 (7.2-8.1)      |
-| A second check in the same process           | 0.9 (0.9-1.1)    | not run          | 1.2 (0.8-1.5)      |
-| 60 example copies, 514 files, 2 runs         | 12.1, 12.7       | 0.58, 0.72       | 16.4, 18.2         |
-| A second check in the same process           | 4.9, 5.6         | not run          | 3.4, 3.6           |
-| Memory, 60 example copies                    | 0.35 GB          | 0.14 GB          | 0.86 GB            |
+| Project                                           | TypeScript 6.0.3 | 7.1, one thread  | 7.1 as WebAssembly |
+| ------------------------------------------------- | ---------------- | ---------------- | ------------------ |
+| `rest-api`, 130 files with libraries, first check | 2.1 (2.1-2.6)    | 0.16 (0.14-0.18) | 6.6 (6.4-6.7)      |
+| The same, second check                            | 0.9 (0.9-1.1)    | not run          | 1.2 (0.8-1.5)      |
+| 60 example copies, 514 files, first check         | 7.1, 7.2         | 0.58, 0.72       | 13.0, 14.6         |
+| The same, second check                            | 4.9, 5.6         | not run          | 3.4, 3.6           |
+| Peak memory, 60 example copies                    | 0.72 GB          | 0.13 GB          | 0.89 GB            |
 
-Most of the extra is start-up: V8 compiles the module in each new process. The build has no threads.
+How much of the first check is V8 compiling the module wasn't measured.
 
 **In browsers.** `typescript/sync` over `typescript/wasm`, bundled for a worker, checks a file held in memory and finds the planted errors. One file of 40 interfaces, with `lib.dom`:
 
-| Browser                              | First check | After an edit |
-| ------------------------------------ | ----------- | ------------- |
-| Chrome 159                           | 1.2 s       | 0.6 s         |
-| WebKit 27.2                          | 1.1 s       | 0.5 s         |
-| Firefox 150 (Playwright's), two runs | 47 and 66 s | 41 and 62 s   |
+| Browser                    | Open the program | First check   | Check after an edit |
+| -------------------------- | ---------------- | ------------- | ------------------- |
+| Chrome 159                 | 0.5 s            | 1.0 and 1.2 s | 0.6 s               |
+| WebKit 27.2                | 0.3 and 0.4 s    | 1.0 and 1.1 s | 0.5 s               |
+| Firefox 150 (Playwright's) | 13 and 16 s      | 47 and 66 s   | 41 and 62 s         |
 
-Fetching, compiling and starting took 4 to 14 s from the same machine. The module used 95 MB of WebAssembly memory. The cause of Firefox's time wasn't looked into.
+Two runs each. Fetching, compiling and starting took 2 to 14 s from the same machine. The module used 95 MB of WebAssembly memory. The cause of Firefox's time wasn't looked into.
 
 ### Typed imports of `.wasm` files
 
-`physics.wasm` in `typed-wasm/` has functions over `f64`, `i64` and `i32`, one import and a memory.
+`physics.wasm` in `typed-wasm/` exports functions over `i32`, `i64`, `f64` and `externref`, one function with two results, a global and a memory, and has one import.
 
-| Mistake                                                            | Default `check` | `check --strict`, on 5.9 and on 7.1 |
-| ------------------------------------------------------------------ | --------------- | ----------------------------------- |
-| Declared interface: misspelled call, wrong argument                | both reported   | both reported                       |
-| Declared interface that doesn't match the file, 3 ways             | all reported    | all reported                        |
-| Inferred types: misspelled call, wrong argument, misspelled import | none reported   | all reported                        |
+| Mistake                                                                  | Default `check` | `check --strict`, on 5.9 and on 7.1 |
+| ------------------------------------------------------------------------ | --------------- | ----------------------------------- |
+| Declared interface: a misspelled call, a wrong argument                  | both reported   | both reported                       |
+| Declared interface: a misspelled import                                  | not reported    | reported                            |
+| Declared interface that doesn't match the file, 10 ways                  | all reported    | all reported                        |
+| Inferred types: a misspelled call, a wrong argument, a misspelled import | none reported   | all reported                        |
 
-The correct project runs on Node 22.23 and 26.13, and frees both handles at the end of their block.
+The ten ways are a missing export (also from an interface in another file), wrong or missing parameters, a wrong value type, an `any` parameter, a `never` result, a wrong overload, a single result for two, and a global
+or memory declared as something else. A type that would accept every call (a type parameter, a union, an index signature) is an error too. An `i32` declared for an `f64` can't be reported, because both are `number`.
+
+The correct project runs on Node 22.23 and 26.13, and frees both handles at the end of their block. `typesugar build` doesn't copy the `.wasm` file; the test script does.
 
 | How the file is loaded                                     | Node 22.23 | Node 26.13 | Chrome, Firefox, WebKit | Vite    | webpack | esbuild                    | rollup            |
 | ---------------------------------------------------------- | ---------- | ---------- | ----------------------- | ------- | ------- | -------------------------- | ----------------- |
@@ -239,7 +244,18 @@ The correct project runs on Node 22.23 and 26.13, and frees both handles at the 
 
 **Without a macro.** A `physics.d.wasm.ts` file and `allowArbitraryExtensions` type a plain import on 6.0.3 and 7.1.2, and both mistakes are reported. Nothing checks that file against the module, and 7.1 ignores it for `import source`.
 
-**On a real module.** The reader agrees with all 900 raw declarations in `@dimforge/rapier3d` 0.21.0 (`rapier_wasm3d_bg.wasm.d.ts`, generated by wasm-bindgen). The file has two more exports, both globals.
+**On a real module.** The reader agrees with all 900 raw declarations in `@dimforge/rapier3d` 0.21.0 (`rapier_wasm3d_bg.wasm.d.ts`, generated by wasm-bindgen). The file has two more exports, both globals. An interface for
+Rapier wasn't written or compared.
+
+### What this means for PEP-061
+
+- **Start with a declared interface** (use case 2). TypeScript itself then reports wrong calls, in any editor, and branded number types keep handles apart. With inferred types, today's default `check` misses all three mistakes, and so
+  does an editor without typesugar's plugin. Once PEP-060 W6 makes the expanded check the default, inferring could be added.
+- **Load with `new URL(…, import.meta.url)`**, not `import source`. #112 says `import source` could later replace `includeBytes`. That holds only for Node 24 and later, and not for browsers.
+- **Rapier needs a layout check more than an export check.** wasm-bindgen's raw declarations are generated with the module, so plain `tsc` already reports a changed name or number of parameters in code that imports them. What can go wrong in the hand-written
+  getters is the order of the values in the shared buffer (use case 1), and no signature shows that. PEP-061 should say which changes to an export must fail the build.
+- **The export check fits modules with hand-written TypeScript**, such as the SIMD kernels.
+- **`using` needs only a five-line helper** (use case 4), and wasm-bindgen already generates one.
 
 ## Not tested
 
@@ -247,4 +263,5 @@ The correct project runs on Node 22.23 and 26.13, and frees both handles at the 
 - `--watch` with program B on 7.1; source maps back to the source.
 - Windows and Linux; yarn; VS Code itself.
 - A macro package from outside this repository, on the engine's own TypeScript.
-- The WebAssembly build on Windows, Linux or mobile browsers; GC types, `v128` values and components in the `.wasm` reader.
+- The WebAssembly build on Windows, Linux or mobile browsers; GC types, `v128` values, tables and components in the `.wasm` reader.
+- A `.wasm` file that Vite writes as a separate file (it put the small test file inside the JavaScript), and bundled output in a browser.

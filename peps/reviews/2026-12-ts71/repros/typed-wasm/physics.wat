@@ -10,4 +10,7 @@
     (f64.store (local.get $p) (local.get $mass)) (call $log (local.get $mass)) (local.get $p))
   (func (export "body_mass") (param i32) (result f64) (f64.load (local.get 0)))
   (func (export "body_free") (param i32) (global.set $live (i32.sub (global.get $live) (i32.const 1))))
-  (func (export "live") (result i32) (global.get $live)))
+  (func (export "live") (result i32) (global.get $live))
+  (global (export "heap_base") i32 (i32.const 1024))
+  (func (export "keep") (param externref) (result externref) (local.get 0))
+  (func (export "split") (param f64) (result i32 f64) (i32.trunc_f64_s (local.get 0)) (f64.sub (local.get 0) (f64.floor (local.get 0)))))

@@ -6,3 +6,4 @@ interface Physics {
 const physics = await wasmModule<Physics>("../src/physics.wasm")({ env: { log: () => {} } });
 physics.ad(1, 2);
 physics.add("1", 2);
+await wasmModule<Physics>("../src/physics.wasm")({ env: { lgo: () => {} } }); // only the expanded check sees this one
