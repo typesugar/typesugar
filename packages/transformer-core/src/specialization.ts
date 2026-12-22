@@ -833,8 +833,8 @@ function isTypesugarPrimitive(ctx: MacroContextImpl, symbol: ts.Symbol, at: ts.N
 /**
  * The instance registered for exactly the declaration `symbol` resolves to
  * (through an import alias). Registry shape (CLAUDE.md): macros'
- * `getInstanceMethodsForDeclaration` is a WeakMap keyed by declaration
- * identity, a cache behind source extraction (which every caller tries
+ * `getInstanceMethodsForDeclaration` is a WeakMap keyed by program and
+ * declaration identity, a cache behind source extraction (which every caller tries
  * first), so it never conflates same-named instances.
  */
 function methodsForResolvedDeclaration(
@@ -851,7 +851,7 @@ function methodsForResolvedDeclaration(
     }
   }
   for (const decl of target.declarations ?? []) {
-    const entry = getInstanceMethodsForDeclaration(decl);
+    const entry = getInstanceMethodsForDeclaration(ctx.program, decl);
     if (entry) return entry;
   }
   return undefined;
@@ -1766,7 +1766,9 @@ const notCopiedReasons = new WeakMap<ts.Program, WeakMap<ts.Node, string | undef
  * Why a specialized copy of `fn`, a function of this file, would not do what
  * `fn` does (see `rewrittenSyntax` in @typesugar/macros), as the clause of a
  * message, or undefined when it would. An `= implicit()` default is no
- * reason: the call has filled that parameter in.
+ * reason: the call has filled that parameter in. An operator that calls one of
+ * the function's own dictionaries is rewritten in the copied body only, not in
+ * a parameter's default.
  */
 function whyNotCopied(
   ctx: MacroContextImpl,
@@ -1791,19 +1793,16 @@ function whyNotCopied(
           ctx.program
         ) !== undefined
     );
-  const host = {
-    typeChecker: ctx.typeChecker,
-    program: ctx.program,
-    isMacro,
-    fillsDictionaries: true,
-  };
+  const host = { typeChecker: ctx.typeChecker, program: ctx.program, isMacro };
   const onFailure = (at: ts.Node, error: unknown): void =>
     warnCheckerFailure(ctx, at, "specializing the function this is in", error);
-  const defaults = fn.parameters.map((p) => p.initializer).filter((d) => !isImplicitDefault(d));
   let reason: string | undefined;
-  for (const part of [...defaults, fn.body]) {
-    reason ??= part && rewrittenSyntax(host, part, onFailure);
+  for (const { name, initializer } of fn.parameters) {
+    reason ??= rewrittenSyntax(host, name, onFailure); // `{ same = a === b }`
+    if (!initializer || isImplicitDefault(initializer)) continue;
+    reason ??= rewrittenSyntax(host, initializer, onFailure);
   }
+  reason ??= fn.body && rewrittenSyntax({ ...host, fillsDictionaries: true }, fn.body, onFailure);
   reasons.set(fn, reason);
   return reason;
 }

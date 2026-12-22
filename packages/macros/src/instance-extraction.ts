@@ -953,7 +953,8 @@ export function tryExtractInstanceFromSource(
     if (methods.size > 0) {
       // Cached under the instance's declaration (never its name): a later
       // lookup of the same declaration that fails extraction finds it.
-      if (resolved.varDecl) registerInstanceMethodsFromAST(resolved.varDecl, brand, methods);
+      if (resolved.varDecl)
+        registerInstanceMethodsFromAST(ctx.program, resolved.varDecl, brand, methods);
       return { brand, methods };
     }
   } catch (error) {

@@ -76,7 +76,7 @@ function registerTestInstance(
     }
   }
   if (!decl) throw new Error(`test program does not declare '${dictName}'`);
-  registerInstanceMethodsFromAST(decl, brand, methods);
+  registerInstanceMethodsFromAST(program, decl, brand, methods);
 }
 
 import {
@@ -1315,7 +1315,7 @@ describe("tryInlineDerivedInstanceCall", () => {
       params: ["a"],
     });
     // Registered by declaration identity (as @impl does).
-    registerInstanceMethodsFromAST(decl, "X", methods);
+    registerInstanceMethodsFromAST(program, decl, "X", methods);
     const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
     const call = findFirstCall(sourceFile)!;
     const result = tryInlineDerivedInstanceCall(ctx, call);

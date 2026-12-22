@@ -57,12 +57,13 @@ export function rewrittenSyntax(
 ): string | undefined {
   let found: string | undefined;
   const visit = (n: ts.Node): void => {
-    if (found || ts.isTypeNode(n)) return;
+    // TypeScript counts the `mk(x)` of `extends mk(x)` as a type node too.
+    if (found || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n))) return;
     try {
       const what = rewrittenNode(host, n);
       found = what && `it uses ${what}, which typesugar rewrites only in the function itself`;
       if (!found && ts.isCallExpression(n) && !isSyntheticNode(n)) {
-        const callee = unfilledImplicitCallee(host.typeChecker, n);
+        const callee = unfilledImplicitCallee(host, n);
         found =
           callee &&
           `its body calls ${callee}() without its = implicit() argument, which the specialized ` +
@@ -90,6 +91,9 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
     const callee = ts.isCallExpression(node) ? node.expression : node.tag;
     if ((ts.isIdentifier(callee) || ts.isPropertyAccessExpression(callee)) && isMacro(host, callee))
       return `the macro '${ts.isIdentifier(callee) ? callee.text : callee.getText()}'`;
+  }
+  if (ts.isDecorator(node)) {
+    return isSyntheticNode(node) ? "a decorator" : `the decorator '${node.getText()}'`;
   }
   // The rest asks for types: a synthetic node is outside the checker's
   // contract (CLAUDE.md).
@@ -150,7 +154,7 @@ function isMacro(
   if (host.isMacro) return host.isMacro(callee, name.text);
   if (!isAlias) {
     return (
-      ts.isIdentifier(callee) &&
+      (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&
       (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile)
     );
   }
@@ -161,6 +165,16 @@ function isMacro(
     s = s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
   }
   return isMacroName(name.text);
+}
+
+/** Is `expression` a namespace import (`import * as T from "typesugar"`)? */
+function isNamespace(checker: ts.TypeChecker, expression: ts.Expression): boolean {
+  const symbol = ts.isIdentifier(expression) && checker.getSymbolAtLocation(expression);
+  return (
+    !!symbol &&
+    (symbol.flags & ts.SymbolFlags.Alias) !== 0 &&
+    (checker.getAliasedSymbol(symbol).flags & ts.SymbolFlags.ValueModule) !== 0
+  );
 }
 
 function isMacroName(name: string): boolean {
@@ -184,7 +198,8 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
   const sourceFile = access.getSourceFile();
   const type = checker.getTypeAtLocation(access.expression);
   const receiver = checker.getNonNullableType(type);
-  if (receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return false;
+  if (receiver.flags & ts.TypeFlags.Never) return false;
+  if (receiver.flags & ts.TypeFlags.Any) return isMadeWithSugar(host, access.expression);
   const isCalled = ts.isCallExpression(access.parent) && access.parent.expression === access;
 
   // An `@adt` type's rewrite belongs to the union, not to its members.
@@ -219,4 +234,29 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
     return !!activated && getMethodCandidates(program, activated, name).length > 0;
   }
   return !checker.getSymbolAtLocation(access.name);
+}
+
+/**
+ * Is `receiver`, which TypeScript has no type for, what a supplied member
+ * returned (`const d = (3).plus(1); d.plus(n)`)? The transformer finds out its
+ * type and rewrites the member (transformer-core's `inferSugaredExpressionType`).
+ */
+function isMadeWithSugar(host: RewriteCheckHost, receiver: ts.Expression, depth = 0): boolean {
+  if (depth > 32 || isSyntheticNode(receiver)) return false;
+  if (ts.isParenthesizedExpression(receiver)) {
+    return isMadeWithSugar(host, receiver.expression, depth + 1);
+  }
+  if (ts.isCallExpression(receiver)) {
+    const callee = receiver.expression;
+    return ts.isPropertyAccessExpression(callee) && isSuppliedMember(host, callee);
+  }
+  if (!ts.isIdentifier(receiver)) return false;
+  const decl = host.typeChecker.getSymbolAtLocation(receiver)?.valueDeclaration;
+  return (
+    !!decl &&
+    ts.isVariableDeclaration(decl) &&
+    !decl.type &&
+    !!decl.initializer &&
+    isMadeWithSugar(host, decl.initializer, depth + 1)
+  );
 }

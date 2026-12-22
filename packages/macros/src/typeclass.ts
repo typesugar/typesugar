@@ -1617,7 +1617,7 @@ export const implAttribute = defineAttributeMacro({
         objLiteral
       );
       if (methods.size > 0) {
-        registerInstanceMethodsFromAST(decl, typeName, methods);
+        registerInstanceMethodsFromAST(ctx.program, decl, typeName, methods);
       }
     }
 

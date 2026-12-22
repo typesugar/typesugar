@@ -241,22 +241,26 @@ describe("instance method registry", () => {
     return { decl, init: decl.initializer! };
   };
 
-  it("registerInstanceMethodsFromAST stores methods and brand under the declaration", () => {
+  it("registerInstanceMethodsFromAST stores methods and brand under the declaration, per program", () => {
+    const [program, rebuilt] = [ts.createProgram([], {}), ts.createProgram([], {})];
     const { decl, init } = firstInit(
       `const fn = (fa: number[], f: (a: number) => number) => fa.map(f);`
     );
     const astMethods = new Map<string, { node?: ts.Expression; params: string[] }>();
     astMethods.set("map", { node: init, params: ["fa", "f"] });
-    registerInstanceMethodsFromAST(decl, "TestF", astMethods);
+    registerInstanceMethodsFromAST(program, decl, "TestF", astMethods);
 
-    const methods = getInstanceMethodsForDeclaration(decl);
+    // A watch rebuild reuses the SourceFile of an unchanged file, node for node.
+    expect(getInstanceMethodsForDeclaration(rebuilt, decl)).toBeUndefined();
+    const methods = getInstanceMethodsForDeclaration(program, decl);
     expect(methods!.brand).toBe("TestF");
     expect(methods!.methods.get("map")!.params).toEqual(["fa", "f"]);
     expect(methods!.methods.get("map")!.node).toBe(init);
   });
 
   it("an unregistered declaration has no entry", () => {
-    expect(getInstanceMethodsForDeclaration(firstInit(`const x = 1;`).decl)).toBeUndefined();
+    const { decl } = firstInit(`const x = 1;`);
+    expect(getInstanceMethodsForDeclaration(ts.createProgram([], {}), decl)).toBeUndefined();
   });
 
   it("getPrimitiveIntrinsicMethods returns undefined for an unknown name", () => {

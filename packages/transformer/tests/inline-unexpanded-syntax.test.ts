@@ -170,6 +170,41 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
       7,
     ],
     [
+      "a macro through a namespace import of the module that declares it",
+      `${CODEC}import * as RT from "@typesugar/macros/runtime";
+       const codec: Codec<number> = { enc: (n: number): number => n + RT.comptime(() => 1 + 2) };
+       function run() { return codec.enc(4); }`,
+      7,
+    ],
+    [
+      "a call through .call() that leaves out an = implicit() argument",
+      `${SIZE}${CODEC}function sizeOf<A>(a: A, S: Size<A> = implicit()): number { return S.size(a); }
+       const codec: Codec<string> = { enc: (s: string): number => sizeOf.call(null, s) };
+       function run() { return codec.enc("abc"); }`,
+      3,
+    ],
+    [
+      "a decorator macro",
+      `import { tailrec } from "typesugar";
+       ${CODEC}const codec: Codec<number> = { enc: (n: number): number => {
+         @tailrec
+         function count(k: number, acc: number): number { return k === 0 ? acc : count(k - 1, acc + 1); }
+         return count(n, 0);
+       } };
+       function run() { return codec.enc(200_000); }`,
+      200_000,
+    ],
+    [
+      "a macro in a class's extends clause",
+      `${CODEC}const mk = (n: number) => class { n = n; };
+       const codec: Codec<number> = { enc: (n: number): number => {
+         class K extends mk(comptime(() => 1 + 2)) {}
+         return new K().n + n;
+       } };
+       function run() { return codec.enc(4); }`,
+      7,
+    ],
+    [
       "a call that leaves out an = implicit() argument",
       `${SIZE}${CODEC}function sizeOf<A>(a: A, S: Size<A> = implicit()): number { return S.size(a); }
        const codec: Codec<string> = { enc: (s: string): number => sizeOf(s) };
@@ -219,6 +254,31 @@ describe("a function with syntax the transformer rewrites is not specialized", (
     expect(warnings.join("\n")).toContain(
       `Auto-specialization of sizeOver skipped — it uses ${named}`
     );
+  });
+
+  it.each([
+    ["a: P, b: P, E: Eq<P> = implicit(), same: boolean = a === b", "E.equals(a, b) && same"],
+    [
+      "{ x, y = comptime(() => 1 + 2) }: { x: number; y?: number }, a: P, E: Eq<P> = implicit()",
+      "E.equals(a, a) && x + y === 4",
+    ],
+    [
+      "[p, same = p === ({ x: 1 } as P)]: [P, boolean?], a: P, E: Eq<P> = implicit()",
+      "E.equals(a, a) && same",
+    ],
+  ])("a parameter's default: (%s)", (params, body) => {
+    const one = "{ x: 1 } as P";
+    const args = params.startsWith("a")
+      ? `${one}, ${one}`
+      : params.startsWith("[")
+        ? `[${one}], ${one}`
+        : `{ x: 1 }, ${one}`;
+    const generic = params.replaceAll(": P,", ": A,").replaceAll("Eq<P>", "Eq<A>");
+    const { result, warnings } = check(`${POINT}
+      function f<A>(${generic}): boolean { return ${body}; }
+      function run() { return f(${args}); }`);
+    expect(result).toBe(true);
+    expect(warnings.join()).toMatch(/TS9602.*it uses the (operator '==='|macro 'comptime')/);
   });
 
   it("a function without any still is, with another library's function named like a macro", () => {
@@ -298,6 +358,17 @@ describe("a body in, or a type from, another file", () => {
       export const seen = [codec.enc(l), field.enc(l)];
       export const plain = [hide(codec).enc(l), hide(field).enc(l)];`;
     expect(same({ "li.ts": li, "main.ts": main })).toEqual([6, 5]);
+  });
+
+  it("a method on a value made with an extension method, which TypeScript has no type for", () => {
+    const ext = `/** @extension */ export function plus(n: number, k: number): number { return n + k; }`;
+    const main = `import { plus } from "./ext";
+      interface Codec<T> { enc(x: T): number }
+      const four = (3).plus(1);
+      const codec: Codec<number> = { enc: (n: number): number => (four).plus(n) };
+      ${HIDE}export const seen = codec.enc(5);
+      export const plain = hide(codec).enc(5);`;
+    expect(same({ "ext.ts": ext, "main.ts": main })).toBe(9);
   });
 
   it("an instance whose own file has the operator's import", () => {
