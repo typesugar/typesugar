@@ -20,22 +20,30 @@ const files = execFileSync(
   .trim()
   .split("\n");
 
-/** `const r = let: { … }` isn't TypeScript, so ESLint's parser stops at the brace. */
-const UNPARSABLE = [
-  "docs/examples/effect/do-comprehensions.ts",
-  "docs/examples/effect/service-layer.ts",
-  "packages/effect/examples/effect-adapter-example.ts",
-];
+/**
+ * Does the parser stop at a label block used as a value? `const r = let: { … }`
+ * isn't TypeScript, and the parser reports the label before the colon. Any
+ * other parse error is a fault, in the example or in the plugin.
+ */
+function stopsAtLabelBlock(source: string, message: string): boolean {
+  const [, line, column] = /^(\d+):(\d+) Parsing error/.exec(message)!;
+  const lines = source.split("\n");
+  const before = [...lines.slice(0, +line - 1), lines[+line - 1].slice(0, +column)].join("\n");
+  return (
+    /(?:[=(,[?:>]|\breturn)\s*(?:let|seq|par|all|match)$/.test(before) &&
+    /^\s*:\s*\{/.test(lines[+line - 1].slice(+column))
+  );
+}
 
 it("adds no false report to any example", () => {
   expect(files.length).toBeGreaterThan(80);
   const added: Record<string, string[]> = {};
-  const unparsable: string[] = [];
   for (const file of files) {
     const source = readFileSync(join(root, file), "utf8");
     const messages = lint(source, { filename: file });
-    if (messages.some((m) => m.includes("Parsing error"))) {
-      unparsable.push(file);
+    const parseError = messages.find((m) => m.includes("Parsing error"));
+    if (parseError) {
+      if (!stopsAtLabelBlock(source, parseError)) added[file] = [parseError];
       continue;
     }
     // ESLint alone can't parse a misplaced decorator, so it gets the text
@@ -47,5 +55,4 @@ it("adds no false report to any example", () => {
     if (extra.length + misread.length > 0) added[file] = [...extra, ...misread];
   }
   expect(added).toEqual({});
-  expect(unparsable.sort()).toEqual(UNPARSABLE);
 });
