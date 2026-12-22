@@ -579,6 +579,22 @@ export namespace Shapes {
 }
 const cols = fieldNames<Rect>(), after = 1;
 export const total = [cols, after, showNumber, Shapes.multi, Money];
+export const names = fieldNames<Rect>();
+/** @typeclass */
+export interface Semi<A> {
+  /** @op + */
+  combine(a: A, b: A): A;
+}
+export class V {
+  static names = fieldNames<Rect>();
+  constructor(public x: number, public y: number) {}
+  twice() { return ax + ax; }
+}
+/** @impl Semi<V> */
+export const semiV: Semi<V> = { combine: (a, b) => new V(a.x + b.x, a.y + b.y) };
+const ax = new V(1, 2), bx = new V(3, 4);
+export const sum = ax + bx;
+export const extra = 1;
 `;
   const files = sources(source);
   const { proxy, languageService } = createPlugin(files);
@@ -594,9 +610,10 @@ export const total = [cols, after, showNumber, Shapes.multi, Money];
     expect(code).toContain(`["width", "height"]`);
     expect(code).toMatch(/namespace Money \{/);
     expect(code).toMatch(/namespace Rect \{/);
+    expect(code).toMatch(/sum = new V\(ax\.x \+ bx\.x/);
   });
 
-  it.each(["showNumber: ", "Money {", "multi(s", "n = Number", "cents: ", "after = "])(
+  it.each(["showNumber: ", "Money {", "multi(s", "n = Number", "cents: ", "after = ", "x: number"])(
     "renaming and the references of the name at %s are plain TypeScript's",
     (name) => {
       const answers = (service: ts.LanguageService) => {
@@ -621,33 +638,69 @@ export const total = [cols, after, showNumber, Shapes.multi, Money];
     }
   );
 
+  it("a rename and the references asked at a declaration's keyword are the name's", () => {
+    const starts = (service: ts.LanguageService) =>
+      [
+        service.findRenameLocations(MAIN, at("function multi"), false, false, {}),
+        service.getReferencesAtPosition(MAIN, at("function multi")),
+      ].map((places) => places!.map((place) => place.textSpan.start));
+    expect(starts(proxy)).toEqual(starts(plain));
+  });
+
   it.each([
     "derive(Eq, Clone)\nexport class",
     "Clone)\nexport class",
     "Rect>(), after",
-    "fieldNames<Rect>",
+    "fieldNames<Rect>(), after",
+    "ax + bx",
   ])("a macro replaced %s, which can't be renamed as the name beside it", (name) => {
     expect(proxy.getRenameInfo(MAIN, at(name), {}).canRename).toBe(false);
     expect(proxy.findRenameLocations(MAIN, at(name), false, false, {})).toBeUndefined();
     expect(proxy.getDefinitionAtPosition(MAIN, at(name))).toBeUndefined();
   });
 
-  it.each(["Money", "Rect", "Shape", "multi", "showNumber", "cents", "half", "Eq", "Clone"])(
-    "a search for the symbol %s finds what the source declares",
+  it.each([
+    ["an operator's operands", "ax = new", 4],
+    ["a macro's type arguments", "Rect { width", 4],
+  ])("a rename reaches %s, which a macro replaced", (_, declaration, count) => {
+    const starts = (service: ts.LanguageService) =>
+      service
+        .findRenameLocations(MAIN, at(declaration), false, false, {})!
+        .map((location) => location.textSpan.start)
+        .sort((a, b) => a - b);
+    expect(starts(proxy)).toEqual(starts(plain));
+    expect(starts(proxy)).toHaveLength(count);
+  });
+
+  it.each([
+    "Money",
+    "Rect",
+    "Shape",
+    "multi",
+    "showNumber",
+    "cents",
+    "half",
+    "Eq",
+    "Clone",
+    "names",
+    "sum",
+    "twice",
+  ])("a search for the symbol %s finds what the source declares", (name) => {
+    const items = (service: ts.LanguageService) =>
+      service
+        .getNavigateToItems(name, undefined, MAIN)
+        .map((item) => [item.name, text(item.textSpan)]);
+    expect(items(proxy)).toEqual(items(plain));
+  });
+
+  it.each(["Money {", "multi(s", "half() {", "twice() {"])(
+    "the call hierarchy shows all of %s",
     (name) => {
-      const items = (service: ts.LanguageService) =>
-        service
-          .getNavigateToItems(name, undefined, MAIN)
-          .map((item) => [item.name, text(item.textSpan)]);
-      expect(items(proxy)).toEqual(items(plain));
+      const span = (service: ts.LanguageService) =>
+        text((service.prepareCallHierarchy(MAIN, at(name)) as ts.CallHierarchyItem).span);
+      expect(span(proxy)).toBe(span(plain));
     }
   );
-
-  it.each(["Money {", "multi(s", "half() {"])("the call hierarchy shows all of %s", (name) => {
-    const span = (service: ts.LanguageService) =>
-      text((service.prepareCallHierarchy(MAIN, at(name)) as ts.CallHierarchyItem).span);
-    expect(span(proxy)).toBe(span(plain));
-  });
 
   it("completes an import statement being typed", () => {
     const main = `${source}import pip\n`;
@@ -665,6 +718,59 @@ export const total = [cols, after, showNumber, Shapes.multi, Money];
     const expected = complete(ts.createLanguageService(createHost(sources(main))));
     expect(expected).toHaveLength(1);
     expect(complete(createPlugin(sources(main)).proxy)).toEqual(expected);
+  });
+});
+
+describe("a short file whose generated code shares letters with the source", () => {
+  const vector = (rest: string) => `/** @typeclass */
+export interface Semi<A> {
+  /** @op + */
+  combine(a: A, b: A): A;
+}
+export class V { constructor(public x: number, public y: number) {} }
+/** @impl Semi<V> */
+export const semiV: Semi<V> = { combine: (a, b) => new V(a.x + b.x, a.y + b.y) };
+const p = new V(1, 2), q = new V(3, 4);
+${rest}`;
+  const services = (source: string) => ({
+    proxy: createPlugin(sources(source)).proxy,
+    plain: ts.createLanguageService(createHost(sources(source))),
+  });
+
+  it.each([
+    ["export const sum = p + q;\nexport const n = 1;\n"],
+    ["const sum = p + q;\nconst extra = 1, yes = 2;\n"],
+    ["export function f(l: V, r: V) { return l + r; }\nexport const k = f(p, q);\n"],
+  ])("a rename changes no other word: %s", (rest) => {
+    const source = vector(rest);
+    const { proxy, plain } = services(source);
+    for (const name of ["x: number", "y: number", "p = new", "q = new"]) {
+      const starts = (service: ts.LanguageService) =>
+        service
+          .findRenameLocations(MAIN, source.indexOf(name), false, false, {})!
+          .map((location) => location.textSpan.start)
+          .sort((a, b) => a - b);
+      expect(starts(proxy), name).toEqual(starts(plain));
+    }
+  });
+
+  it.each([
+    [
+      "names",
+      `import { fieldNames } from "@typesugar/macros";
+interface Point { x: number; y: number }
+export class W { static names = fieldNames<Point>();
+  z = 1; }
+`,
+    ],
+    ["both", vector("export const both = p + q;\nexport const n = 1;\n")],
+    ["add", vector("export class W { add() { return p + q; }\n  z() { return 1; } }\n")],
+  ])("a search finds %s, whose value a macro wrote", (name, source) => {
+    const { proxy, plain } = services(source);
+    const spans = (service: ts.LanguageService) =>
+      service.getNavigateToItems(name, undefined, MAIN).map((item) => item.textSpan);
+    expect(spans(plain)).toHaveLength(1);
+    expect(spans(proxy)).toEqual(spans(plain));
   });
 });
 

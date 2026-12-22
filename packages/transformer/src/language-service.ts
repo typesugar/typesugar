@@ -46,6 +46,7 @@ import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-s
 import {
   installSourceMethods,
   isToolingProject,
+  isInsideWord,
   sourceAnswers,
   sourceHostOf,
   type SourceMethodsContext,
@@ -573,10 +574,16 @@ function init(modules: { typescript: typeof ts }) {
     function toSourceSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
       const result = expandedResult(fileName);
       if (!result) return span;
-      return mapSourceSpanToOriginal(span, result.mapper, {
-        original: result.original,
-        transformed: result.code,
-      });
+      const { original, code } = result;
+      const mapped = mapSourceSpanToOriginal(span, result.mapper, { original, transformed: code });
+      // Generated code can map onto a part of a word that happens to match it.
+      const isWord = /^[\w$]+$/.test(code.slice(span.start, span.start + span.length));
+      return mapped &&
+        isWord &&
+        isInsideWord(original, mapped.start, mapped.length) &&
+        !isInsideWord(code, span.start, span.length)
+        ? null
+        : mapped;
     }
 
     /**
@@ -1486,7 +1493,7 @@ function init(modules: { typescript: typeof ts }) {
       for (const ref of references) {
         // A reference must be the user's own text: one in generated code
         // (attributed to the macro call by the source map) is dropped.
-        const mappedSpan = toSourceSpan(ref.fileName, ref.textSpan);
+        const mappedSpan = inSource.nameSpan(ref.fileName, ref.textSpan);
 
         if (!mappedSpan) continue;
 
@@ -1502,7 +1509,7 @@ function init(modules: { typescript: typeof ts }) {
         mapped.push(result);
       }
 
-      return inSource.withoutRepeats(mapped);
+      return mapped;
     };
 
     proxy.findReferences = (
@@ -1526,7 +1533,7 @@ function init(modules: { typescript: typeof ts }) {
 
         const mappedReferences: ts.ReferencedSymbolEntry[] = [];
         for (const ref of symbol.references) {
-          const mappedRefSpan = toSourceSpan(ref.fileName, ref.textSpan);
+          const mappedRefSpan = inSource.nameSpan(ref.fileName, ref.textSpan);
 
           if (!mappedRefSpan) continue;
 
@@ -1561,7 +1568,7 @@ function init(modules: { typescript: typeof ts }) {
               textSpan: definedAt.textSpan,
               contextSpan: contextSpan ?? undefined,
             },
-            references: inSource.withoutRepeats(mappedReferences),
+            references: mappedReferences,
           },
         ];
       });
@@ -1643,22 +1650,15 @@ function init(modules: { typescript: typeof ts }) {
         return undefined;
       }
 
-      const locations =
-        typeof preferences === "object"
-          ? oldLS.findRenameLocations(
-              fileName,
-              transformedPosition,
-              findInStrings,
-              findInComments,
-              preferences
-            )
-          : oldLS.findRenameLocations(
-              fileName,
-              transformedPosition,
-              findInStrings,
-              findInComments,
-              preferences as boolean | undefined
-            );
+      const locate = (service: ts.LanguageService, file: string, at: number) =>
+        service.findRenameLocations(
+          file,
+          at,
+          findInStrings,
+          findInComments,
+          preferences as ts.UserPreferences
+        );
+      const locations = locate(oldLS, fileName, transformedPosition);
 
       if (!locations) return locations;
 
@@ -1668,7 +1668,7 @@ function init(modules: { typescript: typeof ts }) {
         // Rename edits the user's text: a location in macro-generated code
         // (e.g. a @derive companion naming the type, which the source map
         // attributes to the @derive tag) is dropped, not mapped onto the tag.
-        const mappedSpan = toSourceSpan(loc.fileName, loc.textSpan);
+        const mappedSpan = inSource.nameSpan(loc.fileName, loc.textSpan);
 
         if (!mappedSpan) {
           generatedLocations++;
@@ -1693,7 +1693,13 @@ function init(modules: { typescript: typeof ts }) {
             `(${path.basename(fileName)})`
         );
       }
-      return inSource.withoutRepeats(mapped);
+      return [
+        ...mapped,
+        ...inSource.replacedRenameLocations(
+          mapped,
+          (service, at) => locate(service, at.fileName, at.textSpan.start) ?? []
+        ),
+      ];
     };
 
     proxy.getDocumentHighlights = (
@@ -1715,7 +1721,7 @@ function init(modules: { typescript: typeof ts }) {
       return highlights.map((docHighlight) => {
         const mappedSpans: ts.HighlightSpan[] = [];
         for (const span of docHighlight.highlightSpans) {
-          const mappedTextSpan = toSourceSpan(docHighlight.fileName, span.textSpan);
+          const mappedTextSpan = inSource.nameSpan(docHighlight.fileName, span.textSpan);
           if (!mappedTextSpan) continue;
 
           const result: ts.HighlightSpan = {
@@ -1733,7 +1739,7 @@ function init(modules: { typescript: typeof ts }) {
 
         return {
           fileName: docHighlight.fileName,
-          highlightSpans: inSource.withoutRepeats(mappedSpans),
+          highlightSpans: mappedSpans,
         };
       });
     };

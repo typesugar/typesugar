@@ -85,7 +85,7 @@ type Method = (...args: never[]) => unknown;
 
 export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMethodsContext): void {
   const { tsModule, expanded, sourceHost, expandedResult, toSourceSpan } = ctx;
-  const { declarationSpan, toExpandedName } = sourceAnswers(ctx);
+  const { declarationSpan, toExpandedName, nameSpan } = sourceAnswers(ctx);
   const target = proxy as unknown as Record<string, Method>;
   const own = expanded as unknown as Record<string, Method>;
 
@@ -224,7 +224,7 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
     const names = new Map<number, [number, number, number]>();
     for (let i = 0; i < result.spans.length; i += 3) {
       const [start, length, kind] = result.spans.slice(i, i + 3);
-      const mapped = toSourceSpan(fileName, { start, length });
+      const mapped = nameSpan(fileName, { start, length });
       if (mapped) names.set(mapped.start, [mapped.start, mapped.length, kind]);
     }
     const spans = [...names.values()].sort((a, b) => a[0] - b[0]).flat();
@@ -253,7 +253,7 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
     if (item.selectionSpan.length === 0) {
       return { ...item, span: { start: 0, length: result.original.length } };
     }
-    const selectionSpan = toSourceSpan(item.file, item.selectionSpan);
+    const selectionSpan = nameSpan(item.file, item.selectionSpan);
     if (!selectionSpan) return null;
     // Editors reject an item whose span doesn't contain its name.
     const span = declarationSpan(item.file, item.span) ?? selectionSpan;
@@ -263,7 +263,7 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
   }
 
   const sourceSpans = (fileName: string, spans: readonly ts.TextSpan[]) =>
-    spans.map((span) => toSourceSpan(fileName, span)).filter((span) => span !== null);
+    spans.map((span) => nameSpan(fileName, span)).filter((span) => span !== null);
 
   proxy.prepareCallHierarchy = (fileName, position) => {
     const at = toExpandedName(fileName, position);
@@ -365,6 +365,23 @@ function sourceFileOf(tsModule: typeof ts, fileName: string, result: ExpandedFil
   return sourceFile;
 }
 
+/** Per transform, for each name asked about: its places in the source and in the expanded code. */
+const namePlaces = new WeakMap<ExpandedFile, Map<string, Map<number, number>>>();
+
+/** Where `text` has `word` as a whole word. */
+function wordsIn(text: string, word: string): number[] {
+  const found: number[] = [];
+  for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length)) {
+    if (!isInsideWord(text, at, word.length)) found.push(at);
+  }
+  return found;
+}
+
+/** Does a word go on before or after these characters? */
+export function isInsideWord(text: string, start: number, length: number): boolean {
+  return /[\w$]/.test((text[start - 1] ?? "") + (text[start + length] ?? ""));
+}
+
 interface Documented {
   documentation?: ts.SymbolDisplayPart[];
   tags?: ts.JSDocTagInfo[];
@@ -379,24 +396,15 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
    * expanded code, or null for one that a macro generated. Tokens at either end
    * often have no mapping (the printer writes `export`, `const` and closing
    * braces), and generated code maps onto the macro call. So the source's node
-   * is the smallest one of the same kind and name around the text that maps.
+   * is the one of the same kind with that name, or, without a name, the smallest
+   * of the same kind around the text that maps.
    */
   function declarationSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
     const result = expandedResult(fileName);
     if (!result) return span;
     const { original, code, mapper } = result;
-    const inSource = (p: number): number | null => {
-      const o = /\s/.test(code[p]) ? null : mapper.toOriginal(p);
-      return o !== null && original[o] === code[p] ? o : null;
-    };
-    const spanEnd = span.start + span.length;
-    let start: number | null = null;
-    for (let p = span.start; start === null && p < spanEnd; p++) start = inSource(p);
-    let last: number | null = null;
-    for (let p = spanEnd - 1; last === null && p >= span.start; p--) last = inSource(p);
-    if (start === null || last === null || last < start) return null;
-
     const expandedFile = expanded.getProgram()?.getSourceFile(fileName);
+    const spanEnd = span.start + span.length;
     // A span can start with the comments before its node.
     const inExpanded =
       expandedFile &&
@@ -409,10 +417,35 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
         )
         .at(-1);
     if (!inExpanded) return toSourceSpan(fileName, span);
+
     const sourceFile = sourceFileOf(tsModule, fileName, result);
-    const found = nodesAround(sourceFile, start, last + 1)
-      .filter((node) => node.kind === inExpanded.kind && nameOf(node) === nameOf(inExpanded))
-      .at(-1);
+    let found: ts.Node | undefined;
+    const name = nameOf(inExpanded);
+    if (name) {
+      const at = name.getStart(expandedFile);
+      const mapped = toSourceSpan(fileName, { start: at, length: name.end - at });
+      if (!mapped) return null;
+      const nameEnd = mapped.start + mapped.length;
+      found = nodesAround(sourceFile, mapped.start, nameEnd)
+        .filter(
+          (node) =>
+            node.kind === inExpanded.kind && nameOf(node)?.getStart(sourceFile) === mapped.start
+        )
+        .at(-1);
+    } else {
+      const inSource = (p: number): number | null => {
+        const o = /\s/.test(code[p]) ? null : mapper.toOriginal(p);
+        return o !== null && original[o] === code[p] ? o : null;
+      };
+      let start: number | null = null;
+      for (let p = span.start; start === null && p < spanEnd; p++) start = inSource(p);
+      let last: number | null = null;
+      for (let p = spanEnd - 1; last === null && p >= span.start; p--) last = inSource(p);
+      if (start === null || last === null || last < start) return null;
+      found = nodesAround(sourceFile, start, last + 1)
+        .filter((node) => node.kind === inExpanded.kind)
+        .at(-1);
+    }
     if (!found) return null;
     const first =
       inExpanded.getStart(expandedFile) === span.start
@@ -429,49 +462,152 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       nodes.push(node);
       tsModule.forEachChild(node, visit);
     };
-    tsModule.forEachChild(file, visit);
+    // A file has too many statements to try each for every name in it.
+    let [low, high] = [0, file.statements.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (file.statements[middle].pos <= start) low = middle + 1;
+      else high = middle;
+    }
+    if (low > 0) visit(file.statements[low - 1]);
     return nodes;
   }
 
   const startWithComments = (node: ts.Node, text: string): number =>
     node.pos + Math.max(text.slice(node.pos, node.end).search(/\S/), 0);
 
-  /** What a declaration, a list of variables, or a name or literal itself is called. */
-  function nameOf(node: ts.Node): string | undefined {
+  /** The name a declaration, or the first of a list of variables, declares. */
+  function nameOf(node: ts.Node): ts.Node | undefined {
     if (tsModule.isVariableStatement(node)) return nameOf(node.declarationList);
     if (tsModule.isVariableDeclarationList(node)) return nameOf(node.declarations[0]);
-    const { name = node } = node as { name?: ts.Node } & ts.Node;
-    return (name as ts.Identifier).text;
+    return (node as ts.NamedDeclaration).name;
+  }
+
+  /**
+   * Where each use of `name` in the source is in the expanded code. A macro's
+   * code can map onto a name too, so of several places the one that declares
+   * the same kind of thing is taken, then the one the mapper gives. A companion
+   * is not a use of the name in the tag it comes from.
+   */
+  function placesOf(fileName: string, result: ExpandedFile, name: string): Map<number, number> {
+    let byName = namePlaces.get(result);
+    if (!byName) namePlaces.set(result, (byName = new Map()));
+    const known = byName.get(name);
+    if (known) return known;
+    const places = new Map<number, number>();
+    const expandedFile = expanded.getProgram()?.getSourceFile(fileName);
+    if (!expandedFile) return places;
+    byName.set(name, places);
+    const sourceFile = sourceFileOf(tsModule, fileName, result);
+    const { length } = name;
+    for (const at of wordsIn(result.code, name)) {
+      const start = toSourceSpan(fileName, { start: at, length })?.start;
+      if (start === undefined) continue;
+      const kind = declarationKindOf(expandedFile, at, length);
+      const declares = kind !== undefined && kind === declarationKindOf(sourceFile, start, length);
+      if (kind !== undefined && !declares && !inExpression(sourceFile, start, length)) continue;
+      if (declares || !places.has(start) || result.mapper.toTransformed(start) === at) {
+        places.set(start, at);
+      }
+    }
+    return places;
+  }
+
+  /** Is this an identifier outside decorators and comments? */
+  function inExpression(file: ts.SourceFile, start: number, length: number): boolean {
+    const nodes = nodesAround(file, start, start + length);
+    const node = nodes.at(-1);
+    return (
+      node !== undefined &&
+      tsModule.isIdentifier(node) &&
+      node.end === start + length &&
+      !nodes.some((outer) => tsModule.isDecorator(outer))
+    );
   }
 
   /**
    * Where the expanded code has the name at `position`, or null when a macro
-   * replaced it: the nearest mapped position would be another symbol's. Code a
-   * macro generated can map onto a name too, so a declaration is taken only for
-   * one of the same kind, and before other uses of its name.
+   * replaced it: the nearest mapped position would be another symbol's.
    */
   function toExpandedName(fileName: string, position: number): number | null {
     const result = expandedResult(fileName);
     if (!result) return position;
-    const { original, code, mapper } = result;
+    const { original, mapper } = result;
     const before = /[\w$]*$/.exec(original.slice(0, position))![0].length;
     const after = /^[\w$]*/.exec(original.slice(position))![0].length;
-    const length = before + after;
-    const expandedFile = expanded.getProgram()?.getSourceFile(fileName);
-    if (length === 0 || !expandedFile) return mapper.toTransformed(position);
+    if (before + after === 0) return mapper.toTransformed(position);
     const start = position - before;
-    const name = original.slice(start, start + length);
-    const declares = declarationKindOf(sourceFileOf(tsModule, fileName, result), start, length);
+    const name = original.slice(start, position + after);
+    const at = placesOf(fileName, result, name).get(start);
+    if (at !== undefined) return at + before;
+    // The printer writes most keywords, so they have no place of their own.
+    return isKeyword(name) && !isIdentifierAt(fileName, result, start, name.length)
+      ? mapper.toTransformed(position)
+      : null;
+  }
 
-    let use: number | null = null;
-    for (let at = code.indexOf(name); at !== -1; at = code.indexOf(name, at + length)) {
-      if (/[\w$]/.test((code[at - 1] ?? "") + (code[at + length] ?? ""))) continue;
-      if (toSourceSpan(fileName, { start: at, length })?.start !== start) continue;
-      const kind = declarationKindOf(expandedFile, at, length);
-      if (kind !== undefined && kind === declares) return at + before;
-      if (kind === undefined) use ??= at + before;
+  const isKeyword = (word: string): boolean => {
+    const { Latest } = tsModule.ScriptTarget;
+    const { Standard } = tsModule.LanguageVariant;
+    const token = tsModule.createScanner(Latest, true, Standard, word).scan();
+    return token >= tsModule.SyntaxKind.FirstKeyword && token <= tsModule.SyntaxKind.LastKeyword;
+  };
+
+  const isIdentifierAt = (
+    fileName: string,
+    result: ExpandedFile,
+    start: number,
+    length: number
+  ): boolean => {
+    const node = nodesAround(sourceFileOf(tsModule, fileName, result), start, start + length).at(
+      -1
+    );
+    return node !== undefined && tsModule.isIdentifier(node) && node.end === start + length;
+  };
+
+  /** The source of a use of a name; null when generated code only maps onto one. */
+  function nameSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
+    const result = expandedResult(fileName);
+    const mapped = toSourceSpan(fileName, span);
+    if (!result || !mapped) return mapped;
+    const name = result.code.slice(span.start, span.start + span.length);
+    if (!/^[\w$]+$/.test(name)) return mapped;
+    return placesOf(fileName, result, name).get(mapped.start) === span.start ? mapped : null;
+  }
+
+  /**
+   * The uses of a renamed name that a macro replaced, such as the operands of a
+   * rewritten operator. TypeScript doesn't see them in the expanded code, so
+   * they come from a program of the sources, built only when there are any.
+   */
+  function replacedRenameLocations(
+    locations: readonly ts.RenameLocation[],
+    ask: (service: ts.LanguageService, at: ts.RenameLocation) => readonly ts.RenameLocation[]
+  ): ts.RenameLocation[] {
+    const [first] = locations;
+    const text = first && ctx.sourceHost.getScriptSnapshot(first.fileName);
+    if (!text) return [];
+    const { start, length } = first.textSpan;
+    const name = text.getText(start, start + length);
+    const isReplaced = (fileName: string, at: number, result: ExpandedFile): boolean =>
+      !placesOf(fileName, result, name).has(at) &&
+      isIdentifierAt(fileName, result, at, name.length);
+    const anyReplaced = ctx.sourceHost.getScriptFileNames().some((fileName) => {
+      const result = expandedResult(fileName);
+      return (
+        result && wordsIn(result.original, name).some((at) => isReplaced(fileName, at, result))
+      );
+    });
+    if (!anyReplaced) return [];
+    const service = tsModule.createLanguageService(ctx.sourceHost);
+    try {
+      return ask(service, first).filter(({ fileName, textSpan }) => {
+        const result = expandedResult(fileName);
+        return result && isReplaced(fileName, textSpan.start, result);
+      });
+    } finally {
+      service.dispose();
     }
-    return use;
   }
 
   /** The kind of the declaration that the name at `start` declares. */
@@ -483,17 +619,6 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const [parent, node] = nodesAround(file, start, start + length).slice(-2);
     if (!node || tsModule.isPropertyAccessExpression(parent)) return undefined;
     return (parent as ts.NamedDeclaration).name === node ? parent.kind : undefined;
-  }
-
-  /** One entry for each place: generated code can map onto a name that is in the list already. */
-  function withoutRepeats<T extends Partial<ts.ReferencedSymbolEntry>>(entries: T[]): T[] {
-    const places = new Map<string, T>();
-    for (const entry of entries) {
-      const place = `${entry.fileName}:${entry.textSpan!.start}+${entry.textSpan!.length}`;
-      const known = places.get(place);
-      if (!known || (!known.contextSpan && entry.contextSpan)) places.set(place, entry);
-    }
-    return [...places.values()];
   }
 
   /** The targets of `{@link}`. One in generated code becomes plain text. */
@@ -612,7 +737,8 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
   return {
     declarationSpan,
     toExpandedName,
-    withoutRepeats,
+    nameSpan,
+    replacedRenameLocations,
     documentation,
     relatedInformation,
     isImported,
