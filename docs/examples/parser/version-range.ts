@@ -1,36 +1,29 @@
-//! PEG Parser
-//! grammar macro validates at compile time + combinator comparison
+//! Version Ranges
+//! A grammar checked by the build, and errors that say where the input went wrong
 
 import "typesugar/required";
-import { grammar, literal, digit, many1, map, seq, alt, between, lazy, token } from "@typesugar/parser";
-import { comptime } from "typesugar";
+import { grammar, ParseError } from "@typesugar/parser";
 
-// grammar`...` validates PEG rules at compile time, then builds a parser
-// 👀 Check JS Output: the tagged template becomes a runtime builder call
-const calc = grammar`
-  expr   = term (('+' | '-') term)*
-  term   = factor (('*' | '/') factor)*
-  factor = number | '(' expr ')'
-  number = '-'? '0'..'9'+
+// 👀 Check JS Output: the grammar becomes a parser, with no grammar left to read at runtime
+const range = grammar`
+  range   = op? version
+  op      = "^" | "~" | ">=" | "<="
+  version = number "." number "." number
+  number  = "0" | '1'..'9' '0'..'9'*
 `;
 
-const builtAt = comptime(() => new Date().toISOString().slice(0, 10));
-
-// Parse arithmetic expressions
-const expressions = ["2 + 3", "2 + 3 * 4", "(2 + 3) * 4", "100 / 5 - 3"];
-for (const input of expressions) {
+for (const input of ["^1.2.3", "~0.10.0", "1.02.3"]) {
   try {
-    const result = calc.parse(input.trim(), 0);
-    console.log(`${input} → parsed`);
-  } catch (e: any) {
-    console.log(`${input} → ${e.message}`);
+    range.parseAll(input);
+    console.log(`${input}: ok`);
+  } catch (e) {
+    if (!(e instanceof ParseError)) throw e;
+    console.log(`${input}: expected ${e.expected} at column ${e.col}`);
   }
 }
+// ^1.2.3: ok
+// ~0.10.0: ok
+// 1.02.3: expected "." at column 4
 
-// Compare: a simple combinator-based parser (no macro)
-const number = map(many1(digit()), ds => parseInt(ds.join(""), 10));
-const parsed = token(number).parse("42", 0);
-console.log("\nCombinator parsed:", parsed?.ok ? parsed.value : "error");
-console.log("Built:", builtAt);
-
-// Try: add a syntax error to the grammar and see the compile-time error
+// Try: misspell `number` as `numbr` in the version rule, and the build fails with
+// "Undefined rule 'numbr' referenced in 'version'"

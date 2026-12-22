@@ -54,7 +54,7 @@ The playground ships with 30+ examples organized by module. Pick one from the **
 | **@typesugar/units**       | Dimensional Analysis                                                                                                   |
 | **@typesugar/math**        | Numeric Typeclass                                                                                                      |
 | **@typesugar/codec**       | Schema Codec                                                                                                           |
-| **@typesugar/parser**      | Arithmetic Parser                                                                                                      |
+| **@typesugar/parser**      | Version Ranges                                                                                                         |
 | **@typesugar/validate**    | Schema Validation                                                                                                      |
 | **@typesugar/testing**     | Power Assert                                                                                                           |
 
