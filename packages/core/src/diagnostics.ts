@@ -1151,11 +1151,15 @@ Fix one of:
 
 The object-handler form match(value, { Variant: handler }) reports each literal
 in the type of the value, or of its discriminant, that no handler names, and
-null and undefined: add a handler for each, or a _ handler for the rest. It
-doesn't ask for a _ handler where the type has no list of values (string,
-number, any, an unconstrained type parameter), for a mix of objects and
-primitives, or when the third argument isn't a single known name. There, a value
-with no handler throws at runtime.`,
+null and undefined: add a handler for each, or a _ handler for the rest. match
+finds a discriminant with a common name (kind, type, status and others) by
+itself, but not one that is missing or null. For those, name the property too:
+match(value, { a: f, undefined: g }, "kind").
+
+It asks for no _ handler where the type has no list of values (string, number,
+any, an object with an index signature), for a value whose type is a type
+parameter, for a mix of objects and primitives, or when the third argument
+isn't a single known name. There, a value with no handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
 };
 

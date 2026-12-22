@@ -40,7 +40,7 @@ export const h = (m: Msg) => match(m, { a: () => 1 }, D);
 export const i = (s: "a|b" | "c") => match(s, { "a|b": () => 1 });
 export const j = (s: Tag<"a"> | Tag<"b">) => match(s, { a: () => 1 });
 export const k = (s: 1n | -2n) => match(s, { 1: () => 1 });
-export const l = <T extends Shape>(s: T) => match(s, { circle: () => 1 });
+export const l = (o: { kind: "undefined" | undefined }) => match(o, { undefined: () => 1 });
 export const m = (o: { kind: "a" } | { type: "b" }) => match(o, { a: () => 1 });
 export const n = (o: { kind: "a" | "c"; type: "x" | "y" }) => match(o, { a: () => 1, x: () => 2 });
 export const o = (o: { kind?: "a" } | { type: "x" }) => match(o, { a: () => 1, x: () => 2 });
@@ -56,24 +56,27 @@ export const o = (o: { kind?: "a" } | { type: "x" }) => match(o, { a: () => 1, x
       `cases: "c"`,
       `cases: "b"`,
       `cases: -2n`,
-      `variants: "rect" (discriminant: "kind")`,
+      `variants: undefined (discriminant: "kind")`,
       `variants: { type: "b" } (discriminant: "kind")`,
       `variants: "c" (discriminant: "kind")`,
       `variants: undefined (discriminant: "kind")`,
     ]);
   });
 
-  // The value's type doesn't list what can arrive, so nothing is reported.
-  it("reports nothing for a string, a free type parameter, a mixed union or an unknown discriminant", () => {
+  // The value's type doesn't list what can arrive, so nothing is reported. The
+  // checker gives a narrowed type parameter its whole constraint (`f`).
+  it("reports nothing for a string, a type parameter, a mixed union or an unknown discriminant", () => {
     const r = transformAndRun(`${PRELUDE}
 export const a = (s: string) => match(s, { a: () => 1 });
 export const b = <T>(s: T) => match(s as any, { a: () => 1 });
 export const c = (s: "a" | { kind: "b" }) => match(s, { a: () => 1 });
 export const d = (m: Msg, by: "kind" | "type") => match(m, { a: () => 1 }, by);
 export const e = (n: { name: string; nodeType: string }) => match(n, { p: () => 1 });
+export const f = <T extends "a" | "b">(s: T) => (s === "a" ? 1 : match(s, { b: () => 2 }));
 `);
     expect(r.errors).toEqual([]);
     expect(r.warnings).toEqual([]);
+    expect((r.exports.f as Fn)("b")).toBe(2);
   });
 
   it("dispatches on the property the handlers name, as the runtime match does", () => {
@@ -84,7 +87,9 @@ export const constant = (m: Msg) => match(m, { a: () => 1, b: () => 2 }, D);
 export const branded = (b: Branded) => match(b, { a: () => 1, b: () => 2 });
 export const piped = (s: "a|b" | "c") => match(s, { "a|b": () => 1, c: () => 2 });
 export const optional = (o: { kind?: "a" | "b" }) =>
-  match(o, { "a|b": () => 1, undefined: () => 0 });
+  match(o, { "a|b": () => 1, undefined: () => 0 }, "kind");
+export const dashed = (o: { "data-kind": "a" | "b" }) =>
+  match(o, { a: () => 1, b: () => 2 }, "data-kind");
 export const nullable = (s: Shape | null) =>
   match(s, { circle: () => 1, rect: () => 2, null: () => 0 });
 `);
@@ -97,6 +102,7 @@ export const nullable = (s: Shape | null) =>
     expect(f.branded({ kind: "b" })).toBe(2);
     expect([f.piped("a|b"), f.piped("c")]).toEqual([1, 2]);
     expect([f.optional({ kind: "b" }), f.optional({})]).toEqual([1, 0]);
+    expect([f.dashed({ "data-kind": "a" }), f.dashed({ "data-kind": "b" })]).toEqual([1, 2]);
     expect([f.nullable({ kind: "rect" }), f.nullable(null)]).toEqual([2, 0]);
   });
 
@@ -115,6 +121,42 @@ export const named = (m: Msg) => match(m, { a: () => 1, _: () => 0 }, "type");
     const f = r.exports as Record<string, Fn>;
     expect(f.msg({ kind: "msg", type: "a" })).toBe(0);
     expect(f.named({ kind: "msg", type: "a" })).toBe(1);
+  });
+
+  // The runtime throws for every value here. The macro used to say nothing.
+  it("asks for the property's name when it isn't one the runtime looks for", () => {
+    const r = transformAndRun(`${PRELUDE}
+type Op = { op: "add" } | { op: "sub" };
+export const none = (o: Op) => match(o, { add: () => 1, sub: () => 2 });
+export const rest = (o: Op) => match(o, { add: () => 1, _: () => 0 });
+export const named = (o: Op) => match(o, { add: () => 1, sub: () => 2 }, "op");
+`);
+    expect(r.errors).toEqual([
+      expect.stringMatching(/looks for one of kind, _tag, .*it would throw.*handlers, "op"\)/s),
+    ]);
+    expect(r.warnings).toEqual([
+      expect.stringMatching(
+        /finds no property to match on.*`_` takes every value.*handlers, "op"\)/s
+      ),
+    ]);
+    expect((r.exports.named as Fn)({ op: "sub" })).toBe(2);
+  });
+
+  // The runtime passes over a missing or null tag when it looks for the property.
+  it("asks for the property's name when a handler is for a missing or null tag", () => {
+    const r = transformAndRun(`${PRELUDE}
+type Opt = { kind?: "a" };
+export const none = (o: Opt) => match(o, { a: () => 1, undefined: () => 2 });
+export const rest = (o: Opt) => match(o, { a: () => 1, undefined: () => 2, _: () => 0 });
+export const named = (o: Opt) => match(o, { a: () => 1, undefined: () => 2 }, "kind");
+export const nul = (o: { kind: "a" | null }) => match(o, { a: () => 1, null: () => 2 }, "kind");
+`);
+    expect(missingOf(r.errors)).toEqual([`variants: undefined (discriminant: "kind")`]);
+    expect(r.warnings).toEqual([
+      expect.stringMatching(/doesn't use the handlers for a missing or null 'kind'.*"kind"\)/s),
+    ]);
+    const f = r.exports as Record<string, Fn>;
+    expect([f.rest({}), f.named({}), f.nul({ kind: null })]).toEqual([0, 2, 2]);
   });
 });
 
@@ -152,9 +194,20 @@ const SAME_AS_RUNTIME: Array<[type: string, handlers: string[], values: unknown[
   ],
   [`{ kind: "a" } | { type: "b" }`, ["a", "_"], [{ kind: "a" }, { type: "b" }]],
   // No tag at all.
-  [`{ kind?: "a" | "b" }`, ["a", "b", "undefined"], [{ kind: "b" }, {}]],
+  [`{ kind?: "a" | "b" }`, ["a", "b", "undefined"], [{ kind: "b" }, {}], "kind"],
   [`{ kind?: "a" | "b" }`, ["a", "_"], [{ kind: "a" }, { kind: "b" }, {}]],
-  [`{ kind: "a" | null }`, ["a", "null"], [{ kind: "a" }, { kind: null }]],
+  [`{ kind: "a" | null }`, ["a", "null"], [{ kind: "a" }, { kind: null }], "kind"],
+  // Nothing is known about the tag.
+  [`{ kind: any }`, ["a", "_"], [{ kind: "a" }, { kind: null }, {}]],
+  [
+    `{ kind: unknown; type: "a" }`,
+    ["a", "_"],
+    [
+      { kind: {}, type: "a" },
+      { kind: "z", type: "a" },
+    ],
+  ],
+  [`{ [name: string]: string }`, ["a", "_"], [{ kind: "z" }, { type: "a" }, {}]],
   [`{ kind: { z: 1 }; type: "a" | "b" }`, ["a", "_"], [{ kind: { z: 1 }, type: "a" }]],
   // Handlers `true` and `false` match the only boolean property, unless a tag comes first.
   [
@@ -166,6 +219,14 @@ const SAME_AS_RUNTIME: Array<[type: string, handlers: string[], values: unknown[
     ],
   ],
   [`{ a: boolean } | { b: boolean }`, ["true", "false"], [{ a: true }, { b: false }]],
+  [
+    `{ type: "x"; done: boolean } | { type: "true"; done: boolean }`,
+    ["true", "false"],
+    [
+      { type: "x", done: false },
+      { type: "true", done: false },
+    ],
+  ],
   // "a|b" is a key of its own, and an OR of the parts no other handler names.
   [`"a" | "b"`, ["a|b", "a"], ["a", "b"]],
   [`string`, ["a|b", "_"], ["a|b", "a", "c"]],
@@ -175,6 +236,9 @@ const SAME_AS_RUNTIME: Array<[type: string, handlers: string[], values: unknown[
   [`{ kind: 1n | 2n }`, ["1", "2"], [{ kind: 2n }], "kind"],
   [`1n | -2n`, ["1", "-2"], [1n, -2n]],
   [`("a" | "b") & { readonly _tag: "Id" }`, ["a", "_"], ["a", "b"]],
+  [`number`, ["NaN", "0", "_"], [NaN, 0, -0, 1]],
+  // The runtime matches a function by its text.
+  [`{ (): void; kind: "a" }`, ["a", "_"], [Object.assign(() => {}, { kind: "a" })]],
 ];
 
 describe("match(value, handlers): the macro picks the runtime's handler", () => {
@@ -196,6 +260,21 @@ describe("match(value, handlers): the macro picks the runtime's handler", () => 
         values.map((v) => runtime(v, table, by)),
       ]);
     });
+  });
+
+  // The runtime form evaluates every handler, whichever one runs, and calls it
+  // without a `this`.
+  it("keeps the evaluation of handlers that are not written inline", () => {
+    const r = transformAndRun(`${PRELUDE}
+export const made: string[] = [];
+const make = (k: string) => { made.push(k); return () => k; };
+export const f = (s: "a" | "b") => match(s, { a: make("a"), b: make("b") });
+const table = { on(this: unknown) { return this === table; } };
+export const g = (s: "a" | "b") => match(s, { a: table.on as () => boolean, b: () => null });
+`);
+    expect(r.errors).toEqual([]);
+    expect([(r.exports.f as Fn)("b"), r.exports.made]).toEqual(["b", ["a", "b"]]);
+    expect((r.exports.g as Fn)("a")).toBe(false);
   });
 
   // The third argument is dropped from the output, so it has to be a plain value.

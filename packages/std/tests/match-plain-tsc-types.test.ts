@@ -165,7 +165,7 @@ declare const sn: Shape | null;
 declare const o: { kind?: "a"; n: number };
 declare const v: { kind: 1; one: number } | { kind: 2; two: number };
 const a: number = match(sn, { circle: (c) => c.r, rect: (q) => q.w, null: () => 0 });
-const b: number = match(o, { a: (x) => x.n, undefined: (x) => x.n });
+const b: number = match(o, { a: (x) => x.n, undefined: (x) => x.n }, "kind");
 const c: string = match(s, { "circle|rect": (x) => x.kind });
 const d: number = match(v, { 1: (x) => x.one, 2: (x) => x.two });
 `);
@@ -195,14 +195,39 @@ const b: number = match(m, table, "type");
     expect(messages(diags)).toEqual([]);
   });
 
-  // Only the macro and the runtime look for a discriminant other than `kind`.
-  it("accepts any handler for a union without `kind`, with an `any` parameter", () => {
-    const { diags, typeOf } = plainTsc(`${TYPES}
-const a = match(m, { a: (v) => v.x as number, b: () => 2 });
-const b = match(m, { typo: () => 1 });
+  // `match` looks for each value's tag in a list of properties, and so do the types.
+  it("narrows by the property that `match` finds for each value", () => {
+    const { diags } = plainTsc(`${TYPES}
+declare const two: { kind: "a"; type: "x"; n: 1 } | { kind: "b"; type: "y"; m: 2 };
+declare const opt: { kind?: "a"; type: "b" | "c" };
+declare const done: { done: boolean; n: number };
+declare const res: { ok: true; v: number } | { ok: false; e: string };
+declare const wide: { kind: string; n: number };
+declare const open: { kind: unknown; n: number };
+declare const node: { name: string; nodeType: "p" | "q"; n: number };
+const a: number = match(m, { a: (v) => v.x, b: (v) => v.y.length });
+const b: number = match(two, { a: (v) => v.n, y: (v) => v.m });
+const c: string = match(opt, { a: () => "1", b: (v) => v.type, c: () => "3" });
+const d: number = match(done, { true: (v) => v.n, false: (v) => v.n });
+const e: number = match(res, { true: (r) => r.v, false: (r) => r.e.length });
+const f: number = match(wide, { x: (v) => v.n, _: (v) => v.n });
+const g: number = match(open, { x: (v) => v.n, _: (v) => v.n });
+const h: number = match(node, { p: (v) => v.n, q: (v) => v.n });
+const i: string = match(1 as number, { NaN: () => "none", 0: () => "zero", _: (v) => v.toFixed() });
 `);
     expect(messages(diags)).toEqual([]);
-    expect(typeOf("a")).toBe("number");
+  });
+
+  // The runtime can't find these tags without the third argument.
+  it("rejects handlers for a property that `match` doesn't look for, or for a missing tag", () => {
+    const { diags } = plainTsc(`
+declare const op: { op: "add"; x: number } | { op: "sub"; y: number };
+declare const o: { kind?: "a" };
+match(op, { add: () => 1, sub: () => 2 });
+match(o, { a: () => 1, undefined: () => 2 });
+const ok: number = match(op, { add: (v) => v.x, sub: (v) => v.y }, "op");
+`);
+    expect(diags.map((d) => d.code)).toEqual([2769, 2769]);
   });
 
   it("rejects a handler that no value has", () => {
@@ -210,7 +235,8 @@ const b = match(m, { typo: () => 1 });
 match(s, { circle: () => 1, sqare: () => 2 });
 match("a" as "a" | "b", { a: () => 1, c: () => 2 });
 match(m, { a: () => 1 }, "typ");
+match(m, { typo: () => 1 });
 `);
-    expect(diags.map((d) => d.code)).toEqual([2769, 2769, 2769]);
+    expect(diags.map((d) => d.code)).toEqual([2769, 2769, 2769, 2769]);
   });
 });
