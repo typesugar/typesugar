@@ -149,11 +149,14 @@ change it before the function is even called. So a refinement of a mutable value
 unless its type says `@frozen`: every constructor freezes its values, as `Vec`'s do. Freezing is
 shallow, so such a type gives only the facts about the value's own properties (`$.length`, not
 `$.items.length`), and only where those hold primitives: `r.start.setTime(0)` moves a frozen range's
-`Date`, and `m.clear()` empties a frozen `Map`, whose `size` is a getter.
+`Date`, `m.clear()` empties a frozen `Map`, whose `size` is a getter, and an `accessor` field is stored privately.
 
 **Who can call it.** TypeScript compares method parameters both ways round, so a method's
 `by: Positive` can be reached with any number through the class or interface member it overrides or
-implements. Such a parameter gives no facts, nor does any parameter without `strictFunctionTypes`.
+implements. Such a parameter gives no facts, nor does any parameter without `strictFunctionTypes`. A
+method in an object literal gives facts only when every type the literal is written for declares the
+member and takes nothing wider; one whose type is inferred from the literal says nothing. Nor does a
+parameter with a default, or an optional one, give facts: a caller that doesn't know of it may pass anything.
 Assigning the object to an unrelated interface with a wider method is not seen, and is a documented
 hole (below).
 

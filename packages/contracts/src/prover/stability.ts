@@ -47,8 +47,8 @@ export function isRedeclared(checker: ts.TypeChecker, param: ts.ParameterDeclara
  * value fixes it; undefined if it can still change:
  *
  * - it holds an object (`r.start.setTime(0)` on a frozen `{ start: Date }`);
- * - it is a getter, or a standard class's property (`Map`'s `size`), which
- *   reads state that freezing does not touch. An array's or a string's own
+ * - it is a getter, an `accessor` field (which is stored privately), or a
+ *   standard class's property (`Map`'s `size`), which reads state that freezing does not touch. An array's or a string's own
  *   `length` is the exception.
  */
 export function fixedPropertyType(
@@ -63,6 +63,7 @@ export function fixedPropertyType(
   const isStored = (property.declarations ?? []).every(
     (d) =>
       !ts.isGetAccessorDeclaration(d) &&
+      !ts.isAutoAccessorPropertyDeclaration(d) &&
       (!program.isSourceFileDefaultLibrary(d.getSourceFile()) ||
         (name === "length" && hasStoredLength(checker, type)))
   );

@@ -77,6 +77,9 @@ export function extractParameterRefinements(
     // Destructuring patterns and rest parameters have no single name the
     // predicate could talk about.
     if (!ts.isIdentifier(param.name) || param.dotDotDotToken) continue;
+    // One that a caller may leave out can also be passed anything: with no cast,
+    // `f(x: Positive = one)` is a `() => void`, and `[-5].map` takes one of those.
+    if (param.initializer || param.questionToken) continue;
     const paramName = param.name.text;
     if (options.exclude?.has(paramName)) continue;
     // The checker can throw on macro-synthesized nodes (CLAUDE.md); a
