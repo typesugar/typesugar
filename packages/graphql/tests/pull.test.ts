@@ -91,14 +91,61 @@ describe("schema pull graphql", () => {
     expect(seen.authorization).toBe("Bearer a:b");
   });
 
-  it("asks an older server again without the newer options", async () => {
-    const working = answer;
-    answer = (query, request, response) =>
-      query.includes("isOneOf")
-        ? { errors: [{ message: 'Cannot query field "isOneOf" on type "__Type".' }] }
-        : working(query, request, response);
+  /** A server whose introspection has no `without` fields: it rejects them. */
+  const older = (sdl: string, without: string[]) => {
+    const schema = buildSchema(sdl);
+    answer = async (query) => {
+      const unknown = without.find((name) => query.includes(name));
+      if (unknown) return { errors: [{ message: `Cannot query field "${unknown}".` }] };
+      return JSON.parse(JSON.stringify(await graphql({ schema, source: query })), (key, value) =>
+        key === "fields" && Array.isArray(value)
+          ? value.filter((field) => !without.includes(field.name))
+          : value
+      );
+    };
+  };
+  const RICH = `
+    directive @tag(name: String) repeatable on FIELD
+    scalar Url @specifiedBy(url: "https://url.example")
+    input I { gone: Int @deprecated kept: Url }
+    type Query { a(old: Int @deprecated, i: I): Int }`;
+
+  it("keeps deprecated inputs, repeatable directives and scalar URLs", async () => {
+    older(RICH, []);
+    await pull(["--url", url, "--out", project.path("rich.graphql")]);
+    const sdl = read("rich.graphql");
+    for (const kept of [
+      "old: Int @deprecated",
+      "gone: Int @deprecated",
+      "repeatable",
+      "@specifiedBy",
+    ])
+      expect(sdl).toContain(kept);
+  });
+
+  it("asks an older server only for what it knows, and keeps the rest", async () => {
+    older(RICH, ["isOneOf", "specifiedByURL"]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await pull(["--url", url, "--out", project.path("old.graphql")]);
-    expect(read("old.graphql")).toContain("type Query");
+    const sdl = read("old.graphql");
+    for (const kept of ["old: Int @deprecated", "gone: Int @deprecated", "repeatable"])
+      expect(sdl).toContain(kept);
+    expect(sdl).not.toContain("@specifiedBy");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("warns when the server can't list its deprecated inputs", async () => {
+    const schema = buildSchema(RICH);
+    answer = async (query) => {
+      const result = JSON.parse(JSON.stringify(await graphql({ schema, source: query })));
+      // Only what it says about itself changes: `isDeprecated` is gone from inputs.
+      if (result.data.inputValue) result.data.inputValue.fields = [];
+      return result;
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await pull(["--url", url, "--out", project.path("part.graphql")]);
+    expect(read("part.graphql")).not.toContain("old: Int");
+    expect(warn.mock.calls.join()).toContain("can't list its deprecated arguments");
   });
 
   it("explains a server that refuses introspection, and keeps the old file", async () => {
@@ -112,16 +159,36 @@ describe("schema pull graphql", () => {
     expect(read("schema.graphql")).toBe(before);
   });
 
-  it("doesn't follow a redirect, which would pass the headers on", async () => {
+  it.each([
+    ["https://elsewhere.example/graphql", "redirects to https://elsewhere.example/graphql."],
+    ["/graphql/", "/graphql/. Pass that address as --url."],
+    [undefined, "that names no address"],
+  ])("doesn't follow a redirect to %s, which would pass the headers on", async (location, said) => {
     let requests = 0;
     answer = (_query, _request, response) => {
       requests++;
-      response.writeHead(307, { location: "https://elsewhere.example/graphql" }).end();
+      // Its body stays open, which must not keep the command waiting.
+      response.writeHead(307, location ? { location } : {}).write("moved");
+      return new Promise(() => {});
     };
-    await expect(pull(["--url", url])).rejects.toThrow(
-      "redirects to https://elsewhere.example/graphql"
-    );
+    const error = await pull(["--url", url]).catch((e: Error) => e);
+    expect((error as Error).message).toContain(said);
+    if (location?.startsWith("/")) expect((error as Error).message).toContain(`${url}/`);
     expect(requests).toBe(1);
+  });
+
+  it("keeps a link, and a checkout with Windows line endings", async () => {
+    const real = project.write("real.graphql", "type Query { a: Int }");
+    fs.symlinkSync(real, project.path("link.graphql"));
+    await pull(["--url", url, "--out", project.path("link.graphql")]);
+    expect(fs.lstatSync(project.path("link.graphql")).isSymbolicLink()).toBe(true);
+    expect(read("real.graphql")).toContain("viewer");
+
+    const windows = read("real.graphql").replaceAll("\n", "\r\n");
+    project.write("real.graphql", windows);
+    await pull(["--url", url, "--out", real]);
+    expect(read("real.graphql")).toBe(windows);
+    expect(printed.at(-1)).toContain("is up to date");
   });
 
   it.each([
@@ -129,6 +196,7 @@ describe("schema pull graphql", () => {
     [["--url", "https://me:secret@example.com"], "can't hold a user name or password"],
     [["--url", "https://example.com", "--out", "schema.json"], "--out must name"],
     [["--url", "https://example.com", "--header", "secret"], '--header must look like "Name'],
+    [["-H", "Authorization:", "secret", "--url", "https://example.com"], "Put quotes around"],
     [[], "--url is missing"],
   ])("rejects %j", async (args, message) => {
     const error = await pull(args).catch((e: Error) => e);

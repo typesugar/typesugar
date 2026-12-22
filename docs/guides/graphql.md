@@ -65,6 +65,8 @@ npx typesugar schema pull graphql --url https://api.example.com/graphql \
 | `-o`, `--out <file>`           | The file to write: `.graphql`, `.graphqls` or `.gql`. Default `schema.graphql`          |
 | `-H`, `--header "Name: value"` | A request header. Repeat it for more. Take secrets from the environment, as shown above |
 
+The command first asks what the server's introspection supports. If the server can't list its deprecated arguments, a warning says they are missing from the file.
+
 Run it again to update the file. Definitions are sorted, so the diff shows only what changed, and the queries that no longer match become compile errors. If the server has introspection turned off, copy the schema from its repository instead.
 
 ## Where the types are checked {#checking}

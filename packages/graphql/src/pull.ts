@@ -12,6 +12,7 @@ import {
   getIntrospectionQuery,
   lexicographicSortSchema,
   printSchema,
+  type IntrospectionOptions,
   type IntrospectionQuery,
 } from "graphql";
 
@@ -25,8 +26,10 @@ const USAGE = `Usage: typesugar schema pull graphql --url <endpoint> [options]
 
 /** Run the command with the arguments after `pull graphql`. */
 export async function pull(args: string[]): Promise<void> {
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
     args,
+    // Rejected below, because parseArgs would print the argument.
+    allowPositionals: true,
     options: {
       url: { type: "string" },
       out: { type: "string", short: "o", default: "schema.graphql" },
@@ -38,23 +41,36 @@ export async function pull(args: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
+  if (positionals.length > 0) {
+    // Most likely the value of an unquoted header, so not repeated here.
+    throw new Error(`Unexpected argument. Put quotes around a header: --header "Name: value".`);
+  }
   if (!values.url) throw new Error(`--url is missing.\n\n${USAGE}`);
   if (!/\.(graphqls?|gql)$/.test(values.out)) {
     throw new Error(`--out must name a .graphql, .graphqls or .gql file, not "${values.out}".`);
   }
 
   const text = await fetchSchema(endpoint(values.url), headers(values.header));
-  const file = path.resolve(values.out);
-  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : undefined;
-  if (before === text) {
+  let file = path.resolve(values.out);
+  let before: string | undefined;
+  if (fs.existsSync(file)) {
+    file = fs.realpathSync(file); // so that a link stays one
+    before = fs.readFileSync(file, "utf-8");
+  }
+  // git can check the file out with Windows line endings.
+  if (before?.replaceAll("\r\n", "\n") === text) {
     console.log(`${values.out} is up to date.`);
     return;
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // In one step, so that a running editor or watch never reads half a schema.
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, text);
-  fs.renameSync(temporary, file);
+  try {
+    fs.writeFileSync(temporary, text);
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
   console.log(
     before === undefined
       ? `Wrote ${values.out}. Name it as the "schema" in your .graphqlrc.yml, and commit both.`
@@ -92,25 +108,70 @@ function headers(lines: readonly string[]): Headers {
 
 /** The endpoint's schema as SDL, sorted, so that a later pull has a small diff. */
 async function fetchSchema(url: URL, headers: Headers): Promise<string> {
-  // A server that predates one of these options rejects the query.
-  const full = getIntrospectionQuery({
-    specifiedByUrl: true,
-    inputValueDeprecation: true,
-    oneOf: true,
-  });
-  let result = await post(url, headers, full);
-  if (!result.data) result = await post(url, headers, getIntrospectionQuery());
-  if (!result.data) {
-    throw new Error(
-      `${url.host} didn't return its schema: ${result.problem}\n` +
-        `Some servers turn introspection off. Then save the schema from the server's repository instead.`
+  const options = await introspectionOptions(url, headers);
+  const { __schema } = await ask<IntrospectionQuery>(url, headers, getIntrospectionQuery(options));
+  return printSchema(lexicographicSortSchema(buildClientSchema({ __schema }))) + "\n";
+}
+
+/** The fields of one introspection type, with each one's arguments. */
+type MetaType = { fields: { name: string; args: { name: string }[] }[] } | null;
+const FIELDS = "{ fields { name args { name } } }";
+const META_QUERY = `{
+  __schema { __typename }
+  schema: __type(name: "__Schema") ${FIELDS}
+  type: __type(name: "__Type") ${FIELDS}
+  field: __type(name: "__Field") ${FIELDS}
+  inputValue: __type(name: "__InputValue") ${FIELDS}
+  directive: __type(name: "__Directive") ${FIELDS}
+}`;
+type Meta = Record<"schema" | "type" | "field" | "inputValue" | "directive", MetaType>;
+
+/**
+ * What the server's introspection can tell. Asking for more than it knows is
+ * an error, and asking for less silently leaves things out: a deprecated
+ * argument, or that a directive can be repeated.
+ */
+async function introspectionOptions(url: URL, headers: Headers): Promise<IntrospectionOptions> {
+  const meta = await ask<Meta>(url, headers, META_QUERY);
+  const field = (type: keyof Meta, name: string) =>
+    meta[type]?.fields.find((candidate) => candidate.name === name);
+  const listsDeprecated = (type: keyof Meta, name: string) =>
+    field(type, name)?.args.some((arg) => arg.name === "includeDeprecated") ?? false;
+
+  const deprecatedInputs = [
+    listsDeprecated("field", "args"),
+    listsDeprecated("directive", "args"),
+    listsDeprecated("type", "inputFields"),
+    !!field("inputValue", "isDeprecated"),
+  ];
+  const inputValueDeprecation = deprecatedInputs.every(Boolean);
+  if (!meta.type || (!inputValueDeprecation && deprecatedInputs.some(Boolean))) {
+    console.warn(
+      `Warning: ${url.host} can't list its deprecated arguments and input fields, ` +
+        `so any it has are missing from the file.`
     );
   }
-  return printSchema(lexicographicSortSchema(buildClientSchema(result.data))) + "\n";
+  return {
+    inputValueDeprecation,
+    directiveIsRepeatable: !!field("directive", "isRepeatable"),
+    schemaDescription: !!field("schema", "description"),
+    specifiedByUrl: !!field("type", "specifiedByURL"),
+    oneOf: !!field("type", "isOneOf"),
+  };
+}
+
+/** Ask an introspection query. */
+async function ask<Data>(url: URL, headers: Headers, query: string): Promise<Data> {
+  const { data, problem } = await post(url, headers, query);
+  if (data) return data as Data;
+  throw new Error(
+    `${url.host} didn't return its schema: ${problem}\n` +
+      `Some servers turn introspection off. Then save the schema from the server's repository instead.`
+  );
 }
 
 interface Answer {
-  readonly data?: IntrospectionQuery;
+  readonly data?: { __schema: unknown };
   readonly problem?: string;
 }
 
@@ -130,8 +191,13 @@ async function post(url: URL, headers: Headers, query: string): Promise<Answer> 
     throw new Error(`Can't reach ${url.host}: ${cause instanceof Error ? cause.message : message}`);
   }
   if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel(); // An open one keeps the process alive.
     const target = response.headers.get("location");
-    throw new Error(`${url.host} redirects to ${target}. Pass that address as --url.`);
+    throw new Error(
+      target && URL.canParse(target, url.href)
+        ? `${url.host} redirects to ${new URL(target, url)}. Pass that address as --url.`
+        : `${url.host} answered with a redirect (HTTP ${response.status}) that names no address.`
+    );
   }
   const body = await response.text();
   try {
