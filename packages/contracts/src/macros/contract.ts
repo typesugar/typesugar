@@ -33,6 +33,7 @@ import {
 import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
+import { constantCondition } from "../prover/constant.js";
 import { tryProve } from "../prover/index.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
 import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
@@ -284,15 +285,13 @@ function generateConditionCheck(
   }
 
   // Try constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) return undefined;
-    if (result.kind === "boolean" && result.value === false) {
-      ctx.reportError(
-        condition.expression,
-        `${type === "precondition" ? "Precondition" : "Postcondition"} is statically false: ${condition.sourceText}`
-      );
-    }
+  const constant = constantCondition(ctx, condition.expression, fn, opts.exclude);
+  if (constant === true) return undefined;
+  if (constant === false) {
+    ctx.reportError(
+      condition.expression,
+      `${type === "precondition" ? "Precondition" : "Postcondition"} is statically false: ${condition.sourceText}`
+    );
   }
 
   const label = type === "precondition" ? "Precondition" : "Postcondition";

@@ -149,7 +149,14 @@ afterwards; an object or array can, with no cast (`xs.pop()` on a `NonEmptyArray
 change it before the function is even called. So a refinement of a mutable value gives no facts at all,
 unless its type says `@frozen`: every constructor freezes its values, as `Vec`'s do. Freezing is
 shallow, so such a type gives only the facts about the value's own properties (`$.length`, not
-`$.items.length`).
+`$.items.length`), and only where those hold primitives: `r.start.setTime(0)` moves a frozen range's
+`Date`, and `m.clear()` empties a frozen `Map`, whose `size` is a getter.
+
+**Who can call it.** TypeScript compares method parameters both ways round, so a method's
+`by: Positive` can be reached with any number through the class or interface member it overrides or
+implements. Such a parameter gives no facts, nor does any parameter without `strictFunctionTypes`.
+Assigning the object to an unrelated interface with a wider method is not seen, and is a documented
+hole (below).
 
 Outputs:
 
@@ -203,8 +210,13 @@ The pass's cost and hit count are measured on the case-study forks before it shi
 - a user type predicate (`(x): x is Positive`) that returns true wrongly;
 - a `refinement()` definition whose runtime test is weaker than its type's `@refinement` tag, including
   one that reuses a built-in brand;
-- an element changed through an alias (`const ns: number[] = positives; ns[0] = -9`), when it is read as
-  a refined type (`f(positives[0])`);
+- an element or property changed through an alias (`const ns: number[] = positives; ns[0] = -9`), when
+  it is read as a refined type (`f(positives[0])`);
+- a method with a refined parameter reached through an interface its class does not implement, which
+  declares the parameter wider;
+- a length taken from a tuple's type after `push` changed it, when the tuple is spread into
+  `Vec.tuple(...t)` or `Vec.from` gets it through a `readonly` alias (`Vec.from(t)` on the tuple itself
+  infers no length);
 - a refined type, or an `any`, more than one level deep;
 - an element that is not there: `qs[7]` past the end, or `new Array<Positive>(2)`, gives `undefined`;
 - a wrong `@widens` tag on a user's own refined type, which the prover and the `widen` rule both trust.

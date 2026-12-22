@@ -308,8 +308,9 @@ literals (plus two-term sums/differences, with IEEE floating-point–aware
 rules), treats facts from refined parameter types as holding at function
 entry, and takes none from a parameter whose value can change after it was
 refined (an array or object, unless its type is
-[`@frozen`](/guides/contracts-refined#values-that-can-change)) or that can be
-`undefined`. For postconditions it also ignores facts about parameters that are
+[`@frozen`](/guides/contracts-refined#values-that-can-change)) or that
+[can receive a value its type excludes](/guides/contracts-refined#parameters-that-give-no-facts),
+`undefined` included. For postconditions it also ignores facts about parameters that are
 reassigned in the body, are not of a primitive type, or are shadowed by the
 result name, and about parameters that another parameter's default value assigns. Anything else falls back to a runtime check. A fuzz test in the
 package checks that no proven goal is falsified by values satisfying the facts.
@@ -449,7 +450,8 @@ conjuncts of the forms below are used, anything else is ignored):
 - Two-term sums/differences against a literal: `x >= a ∧ y >= b → x + y >= a + b`
   (with the bound sum computed in floating point), `x > y → x - y > 0`, and
   `x >= y → x - y >= 0` only when one side is known finite
-  (`Infinity - Infinity` is `NaN`)
+  (`Infinity - Infinity` is `NaN`). Sums of numbers only: a `bigint` sum does not
+  round. For facts you pass by hand, `valueTypes: { x: "bigint" }` says so
 - A goal variable must appear in some usable fact (otherwise it could be
   `NaN`, for which even `x <= x` is false)
 

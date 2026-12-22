@@ -258,7 +258,7 @@ Arrays with compile-time known length — type-safe head/tail, concatenation, zi
 import { Vec, type Add, type Sub } from "@typesugar/type-system";
 
 // Create length-indexed vectors
-const v3: Vec<number, 3> = Vec.from([1, 2, 3]); // length inferred from the tuple
+const v3: Vec<number, 3> = Vec.from([1, 2, 3]); // length inferred from the literal
 const checked: Vec<number, 3> = Vec.from(someArray, 3); // length checked at runtime (throws on mismatch)
 const v0: Vec<string, 0> = Vec.empty();
 const v5: Vec<number, 5> = Vec.fill(0, 5);
@@ -429,7 +429,7 @@ way.
 ### Length-Indexed Arrays
 
 - `Vec<T, N>` — Array of T with exactly N elements
-- `Vec.from(tuple)` — Create from a tuple (length inferred); `Vec.from(arr, n)` — checks length at runtime
+- `Vec.from(tuple)` — Create from an array literal or a `readonly` tuple (length inferred); `Vec.from(arr, n)` — checks length at runtime. A `[number, number]` variable needs the second form: `push` changes its length and not its type
 - `Vec.empty()` — Create empty `Vec<T, 0>`
 - `Vec.fill(value, n)` — Create `Vec<T, N>` filled with value
 - `Vec.cons(head, tail)` — Prepend element (N+1)

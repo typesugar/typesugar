@@ -19,7 +19,7 @@
  * // Create vectors with known length
  * const empty = Vec.empty<string>();           // Vec<string, 0>
  * const single = Vec.singleton("hello");       // Vec<string, 1>
- * const three = Vec.from(["a", "b", "c"]);    // Vec<string, 3> (length inferred from the tuple)
+ * const three = Vec.from(["a", "b", "c"]);    // Vec<string, 3> (length inferred from the literal)
  * const checked = Vec.from(arr, 3);            // Vec<T, 3> (length checked at runtime)
  *
  * // Operations preserve length information
@@ -287,14 +287,22 @@ function unsafeVec<T, N extends number>(arr: T[]): Vec<T, N> {
 /**
  * Create a Vec from an array.
  *
- * - `Vec.from([1, 2, 3])` — the length is inferred from the tuple type
- *   (`Vec<number, 3>`); a plain `number[]` gives `Vec<number, number>`.
+ * - `Vec.from([1, 2, 3])` — the length is inferred from an array literal or a
+ *   `readonly` tuple (`Vec<number, 3>`). A variable of type `number[]` or
+ *   `[number, number]` gives `Vec<number, number>`: `push` changes the length
+ *   of either, and not its type.
  * - `Vec.from(arr, 3)` — the length is checked at runtime (throws on mismatch).
  *
  * TSP-6: `from<T, N>(arr)` used to "check" `arr.length` against itself and
  * let `N` be inferred from the contextual return type, so
  * `const v: Vec<number, 3> = Vec.from([1, 2])` type-checked.
  */
+// First, for an array or tuple that is not `readonly`. A literal is not one
+// here: `const A` infers a `readonly` tuple for it, which makes the parameter
+// `never`, so it falls through to the next overload.
+function vecFrom<const A extends readonly unknown[]>(
+  arr: A & (A extends unknown[] ? unknown : never)
+): Vec<A[number], number>;
 function vecFrom<A extends readonly unknown[] | []>(arr: A): Vec<A[number], A["length"]>;
 function vecFrom<T, N extends number>(arr: readonly T[], length: N): Vec<T, N>;
 /**
@@ -352,7 +360,11 @@ export const Vec = {
   from: vecFrom,
 
   /**
-   * Create a Vec from a tuple with inferred length.
+   * Create a Vec from its elements, with inferred length.
+   *
+   * Spreading a tuple trusts its type: after `t.push(3)` on a
+   * `[number, number]`, `Vec.tuple(...t)` is a `Vec<number, 2>` of three
+   * elements. Use `Vec.from(t, 2)`, which checks.
    *
    * @example
    * ```typescript
