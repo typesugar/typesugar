@@ -13,6 +13,7 @@
  */
 
 import * as ts from "typescript";
+import { removeRequiredGuard } from "./required-guard.js";
 
 import {
   hasImplicitParams,
@@ -111,6 +112,35 @@ import {
 } from "./rewriting.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import { tagMacroOutput } from "./origin-tags.js";
+
+/**
+ * A short name for the macro invocation `node`, for messages about errors in
+ * its output only (origin-tags.ts): the callee of a call, the tag of a
+ * tagged template, the operator of an operator rewrite, else the kind of
+ * node. Never used to decide what a node is.
+ */
+function invocationName(node: ts.Node): string {
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression;
+    if (ts.isIdentifier(callee)) return callee.text;
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  }
+  if (ts.isTaggedTemplateExpression(node) && ts.isIdentifier(node.tag)) return node.tag.text;
+  if (ts.isBinaryExpression(node)) return ts.tokenToString(node.operatorToken.kind) ?? "operator";
+  if (ts.isPrefixUnaryExpression(node)) return ts.tokenToString(node.operator) ?? "operator";
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isIdentifier(node)) return node.text;
+  const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) : undefined;
+  const first = decorators?.[0]?.expression;
+  if (first) {
+    const callee = ts.isCallExpression(first) ? first.expression : first;
+    if (ts.isIdentifier(callee)) return `@${callee.text}`;
+  }
+  const tag = ts.getJSDocTags(node)[0];
+  if (tag) return `@${tag.tagName.text}`;
+  return ts.SyntaxKind[node.kind] ?? "macro";
+}
 
 /** A directive-prologue statement (`"use strict";`, `"use client";`). */
 function isDirectiveStatement(s: ts.Statement): boolean {
@@ -268,6 +298,41 @@ class MacroTransformer {
     }
   }
 
+  /**
+   * Warn at each import of a marker module whose `@syntax-operators` /
+   * `@syntax-methods` tag names no type in that module: it activates nothing,
+   * since activation is by the typeclass's declaration (PEP-060 item 13).
+   * The scan may have read the program's copy of this file; the warning goes
+   * on this file's import of the same module.
+   */
+  private reportUnresolvedSyntaxMarkers(): void {
+    const sf = this.ctx.sourceFile;
+    for (const u of globalResolutionScope.getUnresolvedSyntaxMarkers(sf.fileName)) {
+      const spec = u.importDeclaration.moduleSpecifier;
+      const text = ts.isStringLiteral(spec) ? spec.text : undefined;
+      const here =
+        u.importDeclaration.getSourceFile() === sf
+          ? u.importDeclaration
+          : sf.statements.find(
+              (st): st is ts.ImportDeclaration =>
+                ts.isImportDeclaration(st) &&
+                ts.isStringLiteral(st.moduleSpecifier) &&
+                st.moduleSpecifier.text === text
+            );
+      this.ctx.reportWarning(
+        here ?? sf,
+        u.reason === "unresolved"
+          ? `The @${u.tag} ${u.name} tag of '${text}' activates nothing: '${u.name}' is not a ` +
+              `type in that module. The module must declare, import or re-export the typeclass ` +
+              `(\`export type { ${u.name} } from "..."\`).`
+          : `The @${u.tag} ${u.name} tag of '${text}' is on an \`export … from\` statement, ` +
+              `which a .d.ts bundler drops comments from: the published marker would activate ` +
+              `nothing. Put the tag on an exported declaration ` +
+              `(\`export const __syntax_${u.name} = true;\`).`
+      );
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Implicit scope management
   // ---------------------------------------------------------------------------
@@ -293,6 +358,7 @@ class MacroTransformer {
     try {
       const transformed = this.tryTransform(node);
       if (transformed !== undefined) {
+        tagMacroOutput(transformed, node, invocationName(node));
         return transformed;
       }
 
@@ -574,6 +640,7 @@ class MacroTransformer {
       }
       const transformed = this.tryTransform(n);
       if (transformed !== undefined) {
+        tagMacroOutput(transformed, n, invocationName(n));
         bottom = ts.visitNode(n, () => transformed, ts.isExpression)!;
         break;
       }
@@ -608,6 +675,9 @@ class MacroTransformer {
 
     const transformed = this.tryTransform(node);
     if (transformed !== undefined) {
+      // PEP-060 item 3 policy 2: the expanded-program check places an error
+      // only in this output at `node` (origin-tags.ts).
+      tagMacroOutput(transformed, node, invocationName(node));
       return transformed;
     }
 
@@ -993,6 +1063,7 @@ class MacroTransformer {
             }
           }
 
+          const invocationFrom = pendingVarDecl?.stmt;
           try {
             const result = this.ctx.hygiene.withScope(() =>
               macro.expand(this.ctx, stmt, continuation)
@@ -1053,6 +1124,7 @@ class MacroTransformer {
                 .emit();
             }
 
+            const firstOut = newStatements.length;
             for (const s of expanded) {
               const visited = ts.visitNode(s, this.visit.bind(this));
               if (visited) {
@@ -1063,6 +1135,12 @@ class MacroTransformer {
                 }
               }
             }
+            // The invocation spans the labeled block, its continuation and a
+            // merged `const x = let` before it (origin-tags.ts).
+            tagMacroOutput(newStatements.slice(firstOut), stmt, `${labelName}:`, {
+              start: (invocationFrom ?? stmt).getStart(),
+              end: (continuation ?? stmt).end,
+            });
 
             if (this.expansionTracker) {
               this.expansionTracker.recordExpansion(
@@ -1167,6 +1245,10 @@ class MacroTransformer {
     let cleanedStatements = ts.isSourceFile(node)
       ? cleanupMacroImports(this.ctx.factory, this.macroImportSpecifiers, collapsed, this.verbose)
       : collapsed;
+    // `import "typesugar/required";` did its job: this file was transformed.
+    if (ts.isSourceFile(node)) {
+      cleanedStatements = removeRequiredGuard(this.ctx.factory, cleanedStatements);
+    }
     // Only in a file that changed anyway (a nested expansion counts): an
     // unchanged file must stay byte-identical, never reprinted.
     if (
@@ -1277,6 +1359,7 @@ class MacroTransformer {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
+      this.reportUnresolvedSyntaxMarkers();
     }
 
     // Nothing in this container changed: return the node itself. The

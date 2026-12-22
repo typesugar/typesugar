@@ -52,7 +52,12 @@ describe.skipIf(!hasPluginBuild)("tsserver: errors in generated code are reporte
   });
 
   it("a misspelled @impl member is reported at the instance; a valid instance is clean", async () => {
-    write("app/package.json", { name: "app", private: true, type: "module" });
+    write("app/package.json", {
+      name: "app",
+      private: true,
+      type: "module",
+      typesugar: { requiredGuard: "off" },
+    });
     write("app/tsconfig.json", {
       compilerOptions: {
         target: "ES2022",

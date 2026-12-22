@@ -78,7 +78,7 @@ for (const fn of apiFunctions) {
     entryPoints: [join(apiDir, fn)],
     bundle: true,
     platform: "node",
-    target: "node18",
+    target: "node22",
     // ESM, not CJS: a CJS bundle empties `import.meta`, and both api/*.ts and
     // the @typesugar/* ESM dists call `createRequire(import.meta.url)` /
     // `fileURLToPath(import.meta.url)` — under CJS every function threw on
@@ -110,7 +110,9 @@ for (const fn of apiFunctions) {
     join(funcDir, ".vc-config.json"),
     JSON.stringify(
       {
-        runtime: "nodejs20.x",
+        // The Node major CI runs the function check on (deploy.yml, ci.yml).
+        // Vercel refuses a deployment that names a discontinued runtime.
+        runtime: "nodejs22.x",
         handler: "index.mjs",
         launcherType: "Nodejs",
         memory: 1024,

@@ -1,5 +1,53 @@
 # typesugar-example-dry-run-fp-domain
 
+## 0.0.4
+
+### Patch Changes
+
+- Updated dependencies [9d33acf]
+- Updated dependencies [aec0c18]
+- Updated dependencies [1a0ade0]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/transformer@0.4.0
+  - @typesugar/derive@0.3.0
+  - typesugar@0.4.0
+  - @typesugar/std@0.4.0
+  - @typesugar/fp@0.4.0
+  - @typesugar/codec@0.2.1
+  - @typesugar/contracts@0.3.1
+  - @typesugar/type-system@0.2.1
+  - @typesugar/reflect@0.2.1
+  - @typesugar/collections@0.2.1
+
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [1818b10]
+- Updated dependencies [fd99d44]
+- Updated dependencies [37c8744]
+- Updated dependencies [4226c9b]
+- Updated dependencies [b722c99]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [56218cb]
+- Updated dependencies [fbd2c2e]
+- Updated dependencies [914eeb4]
+- Updated dependencies [914eeb4]
+- Updated dependencies [12e2681]
+- Updated dependencies [11bee67]
+- Updated dependencies [b91b946]
+  - @typesugar/transformer@0.3.0
+  - @typesugar/std@0.3.0
+  - @typesugar/contracts@0.3.0
+  - @typesugar/derive@0.2.0
+  - @typesugar/codec@0.2.0
+  - @typesugar/collections@0.2.0
+  - @typesugar/fp@0.3.0
+  - @typesugar/reflect@0.2.0
+  - @typesugar/type-system@0.2.0
+  - typesugar@0.3.0
+
 ## 0.0.2
 
 ### Patch Changes

@@ -236,7 +236,7 @@ import {
   type LabelMacro,
   labelsOfMacro,
 } from "./types.js";
-import { packageOfSpecifier } from "./module-package.js";
+import { packageOfSpecifier } from "./package-identity.js";
 
 type MacroKind = MacroDefinition["kind"];
 
@@ -281,7 +281,7 @@ function asLabelMacro(macro: MacroDefinition): LabelMacro | undefined {
  * The package that exports a label macro's labels: the package of its
  * `syntaxModule` (else of its `module`). Labels are exported by the syntax
  * module, and a reference resolved through the checker can only be traced to
- * a package (`packageOfFile`), so (package, label) is a label's identity.
+ * a package (`packageNameOfFile`), so (package, label) is a label's identity.
  */
 function labelPackageOf(macro: LabelMacro): string | undefined {
   const spec = macro.syntaxModule ?? macro.module;

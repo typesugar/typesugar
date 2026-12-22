@@ -18,6 +18,11 @@ const LOGGER = `export const log = { info(msg: unknown): string { return "info "
 function transformMain(main: string): { code: string; warn: ReturnType<typeof vi.fn> } {
   fs.mkdirSync(path.join(dir, "src"), { recursive: true });
   fs.writeFileSync(path.join(dir, "src/logger.ts"), LOGGER);
+  // No `import "typesugar/required"` in the fixtures: TS9705 is not under test.
+  fs.writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify({ typesugar: { requiredGuard: "off" } })
+  );
   fs.writeFileSync(path.join(dir, "src/main.ts"), main);
   fs.writeFileSync(
     path.join(dir, "tsconfig.json"),

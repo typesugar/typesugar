@@ -29,6 +29,10 @@ A parenthesised `("use no typesugar");` is an ordinary expression, not a directi
 is ignored. Prettier adds those parentheses to a string statement that comes after an
 import, which is another reason to keep the directive at the very top.
 
+An opted-out file isn't transformed, so remove its `import "typesugar/required"` too: the
+import stays in the output and
+[fails the build](../getting-started/troubleshooting.md#typesugar-required-cannot-be-resolved).
+
 ## Function-Level Opt-Out
 
 Place as the first statement in a function body:

@@ -50,14 +50,14 @@ describe("PEP-038 Wave 2E: Instance import injection", () => {
     // from another module.
 
     const libraryCode = `
+import type { Eq } from "@typesugar/std";
+export type { Eq };
+
 /** @impl Eq<number> */
 export const eqNumber: Eq<number> = {
   equals: (a: number, b: number): boolean => a === b,
+  notEquals: (a: number, b: number): boolean => a !== b,
 };
-
-export interface Eq<A> {
-  equals(a: A, b: A): boolean;
-}
 `.trim();
 
     const consumerCode = `
@@ -98,9 +98,7 @@ interface Point {
     // We verify this indirectly through the transformer output.
 
     const code = `
-interface Eq<A> {
-  equals(a: A, b: A): boolean;
-}
+import type { Eq } from "@typesugar/std";
 
 @derive(Eq)
 interface Point {
@@ -114,7 +112,7 @@ interface Point {
     });
 
     // Should not crash and should produce output
-    expect(result.code).toBeDefined();
+    expect(result.code).toContain("export const Eq");
   });
 
   it("buildInstanceImportDeclarations groups imports by module", () => {
@@ -123,9 +121,7 @@ interface Point {
     // This is tested indirectly through the output format.
 
     const code = `
-interface Eq<A> {
-  equals(a: A, b: A): boolean;
-}
+import type { Eq } from "@typesugar/std";
 
 @derive(Eq)
 interface Pair {
@@ -138,7 +134,7 @@ interface Pair {
       fileName: "test.ts",
     });
 
-    expect(result.code).toBeDefined();
+    expect(result.code).toContain("export const Eq");
     // If there were cross-module instances, they would be grouped.
     // For local-only instances, no extra imports are needed.
   });
@@ -148,13 +144,12 @@ interface Pair {
     // since they are already in scope.
 
     const code = `
-interface Eq<A> {
-  equals(a: A, b: A): boolean;
-}
+import type { Eq } from "@typesugar/std";
 
 /** @impl Eq<number> */
 const eqNumber: Eq<number> = {
   equals: (a: number, b: number): boolean => a === b,
+  notEquals: (a: number, b: number): boolean => a !== b,
 };
 
 @derive(Eq)
@@ -187,18 +182,19 @@ interface Point {
     const consumerPath = path.resolve("consumer-derive.ts");
 
     const libraryCode = `
+import type { Eq } from "@typesugar/std";
+
 /** @impl Eq<number> */
-export const eqNumber = {
+export const eqNumber: Eq<number> = {
   equals: (a: number, b: number): boolean => a === b,
+  notEquals: (a: number, b: number): boolean => a !== b,
 };
 `.trim();
 
     const consumerCode = `
 import { eqNumber } from "./lib-instances";
 
-interface Eq<A> {
-  equals(a: A, b: A): boolean;
-}
+import type { Eq } from "@typesugar/std";
 
 @derive(Eq)
 interface Point {
@@ -220,7 +216,7 @@ interface Point {
     });
 
     // Verify the transform ran and produced output
-    expect(result.code).toBeDefined();
+    expect(result.code).toContain("export const Eq");
     // The existing import should still be present (already imported, no duplicate)
     expect(result.code).toContain("eqNumber");
     // Verify no fatal errors
@@ -233,13 +229,13 @@ interface Point {
     // should not inject a duplicate import.
 
     const libraryCode = `
-export interface Eq<A> {
-  equals(a: A, b: A): boolean;
-}
+import type { Eq } from "@typesugar/std";
+export type { Eq };
 
 /** @impl Eq<number> */
 export const eqNumber: Eq<number> = {
   equals: (a: number, b: number): boolean => a === b,
+  notEquals: (a: number, b: number): boolean => a !== b,
 };
 `.trim();
 

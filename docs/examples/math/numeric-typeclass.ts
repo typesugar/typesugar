@@ -1,6 +1,7 @@
 //! Math Types
 //! Complex, Rational, Matrix — with Numeric typeclass operator overloading
 
+import "typesugar/required";
 import { complex, numericComplex, complexEquals, complexToString, complexMagnitude, rat, rational, matrix, interval } from "@typesugar/math";
 // Operator syntax is opt-in per file: this activates `+ - *` for Numeric types.
 // Without it, `a + b` stays native JavaScript and typesugar warns (TS9804).

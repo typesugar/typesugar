@@ -88,6 +88,8 @@ import {
 } from "@typesugar/core";
 import {
   resolveDoNotationInstance,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
   type DoNotationMeta,
 } from "@typesugar/macros";
@@ -207,7 +209,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const bindType = bindTypeOf(firstBind.effect, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
-      "ParCombine",
+      STD_PAR_COMBINE,
       typeConstructorName,
       undefined,
       mainBlock,
@@ -217,7 +219,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (isAmbiguousDoNotationInstance(found)) return mainBlock;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
-    const scoped = found ?? resolveStdDoFallback(ctx.sourceFile, "ParCombine", typeConstructorName);
+    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
     if (!scoped) {
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
@@ -225,7 +227,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       // through that instance instead (docs review r3 guides-a #1).
       const flatMapFound = resolveDoNotationInstance(
         ctx,
-        "FlatMap",
+        STD_FLATMAP,
         typeConstructorName,
         undefined,
         mainBlock,
@@ -233,8 +235,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       );
       if (isAmbiguousDoNotationInstance(flatMapFound)) return mainBlock;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
-      const flatMap =
-        flatMapFound ?? resolveStdDoFallback(ctx.sourceFile, "FlatMap", typeConstructorName);
+      const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
         const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
         const result = buildFlatMapParCombine(ctx, steps, returnExpr, meta);

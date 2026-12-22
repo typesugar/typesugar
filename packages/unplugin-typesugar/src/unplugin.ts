@@ -10,7 +10,11 @@ import * as ts from "typescript";
 import * as path from "path";
 import { createUnplugin, type UnpluginFactory } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
-import { createPipeline, type TransformationPipeline } from "@typesugar/transformer";
+import {
+  createPipeline,
+  isRequiredGuardModule,
+  type TransformationPipeline,
+} from "@typesugar/transformer";
 import { assertSupportedTypeScript } from "@typesugar/core";
 
 export interface TypesugarPluginOptions {
@@ -256,7 +260,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         diskCache: options?.diskCache,
         strict: options?.strict,
         emitJs,
-        transformerConfig: options?.cfgConfig ? { cfgConfig: options.cfgConfig } : undefined,
+        transformerConfig: { cfgConfig: options?.cfgConfig, warnMissingGuard: true },
         readFile: (f) => code.get(path.normalize(f)) ?? ts.sys.readFile(f),
       });
       if (verbose) {
@@ -339,6 +343,14 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     vite: {
       configResolved(config) {
         if (config.root) root = config.root;
+      },
+      // Vite's dependency pre-scan reads each file as written, before any
+      // transform, so it meets `import "typesugar/required"` in files that
+      // will be transformed. Skip it there, and only there: in the build
+      // itself the unresolvable import is what reports an untransformed file.
+      resolveId(id, _importer, resolveOptions) {
+        const scan = (resolveOptions as { scan?: boolean } | undefined)?.scan;
+        return scan && isRequiredGuardModule(id) ? { id, external: true } : null;
       },
       // HMR: an edit to a file must also re-run macros in the files that
       // depend on it (a derive/reflect macro reads the dependency's types).

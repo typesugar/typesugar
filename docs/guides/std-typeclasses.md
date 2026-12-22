@@ -16,7 +16,7 @@ operator keeps its plain JavaScript meaning.
 
 ```typescript
 import { summon } from "typesugar";
-import { type Show } from "@typesugar/std";
+import type { Eq, Ord, Show } from "@typesugar/std";
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/ord/ops";
 
@@ -42,6 +42,7 @@ Structural equality comparison via `===` and `!==` (and their loose spellings `=
 and `!=`), after `import "@typesugar/std/syntax/eq/ops"`.
 
 ```typescript
+import type { Eq } from "@typesugar/std";
 import "@typesugar/std/syntax/eq/ops";
 
 /** @derive(Eq) */
@@ -104,6 +105,8 @@ Enables `let:/yield:` do-notation for any type. Instance resolution is scope-bas
 
 ```typescript
 // Declare in this file, or export and import the module
+import type { FlatMap } from "@typesugar/std";
+
 /** @impl FlatMap<Option> */
 export const flatMapOption = {
   map: (fa, f) => fa.map(f),

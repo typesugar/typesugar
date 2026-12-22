@@ -86,6 +86,8 @@ export {
   OPT_OUT_FEATURES,
   type OptOutFeature,
   type FileResolutionScope,
+  resolveMarkerTypeclass,
+  type UnresolvedSyntaxMarker,
 } from "./resolution-scope.js";
 
 // Labels a file imports (PEP-066 §6)
@@ -97,7 +99,6 @@ export {
   importSpanOf,
   type FileLabelScope,
 } from "./label-scope.js";
-export { packageOfFile, packageOfSpecifier } from "./module-package.js";
 
 // Syntax Marker Fallback (PEP-052 Wave 6)
 // `clearSyntaxMarkerFallbackRegistry` is deliberately NOT re-exported here:
@@ -111,7 +112,28 @@ export {
   getSyntaxMarkerFallback,
   findSyntaxMarkerSpecifiers,
   type SyntaxMarkerFallbackEntry,
+  type TypeclassKey,
 } from "./syntax-marker-fallback.js";
+
+// Typeclass identity by declaration (PEP-060 item 13)
+export {
+  TypeclassRefSet,
+  sameTypeclassRef,
+  followTypeclassSymbol,
+  typeclassKeyName,
+  typeclassRefOfSymbol,
+  typeclassModuleOf,
+  isDeclaredOnlyInDefaultLib,
+  packageNameOfSourceFile,
+  registerProgramHost,
+  resolveModuleInProgram,
+  unresolvedImportRef,
+  packageNameOfSpecifier,
+  typeclassPackageOfSpecifier,
+  sameTypeclassDeclaration,
+  type PackageJsonHost,
+  type TypeclassRef,
+} from "./typeclass-ref.js";
 
 // Resolution Tracing
 export {
@@ -205,6 +227,8 @@ export {
   deriveTagNames,
   parseDeriveList,
   opaqueTypesAsUnderlying,
+  opaqueTypesAsUnderlyingServed,
+  type ServedText,
   type JsValueContext,
 } from "./ast-utils.js";
 export {
@@ -220,6 +244,12 @@ export {
   eraseGenericReturnType,
   rewrittenArgumentCount,
 } from "./extension-receiver.js";
+export {
+  packageNameOfFile,
+  packageOfSpecifier,
+  clearPackageIdentityCache,
+  declaredExportOf,
+} from "./package-identity.js";
 
 // Type String Utilities (pure string, no TS dependency)
 export {

@@ -1,6 +1,7 @@
 //! HashSet & HashMap
 //! Derived Eq for custom keys + hash-based collections
 
+import "typesugar/required";
 import { derive, Eq } from "typesugar";
 import { HashSet, HashMap } from "@typesugar/collections";
 import { eqNumber, hashNumber, makeEq, makeHash } from "@typesugar/std";

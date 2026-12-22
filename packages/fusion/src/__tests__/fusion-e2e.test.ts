@@ -10,6 +10,7 @@ import "../macros.js";
 import * as fusionRuntime from "../index.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { transformCode } from "../../../transformer/dist/pipeline.js";
+import { strictExpanded } from "./strict-expanded.js";
 
 const FILE = path.resolve(__dirname, "../../__fusion_e2e_input.ts");
 
@@ -356,5 +357,106 @@ export const d = fused(lazy(arr).map((x) => x + 1).toArray());
 export const r = lazy([1, 2, 3]).map((x) => x * 2).toArray();
 `);
     expect(out.r).toEqual([2, 4, 6]);
+  });
+});
+
+describe("fused() finds lazy() by identity, not by name (case study F21)", () => {
+  it("fuses a renamed import of lazy", () => {
+    const e = expand(`import { fused, lazy as l } from "@typesugar/fusion";
+export const r = fused(l([1, 2, 3]).map((x) => x * 2).toArray());
+`);
+    expect(e.code).toMatch(/for \(const /);
+    expect(run(e.code).r).toEqual([2, 4, 6]);
+  });
+
+  it("fuses through a namespace import", () => {
+    const e = expand(`import * as F from "@typesugar/fusion";
+export const r = F.fused(F.lazy([1, 2, 3]).map((x) => x + 1).toArray());
+`);
+    expect(e.code).toMatch(/for \(const /);
+    expect(run(e.code).r).toEqual([2, 3, 4]);
+  });
+
+  it("leaves alone a local function spelled lazy that returns a LazyPipeline", () => {
+    const e = expand(`import { fused, LazyPipeline } from "@typesugar/fusion";
+function lazy<T>(xs: Iterable<T>): LazyPipeline<T> {
+  return new LazyPipeline([...xs].reverse());
+}
+export const r = fused(lazy([1, 2, 3]).map((x) => x * 2).toArray());
+`);
+    expect(e.code).not.toMatch(/for \(const /);
+    expect(run(e.code).r).toEqual([6, 4, 2]);
+  });
+});
+
+describe("take(n) counts like slice, fused or not (case study F17)", () => {
+  for (const n of ["Number.NaN", "2.5", "-1", "0", "Infinity", "n"]) {
+    it(`take(${n}) gives the same items fused and at runtime`, () => {
+      const e = expand(`${HEADER}const n = 1.9;
+export const fusedR = fused(lazy([1, 2, 3, 4]).take(${n}).toArray());
+export const runtimeR = lazy([1, 2, 3, 4]).take(${n}).toArray();
+export const sliced = [1, 2, 3, 4].slice(0, Math.max(0, ${n}));
+`);
+      const out = run(e.code);
+      expect(out.fusedR).toEqual(out.runtimeR);
+      expect(out.runtimeR).toEqual(out.sliced);
+    });
+  }
+
+  it("drop(2.5) drops 2 at runtime, like slice(2.5)", () => {
+    expect(fusionRuntime.lazy([1, 2, 3, 4]).drop(2.5).toArray()).toEqual([3, 4]);
+    expect(fusionRuntime.lazy([1, 2, 3, 4]).drop(Number.NaN).toArray()).toEqual([1, 2, 3, 4]);
+  });
+});
+
+// PEP-060 item 3: the fused loop is what gets type-checked, so it must
+// type-check wherever the chain does (remeda case study, W0).
+describe("fused(): the loop type-checks where the chain does", () => {
+  const STRICT_FILE = path.resolve(__dirname, "../../__fusion_strict_input.ts");
+  it.each([
+    [
+      "a reduce whose init is []",
+      `export const r = fused([1, 2, 3].filter((x) => x > 1).reduce((acc: number[], x) => [...acc, x], []));`,
+    ],
+    [
+      "take with no filter (no label)",
+      `export const r = fused(lazy([1, 2, 3]).map((x) => x * 2).take(2).toArray());`,
+    ],
+    [
+      "take with a filter",
+      `export const r = fused(lazy([1, 2, 3]).filter((x) => x > 1).take(1).toArray());`,
+    ],
+    [
+      "a callback with no parameters",
+      `export const r = fused([1, 2, 3].map((x) => x * 2).filter(() => true).some(() => false));`,
+    ],
+    [
+      "a named callback with no parameters, lazy",
+      `const yes = () => true;\nexport const r = fused(lazy([1, 2, 3]).filter(yes).toArray());`,
+    ],
+    [
+      "a callback that declares \`this\`",
+      `interface Foo { k: number }\nexport const r = fused(lazy([1, 2, 3]).map(function (this: Foo, x: number) { return x; }).toArray());`,
+    ],
+    [
+      "a reduce into a union",
+      `export const r = fused([1, 2, 3].map((x) => x).reduce<number | undefined>((_acc, x) => x, undefined));`,
+    ],
+  ])("%s", (_name, body) => {
+    const { code, source, expanded } = strictExpanded(STRICT_FILE, HEADER + body + "\n");
+    expect(source).toEqual([]);
+    expect(code).not.toMatch(/\bfused\(/);
+    expect(expanded).toEqual([]);
+  });
+});
+
+describe("fused(): calling a callback the way the chain does", () => {
+  it("a callback that declares `this` is called without one", () => {
+    const { code } = strictExpanded(
+      path.resolve(__dirname, "../../__fusion_this_input.ts"),
+      HEADER +
+        `export const r = fused(lazy([1, 2]).map(function (this: unknown, x: number) { return this === undefined ? x : -1; }).toArray());\n`
+    );
+    expect(code).toContain(".call(undefined as never");
   });
 });

@@ -36,7 +36,11 @@ async function bothBuilds(pkg: "core" | "macros") {
 /** Derive `typeclass` for `typeName` in `text` through the CJS build of
  * @typesugar/macros, after the ESM build has loaded (as in a `./macros`
  * entry calling into the derivation engine). */
-async function deriveThroughCjs(text: string, typeclass: string, typeName: string) {
+async function deriveThroughCjs(
+  text: string,
+  typeclass: { module: string; name: string },
+  typeName: string
+) {
   const macrosDist = path.join(root, "packages", "macros", "dist");
   await import(pathToFileURL(path.join(macrosDist, "index.js")).href);
   const cjs = require(path.join(macrosDist, "index.cjs"));
@@ -61,6 +65,9 @@ async function deriveThroughCjs(text: string, typeclass: string, typeName: strin
   return result!;
 }
 
+/** std's Eq, as derivation strategies are keyed (PEP-060 item 13). */
+const STD_EQ = { module: "@typesugar/std", name: "Eq" };
+
 describe("registries a ./macros entry writes are shared by the CJS and ESM builds (F20)", () => {
   // Runs first, so this file loads the ESM build before the CJS one.
   // Review of #124: a strategy reads state private to the copy that defined
@@ -69,10 +76,10 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
   it("loading the other build keeps the first build's built-in derivations", async () => {
     const dist = path.join(root, "packages", "macros", "dist");
     const esm = await import(pathToFileURL(path.join(dist, "index.js")).href);
-    const eq = esm.getGenericDerivation("Eq");
+    const eq = esm.getGenericDerivation(STD_EQ);
     expect(eq).toBeDefined();
     require(path.join(dist, "index.cjs"));
-    expect(esm.getGenericDerivation("Eq")).toBe(eq);
+    expect(esm.getGenericDerivation(STD_EQ)).toBe(eq);
   });
 
   // Review of #124: whichever copy registered a strategy, it must read the
@@ -82,7 +89,7 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
     const shape = `export type F20Shape =
       | { kind: "circle"; r: number }
       | { kind: "square"; side: number };`;
-    const result = await deriveThroughCjs(shape, "Eq", "F20Shape");
+    const result = await deriveThroughCjs(shape, STD_EQ, "F20Shape");
     expect(result.expression).not.toBeNull();
   });
 
@@ -91,7 +98,11 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
   // failed derivation, not throw it.
   it("a refusal from the other build's strategy is a failed derivation, not a throw", async () => {
     const secret = `export class F20Secret { #k = 1; x = 2; }`;
-    const result = await deriveThroughCjs(secret, "Clone", "F20Secret");
+    const result = await deriveThroughCjs(
+      secret,
+      { module: "@typesugar/std", name: "Clone" },
+      "F20Secret"
+    );
     expect(result.expression).toBeNull();
     expect(result.trace.some((t: { result: string }) => t.result === "rejected")).toBe(true);
   });
@@ -122,8 +133,8 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
   it("generic derivations", async () => {
     const { cjs, esm } = await bothBuilds("macros");
     const strategy = { typeclassName: "F20Show", deriveProduct: () => "", deriveSum: () => "" };
-    cjs.registerGenericDerivation("F20Show", strategy);
-    expect(esm.hasGenericDerivation("F20Show")).toBe(true);
+    cjs.registerGenericDerivation({ module: "f20-lib", name: "F20Show" }, strategy);
+    expect(esm.hasGenericDerivation({ module: "f20-lib", name: "F20Show" })).toBe(true);
   });
 
   it("syntax-marker fallbacks", async () => {

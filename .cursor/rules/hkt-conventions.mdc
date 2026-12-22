@@ -54,14 +54,13 @@ const eitherStringFunctor = {
 5. **`F<A>` rewriting is AST-only** — no TypeChecker needed, works in all environments
 6. **`@impl` resolution needs TypeChecker** — falls back to Tier 2/3 in degraded mode
 
-## `.sts` vs `.ts` Files
+## How `F<A>` becomes `Kind<F, A>`
 
-| File type | HKT syntax |
-|-----------|-----------|
-| `.sts` | `F<_>` declaration syntax (preprocessor) |
-| `.ts` | `F<A>` in generics (transformer rewriter) |
-
-Both emit `Kind<F, A>` after processing.
+Source files are ordinary `.ts`/`.tsx` (the `.sts` extension and its `F<_>`
+declaration syntax were removed in PEP-047). Before the type-checking program is
+built, the HKT rewriter (`packages/transformer/src/hkt-rewriter.ts`) rewrites
+`F<A>`, where `F` is a type parameter, to `Kind<F, A>`. It parses with
+`ts.createSourceFile` only and keeps a source map.
 
 ## Core Encoding
 
@@ -71,7 +70,7 @@ type $<F, A> = Kind<F, A>;
 export type _ = never & "__kind__";
 ```
 
-`Kind<F, A>` is an intersection type — TypeScript stores it without recursive computation. The preprocessor resolves known type functions (`Kind<OptionF, number>` → `Option<number>`).
+`Kind<F, A>` is an intersection type — TypeScript stores it without recursive computation. It stays an uncomputed marker: `Apply<F, A>` computes the concrete type (`Apply<OptionF, number>` is `Option<number>`), and `@impl` expands an instance's own signatures.
 
 ## Multi-Arity Type Constructors
 

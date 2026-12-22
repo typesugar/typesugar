@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/std",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Standard typeclasses and extension methods for enriching basic TypeScript types",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -259,6 +259,16 @@
       "require": {
         "types": "./dist/syntax/debug.d.cts",
         "default": "./dist/syntax/debug.cjs"
+      }
+    },
+    "./syntax/show": {
+      "import": {
+        "types": "./dist/syntax/show.d.ts",
+        "default": "./dist/syntax/show.js"
+      },
+      "require": {
+        "types": "./dist/syntax/show.d.cts",
+        "default": "./dist/syntax/show.cjs"
       }
     },
     "./syntax/default": {

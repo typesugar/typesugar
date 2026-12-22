@@ -249,6 +249,7 @@ describe("a self-receiver instance is imported from the module it was resolved i
   const root = new URL(".", import.meta.url).pathname;
   const instancesFile = `${root}__do_receiver_instances.ts`;
   const instances = (brand: string, name: string, exported = true) => `
+import type { FlatMap } from "@typesugar/std";
 export interface ${brand}<A> { readonly value: A }
 export const mk = <A>(value: A): ${brand}<A> => ({ value });
 /**

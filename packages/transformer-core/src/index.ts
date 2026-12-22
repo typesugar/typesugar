@@ -65,6 +65,13 @@ export {
   type ExpansionRecord,
 } from "@typesugar/core";
 
+// The `import "typesugar/required"` guard
+export {
+  REQUIRED_GUARD_MODULE,
+  isCoveredByRequiredGuard,
+  isRequiredGuardModule,
+} from "./required-guard.js";
+
 // MacroTransformer class - the core transformation engine
 export { MacroTransformer } from "./transformer.js";
 
@@ -85,6 +92,18 @@ export {
   findInactiveOperatorMatch,
   operatorActivationSpecifier,
 } from "./operator-activation.js";
+
+// The expanded-program check (PEP-060 item 3 W1). @internal: shared by the
+// CLI, the unplugin pipeline and transformCode; not part of the public API.
+export {
+  checkExpandedProgram,
+  type CheckExpandedProgramParams,
+  type CheckExpandedProgramResult,
+  type ExpandedCheckFile,
+  type ExpandedDropReason,
+  type WrittenText,
+} from "./expanded-check.js";
+export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
 // Browser-compatible transform function
 export { transformCode, type TransformCodeOptions, type TransformCodeResult } from "./transform.js";

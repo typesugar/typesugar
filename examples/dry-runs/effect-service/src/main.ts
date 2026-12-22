@@ -1,6 +1,7 @@
 // Service-oriented application using Effect-TS + TypeSugar
 // Tests: comptime, pipe, @derive, erased, typeInfo, Effect service layers
 
+import "typesugar/required";
 import { comptime, pipe, derive, Eq, Clone, Debug, typeInfo } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 import { Effect, Context, Layer } from "effect";

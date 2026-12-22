@@ -106,6 +106,11 @@ export interface TypesugarConfig {
   features?: Record<string, boolean>;
   /** Security configuration (macro-package trust, etc.) */
   security?: SecurityConfig;
+  /**
+   * `"off"` stops the TS9705 warning on a file that uses typesugar without an
+   * `import "typesugar/required"` guard (default `"warn"`).
+   */
+  requiredGuard?: "warn" | "off";
   /** Custom user configuration */
   [key: string]: unknown;
 }

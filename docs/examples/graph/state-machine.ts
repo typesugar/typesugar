@@ -1,6 +1,7 @@
 //! State Machines
 //! Compile-time verified state machine with type-safe transitions
 
+import "typesugar/required";
 import { stateMachine, verify } from "@typesugar/graph";
 
 // stateMachine`...` is a compile-time macro that:

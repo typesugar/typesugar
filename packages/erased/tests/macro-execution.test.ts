@@ -62,10 +62,11 @@ describe("erased<[...]>() emits bound names (#21)", () => {
   it("works when only `erased` is imported (eraseWith + instances via module scan)", () => {
     const r = transformAndRun(
       'import { erased } from "@typesugar/erased";\n' +
+        'import type { EqCapability, HashCapability } from "@typesugar/erased";\n' +
         'import { clamp } from "@typesugar/std";\n' +
         "export const keep = clamp;\n" +
         "const n: number = 7;\n" +
-        "export const e = erased<[Eq, Hash]>(n);\n"
+        "export const e = erased<[EqCapability, HashCapability]>(n);\n"
     );
     expect(r.errors).toEqual([]);
     expect(r.runError).toBeUndefined();
@@ -79,6 +80,7 @@ describe("erased<[...]>() emits bound names (#21)", () => {
     const r = transformAndRun(
       'import { erased } from "@typesugar/erased";\n' +
         'import { eqNumber, hashNumber } from "@typesugar/std";\n' +
+        'import type { Eq } from "@typesugar/std";\n' +
         "export const keep = [eqNumber, hashNumber];\n" +
         "declare const n: number;\n" +
         "export const e = erased<[Eq]>(3 as number);\n"
@@ -92,6 +94,7 @@ describe("erased<[...]>() emits bound names (#21)", () => {
     const r = transformAndRun(
       'import { erased } from "@typesugar/erased";\n' +
         'import { eqNumber } from "@typesugar/std";\n' +
+        'import type { Eq } from "@typesugar/std";\n' +
         "export const keep = eqNumber;\n" +
         "export const e = erased<[Eq]>(42);\n" +
         'export const s = erased<[Eq]>("hi" as const);\n'
@@ -124,6 +127,38 @@ describe("erased<[...]>() with @derive'd instances (docs review 2026-10, B#19)",
     expect(r.errors).toEqual([]);
     expect(r.runError).toBeUndefined();
     expect(r.exports.shown).toBe("Point(x = 1, y = 2)");
+    expect(r.exports.same).toBe(true);
+  });
+});
+
+describe("erased<[...]>() capabilities by identity (PEP-060 item 13)", () => {
+  it("a capability name with nothing in scope is an error, not a guess", () => {
+    const r = transformAndRun(
+      'import { erased } from "@typesugar/erased";\n' + "export const e = erased<[Eq]>(1);\n"
+    );
+    expect(r.errors.join("\n")).toMatch(/Unknown capability 'Eq'/);
+  });
+
+  it("a same-named type of another module is not std's typeclass", () => {
+    const r = transformAndRun(
+      'import { erased } from "@typesugar/erased";\n' +
+        "interface Eq { equals(a: unknown, b: unknown): boolean }\n" +
+        "export const e = erased<[Eq]>(1);\n"
+    );
+    expect(r.errors.join("\n")).toMatch(/Unknown capability 'Eq'/);
+  });
+
+  it("a renamed import of a capability is that capability", () => {
+    const r = transformAndRun(
+      'import { erased, equals } from "@typesugar/erased";\n' +
+        'import type { EqCapability as Same } from "@typesugar/erased";\n' +
+        'import { eqNumber } from "@typesugar/std";\n' +
+        "export const keep = eqNumber;\n" +
+        "const e = erased<[Same]>(5 as number);\n" +
+        "export const same = equals(e, e);\n"
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.runError).toBeUndefined();
     expect(r.exports.same).toBe(true);
   });
 });

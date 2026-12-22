@@ -131,6 +131,44 @@ src/macros.ts   →  the `./macros` entry: regexMacro/htmlMacro/fmtMacro/rawMacr
 
 `tsup.config.ts`: `entry: ["src/index.ts", "src/macros.ts"]`.
 
+### A lazy `pipe` of your own
+
+If your library has a lazy `pipe(data, ...steps)`, its `./macros` entry can declare the steps
+with `defineLazyPipe` from `@typesugar/fusion/macros`, and typesugar compiles each `pipe` call
+in your users' code (and your own) into one loop with your `pipe`'s semantics. Each step must
+also be callable data-first, `map(data, f)`, with the behaviour of `map(f)(data)` (remeda's
+`purry`): the compiled code uses that form where it runs a step on a whole array. See
+[Compiling a library's `pipe`](./fusion.md#compiling-a-librarys-pipe).
+
+For a library that publishes only `dist/` today, this `exports` and `files` shape passes
+`attw` and `publint` (from the remeda case study), with `@typesugar/fusion` as an optional
+peer dependency:
+
+```jsonc
+// package.json
+{
+  "exports": {
+    ".": { "import": "./dist/index.js", "require": "./dist/index.cjs" },
+    "./macros": { "types": "./macros.d.cts", "default": "./macros.cjs" },
+  },
+  "files": ["dist/*", "macros.cjs", "macros.d.cts", "macros/package.json"],
+  "typesugar": { "macros": "./macros" },
+  "peerDependencies": { "@typesugar/fusion": "^0.2.0" },
+  "peerDependenciesMeta": { "@typesugar/fusion": { "optional": true } },
+}
+```
+
+- `macros.cjs` calls `defineLazyPipe(...)`, required from `@typesugar/fusion/macros`. It is
+  CommonJS because the macro loader `require()`s the entry (below).
+- `macros.d.cts` is `export {};`, so typed resolution of `./macros` succeeds.
+- `macros/package.json` (`{ "main": "../macros.cjs", "types": "../macros.d.cts" }`) is for
+  node10 resolution, which ignores `exports`.
+- `@typesugar/fusion` is an optional peer: only users who build with typesugar load the
+  entry.
+
+Your own tests can import your package by name (a tsconfig `paths` entry onto `src/`):
+that is your own code, so your macros load without approval there.
+
 ### Declarations for a library that uses macros
 
 Your `.d.ts` files must describe the **expanded** code: a consumer's `tsc` never sees
@@ -216,8 +254,12 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    or `derived<TC<T>>()`) in the module that declares the type is found by consumers
    who import that module, or an index that re-exports it: their `===`, `summon`,
    `= implicit()` and method syntax use it. A `@derive` companion is declared as a member
-   of the type's namespace with an `/** @impl Eq<Point> */` tag (`Point.Eq`), so the
-   declarations must come from typesugar (the table above), not plain `tsc`. Re-export
+   of the type's namespace with an `/** @impl import("@typesugar/std").Eq<Point> */` tag
+   (`Point.Eq`), so the declarations must come from typesugar (the table above), not
+   plain `tsc`. A hand-written `@impl` tag names its typeclass by declaration, and
+   declaration emit drops an import that only the tag uses: write
+   `@impl import("<module>").TC<T>` in a library, or use the typeclass elsewhere in the
+   file so its import stays. Re-export
    the type by name as a value (`export { Point } from "./point.js"`), not with
    `export type`: the companion is part of the value `Point`, and `export type` leaves it
    out of the JavaScript. `typesugar check` and `build` accept the value form under

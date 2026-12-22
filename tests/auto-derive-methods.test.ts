@@ -35,7 +35,7 @@ describe("auto-derive method filtering", () => {
     setupEqTypeclass();
 
     const code = `
-      import { summon } from "typesugar";
+      import { summon, type Eq, type Show } from "typesugar";
 
       // Class with both data properties and methods
       class Point {
@@ -80,7 +80,7 @@ describe("auto-derive method filtering", () => {
     setupEqTypeclass();
 
     const code = `
-      import { summon } from "typesugar";
+      import { summon, type Eq, type Show } from "typesugar";
 
       // Interface with both data properties and method signatures
       interface Entity {
@@ -111,7 +111,7 @@ describe("auto-derive method filtering", () => {
     setupEqTypeclass();
 
     const code = `
-      import { summon } from "typesugar";
+      import { summon, type Eq, type Show } from "typesugar";
 
       // Interface with only method signatures
       interface Behavior {
@@ -141,7 +141,7 @@ describe("auto-derive Show with methods", () => {
     setupShowTypeclass();
 
     const code = `
-      import { summon } from "typesugar";
+      import { summon, type Eq, type Show } from "typesugar";
 
       class Counter {
         constructor(public value: number, public label: string) {}
@@ -188,7 +188,7 @@ describe("auto-derive with getters and setters", () => {
     setupEqTypeclass();
 
     const code = `
-      import { summon } from "typesugar";
+      import { summon, type Eq, type Show } from "typesugar";
 
       class Rectangle {
         constructor(public width: number, public height: number) {}
@@ -230,7 +230,7 @@ describe("auto-derive Unit<D> style class", () => {
     setupEqTypeclass();
 
     const code = `
-      import { summon } from "typesugar";
+      import { summon, type Eq, type Show } from "typesugar";
 
       // Simulating the Unit<D> class structure from the bug report
       class Unit {

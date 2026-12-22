@@ -147,8 +147,8 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 >
 > This is because `tsc` type-checks the _original_ source before transformation. To type-check _expanded_ output, use:
 >
-> - `typesugar build --strict` instead of `tsc`, or
-> - `typesugar check --strict` as a validation step after `tsc`
+> - `typesugar build --check=expanded` instead of `tsc`, or
+> - `typesugar check --check=expanded` as a validation step after `tsc`
 
 ### Cache Directory Structure
 
@@ -208,38 +208,41 @@ Components preserved across rebuilds:
 - `MacroExpansionCache` — macro expansion results
 - `loadedPrograms` — programs with loaded macro packages
 
-## Strict Mode
+## Checking the Expanded Program
 
-Strict mode type-checks the **expanded** output (after macro transformation) to catch bugs in macro-generated code.
+`--check=expanded` type-checks the **expanded** program (after macro transformation) and reports
+its errors at the positions you wrote, so bugs in macro-generated code surface too
+(`--strict` is an alias; see [The expanded check](./reference/cli.md#the-expanded-check)).
 
-### Why Strict Mode?
+### Why Check the Expansion?
 
 Normal `tsc` type-checks the **original** source code before macro expansion. This means:
 
-| Check                      | Original Source | Expanded Output |
-| -------------------------- | --------------- | --------------- |
-| `tsc` (with ts-patch)      | ✅              | ❌              |
-| `typesugar build`          | ✅              | Partly (1)      |
-| `typesugar build --strict` | ✅              | ✅              |
+| Check                              | Original Source | Expanded Output |
+| ---------------------------------- | --------------- | --------------- |
+| `tsc` (with ts-patch)              | ✅              | ❌              |
+| `typesugar build`                  | ✅ (1)          | Partly (2)      |
+| `typesugar build --check=expanded` | Through the map | ✅              |
 
-(1) The expansion of the constructs whose bound names the source can't check (do-notation
+(1) With the errors only the unexpanded source has hidden by suppression rules.
+(2) The expansion of the constructs whose bound names the source can't check (do-notation
 comprehensions, fluent `match()` chains, `match:` switches, `ensures:` blocks), reported at the
 lines you wrote.
 
-If a macro generates invalid TypeScript elsewhere, you won't know until runtime—unless you use
-strict mode.
+If a macro generates invalid TypeScript elsewhere, you won't know until runtime unless the
+expanded program is checked.
 
 ### CLI Usage
 
 ```bash
-# Typecheck expanded output
-typesugar build --strict
+# Type-check the expanded program
+typesugar build --check=expanded
 
-# Combine with verbose for details
-typesugar build --strict --verbose
+# List the expanded program's errors that were not reported, with the reason
+typesugar build --check=expanded --verbose
 
 # For ts-patch users: run as separate validation
-tsc && typesugar check --strict
+tsc && typesugar check --check=expanded
 ```
 
 ### Vite Usage
@@ -266,7 +269,7 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 const diagnostics = pipeline.strictTypecheck();
 ```
 
-### What Strict Mode Catches
+### What Checking the Expansion Catches
 
 - Invalid macro expansions that produce malformed TypeScript
 - Type errors in generated code (e.g., derive macros)

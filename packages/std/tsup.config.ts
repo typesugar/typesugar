@@ -28,6 +28,7 @@ export default defineConfig({
     "syntax/fractional/ops": "src/syntax/fractional/ops.ts",
     "syntax/clone": "src/syntax/clone.ts",
     "syntax/debug": "src/syntax/debug.ts",
+    "syntax/show": "src/syntax/show.ts",
     "syntax/default": "src/syntax/default.ts",
     "syntax/json": "src/syntax/json.ts",
     "syntax/type-guard": "src/syntax/type-guard.ts",

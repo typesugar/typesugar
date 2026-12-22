@@ -35,7 +35,7 @@
 import * as ts from "typescript";
 import { globalRegistry } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
-import { packageOfFile } from "./module-package.js";
+import { packageNameOfFile } from "./package-identity.js";
 
 /**
  * Where an import is in its file: the start (after trivia) and end of the
@@ -121,7 +121,7 @@ function labelAlongAliasChain(
       // `@typesugar/std/syntax/match` exports.
       const declFile = decl.getSourceFile();
       if (!isSyntaxModule(declFile)) continue;
-      const pkg = packageOfFile(declFile.fileName);
+      const pkg = packageNameOfFile(declFile.fileName);
       if (!pkg) continue;
       const macro = registry.getLabelMacro(pkg, symbol.name);
       if (macro) return { macro, exportName: symbol.name };
