@@ -164,8 +164,9 @@ export { g };
 
 describe("@pure may write only to its own variables (PEP-069 Wave 1)", () => {
   const errorsOf = (body: string, before = "") =>
-    expand(`import { pure } from "@typesugar/type-system";
+    expand(`import { effect, pure } from "@typesugar/type-system";
 let n = 0; const seen = new Map<string, number>(); const state = { n: 0, xs: [1] };
+const buffer = new ArrayBuffer(8); const rows = [[1]];
 ${before}
 ${body}
 export { f };
@@ -220,6 +221,76 @@ export { f };
   });
 
   it.each([
+    [
+      "a table",
+      "const d: number[][] = []; for (const x of xs) { d[x] = []; d[x][0] = 1; } d.push([1], [2]); d[0][1]++; return d;",
+    ],
+    ["a table from Array.from", "const d = Array.from(xs, () => [0]); d[0][0] = 1;"],
+    ["a table from map", "const d = xs.map(() => new Array<number>(3).fill(0)); d[0][0] = 1;"],
+    [
+      "a table filled with null",
+      "const d = new Array<number[] | null>(3).fill(null); d[0] ??= []; d[0]![1] = 1;",
+    ],
+    [
+      "groups",
+      "const g: Record<string, { n: number }> = {}; for (const x of xs) { g[x] ??= { n: 0 }; g[x].n += x; } return g;",
+    ],
+    [
+      "a record of counts",
+      "const acc = { total: 0, byDay: {} as Record<number, number> }; acc.byDay[1] = 1; acc.total++;",
+    ],
+    ["Object.assign with a literal", "const o = Object.assign({ n: 0 }, state); o.n = 1;"],
+    ["Object.create(null)", "const o = Object.create(null) as { n: number }; o.n = 1;"],
+    [
+      "a typed array",
+      "const o = new Uint8Array(xs.length); o[0] = 1; const c = o.slice(); c[0] = 1; const d = new Float64Array(xs); d[0]++;",
+    ],
+    ["structuredClone", "const o = structuredClone(state); o.n = 1; o.xs[0] = 1;"],
+  ])("such as %s", (_, body) => {
+    expect(errorsOf(`@pure function f(xs: number[]) { ${body} }`)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "Object.assign into another object",
+      "const o = Object.assign(state, { n: 1 }); o.n = 2;",
+      /o\.n/,
+    ],
+    ["an object with a prototype", "const o = Object.create(state); o.n = 1;", /o\.n/],
+    ["a view of a buffer", "const o = new Uint8Array(buffer); o[0] = 1;", /o\[0\]/],
+    [
+      "a table given another's row",
+      "const d: number[][] = []; d[0] = xs; d[0][0] = 1;",
+      /d\[0\]\[0\]/,
+    ],
+    ["a table that starts with one", "const d = [xs]; d[0][0] = 1;", /d\[0\]\[0\]/],
+    [
+      "a table one is pushed to",
+      "const d: number[][] = []; d.push(xs); d[0][0] = 1;",
+      /d\[0\]\[0\]/,
+    ],
+    [
+      "a table one is spliced into",
+      "const d: number[][] = []; d.splice(0, 0, xs); d[0][0] = 1;",
+      /d\[0\]\[0\]/,
+    ],
+    [
+      "a table filled in a loop header",
+      "const d: number[][] = []; for (d[0] of [xs]) {} d[0][0] = 1;",
+      /d\[0\]\[0\]/,
+    ],
+    [
+      "a table with another name",
+      "const d: number[][] = []; const e = d; e.push(xs); d[0][0] = 1;",
+      /d\[0\]\[0\]/,
+    ],
+    [
+      "a table a closure returns",
+      "const d: number[][] = []; const g = () => { return d; }; g().push(xs); d[0][0] = 1;",
+      /d\[0\]\[0\]/,
+    ],
+    ["a copy's rows", "const d = rows.slice(); d[0][0] = 1;", /d\[0\]\[0\]/],
+    ["mapped rows", "const d = rows.map((r) => r); d[0][0] = 1;", /d\[0\]\[0\]/],
     ["an alias of a parameter", "const o = xs; o[0] = 1;", /writes to o\[0\]/],
     ["an object inside one it created", "const o = { xs }; o.xs[0] = 1;", /writes to o\.xs\[0\]/],
     [
@@ -253,6 +324,40 @@ export class C {
     expect(errors[0]).toMatch(/@pure function 'next' writes to this\.#n/);
     expect(code).toMatch(/@pure\s*\*\/\s*get n\(\)/);
     expect(run(code)).toBeDefined();
+  });
+
+  it.each([
+    ["a method", "class C { x = 0;\n/** @pure */\nf() { n++; } }"],
+    ["a static method", "class C {\n/** @pure */\nstatic f() { n++; } }"],
+    ["a getter", "class C {\n/** @pure */\nget f() { return ++n; } }"],
+    ["a field", "class C {\n/** @pure */\nf = () => ++n; }"],
+    ["a private method", "class C {\n/** @pure */\n#f() { n++; } }"],
+    ["an object's method", "const o = {\n/** @pure */\nf() { n++; } };"],
+    ["an object's getter", "const o = {\n/** @pure */\nget f() { return ++n; } };"],
+    ["an object's property", "const o = {\n/** @pure */\nf: (_: number) => ++n };"],
+    ["a method another macro expands", "class C {\n/** @pure */\n@effect() f() { n++; } }"],
+  ])("is checked as a tag on %s", (_, source) => {
+    const errors = errorsOf(source.concat("\nconst f = 0;"));
+    expect(errors.filter((e) => /@pure function '#?f' assigns n/.test(e))).toHaveLength(1);
+  });
+
+  it("takes a member's tag as a promise where there is no function to check", () => {
+    const memo = "const memo = <A, B>(g: (a: A) => B) => g;";
+    expect(
+      errorsOf(`${memo}
+class C {
+  /** @pure */
+  f = memo((x: number) => ++n);
+  /** @pure */
+  sum(xs: number[]): number;
+  sum(xs: number[]): number { let t = 0; for (const x of xs) t += x; return t; }
+}
+interface I {
+  /** @pure */
+  f(): number;
+}
+const f = 0;`)
+    ).toEqual([]);
   });
 
   it("is still an error on anything that is not a function", () => {

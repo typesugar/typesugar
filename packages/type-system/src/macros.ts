@@ -1395,11 +1395,7 @@ export const pureAttribute = defineAttributeMacro({
   ): ts.Node | ts.Node[] {
     // `/** @pure */ const f = () => ...`: the tag is already what is left behind.
     if (ts.isVariableDeclaration(target)) {
-      let fn = target.initializer;
-      while (fn && ts.isParenthesizedExpression(fn)) fn = fn.expression;
-      if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
-        checkPure(ctx, declName(target), fn);
-      }
+      checkHeldFunction(ctx, target);
       // `const isEven = memo(...)`: nothing to check, so the tag is a promise.
       // Not on a `let`: what it holds later is anything.
       if (isConstVariable(target)) return target;
@@ -1422,7 +1418,27 @@ export const pureAttribute = defineAttributeMacro({
     const modifiers = (target.modifiers ?? []).filter((m) => m !== decorator);
     return withJsDocTag(withModifiers(ctx.factory, target, modifiers), target, "@pure");
   },
+
+  // `/** @pure */` on a method, accessor, class field or object property.
+  checkMember(ctx, member) {
+    if (ts.isMethodDeclaration(member) || ts.isAccessor(member)) {
+      checkPure(ctx, declName(member), member);
+    } else if (ts.isPropertyDeclaration(member) || ts.isPropertyAssignment(member)) {
+      checkHeldFunction(ctx, member);
+    }
+  },
 });
+
+type HeldFunction = ts.VariableDeclaration | ts.PropertyDeclaration | ts.PropertyAssignment;
+
+/** Check the function a tagged variable, field or property starts with, if it is written there. */
+function checkHeldFunction(ctx: MacroContext, holder: HeldFunction): void {
+  let fn = holder.initializer;
+  while (fn && ts.isParenthesizedExpression(fn)) fn = fn.expression;
+  if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+    checkPure(ctx, declName(holder), fn);
+  }
+}
 
 type PureTarget =
   | ts.FunctionDeclaration
@@ -1573,7 +1589,7 @@ export const effectAttribute = defineAttributeMacro({
   },
 });
 
-function declName(decl: PureTarget | ts.VariableDeclaration): string {
+function declName(decl: PureTarget | HeldFunction): string {
   if (!decl.name) return "anonymous";
   return ts.isIdentifier(decl.name) ? decl.name.text : decl.name.getText();
 }

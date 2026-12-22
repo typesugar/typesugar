@@ -115,13 +115,14 @@ If every constructor of your type freezes its values, say so with `@frozen`. Fre
 
 ### Parameters that give no facts
 
-- One that can be `undefined` or `null`: it is optional, or `strictNullChecks` is off.
-- One that can receive a value its type excludes. TypeScript lets a method take a narrower parameter than the method it overrides, so `scale(by: Positive)` in a subclass can be called with `-5` through a base class that declares `scale(by: number)`. The same goes for an interface the class implements, an overload, and the type of an object literal.
+- One that a caller may leave out: it is optional, or has a default. TypeScript accepts `f(x: Positive = one)` as a `() => number`, and `[-5].map` passes its element to one of those.
+- One that can be `undefined` or `null`, which is every parameter when `strictNullChecks` is off.
+- One that can receive a value its type excludes. TypeScript lets a method take a narrower parameter than the method it overrides, so `scale(by: Positive)` in a subclass can be called with `-5` through a base class that declares `scale(by: number)`. The same goes for an interface the class implements, an index signature, and an overload. A method in an object literal gives facts only if every type the literal is written for declares it with a parameter no wider: not in `Sink | string`, nor as the argument of a `register<T extends Sink>(sink: T)`.
 - Any parameter, when `strictFunctionTypes` is off: `(x: Positive) => void` then passes as `(x: number) => void`.
 
 ### Ways round a refined type
 
-Casts, `any` and unchecked widening are compile errors. TypeScript allows a few more ways, such as writing through a wider alias (`const ns: number[] = positives; ns[0] = -5`), that nothing finds, and a check removed on the strength of the type is then wrong. The contracts guide lists them all: [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts).
+Casts, `any` and unchecked widening are compile errors. TypeScript allows a few more ways, such as writing through a wider alias (`const ns: number[] = positives; ns[0] = -5`), that nothing finds, and a check removed on the strength of the type is then wrong. The contracts guide lists the ones we know of: [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts).
 
 ## Runtime helpers: `@typesugar/contracts/refined`
 

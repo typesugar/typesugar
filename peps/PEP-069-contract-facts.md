@@ -106,7 +106,7 @@ A condition in `requires:`, `ensures:`, `assert:` (Wave 3), `@invariant` and inl
     depends on it). For a method of a union, each member's declaration must be: the value can be any of them;
   - a built-in on a list resolved by declaration in the TypeScript lib files: `Math` except `random`,
     `Number.isFinite` and its siblings, `Array.isArray`/`from`, `Object.is`/`keys`/`values`/`entries`,
-    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), the non-mutating
+    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), `structuredClone`, the methods of an iterator made in the condition, the non-mutating
     `Array.prototype`, `String.prototype`, `Date.prototype`, `Map` and `Set` methods (`includes`, `every`,
     `toSorted`, `trim`, `getTime`, `has`, ...), and regular-expression `test` on a literal without the `g`
     or `y` flag, or on a `const` that holds one;
@@ -121,9 +121,11 @@ passed to their methods, `any`. The check works those types out from the functio
 so `result.every((s) => s.trim() === s)` is accepted.
 
 `old(e)` runs at entry, whatever surrounds it. One that reads a callback's variable or the result is an
-error, and so is one behind `&&`, `||`, `??` or `?:` that uses a value as the type that test narrows it to
-(`x === null || old(x.n) > 0`): it would throw at entry. One that is safe on its own
-(`done || old(c.n) < c.n`) is accepted.
+error. One that may throw at entry (`x === null || old(x.n) > 0` with a null `x`) is captured together with
+its error, `const old_1 = captureOld(() => x.n)`, and the condition reads `old_1()`: the error is thrown
+there, or never when the test keeps it from being read. Refusing such an `old()` was tried and dropped,
+because whether a test makes it safe can't be decided from types (`m.has(k)`, `d !== 0n`,
+`this.closed || old(this.balance) > 0`).
 
 Property reads stay allowed. A getter can run code, so a read whose property resolves to a `get`
 accessor not marked `@pure` is a warning; everything else above is an error (D2).
@@ -139,7 +141,8 @@ predicate it cannot parse (`Url`'s calls `new URL($)`) never becomes a fact, so 
   on one that holds a call's result (`memo(...)`) it is a promise the macro cannot check.
 - It rejects only calls to `@effect` functions, so `return ++n` passes. Reject assignments to anything but the
   function's own local variables, and every property write but to an object the function created and
-  holds in a `const`. Calls to unannotated functions stay
+  holds in a `const`, or to an object inside one that holds only new objects (`table[i][j] = 1`). The
+  JSDoc form is checked on methods, accessors, fields and object properties too. Calls to unannotated functions stay
   allowed, so `@pure` remains a promise the author makes, and the guide says so.
 
 A `@pure` function may still read mutable state, so a condition that calls one can be checked at run
@@ -167,11 +170,14 @@ change it before the function is even called. So a refinement of a mutable value
 unless its type says `@frozen`: every constructor freezes its values, as `Vec`'s do. Freezing is
 shallow, so such a type gives only the facts about the value's own properties (`$.length`, not
 `$.items.length`), and only where those hold primitives: `r.start.setTime(0)` moves a frozen range's
-`Date`, and `m.clear()` empties a frozen `Map`, whose `size` is a getter.
+`Date`, `m.clear()` empties a frozen `Map`, whose `size` is a getter, and an `accessor` field is stored privately.
 
 **Who can call it.** TypeScript compares method parameters both ways round, so a method's
 `by: Positive` can be reached with any number through the class or interface member it overrides or
-implements. Such a parameter gives no facts, nor does any parameter without `strictFunctionTypes`.
+implements. Such a parameter gives no facts, nor does any parameter without `strictFunctionTypes`. A
+method in an object literal gives facts only when every type the literal is written for declares the
+member and takes nothing wider; one whose type is inferred from the literal says nothing. Nor does a
+parameter with a default, or an optional one, give facts: a caller that doesn't know of it may pass anything.
 Assigning the object to an unrelated interface with a wider method is not seen, and is a documented
 hole (below).
 
@@ -195,19 +201,24 @@ de facto escape hatch: the 1.0 type-system guide says there is no `unsafeRefine`
 nothing marks it. `widen` is another: its type accepts any refined value with the same base, so
 `widen<Positive>(Negative.refine(-5))` compiles, and a `requires` on the result is removed. This wave
 closes both. Below, a type "holds" a refined type if it is one, or has one as an array element, tuple
-member, union member, property, or what an iterable or `ArrayLike` gives (one level deep).
+member, union member, property, or what an iterable or `ArrayLike` gives. A cast is compared one level
+deep; what an `any` is used as is looked at three levels deep, because rows of parsed JSON
+(`const rows: Row[] = JSON.parse(s)`) are the most common case.
 
 - A type assertion (`as T`, `<T>x`, including the last step of `as unknown as T`) to a type that holds
   a refined type is an error, unless the operand's type already says so. The two are compared part by part:
   each refined part of `T` must be refined in the operand's type, in every member of a union that has that part.
-  So `(shape as Circle).radius`, a cast to a subclass that inherits the refined field, and `p as Positive`
+  Every member counts, whatever its tag: where the tag was tested, TypeScript has left the others out.
+  So `(shape as Circle).radius` where no other shape has a plain `radius`, a cast to a subclass that inherits the refined field, and `p as Positive`
   from `Positive | undefined` (which is `p!`) are accepted; `{} as Config` is not. The message names the
   checked routes.
 - A write to a refined variable or property through a cast (`(p as number) = -5`, `(p as number)--`) is an error.
 - An expression whose type is `any`, or contains it as an array element, tuple member, union member or
   property (`any[]`, `{ level: any }`), and whose contextual type holds a refined type is an error at the places it
-  flows: call arguments (those of `f.call` and `f.bind` too), variable initialisers and assignments, the variable a
-  `for…of` assigns, `return` expressions, and object-literal properties. (`JSON.parse(body).level` passed to a `Finite` parameter, and
+  flows: call arguments (those of `f.call`, `f.bind` and tagged templates too), variable initialisers and assignments,
+  the variable a `for…of` or `for await` assigns, `return` expressions, object-literal properties, and what an object
+  literal or JSX element spreads. A refined property written after the last `any` spread is checked by itself, so
+  `{ ...raw, level: Positive.refine(raw.level) }` is accepted, alone or as the result of `raws.map(…)`; so is `new Array(n)`. (`JSON.parse(body).level` passed to a `Finite` parameter, and
   `const c: Config = JSON.parse(s)` where `Config` has a `Port` property.)
 - `widen` and `widenTo` are errors unless the source type's `@widens` tags, followed transitively,
   reach the target (`canWidenRefinement` already answers this; a type it cannot decide is an error).
@@ -216,7 +227,7 @@ member, union member, property, or what an iterable or `ArrayLike` gives (one le
 - `unsafeRefine<T>(value)` from `@typesugar/type-system` is the explicit unchecked route: exported as
   an identity function, recognised by symbol, erased by its existing macro (`macros.ts`), and listed in the report
   wherever it is referenced, called or not, and however the file reaches it (a re-export, a namespace, a
-  string index, destructuring, a dynamic `import()`): each use is resolved to its declaration. The type-system guide's "no `unsafeRefine` in 1.0" line is replaced, and the package's
+  string index, a const key, destructuring, `import =`, an object that holds it, a dynamic `import()`): each use is resolved to its declaration. The type-system guide's "no `unsafeRefine` in 1.0" line is replaced, and the package's
   own internal casts (`refinement()`, `createVec`, the deprecated `Vec.from`) move to it.
 
 **Where the rules run.** They cover every expression, not only macro calls, so they are a per-file
@@ -225,7 +236,7 @@ and the editor. A file is skipped only when nothing it imports, directly or tran
 `Refined`: a file can pass `any` to a `Finite` parameter without naming a refined type.
 The pass's cost and hit count are measured on the case-study forks before it ships.
 
-**Holes that remain**, documented in the threat-model section, not checked:
+**Holes that remain**, documented in the threat-model section, not checked. These are the ones we know of:
 
 - a cast to a type parameter (`x as T`) later instantiated with a refined type, or to a conditional type;
 - a generic function that returns `any` as its type argument (`parse<T>(s): T { return JSON.parse(s) }`);
@@ -242,7 +253,13 @@ The pass's cost and hit count are measured on the case-study forks before it shi
 - a length taken from a tuple's type after `push` changed it, when the tuple is spread into
   `Vec.tuple(...t)` or `Vec.from` gets it through a `readonly` alias (`Vec.from(t)` on the tuple itself
   infers no length);
-- a refined type, or an `any`, more than one level deep;
+- a refined type deeper than the check looks (`numberRows as Row[]`, or the values of a `Map`);
+- a property, element or `let` that changes after `.is()` tested it, by a call, an `await`, an alias, a getter
+  or a closure: TypeScript keeps the narrowed type. Whether such a value should count as proven is an open question;
+- a cast of a function (`(take as (x: number) => number)(-5)`) or of an object's methods, a write through `any`
+  (`(o as any).p = -5`), and `-5 as never`;
+- a cast to a member of a union where another member has no such property (`(shape as Circle).radius` is `undefined`
+  for a square);
 - an element that is not there: `qs[7]` past the end, or `new Array<Positive>(2)`, gives `undefined`;
 - a wrong `@widens` tag on a user's own refined type, which the prover and the `widen` rule both trust.
 

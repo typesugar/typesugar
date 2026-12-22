@@ -1,8 +1,9 @@
 /**
  * Uses of a package's exports in one file, however the file reaches them:
  * `unsafeRefine`, `import { unsafeRefine as u }`, `TS.unsafeRefine`,
- * `TS["unsafeRefine"]`, `const { unsafeRefine } = TS`, a dynamic `import()`, or
- * a project's own re-export of any of these.
+ * `TS["unsafeRefine"]`, `const { unsafeRefine } = TS`, `import u = TS.unsafeRefine`,
+ * a dynamic `import()`, an object `{ unsafeRefine }`, or a project's own
+ * re-export of any of these.
  *
  * Decided by the declaration each name or property resolves to (CLAUDE.md
  * "Deciding what a type is: by identity, not by name"), not by the forms an
@@ -32,6 +33,12 @@ export class ImportedUses {
     const { imports } = file as { imports?: readonly unknown[] };
     this.isEmpty = imports?.length === 0;
     for (const statement of file.statements) {
+      if (ts.isImportEqualsDeclaration(statement)) {
+        if (this.exportOf(checker.getSymbolAtLocation(statement.name))) {
+          this.named.add(statement.name.text);
+        }
+        continue;
+      }
       if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
       const { name, namedBindings } = statement.importClause;
       const names = [
@@ -48,7 +55,8 @@ export class ImportedUses {
 
   /**
    * The export that `node` reads, called or not; undefined for anything else.
-   * A destructuring (`const { unsafeRefine: u } = TS`) reads it at the binding.
+   * A destructuring (`const { unsafeRefine: u } = TS`) reads it at the binding,
+   * or at the property of an assignment pattern (`({ unsafeRefine: u } = TS)`).
    */
   at(node: ts.Node): string | undefined {
     if (isSyntheticNode(node)) return undefined;
@@ -61,8 +69,10 @@ export class ImportedUses {
       return this.exportOf(this.checker.getSymbolAtLocation(node.name));
     }
     if (ts.isElementAccessExpression(node)) {
-      return ts.isStringLiteralLike(node.argumentExpression)
-        ? this.exportOf(this.checker.getSymbolAtLocation(node.argumentExpression))
+      // `TS["unsafeRefine"]`, and `TS[k]` where `k` is a const.
+      const key = this.checker.getTypeAtLocation(node.argumentExpression);
+      return key.isStringLiteral()
+        ? this.exportIn(this.checker.getTypeAtLocation(node.expression), key.value)
         : undefined;
     }
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
@@ -70,20 +80,68 @@ export class ImportedUses {
       if (node.dotDotDotToken || !(ts.isIdentifier(name) || ts.isStringLiteralLike(name))) {
         return undefined;
       }
-      const from = this.checker.getTypeAtLocation(node.parent);
-      return this.exportOf(this.checker.getPropertyOfType(from, name.text));
+      return this.exportIn(this.checker.getTypeAtLocation(node.parent), name.text);
+    }
+    if (
+      (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+      ts.isIdentifier(node.name) &&
+      isAssignmentPattern(node.parent)
+    ) {
+      return this.exportOf(this.checker.getPropertySymbolOfDestructuringAssignment(node.name));
     }
     return undefined;
+  }
+
+  /** The export that property `name` of a value of type `from` is. */
+  private exportIn(from: ts.Type, name: string): string | undefined {
+    return this.exportOf(this.checker.getPropertyOfType(from, name));
+  }
+
+  /** What a property written `{ unsafeRefine }` holds; any other symbol as it is. */
+  private heldBy(symbol: ts.Symbol): ts.Symbol {
+    const declaration = symbol.valueDeclaration;
+    return (
+      (declaration &&
+        ts.isShorthandPropertyAssignment(declaration) &&
+        !isSyntheticNode(declaration) &&
+        this.checker.getShorthandAssignmentValueSymbol(declaration)) ||
+      symbol
+    );
   }
 
   private exportOf(symbol: ts.Symbol | undefined): string | undefined {
     if (!symbol) return undefined;
     if (!this.found.has(symbol)) {
-      const target = declaredExportOfSymbol(this.checker, symbol);
+      const target = declaredExportOfSymbol(this.checker, this.heldBy(symbol));
       const isOne = target?.module === this.module && this.exports.has(target.name);
       this.found.set(symbol, isOne ? target.name : undefined);
     }
     return this.found.get(symbol);
+  }
+}
+
+/** Is `literal` the left side of a destructuring assignment, or a part of one? */
+function isAssignmentPattern(literal: ts.Node): boolean {
+  let node = literal;
+  for (;;) {
+    const { parent } = node;
+    if (ts.isBinaryExpression(parent)) {
+      return parent.left === node && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    }
+    if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) {
+      return parent.initializer === node;
+    }
+    if (
+      !ts.isParenthesizedExpression(parent) &&
+      !ts.isArrayLiteralExpression(parent) &&
+      !ts.isObjectLiteralExpression(parent) &&
+      !ts.isSpreadElement(parent) &&
+      !ts.isSpreadAssignment(parent) &&
+      !(ts.isPropertyAssignment(parent) && parent.initializer === node)
+    ) {
+      return false;
+    }
+    node = parent;
   }
 }
 
@@ -93,6 +151,8 @@ function isRead(name: ts.Identifier): boolean {
   return !(
     ts.isImportSpecifier(parent) ||
     ts.isImportClause(parent) ||
+    ts.isImportEqualsDeclaration(parent) ||
+    ts.isQualifiedName(parent) ||
     ts.isExportSpecifier(parent) ||
     ts.isTypeReferenceNode(parent) ||
     (ts.isBindingElement(parent) && parent.initializer !== name) ||

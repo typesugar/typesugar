@@ -108,6 +108,13 @@ const PURE_MEMBERS: Readonly<Record<string, readonly string[]>> = {
   URL: ["canParse"],
 };
 
+/**
+ * Methods of an iterator (`m.values().every(...)`). Reading uses the iterator
+ * up, so they are pure only on one made for the call.
+ */
+const ITERATOR_STEPS = ["drop", "filter", "flatMap", "map", "take"];
+const ITERATOR_RESULTS = ["every", "find", "forEach", "reduce", "some", "toArray"];
+
 /** Lib functions that only compute a result (`Number(x)` included). */
 const PURE_GLOBALS: ReadonlySet<string> = new Set([
   "Boolean",
@@ -149,7 +156,11 @@ export interface Builtin {
   readonly owner: string | undefined;
   readonly name: string;
   /** What its arguments, or what it is called on, must be. */
-  readonly needs?: "stateless-receiver" | "stateless-pattern" | "reusable-iterable";
+  readonly needs?:
+    | "stateless-receiver"
+    | "new-iterator-receiver"
+    | "stateless-pattern"
+    | "reusable-iterable";
 }
 
 /** The listed function that `declaration`, one of the lib's, declares. */
@@ -169,6 +180,9 @@ export function listedBuiltin(declaration: ts.Declaration): Builtin | undefined 
   if (owner === "RegExp" && (name === "test" || name === "exec")) {
     return { owner, name, needs: "stateless-receiver" };
   }
+  if (owner === "IteratorObject" && [...ITERATOR_STEPS, ...ITERATOR_RESULTS].includes(name)) {
+    return { owner, name, needs: "new-iterator-receiver" };
+  }
   if (!PURE_MEMBERS[owner]?.includes(name)) return undefined;
   if (owner === "String" && TAKES_REGEXP.includes(name)) {
     return { owner, name, needs: "stateless-pattern" };
@@ -184,7 +198,9 @@ export function isListedConstructor(declaration: ts.Declaration): boolean {
 }
 
 /** Does this lib function return an iterator made for this call (`m.keys()`)? */
-export function returnsNewIterator({ name }: Builtin): boolean {
+export function returnsNewIterator({ owner, name }: Builtin): boolean {
+  // `m.keys().map(f)` is as new as `m.keys()`, which `needs` asks about.
+  if (owner === "IteratorObject") return ITERATOR_STEPS.includes(name);
   return ITERATORS.includes(name) || name === "matchAll";
 }
 

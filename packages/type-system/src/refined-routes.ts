@@ -128,69 +128,105 @@ const isAny = (type: ts.Type): boolean =>
 /** A value inside another: an array element, a tuple member or a property. */
 interface Part {
   readonly type: ts.Type;
+  /** The property it is; undefined for an element or a promised value. */
+  readonly property?: string;
   /** The types the same part of another type may have; none if it has no such part. */
   of(other: ts.Type): readonly ts.Type[];
 }
 
 class RefinedTypes {
-  private readonly held = new Map<ts.Type, ts.Type | undefined>();
+  /** By how many levels were looked at, then by type. */
+  private readonly held: Map<ts.Type, ts.Type | undefined>[] = [];
   private readonly holdsAny = new Map<ts.Type, boolean>();
 
-  constructor(private readonly checker: ts.TypeChecker) {}
+  constructor(
+    private readonly program: ts.Program,
+    private readonly checker = program.getTypeChecker()
+  ) {}
 
   /**
    * The refined type that `type` is, or holds as an array element, tuple
-   * member, property or promised value (one level deep; members of a union are
-   * looked through).
+   * member, property or promised value, `levels` deep; members of a union are
+   * looked through.
    */
-  heldBy(type: ts.Type): ts.Type | undefined {
-    if (!this.held.has(type)) {
-      this.held.set(
+  heldBy(type: ts.Type, levels = 1): ts.Type | undefined {
+    const known = (this.held[levels] ??= new Map());
+    if (!known.has(type)) {
+      known.set(
         type,
-        this.oneOf(type) ?? firstOf(this.partsOf(type), (part) => this.oneOf(part.type))
+        this.oneOf(type) ??
+          (levels > 0 && !this.isOnlyLibrary(type)
+            ? firstOf(this.partsOf(type), (part) => this.heldBy(part.type, levels - 1))
+            : undefined)
       );
     }
-    return this.held.get(type);
+    return known.get(type);
+  }
+
+  /** Is `type` one the standard library declares, with nothing filled in (`Date`, `HTMLElement`)? */
+  private isOnlyLibrary(type: ts.Type): boolean {
+    const declarations = type.symbol?.declarations;
+    return (
+      declarations !== undefined &&
+      !type.aliasSymbol &&
+      declarations.every((d) => this.program.isSourceFileDefaultLibrary(d.getSourceFile())) &&
+      type.isClassOrInterface() &&
+      !type.typeParameters
+    );
   }
 
   /**
    * Would `any` reach a refined type if a value of type `from` were used as
-   * `to`? The refined type it would reach.
+   * `to`? The refined type it would reach. The properties in `written` don't
+   * count: something else gives their value.
    */
-  reachedByAny(from: ts.Type, to: ts.Type): ts.Type | undefined {
-    if (isAny(from)) return this.heldBy(to);
-    if (!this.heldBy(to)) return undefined;
-    if (from.isUnion()) return firstOf(from.types, (member) => this.reachedByAny(member, to));
+  reachedByAny(from: ts.Type, to: ts.Type, written?: ReadonlySet<string>): ts.Type | undefined {
+    if (isAny(from) && !written) return this.heldBy(to, LEVELS_OF_ANY);
+    if (from.isUnion()) {
+      return firstOf(from.types, (member) => this.reachedByAny(member, to, written));
+    }
+    if (!this.heldBy(to, LEVELS_OF_ANY)) return undefined;
     return firstOf(this.partsOf(to), (part) => {
-      const refined = this.oneOf(part.type);
-      return refined && part.of(from).flatMap(membersOf).some(isAny) ? refined : undefined;
+      if (part.property !== undefined && written?.has(part.property)) return undefined;
+      const refined = this.heldBy(part.type, LEVELS_OF_ANY - 1);
+      return refined && (isAny(from) || part.of(from).flatMap(membersOf).some(isAny))
+        ? refined
+        : undefined;
     });
+  }
+
+  /** The types property `name` may have in a value of `type`. */
+  propertyIn(type: ts.Type, name: string): readonly ts.Type[] {
+    return [...this.partsOf(type)].filter((p) => p.property === name).map((p) => p.type);
   }
 
   /**
    * The refined type a cast from `from` to `to` claims and `from` does not
    * already say; undefined when it says all of them. Compared part by part, so
    * a cast that is about something else is no claim: `(shape as Circle).radius`,
-   * where the `Circle` in `Shape` has a refined `radius`.
+   * where the only `radius` in `Shape` is the refined one of its `Circle`. Every
+   * member of a union counts: nothing says that the value's tag was tested, and
+   * where it was, TypeScript has left the others out.
    */
   claimedByCast(from: ts.Type, to: ts.Type): ts.Type | undefined {
     const { checker } = this;
-    if (isAny(from)) return this.heldBy(to);
+    if (isAny(from)) return this.heldBy(to, LEVELS_OF_ANY);
     if (!this.heldBy(to) || checker.isTypeAssignableTo(from, to)) return undefined;
     // `x as Positive`, from `Positive | undefined`, is `x!`.
     const sources = membersOf(checker.getNonNullableType(from));
     return firstOf(membersOf(to), (target) => {
-      const possible = sources.filter((source) => !this.hasOtherTag(source, target));
       const itself = this.oneOf(target);
       if (itself) {
-        return possible.length > 0 && possible.every((s) => checker.isTypeAssignableTo(s, to))
-          ? undefined
-          : itself;
+        return sources.every((s) => checker.isTypeAssignableTo(s, to)) ? undefined : itself;
       }
       return firstOf(this.partsOf(target), (part) => {
         const refined = this.oneOf(part.type);
         if (!refined) return undefined;
-        const had = possible.flatMap((source) => part.of(source));
+        // `xs.filter(Boolean) as Positive[]` is `!` for each element. A
+        // property that may be missing is not the same: `{} as Config`.
+        const had = sources
+          .flatMap((source) => part.of(source))
+          .map((t) => (part.property === undefined ? this.withoutNullish(t) : t));
         return had.length > 0 && had.every((t) => checker.isTypeAssignableTo(t, part.type))
           ? undefined
           : refined;
@@ -198,36 +234,28 @@ class RefinedTypes {
     });
   }
 
-  /** What `for…of` reads from a value of `type`, or indexing by number. */
+  /** `type` without null and undefined, unless it is nothing else. */
+  private withoutNullish(type: ts.Type): ts.Type {
+    const rest = this.checker.getNonNullableType(type);
+    return rest.flags & ts.TypeFlags.Never ? type : rest;
+  }
+
+  /** What `for…of` or `for await` reads from a value of `type`, or indexing by number. */
   elementOf(type: ts.Type): ts.Type | undefined {
     const { checker } = this;
     if (isAny(type)) return type;
     const element = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
     if (element) return element;
     // [Symbol.iterator](): Iterator<T>, IterableIterator<T>, ArrayIterator<T>, ...
+    // [Symbol.asyncIterator](): AsyncIterator<T>, AsyncGenerator<T>, ...
     const iterate = checker
       .getPropertiesOfType(type)
-      .find((p) => String(p.escapedName).startsWith("__@iterator"));
+      .find((p) => /^__@(asyncI|i)terator(@|$)/.test(String(p.escapedName)));
     const iterator =
       iterate && checker.getTypeOfSymbol(iterate).getCallSignatures()[0]?.getReturnType();
     return iterator && (iterator as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
       ? checker.getTypeArguments(iterator as ts.TypeReference)[0]
       : undefined;
-  }
-
-  /** Do `a` and `b` give one property different literals, so that no value is both? */
-  private hasOtherTag(a: ts.Type, b: ts.Type): boolean {
-    const isTag = (type: ts.Type) => membersOf(type).every((t) => t.flags & ts.TypeFlags.Unit);
-    return b.getProperties().some((property) => {
-      const other = a.getProperty(property.name);
-      if (!other) return false;
-      const [tag, otherTag] = [property, other].map((p) => this.checker.getTypeOfSymbol(p));
-      return (
-        isTag(tag) &&
-        isTag(otherTag) &&
-        !membersOf(tag).some((t) => this.checker.isTypeAssignableTo(t, otherTag))
-      );
-    });
   }
 
   /**
@@ -258,6 +286,30 @@ class RefinedTypes {
     });
   }
 
+  /** The types of a tuple's elements; a rest element gives the type of each. */
+  private membersOfTuple(tuple: ts.Type): readonly ts.Type[] {
+    const { elementFlags } = (tuple as ts.TupleTypeReference).target;
+    return this.checker
+      .getTypeArguments(tuple as ts.TypeReference)
+      .map((type, i) =>
+        elementFlags[i] & ts.ElementFlags.Variadic ? (this.elementOf(type) ?? type) : type
+      );
+  }
+
+  /** What may be at `index` of a tuple: from its first rest element on, any of the later ones. */
+  private tupleAt(tuple: ts.Type, index: number): readonly ts.Type[] {
+    const { fixedLength } = (tuple as ts.TupleTypeReference).target;
+    return index < fixedLength
+      ? listOf(this.membersOfTuple(tuple)[index])
+      : this.tupleFrom(tuple, index);
+  }
+
+  /** What may be at `index` of a tuple or after it. */
+  private tupleFrom(tuple: ts.Type, index: number): readonly ts.Type[] {
+    const { fixedLength } = (tuple as ts.TupleTypeReference).target;
+    return this.membersOfTuple(tuple).slice(Math.min(index, fixedLength));
+  }
+
   private *partsOf(type: ts.Type): Iterable<Part> {
     const { checker } = this;
     for (const member of membersOf(type)) {
@@ -266,14 +318,16 @@ class RefinedTypes {
       if (!(target.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection))) continue;
       const element = (other: ts.Type): readonly ts.Type[] => listOf(this.elementOf(other));
       if (checker.isTupleType(target)) {
-        const members = checker.getTypeArguments(target as ts.TypeReference);
-        for (const [i, type] of members.entries()) {
+        const { fixedLength } = (target as ts.TupleTypeReference).target;
+        for (const [i, type] of this.membersOfTuple(target).entries()) {
           yield {
             type,
             of: (other) =>
-              checker.isTupleType(other)
-                ? listOf(checker.getTypeArguments(other as ts.TypeReference)[i])
-                : element(other),
+              !checker.isTupleType(other)
+                ? element(other)
+                : i < fixedLength
+                  ? this.tupleAt(other, i)
+                  : this.tupleFrom(other, fixedLength),
           };
         }
         continue;
@@ -289,13 +343,23 @@ class RefinedTypes {
       const elements = this.elementOf(target);
       if (elements) yield { type: elements, of: element };
       if (checker.isArrayType(target)) continue;
-      const index = checker.getIndexTypeOfType(target, ts.IndexKind.String);
-      if (index) {
+      for (const { keyType, type } of checker.getIndexInfosOfType(target)) {
+        if (keyType.flags & ts.TypeFlags.Number) continue; // an element, above
         yield {
-          type: index,
+          type,
           of: (other) => {
-            const all = checker.getIndexTypeOfType(other, ts.IndexKind.String);
-            return all ? [all] : other.getProperties().map((p) => checker.getTypeOfSymbol(p));
+            // By the same keys, by more, or by some of them: `Record<`d-${string}`, T>`.
+            const all = checker
+              .getIndexInfosOfType(other)
+              .filter(
+                (info) =>
+                  checker.isTypeAssignableTo(keyType, info.keyType) ||
+                  checker.isTypeAssignableTo(info.keyType, keyType)
+              )
+              .map((info) => info.type);
+            return all.length > 0
+              ? all
+              : other.getProperties().map((p) => checker.getTypeOfSymbol(p));
           },
         };
       }
@@ -303,6 +367,7 @@ class RefinedTypes {
         if (property.flags & ts.SymbolFlags.Method) continue;
         yield {
           type: checker.getTypeOfSymbol(property),
+          property: property.name,
           of: (other) => {
             const same = other.getProperty(property.name);
             return listOf(
@@ -316,6 +381,12 @@ class RefinedTypes {
     }
   }
 }
+
+/**
+ * How deep a refined type is looked for in what an `any` is used as: rows in a
+ * page of parsed JSON (`{ items: Row[] }`) are three deep.
+ */
+const LEVELS_OF_ANY = 3;
 
 /** Types with a bound to ask about instead. */
 const BOUNDED = ts.TypeFlags.TypeParameter | ts.TypeFlags.IndexedAccess;
@@ -336,7 +407,7 @@ const typesOf = new WeakMap<ts.Program, RefinedTypes>();
 
 function refinedTypes(program: ts.Program): RefinedTypes {
   let types = typesOf.get(program);
-  if (!types) typesOf.set(program, (types = new RefinedTypes(program.getTypeChecker())));
+  if (!types) typesOf.set(program, (types = new RefinedTypes(program)));
   return types;
 }
 
@@ -363,34 +434,126 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       : `${name} (which holds ${checker.typeToString(held, sourceFile)})`;
   };
 
-  const reportAny = (node: ts.Expression, expected: ts.Type, held: ts.Type): void =>
+  const reported = new Set<ts.Node>();
+  const reportAny = (node: ts.Expression, expected: ts.Type, held: ts.Type): void => {
+    if (reported.has(node)) return;
+    reported.add(node);
     ctx.reportError(
       node,
       `This has type any, or holds one, and is used as the refined type ${nameOf(expected, held)}, ` +
         `so nothing checks the value. The contracts prover removes checks on the strength of that ` +
         `type. ${HOW}`
     );
+  };
+
+  /** A value that TypeScript does not compare with the refined type, because of an `any` beside it. */
+  const reportUnchecked = (node: ts.Expression, expected: ts.Type, held: ts.Type): void => {
+    if (reported.has(node)) return;
+    reported.add(node);
+    ctx.reportError(
+      node,
+      `This is used as the refined type ${nameOf(expected, held)}, and nothing checks that it is one: ` +
+        `the any beside it keeps TypeScript from comparing them. The contracts prover removes ` +
+        `checks on the strength of that type. ${HOW}`
+    );
+  };
+
+  /** Report `value` if it goes, unseen by TypeScript, where one of `wanted` is expected. */
+  const unseen = (value: ts.Expression, wanted: readonly ts.Type[]): void => {
+    const type = checker.getTypeAtLocation(value);
+    if (isAny(type) || wanted.some((w) => checker.isTypeAssignableTo(type, w))) return;
+    for (const w of wanted) {
+      const held = types.heldBy(w);
+      if (held) return reportUnchecked(value, w, held);
+    }
+  };
+
+  /** `value` goes where one of `wanted` is expected, and an `any` keeps TypeScript from comparing them. */
+  const placed = (value: ts.Expression, wanted: readonly ts.Type[]): void => {
+    if (wanted.length === 1) flows(value, wanted[0]);
+    unseen(value, wanted);
+  };
+
+  /**
+   * `parts` make an object used as `wanted`. What comes later wins, so an `any`
+   * spread before `level: Positive.refine(raw.level)` says nothing of `level`.
+   */
+  const spreadInto = (
+    parts: readonly ObjectPart[],
+    wanted: ts.Type,
+    // An object whose own type is any: TypeScript compares none of it.
+    isAnyObject = parts.some((p) => p.spread && isAny(checker.getTypeAtLocation(p.spread)))
+  ): void => {
+    const written = new Set<string>();
+    for (const { spread, name, value } of [...parts].reverse()) {
+      if (spread) {
+        const type = checker.getTypeAtLocation(spread);
+        const held = types.mayHoldAny(type) && types.reachedByAny(type, wanted, written);
+        if (held) reportAny(spread, wanted, held);
+        for (const p of checker.getPropertiesOfType(type)) {
+          if (!(p.flags & ts.SymbolFlags.Optional)) written.add(p.name);
+        }
+      } else if (name !== undefined) {
+        if (isAnyObject && value && !written.has(name)) {
+          placed(value, types.propertyIn(wanted, name));
+        }
+        written.add(name);
+      }
+    }
+  };
 
   /** `node` is used where its contextual type, or `expected`, is wanted. */
   const flows = (node: ts.Expression | undefined, expected?: ts.Type): void => {
     if (!node || ts.isSpreadElement(node) || ts.isOmittedExpression(node)) return;
     const inner = unwrap(node);
     // A literal's own parts are looked at one by one, but not what it spreads.
-    if (ts.isArrayLiteralExpression(inner) && !inner.elements.some(ts.isSpreadElement)) return;
-    if (ts.isObjectLiteralExpression(inner) && !inner.properties.some(ts.isSpreadAssignment)) {
+    // Without a contextual type, `expected` is all that says what they should be.
+    const isAlone = expected !== undefined && !checker.getContextualType(inner);
+    if (ts.isArrayLiteralExpression(inner) && !inner.elements.some(ts.isSpreadElement)) {
+      const elements = isAlone
+        ? membersOf(expected).flatMap((w) => listOf(types.elementOf(w)))
+        : [];
+      if (isAlone) for (const element of inner.elements) placed(element, elements);
+      return;
+    }
+    if (ts.isObjectLiteralExpression(inner)) {
+      if (!isAlone && !inner.properties.some(ts.isSpreadAssignment)) return;
+      const wanted = expected ?? checker.getContextualType(node);
+      if (wanted) spreadInto(partsOfLiteral(inner), wanted, isAlone || undefined);
       return;
     }
     const type = checker.getTypeAtLocation(node);
     if (!types.mayHoldAny(type)) return;
     const wanted = expected ?? checker.getContextualType(node);
     const held = wanted && types.reachedByAny(type, wanted);
-    if (held) reportAny(node, wanted, held);
+    if (!held) return;
+    // `new Array(3)` is typed any[], but holds nothing yet.
+    if (isNewArray(ctx.program, inner)) return;
+    const elements = membersOf(wanted).flatMap((w) => listOf(types.elementOf(w)));
+    const filled = filledWith(ctx.program, inner);
+    if (filled && !isAny(checker.getTypeAtLocation(filled))) {
+      unseen(filled, elements);
+      return;
+    }
+    // `rows.map((r) => ({ ...r, id: Positive.refine(r.id) }))` is any[], because
+    // of `r`. What it holds is what the function returns.
+    const mapped = mappedTo(ctx.program, inner);
+    if (mapped && elements.length === 1) {
+      for (const value of mapped) placed(value, elements);
+      return;
+    }
+    reportAny(filled ?? node, wanted, held);
   };
 
   const cast = (node: ts.AsExpression | ts.TypeAssertion): void => {
     if (ts.isConstTypeReference(node.type)) return;
     const target = checker.getTypeFromTypeNode(node.type);
     const source = checker.getTypeAtLocation(node.expression);
+    const inner = unwrap(node.expression);
+    if (ts.isObjectLiteralExpression(inner) && isAny(source)) {
+      spreadInto(partsOfLiteral(inner), target);
+      return;
+    }
     const held = types.claimedByCast(source, target);
     if (held) {
       ctx.reportError(
@@ -421,14 +584,31 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     );
   };
 
+  /**
+   * The places a destructuring writes to through a cast: `[(p as number)] = [-5]`.
+   * TypeScript has compared each value with the type of the cast.
+   */
+  const writePattern = (pattern: ts.Expression): void => {
+    for (const place of placesIn(pattern)) {
+      if (withoutCasts(place) !== unwrap(place)) {
+        write(place, place, checker.getTypeAtLocation(place));
+      }
+    }
+  };
+
   /** `f.call(self, any)` and `f.bind(self, any)`: `any` where `f` has a parameter. */
   const passedOn = (call: ts.CallExpression): void => {
     const callee = unwrap(call.expression);
     if (!ts.isPropertyAccessExpression(callee) || !isCallOrBind(ctx.program, call)) return;
     const signatures = checker.getTypeAtLocation(callee.expression).getCallSignatures();
     for (const [i, arg] of call.arguments.slice(1).entries()) {
+      if (ts.isSpreadElement(arg)) {
+        const rest = signatures.flatMap(({ parameters }) => parameters.slice(i));
+        spreadArgument(call, arg, rest);
+        continue;
+      }
       const type = checker.getTypeAtLocation(arg);
-      if (ts.isSpreadElement(arg) || !types.mayHoldAny(type)) continue;
+      if (!types.mayHoldAny(type)) continue;
       const wanted = firstOf(signatures, ({ parameters }) => {
         const parameter = parameters[Math.min(i, parameters.length - 1)];
         const declared = parameter && checker.getTypeOfSymbolAtLocation(parameter, call);
@@ -440,24 +620,29 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     }
   };
 
+  /** `...anys` where any of `parameters` may be filled by it. */
+  const spreadArgument = (
+    call: ts.CallExpression | ts.NewExpression,
+    arg: ts.SpreadElement,
+    parameters: readonly ts.Symbol[]
+  ): void => {
+    const element = types.elementOf(checker.getTypeAtLocation(arg.expression));
+    if (!element || !membersOf(element).some(isAny)) return;
+    const wanted = firstOf(parameters, (p) => {
+      const parameter = checker.getTypeOfSymbolAtLocation(p, call);
+      const held = types.heldBy(parameter);
+      return held && { parameter, held };
+    });
+    if (wanted) reportAny(arg.expression, wanted.parameter, wanted.held);
+  };
+
   /** Spread arguments: which parameters they fill isn't known, so any may be one. */
   const spread = (call: ts.CallExpression | ts.NewExpression): void => {
     const args = call.arguments ?? [];
     const first = args.findIndex(ts.isSpreadElement);
     if (first < 0) return;
     const parameters = checker.getResolvedSignature(call)?.getParameters().slice(first) ?? [];
-    for (const arg of args) {
-      if (!ts.isSpreadElement(arg)) continue;
-      const type = checker.getTypeAtLocation(arg.expression);
-      const element = isAny(type) ? type : checker.getIndexTypeOfType(type, ts.IndexKind.Number);
-      if (!element || !membersOf(element).some(isAny)) continue;
-      const wanted = firstOf(parameters, (p) => {
-        const parameter = checker.getTypeOfSymbolAtLocation(p, call);
-        const held = types.heldBy(parameter);
-        return held && { parameter, held };
-      });
-      if (wanted) reportAny(arg.expression, wanted.parameter, wanted.held);
-    }
+    for (const arg of args) if (ts.isSpreadElement(arg)) spreadArgument(call, arg, parameters);
   };
 
   const visit = (node: ts.Node): void => {
@@ -494,20 +679,28 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       flows(node.expression);
     } else if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
       flows(node.body);
+    } else if (ts.isTaggedTemplateExpression(node) && ts.isTemplateExpression(node.template)) {
+      for (const span of node.template.templateSpans) flows(span.expression);
     } else if (ts.isJsxExpression(node) && ts.isJsxAttribute(node.parent)) {
       flows(node.expression);
+    } else if (ts.isJsxAttributes(node) && node.properties.some(ts.isJsxSpreadAttribute)) {
+      const wanted = checker.getContextualType(node);
+      if (wanted) spreadInto(partsOfAttributes(node), wanted);
     } else if (ts.isBinaryExpression(node) && isPlainAssignment(node.operatorToken.kind)) {
       flows(node.right, checker.getTypeAtLocation(node.left));
       write(node, node.left, checker.getTypeAtLocation(node.right));
+      writePattern(node.left);
     } else if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind)) {
       // `p += 1` is TypeScript's to refuse; `(p as number) += 1` is not.
       if (withoutCasts(node.left) !== unwrap(node.left)) write(node, node.left, undefined);
     } else if (ts.isForOfStatement(node) && !ts.isVariableDeclarationList(node.initializer)) {
-      const element = types.elementOf(checker.getTypeAtLocation(node.expression));
+      const read = types.elementOf(checker.getTypeAtLocation(node.expression));
+      const element = read && node.awaitModifier ? checker.getAwaitedType(read) : read;
       const target = checker.getTypeAtLocation(node.initializer);
       const held = element && types.reachedByAny(element, target);
       if (held) reportAny(node.expression, target, held);
       else write(node.initializer, node.initializer, element);
+      writePattern(node.initializer);
     } else if (
       (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken ||
@@ -533,6 +726,127 @@ function isPlainAssignment(kind: ts.SyntaxKind): boolean {
 
 function isAssignment(kind: ts.SyntaxKind): boolean {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+/** A property of an object literal, or an attribute of a JSX element. */
+interface ObjectPart {
+  /** What `...` spreads. */
+  readonly spread?: ts.Expression;
+  /** The name written, where it is known. */
+  readonly name?: string;
+  readonly value?: ts.Expression;
+}
+
+function partsOfLiteral(literal: ts.ObjectLiteralExpression): readonly ObjectPart[] {
+  return literal.properties.map((property) => {
+    if (ts.isSpreadAssignment(property)) return { spread: property.expression };
+    const { name } = property;
+    const isKnown = ts.isIdentifier(name) || ts.isStringLiteralLike(name);
+    return {
+      name: isKnown ? name.text : undefined,
+      value: ts.isPropertyAssignment(property)
+        ? property.initializer
+        : ts.isShorthandPropertyAssignment(property)
+          ? property.name
+          : undefined,
+    };
+  });
+}
+
+function partsOfAttributes(attributes: ts.JsxAttributes): readonly ObjectPart[] {
+  return attributes.properties.map((attribute) => {
+    if (ts.isJsxSpreadAttribute(attribute)) return { spread: attribute.expression };
+    const { initializer, name } = attribute;
+    return {
+      name: ts.isIdentifier(name) ? name.text : undefined,
+      value: initializer && ts.isJsxExpression(initializer) ? initializer.expression : initializer,
+    };
+  });
+}
+
+/** The places a destructuring pattern assigns, as written; none for anything else. */
+function placesIn(pattern: ts.Expression): readonly ts.Expression[] {
+  const inner = unwrap(pattern);
+  const placesOf = (part: ts.Expression): readonly ts.Expression[] => {
+    const target = ts.isBinaryExpression(part) ? part.left : part; // `[a = 1]`: a default
+    const inside = unwrap(target);
+    return ts.isArrayLiteralExpression(inside) || ts.isObjectLiteralExpression(inside)
+      ? placesIn(inside)
+      : [target];
+  };
+  if (ts.isArrayLiteralExpression(inner)) {
+    return inner.elements
+      .filter((e) => !ts.isOmittedExpression(e))
+      .flatMap((e) => placesOf(ts.isSpreadElement(e) ? e.expression : e));
+  }
+  if (!ts.isObjectLiteralExpression(inner)) return [];
+  return inner.properties.flatMap((p) =>
+    ts.isPropertyAssignment(p)
+      ? placesOf(p.initializer)
+      : ts.isSpreadAssignment(p)
+        ? placesOf(p.expression)
+        : []
+  );
+}
+
+/** `new Array()`, `new Array(n)` or `Array(n)`: an array with nothing in it. */
+function isNewArray(program: ts.Program, node: ts.Expression): boolean {
+  if (!ts.isNewExpression(node) && !ts.isCallExpression(node)) return false;
+  const checker = program.getTypeChecker();
+  const called = checker.getResolvedSignature(node)?.declaration;
+  const args = node.arguments ?? [];
+  return (
+    called !== undefined &&
+    ts.isInterfaceDeclaration(called.parent) &&
+    called.parent.name.text === "ArrayConstructor" &&
+    program.isSourceFileDefaultLibrary(called.getSourceFile()) &&
+    !ts.isMethodSignature(called) &&
+    (args.length === 0 ||
+      (args.length === 1 &&
+        (checker.getTypeAtLocation(args[0]).flags & ts.TypeFlags.NumberLike) !== 0))
+  );
+}
+
+/**
+ * What the function in `xs.map((x) => …)` returns, where `xs` is an array and
+ * the function is written there, with no return type of its own.
+ */
+function mappedTo(program: ts.Program, node: ts.Expression): readonly ts.Expression[] | undefined {
+  if (!ts.isCallExpression(node) || node.arguments.length !== 1) return undefined;
+  const f = unwrap(node.arguments[0]);
+  const called = program.getTypeChecker().getResolvedSignature(node)?.declaration;
+  if (
+    !(ts.isArrowFunction(f) || ts.isFunctionExpression(f)) ||
+    f.type ||
+    f.asteriskToken ||
+    f.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ||
+    !called ||
+    !ts.isMethodSignature(called) ||
+    !ts.isIdentifier(called.name) ||
+    called.name.text !== "map" ||
+    !ts.isInterfaceDeclaration(called.parent) ||
+    !/^(Readonly)?Array$/.test(called.parent.name.text) ||
+    !program.isSourceFileDefaultLibrary(called.getSourceFile())
+  ) {
+    return undefined;
+  }
+  if (!ts.isBlock(f.body)) return [f.body];
+  const returned: ts.Expression[] = [];
+  const visit = (inside: ts.Node): void => {
+    if (ts.isReturnStatement(inside) && inside.expression) returned.push(inside.expression);
+    if (!ts.isFunctionLike(inside) && !ts.isClassLike(inside)) ts.forEachChild(inside, visit);
+  };
+  visit(f.body);
+  return returned;
+}
+
+/** `v` in `new Array(n).fill(v)`. */
+function filledWith(program: ts.Program, node: ts.Expression): ts.Expression | undefined {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) {
+    return undefined;
+  }
+  const { expression: array, name } = node.expression;
+  return name.text === "fill" && isNewArray(program, unwrap(array)) ? node.arguments[0] : undefined;
 }
 
 /** The variable or property in `(p as number)`, `(<any>p)` and `p!`. */
@@ -576,41 +890,33 @@ function unwrap(node: ts.Expression): ts.Expression {
 // ---------------------------------------------------------------------------
 
 /** The exports whose uses the report lists. */
-const RECORDED: ReadonlySet<string> = new Set([
-  "unsafeRefine",
-  "refinement",
-  "composeRefinements",
-  "Vec",
-]);
+const RECORDED: ReadonlySet<string> = new Set(["unsafeRefine", "refinement", "composeRefinements"]);
 
 /** Record `node` if it uses one of them to make a refined value unchecked, or defines a refinement. */
 function recordRoute(ctx: MacroContext, uses: ImportedUses, node: ts.Node): void {
+  const typeOf = (call: ts.Node) =>
+    ctx.typeChecker.typeToString(ctx.typeChecker.getTypeAtLocation(call), call);
+  if (ts.isCallExpression(node) && isUncheckedVecFrom(ctx.typeChecker, node)) {
+    record(ctx, "Vec.from", node.expression, typeOf(node));
+  }
   const name = uses.at(node);
   if (!name) return;
   const { parent } = node;
-  const typeOf = (call: ts.Node) =>
-    ctx.typeChecker.typeToString(ctx.typeChecker.getTypeAtLocation(call), call);
-  if (name === "Vec") {
-    // Only `Vec.from<T, N>(array)`, which takes the length on trust.
-    if (ts.isPropertyAccessExpression(parent) && isUncheckedVecFrom(ctx.typeChecker, parent)) {
-      record(ctx, "Vec.from", node, typeOf(parent.parent));
-    }
-    return;
-  }
   const called = ts.isCallExpression(parent) && parent.expression === node;
   record(ctx, name, node, called ? typeOf(parent) : undefined);
 }
 
-/** `Vec.from<T, N>(array)`: the deprecated overload with no length to check. */
-function isUncheckedVecFrom(checker: ts.TypeChecker, access: ts.PropertyAccessExpression): boolean {
-  const call = access.parent;
-  if (!ts.isCallExpression(call) || call.expression !== access || access.name.text !== "from") {
-    return false;
-  }
+/**
+ * Does `call` run the deprecated `Vec.from<T, N>(array)`, which has no length to
+ * check? Decided by the signature it resolves to, so it is found whatever the
+ * callee is called: `Vec["from"]`, `const { from } = Vec`.
+ */
+function isUncheckedVecFrom(checker: ts.TypeChecker, call: ts.CallExpression): boolean {
   const signature = checker.getResolvedSignature(call)?.declaration;
   return (
     signature !== undefined &&
-    !ts.isJSDocSignature(signature) &&
+    ts.isFunctionDeclaration(signature) &&
+    signature.name?.text === "vecFrom" &&
     packageNameOfFile(signature.getSourceFile().fileName) === TYPE_SYSTEM &&
     signature.parameters.length === 1 &&
     signature.typeParameters?.length === 2

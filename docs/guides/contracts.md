@@ -103,7 +103,8 @@ call included:
     method of a union, every member's must be marked;
   - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
     dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
-    its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, and `.test` on a regular expression without
+    its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, `structuredClone`, the methods of an
+    iterator made in the condition (`m.values().every(...)`), and `.test` on a regular expression without
     the `g` or `y` flag, written in place or held in a `const`;
   - `old(...)` and `comptime(...)`.
 
@@ -114,22 +115,27 @@ function isSorted(xs: readonly number[]): boolean {
 }
 ```
 
-`@pure` is your promise. The macro reports a write to anything but the function's own variables and the
-objects it creates, and a call to a function marked `@effect(...)`; a call to a function marked neither way
-is allowed, so it is up to you that the function has no effects.
+`@pure` is your promise. In a file that imports `@typesugar/type-system`, the function is checked, with
+the decorator or the tag, on a function, a method, a getter, or a function held in a `const`, class field or
+object property. The check reports a write to anything but the function's own variables and the
+[objects it creates](/guides/type-system#effect-system-annotations), and a call to a function marked
+`@effect(...)`. A call to a function marked neither way is allowed, so it is up to you that the function has
+no effects.
 
 Reading a property that runs a getter is a warning, unless the getter is marked `@pure`. An extension
 method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
 
 #### Effects that are not found
 
-These run code that the check does not look at. If that code has an effect, the program behaves
+These run code that the check does not look at. They are the ones we know of; there may be others. If that code has an effect, the program behaves
 differently once the check is proven or stripped:
 
 - a `valueOf`, `toString` or `toJSON` method, called by an operator, a template literal, `String(x)`,
   `join` or `JSON.stringify`;
 - getters read by `Object.values(o)`, `Object.entries(o)`, `JSON.stringify(o)` or `{ ...o }`;
-- a subclass's method that overrides a `@pure` one;
+- a subclass's method that overrides a `@pure` one, or a class's method that implements a `@pure` method of
+  an interface;
+- a function assigned later to a field or property marked `@pure`;
 - the test of a refinement you define, run by its `is()`;
 - inside a `@pure` function, a built-in that changes its argument (`xs.sort()`, `it.next()`) or an unmarked
   function;
@@ -221,15 +227,15 @@ function increment(counter: { value: number }): void {
 }
 ```
 
-The argument runs once, when the function is entered, whatever the condition around it says. Two uses
-that can't work are errors:
+The argument runs once, when the function is entered. If it throws then, the error is thrown where the
+condition reads the value, so a test around `old()` works as you would expect. Reading a name that exists
+only later is an error:
 
 ```typescript
 ensures: {
+  node === null || node.n > old(node.n); // ✓ a null node is never read
   xs.every((x, i) => x >= old(xs[i])); // ✗ i does not exist at entry
   xs.every((x, i) => x >= old(xs.slice())[i]); // ✓
-  node === null || node.n > old(node.n); // ✗ throws at entry when node is null
-  node === null || node.n > old(node?.n ?? 0); // ✓
 }
 ```
 
@@ -475,34 +481,82 @@ take(unsafeRefine<Positive>(5)); // ✓ not checked, and in the report
 ```
 
 The same goes for a type that holds a refined one: an array, tuple, set, iterable, promise or record of it, or an
-object with a property of it, one level deep. A cast is accepted when the value's own type already says that
-the part is refined: `(shape as Circle).radius`, or `p as Positive` from `Positive | undefined`. Writing through a cast
-(`(p as number) = -5`) is an error too.
+object with a property of it. A cast is compared one level deep. An `any` is looked at three levels deep, so
+`const rows: Row[] = JSON.parse(s)` is an error when `Row` has a `Positive` in it. A cast is accepted when the
+value's own type already says that the part is refined, in every member of a union that has the part: `p as Positive`
+from `Positive | undefined`, or `(shape as Circle).radius` where no other shape has a `radius` that is a plain
+number. Writing through a cast (`(p as number) = -5`) is an error too.
 
-The report lists every `unsafeRefine`, every `Vec.from<T, N>(array)`
-(which takes the length on trust), and every refinement you define.
+To take values out of an `any`, check the refined ones as you go:
 
-These routes are not found, so a value that came through one can break a proven condition:
+```typescript
+const config: Config = { ...raw, level: Positive.refine(raw.level) }; // ✓ what comes after the spread wins
+const rows: Row[] = raws.map((r) => ({ ...r, id: Positive.refine(r.id) })); // ✓
+
+const { level } = raw; // TypeScript narrows a variable of type any, but not raw.level
+if (Positive.is(level)) take(level); // ✓
+```
+
+The report lists every use of `unsafeRefine`, every `Vec.from<T, N>(array)` (which takes the length on trust), and
+every refinement you define, whatever name the file uses for them.
+
+These routes are not found, so a value that came through one can break a proven condition. They are the ones we
+know of; there may be others.
+
+A value that was right and has changed:
+
+- **A property or element that changes after `.is()` tested it.** TypeScript goes on treating `a.balance` as a
+  `Positive` until the function itself assigns it:
+
+  ```typescript
+  if (Positive.is(a.balance)) {
+    withdraw(a); // subtracts 100
+    take(a.balance); // still a Positive to TypeScript, and may be negative
+  }
+  ```
+
+  Test a copy: `const b = a.balance; if (Positive.is(b)) { withdraw(a); take(b); }`. A call can change the property, and
+  so can an `await`, a write through another name for the object, `xs.reverse()`, a getter that gives a new value
+  each time, and, for a `let`, a function that assigns it. The same goes for a union told apart by its tag
+  (`if (r.kind === "ok") { reset(r); take(r.value); }`).
 
 - **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, and so
   does passing `positives` to a function that takes `number[]` and writes to it. A property is the same:
-  `const n: { p: number } = o; n.p = -5`.
+  `const n: { p: number } = o; n.p = -5`. So is a cast of the object or an `any`: `(o as any).p = -5`.
+- **`Object.assign(o, { level: -5 })`**, `Object.defineProperty`, and spreading a `Partial<Config>` whose property is
+  `undefined`.
+- **A getter behind a type that calls it a field**, in a [`@frozen`](/guides/contracts-refined#values-that-can-change)
+  type.
+- **A length read from a tuple that has grown**: after `t.push(3)`, `Vec.tuple(...t)`, `Vec.from([...t])`, and
+  `Vec.from(t)` through a `readonly` alias.
+
+A function that is given, or gives, what its type excludes:
+
 - **A generic function that returns what it is asked for.** `function parse<T>(s: string): T { return JSON.parse(s) }` makes `parse<Positive>("-5")` a `Positive`. So does a cast to a type parameter with no refined
   bound (`x as T`), or to a conditional type.
-- **A function given values its parameter type excludes**: one passed where its argument is `any`
-  (`anys.map(take)`, `promise.then(take)`, `const g: (x: any) => number = take`), or a method reached through an
-  interface that declares a wider parameter, unless its class says `implements`.
+- **A cast of a function**, or of an object's methods: `(take as (x: number) => number)(-5)`,
+  `(f as () => Positive)()`, or a cast from `Box<number>` to `Box<Positive>` where only methods use the type
+  parameter.
+- **A function given any arguments**: one passed where its argument is `any` (`anys.map(take)`,
+  `promise.then(take)`, `const g: (x: any) => number = take`), or called through the type `Function` or by
+  `Reflect.apply(take, undefined, [-5])`.
+- **A function in a method's place**, where the interface declares a wider parameter: `const s: Scaler = { scale: take }`,
+  or an object whose class doesn't say `implements Scaler`.
 - **A function whose type is wrong about its result**: one that returns `any` passed where one returning a
   refined type is expected, an overload whose implementation returns `number`, or a type guard of your own that
   returns `true` for the wrong values.
-- **`Object.assign(o, { level: -5 })`**, and spreading a `Partial<Config>` whose property is `undefined`.
+
+A type that claims more than was checked:
+
 - **A refinement that says too much**: a test weaker than its `@refinement`, a wrong `@widens`, or two
   refinements that share one brand string.
-- **A length read from a tuple that has grown**: `Vec.tuple(...t)` after `t.push(3)`, or `Vec.from(t)` through a
-  `readonly` alias.
-- **A refined value deeper than one level** in what is cast or is `any`, such as the values of a `Map`.
+- **A refined value deeper than the check looks**: `numberRows as Row[]`, where `numberRows` is an
+  `{ id: number }[]`, or the values of a `Map`.
 - **A value that is missing** where its type says it is there: `list[7]`, `x!`, a variable read before it is
-  assigned.
+  assigned, or `(shape as Circle).radius` when the shape is a square, with no `radius`.
+- **A property that the value's type didn't mention.** With `const mid: { a: number } = raw`, where `raw` also has
+  `p: -5`, `mid` is accepted as an `{ a: number; p?: Positive }`.
+- **`never`**: `-5 as never` goes anywhere.
 - `// @ts-ignore`, `// @ts-expect-error`, a file with `"use no typesugar"`, a wrong declaration file, and
   JavaScript.
 

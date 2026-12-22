@@ -241,7 +241,12 @@ export {
 export { hasJsDocTag, withJsDocTag } from "./jsdoc-tags.js";
 
 // What an assignment, `++` or loop header writes to
-export { assignmentTargets, isConstVariable, isOwnTarget } from "./assignment-targets.js";
+export {
+  assignmentTargets,
+  isConstVariable,
+  isOwnTarget,
+  isStructuredClone,
+} from "./assignment-targets.js";
 
 // The labeled statements of a function body, at any depth
 export { labeledStatementsIn } from "./labeled-statements.js";

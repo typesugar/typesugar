@@ -22,6 +22,17 @@
  *   (counter.value === __old_0__ + 1) || (() => { throw ... })();
  * }
  * ```
+ *
+ * The argument runs once, at entry, even where the condition would not have
+ * reached it: `x === null || old(x.n) > 0` with a null `x`. So one that may
+ * throw is captured with its error, which appears only where the condition
+ * reads the value:
+ *
+ * ```typescript
+ * const __old_0__ = captureOld(() => x.n);
+ * // ...
+ * x === null || __old_0__() > 0
+ * ```
  */
 
 import * as ts from "typescript";
@@ -32,6 +43,7 @@ import {
   isSyntheticNode,
   MacroContext,
 } from "@typesugar/core";
+import { canBeNullish, isField } from "../prover/stability.js";
 
 /**
  * Collected old() captures for the current function being processed.
@@ -44,6 +56,8 @@ export interface OldCapture {
   variableName: ts.Identifier;
   /** The source text of the expression (for error messages) */
   sourceText: string;
+  /** May it throw at entry? Then the variable is a function that gives the value or throws. */
+  mayThrow: boolean;
 }
 
 /**
@@ -52,9 +66,8 @@ export interface OldCapture {
  * and the list of captures that need to be hoisted. `result` is the name the
  * postcondition gives the returned value.
  *
- * The argument runs once, when the function is entered. An `old()` that cannot
- * is reported: one that reads what exists only later, or one that could throw
- * at entry although the condition guards it (`x === null || old(x.n) > 0`).
+ * The argument runs once, when the function is entered. An `old()` that reads
+ * what exists only later is reported.
  */
 export function extractOldCaptures(
   ctx: MacroContext,
@@ -63,7 +76,7 @@ export function extractOldCaptures(
 ): { rewritten: ts.Expression; captures: OldCapture[] } {
   const captures: OldCapture[] = [];
 
-  /** `guarded`: only evaluated for some values, behind `&&`, `||`, `??` or `?:`. */
+  /** `guarded`: the condition evaluates it only for some values, so the types there are narrower. */
   function visit(node: ts.Node, guarded: boolean): ts.Node {
     if (ts.isCallExpression(node) && isOld(ctx, node.expression)) {
       if (node.arguments.length !== 1) {
@@ -81,24 +94,18 @@ export function extractOldCaptures(
         );
         return arg;
       }
-      if (guarded && reliesOnGuard(ctx, arg)) {
-        ctx.reportError(
-          node,
-          `old() is evaluated when the function is entered, whatever the condition around it says, ` +
-            `so it can throw here. Move the test inside it: old(x === null ? null : x.n).`
-        );
-        return arg;
-      }
       const varName = ctx.generateUniqueName("old");
       const sourceText = arg.getText?.() ?? "expr";
+      const mayThrow = !(guarded ? isName(arg) : onlyReadsFields(ctx, arg));
 
       captures.push({
         expression: arg,
         variableName: varName,
         sourceText,
+        mayThrow,
       });
 
-      return varName;
+      return mayThrow ? ctx.factory.createCallExpression(varName, undefined, []) : varName;
     }
 
     return ts.visitEachChild(
@@ -112,8 +119,12 @@ export function extractOldCaptures(
   return { rewritten, captures };
 }
 
-/** Does `parent` evaluate its operand `child` only for some values? */
+/** Does `parent` evaluate `child` only for some values, or not at all? */
 function isGuarded(parent: ts.Node, child: ts.Node): boolean {
+  // `xs.every((v) => ...)`: not called for an empty array.
+  if (ts.isFunctionLike(parent)) return true;
+  // `x?.has(old(y.n))`
+  if (ts.isOptionalChain(parent)) return child !== parent.expression;
   if (ts.isConditionalExpression(parent)) return child !== parent.condition;
   return (
     ts.isBinaryExpression(parent) &&
@@ -138,6 +149,15 @@ function findLateName(
     return false;
   };
   const visit = (node: ts.Node): string | undefined => {
+    if (ts.isTypeNode(node)) return undefined;
+    // `this` of a `function` the condition calls, not of the method.
+    if (node.kind === ts.SyntaxKind.ThisKeyword) {
+      let owner: ts.Node | undefined = node.parent;
+      while (owner && (ts.isArrowFunction(owner) || !ts.isFunctionLike(owner))) {
+        owner = owner.parent;
+      }
+      return owner && !within(owner, argument) && within(owner, condition) ? "this" : undefined;
+    }
     if (ts.isIdentifier(node) && !isSyntheticNode(node) && !isPropertyName(node)) {
       const symbol = ts.isShorthandPropertyAssignment(node.parent)
         ? ctx.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
@@ -153,55 +173,37 @@ function findLateName(
   return visit(argument);
 }
 
-/** `p` in `o.p` or `{ p: 1 }`: not a variable. */
+/** `p` in `o.p`, `{ p: 1 }` or `({ p: q }) => q`: not a variable. */
 function isPropertyName(node: ts.Identifier): boolean {
   const { parent } = node;
   return (
     (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
-    (ts.isPropertyAssignment(parent) && parent.name === node)
+    (ts.isPropertyAssignment(parent) && parent.name === node) ||
+    (ts.isBindingElement(parent) && parent.propertyName === node)
   );
 }
 
+/** Is `node` a variable or `this`, which reading cannot make throw? */
+function isName(node: ts.Expression): boolean {
+  return ts.isIdentifier(node) || node.kind === ts.SyntaxKind.ThisKeyword;
+}
+
 /**
- * Does `argument` rely on a test outside it: does it use a value as a type the
- * test narrowed it to (`x` as not null in `x === null || old(x.n) > 0`)? One
- * that makes its own test (`old(x?.n)`) doesn't. An `any` may be anything, so
- * reading a property of it does.
+ * Is `argument` a variable, `this`, or a field of one (`this.log.size`), read
+ * from values whose type rules out null and undefined? Anything else may throw.
  */
-function reliesOnGuard(ctx: MacroContext, argument: ts.Expression): boolean {
+function onlyReadsFields(ctx: MacroContext, argument: ts.Expression): boolean {
+  if (isName(argument)) return true;
+  if (!ts.isPropertyAccessExpression(argument) || isSyntheticNode(argument)) return false;
+  const holder = argument.expression;
+  if (!onlyReadsFields(ctx, holder)) return false;
   const checker = ctx.typeChecker;
-  const isNarrowed = (node: ts.Expression): boolean => {
-    if (isSyntheticNode(node)) return true;
-    const now = checker.getTypeAtLocation(node);
-    if (now.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
-    const symbol = checker.getSymbolAtLocation(node);
-    const declaration = symbol?.valueDeclaration;
-    if (!symbol || !declaration) return false;
-    let declared = checker.getTypeOfSymbolAtLocation(symbol, declaration);
-    // A default value replaces `undefined`.
-    if (ts.isParameter(declaration) && declaration.initializer) {
-      declared = checker.getNonNullableType(declared);
-    }
-    const left = now.isUnion() ? now.types : [now];
-    return (declared.isUnion() ? declared.types : [declared]).some(
-      (t) => !(t.flags & ts.TypeFlags.Literal) && !left.includes(t) && declared !== now
-    );
-  };
-  /** Is `node` read from, called, or passed on, so that its type matters? */
-  const isUsed = (node: ts.Expression): boolean => {
-    const { parent } = node;
-    if (node === argument || !ts.isExpression(parent)) return false;
-    if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) {
-      return parent.expression === node && !parent.questionDotToken;
-    }
-    return ts.isCallExpression(parent) ? !parent.questionDotToken : ts.isSpreadElement(parent);
-  };
-  const visit = (node: ts.Node): boolean => {
-    if (ts.isTypeNode(node)) return false;
-    if (ts.isExpression(node) && isUsed(node) && isNarrowed(node)) return true;
-    return ts.forEachChild(node, (child) => !isGuarded(node, child) && visit(child)) ?? false;
-  };
-  return visit(argument);
+  const type = checker.getTypeAtLocation(holder);
+  return (
+    !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) &&
+    !canBeNullish(checker, type) &&
+    isField(type, argument.name.text)
+  );
 }
 
 /** Is `callee` this package's `old`, under whatever name the file imports it? */
@@ -218,16 +220,35 @@ export function generateOldCaptureStatements(
   ctx: MacroContext,
   captures: OldCapture[]
 ): ts.Statement[] {
+  const { factory } = ctx;
+  const read = ({ expression, mayThrow }: OldCapture): ts.Expression =>
+    mayThrow
+      ? factory.createCallExpression(
+          ctx.ensureImport("captureOld", "@typesugar/contracts"),
+          undefined,
+          [
+            factory.createArrowFunction(
+              undefined,
+              undefined,
+              [],
+              undefined,
+              undefined,
+              // `() => ({ n: 1 })`: the factory adds the parentheses.
+              expression
+            ),
+          ]
+        )
+      : expression;
   return captures.map((capture) =>
-    ctx.factory.createVariableStatement(
+    factory.createVariableStatement(
       undefined,
-      ctx.factory.createVariableDeclarationList(
+      factory.createVariableDeclarationList(
         [
-          ctx.factory.createVariableDeclaration(
+          factory.createVariableDeclaration(
             capture.variableName,
             undefined,
             undefined,
-            capture.expression
+            read(capture)
           ),
         ],
         ts.NodeFlags.Const
