@@ -12,7 +12,7 @@ import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import { checkExpandedProgram } from "@typesugar/transformer-core";
-import { transformCode } from "../src/pipeline.js";
+import { TransformationPipeline, transformCode } from "../src/pipeline.js";
 
 const repoRoot = path.resolve(__dirname, "..", "..", "..");
 const options: ts.CompilerOptions = {
@@ -35,7 +35,7 @@ export interface Opt<A> {
 export function some<A>(a: A): Opt<A> { return a as any; }
 export function none(): Opt<never> { return null as any; }
 export function isSome<A>(o: Opt<A>): o is Opt<A> & { __some: true } { return (o as any) !== null; }
-export function map<A, B>(o: Opt<A>, f: (a: A) => B): Opt<B> { return (o as any) === null ? o : (f(o as any) as any); }
+export function map<A, B>(o: Opt<A>, f: (a: A) => B): Opt<B> { return (o as any) === null ? (o as any) : (f(o as any) as any); }
 export function toArray<A>(o: Opt<A>): A[] { return (o as any) === null ? [] : [o as any]; }
 export function toString<A>(o: Opt<A>): string { return (o as any) === null ? "none" : "some " + (o as any); }
 
@@ -235,5 +235,55 @@ export const r = [both.same(), both.open(), both.value];`,
     expect(code).toContain(left);
     expect(source, code).toEqual([]);
     expect(expanded, code).toEqual(["TS9228"]);
+  });
+
+  it.each([
+    ["narrowed", `isSome(o) ? o.map((x) => x + 1) : null`, false],
+    ["narrowed, beside a direct call", `isSome(o) ? o.map((x) => x + 1) : o.map((x) => x)`, true],
+    ["a name the source uses for a key", `isSome(o) ? { map: o.map((x) => x + 1) } : null`, false],
+  ])("the companion's import is only checked where it is used: %s", (_name, body, imported) => {
+    const file = path.join(dir, "strict.ts");
+    fs.writeFileSync(
+      file,
+      `import { isSome, type Opt } from "./lib.js";\nexport const r = (o: Opt<number>) => (${body});\n`
+    );
+    const pipeline = new TransformationPipeline({ ...options, noUnusedLocals: true }, [file], {
+      strict: true,
+    });
+    const { code, checked } = pipeline.transform(file);
+    expect(code).toMatch(/import \{[^}]*\bmap\b/);
+    expect(/import \{[^}]*\bmap\b/.test(checked!.code), checked!.code).toBe(imported);
+    const errors = pipeline
+      .strictTypecheck()
+      .map(
+        (d) =>
+          `${path.basename(d.file?.fileName ?? "")} TS${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`
+      );
+    expect(errors, checked!.code).toEqual([]);
+  });
+
+  it("an import the source has and doesn't use is reported once", () => {
+    const file = path.join(dir, "strict.ts");
+    fs.writeFileSync(
+      file,
+      `import { isSome, map, type Opt } from "./lib.js";\nexport const r = (o: Opt<number>) => isSome(o) && o.map((x) => x);\n`
+    );
+    const pipeline = new TransformationPipeline({ ...options, noUnusedLocals: true }, [file], {
+      strict: true,
+    });
+    pipeline.transform(file);
+    expect(pipeline.strictTypecheck().map((d) => d.code)).toEqual([6133]);
+  });
+
+  it("the type TS9228 tells you to name", () => {
+    const body = `interface Sub extends Box<number> {}
+const f = (b: Box<number> | { value: number }) => (b as Box<number>).value;
+const g = (b: Readonly<Box<number>>) => (b as Box<number>).value;
+const h = (b: Sub) => (b as Box<number>).twice();
+const i = (b: Box<number> & Tin<number>) => [(b as Box<number>).twice(), (b as Tin<number>).twice()];
+export const r = [f(box(1)), g(box(1)), h(box(1) as any), i(box(1) as any)];`;
+    const { code, expanded } = compile(body);
+    expect(run(code), code).toEqual([1, 1, "boxes 1", ["boxes 1", "tins 1"]]);
+    expect(expanded, code).toEqual([]);
   });
 });

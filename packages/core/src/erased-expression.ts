@@ -39,7 +39,7 @@ export function eraseTo(
   factory: ts.NodeFactory,
   value: ts.Expression,
   keep: Erasure["keep"],
-  options?: Pick<Erasure, "isRead" | "imports">
+  options?: Pick<Erasure, "isRead" | "imports" | "valueImport">
 ): ts.PartiallyEmittedExpression {
   const { operand, parenthesized } = operandOf(factory, value);
   const erased = around(factory, operand);
@@ -137,7 +137,7 @@ export interface CheckedTree {
  * erased: its own text is that one.
  */
 export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
-  const { kept, above, imports } = findKept(file);
+  const { kept, above, imports, valueImports } = findKept(file);
   if (kept.size === 0) return undefined;
   // Local to this call: a kept node can be one the program owns.
   const reads = new Set<ts.Node>();
@@ -153,6 +153,7 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
   };
   let out = visit(file) as ts.SourceFile;
   if (imports.length > 0) out = withImports(out, imports);
+  if (valueImports.size > 0) out = withoutUnusedImports(out, valueImports);
   let erasedReads: ErasedReads | undefined;
   return { file: out, erasedReads: () => (erasedReads ??= erasedReadsIn(out, reads)) };
 }
@@ -165,9 +166,11 @@ function findKept(file: ts.SourceFile): {
   kept: ReadonlyMap<ts.Node, { form: ts.Expression; isRead: boolean }>;
   above: ReadonlySet<ts.Node>;
   imports: readonly KeptImport[];
+  valueImports: ReadonlySet<string>;
 } {
   const kept = new Map<ts.Node, { form: ts.Expression; isRead: boolean }>();
   const imports = new Map<string, KeptImport>();
+  const valueImports = new Set<string>();
   // A macro can use one node in two places.
   const parents = new Map<ts.Node, ts.Node[]>();
   const stack: ts.Node[] = [file];
@@ -191,6 +194,7 @@ function findKept(file: ts.SourceFile): {
     const placed = erasure.detached ? cloneNodeDeep(form) : form;
     kept.set(node, { form: placed, isRead: erasure.isRead === true });
     for (const i of erasure.imports ?? []) imports.set(i.as, i);
+    if (erasure.valueImport !== undefined) valueImports.add(erasure.valueImport);
     push(placed);
   }
   const above = new Set<ts.Node>();
@@ -202,7 +206,7 @@ function findKept(file: ts.SourceFile): {
       up.push(parent);
     }
   }
-  return { kept, above, imports: [...imports.values()] };
+  return { kept, above, imports: [...imports.values()], valueImports };
 }
 
 /** `file` with `imports` added after its own (or at its start, after its directives). */
@@ -234,6 +238,52 @@ function withImports(file: ts.SourceFile, imports: readonly KeptImport[]): ts.So
     at++;
   }
   return f.updateSourceFile(file, [...statements.slice(0, at), ...added, ...statements.slice(at)]);
+}
+
+/**
+ * `file` without the imports of `names` that the expansion added and nothing
+ * in it refers to: `noUnusedLocals` would report a name the source doesn't
+ * have. One the source wrote stays, and is reported as in the source.
+ */
+function withoutUnusedImports(file: ts.SourceFile, names: ReadonlySet<string>): ts.SourceFile {
+  const unused = new Set(names);
+  const stack: ts.Node[] = file.statements.filter((s) => !ts.isImportDeclaration(s));
+  while (stack.length > 0 && unused.size > 0) {
+    const n = stack.pop()!;
+    if (ts.isIdentifier(n)) unused.delete(n.text);
+    // A member's name (`o.map`, `{ map: 1 }`) refers to no import.
+    const isMember =
+      ts.isPropertyAccessExpression(n) ||
+      ts.isPropertyAssignment(n) ||
+      ts.isClassElement(n) ||
+      ts.isTypeElement(n);
+    const name = isMember ? n.name : undefined;
+    ts.forEachChild(n, (c) => {
+      if (c !== name || !ts.isIdentifier(c)) stack.push(c);
+    });
+  }
+  if (unused.size === 0) return file;
+  const f = ts.factory;
+  const isUnused = (e: ts.ImportSpecifier): boolean =>
+    unused.has(e.name.text) && isSyntheticNode(ts.getOriginalNode(e));
+  const statements = file.statements.flatMap((s) => {
+    const clause = ts.isImportDeclaration(s) ? s.importClause : undefined;
+    const bindings = clause?.namedBindings;
+    if (!ts.isImportDeclaration(s) || !clause || !bindings || !ts.isNamedImports(bindings))
+      return s;
+    const left = bindings.elements.filter((e) => !isUnused(e));
+    if (left.length === bindings.elements.length) return s;
+    if (left.length === 0 && !clause.name) return [];
+    const kept = left.length > 0 ? f.updateNamedImports(bindings, left) : undefined;
+    return f.updateImportDeclaration(
+      s,
+      s.modifiers,
+      f.updateImportClause(clause, clause.isTypeOnly, clause.name, kept),
+      s.moduleSpecifier,
+      s.attributes
+    );
+  });
+  return f.updateSourceFile(file, statements);
 }
 
 // ---------------------------------------------------------------------------

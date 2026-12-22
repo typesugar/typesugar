@@ -1177,11 +1177,11 @@ The uses typesugar doesn't rewrite:
    xs.map((x) => m.plus(x)).
 3. A member with no companion function exported from the declaring module.
    Export one: export function plus(a: Meters, b: Meters): Meters { ... }
-4. A member that isn't the same one for every value of the type: of a union or
-   intersection with a type that has it too (Box<number> | { value: number }), or
-   a method of two @opaque types at once. The same goes for a mapped view
-   (Readonly<Box<number>>). Narrow the value; for two @opaque types, call the
-   companion function you mean: twice(b).
+4. A member of a type that only includes the @opaque one, where another part has
+   a member of that name too (Box<number> | { value: number }, two @opaque types
+   that both have the method), a mapped view (Readonly<Box<number>>), or an
+   interface that extends it. Say which type you mean:
+     (b as Box<number>).value
 5. A method call after a ?. (o?.total.plus(m)). Test the value first:
      o && o.total.plus(m)
 6. A name a macro binds (match, let:), or what match(...) returns: the type is

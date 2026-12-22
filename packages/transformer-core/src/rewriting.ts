@@ -1930,8 +1930,13 @@ export function tryRewriteOpaqueMethodCall(
     const visitedReceiver = ts.visitNode(receiver, visit) as ts.Expression;
     const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
     const call = buildStandaloneExtensionCall(ctx.factory, ext, visitedReceiver, visitedArgs);
-    const keep = () => written(visitedReceiver, visitedArgs);
-    return preserveSourceMap(eraseTo(ctx.factory, call, keep, { isRead: true }), node);
+    const keep = (value: ts.Expression) => {
+      const now = skipErasures(value);
+      const [self, ...args] = ts.isCallExpression(now) ? now.arguments : [];
+      return self ? written(self, args) : written(visitedReceiver, visitedArgs);
+    };
+    const options = { isRead: true, valueImport: companionModule && resolvedFnName };
+    return preserveSourceMap(eraseTo(ctx.factory, call, keep, options), node);
   }
 
   const rewritten = buildStandaloneExtensionCall(
