@@ -48,7 +48,8 @@ const invalid = d1.add(t); // ✗ Compile error (TS2345): can't add meters and s
 
 There is no operator syntax for units: `d1 + d2` is plain JavaScript `+` on two
 objects (it concatenates their strings), and `d1 === d2` is reference equality.
-Use `d1.equals(d2)` to test for equality.
+Use `d1.equals(d2)` to test for equality. It ignores float rounding (one part in
+10¹²); `d1.equals(d2, centimeters(1))` allows a fixed difference.
 
 `<`, `>`, `<=` and `>=` do work. They compare SI values, and TypeScript rejects
 two different dimensions:
@@ -200,7 +201,7 @@ class Unit<D extends Dimensions> {
   neg(): Unit<D>;
 
   // Comparison
-  equals(other: Unit<D>, tolerance?: number): boolean;
+  equals(other: Unit<D>, tolerance?: Unit<D>): boolean;
 
   // Display
   toString(): string; // "value symbol", value in the displayed unit

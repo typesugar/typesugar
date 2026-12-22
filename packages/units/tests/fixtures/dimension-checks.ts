@@ -56,6 +56,9 @@ export const l = meters(1) + meters(1);
 // @ts-expect-error .in() target must have the same dimensions
 export const m = meters(1).in(seconds);
 
+// @ts-expect-error a tolerance is a quantity, not a number
+export const n = meters(1).equals(meters(1), 0.1);
+
 // MU-20: exponent overflow must not saturate into a valid exponent.
 const L5 = meters(1).mul(meters(1)).mul(meters(1)).mul(meters(1)).mul(meters(1));
 const L6 = L5.mul(meters(1));

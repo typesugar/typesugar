@@ -654,21 +654,36 @@ describe("equals", () => {
     expect(meters(1000).equals(kilometers(1))).toBe(true);
   });
 
-  it("respects default tolerance (1e-10)", () => {
-    const a = meters(1);
-    const b = new Unit(1 + 1e-11, "m") as typeof a;
-    expect(a.equals(b)).toBe(true);
+  it("absorbs float rounding at any size by default", () => {
+    expect(meters(0.1).add(meters(0.2)).equals(meters(0.3))).toBe(true);
+    for (let i = 1; i <= 1000; i++) {
+      const km = i * 1000.1;
+      expect(kilometers(km).equals(miles(km / 1.609344))).toBe(true);
+    }
   });
 
-  it("values beyond default tolerance are not equal", () => {
-    const a = meters(1);
-    const b = new Unit(1 + 1e-9, "m") as typeof a;
-    expect(a.equals(b)).toBe(false);
+  it("tells small quantities apart", () => {
+    expect(milligrams(0.00005).equals(milligrams(0.00001))).toBe(false);
+    expect(meters(1e-12).equals(meters(0))).toBe(false);
   });
 
-  it("custom tolerance", () => {
-    expect(meters(10).equals(meters(10.05), 0.1)).toBe(true);
-    expect(meters(10).equals(meters(10.2), 0.1)).toBe(false);
+  it("takes an explicit tolerance as a quantity", () => {
+    expect(meters(10).equals(meters(10.05), centimeters(10))).toBe(true);
+    expect(meters(10).equals(meters(10.2), centimeters(10))).toBe(false);
+    expect(meters(1e-12).equals(meters(0), millimeters(1))).toBe(true);
+  });
+
+  it("reads a temperature tolerance as a number of degrees", () => {
+    expect(celsius(20).equals(celsius(20.4), celsius(0.5))).toBe(true);
+    expect(celsius(20).equals(celsius(21), celsius(0.5))).toBe(false);
+    expect(celsius(20).equals(celsius(21), fahrenheit(2))).toBe(true);
+  });
+
+  it("handles infinities and NaN", () => {
+    expect(meters(Infinity).equals(meters(Infinity))).toBe(true);
+    expect(meters(Infinity).equals(meters(1))).toBe(false);
+    expect(meters(Infinity).equals(meters(-Infinity))).toBe(false);
+    expect(meters(NaN).equals(meters(NaN))).toBe(false);
   });
 });
 

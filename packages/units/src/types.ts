@@ -416,10 +416,20 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
   }
 
   /**
-   * Check equality with tolerance.
+   * Whether two quantities are equal. By default only float rounding is
+   * ignored: they may differ by one part in 10¹² of the larger one, so nothing
+   * but zero equals zero. Pass a quantity to allow a fixed difference:
+   * `a.equals(b, millimeters(1))`. A temperature tolerance counts degrees.
    */
-  equals(other: Unit<D>, tolerance: number = 1e-10): boolean {
-    return Math.abs(this.value - other.value) < tolerance;
+  equals(other: Unit<D>, tolerance?: Unit<D>): boolean {
+    if (this.value === other.value) return true;
+    const difference = Math.abs(this.value - other.value);
+    // Also false for NaN, and for an infinity, which would scale the tolerance to infinity.
+    if (!Number.isFinite(difference)) return false;
+    const allowed = tolerance
+      ? tolerance.value - tolerance.displayOffset
+      : 1e-12 * Math.max(Math.abs(this.value), Math.abs(other.value));
+    return difference <= allowed;
   }
 
   /**
