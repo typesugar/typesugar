@@ -17,9 +17,6 @@
 
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
-import * as path from "path";
-import * as fs from "fs";
-import * as os from "os";
 import {
   createMacroContext,
   getRemoveComment,
@@ -27,6 +24,7 @@ import {
   type MacroContext,
   type MacroDiagnostic,
 } from "@typesugar/core";
+import { createTestProgram } from "@typesugar/test-host";
 import { staticAssertMacro, compileErrorMacro, compileWarningMacro } from "./static-assert.js";
 
 // ---------------------------------------------------------------------------
@@ -36,25 +34,13 @@ import { staticAssertMacro, compileErrorMacro, compileWarningMacro } from "./sta
 interface Harness {
   ctx: MacroContext;
   sourceFile: ts.SourceFile;
-  cleanup: () => void;
 }
 
-/** Build a real MacroContext over a tmp source file. */
+/** Build a real MacroContext over an in-memory source file. */
 function makeHarness(source = "export {};"): Harness {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "static-assert-test-"));
-  const filePath = path.join(tmpDir, "test.ts");
-  fs.writeFileSync(filePath, source);
-
-  const options: ts.CompilerOptions = {
+  const { program, sourceFile } = createTestProgram(source, {
     target: ts.ScriptTarget.ES2020,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-  };
-  const host = ts.createCompilerHost(options);
-  const program = ts.createProgram([filePath], options, host);
-  const sourceFile = program.getSourceFile(filePath)!;
+  });
 
   let captured: MacroContext | undefined;
   const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
@@ -70,7 +56,6 @@ function makeHarness(source = "export {};"): Harness {
   return {
     ctx: captured,
     sourceFile,
-    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
   };
 }
 
@@ -106,16 +91,12 @@ function withStaticAssert<T>(
   }) => T
 ): T {
   const h = makeHarness(`staticAssert(${args});`);
-  try {
-    const callExpr = findCall(h.sourceFile, "staticAssert");
-    return fn({
-      ctx: h.ctx,
-      callExpr,
-      diagnostics: () => h.ctx.getDiagnostics(),
-    });
-  } finally {
-    h.cleanup();
-  }
+  const callExpr = findCall(h.sourceFile, "staticAssert");
+  return fn({
+    ctx: h.ctx,
+    callExpr,
+    diagnostics: () => h.ctx.getDiagnostics(),
+  });
 }
 
 function withCompileError<T>(
@@ -127,16 +108,12 @@ function withCompileError<T>(
   }) => T
 ): T {
   const h = makeHarness(`compileError(${args});`);
-  try {
-    const callExpr = findCall(h.sourceFile, "compileError");
-    return fn({
-      ctx: h.ctx,
-      callExpr,
-      diagnostics: () => h.ctx.getDiagnostics(),
-    });
-  } finally {
-    h.cleanup();
-  }
+  const callExpr = findCall(h.sourceFile, "compileError");
+  return fn({
+    ctx: h.ctx,
+    callExpr,
+    diagnostics: () => h.ctx.getDiagnostics(),
+  });
 }
 
 function withCompileWarning<T>(
@@ -148,16 +125,12 @@ function withCompileWarning<T>(
   }) => T
 ): T {
   const h = makeHarness(`compileWarning(${args});`);
-  try {
-    const callExpr = findCall(h.sourceFile, "compileWarning");
-    return fn({
-      ctx: h.ctx,
-      callExpr,
-      diagnostics: () => h.ctx.getDiagnostics(),
-    });
-  } finally {
-    h.cleanup();
-  }
+  const callExpr = findCall(h.sourceFile, "compileWarning");
+  return fn({
+    ctx: h.ctx,
+    callExpr,
+    diagnostics: () => h.ctx.getDiagnostics(),
+  });
 }
 
 // ===========================================================================
@@ -407,16 +380,12 @@ describe("staticAssertMacro — sentinel comment (printConditionBrief)", () => {
   it("renders an identifier brief in the no-message variant", () => {
     // Bind `flag` to a comptime const so the condition evaluates.
     const h = makeHarness(`const flag = true;\nstaticAssert(flag);`);
-    try {
-      const callExpr = findCall(h.sourceFile, "staticAssert");
-      const result = staticAssertMacro.expand(h.ctx, callExpr, callExpr.arguments);
-      expect(h.ctx.getDiagnostics()).toEqual([]);
-      const comment = getRemoveComment(result);
-      expect(comment).toBeDefined();
-      expect(comment).toContain("staticAssert(flag)");
-    } finally {
-      h.cleanup();
-    }
+    const callExpr = findCall(h.sourceFile, "staticAssert");
+    const result = staticAssertMacro.expand(h.ctx, callExpr, callExpr.arguments);
+    expect(h.ctx.getDiagnostics()).toEqual([]);
+    const comment = getRemoveComment(result);
+    expect(comment).toBeDefined();
+    expect(comment).toContain("staticAssert(flag)");
   });
 
   it("renders a binary-op brief in the no-message variant", () => {
@@ -596,14 +565,10 @@ describe("staticAssertMacro — docs review r3 #4", () => {
       `const CONFIG = { TIMEOUT: 5 };`,
     ]) {
       const h = makeHarness(`${decl}\nstaticAssert(CONFIG.TIMEOUT > 0, "timeout");`);
-      try {
-        const callExpr = findCall(h.sourceFile, "staticAssert");
-        const result = staticAssertMacro.expand(h.ctx, callExpr, callExpr.arguments);
-        expect(h.ctx.getDiagnostics(), decl).toEqual([]);
-        expect(getRemoveComment(result)).toContain("✓");
-      } finally {
-        h.cleanup();
-      }
+      const callExpr = findCall(h.sourceFile, "staticAssert");
+      const result = staticAssertMacro.expand(h.ctx, callExpr, callExpr.arguments);
+      expect(h.ctx.getDiagnostics(), decl).toEqual([]);
+      expect(getRemoveComment(result)).toContain("✓");
     }
   });
 });

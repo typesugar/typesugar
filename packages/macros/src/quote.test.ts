@@ -22,10 +22,8 @@
 
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
-import * as path from "path";
-import * as fs from "fs";
-import * as os from "os";
 import { createMacroContext, type MacroContext } from "@typesugar/core";
+import { createTestProgram } from "@typesugar/test-host";
 import {
   quote,
   quoteStatements,
@@ -49,63 +47,22 @@ import {
 } from "./quote.js";
 
 // ---------------------------------------------------------------------------
-// Helpers — build a real MacroContext backed by a temp ts.Program
+// Helpers — a real MacroContext over an in-memory program
 // ---------------------------------------------------------------------------
 
-interface TestCtx {
-  ctx: MacroContext;
-  cleanup: () => void;
-}
-
-/**
- * Create a MacroContext from an inline source. The transformer is invoked
- * synchronously and the context is captured so individual tests can call
- * quote helpers against it directly.
- */
-function makeContext(source = "export {};"): TestCtx {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "quote-test-"));
-  const filePath = path.join(tmpDir, "test.ts");
-  fs.writeFileSync(filePath, source);
-
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2020,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-  };
-
-  const host = ts.createCompilerHost(options);
-  const program = ts.createProgram([filePath], options, host);
-  const sourceFile = program.getSourceFile(filePath)!;
-
-  let captured: MacroContext | undefined;
-  const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
-    captured = createMacroContext(program, sourceFile, transformContext);
-    return (sf) => sf;
-  };
-  ts.transform(sourceFile, [transformerFactory]);
-
-  if (!captured) {
-    throw new Error("Failed to capture MacroContext");
-  }
-
-  return {
-    ctx: captured,
-    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
-  };
-}
-
-/**
- * Convenience wrapper that runs `fn` with a context and tears it down.
- */
+/** Run `fn` with a MacroContext over an empty module. */
 function withCtx<T>(fn: (ctx: MacroContext) => T): T {
-  const { ctx, cleanup } = makeContext();
-  try {
-    return fn(ctx);
-  } finally {
-    cleanup();
-  }
+  const { program, sourceFile } = createTestProgram("export {};", {
+    target: ts.ScriptTarget.ES2020,
+  });
+  let ctx: MacroContext | undefined;
+  ts.transform(sourceFile, [
+    (transformContext) => {
+      ctx = createMacroContext(program, sourceFile, transformContext);
+      return (sf) => sf;
+    },
+  ]);
+  return fn(ctx!);
 }
 
 // ===========================================================================
