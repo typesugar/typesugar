@@ -3065,9 +3065,9 @@ function instanceMethodNamed(
 const selfCallingMethods = new WeakMap<MacroContextImpl, Map<ts.Node, boolean>>();
 
 /**
- * Can `method` reach itself through the instance methods it names? Naming one
- * is enough: passed as an argument (`fold(tail, showList.show)`, or the whole
- * instance), it is a call once the callee's parameter is replaced by it.
+ * Can `method` reach itself through the instance methods it calls, or names in
+ * an argument to one? `foldList.fold(tail, showList.show)`, or passing all of
+ * `showList`, is a call of it once `fold`'s parameter is replaced.
  * Inlining one inside another body has no end, and when several instances call
  * each other (the types of a syntax tree) it multiplies at every step. Methods
  * are compared by source node: extracting an instance twice gives two objects.
@@ -3094,14 +3094,25 @@ function callsItself(
     return bodyReaches(m);
   };
   const reaches = (n: ts.Node): boolean => {
-    const named = instanceMethodNamed(ctx, n, location);
-    if (named && leadsBack(named)) return true;
-    for (const arg of ts.isCallExpression(n) ? n.arguments : []) {
-      const passed =
-        ts.isIdentifier(arg) && resolveDictForIdentifier(ctx, arg, location, true)?.methods;
-      if (passed && [...passed.values()].some(leadsBack)) return true;
+    if (ts.isCallExpression(n)) {
+      const callee = instanceMethodNamed(ctx, n.expression, location);
+      if (callee && (leadsBack(callee) || n.arguments.some(namesOneThatLeadsBack))) return true;
     }
     return ts.forEachChild(n, reaches) ?? false;
+  };
+  const namesOneThatLeadsBack = (n: ts.Node): boolean => {
+    const named = instanceMethodNamed(ctx, n, location);
+    if (named) return leadsBack(named);
+    if (ts.isPropertyAssignment(n)) return namesOneThatLeadsBack(n.initializer);
+    // The checker's symbol for `{ showList }`'s name is the property's.
+    const instance = ts.isShorthandPropertyAssignment(n)
+      ? ctx.factory.createIdentifier(n.name.text)
+      : n;
+    if (ts.isIdentifier(instance)) {
+      const methods = resolveDictForIdentifier(ctx, instance, location, true)?.methods;
+      return methods !== undefined && [...methods.values()].some(leadsBack);
+    }
+    return ts.forEachChild(n, namesOneThatLeadsBack) ?? false;
   };
   // The text that gets inlined, and what it was made from: an operator already
   // rewritten to a call is only in the first.

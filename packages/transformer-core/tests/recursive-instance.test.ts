@@ -151,6 +151,34 @@ const cases: Record<string, Case> = {
     result: ["12..34...", "12..34..."],
     growth: 5,
   },
+  "itself in an object passed to another instance's method": {
+    source: `interface Via<A> { via(o: A | null, p: { S: Show<A> }): string }
+      interface Short<A> { short(o: A | null, p: { showTree: Show<A> }): string }
+      /** @impl Via<Tree> */
+      const viaTree: Via<Tree> = { via: (o, p) => (o === null ? "." : p.S.show(o)) };
+      /** @impl Short<Tree> */
+      const shortTree: Short<Tree> = { short: (o, p) => (o === null ? "." : p.showTree.show(o)) };
+      /** @impl Show<Tree> */
+      const showTree: Show<Tree> = {
+        show: (t) => t.v + viaTree.via(t.l, { S: showTree }) + shortTree.short(t.r, { showTree }),
+      };
+      export const result = showTree.show({ v: 1, l: { v: 2, l: null, r: null }, r: null });`,
+    result: "12...",
+    growth: 5,
+  },
+  // A plain function's parameters are never replaced, so this is no self-call.
+  "itself passed to a plain function": {
+    source: `interface Cmp<A> { cmp(a: A, b: A): number; max(a: A, b: A): A }
+      interface Clamp<A> { atLeast(a: A): A }
+      const maxOf = (C: Cmp<number>, a: number, b: number) => (C.cmp(a, b) > 0 ? a : b);
+      /** @impl Cmp<number> */
+      const cmpNumber: Cmp<number> = { cmp: (a, b) => a - b, max: (a, b) => maxOf(cmpNumber, a, b) };
+      /** @impl Clamp<number> */
+      const clampNumber: Clamp<number> = { atLeast: (a) => cmpNumber.max(a, 5) };
+      export const result = [clampNumber.atLeast(3), clampNumber.atLeast(7)];`,
+    result: [5, 7],
+    uses: { "cmpNumber.max(": 0, "clampNumber.atLeast(": 0 },
+  },
   "an argument read before an effect in the method it is passed to": {
     source: `interface Get<A> { get(a: A): number }
       interface Pair<A> { pair(a: A): number[] }
