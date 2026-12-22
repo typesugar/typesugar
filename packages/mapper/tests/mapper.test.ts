@@ -3,8 +3,13 @@ import { transformInto, transformArrayInto } from "../src/index.js";
 import { source, run } from "./mapper-project.js";
 
 /** The source type-checks, expands without errors, and running it satisfies `check`. */
-function maps(name: string, body: string, check: (out: Record<string, any>) => unknown): void {
-  const expand = source(body);
+function maps(
+  name: string,
+  body: string,
+  check: (out: Record<string, any>) => unknown,
+  options?: { strict: boolean }
+): void {
+  const expand = source(body, options);
   it(name, async () => {
     const e = expand();
     expect(e.errors).toEqual([]);
@@ -132,6 +137,15 @@ export const d = transformInto<S, D>(s);`,
   );
 
   maps(
+    "accepts an optional field for a target of type unknown",
+    `
+interface S { a?: number } interface D { a: unknown }
+const s: S = {};
+export const d = transformInto<S, D>(s);`,
+    (out) => expect(out.d).toStrictEqual({ a: undefined })
+  );
+
+  maps(
     "gives a __proto__ field a value instead of setting the prototype",
     `
 interface S { ["__proto__"]: { a: number }; x: number }
@@ -173,6 +187,29 @@ export const p = new T("pw").toP();`,
   );
 });
 
+describe("private and protected fields", () => {
+  maps(
+    "reads protected fields inside a class expression and a class built on a mixin",
+    `
+interface D { x: number }
+class B { protected x = 1 }
+type Ctor<T> = new (...args: any[]) => T;
+const E = class extends B { to(): D { return transformInto<B, D>(this); } };
+const Mix = <C extends Ctor<B>>(Base: C) => class extends Base { to(): D { return transformInto<B, D>(this); } };
+class M extends Mix(B) { own(): D { return transformInto<B, D>(this); } }
+export const d = [new E().to(), new M().to(), new M().own()];`,
+    (out) => expect(out.d).toEqual([{ x: 1 }, { x: 1 }, { x: 1 }])
+  );
+
+  rejects(
+    "reports a #private field",
+    `
+class S { #x = 1; a = this.#x }
+export const d = transformInto<S, S>(new S());`,
+    /source field '#x': it is private/
+  );
+});
+
 describe("target types without a known list of fields", () => {
   maps(
     "accepts a nullable target",
@@ -181,6 +218,31 @@ interface S { x: number } interface D { x: number }
 const s: S = { x: 1 };
 export const d = transformInto<S, D | undefined>(s);`,
     (out) => expect(out.d).toEqual({ x: 1 })
+  );
+
+  maps(
+    "accepts an intersection with object",
+    `
+interface S { x: number }
+const s: S = { x: 1 };
+export const d = transformInto<S, { x: number } & object>(s);`,
+    (out) => expect(out.d).toEqual({ x: 1 })
+  );
+
+  rejects(
+    "reports a mapped type over a type parameter",
+    `
+interface S { id: number; extra: string }
+export function f<T extends { id: number }>(s: S) { return transformInto<S, Omit<T, "extra">>(s); }`,
+    /type parameter/
+  );
+
+  maps(
+    "accepts a generic object with known fields, and a mapped type over a known one",
+    `
+interface Box<T> { value: T }
+export const box = <T>(s: Box<T>) => transformInto<Box<T>, Partial<Box<T>>>(s);`,
+    (out) => expect(out.box({ value: 1 })).toEqual({ value: 1 })
   );
 
   maps(
@@ -379,6 +441,15 @@ export const d = transformInto<S, D>(s, { const: { b: 2 }, ignore: { target: ["b
     (out) => expect(out.d).toStrictEqual({ a: 1 })
   );
 
+  maps(
+    "ignore.source is accepted and changes nothing",
+    `
+interface S { a: number; b: number } interface D { a: number }
+const s: S = { a: 1, b: 2 };
+export const d = transformInto<S, D>(s, { ignore: { source: ["a", "b"] } });`,
+    (out) => expect(out.d).toStrictEqual({ a: 1 })
+  );
+
   typeRejects(
     "compute does not type-check with the wrong return type",
     `
@@ -501,6 +572,27 @@ export const absent = f({});`,
   );
 
   maps(
+    "passes undefined through without strict",
+    `
+interface S { address?: { city: string } } interface D { address?: { location: string } }
+const s: S = {};
+export const d = transformInto<S, D>(s, { nested: { address: { rename: { location: "city" } } } });`,
+    (out) => expect(out.d.address).toBeUndefined(),
+    { strict: false }
+  );
+
+  maps(
+    "applies nested rules inside nested rules",
+    `
+interface S { a: { b: { c: number } } } interface D { a: { b: { x: number } } }
+const s: S = { a: { b: { c: 1 } } };
+export const d = transformInto<S, D>(s, {
+  nested: { a: { nested: { b: { rename: { x: "c" } } } } },
+});`,
+    (out) => expect(out.d).toEqual({ a: { b: { x: 1 } } })
+  );
+
+  maps(
     "combines with rename of the field itself",
     `
 interface S { addr: { city: string } } interface D { address: { location: string } }
@@ -606,6 +698,26 @@ export const d = transformInto<S, D>(s, { collections: { items: { rename: { item
   );
 
   maps(
+    "applies rules to nullable elements of transformArrayInto",
+    `
+interface S { x: number } interface D { y: number; z: number; opt?: string }
+const items: (S | null)[] = [{ x: 1 }, null];
+export const d = transformArrayInto<S | null, D | null>(items, {
+  rename: { y: "x" }, compute: { z: (e) => e.x + 1 }, ignore: { target: ["opt"] },
+});`,
+    (out) => expect(out.d).toEqual([{ y: 1, z: 2 }, null])
+  );
+
+  maps(
+    "accepts a tuple whose elements have the same shape",
+    `
+interface S { t: { x: number }[] } interface D { t: [{ x: number }, { x: number }] | { x: number }[] }
+const s: S = { t: [{ x: 1 }] };
+export const d = transformInto<S, D>(s, { collections: { t: {} } });`,
+    (out) => expect(out.d).toEqual({ t: [{ x: 1 }] })
+  );
+
+  maps(
     "passes null elements through when the target accepts them",
     `
 interface S { items: ({ x: number } | null)[] } interface D { items: ({ y: number } | null)[] }
@@ -621,6 +733,15 @@ interface S { x: number }
 declare const items: (S | null)[];
 export const d = transformArrayInto<S | null, S>(items);`,
     /may be null, which the target does not accept/
+  );
+
+  typeRejects(
+    "does not type-check when the source field is not an array",
+    `
+interface S { items: Set<{ x: number }> } interface D { items: { x: number }[] }
+declare const s: S;
+export const d = transformInto<S, D>(s, { collections: { items: {} } });`,
+    /not assignable to type 'undefined'/
   );
 });
 
@@ -684,6 +805,16 @@ export const absent = f({});`,
   );
 
   maps(
+    "passes an absent parent through at a deeper level",
+    `
+interface S { a?: { b?: { c: number; z: number } } }
+interface D { a: { b?: { x: number; z: number } } }
+const f = (s: S) => transformInto<S, D>(s, { renamePaths: { "a.b.x": "a.b.c" } });
+export const out = [f({}), f({ a: {} }), f({ a: { b: { c: 1, z: 2 } } })];`,
+    (out) => expect(out.out).toEqual([{ a: {} }, { a: {} }, { a: { b: { x: 1, z: 2 } } }])
+  );
+
+  maps(
     "copies optional fields beside a rename from another parent",
     `
 interface S { town: string; address?: { zip: string } }
@@ -738,6 +869,78 @@ interface S { a: { c: string } } interface D { a: { k: 1; l: string } | { k: 2; 
 declare const s: S;
 export const d = transformInto<S, D>(s, { renamePaths: { "a.k": "a.c" } });`,
     /field 'a' to type .*a union has no single list of fields/
+  );
+});
+
+describe("expressions in the config", () => {
+  maps(
+    "an iterator in const fills every element",
+    `
+const m = new Map([["a", 1], ["b", 2]]);
+interface S { x: number } interface D { x: number; k: string[] }
+const items: S[] = [{ x: 1 }, { x: 2 }];
+export const d = transformArrayInto<S, D>(items, { const: { k: [...m.keys()] } });
+export const own = d[0].k !== d[1].k;`,
+    (out) => {
+      expect(out.d.map((e: any) => e.k)).toEqual([
+        ["a", "b"],
+        ["a", "b"],
+      ]);
+      expect(out.own).toBe(true);
+    }
+  );
+
+  maps(
+    "a compute method keeps its this through parentheses, as and !",
+    `
+class K { p = "P"; f(s: { x: number }) { return this.p + s.x; } }
+const k = new K();
+interface S { x: number } interface D { a: string; b: string; c: string; d: string }
+let made = 0;
+const make = () => { made++; return k; };
+const items: S[] = [{ x: 1 }, { x: 2 }];
+export const d = transformArrayInto<S, D>(items, {
+  compute: { a: (k.f), b: k.f as (s: S) => string, c: k.f!, d: make().f },
+});
+export const count = made;`,
+    (out) => {
+      expect(out.d[1]).toEqual({ a: "P2", b: "P2", c: "P2", d: "P2" });
+      expect(out.count).toBe(1);
+    }
+  );
+
+  maps(
+    "a variable that a later const changes is read in order",
+    `
+interface S { x: number } interface D { x: number; a: number; p: { n: number; m: number }; b: number }
+let n = 0;
+const items: S[] = [{ x: 1 }];
+export const d = transformArrayInto<S, D>(items, { const: { a: n, p: { n, m: ++n }, b: ++n } });`,
+    (out) => expect(out.d).toEqual([{ x: 1, a: 0, p: { n: 0, m: 1 }, b: 2 }])
+  );
+
+  maps(
+    "one object keeps the order of its fields when its source is a call",
+    `
+interface S { q: number[]; length: number }
+interface D { length: number; a: string; b: string }
+export const log: string[] = [];
+const get = (): S => ({ q: [], length: 3 });
+export const d = transformInto<S, D>(get(), {
+  compute: { a: () => { log.push("a"); return "a"; } },
+  const: { b: (log.push("b"), "b") },
+});`,
+    (out) => expect(out.log).toEqual(["a", "b"])
+  );
+
+  maps(
+    "a compute method may come from an awaited object",
+    `
+interface S { x: number } interface D { y: number }
+const load = async () => ({ k: 10, f(s: S) { return s.x * this.k; } });
+const items: S[] = [{ x: 1 }, { x: 2 }];
+export const run = async () => transformArrayInto<S, D>(items, { compute: { y: (await load()).f } });`,
+    (out) => expect(out.run()).resolves.toEqual([{ y: 10 }, { y: 20 }])
   );
 });
 

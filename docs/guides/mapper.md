@@ -149,7 +149,7 @@ const output = transformInto<Input, Output>(input, { const: { source: "manual" }
 // { value: 42, source: "manual" }
 ```
 
-An expression such as `const: { batch: randomUUID() }` runs once per call, so every element of `transformArrayInto` gets the same value.
+For an array, an expression such as `const: { batch: randomUUID() }` runs once, so every element gets the same value. The same goes for an expression that creates a `compute` function, such as `compute: { id: makeCounter() }`.
 
 ### Leave a field out: `ignore.target`
 
@@ -216,7 +216,7 @@ const flat = transformInto<Customer, CityOnly>(customer, {
 // { city: "Oslo" }
 ```
 
-TypeScript doesn't check the paths, but the macro does: a path that doesn't exist fails the build. If a parent on the source path is optional, the target field must accept `undefined`.
+TypeScript doesn't check the paths, but the macro does: a path that doesn't exist fails the build. If a parent on the source path is optional, the target field must be optional or accept `undefined`.
 
 `nested`, `collections` and `renamePaths` are experimental: their options may change.
 
@@ -247,7 +247,7 @@ const dto = transformInto<From, To>(getUser());
 
 ## What the Build Checks
 
-- **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`.
+- **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`. When `rename` gives a `nested` or `collections` field another source, `compute` in those rules receives `any`.
 - **The macro** checks each copied field. It reports a target field with no source, a source type that doesn't fit, a private field, and a value that may be `null` or `undefined` when the target doesn't accept it.
 
 The target must be an object type with known fields. A union, an index signature, a type parameter or a field keyed by a symbol is an error. For a union, narrow the source first and map each case to its own type.
@@ -284,7 +284,7 @@ An optional source field that is absent still creates the key, with the value `u
 | `ignore.target` | An array of optional target fields to leave out           |
 | `ignore.source` | An array of source fields. It has no effect               |
 
-When a field has more than one rule, `ignore.target` wins, then `const`, then `compute`.
+When a field has more than one rule, `ignore.target` wins, then `const`, then `compute`. `rename` combines with `nested`, `collections` and paths below the field. A `renamePaths` rule on a field that also has a `nested` or `collections` rule, or a `renamePaths` rule for a whole field that also has `rename` or paths below it, is an error.
 
 ## Alternatives
 

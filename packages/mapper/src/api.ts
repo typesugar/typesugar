@@ -1,12 +1,11 @@
-/** The element type of an array (mutable, readonly or tuple), without `null` and `undefined`. */
-type ElementOf<T> = NonNullable<T> extends readonly (infer E)[] ? NonNullable<E> : never;
+/** The element type of an array: mutable, readonly or tuple. */
+type ElementOf<T> = T extends readonly unknown[] ? T[number] : never;
 
 /**
  * What target field `K` is read from. A field the source doesn't have is mapped by `rename`, whose
  * value isn't part of the type: `any` here, and the macro checks the fields.
  */
 type SourceOf<From, K> = K extends keyof From ? NonNullable<From[K]> : any;
-type SourceElementOf<From, K> = K extends keyof From ? ElementOf<From[K]> : any;
 
 /** The optional fields of `T`: the only ones a value of type `T` can lack. */
 type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
@@ -24,8 +23,14 @@ type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[k
  * ```
  */
 export type CollectionConfig<From, To> = {
-  [K in keyof To]?: NonNullable<To[K]> extends readonly unknown[]
-    ? TransformConfig<SourceElementOf<From, K>, ElementOf<To[K]>>
+  [K in keyof To]?: [SourceOf<From, K>, NonNullable<To[K]>] extends [
+    readonly unknown[],
+    readonly unknown[],
+  ]
+    ? TransformConfig<
+        NonNullable<ElementOf<SourceOf<From, K>>>,
+        NonNullable<ElementOf<NonNullable<To[K]>>>
+      >
     : never;
 };
 
@@ -64,8 +69,8 @@ export interface TransformConfig<From, To> {
   compute?: { [K in keyof To]?: (src: From) => To[K] };
 
   /**
-   * Provide constant values for target fields. An expression is evaluated once per call, not once
-   * per array element.
+   * Provide constant values for target fields. For an array, an expression is evaluated once, not
+   * once per element.
    * Key: the target field name.
    * Value: the constant value.
    */
@@ -147,7 +152,10 @@ export interface TransformConfig<From, To> {
  * @param config Optional configuration for renaming, computing, and providing constants.
  * @returns The transformed object.
  */
-export function transformInto<From, To>(source: From, config?: TransformConfig<From, To>): To {
+export function transformInto<From, To>(
+  source: From,
+  config?: TransformConfig<From, NonNullable<To>>
+): To {
   throw new Error(
     "transformInto() was called at runtime. " +
       "This indicates the typesugar transformer is not configured correctly. " +
@@ -167,7 +175,7 @@ export function transformInto<From, To>(source: From, config?: TransformConfig<F
  */
 export function transformArrayInto<From, To>(
   items: readonly From[],
-  config?: TransformConfig<From, To>
+  config?: TransformConfig<NonNullable<From>, NonNullable<To>>
 ): To[] {
   throw new Error(
     "transformArrayInto() was called at runtime. " +
