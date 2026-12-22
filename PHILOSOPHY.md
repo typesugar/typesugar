@@ -690,7 +690,7 @@ Outside the defining file, `Option<A>` is opaque -- you interact through its met
 
 ### Conversions are explicit
 
-Where the expansion erases an opaque type, it converts explicitly, so the expanded code type-checks against the types as declared: `Some(5)` expands to `(5 satisfies number | null) as unknown as Option<number>`, and the JavaScript is `5`. Your own conversions between an opaque type and its representation are explicit too:
+Only the JavaScript erases an opaque type: `Some(5)` runs as `5`, and is still `Some(5)` in the code that is type-checked, against the types as declared. Your own conversions between an opaque type and its representation are explicit too:
 
 ```typescript
 const nullable: number | null = fetchValue();

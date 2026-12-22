@@ -10,11 +10,9 @@
  * both errors under strictOutput. Stripping also changed the declarations
  * emitted from the expanded program (`x: Money` for `x: Option<Money>`).
  *
- * Now every annotation is kept as written, and each erasure asserts its
- * boundary (PEP-060 item 3 W2): `Some(x)` is `((x satisfies U) as unknown as
- * Option<A>)` in the expanded code, so it type-checks against the types as
- * declared. Emit drops the assertions; the tests of the runtime shape read
- * the code without them (`shape`).
+ * Now every annotation is kept as written, and the text that is type-checked
+ * keeps `Some(x)` too (PEP-060 item 3 W2), so it checks against the types as
+ * declared. `code` below is the JavaScript's text, with the calls erased.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
