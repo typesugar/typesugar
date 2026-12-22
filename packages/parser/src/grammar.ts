@@ -120,22 +120,19 @@ function readString(input: string, pos: number): { value: string; pos: number } 
   return { value, pos: i + 1 };
 }
 
+const RANGE_ENDS = "'..' needs a string literal on each side (two wildcards are '. .')";
+
 /** A string literal, or a character range: 'a'..'z' */
 const quotedLit: Parser<GrammarRule> = mkParser((input, pos) => {
   if (!isQuote(input[pos])) return fail(pos, "string literal");
   const from = readString(input, pos);
   const dots = skip(space(), input, from.pos);
-  // `..` after a literal is always a range: read as two wildcards, a mistyped range would give a
-  // grammar for something else.
   if (!input.startsWith("..", dots)) {
     return ok({ type: "literal", value: from.value } as GrammarRule, from.pos);
   }
   const end = skip(space(), input, dots + 2);
   if (!isQuote(input[end])) {
-    syntaxError(
-      dots,
-      "'..' after a literal needs a literal after it too (two wildcards are '. .')"
-    );
+    syntaxError(dots, RANGE_ENDS);
   }
   const to = readString(input, end);
   if (from.value.length !== 1 || to.value.length !== 1) {
@@ -146,12 +143,6 @@ const quotedLit: Parser<GrammarRule> = mkParser((input, pos) => {
   }
   if (from.value > to.value) {
     syntaxError(pos, `the range ${input.slice(pos, to.pos)} is empty: its ends are reversed`);
-  }
-  if (input.startsWith("..", skip(space(), input, to.pos))) {
-    syntaxError(to.pos, "a range has two ends, so '..' can't follow it");
-  }
-  if (input.startsWith("..", skip(space(), input, to.pos))) {
-    syntaxError(to.pos, "a range has two ends, so '..' can't follow it");
   }
   return ok({ type: "charRange", from: from.value, to: to.value } as GrammarRule, to.pos);
 });
@@ -188,6 +179,9 @@ const primary: Parser<GrammarRule> = lazy(() =>
     // Try literal
     const lit = quotedLit.parse(input, pos);
     if (lit.ok) return lit;
+
+    // `..` is never two wildcards: a mistyped range would give a grammar for something else.
+    if (input.startsWith("..", pos)) syntaxError(pos, RANGE_ENDS);
 
     // Try any-char
     const dot = dotAny.parse(input, pos);
@@ -232,9 +226,7 @@ const suffixed: Parser<GrammarRule> = mkParser((input, pos) => {
 const prefixed: Parser<GrammarRule> = mkParser((input, pos) => {
   const bang = char("!").parse(input, pos);
   if (bang.ok) {
-    const afterWs = ws.parse(input, bang.pos);
-    const negPos = afterWs.ok ? afterWs.pos : bang.pos;
-    const neg = suffixed.parse(input, negPos);
+    const neg = suffixed.parse(input, skip(space(), input, bang.pos));
     if (!neg.ok) syntaxError(pos, "expected an expression after '!'");
     return ok(
       { type: "negation", rule: neg.value, then: { type: "literal", value: "" } } as GrammarRule,
@@ -243,9 +235,7 @@ const prefixed: Parser<GrammarRule> = mkParser((input, pos) => {
   }
   const amp = char("&").parse(input, pos);
   if (amp.ok) {
-    const afterWs = ws.parse(input, amp.pos);
-    const laPos = afterWs.ok ? afterWs.pos : amp.pos;
-    const la = suffixed.parse(input, laPos);
+    const la = suffixed.parse(input, skip(space(), input, amp.pos));
     if (!la.ok) syntaxError(pos, "expected an expression after '&'");
     return ok({ type: "lookahead", rule: la.value } as GrammarRule, la.pos);
   }
@@ -347,18 +337,18 @@ export function parseGrammarDef(source: string): Map<string, GrammarRule> {
 
   skipWs();
 
-  let previous: string | undefined;
+  let previous: { name: string; end: number } | undefined;
   while (pos < source.length) {
     // Parse rule name
     const nameResult = identifier.parse(source, pos);
     if (!nameResult.ok) {
       const got = JSON.stringify(source.slice(pos, pos + 20));
+      if (previous === undefined) syntaxError(pos, `expected rule name, got ${got}`);
+      const onNewLine = source.slice(previous.end, pos).includes("\n");
+      const hint = " (outside parentheses, a new line continues a rule only at '|' or '/')";
       syntaxError(
         pos,
-        previous === undefined
-          ? `expected rule name, got ${got}`
-          : `rule '${previous}' can't continue with ${got} (a rule spans lines only inside ` +
-              `parentheses or before '|')`
+        `rule '${previous.name}' can't continue with ${got}${onNewLine ? hint : ""}`
       );
     }
     const name = nameResult.value;
@@ -389,7 +379,7 @@ export function parseGrammarDef(source: string): Map<string, GrammarRule> {
 
     rules.set(name, exprResult.value);
     pos = exprResult.pos;
-    previous = name;
+    previous = { name, end: pos };
 
     skipWs();
   }

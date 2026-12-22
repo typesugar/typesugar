@@ -2,9 +2,9 @@
 "@typesugar/parser": minor
 ---
 
-**Breaking:** `` grammar`...` `` reads escapes as they are written, so `'\''`, `"\""` and `"\\"` now work in a template. A backslash that was doubled to get past JavaScript must be written once: `"\\n"` now means a backslash and an `n`.
+**Breaking:** `` grammar`...` `` reads escapes as they are written, so `'\''`, `"\""` and `"\\"` now work in a template. A backslash that was doubled to get past JavaScript must be written once: `"\\n"` now means a backslash and an `n`. An escape outside a string literal, such as a line continuation, is an error, and so is `\{`: write `\${` for `${`.
 
-**Breaking:** `..` after a string literal is always a range. Spaces around it are allowed: `'0' .. '9'` used to match `0`, any two characters and `9`. An end that isn't one character, such as `'a'..'zz'` or an emoji, and reversed ends are grammar errors.
+**Breaking:** `..` is always a range and needs a string literal on each side. Spaces around it are allowed: `'0' .. '9'` used to match `0`, any two characters and `9`. Two wildcards must be written `. .`. An end that isn't one character, such as `'a'..'zz'` or an emoji, and reversed ends are grammar errors.
 
 **Breaking:** `e+` accepts an empty match, as `e e*` does. `("a"?)+ "b"` now matches `b`.
 

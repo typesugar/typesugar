@@ -55,7 +55,13 @@ function randomRule(depth: number): GrammarRule {
     case 7:
       return { type: "alternation", rules: listOf(2 + random(2), sub) };
     case 8:
-      return { type: "repetition", rule: sub(), min: random(2), max: null };
+      // Half of them repeat something that can match nothing.
+      return {
+        type: "repetition",
+        rule: random(2) === 0 ? sub() : { type: "optional", rule: sub() },
+        min: random(2),
+        max: null,
+      };
     case 9:
       return { type: "optional", rule: sub() };
     default:

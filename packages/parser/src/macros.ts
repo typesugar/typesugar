@@ -95,7 +95,7 @@ export const grammarMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
 function rawTemplateText(template: ts.NoSubstitutionTemplateLiteral): string {
   // JavaScript reads a CRLF or CR in a template as LF, in the raw text too.
   if (template.rawText !== undefined) return template.rawText.replace(/\r\n?/g, "\n");
-  // A template another macro built from its cooked text alone: the raw text it would print as.
+  // Another macro built the template from cooked text alone: escape it so the grammar reads that text.
   return template.text.replace(/\\|`|\$\{/g, "\\$&");
 }
 

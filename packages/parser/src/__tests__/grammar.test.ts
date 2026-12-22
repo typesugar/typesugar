@@ -595,12 +595,14 @@ describe("character ranges", () => {
     for (const source of [`'a'..'zz'`, `'ab'..'z'`, `''..'z'`, `'\\u{1F600}'..'\\u{1F64F}'`]) {
       expect(() => parseGrammarDef(`d = ${source}`), source).toThrow(/pos 4: .*one character/);
     }
-    expect(() => parseGrammarDef(`d = 'a'.."c" .. 'e'`)).toThrow(/two ends/);
-    expect(() => parseGrammarDef(`d = 'a'..`)).toThrow(/needs a literal after it/);
+    expect(() => parseGrammarDef(`d = 'a'.."c" .. 'e'`)).toThrow(/pos 13: .*on each side/);
     expect(() => parseGrammarDef(`d = 'z'..'a'`)).toThrow(/'z'\.\.'a' is empty/);
   });
 
-  it("leave separate dots as wildcards", () => {
+  it("need a literal on each side, so '..' is never two wildcards", () => {
+    for (const source of [`'a'..`, `'a'..x`, `x..'a'`, `('a')..('b')`, `'a'*..'b'`, `..`]) {
+      expect(() => parseGrammarDef(`d = ${source}\nx = "y"`), source).toThrow(/on each side/);
+    }
     expect(buildParser(parseGrammarDef(`s = 'a' . . 'b'`)).parseAll("axyb")).toEqual([..."axyb"]);
   });
 });
@@ -614,14 +616,22 @@ describe("grammar errors name the fault and where it is", () => {
     [`a = ()`, /pos 4: expected an expression after '\('/],
     [`a = "x" | `, /pos 8: expected an expression after '\|'/],
     [`a = !!"x"`, /pos 4: expected an expression after '!'/],
-    [`a = "x" *`, /pos 8: rule 'a' can't continue with "\*"/],
-    [`a = "x"\n    "y"`, /pos 12: rule 'a' can't continue with .*spans lines only inside/],
+    [`a = "x" *`, /pos 8: rule 'a' can't continue with "\*"$/],
+    [
+      `a = "x"\n    "y"`,
+      /pos 12: rule 'a' can't continue with .*a new line continues a rule only at/,
+    ],
   ];
   for (const [source, message] of cases) {
     it(JSON.stringify(source), () => {
       expect(() => parseGrammarDef(source)).toThrow(message);
     });
   }
+
+  it("lets a line break follow '!' and '&' in a group", () => {
+    const rules = parseGrammarDef(`a = (!\n "x" &\n "y" .)`);
+    expect(buildParser(rules).parseAll("y")).toEqual(["", "", "y"]);
+  });
 
   it("lets a rule's expression start on the line after '='", () => {
     const rules = parseGrammarDef(`a =\n  // first\n  "x" b\nb = "y"`);

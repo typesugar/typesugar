@@ -51,11 +51,11 @@ PEG alternation is **ordered**: `a | b` tries `a` first. If it matches, `b` is n
 **Strings.** The escapes are ``\n \r \t \b \f \v \0 \\ \" \' \` \$ \/ \xHH \uHHHH \u{H…}``, and any other is an
 error. Write them once in a template: `'\''` is a quote and `"\\"` is one backslash.
 
-**Ranges** have one character on each side. A character above U+FFFF, such as an emoji, counts as two, and
+**Ranges** have a literal of one character on each side. A character above U+FFFF, such as an emoji, counts as two, and
 can't be the end of a range.
 
 **Lines.** A rule's expression may start on the line after `=`. After that a newline ends it, except inside
-parentheses or before a `|`. Defining a rule twice is an error.
+parentheses, or before or after a `|` or `/`. Defining a rule twice is an error.
 
 ### What a parse returns
 

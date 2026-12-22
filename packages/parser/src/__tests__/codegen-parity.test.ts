@@ -10,12 +10,16 @@ import { parseGrammarDef, buildParser } from "../grammar.js";
 import { generateParserCode } from "../codegen.js";
 import { generateParserAst } from "../codegen-ast.js";
 import { ParseError } from "../combinators.js";
-import type { Grammar } from "../types.js";
+import type { Grammar, GrammarRule } from "../types.js";
 
-function fromAst(src: string, withParseError = false): Grammar<unknown> {
+/** Grammar text, or rules built by hand. */
+type Source = string | Map<string, GrammarRule>;
+const rulesOf = (src: Source) => (typeof src === "string" ? parseGrammarDef(src) : src);
+
+function fromAst(src: Source, withParseError = false): Grammar<unknown> {
   const expr = generateParserAst(
     ts.factory,
-    parseGrammarDef(src),
+    rulesOf(src),
     undefined,
     withParseError ? () => ts.factory.createIdentifier("ParseError") : undefined
   );
@@ -36,8 +40,8 @@ function fromAst(src: string, withParseError = false): Grammar<unknown> {
   return mod.exports;
 }
 
-function fromText(src: string): Grammar<unknown> {
-  return new Function(`return ${generateParserCode(parseGrammarDef(src))}`)();
+function fromText(src: Source): Grammar<unknown> {
+  return new Function(`return ${generateParserCode(rulesOf(src))}`)();
 }
 
 function outcome(g: Grammar<unknown>, input: string) {
@@ -115,6 +119,31 @@ describe("AST codegen, text codegen and runtime agree", () => {
             eRt!.col,
           ]);
         }
+      }
+    });
+  }
+});
+
+describe("repetitions built by hand, with bounds the grammar text can't write", () => {
+  const a: GrammarRule = { type: "literal", value: "a" };
+  // The number of items each reads from "aa", or null where it fails.
+  const cases: Array<[rule: GrammarRule, min: number, max: number | null, items: number | null]> = [
+    [a, 2, null, 2],
+    [a, 3, null, null],
+    [a, 0, 1, 1],
+    [a, 1, 1, 1],
+    [a, 0, 0, 0],
+    [{ type: "optional", rule: a }, 4, null, 4],
+    [{ type: "optional", rule: a }, 1, 3, 2],
+    [{ type: "literal", value: "" }, 0, null, 0],
+    [{ type: "literal", value: "" }, 3, 3, 3],
+  ];
+  for (const [rule, min, max, items] of cases) {
+    it(`${JSON.stringify(rule)}{${min},${max}}`, () => {
+      const rules: Source = new Map([["s", { type: "repetition", rule, min, max }]]);
+      for (const engine of [buildParser(rules), fromAst(rules), fromText(rules)]) {
+        const r = engine.parse("aa");
+        expect(r.ok ? (r.value as unknown[]).length : null).toBe(items);
       }
     });
   }

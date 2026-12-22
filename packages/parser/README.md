@@ -109,7 +109,7 @@ The first rule defined is the start rule by default. A parse returns the matched
 
 String literals accept the escapes ``\n \r \t \b \f \v \0 \\ \" \' \` \$ \/ \xHH \uHHHH \u{H…}``; any other escape is a grammar error. Write each escape once in a template: `'\''` is a quote and `"\\"` is one backslash.
 
-A range has one character on each side of `..`. A rule may be defined only once. Its expression may start on the line after `=`; after that a newline ends it, except inside parentheses or before a `|`. Template interpolation (`${...}`) is not supported and is an error, both at build time and at runtime.
+A range has a literal of one character on each side of `..`. A rule may be defined only once. Its expression may start on the line after `=`; after that a newline ends it, except inside parentheses, or before or after a `|` or `/`. Template interpolation (`${...}`) is not supported and is an error, both at build time and at runtime.
 
 ## Combinator Reference
 
