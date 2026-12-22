@@ -11,7 +11,7 @@ import * as path from "path";
 import { createRequire } from "module";
 import { pathToFileURL } from "url";
 import * as esbuild from "esbuild";
-import { unplugin, type TypesugarPluginOptions } from "../unplugin.js";
+import { unplugin, unpluginFactory, type TypesugarPluginOptions } from "../unplugin.js";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -51,6 +51,11 @@ const NAMES = `import { fieldNames } from "typesugar";
 import { version, type User } from "./user.ts";
 export const names = fieldNames<User>();
 export { version };
+`;
+
+const TWO_ERRORS = `import { comptime } from "typesugar";
+export const x = comptime(() => { throw new Error("boom"); });
+export const y = comptime(() => { throw new Error("bang"); });
 `;
 
 /** The exports of a bundle, by running it. */
@@ -133,6 +138,22 @@ describe("esbuild", () => {
     } finally {
       await ctx.dispose();
     }
+  });
+
+  it("reports each macro error with its position", async () => {
+    const { dir } = project({ "src/index.ts": TWO_ERRORS });
+    const { ctx } = await context(dir);
+    const failure = await ctx.rebuild().then(
+      () => undefined,
+      (e: esbuild.BuildFailure) => e
+    );
+    await ctx.dispose();
+    expect(failure?.errors.map((e) => [e.location?.line, e.location?.column])).toEqual([
+      [2, 17],
+      [3, 17],
+    ]);
+    expect(failure?.errors[0].text).toMatch(/boom/);
+    expect(failure?.errors[0].location?.file).toMatch(/src\/index\.ts$/);
   });
 });
 
@@ -237,5 +258,36 @@ describe("Vite", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("webpack", () => {
+  function plugin(options: TypesugarPluginOptions) {
+    return unpluginFactory(options, { framework: "webpack" } as never) as Record<string, any>;
+  }
+
+  it("reports a macro error once, and says where a warning is", () => {
+    const { dir, file } = project({
+      "src/index.ts": TWO_ERRORS,
+      "src/warn.ts": `\nimport { comptime } from "typesugar";\nexport const x = comptime(() => 1);\n`,
+    });
+    const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+    const ctx = { error: vi.fn(), warn: vi.fn(), addWatchFile: vi.fn() };
+    const transform = (rel: string) =>
+      hooks.transform.call(ctx, fs.readFileSync(file(rel), "utf8"), file(rel));
+    hooks.buildStart.call(ctx);
+
+    // The loader reports what transform() throws; this.error() would add another.
+    expect(() => transform("src/index.ts")).toThrow(
+      /index\.ts:2:18: [\s\S]*boom[\s\S]*index\.ts:3:18: [\s\S]*bang/
+    );
+    expect(ctx.error).not.toHaveBeenCalled();
+
+    ctx.warn.mockClear();
+    transform("src/warn.ts");
+    // TS9705: the file uses a macro without `import "typesugar/required"`.
+    expect(ctx.warn.mock.calls.map(([w]) => w.message)).toEqual([
+      expect.stringMatching(/warn\.ts:\d+:\d+: \[typesugar\]/),
+    ]);
   });
 });

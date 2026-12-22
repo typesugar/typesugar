@@ -493,23 +493,39 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       // fail the build, warnings are shown. A pipeline crash ("Transform
       // failed", including UnapprovedMacroPackagesError) is an error too --
       // it used to return unchanged code, shipping raw macro source.
-      const errors: string[] = [];
-      let firstErrorLoc: { line: number; column: number; file: string } | undefined;
+      const at = (d: { start: number }) => ({
+        ...lineColumn(result.original || code, d.start),
+        file,
+      });
+      // Macro diagnostics from the pipeline already carry the prefix.
+      const text = (d: { message: string }) =>
+        d.message.startsWith("[typesugar]") ? d.message : `[typesugar] ${d.message}`;
+      const located = (d: { start: number; message: string }) =>
+        `${file}:${at(d).line}:${at(d).column + 1}: ${text(d)}`;
+      const isWebpack = framework === "webpack" || framework === "rspack";
+
       for (const d of result.diagnostics) {
-        const loc = { ...lineColumn(result.original || code, d.start), file };
-        // Macro diagnostics from the pipeline already carry the prefix.
-        const text = d.message.startsWith("[typesugar]") ? d.message : `[typesugar] ${d.message}`;
-        if (d.severity === "error") {
-          firstErrorLoc ??= loc;
-          errors.push(`${file}:${loc.line}:${loc.column + 1}: ${text}`);
-        } else {
-          this?.warn?.({ id: file, message: text, loc, plugin: "typesugar" });
+        if (d.severity === "error") continue;
+        // unplugin's webpack context keeps only the message.
+        const message = isWebpack ? located(d) : text(d);
+        this?.warn?.({ id: file, message, loc: at(d), plugin: "typesugar" });
+      }
+      const errors = result.diagnostics.filter((d) => d.severity === "error");
+      if (errors.length > 0 && framework === "esbuild") {
+        // Here this.error() records an error and returns, and a throw would
+        // replace what it recorded.
+        for (const d of errors) {
+          this.error({ id: file, message: text(d), loc: at(d), plugin: "typesugar" });
         }
+        return null;
       }
       if (errors.length > 0) {
-        const message = errors.join("\n");
-        this?.error?.({ id: file, message, loc: firstErrorLoc, plugin: "typesugar" });
-        // this.error throws in Rollup/Vite; make sure no bundler continues.
+        const message = errors.map(located).join("\n");
+        // this.error() throws in Rollup and Vite. In webpack it records an
+        // error and returns, and the throw below would report it again.
+        if (!isWebpack) {
+          this?.error?.({ id: file, message, loc: at(errors[0]), plugin: "typesugar" });
+        }
         throw new Error(message);
       }
 
