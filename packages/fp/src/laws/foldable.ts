@@ -5,7 +5,6 @@
  *
  * Foldable Laws:
  *   - foldRight/foldLeft consistency: foldRight should be consistent with foldLeft
- *   - foldMap consistency: foldMap should be derivable from foldRight
  *
  * @module
  */
@@ -24,7 +23,7 @@ import type { Law, LawSet } from "./types.js";
  * Generate laws for a Foldable instance.
  *
  * @param F - The Foldable instance to verify
- * @param M - A Monoid for testing foldMap consistency
+ * @param M - Any monoid; it need not be commutative
  * @param EqM - Eq instance for comparing monoid results
  * @returns Array of laws that must hold
  */
@@ -38,30 +37,11 @@ export function foldableLaws<F, A, M>(
     {
       name: "foldLeft/foldRight consistency",
       arity: 1,
-      description:
-        "foldLeft and foldRight should produce the same result for commutative operations",
+      description: "foldLeft and foldRight should give the same result with a monoid",
       check: (fa: Kind<F, A>): boolean => {
-        // For a commutative monoid, foldLeft and foldRight should agree
         const left = Fld.foldLeft(fa, Monoid.empty(), (acc, a) => Monoid.combine(acc, toM(a)));
         const right = Fld.foldRight(fa, Monoid.empty(), (a, acc) => Monoid.combine(toM(a), acc));
         return EqM.equals(left, right);
-      },
-    },
-    {
-      name: "foldMap consistency",
-      arity: 1,
-      description:
-        "foldMap should be derivable from foldRight: foldMap(fa, f) === foldRight(fa, empty, (a, acc) => combine(f(a), acc))",
-      check: (fa: Kind<F, A>): boolean => {
-        // foldMap implemented via foldRight
-        const viaFoldRight = Fld.foldRight(fa, Monoid.empty(), (a, acc) =>
-          Monoid.combine(toM(a), acc)
-        );
-        // foldMap implemented via foldLeft (should be same for commutative monoids)
-        const viaFoldLeft = Fld.foldLeft(fa, Monoid.empty(), (acc, a) =>
-          Monoid.combine(acc, toM(a))
-        );
-        return EqM.equals(viaFoldRight, viaFoldLeft);
       },
     },
   ] as unknown as LawSet;

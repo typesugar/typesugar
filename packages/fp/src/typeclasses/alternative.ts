@@ -11,6 +11,7 @@
  */
 
 import type { Applicative } from "./applicative.js";
+import type { FlatMap } from "./monad.js";
 import type { Kind } from "../hkt.js";
 import type { Either } from "../data/either.js";
 import { isLeft } from "../data/either.js";
@@ -66,15 +67,6 @@ export function combineAllK<F>(
   return (head, ...tail) => tail.reduce((acc, fa) => F.combineK(acc, fa), head);
 }
 
-/**
- * Try first, if "empty" use second
- */
-export function orElseK<F>(
-  F: SemigroupK<F>
-): <A>(fa: Kind<F, A>, fb: () => Kind<F, A>) => Kind<F, A> {
-  return (fa, fb) => F.combineK(fa, fb());
-}
-
 // ============================================================================
 // Derived Operations from MonoidK
 // ============================================================================
@@ -88,16 +80,19 @@ export function combineAllOptionK<F>(F: MonoidK<F>): <A>(fas: Kind<F, A>[]) => K
 }
 
 /**
- * Filter and collect values.
- *
- * Note: This function uses `unknown` coercion because the type relationship
- * between `Kind<F, Kind<F, A>>` and `Kind<F, A>` is not directly expressible with the
- * phantom kind marker encoding. A proper implementation would need FlatMap.
+ * Combine every inner value of every structure:
+ * `unite({ ...arrayMonoidK, ...arrayMonad })([[[1], [2]], [[3]]])` is `[1, 2, 3]`.
  */
-export function unite<F>(F: MonoidK<F>): <A>(ffa: Kind<F, Kind<F, A>>[]) => Kind<F, A> {
-  return <A>(ffa: Kind<F, Kind<F, A>>[]): Kind<F, A> =>
-    ffa.reduce<Kind<F, A>>(
-      (acc, ffa_i) => F.combineK(acc, ffa_i as unknown as Kind<F, A>),
+export function unite<F>(
+  F: MonoidK<F> & Pick<FlatMap<F>, "flatMap">
+): <A>(ffas: Kind<F, Kind<F, A>>[]) => Kind<F, A> {
+  return <A>(ffas: Kind<F, Kind<F, A>>[]): Kind<F, A> =>
+    ffas.reduce<Kind<F, A>>(
+      (acc, ffa) =>
+        F.combineK(
+          acc,
+          F.flatMap(ffa, (fa: Kind<F, A>) => fa)
+        ),
       F.emptyK<A>()
     );
 }
