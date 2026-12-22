@@ -9,7 +9,7 @@
  * Key responsibilities:
  * 1. Rewrite HKT type references in .ts/.tsx files (serve valid TypeScript to
  *    the type checker)
- * 2. Module resolution for relative imports
+ * 2. Share the parsed `.d.ts` files between every host in the process
  */
 
 import * as ts from "typescript";
@@ -35,7 +35,7 @@ export interface PreprocessedFile {
  * Options for creating a VirtualCompilerHost
  */
 export interface VirtualCompilerHostOptions {
-  /** Compiler options for TypeScript */
+  /** The compiler options of the programs built with this host */
   compilerOptions: ts.CompilerOptions;
   /** Base compiler host to delegate to (created if not provided) */
   baseHost?: ts.CompilerHost;
@@ -56,6 +56,94 @@ function hashContent(content: string): string {
     hash = hash & hash;
   }
   return hash.toString(36);
+}
+
+/**
+ * Parsed `.d.ts` files, shared by every host in the process, as TypeScript's
+ * own `DocumentRegistry` shares them between language services. `lib.d.ts` and
+ * the packages' declarations are most of what a small program parses and
+ * binds, and a new pipeline would otherwise do it all again.
+ *
+ * Only declaration files: nothing expands them, so no macro changes their
+ * nodes. The least recently used go when the texts together pass `maxChars`;
+ * a program keeps the files it already has.
+ */
+export class SharedDeclarationFiles {
+  private readonly files = new Map<string, { text: string; sf: ts.SourceFile }>();
+  private chars = 0;
+
+  constructor(private readonly maxChars: number) {}
+
+  /** The total length of the texts held. */
+  get size(): number {
+    return this.chars;
+  }
+
+  /** The file parsed under `key` if its text is still `text`, else `parse()`. */
+  get(key: string, text: string, parse: () => ts.SourceFile): ts.SourceFile {
+    const hit = this.files.get(key);
+    if (hit) this.files.delete(key);
+    if (hit?.text === text) {
+      this.files.set(key, hit); // now the most recently used
+      return hit.sf;
+    }
+    if (hit) this.chars -= hit.text.length;
+    const sf = parse();
+    this.files.set(key, { text, sf });
+    this.chars += text.length;
+    for (const [oldest, { text: old }] of this.files) {
+      if (this.chars <= this.maxChars) break;
+      this.files.delete(oldest);
+      this.chars -= old.length;
+    }
+    return sf;
+  }
+}
+
+/** A program with the DOM library and `@types/node` holds about 5 million characters. */
+const sharedDeclarationFiles = new SharedDeclarationFiles(32_000_000);
+
+/**
+ * The compiler options a SourceFile's parsing and binding depend on, as a
+ * string. TypeScript's own list is internal: without it, every option counts,
+ * which shares less but is never wrong.
+ */
+function sourceFileOptionsKey(options: ts.CompilerOptions): string {
+  const affecting = (
+    ts as unknown as { sourceFileAffectingCompilerOptions?: readonly { name: string }[] }
+  ).sourceFileAffectingCompilerOptions;
+  const names = affecting
+    ? affecting.map((option) => option.name)
+    : Object.keys(options).filter((name) => name !== "configFile");
+  return JSON.stringify(names.sort().map((name) => [name, options[name]]));
+}
+
+/**
+ * `ts.createSourceFile`, except that a `.d.ts` file already parsed from the
+ * same text under equivalent options is returned again. `compilerOptions` are
+ * those of the program the file is for.
+ */
+export function createSharedSourceFile(
+  fileName: string,
+  text: string,
+  languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
+  compilerOptions: ts.CompilerOptions
+): ts.SourceFile {
+  const parse = () => ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+  // A relative name means another file once the working directory changes.
+  if (!/\.d\.(?:[^./\\]+\.)?[cm]?ts$/.test(fileName) || !path.isAbsolute(fileName)) return parse();
+  const { languageVersion, impliedNodeFormat, jsDocParsingMode } =
+    typeof languageVersionOrOptions === "number"
+      ? { languageVersion: languageVersionOrOptions }
+      : languageVersionOrOptions;
+  const key = JSON.stringify([
+    fileName,
+    languageVersion,
+    impliedNodeFormat,
+    jsDocParsingMode,
+    sourceFileOptionsKey(compilerOptions),
+  ]);
+  return sharedDeclarationFiles.get(key, text, parse);
 }
 
 /**
@@ -206,7 +294,14 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     const key = `${options.languageVersion}:${options.impliedNodeFormat ?? ""}:${fileName}`;
     const hit = this.sourceFileCache.get(key);
     if (hit && hit.text === text && !shouldCreateNewSourceFile) return hit.sf;
-    const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+    const sf = shouldCreateNewSourceFile
+      ? ts.createSourceFile(fileName, text, languageVersionOrOptions, true)
+      : createSharedSourceFile(
+          fileName,
+          text,
+          languageVersionOrOptions,
+          this.options.compilerOptions
+        );
     this.sourceFileCache.set(key, { text, sf });
     return sf;
   }
