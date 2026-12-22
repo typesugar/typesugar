@@ -1,5 +1,5 @@
 /** Lints a string as `eslint .` would with the documented config. */
-import { Linter } from "eslint";
+import { Linter, type ESLint } from "eslint";
 import tseslint from "typescript-eslint";
 import plugin from "../src/index.js";
 
@@ -18,6 +18,8 @@ export function config(setup: Setup, rules: Linter.RulesRecord = {}): Linter.Con
   return [
     ...(tseslint.configs.recommended as Linter.Config[]),
     { files: TYPESCRIPT, rules: CORE_RULES },
+    // Some shared configs register typescript-eslint under a short prefix.
+    { plugins: { ts: tseslint.plugin as unknown as ESLint.Plugin } },
     ...(setup === "recommended" ? [plugin.configs!.recommended as Linter.Config] : []),
     ...(setup === "processor only"
       ? [{ files: TYPESCRIPT, processor: plugin.processors!.typesugar }]

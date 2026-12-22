@@ -25,7 +25,14 @@ import {
   readMacroSyntax,
   type MacroSyntax,
 } from "./macro-syntax.js";
-import { LineIndex, mapMessages, stripBom, UNUSED_RULES, type MappingState } from "./mapping.js";
+import {
+  LineIndex,
+  mapMessages,
+  ruleName,
+  stripBom,
+  UNUSED_RULES,
+  type MappingState,
+} from "./mapping.js";
 import { PLUGIN_VERSION } from "./version.js";
 
 const isTypeScriptFile = (filename: string): boolean => /\.([cm]?ts|tsx)$/.test(filename);
@@ -56,26 +63,25 @@ function identifierAt(text: string, offset: number): string {
   return identifier.exec(text)?.[0] ?? "";
 }
 
-/** Is a report of `ruleId` at `offset` about how the source is written, not about the code that runs? */
+/** Is a report of `rule` at `offset` about how the source is written, not about the code that runs? */
 function isMacroArtefact(
-  ruleId: string,
+  rule: string,
   offset: number,
   source: string,
   syntax: MacroSyntax
 ): boolean {
-  switch (ruleId) {
+  switch (rule) {
     case "no-unused-labels":
     case "no-labels":
       return syntax.labels.has(offset);
     case "no-unused-expressions":
-    case "@typescript-eslint/no-unused-expressions":
       return syntax.expressions.has(offset);
     case "no-empty":
       return syntax.guardBodies.has(offset);
     case "no-constant-binary-expression":
       return syntax.patterns.some(([start, end]) => offset >= start && offset < end);
   }
-  if (!UNUSED_RULES.has(ruleId)) return false;
+  if (!UNUSED_RULES.has(rule)) return false;
   const name = identifierAt(source, offset);
   return (
     syntax.usedNames.has(name) ||
@@ -91,7 +97,8 @@ function isMacroArtefact(
  *   imported instance, and `p.dist(q)` a function in an `import * as`
  *   namespace, but only the type checker knows;
  * - replacing a whole declaration that has a decorator ESLint didn't see, or a
- *   macro's JSDoc tag. It would stay behind and apply to the next declaration.
+ *   JSDoc tag TypeScript doesn't know, as macros' tags are. It would stay
+ *   behind and apply to the next declaration.
  */
 function withoutUnsafeFixes(
   message: Linter.LintMessage,
@@ -99,9 +106,10 @@ function withoutUnsafeFixes(
   syntax: MacroSyntax
 ): Linter.LintMessage {
   if (!message.fix && !message.suggestions) return message;
+  const rule = ruleName(message.ruleId);
   const changesImport =
-    message.ruleId === "@typescript-eslint/consistent-type-imports" ||
-    (UNUSED_RULES.has(message.ruleId ?? "") && syntax.importedNames.has(offset));
+    rule === "consistent-type-imports" ||
+    (UNUSED_RULES.has(rule) && syntax.importedNames.has(offset));
   const isSafe = ({ range }: Rule.Fix): boolean =>
     !changesImport &&
     !syntax.decorated.some(([start, end]) => range[0] <= start && range[1] >= end);
@@ -155,7 +163,7 @@ export function createProcessor(): Linter.Processor {
       return mapped.flatMap((m) => {
         if (!m.ruleId || m.line === undefined || m.column === undefined) return [m];
         const offset = index.toOffset(m.line, m.column);
-        if (isMacroArtefact(m.ruleId, offset, source, syntax)) return [];
+        if (isMacroArtefact(ruleName(m.ruleId), offset, source, syntax)) return [];
         return [withoutUnsafeFixes(m, offset, syntax)];
       });
     },

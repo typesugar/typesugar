@@ -166,6 +166,28 @@ export const text = p.show() + p.dist(q);
     expect(suggestions(source)).toEqual([]);
   });
 
+  it("matches rules whatever prefix the config gives their plugin", () => {
+    const rules: Linter.RulesRecord = {
+      [UNUSED]: "off",
+      "ts/no-unused-vars": ["error", { enableAutofixRemoval: { imports: true } }],
+      "ts/consistent-type-imports": "error",
+      "ts/no-unused-expressions": "error",
+    };
+    const source = `import * as P from "./points";
+import { showPoint } from "./instances";
+
+export function f(a: P.Point) {
+  requires: {
+    a.x > 0;
+  }
+  return a.dist(a) + a.show();
+}
+`;
+    const { output, messages } = fix(source, { rules });
+    expect(output).toBe(source);
+    expect(messages).toEqual(["1:1 ts/consistent-type-imports", "2:10 ts/no-unused-vars"]);
+  });
+
   it("reports an import used only as a type, without making it type-only", () => {
     const rule = "@typescript-eslint/consistent-type-imports";
     const source = `import * as P from "./points";

@@ -194,13 +194,16 @@ export function mapMessages(
 // Shared: typesugar unused-import filtering
 // ---------------------------------------------------------------------------
 
-/** Rules that report an unused name, and may offer to remove it. */
+/** A rule's own name. A flat config chooses the prefix: `@typescript-eslint/`, `ts/`. */
+export function ruleName(ruleId: string | null | undefined): string {
+  return ruleId?.slice(ruleId.lastIndexOf("/") + 1) ?? "";
+}
+
+/** Names of rules that report an unused name, and may offer to remove it. */
 export const UNUSED_RULES: ReadonlySet<string> = new Set([
   "no-unused-vars",
-  "@typescript-eslint/no-unused-vars",
-  "import/no-unused-modules",
-  "unused-imports/no-unused-imports",
-  "unused-imports/no-unused-vars",
+  "no-unused-modules",
+  "no-unused-imports",
 ]);
 
 /**
@@ -212,7 +215,7 @@ export function isTypesugarUnusedImportError(
   message: Linter.LintMessage,
   originalSource: string
 ): boolean {
-  if (!UNUSED_RULES.has(message.ruleId ?? "")) return false;
+  if (!UNUSED_RULES.has(ruleName(message.ruleId))) return false;
   if (message.line === undefined || message.column === undefined) return false;
   const offset = new LineIndex(originalSource).toOffset(message.line, message.column);
   return isInTypesugarImport(readImports(originalSource), offset);
