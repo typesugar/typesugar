@@ -146,6 +146,14 @@ describe("linear traverse (#22)", () => {
   });
 });
 
+describe("List.exists", () => {
+  it("finds a matching element that is null", () => {
+    const list = List.of<number | null>(1, null);
+    expect(List.exists(list, (a) => a === null)).toBe(true);
+    expect(List.exists(list, (a) => a === 2)).toBe(false);
+  });
+});
+
 describe("a variant that carries the other fields as undefined, which the types allow", () => {
   it("Either: a Left with `right: undefined` is a Left", () => {
     const e: Either<string, number> = { left: "e", right: undefined };

@@ -564,7 +564,9 @@ export function findIndex<A>(list: List<A>, predicate: (a: A) => boolean): Optio
  * Check if any element satisfies the predicate
  */
 export function exists<A>(list: List<A>, predicate: (a: A) => boolean): boolean {
-  return isSome(find(list, predicate));
+  // Not isSome(find(…)): a matching element may itself be null.
+  for (let c = list; c !== null; c = c.tail) if (predicate(c.head)) return true;
+  return false;
 }
 
 /**
@@ -718,10 +720,10 @@ export function getShow<A>(S: Show<A>): Show<List<A>> {
   };
 }
 
-/**
- * Semigroup instance for List (concatenation)
 withCombineMany(append, fromTheRight(append));
 
+/**
+ * Semigroup instance for List (concatenation)
  */
 export function getSemigroup<A>(): Semigroup<List<A>> {
   return {

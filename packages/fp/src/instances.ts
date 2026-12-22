@@ -335,7 +335,7 @@ export const optionAlternative: OptionAlternative = {
  */
 /** @impl Functor<ArrayF> */
 export const arrayFunctor: ArrayFunctor = {
-  map: <A, B>(fa: A[], f: (a: A) => B): B[] => fa.map(f),
+  map: <A, B>(fa: A[], f: (a: A) => B): B[] => fa.map((a) => f(a)),
 };
 /**
  * Monad instance for Array
@@ -343,16 +343,16 @@ export const arrayFunctor: ArrayFunctor = {
 /** @impl Monad<ArrayF> */
 export const arrayMonad: ArrayMonad = {
   map: arrayFunctor.map,
-  flatMap: <A, B>(fa: A[], f: (a: A) => B[]): B[] => fa.flatMap(f),
+  flatMap: <A, B>(fa: A[], f: (a: A) => B[]): B[] => fa.flatMap((a) => f(a)),
   pure: <A>(a: A): A[] => [a],
-  ap: <A, B>(fab: ((a: A) => B)[], fa: A[]): B[] => fab.flatMap((f) => fa.map(f)),
+  ap: <A, B>(fab: ((a: A) => B)[], fa: A[]): B[] => fab.flatMap((f) => fa.map((a) => f(a))),
 };
 /**
  * Foldable instance for Array
  */
 /** @impl Foldable<ArrayF> */
 export const arrayFoldable: ArrayFoldable = {
-  foldLeft: <A, B>(fa: A[], b: B, f: (b: B, a: A) => B): B => fa.reduce(f, b),
+  foldLeft: <A, B>(fa: A[], b: B, f: (b: B, a: A) => B): B => fa.reduce((acc, a) => f(acc, a), b),
   foldRight: <A, B>(fa: A[], b: B, f: (a: A, b: B) => B): B =>
     fa.reduceRight((acc, a) => f(a, acc), b),
 };
@@ -627,6 +627,11 @@ export const flatMapIO = {
 export const flatMapList = {
   _tag: "List" as const,
   map: <A, B>(fa: List<A>, f: (a: A) => B): List<B> => listMap(fa, f),
+    /** FlatMap extends Apply: the first Left of `fab`, `fa`, or the function applied. */
+    ap: <A, B>(fab: Either<E, (a: A) => B>, fa: Either<E, A>): Either<E, B> => {
+      if (isLeft(fab)) return fab as Left<E, B>;
+      return isRight(fa) ? Right(fab.right(fa.right)) : (fa as Left<E, B>);
+    },
   flatMap: <A, B>(fa: List<A>, f: (a: A) => List<B>): List<B> => listFlatMap(fa, f),
   /** FlatMap extends Apply: every function of `fab` applied to every value of `fa`. */
   ap: <A, B>(fab: List<(a: A) => B>, fa: List<A>): List<B> =>
@@ -699,6 +704,9 @@ export const fpFlatMapInstances = {
  *
  * @param G - The Applicative instance for the effect type
  */
+    /** Agrees with `flatMap`, so it stops at the first error too. */
+    ap: <A, B>(fab: Validated<E, (a: A) => B>, fa: Validated<E, A>): Validated<E, B> =>
+      validatedFlatMap(fab, (f) => validatedMap(fa, f)),
 export function traverseArray<G>(G: Applicative<G>) {
   return <A, B>(xs: A[], f: (a: A) => Kind<G, B>): Kind<G, B[]> => arrayTraverse.traverse(G)(xs, f);
 }

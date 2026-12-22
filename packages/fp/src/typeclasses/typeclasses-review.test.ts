@@ -18,12 +18,21 @@ import {
   arrayAlternative,
   optionMonad,
 } from "../instances.js";
-import { flatMapOption, flatMapIO, flatMapList } from "../instances.js";
+import {
+  arrayFoldable,
+  arrayFunctor,
+  flatMapEither,
+  flatMapIO,
+  flatMapList,
+  flatMapOption,
+  flatMapValidated,
+} from "../instances.js";
 import { Some, None, type Option } from "../data/option.js";
 import { fromArray, toArray } from "../data/list.js";
 import { IO, unsafeRunIO } from "../io/io.js";
 import { Left, Right, isRight } from "../data/either.js";
 import type { Either } from "../data/either.js";
+import { Valid, Invalid } from "../data/validated.js";
 
 describe("MonadError / Alternative use the real Either (#10)", () => {
   const ME = eitherMonadError<string>();
@@ -211,6 +220,24 @@ describe("the FlatMap bridge instances are complete FlatMaps (they have Apply's 
     expect(toArray(flatMapList.ap(fs, fromArray([1, 2])))).toEqual([2, 3, 10, 20]);
   });
 
+  it("Either", () => {
+    const F = flatMapEither<string>();
+    const inc = Right<string, (n: number) => number>((n) => n + 1);
+    const failed = Left<string, (n: number) => number>("f");
+    expect(F.ap(inc, Right<string, number>(2))).toEqual({ right: 3 });
+    expect(F.ap(failed, Left<string, number>("a"))).toEqual({ left: "f" });
+    expect(F.ap(inc, Left<string, number>("a"))).toEqual({ left: "a" });
+  });
+
+  it("Validated: stops at the first error, as its flatMap does", () => {
+    const F = flatMapValidated<string>();
+    const inc = Valid<(n: number) => number, string>((n) => n + 1);
+    const failed = Invalid<string, (n: number) => number>("f");
+    expect(F.ap(inc, Valid<number, string>(2))).toEqual({ value: 3 });
+    expect(F.ap(failed, Invalid<string, number>("a"))).toEqual({ error: "f" });
+    expect(F.ap(inc, Invalid<string, number>("a"))).toEqual({ error: "a" });
+  });
+
   it("IO", async () => {
     expect(
       await unsafeRunIO(
@@ -220,5 +247,15 @@ describe("the FlatMap bridge instances are complete FlatMaps (they have Apply's 
         )
       )
     ).toBe(42);
+  });
+});
+
+describe("the Array instances pass a callback only the arguments the typeclass names", () => {
+  const count = (...args: unknown[]) => args.length;
+  it("map, flatMap, ap and foldLeft", () => {
+    expect(arrayFunctor.map(["1", "2", "3"], parseInt as (s: string) => number)).toEqual([1, 2, 3]);
+    expect(arrayMonad.flatMap([0], (...args: unknown[]) => [args.length])).toEqual([1]);
+    expect(arrayMonad.ap([count], [0])).toEqual([1]);
+    expect(arrayFoldable.foldLeft([0], 0, count)).toBe(2);
   });
 });
