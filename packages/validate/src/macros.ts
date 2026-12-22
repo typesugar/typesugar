@@ -892,6 +892,71 @@ function predCheck(
   return [f.createIfStatement(not(f, p), f.createBlock([errorPush(f, pathExpr, message)], true))];
 }
 
+/** A property whose value tells the members of a union apart. */
+interface UnionTag {
+  readonly name: string;
+  readonly members: readonly { type: ts.Type; values: readonly ts.Expression[] }[];
+}
+
+/** The first property that is required in every member, with literal values no two members share. */
+function findTag(g: Gen, members: readonly ts.Type[]): UnionTag | undefined {
+  if (members.length < 2 || g.tooDeep) return undefined;
+  for (const member of members) {
+    const kind = classify(g, member);
+    if (kind.k !== "object") return undefined;
+  }
+  for (const { name } of checkableProperties(g, members[0])) {
+    const seen = new Set<string>();
+    const tagged = members.map((type) => {
+      const prop = checkableProperties(g, type).find((p) => p.name === name);
+      const values = prop && literalValues(g, prop);
+      const keys = values?.map(literalKey);
+      if (!values || keys?.some((k) => seen.has(k))) return undefined;
+      keys?.forEach((k) => seen.add(k));
+      return { type, values };
+    });
+    if (tagged.every((t) => t !== undefined)) return { name, members: tagged };
+  }
+  return undefined;
+}
+
+/** The values of a required property whose type is a literal or a union of literals. */
+function literalValues(g: Gen, prop: ts.Symbol): ts.Expression[] | undefined {
+  if (prop.flags & ts.SymbolFlags.Optional) return undefined;
+  // Without strictNullChecks the property also accepts values its type doesn't show.
+  if (declaredNullish(g, propTypeNode(prop)).length > 0) return undefined;
+  const kind = classify(g, g.ctx.typeChecker.getTypeOfSymbolAtLocation(prop, g.callExpr));
+  const kinds = kind.k === "union" ? kind.members.map((m) => classify(g, m)) : [kind];
+  const values = kinds.map((k) => (k.k === "eq" ? k.value : undefined));
+  return values.every((v) => v !== undefined) ? values : undefined;
+}
+
+/** Equal for two literals exactly when their values are. */
+function literalKey(value: ts.Expression): string {
+  if (ts.isPrefixUnaryExpression(value)) return `-${literalKey(value.operand)}`;
+  return `${value.kind}:${ts.isLiteralExpression(value) ? value.text : ""}`;
+}
+
+/** The checks of the member that the tag selects, or one error for the whole union. */
+function taggedChecks(
+  g: Gen,
+  type: ts.Type,
+  tag: UnionTag,
+  x: ts.Expression,
+  pathExpr: ts.Expression,
+  label: string
+): ts.Statement[] {
+  const f = g.ctx.factory;
+  const noMatch = () =>
+    f.createBlock([errorPush(f, pathExpr, `expected ${typeStr(g, type)}`)], true);
+  const select = tag.members.reduceRight<ts.Statement>((otherwise, member) => {
+    const matches = member.values.map((v) => strictEq(f, memberAccess(g, x, tag.name), v));
+    const details = checks(g, member.type, x, pathExpr, label);
+    return f.createIfStatement(or(f, matches), f.createBlock(details, true), otherwise);
+  }, noMatch());
+  return [f.createIfStatement(not(f, isObjectExpr(f, x)), noMatch(), select)];
+}
+
 function checks(
   g: Gen,
   type: ts.Type,
@@ -902,31 +967,24 @@ function checks(
   const f = g.ctx.factory;
   const kind = classify(g, type);
 
-  // `T | undefined` / `T | null` with a single structural `T`: report T's
-  // detailed errors when the value is present.
+  // `T | undefined` / `T | null` with a single structural `T`, or a union told
+  // apart by a tag: report the detailed errors of the member that applies.
   if (kind.k === "union") {
     const nullish = kind.members.filter(
       (m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null)
     );
     const rest = kind.members.filter((m) => !nullish.includes(m));
-    if (rest.length === 1 && nullish.length > 0) {
-      const inner = classify(g, rest[0]);
-      if (isStructural(inner)) {
-        return [
-          f.createIfStatement(
-            not(
-              f,
-              or(
-                f,
-                nullish.map((n) => pred(g, n, x, label))
-              )
-            ),
-            f.createBlock(checks(g, rest[0], x, pathExpr, label), true)
-          ),
-        ];
-      }
+    let details: ts.Statement[] | undefined;
+    if (rest.length === 1 && isStructural(classify(g, rest[0]))) {
+      details = checks(g, rest[0], x, pathExpr, label);
+    } else {
+      const tag = findTag(g, rest);
+      if (tag) details = taggedChecks(g, type, tag, x, pathExpr, label);
     }
-    return predCheck(g, type, x, pathExpr, label);
+    if (!details) return predCheck(g, type, x, pathExpr, label);
+    if (nullish.length === 0) return details;
+    const absent = nullish.map((n) => pred(g, n, x, label));
+    return [f.createIfStatement(not(f, or(f, absent)), f.createBlock(details, true))];
   }
 
   if (!isStructural(kind) || g.tooDeep || g.depth > MAX_DEPTH) {

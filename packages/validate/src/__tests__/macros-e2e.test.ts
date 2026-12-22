@@ -219,6 +219,17 @@ const cases = {
     interface Nested { [k: \`n\${string}\`]: Nested | \`x\${string}\` }
     export const recursive = is<Nested>();
   `,
+  taggedUnion: `
+    type Event = { kind: "paid"; amount: { cents: number } } | { kind: "sent" | "read"; to: string };
+    export const event = validate<{ event: Event }>();
+    export const nullable = validate<{ event: Event | null; last?: Event }>();
+    export const flag = validate<{ ok: true; value: number } | { ok: false; error: string }>();
+    export const overlap = validate<{ k: "a" | "b"; n: number } | { k: "b"; s: string }>();
+    export const optionalTag = validate<{ k?: "a"; n: number } | { k: "b"; s: string }>();
+    export const mixed = validate<{ k: "a"; n: number } | string>();
+    const enum Num { One = 1 }
+    export const sameValue = validate<{ k: Num.One; n: number } | { k: 1; s: string }>();
+  `,
   endless: `
     interface Grow<T> { a?: Grow<T[]>; b?: Grow<[T]> }
     export const g = is<Grow<string>>();
@@ -431,6 +442,44 @@ describe("validate<T>() errors", () => {
   });
 });
 
+describe("errors in a union", () => {
+  const m = build("taggedUnion");
+  const first = (v: any) => v.error && [v.error.head.path, v.error.head.message, v.error.tail];
+
+  it("come from the member the tag selects", () => {
+    expect(first(m.event({ event: { kind: "paid", amount: { cents: "1" } } }))).toEqual([
+      "$.event.amount.cents",
+      "expected number",
+      null,
+    ]);
+    expect(first(m.event({ event: { kind: "read" } }))?.[0]).toBe("$.event.to");
+    expect(isInvalid(m.event({ event: { kind: "sent", to: "a" } }))).toBe(false);
+    expect(first(m.flag({ ok: false, error: 1 }))?.[0]).toBe("$.error");
+  });
+
+  it("also when the union allows null or the key is optional", () => {
+    expect(isInvalid(m.nullable({ event: null }))).toBe(false);
+    expect(first(m.nullable({ event: { kind: "sent" } }))?.[0]).toBe("$.event.to");
+    expect(first(m.nullable({ event: null, last: { kind: "sent" } }))?.[0]).toBe("$.last.to");
+  });
+
+  it("name the whole union when no tag selects one member", () => {
+    for (const event of [{ kind: "other" }, {}, null, 5, []]) {
+      expect(first(m.event({ event }))).toEqual(["$.event", "expected Event", null]);
+    }
+    expect(first(m.optionalTag({ n: "a" }))?.[0]).toBe("$");
+    expect(first(m.mixed({ k: "a" }))?.[0]).toBe("$");
+    expect(isInvalid(m.mixed("a"))).toBe(false);
+    // Both members can have the tag, so either may match.
+    for (const v of [
+      { k: "b", n: 1 },
+      { k: "b", s: "a" },
+    ])
+      expect(isInvalid(m.overlap(v))).toBe(false);
+    expect(isInvalid(m.sameValue({ k: 1, s: "a" }))).toBe(false);
+  });
+});
+
 describe("immediate form: a value argument checks it on the spot", () => {
   it("returns a boolean / the value / a Validated, evaluating the argument once", () => {
     const m = build("immediate");
@@ -467,6 +516,7 @@ describe("generated code", () => {
       "immediate",
       "shadowedGlobals",
       "repeated",
+      "taggedUnion",
     ] as const;
     expect(typecheckOutput(Object.fromEntries(names.map((n) => [n, expand(n).code])))).toEqual([]);
   });
