@@ -865,6 +865,44 @@ function isRecord(g: Gen, type: ts.Type): boolean {
 }
 
 /**
+ * Whether every property of `type` is optional. TypeScript accepts a value for
+ * such a type only if it has a property in common or none at all.
+ */
+function isWeak(g: Gen, type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.every((t) => isWeak(g, t));
+  const all = g.ctx.typeChecker.getPropertiesOfType(type);
+  return (
+    all.length > 0 &&
+    all.every((p) => p.flags & ts.SymbolFlags.Optional) &&
+    // A symbol key can't be looked for by name.
+    checkableProperties(g, type).length === all.length &&
+    g.ctx.typeChecker.getIndexInfosOfType(type).length === 0
+  );
+}
+
+/** `!Array.isArray(x) || ["a", "b"].some((k) => k in x)` */
+function notUnrelatedArray(g: Gen, type: ts.Type, x: ts.Expression): ts.Expression {
+  const f = g.ctx.factory;
+  const k = f.createUniqueName("k");
+  const names = checkableProperties(g, type).map((p) => f.createStringLiteral(p.name));
+  const shares = f.createCallExpression(
+    f.createPropertyAccessExpression(f.createArrayLiteralExpression(names), "some"),
+    undefined,
+    [
+      f.createArrowFunction(
+        undefined,
+        undefined,
+        [f.createParameterDeclaration(undefined, undefined, k)],
+        undefined,
+        f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+        f.createBinaryExpression(k, ts.SyntaxKind.InKeyword, asArray(f, x))
+      ),
+    ]
+  );
+  return or(f, [not(f, isArrayExpr(g, x)), shares]);
+}
+
+/**
  * The test for the container itself: a function for a callable type, a
  * non-null object otherwise. A record must be a plain object or a class
  * instance: arrays, `Map`s and dates have no string index signature, but
@@ -878,6 +916,7 @@ function containerExpr(
 ): ts.Expression {
   const f = g.ctx.factory;
   if (kind.callable) return typeofIs(f, x, "function");
+  if (isWeak(g, type)) return and(f, [isObjectExpr(f, x), notUnrelatedArray(g, type, x)]);
   if (!isRecord(g, type)) return isObjectExpr(f, x);
   const toString = ["prototype", "toString", "call"].reduce(
     (on, name) => f.createPropertyAccessExpression(on, name),
@@ -1149,6 +1188,71 @@ function predCheck(
   return [f.createIfStatement(not(f, p), f.createBlock([errorPush(f, pathExpr, message)], true))];
 }
 
+/** A property whose value tells the members of a union apart. */
+interface UnionTag {
+  readonly name: string;
+  readonly members: readonly { type: ts.Type; values: readonly ts.Expression[] }[];
+}
+
+/** The first property that is required in every member, with literal values no two members share. */
+function findTag(g: Gen, members: readonly ts.Type[]): UnionTag | undefined {
+  if (members.length < 2 || g.tooDeep) return undefined;
+  for (const member of members) {
+    const kind = classify(g, member);
+    if (kind.k !== "object" || kind.callable) return undefined;
+  }
+  for (const { name } of checkableProperties(g, members[0])) {
+    const seen = new Set<string>();
+    const tagged = members.map((type) => {
+      const prop = checkableProperties(g, type).find((p) => p.name === name);
+      const values = prop && literalValues(g, prop);
+      const keys = values?.map(literalKey);
+      if (!values || keys?.some((k) => seen.has(k))) return undefined;
+      keys?.forEach((k) => seen.add(k));
+      return { type, values };
+    });
+    if (tagged.every((t) => t !== undefined)) return { name, members: tagged };
+  }
+  return undefined;
+}
+
+/** The values of a required property whose type is a literal or a union of literals. */
+function literalValues(g: Gen, prop: ts.Symbol): ts.Expression[] | undefined {
+  if (prop.flags & ts.SymbolFlags.Optional) return undefined;
+  // Without strictNullChecks the property also accepts values its type doesn't show.
+  if (declaredNullish(g, propTypeNode(prop)).length > 0) return undefined;
+  const kind = classify(g, g.ctx.typeChecker.getTypeOfSymbolAtLocation(prop, g.callExpr));
+  const kinds = kind.k === "union" ? kind.members.map((m) => classify(g, m)) : [kind];
+  const values = kinds.map((k) => (k.k === "eq" ? k.value : undefined));
+  return values.every((v) => v !== undefined) ? values : undefined;
+}
+
+/** Equal for two literals exactly when their values are. */
+function literalKey(value: ts.Expression): string {
+  if (ts.isPrefixUnaryExpression(value)) return `-${literalKey(value.operand)}`;
+  return `${value.kind}:${ts.isLiteralExpression(value) ? value.text : ""}`;
+}
+
+/** The checks of the member that the tag selects, or one error for the whole union. */
+function taggedChecks(
+  g: Gen,
+  type: ts.Type,
+  tag: UnionTag,
+  x: ts.Expression,
+  pathExpr: ts.Expression,
+  label: string
+): ts.Statement[] {
+  const f = g.ctx.factory;
+  const noMatch = () =>
+    f.createBlock([errorPush(f, pathExpr, `expected ${typeStr(g, type)}`)], true);
+  const select = tag.members.reduceRight<ts.Statement>((otherwise, member) => {
+    const matches = member.values.map((v) => strictEq(f, memberAccess(g, x, tag.name), v));
+    const details = checks(g, member.type, x, pathExpr, label);
+    return f.createIfStatement(or(f, matches), f.createBlock(details, true), otherwise);
+  }, noMatch());
+  return [f.createIfStatement(not(f, isObjectExpr(f, x)), noMatch(), select)];
+}
+
 function checks(
   g: Gen,
   type: ts.Type,
@@ -1160,8 +1264,8 @@ function checks(
   const f = g.ctx.factory;
   const kind = classify(g, type, optional);
 
-  // `T | undefined` / `T | null` with a single structural `T`: report T's
-  // detailed errors when the value is present.
+  // `T | undefined` / `T | null` with a single structural `T`, or a union told
+  // apart by a tag: report the detailed errors of the member that applies.
   if (kind.k === "union") {
     const nullish = kind.members.filter(
       (m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null)
@@ -1170,24 +1274,17 @@ function checks(
     if (rest.length === 1 && nullish.length === 0) {
       return checks(g, rest[0], x, pathExpr, label);
     }
-    if (rest.length === 1 && nullish.length > 0) {
-      const inner = classify(g, rest[0]);
-      if (isStructural(inner)) {
-        return [
-          f.createIfStatement(
-            not(
-              f,
-              or(
-                f,
-                nullish.map((n) => pred(g, n, x, label))
-              )
-            ),
-            f.createBlock(checks(g, rest[0], x, pathExpr, label), true)
-          ),
-        ];
-      }
+    let details: ts.Statement[] | undefined;
+    if (rest.length === 1 && isStructural(classify(g, rest[0]))) {
+      details = checks(g, rest[0], x, pathExpr, label);
+    } else {
+      const tag = findTag(g, rest);
+      if (tag) details = taggedChecks(g, type, tag, x, pathExpr, label);
     }
-    return predCheck(g, type, x, pathExpr, label, optional);
+    if (!details) return predCheck(g, type, x, pathExpr, label, optional);
+    if (nullish.length === 0) return details;
+    const absent = nullish.map((n) => pred(g, n, x, label));
+    return [f.createIfStatement(not(f, or(f, absent)), f.createBlock(details, true))];
   }
 
   if (!isStructural(kind) || kind.k === "collection" || g.tooDeep || g.depth > MAX_DEPTH) {

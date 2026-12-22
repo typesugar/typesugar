@@ -9,3 +9,4 @@ Fixes to `is`, `assert` and `validate`:
 - The generated code works in a file that has its own `Date`, `Array`, `Error` or `Record`, and `is<Date>()` accepts real dates in a program that adds members to `Date`.
 - Error paths point inside recursive types, for example `$.children[0].value`.
 - A recursive type, or a larger type used in several places, is generated once. Output size no longer doubles with each level of nesting.
+- Errors in a tagged union come from the member the tag selects. A wrong `amount` in `{ kind: "paid"; amount: Money } | { kind: "sent"; to: string }` was reported as "expected Event" for the whole value.
