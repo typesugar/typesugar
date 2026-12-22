@@ -409,7 +409,13 @@ function wordsIn(text: string, word: string): number[] {
   return found;
 }
 
-const WORDS = /([\p{ID_Continue}$]+)/u;
+const WORDS = /(\p{ID_Continue}+)/u;
+/** As `wordsIn`, but `$` ends a word, as in a template's `Vec${x}`. For a word without `$`. */
+const textsIn = (text: string, word: string): number[] =>
+  [...text.matchAll(new RegExp(`(?<!\\p{ID_Continue})${word}(?!\\p{ID_Continue})`, "gu"))].map(
+    (match) => match.index
+  );
+
 const WORD = /^[\p{ID_Continue}$]+$/u;
 const WORD_BEFORE = /[\p{ID_Continue}$]*$/u;
 const WORD_AFTER = /^[\p{ID_Continue}$]*/u;
@@ -701,7 +707,23 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     }
     if (found.size === 0 || found.size < places.size) return undefined;
     if (hasUnknownUse(inExpanded, inSource)) return undefined;
-    return !inGenerated || isRenamedByExpansion(inExpanded, inSource) ? inSource : undefined;
+    return !inGenerated || tryRename(inExpanded, inSource) ? inSource : undefined;
+  }
+
+  // An editor asks whether a name can be renamed, and then for the places.
+  let lastTrial: { program: WeakRef<ts.Program>; places: string; isRenamed: boolean } | undefined;
+  function tryRename(
+    inExpanded: readonly ts.RenameLocation[],
+    inSource: readonly ts.RenameLocation[]
+  ): boolean {
+    const program = expanded.getProgram();
+    if (!program) return false;
+    const places = JSON.stringify([inExpanded.map(renamePlace), inSource.map(renamePlace)]);
+    if (lastTrial?.places !== places || lastTrial.program.deref() !== program) {
+      const isRenamed = isRenamedByExpansion(program, inExpanded, inSource);
+      lastTrial = { program: new WeakRef(program), places, isRenamed };
+    }
+    return lastTrial.isRenamed;
   }
 
   /**
@@ -714,25 +736,30 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
    * have none.
    */
   function isRenamedByExpansion(
+    program: ts.Program,
     inExpanded: readonly ts.RenameLocation[],
     inSource: readonly ts.RenameLocation[]
   ): boolean {
-    const program = expanded.getProgram();
     const name = sourceText(inSource[0].fileName, inSource[0].textSpan);
-    if (
-      !program ||
-      !inSource.some(isTypeDeclaration) ||
-      inSource.some((at) => sourceText(at.fileName, at.textSpan) !== name)
-    ) {
-      return false;
-    }
+    // By its path: TypeScript also calls a file external when a link in
+    // `node_modules` leads to it, as to another package of the workspace.
     const files = program
       .getSourceFiles()
       .filter(
         (file) =>
-          !program.isSourceFileDefaultLibrary(file) &&
-          !program.isSourceFileFromExternalLibrary(file)
+          !program.isSourceFileDefaultLibrary(file) && !file.fileName.includes("/node_modules/")
       );
+    const fileNames = new Set(files.map((file) => file.fileName));
+    if (
+      // `$` ends a word below.
+      name.includes("$") ||
+      !inSource.some(isTypeDeclaration) ||
+      // Without affixes, TypeScript can also rename an alias of the type.
+      inSource.some((at) => sourceText(at.fileName, at.textSpan) !== name) ||
+      [...inExpanded, ...inSource].some((at) => !fileNames.has(at.fileName))
+    ) {
+      return false;
+    }
     if (files.some(({ fileName }) => hasUnknownUseIn(fileName, name, inSource))) return false;
 
     const sources = files.map((file) => expandedResult(file.fileName)?.original ?? file.text);
@@ -745,13 +772,18 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       withNewName(sources[i], placesIn(fileName, inSource), newName),
     ]);
     const expand = ctx.expandWith(new Map(renamed.filter(([, text], i) => text !== sources[i])));
-    // As in `shape._tag === "Circle"`, which wouldn't follow a generated string.
-    const isQuoted = files.some((file, i) => {
+    // Anything else in the source with this name may be compared with a
+    // generated string, and wouldn't follow it: `shape._tag === "Circle"`,
+    // `/^Circle/`, `{ Circle: 1 }[shape._tag]`.
+    const hasOtherUse = files.some((file, i) => {
       const result = expandedResult(file.fileName);
       const source = result ? sourceFileOf(tsModule, file.fileName, result) : file;
-      return wordsIn(sources[i], name).some((start) => isInString(source, start));
+      const starts = new Set(placesIn(file.fileName, inSource).map((at) => at.textSpan.start));
+      return textsIn(sources[i], name).some(
+        (start) => !starts.has(start) && isInCode(source, start)
+      );
     });
-    const isUsed = (word: string) => sources.some((text) => wordsIn(text, word).length > 0);
+    const isUsed = (word: string) => sources.some((text) => textsIn(text, word).length > 0);
     const mentions = (text: string) => text.toLowerCase().includes(name.toLowerCase());
     return files
       .filter(
@@ -762,11 +794,11 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
         const starts = new Set(places.map((at) => at.textSpan.start));
         // Macros also write the name in tags and strings, where TypeScript
         // doesn't rename. `hasUnknownUseIn` found no such tag in the source.
-        const inText = wordsIn(file.text, name)
+        const inText = textsIn(file.text, name)
           .filter(
             (start) =>
               !starts.has(start) &&
-              (isInMacroTag(file, start) || (!isQuoted && isInString(file, start)))
+              (isInMacroTag(file, start) || (!hasOtherUse && isInString(file, start)))
           )
           .map((start) => ({
             fileName: file.fileName,
@@ -898,6 +930,13 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
         (tsModule.isBindingElement(parent) && parent.propertyName === node) ||
         tsModule.isElementAccessExpression(parent))
     );
+  }
+
+  /** Is this outside comments? True if in doubt. */
+  function isInCode(file: ts.SourceFile, start: number): boolean {
+    const node = nodesAround(file, start, start + 1).at(-1);
+    // A comment is before the next token, or at the end of the file.
+    return node !== undefined && node.getStart(file) <= start;
   }
 
   function isInString(file: ts.SourceFile, start: number): boolean {

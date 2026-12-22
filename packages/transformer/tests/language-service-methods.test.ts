@@ -7,6 +7,7 @@
 import { afterEach, beforeAll, describe, it, expect } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
+import { isComptimeEvaluationEnabled, setComptimeEvaluationEnabled } from "@typesugar/macros";
 import init from "../src/language-service.js";
 import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
@@ -61,6 +62,13 @@ function sources(main = SOURCE): Map<string, string> {
   ]);
 }
 
+/** Where a package that is linked into `node_modules` is. */
+const LINKED = path.join(DIR, "linked");
+const realPath = (file: string) => file.replace(path.join(DIR, "node_modules", "@ws"), LINKED);
+/** The files a project names; it reaches those of a linked package by its imports. */
+const rootsOf = (files: Map<string, string>) =>
+  [...files.keys()].filter((file) => !file.startsWith(LINKED));
+
 function createHost(files: Map<string, string>): ts.LanguageServiceHost {
   return {
     getCompilationSettings: () => ({
@@ -72,7 +80,7 @@ function createHost(files: Map<string, string>): ts.LanguageServiceHost {
       skipLibCheck: true,
       types: [],
     }),
-    getScriptFileNames: () => [...files.keys()],
+    getScriptFileNames: () => rootsOf(files),
     getScriptVersion: (f) => files.get(f) ?? "1",
     getScriptSnapshot: (f) => {
       const text = files.get(f) ?? ts.sys.readFile(f);
@@ -80,8 +88,9 @@ function createHost(files: Map<string, string>): ts.LanguageServiceHost {
     },
     getCurrentDirectory: () => DIR,
     getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
-    fileExists: (f) => files.has(f) || ts.sys.fileExists(f),
-    readFile: (f) => files.get(f) ?? ts.sys.readFile(f),
+    fileExists: (f) => files.has(realPath(f)) || ts.sys.fileExists(f),
+    readFile: (f) => files.get(realPath(f)) ?? ts.sys.readFile(f),
+    realpath: realPath,
   };
 }
 
@@ -122,7 +131,7 @@ function createPlugin(
     project: {
       getProjectName: () => projectName,
       getCompilerOptions: () => host.getCompilationSettings(),
-      getFileNames: () => [...files.keys()],
+      getFileNames: () => rootsOf(files),
       getCurrentDirectory: () => DIR,
       // No `vi.fn()`: Vitest keeps each mock and its `this`, and so the whole project.
       projectService: { logger: { info() {}, msg() {} } },
@@ -323,6 +332,7 @@ describe("every LanguageService method", () => {
     it.each(methods.filter((name) => !REPLACED.includes(name)))("%s", (name) => {
       const count = parameterCount(methodsOf(plain)[name]);
       const args = [firstArgument[name] ?? PIPE, 1, 2, 3, 4, 5, 6, 7].slice(0, count);
+      if (name === "getCodeFixesAtPosition") args[3] = [6133];
       try {
         methodsOf(plugin.proxy)[name](...args);
       } catch {
@@ -1096,6 +1106,13 @@ export interface §Vec { x: number; y: number }
 export const zero: §Vec = { x: 0, y: 0 };
 `;
 
+/** Variants of an `@adt`, whose generated code has an `isCircle`. */
+const UNION = `export interface §Circle { radius: number }
+export interface Square { side: number }
+/** @adt */
+export type Shape = §Circle | Square;
+`;
+
 /** The turn between two requests, in which a service's programs can be freed. */
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -1255,14 +1272,74 @@ export const eqVec: Eq<§Vec> = { equals: () => true, notEquals: () => false };
       { use: `export const isVec = (text: string) => text.startsWith("Vec");\n` },
     ],
     [
+      "in a generated string, and in another file's comment",
+      true,
+      DESCRIBED,
+      { use: `// Not a Vec.\nexport const n = 1;\n` },
+    ],
+    [
+      "in a generated string, and in a regular expression",
+      false,
+      DESCRIBED,
+      { use: `export const isVec = (text: string) => /^Vec \\{/.test(text);\n` },
+    ],
+    [
+      "in a generated string, and in a property",
+      false,
+      DESCRIBED,
+      { use: `export const kinds: Record<string, number> = { Vec: 1 };\n` },
+    ],
+    [
+      "in a generated string, and in an enum's member",
+      false,
+      DESCRIBED,
+      { use: `export enum Kind { Vec }\n` },
+    ],
+    [
+      "in a generated string, and before a substitution",
+      false,
+      DESCRIBED,
+      {
+        use: `export const isVec = (text: string, end: string) => text.startsWith(\`Vec\${end}\`);\n`,
+      },
+    ],
+    [
+      // Without affixes, TypeScript's own rename also changes `Pair`.
+      "exported again by its name and by another",
+      false,
+      TAGGED,
+      {
+        barrel: `export { flip, type §Vec, type §Vec as Pair } from "./main";\nexport * as all from "./main";\n`,
+        use: `import { all, type Pair, type §Vec } from "./barrel";
+import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Line { from: Pair; to: §Vec; mid: all.§Vec; end: import("./main").§Vec }
+`,
+      },
+    ],
+    [
+      "beside a type with the first new name that is tried",
+      true,
+      `${TAGGED}/** @derive(Eq) */
+export interface Vec_ { z: number }
+`,
+    ],
+    [
+      "in a string that a macro in another file writes",
+      false,
+      TAGGED,
+      {
+        use: `import { typeInfo } from "@typesugar/macros";
+import type { flip } from "./main";
+export const info = typeInfo<ReturnType<typeof flip>>();
+`,
+        other: `import { info } from "./use";\nexport const isVec = info.name === "Vec";\n`,
+      },
+    ],
+    [
       "as part of a generated name",
       false,
-      `interface §Circle { radius: number }
-interface Square { side: number }
-/** @adt */
-export type Shape = §Circle | Square;
-export const size = (shape: Shape) => (isCircle(shape) ? shape.radius : shape.side);
-`,
+      `${UNION}export const size = (shape: Shape) => (isCircle(shape) ? shape.radius : shape.side);\n`,
     ],
   ])("%s: %s", async (_, isRenamed, main, others = {}) => {
     const marked = Object.entries({ main, ...others }).map(
@@ -1288,6 +1365,48 @@ export const size = (shape: Shape) => (isCircle(shape) ? shape.radius : shape.si
       expect(found?.sort(), use).toEqual(isRenamed ? [...uses].sort() : undefined);
       expect(proxy.getRenameInfo(file, position, {}).canRename, use).toBe(isRenamed);
     }
+  });
+});
+
+describe("a rename of a type that generated code names", () => {
+  const unmarked = (text: string) => text.replaceAll("§", "");
+
+  it.each<[string, string, number | undefined]>([
+    ["renames it", "", 4],
+    [
+      "is refused where that package uses a generated name",
+      "export const isRound = (shape: Shape) => isCircle(shape);\n",
+      undefined,
+    ],
+  ])("in a package linked into node_modules %s", (_, rest, count) => {
+    const main = `import type { Circle } from "@ws/shapes";\nexport const c: Circle = { radius: 1 };\n`;
+    const files = sources(main);
+    const shapes = path.join(LINKED, "shapes", "index.ts");
+    files.set(shapes, unmarked(UNION) + rest);
+    files.set(
+      path.join(LINKED, "shapes", "package.json"),
+      '{"name":"@ws/shapes","types":"index.ts"}'
+    );
+    const { proxy, languageService } = createPlugin(files);
+    const program = languageService.getProgram()!;
+    const file = program.getSourceFile(shapes)!;
+    expect(program.isSourceFileFromExternalLibrary(file)).toBe(true);
+    expect(file.text).toContain("function isCircle");
+    const position = main.indexOf("Circle }");
+    expect(proxy.findRenameLocations(MAIN, position, false, false, {})?.length).toBe(count);
+  });
+
+  it("runs no comptime code when another project may", () => {
+    const main = `import { comptime } from "typesugar";
+${unmarked(ALIASED)}export const answer = comptime(() => 6 * 7);
+`;
+    const { proxy, languageService } = createPlugin(sources(main));
+    expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).toContain("comptime(");
+    setComptimeEvaluationEnabled(true);
+    const position = main.indexOf("Vec =");
+    expect(proxy.findRenameLocations(MAIN, position, false, false, {})).toHaveLength(2);
+    expect(isComptimeEvaluationEnabled()).toBe(false);
+    setComptimeEvaluationEnabled(true);
   });
 });
 
