@@ -11,7 +11,7 @@
  *   (`keptWriteTarget`).
  *
  * Which accessor a name means is decided by the declaration the receiver's
- * type resolves to (`getTypeRewriteForType`), never by its name.
+ * type resolves to (`getMemberRewrites`), never by its name.
  */
 
 import * as ts from "typescript";
@@ -23,7 +23,7 @@ import {
   eraseTo,
   erasedValueOf,
   exponentBase,
-  getTypeRewriteForType,
+  getMemberRewrites,
   isErased,
   parenthesizedErasure,
   preserveSourceMap,
@@ -91,7 +91,7 @@ function decide(
     if (node.questionDotToken) type = checker.getNonNullableType(type);
     else if (node.flags & ts.NodeFlags.OptionalChain) type = withoutShortCircuit(checker, type);
     if (!ctx.isTypeReliable(type)) return undefined;
-    const found = erasureOfType(ctx, type, name, 0);
+    const found = erasureOfType(ctx, type, name);
     if (!found) return undefined;
     // A custom accessor doesn't read its receiver, so a chain can't go on
     // from it: `a?.zero.k`.
@@ -118,34 +118,25 @@ function decide(
   }
 }
 
-/** The erasure of `.name` on a value of `type`; for a union, one every member agrees on. */
+/** The erasure of `.name` on a value of `type`. */
 function erasureOfType(
   ctx: MacroContextImpl,
   type: ts.Type,
-  name: string,
-  depth: number
+  name: string
 ): AccessorErasure | undefined {
-  const resolved = getTypeRewriteForType(ctx.program, type);
-  if (resolved) {
-    const { entry } = resolved;
-    const accessor = entry.accessors?.get(name);
-    if (!accessor) return undefined;
+  const entries = getMemberRewrites(
+    ctx.program,
+    type,
+    name,
     // Transparent scope: not inside the type's own module.
-    if (entry.transparent && isInDefiningModule(ctx, entry)) return undefined;
-    return { entry, accessor };
-  }
-  if (depth > 8) return undefined;
-  if (type.isUnion()) {
-    const all = type.types.map((t) => erasureOfType(ctx, t, name, depth + 1));
-    return all.every((e) => e?.accessor.kind === "identity") ? all[0] : undefined;
-  }
-  if (type.flags & ts.TypeFlags.Instantiable) {
-    const constraint = ctx.typeChecker.getBaseConstraintOfType(type);
-    return constraint && constraint !== type
-      ? erasureOfType(ctx, constraint, name, depth + 1)
-      : undefined;
-  }
-  return undefined;
+    (entry) =>
+      entry.accessors?.has(name) === true && !(entry.transparent && isInDefiningModule(ctx, entry))
+  );
+  // Several identity accessors all read the value itself.
+  const erasures = entries.map((entry) => ({ entry, accessor: entry.accessors!.get(name)! }));
+  return erasures.length === 1 || erasures.every((e) => e.accessor.kind === "identity")
+    ? erasures[0]
+    : undefined;
 }
 
 /** `x`, `a.b`, `a[b]`, casts aside: something the source can assign to. */

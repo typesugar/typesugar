@@ -50,6 +50,7 @@ import {
   isSyntheticNode,
   preserveSourceMap,
   getProgramTypeRewrites,
+  getMemberRewrites,
   getTypeRewriteForType,
   getModuleExportSymbols,
   type TypeRewriteEntry,
@@ -1856,21 +1857,32 @@ export function tryRewriteOpaqueMethodCall(
   }
   if (!ctx.isTypeReliable(receiverType)) return undefined;
 
-  // Matched by the receiver type's declaration, not its name (see
-  // resolveTypeRewriteEntry): an unrelated `class Option` is never rewritten.
-  const resolvedEntry = resolveTypeRewriteEntry(ctx, receiverType);
-  if (!resolvedEntry) return undefined;
-  const { entry, typeName } = resolvedEntry;
-
-  if (entry.transparent && isInDefiningModule(ctx, entry)) {
-    return undefined;
-  }
-
-  const methods = entry.methods;
-  if (!methods) return undefined;
-
-  const standaloneFnName = methods.get(methodName);
-  if (!standaloneFnName) return undefined;
+  // Matched by the declarations the receiver's type resolves to, not by name:
+  // an unrelated `class Option` is never rewritten.
+  const entries = getMemberRewrites(
+    ctx.program,
+    receiverType,
+    methodName,
+    (e) => e.methods?.has(methodName) === true && !(e.transparent && isInDefiningModule(ctx, e))
+  );
+  // Two companion functions: neither is right for the other type's method.
+  if (entries.length !== 1) return undefined;
+  const [entry] = entries;
+  const typeName = entry.typeName;
+  const standaloneFnName = entry.methods!.get(methodName)!;
+  // A branded or constrained type or a union, not the erased type itself.
+  const isDerived = getTypeRewriteForType(ctx.program, receiverType) === undefined;
+  // The companion function takes no `undefined` for a short circuit.
+  if (isDerived && node.flags & ts.NodeFlags.OptionalChain) return undefined;
+  const written = (receiver: ts.Expression, args: readonly ts.Expression[]): ts.Expression => {
+    const callee = node.expression as ts.PropertyAccessExpression;
+    return ctx.factory.updateCallExpression(
+      node,
+      ctx.factory.updatePropertyAccessExpression(callee, receiver, callee.name),
+      visitTypeArguments(node, visit),
+      args
+    );
+  };
 
   const inlinePattern = entry.methodInlines?.get(methodName);
   if (inlinePattern) {
@@ -1889,15 +1901,8 @@ export function tryRewriteOpaqueMethodCall(
       methodName
     );
     if (result) {
-      const callee = node.expression;
-      const written = (): ts.Expression =>
-        ctx.factory.updateCallExpression(
-          node,
-          ctx.factory.updatePropertyAccessExpression(callee, visitedReceiver, callee.name),
-          visitTypeArguments(node, visit),
-          visitedArgs
-        );
-      return preserveSourceMap(eraseTo(ctx.factory, result, written, { isRead: true }), node);
+      const keep = () => written(visitedReceiver, visitedArgs);
+      return preserveSourceMap(eraseTo(ctx.factory, result, keep, { isRead: true }), node);
     }
   }
 
@@ -1918,6 +1923,16 @@ export function tryRewriteOpaqueMethodCall(
     methodName: resolvedFnName,
     forType: entry.typeName,
   };
+
+  if (isDerived) {
+    // TypeScript infers no type arguments for `toArray<A>(o: Option<A>)` from
+    // an `Option<number> | Option<string>`, so the checked text has the method.
+    const visitedReceiver = ts.visitNode(receiver, visit) as ts.Expression;
+    const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
+    const call = buildStandaloneExtensionCall(ctx.factory, ext, visitedReceiver, visitedArgs);
+    const keep = () => written(visitedReceiver, visitedArgs);
+    return preserveSourceMap(eraseTo(ctx.factory, call, keep, { isRead: true }), node);
+  }
 
   const rewritten = buildStandaloneExtensionCall(
     ctx.factory,

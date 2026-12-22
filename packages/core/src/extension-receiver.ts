@@ -137,6 +137,8 @@ function matchesErased(
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
   if (param.isUnion()) return param.types.some((t) => next(recv, t));
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
+  // A branded value (`Option<number> & Brand`) is a value of each member.
+  if (recv.isIntersection()) return recv.types.some((t) => next(t, param));
 
   if (checker.isArrayType(param)) {
     const recvIsArray = checker.isArrayType(recv);
