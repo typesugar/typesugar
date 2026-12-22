@@ -1,8 +1,10 @@
 /**
  * End-to-end tests for the `stateMachine` tagged-template macro: run the real
- * transformer over a source file, then execute the emitted code.
+ * transformer over a source file, then execute the emitted code. Every
+ * transform builds a program, so the cases share two: one source whose machines
+ * are all valid, and one whose machines are all at fault.
  */
-import { describe, it, expect } from "vitest";
+import { beforeAll, describe, it, expect } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
 import "../macros.js";
@@ -12,8 +14,15 @@ import { transformCode } from "../../../transformer/dist/pipeline.js";
 
 const FILE = path.resolve(__dirname, "../../__sm_macro_input.ts");
 
-function expand(src: string): { code: string; diagnostics: string[] } {
-  const r = transformCode(src, { fileName: FILE });
+const SM_DSL = `
+  @initial Idle
+  @terminal Done
+  Idle --start--> Running
+  Running --stop--> Done
+`;
+
+function transform(src: string): { code: string; diagnostics: string[] } {
+  const r = transformCode(src, { fileName: FILE, strictOutput: true });
   return {
     code: r.code,
     diagnostics: (r.diagnostics ?? []).map((d: any) => String(d.message ?? d.messageText)),
@@ -33,96 +42,145 @@ function run(code: string): Record<string, any> {
   return mod.exports;
 }
 
-describe("stateMachine macro (FMG-1)", () => {
-  it("emitted create() works at runtime", () => {
-    const { code } = expand(`import { stateMachine } from "@typesugar/graph";
-const sm = stateMachine\`
-  @initial Idle
-  @terminal Done
-  Idle --start--> Running
-  Running --stop--> Done
-\`;
-export const inst = sm.create();
-export const next = inst.transition("start");
-`);
-    expect(code).not.toContain("stateMachine`");
-    const out = run(code);
-    expect(out.inst.current).toBe("Idle");
-    expect(out.next.current).toBe("Running");
-  });
-});
+describe("stateMachine macro: valid machines", () => {
+  const names = Array.from({ length: 12 }, (_, i) => "S" + i);
+  const dense = names.flatMap((a) =>
+    names.filter((b) => b !== a).map((b) => `  ${a} --to${b}--> ${b}`)
+  );
+  let result: { code: string; diagnostics: string[] };
+  let out: Record<string, any>;
+  let elapsed: number;
 
-describe("stateMachine macro (FMG-5): interpolated identifiers", () => {
-  it("uses the identifier's VALUE, not its name", () => {
-    const { code } = expand(`import { stateMachine } from "@typesugar/graph";
+  beforeAll(() => {
+    const t0 = Date.now();
+    result = transform(`import { stateMachine } from "@typesugar/graph";
 const IDLE = "Idle";
-const sm = stateMachine\`
-  @initial \${IDLE}
-  @terminal Done
-  \${IDLE} --start--> Done
-\`;
-export const initial = sm.initial;
-export const states = sm.states;
-export const cur = sm.create().current;
-`);
-    expect(code).not.toContain('"IDLE"');
-    const out = run(code);
-    expect(out.initial).toBe("Idle");
-    expect(out.states).toEqual(["Idle", "Done"]);
-    expect(out.cur).toBe("Idle");
-  });
+const NAMES = { done: "Done" } as const;
 
-  it("still inlines string-literal interpolations at compile time", () => {
-    const { code } = expand(`import { stateMachine } from "@typesugar/graph";
-const sm = stateMachine\`
+export const plain = stateMachine\`${SM_DSL}\`;
+export const next = plain.create().transition("start");
+const nextState: "Idle" | "Running" | "Done" = next.current;
+export { nextState };
+
+export const literal = stateMachine\`
   @initial \${"Idle"}
   @terminal Done
   Idle --start--> Done
 \`;
-export const verified = sm.__verified;
-export const cur = sm.create().current;
-`);
-    const out = run(code);
-    expect(out.verified).toBe(true);
-    expect(out.cur).toBe("Idle");
-  });
-});
-
-describe("stateMachine macro (FMG-15): dense machines", () => {
-  it("expands a fully connected 12-state machine without enumerating its cycles", () => {
-    const states = Array.from({ length: 12 }, (_, i) => "S" + i);
-    const lines = states.flatMap((a) =>
-      states.filter((b) => b !== a).map((b) => `  ${a} --to${b}--> ${b}`)
-    );
-    const t0 = Date.now();
-    const { code } = expand(`import { stateMachine } from "@typesugar/graph";
-const sm = stateMachine\`
-  @initial S0
-${lines.join("\n")}
+export const fromConst = stateMachine\`
+  @initial \${IDLE}
+  @terminal \${NAMES.done}
+  \${IDLE} --start--> \${NAMES.done}
 \`;
-export const n = sm.__stateCount;
+export const typed = stateMachine<"Idle" | "Running" | "Done", "start" | "stop">\`${SM_DSL}\`;
+export const narrowed = typed.create<"Idle", "start">().current;
+export const dense = stateMachine\`
+  @initial S0
+${dense.join("\n")}
+\`;
 `);
-    expect(Date.now() - t0).toBeLessThan(30_000);
-    expect(run(code).n).toBe(12);
+    elapsed = Date.now() - t0;
+    out = run(result.code);
+  });
+
+  it("expand with no diagnostics, output types included", () => {
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).not.toContain("stateMachine`");
+  });
+
+  it("run", () => {
+    expect(out.plain.create().current).toBe("Idle");
+    expect(out.nextState).toBe("Running");
+    expect(out.typed.create().transition("start").current).toBe("Running");
+    expect(out.narrowed).toBe("Idle");
+  });
+
+  it("verifies literal and const interpolations at build time, by value", () => {
+    expect(out.literal.__verified).toBe(true);
+    expect(out.fromConst.__verified).toBe(true);
+    expect(out.fromConst.states).toEqual(["Idle", "Done"]);
+    expect(out.fromConst.initial).toBe("Idle");
+  });
+
+  it("expands a fully connected 12-state machine without enumerating its cycles", () => {
+    expect(out.dense.__stateCount).toBe(12);
+    expect(elapsed).toBeLessThan(60_000);
   });
 });
 
-// ---------------------------------------------------------------------------
-// Docs review r3 (guides-b #6): states and events were typed `string`, so
-// `m.create().transition("nope")` type-checked and threw at runtime.
-// ---------------------------------------------------------------------------
+describe("stateMachine macro: faulty and unverifiable machines", () => {
+  let all: string;
+  let out: Record<string, any>;
 
-const SM_DSL = `
-  @initial Idle
+  beforeAll(() => {
+    const { code, diagnostics } = transform(`import { stateMachine } from "@typesugar/graph";
+export const orphan = stateMachine\`
+  @initial A
+  @terminal B
+  A --go--> B
+  Orphan --x--> B
+\`;
+export const stuck = stateMachine\`
+  @initial A
+  A --go--> Stuck
+\`;
+export const twoWays = stateMachine\`
+  @initial A
+  @terminal B, C
+  A --go--> B
+  A --go--> C
+\`;
+export const mistyped = stateMachine<"Idle" | "Running", "start" | "stop" | "pause">\`${SM_DSL}\`;
+const good = stateMachine\`${SM_DSL}\`;
+export const unknownEvent = () => good.create().transition("nope");
+
+const HIDDEN = "Hidden";
+export const constOrphan = stateMachine\`
+  @initial A
+  @terminal B
+  A --go--> B
+  \${HIDDEN} --x--> B
+\`;
+
+const first: string = "Idle";
+export const dynamic = stateMachine<"Idle" | "Done", "start">\`
+  @initial \${first}
   @terminal Done
-  Idle --start--> Running
-  Running --stop--> Done
-`;
+  Idle --start--> Done
+\`;
+const dynamicState: "Idle" | "Done" = dynamic.create().current;
+export { dynamicState };
+`);
+    all = diagnostics.join("\n");
+    out = run(code);
+  });
 
-function strictDiags(src: string): string[] {
-  const r = transformCode(src, { fileName: FILE, strictOutput: true });
-  return (r.diagnostics ?? []).map((d: any) => String(d.message ?? d.messageText));
-}
+  it("reports unreachable states, dead ends and nondeterminism", () => {
+    expect(all).toMatch(/Unreachable states detected: Orphan\./);
+    expect(all).toMatch(/Dead-end states detected: Stuck\./);
+    expect(all).toMatch(/State "A" on event "go" → \[B, C\]/);
+  });
+
+  it("verifies a machine whose names come from a const", () => {
+    expect(all).toMatch(/Unreachable states detected: Hidden\./);
+  });
+
+  it("reports type arguments that disagree with the DSL", () => {
+    expect(all).toMatch(/states.*missing.*Done/);
+    expect(all).toMatch(/events.*not in the definition.*pause/);
+  });
+
+  it("types the emitted instance with the DSL's literal unions", () => {
+    expect(all).toMatch(/strictOutput.*"nope".*not assignable/);
+  });
+
+  it("warns when an interpolation hides the machine, and keeps the type arguments", () => {
+    expect(all.match(/not verified at build time/g)).toHaveLength(1);
+    expect(all).not.toMatch(/Type 'string' is not assignable/);
+    expect(out.dynamic.states).toEqual(["Idle", "Done"]);
+    expect(out.dynamicState).toBe("Idle");
+  });
+});
 
 /** Type-check SOURCE (not output) against the package's own src. */
 function typecheckSource(code: string): string[] {
@@ -149,21 +207,7 @@ function typecheckSource(code: string): string[] {
     .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`);
 }
 
-describe("stateMachine macro: literal state/event types (r3)", () => {
-  it("the emitted instance is typed with the DSL's literal unions", () => {
-    const ok = strictDiags(`import { stateMachine } from "@typesugar/graph";
-const m = stateMachine\`${SM_DSL}\`;
-const s: "Idle" | "Running" | "Done" = m.create().transition("start").current;
-export { s };
-`);
-    expect(ok.filter((d) => d.includes("strictOutput"))).toEqual([]);
-    const bad = strictDiags(`import { stateMachine } from "@typesugar/graph";
-const m = stateMachine\`${SM_DSL}\`;
-export const x = m.create().transition("nope");
-`);
-    expect(bad.join("\n")).toMatch(/strictOutput.*"nope".*not assignable/);
-  });
-
+describe("stateMachine: types in the source", () => {
   it("explicit tag type arguments make the SOURCE type-check precisely", () => {
     const diags = typecheckSource(`import { stateMachine } from "../index.js";
 const m = stateMachine<"Idle" | "Running" | "Done", "start" | "stop">\`${SM_DSL}\`;
@@ -174,23 +218,5 @@ const cur: "Idle" | "Running" | "Done" = ok.current;
 void cur;
 `);
     expect(diags).toEqual([]);
-  });
-
-  it("explicit type arguments that disagree with the DSL are a macro error", () => {
-    const { diagnostics } = expand(`import { stateMachine } from "@typesugar/graph";
-export const m = stateMachine<"Idle" | "Running", "start" | "stop" | "pause">\`${SM_DSL}\`;
-`);
-    const all = diagnostics.join("\n");
-    expect(all).toMatch(/states.*missing.*Done/);
-    expect(all).toMatch(/events.*not in the definition.*pause/);
-  });
-
-  it("matching explicit type arguments expand and run", () => {
-    const { code, diagnostics } = expand(`import { stateMachine } from "@typesugar/graph";
-const m = stateMachine<"Idle" | "Running" | "Done", "start" | "stop">\`${SM_DSL}\`;
-export const cur = m.create().transition("start").current;
-`);
-    expect(diagnostics).toEqual([]);
-    expect(run(code).cur).toBe("Running");
   });
 });

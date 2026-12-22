@@ -4,7 +4,7 @@
  * This entry imports `typescript` and is loaded by the transformer at build time
  * (via the `./macros` subpath). It must NOT be imported by application runtime
  * code — the runtime tagged-template helpers + the
- * `__typesugar_createStateMachineInstance` helper live in the package's `.`
+ * `__typesugar_createStateMachine` helper live in the package's `.`
  * entry (see `./templates.ts`). See PEP-050.
  */
 
@@ -38,31 +38,31 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
     const { factory } = ctx;
     const template = node.template;
 
-    // Extract the template content. Only literal interpolations are inlined
-    // as DSL text (FMG-5): an identifier (or any other expression) must be
-    // evaluated, so such templates are left to the runtime tag. Note
-    // `"text" in expr` is NOT a literal test — ts.Identifier has `text` too.
-    const isStaticSpan = (e: ts.Expression): e is ts.StringLiteral | ts.NumericLiteral =>
-      ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isNumericLiteral(e);
     let templateText: string;
     if (ts.isNoSubstitutionTemplateLiteral(template)) {
       templateText = template.text;
     } else if (ts.isTemplateExpression(template)) {
-      if (!template.templateSpans.every((span) => isStaticSpan(span.expression))) {
-        // Fall back to the runtime tag for dynamic interpolations. The user's
-        // `stateMachine` import specifier is removed by import cleanup (it
-        // resolved to this macro), and ensureImport("stateMachine") would reuse
-        // that doomed binding, so import the runtime tag under its own name.
-        return factory.createTaggedTemplateExpression(
-          ctx.ensureImport("__typesugar_stateMachineRuntime", "@typesugar/graph"),
-          undefined,
-          template
-        );
-      }
       templateText = template.head.text;
       for (const span of template.templateSpans) {
-        templateText += (span.expression as ts.StringLiteral | ts.NumericLiteral).text;
-        templateText += span.literal.text;
+        const value = staticValue(ctx, span.expression);
+        if (value === undefined) {
+          ctx.reportWarning(
+            span.expression,
+            "This state machine is not verified at build time: the value of this interpolation " +
+              "is not known. Use a literal or a `const` with a literal type, or call `verify()` " +
+              "on the machine at run time."
+          );
+          // Fall back to the runtime tag for dynamic interpolations. The user's
+          // `stateMachine` import specifier is removed by import cleanup (it
+          // resolved to this macro), and ensureImport("stateMachine") would reuse
+          // that doomed binding, so import the runtime tag under its own name.
+          return factory.createTaggedTemplateExpression(
+            ctx.ensureImport("__typesugar_stateMachineRuntime", "@typesugar/graph"),
+            node.typeArguments,
+            template
+          );
+        }
+        templateText += value + span.literal.text;
       }
     } else {
       // Unknown template form, fall back to runtime
@@ -117,8 +117,6 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
     const states = definition.states;
     const events = [...new Set(definition.transitions.map((t) => t.event))];
 
-    // Generate the state machine definition object with type-safe create method
-    // We inline the transitions as a literal for zero-cost
     const transitionsArray = factory.createArrayLiteralExpression(
       definition.transitions.map((t) =>
         factory.createObjectLiteralExpression([
@@ -153,47 +151,50 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
             names.map((n) => factory.createLiteralTypeNode(factory.createStringLiteral(n)))
           );
 
-    // Generate: { states: [...], transitions: [...], initial: "...", terminal: [...], create: () => createInstance(def) }
-    return factory.createObjectLiteralExpression([
-      factory.createPropertyAssignment("states", statesArray),
-      factory.createPropertyAssignment("transitions", transitionsArray),
-      factory.createPropertyAssignment("initial", factory.createStringLiteral(definition.initial)),
-      factory.createPropertyAssignment("terminal", terminalArray),
-      factory.createPropertyAssignment(
-        "create",
-        factory.createArrowFunction(
-          undefined,
-          undefined,
-          [],
-          undefined,
-          factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-          factory.createCallExpression(
-            // FMG-1: the helper must be imported into the user's file — the
-            // user only imported `stateMachine`, and that specifier is removed
-            // by import cleanup once it resolves to this macro.
-            ctx.ensureImport("__typesugar_createStateMachineInstance", "@typesugar/graph"),
-            [literalUnion(states), literalUnion(events)],
-            [
-              factory.createObjectLiteralExpression([
-                factory.createPropertyAssignment("states", statesArray),
-                factory.createPropertyAssignment("transitions", transitionsArray),
-                factory.createPropertyAssignment(
-                  "initial",
-                  factory.createStringLiteral(definition.initial)
-                ),
-                factory.createPropertyAssignment("terminal", terminalArray),
-              ]),
-            ]
-          )
-        )
-      ),
-      // Include verification metadata for debugging
-      factory.createPropertyAssignment("__verified", factory.createTrue()),
-      factory.createPropertyAssignment("__stateCount", factory.createNumericLiteral(states.length)),
-      factory.createPropertyAssignment("__eventCount", factory.createNumericLiteral(events.length)),
-    ]);
+    // The helper must be imported into the user's file: the user only imported
+    // `stateMachine`, and that specifier is removed by import cleanup once it
+    // resolves to this macro.
+    return factory.createCallExpression(
+      ctx.ensureImport("__typesugar_createStateMachine", "@typesugar/graph"),
+      [literalUnion(states), literalUnion(events)],
+      [
+        factory.createObjectLiteralExpression([
+          factory.createPropertyAssignment("states", statesArray),
+          factory.createPropertyAssignment("transitions", transitionsArray),
+          factory.createPropertyAssignment(
+            "initial",
+            factory.createStringLiteral(definition.initial)
+          ),
+          factory.createPropertyAssignment("terminal", terminalArray),
+          factory.createPropertyAssignment("__verified", factory.createTrue()),
+          factory.createPropertyAssignment(
+            "__stateCount",
+            factory.createNumericLiteral(states.length)
+          ),
+          factory.createPropertyAssignment(
+            "__eventCount",
+            factory.createNumericLiteral(events.length)
+          ),
+        ]),
+      ]
+    );
   },
 });
+
+/**
+ * The text an interpolation adds to the template, when it is known at build
+ * time: a literal, or a name whose type is a single string or number literal.
+ * Other expressions stay in the output even when their type is a literal,
+ * because dropping a call would drop its effects.
+ */
+function staticValue(ctx: MacroContext, expr: ts.Expression): string | undefined {
+  if (ts.isStringLiteralLike(expr) || ts.isNumericLiteral(expr)) return expr.text;
+  const isName = ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr);
+  // A synthetic node is outside the checker's contract.
+  if (!isName || isSyntheticNode(expr)) return undefined;
+  const type = ctx.typeChecker.getTypeAtLocation(expr);
+  return type.isStringLiteral() || type.isNumberLiteral() ? String(type.value) : undefined;
+}
 
 /**
  * Report an error when explicit `stateMachine<S, E>` type arguments do not
