@@ -548,6 +548,126 @@ export interface Handler { run: () => void }
   });
 });
 
+/** Declarations that macros wrap, repeat and refer to, some with no mapping at their ends. */
+describe("declarations around generated code", () => {
+  const source = `import { derive, fieldNames } from "@typesugar/macros";
+import { Clone, Debug, Eq } from "@typesugar/std";
+/** @typeclass */
+export interface Show<A> { show(a: A): string }
+/** @impl Show<number> */
+export const showNumber: Show<number> = { show: (a) => String(a) };
+
+/** @derive(Eq, Clone, Debug) */
+export interface Rect { width: number; height: number }
+@derive(Eq, Clone)
+export class Money {
+  constructor(public cents: number) {}
+  half() {
+    return this.cents / 2;
+  }
+}
+export namespace Shapes {
+  export interface Shape { sides: number }
+  export function multi(s: Shape) {
+    const n = Number(
+      s.sides
+    );
+    if (n > 2) {
+      return { n };
+    }
+  }
+}
+const cols = fieldNames<Rect>(), after = 1;
+export const total = [cols, after, showNumber, Shapes.multi, Money];
+`;
+  const files = sources(source);
+  const { proxy, languageService } = createPlugin(files);
+  const plain = ts.createLanguageService(createHost(sources(source)));
+  const at = (text: string) => {
+    expect(source.split(text), text).toHaveLength(2);
+    return source.indexOf(text);
+  };
+  const text = (span?: ts.TextSpan) => span && source.slice(span.start, span.start + span.length);
+
+  it("the fixture is expanded", () => {
+    const code = languageService.getProgram()!.getSourceFile(MAIN)!.text;
+    expect(code).toContain(`["width", "height"]`);
+    expect(code).toMatch(/namespace Money \{/);
+    expect(code).toMatch(/namespace Rect \{/);
+  });
+
+  it.each(["showNumber: ", "Money {", "multi(s", "n = Number", "cents: ", "after = "])(
+    "renaming and the references of the name at %s are plain TypeScript's",
+    (name) => {
+      const answers = (service: ts.LanguageService) => {
+        const position = at(name);
+        const context = ({ textSpan, contextSpan, isDefinition }: ts.ReferencedSymbolEntry) => [
+          textSpan.start,
+          text(contextSpan),
+          isDefinition,
+        ];
+        const symbols = service.findReferences(MAIN, position)!;
+        return {
+          rename: service
+            .findRenameLocations(MAIN, position, false, false, {})!
+            .map((location) => location.textSpan.start),
+          references: symbols.flatMap((symbol) => symbol.references.map(context)),
+          highlights: service
+            .getDocumentHighlights(MAIN, position, [MAIN])!
+            .flatMap((file) => file.highlightSpans.map((span) => span.textSpan.start)),
+        };
+      };
+      expect(answers(proxy)).toEqual(answers(plain));
+    }
+  );
+
+  it.each([
+    "derive(Eq, Clone)\nexport class",
+    "Clone)\nexport class",
+    "Rect>(), after",
+    "fieldNames<Rect>",
+  ])("a macro replaced %s, which can't be renamed as the name beside it", (name) => {
+    expect(proxy.getRenameInfo(MAIN, at(name), {}).canRename).toBe(false);
+    expect(proxy.findRenameLocations(MAIN, at(name), false, false, {})).toBeUndefined();
+    expect(proxy.getDefinitionAtPosition(MAIN, at(name))).toBeUndefined();
+  });
+
+  it.each(["Money", "Rect", "Shape", "multi", "showNumber", "cents", "half", "Eq", "Clone"])(
+    "a search for the symbol %s finds what the source declares",
+    (name) => {
+      const items = (service: ts.LanguageService) =>
+        service
+          .getNavigateToItems(name, undefined, MAIN)
+          .map((item) => [item.name, text(item.textSpan)]);
+      expect(items(proxy)).toEqual(items(plain));
+    }
+  );
+
+  it.each(["Money {", "multi(s", "half() {"])("the call hierarchy shows all of %s", (name) => {
+    const span = (service: ts.LanguageService) =>
+      text((service.prepareCallHierarchy(MAIN, at(name)) as ts.CallHierarchyItem).span);
+    expect(span(proxy)).toBe(span(plain));
+  });
+
+  it("completes an import statement being typed", () => {
+    const main = `${source}import pip\n`;
+    const preferences: ts.UserPreferences = {
+      includeCompletionsForModuleExports: true,
+      includeCompletionsForImportStatements: true,
+      includeCompletionsWithInsertText: true,
+    };
+    const complete = (service: ts.LanguageService) => {
+      const position = main.indexOf("import pip") + 10;
+      const { entries } = service.getCompletionsAtPosition(MAIN, position, preferences)!;
+      const imports = entries.filter((entry) => entry.insertText?.includes('"./pipe"'));
+      return imports.map(({ insertText, replacementSpan }) => ({ insertText, replacementSpan }));
+    };
+    const expected = complete(ts.createLanguageService(createHost(sources(main))));
+    expect(expected).toHaveLength(1);
+    expect(complete(createPlugin(sources(main)).proxy)).toEqual(expected);
+  });
+});
+
 describe("which projects the plugin leaves alone", () => {
   const expands = (projectName: string): boolean => {
     const { host } = createPlugin(sources(), projectName);

@@ -1209,7 +1209,10 @@ function init(modules: { typescript: typeof ts }) {
         .completionEntries(fileName, result?.entries ?? [])
         .flatMap((entry) => {
           if (!entry.replacementSpan) return [entry];
-          const replacementSpan = toSourceSpan(fileName, entry.replacementSpan);
+          // An import statement being typed is replaced as a whole.
+          const replacementSpan =
+            toSourceSpan(fileName, entry.replacementSpan) ??
+            inSource.declarationSpan(fileName, entry.replacementSpan);
           return replacementSpan ? [{ ...entry, replacementSpan }] : [];
         });
       const optionalReplacementSpan =
@@ -1277,7 +1280,7 @@ function init(modules: { typescript: typeof ts }) {
       ...rest: []
     ): ts.QuickInfo | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         log(`getQuickInfoAtPosition: could not map position ${position} in ${fileName}`);
@@ -1304,7 +1307,7 @@ function init(modules: { typescript: typeof ts }) {
       ...rest: []
     ): readonly ts.DefinitionInfo[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         log(`getDefinitionAtPosition: could not map position ${position} in ${fileName}`);
@@ -1342,7 +1345,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): ts.DefinitionInfoAndBoundSpan | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         log(`getDefinitionAndBoundSpan: could not map position ${position} in ${fileName}`);
@@ -1408,7 +1411,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): readonly ts.DefinitionInfo[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1444,7 +1447,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): readonly ts.ImplementationLocation[] | undefined => {
-      const transformedPosition = getMapper(fileName).toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
       if (transformedPosition === null) return undefined;
 
       const implementations = oldLS.getImplementationAtPosition(fileName, transformedPosition);
@@ -1469,7 +1472,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): ts.ReferenceEntry[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1499,7 +1502,7 @@ function init(modules: { typescript: typeof ts }) {
         mapped.push(result);
       }
 
-      return mapped;
+      return inSource.withoutRepeats(mapped);
     };
 
     proxy.findReferences = (
@@ -1507,7 +1510,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): ts.ReferencedSymbol[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1558,7 +1561,7 @@ function init(modules: { typescript: typeof ts }) {
               textSpan: definedAt.textSpan,
               contextSpan: contextSpan ?? undefined,
             },
-            references: mappedReferences,
+            references: inSource.withoutRepeats(mappedReferences),
           },
         ];
       });
@@ -1598,7 +1601,7 @@ function init(modules: { typescript: typeof ts }) {
       options?: ts.RenameInfoOptions
     ): ts.RenameInfo => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return {
@@ -1634,7 +1637,7 @@ function init(modules: { typescript: typeof ts }) {
       preferences?: boolean | ts.UserPreferences
     ): readonly ts.RenameLocation[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1690,7 +1693,7 @@ function init(modules: { typescript: typeof ts }) {
             `(${path.basename(fileName)})`
         );
       }
-      return mapped;
+      return inSource.withoutRepeats(mapped);
     };
 
     proxy.getDocumentHighlights = (
@@ -1699,7 +1702,7 @@ function init(modules: { typescript: typeof ts }) {
       filesToSearch: string[]
     ): ts.DocumentHighlights[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1730,7 +1733,7 @@ function init(modules: { typescript: typeof ts }) {
 
         return {
           fileName: docHighlight.fileName,
-          highlightSpans: mappedSpans,
+          highlightSpans: inSource.withoutRepeats(mappedSpans),
         };
       });
     };

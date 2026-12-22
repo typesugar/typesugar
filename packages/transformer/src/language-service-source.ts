@@ -85,7 +85,7 @@ type Method = (...args: never[]) => unknown;
 
 export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMethodsContext): void {
   const { tsModule, expanded, sourceHost, expandedResult, toSourceSpan } = ctx;
-  const { declarationSpan } = sourceAnswers(ctx);
+  const { declarationSpan, toExpandedName } = sourceAnswers(ctx);
   const target = proxy as unknown as Record<string, Method>;
   const own = expanded as unknown as Record<string, Method>;
 
@@ -266,7 +266,7 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
     spans.map((span) => toSourceSpan(fileName, span)).filter((span) => span !== null);
 
   proxy.prepareCallHierarchy = (fileName, position) => {
-    const at = toExpandedPosition(fileName, position);
+    const at = toExpandedName(fileName, position);
     const found = at === null ? undefined : expanded.prepareCallHierarchy(fileName, at);
     if (!found) return undefined;
     if (!Array.isArray(found)) return sourceItem(found) ?? undefined;
@@ -376,9 +376,10 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
 
   /**
    * The source of a declaration or statement that TypeScript found in the
-   * expanded code, or null for one that a macro generated. The last tokens of
-   * a node often have no mapping (a closing brace is the printer's), so its end
-   * is that of the node in the source.
+   * expanded code, or null for one that a macro generated. Tokens at either end
+   * often have no mapping (the printer writes `export`, `const` and closing
+   * braces), and generated code maps onto the macro call. So the source's node
+   * is the smallest one of the same kind and name around the text that maps.
    */
   function declarationSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
     const result = expandedResult(fileName);
@@ -395,21 +396,104 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     for (let p = spanEnd - 1; last === null && p >= span.start; p--) last = inSource(p);
     if (start === null || last === null || last < start) return null;
 
+    const expandedFile = expanded.getProgram()?.getSourceFile(fileName);
+    // A span can start with the comments before its node.
+    const inExpanded =
+      expandedFile &&
+      nodesAround(expandedFile, span.start, spanEnd)
+        .filter(
+          (node) =>
+            node.end === spanEnd &&
+            (node.getStart(expandedFile) === span.start ||
+              startWithComments(node, code) === span.start)
+        )
+        .at(-1);
+    if (!inExpanded) return toSourceSpan(fileName, span);
     const sourceFile = sourceFileOf(tsModule, fileName, result);
-    const [from, atLeast] = [start, last + 1];
-    const startingHere: ts.Node[] = [];
+    const found = nodesAround(sourceFile, start, last + 1)
+      .filter((node) => node.kind === inExpanded.kind && nameOf(node) === nameOf(inExpanded))
+      .at(-1);
+    if (!found) return null;
+    const first =
+      inExpanded.getStart(expandedFile) === span.start
+        ? found.getStart(sourceFile)
+        : startWithComments(found, original);
+    return { start: first, length: found.end - first };
+  }
+
+  /** The nodes of `file` that contain `start` to `end`, the outermost first. */
+  function nodesAround(file: ts.SourceFile, start: number, end: number): ts.Node[] {
+    const nodes: ts.Node[] = [];
     const visit = (node: ts.Node): void => {
-      if (node.pos > from || node.end < atLeast) return;
-      if (node.getStart(sourceFile) === from) startingHere.push(node);
+      if (node.pos > start || node.end < end) return;
+      nodes.push(node);
       tsModule.forEachChild(node, visit);
     };
-    tsModule.forEachChild(sourceFile, visit);
-    const found = startingHere.at(-1); // the innermost one
-    if (!found) return { start, length: atLeast - start };
-    // A span that starts with the comments before the node keeps them.
-    const first =
-      code[span.start] === "/" ? found.pos + original.slice(found.pos).search(/\S/) : from;
-    return { start: first, length: found.end - first };
+    tsModule.forEachChild(file, visit);
+    return nodes;
+  }
+
+  const startWithComments = (node: ts.Node, text: string): number =>
+    node.pos + Math.max(text.slice(node.pos, node.end).search(/\S/), 0);
+
+  /** What a declaration, a list of variables, or a name or literal itself is called. */
+  function nameOf(node: ts.Node): string | undefined {
+    if (tsModule.isVariableStatement(node)) return nameOf(node.declarationList);
+    if (tsModule.isVariableDeclarationList(node)) return nameOf(node.declarations[0]);
+    const { name = node } = node as { name?: ts.Node } & ts.Node;
+    return (name as ts.Identifier).text;
+  }
+
+  /**
+   * Where the expanded code has the name at `position`, or null when a macro
+   * replaced it: the nearest mapped position would be another symbol's. Code a
+   * macro generated can map onto a name too, so a declaration is taken only for
+   * one of the same kind, and before other uses of its name.
+   */
+  function toExpandedName(fileName: string, position: number): number | null {
+    const result = expandedResult(fileName);
+    if (!result) return position;
+    const { original, code, mapper } = result;
+    const before = /[\w$]*$/.exec(original.slice(0, position))![0].length;
+    const after = /^[\w$]*/.exec(original.slice(position))![0].length;
+    const length = before + after;
+    const expandedFile = expanded.getProgram()?.getSourceFile(fileName);
+    if (length === 0 || !expandedFile) return mapper.toTransformed(position);
+    const start = position - before;
+    const name = original.slice(start, start + length);
+    const declares = declarationKindOf(sourceFileOf(tsModule, fileName, result), start, length);
+
+    let use: number | null = null;
+    for (let at = code.indexOf(name); at !== -1; at = code.indexOf(name, at + length)) {
+      if (/[\w$]/.test((code[at - 1] ?? "") + (code[at + length] ?? ""))) continue;
+      if (toSourceSpan(fileName, { start: at, length })?.start !== start) continue;
+      const kind = declarationKindOf(expandedFile, at, length);
+      if (kind !== undefined && kind === declares) return at + before;
+      if (kind === undefined) use ??= at + before;
+    }
+    return use;
+  }
+
+  /** The kind of the declaration that the name at `start` declares. */
+  function declarationKindOf(
+    file: ts.SourceFile,
+    start: number,
+    length: number
+  ): ts.SyntaxKind | undefined {
+    const [parent, node] = nodesAround(file, start, start + length).slice(-2);
+    if (!node || tsModule.isPropertyAccessExpression(parent)) return undefined;
+    return (parent as ts.NamedDeclaration).name === node ? parent.kind : undefined;
+  }
+
+  /** One entry for each place: generated code can map onto a name that is in the list already. */
+  function withoutRepeats<T extends Partial<ts.ReferencedSymbolEntry>>(entries: T[]): T[] {
+    const places = new Map<string, T>();
+    for (const entry of entries) {
+      const place = `${entry.fileName}:${entry.textSpan!.start}+${entry.textSpan!.length}`;
+      const known = places.get(place);
+      if (!known || (!known.contextSpan && entry.contextSpan)) places.set(place, entry);
+    }
+    return [...places.values()];
   }
 
   /** The targets of `{@link}`. One in generated code becomes plain text. */
@@ -483,6 +567,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     fileName: string,
     entries: readonly ts.CompletionEntry[]
   ): ts.CompletionEntry[] {
+    if (!entries.some((entry) => entry.data)) return [...entries];
     const imported = importedNames(fileName);
     const offered = new Set<string>();
     return entries.flatMap((entry) => {
@@ -508,7 +593,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       const [start, end] = [range.start, range.end].map(({ line, offset }) =>
         code.getPositionOfLineAndCharacter(line, offset)
       );
-      const span = toSourceSpan(fileName, { start, length: end - start });
+      const span = declarationSpan(fileName, { start, length: end - start });
       if (!span) return undefined;
       const [from, to] = [span.start, span.start + span.length].map((position) => {
         const { line, character } = source.getLineAndCharacterOfPosition(position);
@@ -526,6 +611,8 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
 
   return {
     declarationSpan,
+    toExpandedName,
+    withoutRepeats,
     documentation,
     relatedInformation,
     isImported,
