@@ -85,6 +85,12 @@ Show<boolean>`); with neither a tag argument nor such an annotation it is an
 error. A `const` whose type annotation is `Show<number>` also counts as a
 `Show<number>` instance for resolution, tagged or not.
 
+The typeclass a tag names must be a type in scope where the instance is
+declared (declared there or imported, `import type` included), or written as
+`import("module").Name`. The tag means that declaration, not any typeclass of
+that name: a tag naming a typeclass that isn't in scope is reported, and the
+`const` is not an instance.
+
 ## Using Typeclasses
 
 ### Summoning Instances
@@ -101,11 +107,12 @@ An instance is found in this file, in what the file imports (by name, then any e
 an imported module), and last in the package that declares the typeclass. So with
 `import type { Ord } from "typesugar"`, which is `@typesugar/std`'s `Ord`,
 `summon<Ord<number>>()` finds std's `ordNumber` and imports it from `@typesugar/std`,
-though the file never imported that package. That includes instances the package exports
-inside a namespace: `Show` from `typesugar` is `@typesugar/fp`'s, whose instances are
-exported as `TC.ShowOps.showNumber`, so `summon<Show<number>>()` imports `TC`. The
+though the file never imported that package. That includes instances a package exports
+inside a namespace (`@typesugar/fp` exports its instances as `TC.ShowOps.showNumber`
+and so on); `summon` then imports the namespace. The
 typeclass is compared by identity: a renamed import (`Eq as Equal`) or a re-export is the
-same typeclass.
+same typeclass, and another module's typeclass that is also called `Eq` is a different
+one, whose instances never fill this one's.
 
 ### Generic Functions: `= implicit()`
 
@@ -131,6 +138,20 @@ print(42, { show: (n: number) => `#${n}` }); // "#42"
 
 `= implicit()` is a default parameter marker — you can see from the signature which params are implicit, and override any of them by passing an argument explicitly. It's valid TypeScript even without the transformer (it just throws at runtime).
 
+Inside a function with `= implicit()` parameters, a nested call that needs the same
+typeclass for the same type gets that parameter, so a caller's instance flows through:
+
+```typescript
+function printTwice<A>(value: A, S: Show<A> = implicit()): void {
+  print(value); // compiles to print(value, S)
+  print(value);
+}
+```
+
+The typeclass and the type are compared through the checker, as for any instance. Where
+a local of the same name shadows the parameter (`const S = ...` in a nested callback),
+the parameter is not passed: the instance is resolved from scope instead, with a warning.
+
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
 
 ## Deriving Instances
@@ -155,7 +176,8 @@ avoid.
 `@derive` generates an instance for every typeclass you list:
 
 ```typescript
-import { derive } from "@typesugar/derive";
+import { derive, Eq, Ord } from "@typesugar/derive";
+import { summon } from "typesugar";
 
 @derive(Eq, Ord)
 class Point {
@@ -296,6 +318,7 @@ Typeclass methods are available as extension methods (`a.equals(b)` instead of
 these markers for every typeclass it defines:
 
 ```typescript
+import { derive, Eq } from "typesugar";
 import "@typesugar/std/syntax/eq"; // activates .equals() / .notEquals()
 
 @derive(Eq)
@@ -400,13 +423,13 @@ Semigroup with identity.
 ```typescript
 @typeclass
 interface Monoid<A> extends Semigroup<A> {
-  empty: A;
+  empty(): A;
 }
 
 /** @impl Monoid<string> */
 const MonoidString: Monoid<string> = {
   combine: (a, b) => a + b,
-  empty: "",
+  empty: () => "",
 };
 ```
 
@@ -477,6 +500,28 @@ equivalent spellings of the same operation: the `Eq` above (like std's) maps bot
 its operator to the method. A comparison with `null` or `undefined` is never
 rewritten, and `Object.is(a, b)` (a call, not an operator) always compares
 references.
+
+### Shipping a Marker Module
+
+A library that wants its users to opt in with one import ships a marker module:
+an exported declaration carrying the JSDoc tag that names the typeclass, and a
+declaration, import or re-export of that typeclass so the name resolves there.
+
+```typescript
+// my-lib/syntax/vec-ops.ts
+/** @syntax-operators VecOps */
+export const __syntax_operators_VecOps = true;
+export type { VecOps } from "../typeclasses";
+```
+
+Put the tag on a declaration such as that `const`, not on the `export … from`
+statement: `.d.ts` bundlers drop comments on export statements, so the
+published marker would activate nothing. The transformer warns about a tag on
+an `export … from` statement.
+
+The tag's name is resolved in the marker module, so a user's own typeclass that
+is also called `VecOps` is not activated by it. A tag whose name resolves to
+nothing activates nothing, with a warning.
 
 ### Using Operators
 

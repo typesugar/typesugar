@@ -39,7 +39,7 @@ compiler.
 | [TS9061](./TS9061.md) *(reserved)* | Error | ``Macro `{name}` is not defined`` |
 | [TS9201](./TS9201.md) *(reserved)* | Error | `{macro} expects {expected} argument(s), got {received}` |
 | [TS9202](./TS9202.md) | Error | `{macro} argument {index} must be a {expected}, got {received}` |
-| [TS9203](./TS9203.md) | Error | `{macro} can only be applied to {expected}` |
+| [TS9203](./TS9203.md) *(reserved)* | Error | `{macro} can only be applied to {expected}` |
 | [TS9204](./TS9204.md) *(reserved)* | Error | `{macro} requires {expected} type argument(s)` |
 | [TS9205](./TS9205.md) | Error | `Expected a compile-time constant string literal` |
 | [TS9206](./TS9206.md) | Error | `Function must have a name for {macro}` |
@@ -114,6 +114,7 @@ compiler.
 | [TS9702](./TS9702.md) *(reserved)* | Warning | ``Operator `{operator}` on {type} is not rewritten in explicit mode`` |
 | [TS9703](./TS9703.md) *(reserved)* | Error | `Ambiguous resolution: both '{source1}' and '{source2}' provide '{symbol}'` |
 | [TS9704](./TS9704.md) | Warning | `macro package '{package}' could not be resolved or loaded; its macros will not be expanded` |
+| [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
 
 ## Operators
 
@@ -137,7 +138,7 @@ compiler.
 | --- | --- | --- |
 | [EFFECT001](./EFFECT001.md) | Error | `` No layer provides `{service}` `` |
 | [EFFECT002](./EFFECT002.md) *(reserved)* | Error | ``Layer `{layer}` provides `{service}` but implementation is incompatible`` |
-| [EFFECT003](./EFFECT003.md) *(reserved)* | Warning | `` Multiple layers provide `{service}` `` |
+| [EFFECT003](./EFFECT003.md) | Error | `` Multiple layers provide `{service}` `` |
 
 ## error-completeness
 

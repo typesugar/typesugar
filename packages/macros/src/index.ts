@@ -17,7 +17,6 @@ import "./reflect.js";
 import "./typeclass.js";
 import "./specialize.js";
 import "./implicits.js"; // = implicit() parameter resolution + summonAll
-import "./coverage.js"; // Coverage checking - must load before primitives
 import "./primitives.js"; // Primitive typeclass instances for derivation
 import "./generic.js"; // Generic programming (Product/Sum) for structural derivation
 import "./auto-derive.js"; // Scala 3-style typeclass derivation via Mirror/Generic
@@ -99,19 +98,17 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
-  withDerivationContext,
+  isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
   reportGenericDeriveFailure,
   GenericDeriveError,
   registerTypeclassMacros,
   instanceVarName,
-  companionPath,
   tryExtractSumType,
   getTypeclassesForMethod,
   extractOpFromJSDoc,
   extractOpsFromJSDoc,
-  registerInstanceWithMeta,
   type TypeclassInfo,
   type TypeclassMethod,
   type InstanceInfo,
@@ -122,11 +119,7 @@ export {
   registerInstanceMethodsFromAST,
   getInstanceMethodsForDeclaration,
   extractMethodsFromObjectLiteral,
-  getInstanceMethods,
-  getInstanceOrIntrinsicMethods,
   getPrimitiveIntrinsicMethods,
-  isRegisteredInstance,
-  getRegisteredInstanceNames,
   classifyInlineFailure,
   classifyInlineFailureDetailed,
   getInlineFailureHelp,
@@ -144,6 +137,8 @@ export {
   registerResultAlgebra,
   getResultSources,
   registerResultSource,
+  resultAlgebraKey,
+  resultSourceKey,
   type ResultAlgebra,
   type ResultSource,
   type DeclarationRef,
@@ -174,22 +169,10 @@ export {
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
+  implicitFillInTarget,
   type ImplicitScope,
+  type ImplicitScopeEntry,
 } from "./implicits.js";
-
-// --- Coverage checking for derivation ---
-export {
-  registerPrimitive,
-  hasPrimitive,
-  getPrimitivesFor,
-  checkCoverage,
-  validateCoverageOrError,
-  configureCoverage,
-  getCoverageConfig,
-  type CoverageConfig,
-  type CoverageResult,
-  type FieldInfo as CoverageFieldInfo,
-} from "./coverage.js";
 
 // --- Generic programming (Product/Sum) ---
 export {
@@ -201,10 +184,6 @@ export {
   type Rep,
   type GenericMeta,
   genericDerive,
-  registerGeneric,
-  getGeneric,
-  getGenericMeta,
-  registerGenericMeta,
   showProduct,
   showSum,
   eqProduct,
@@ -220,11 +199,13 @@ export {
 export {
   type GenericDerivation,
   type DerivationResult,
+  type TypeclassKey,
+  stdTypeclass,
+  typeclassKeyOf,
   registerGenericDerivation,
   getGenericDerivation,
   hasGenericDerivation,
   tryDeriveViaGeneric,
-  canDeriveViaGeneric,
   clearDerivationCaches,
   makePrimitiveChecker,
 } from "./auto-derive.js";
@@ -273,6 +254,7 @@ export {
   InstanceScanner,
   instanceScanner,
   deriveNamesOf,
+  derivedTypeclassesOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
   type ScannedInstance,
@@ -285,6 +267,8 @@ export {
   resolveDictionaryInScope,
   companionAssignedBefore,
   buildInstanceReference,
+  buildInstanceReferenceAt,
+  buildModuleReferenceAt,
   buildImportedReference,
   clearResolverCache,
   findInstanceInScopeByName,
@@ -299,12 +283,27 @@ export {
   type ResolutionResult,
   type ResolutionSource,
 } from "./instance-resolver.js";
+// --- Typeclass identity by declaration (PEP-060 item 13) ---
+export {
+  resolveTypeclassNameAt,
+  typeclassRefFromTypeName,
+  isSameTypeclass,
+  sameTypeclassRef,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
+  type TypeclassRef,
+  type TypeclassArg,
+} from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,
   hasExtensionImportTag,
-  isRegistryExtensionCalleeBound,
+  findLocalExtensionMatches,
+  localExtensionDeclarations,
+  mayHaveLocalExtension,
+  type LocalExtensionDeclaration,
+  type LocalExtensionMatch,
   isImportExtensionInScopeAt,
   extensionCallReturnType,
   extensionImportUses,
@@ -403,21 +402,15 @@ export {
   extensionAttribute,
   registerExtensionsMacro,
   registerExtensionMacro,
-  registerStandaloneExtensionEntry,
-  findStandaloneExtension,
-  getStandaloneExtensionsForType,
-  getAllStandaloneExtensions,
   buildStandaloneExtensionCall,
-  standaloneExtensionRegistry,
-  createRegistrationCall,
   type StandaloneExtensionInfo,
 } from "./extension.js";
 
 // --- Opaque type macro (PEP-012) ---
-export { opaqueAttribute, registerOpaqueInterface } from "./opaque.js";
+export { opaqueAttribute, deriveOpaqueInterfaceRewrite } from "./opaque.js";
 
 // --- ADT macro (PEP-014) ---
-export { adtAttribute } from "./adt.js";
+export { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
 
 // --- Diagnostic Suppression Rules ---
 export {
@@ -456,14 +449,7 @@ export {
 export { registerHKTExpansion } from "./typeclass.js";
 
 // From hkt.ts - type-level utilities only
-export {
-  hktAttribute,
-  transformHKTDeclaration,
-  isKindAnnotation,
-  getKindArity,
-  kindParamRegistry,
-  type KindParamInfo,
-} from "./hkt.js";
+export { hktAttribute, transformHKTDeclaration, isKindAnnotation, getKindArity } from "./hkt.js";
 
 // --- Testing macros ---
 // NOTE: Testing macros (powerAssertMacro, comptimeAssertMacro, etc.) are

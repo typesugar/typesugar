@@ -11,6 +11,8 @@
  */
 
 import { summon, implicit, extend } from "@typesugar/typeclass";
+// The standard typeclasses, renamed beside the ones this file declares
+import type { Show as StdShow, Eq as StdEq } from "@typesugar/std";
 
 console.log("=== Typeclass Example ===\n");
 
@@ -73,20 +75,23 @@ console.log("seven.show():", seven.show());
 
 console.log("\n--- Deriving ---");
 
-/** @derive(Show, Eq) */
+// The built-in derivations are for @typesugar/std's typeclasses, not for this
+// file's own Show and Eq (those get @impl instances, as above)
+/** @derive(StdShow, StdEq) */
 interface User {
   id: number;
   name: string;
 }
 
-// @derive generated User.Show and User.Eq from the fields' instances
+// @derive generated User.StdShow and User.StdEq from the fields
 const user1: User = { id: 1, name: "Alice" };
 const user2: User = { id: 1, name: "Alice" };
 const user3: User = { id: 2, name: "Bob" };
 
-console.log("User1:", user1.show());
-console.log("user1 equals user2:", user1.equals(user2));
-console.log("user1 equals user3:", extend(user1).equals(user3));
+const eqUser = summon<StdEq<User>>();
+console.log("User1:", summon<StdShow<User>>().show(user1));
+console.log("user1 equals user2:", eqUser.equals(user1, user2));
+console.log("user1 equals user3:", eqUser.equals(user1, user3));
 
 // --- Generic Functions: = implicit() ---
 

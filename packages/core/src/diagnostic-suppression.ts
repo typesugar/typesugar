@@ -14,6 +14,7 @@
  */
 
 import type * as ts from "typescript";
+import { sharedAcrossBuilds } from "./shared-state.js";
 
 /**
  * Per-call state for evaluating suppression rules.
@@ -120,10 +121,20 @@ export interface DiagnosticSuppressionEvalResult {
 // Registry
 // ---------------------------------------------------------------------------
 
-const diagnosticSuppressionRules: DiagnosticSuppressionRule[] = [];
-const auditLog: DiagnosticSuppressionAuditEntry[] = [];
-/** Rule names whose evaluation threw and that have already been warned about. */
-const warnedThrowingRules = new Set<string>();
+// Shared by the CJS and ESM builds: `./macros` entries register rules (F20).
+// One key for the whole subsystem: the audit mode decides what goes in the
+// audit log, so the parts can't be versioned apart (shared-state.ts).
+const suppressionState = sharedAcrossBuilds("diagnosticSuppression@1", () => ({
+  rules: [] as DiagnosticSuppressionRule[],
+  auditLog: [] as DiagnosticSuppressionAuditEntry[],
+  /** Rule names whose evaluation threw and that have already been warned about. */
+  warnedThrowingRules: new Set<string>(),
+  /** The audit-mode override (setDiagnosticSuppressionAuditMode). */
+  auditMode: { override: undefined as boolean | undefined },
+}));
+const diagnosticSuppressionRules = suppressionState.rules;
+const auditLog = suppressionState.auditLog;
+const warnedThrowingRules = suppressionState.warnedThrowingRules;
 
 /**
  * Register a diagnostic suppression rule. Rules are evaluated in registration order;
@@ -201,7 +212,7 @@ export function clearDiagnosticSuppressionAuditLog(): void {
 // Audit mode detection
 // ---------------------------------------------------------------------------
 
-let auditModeOverride: boolean | undefined;
+const auditMode = suppressionState.auditMode;
 
 /**
  * Check whether diagnostic suppression audit mode is enabled.
@@ -212,7 +223,7 @@ let auditModeOverride: boolean | undefined;
  * - Programmatic override via `setDiagnosticSuppressionAuditMode()`
  */
 export function isDiagnosticSuppressionAuditEnabled(): boolean {
-  if (auditModeOverride !== undefined) return auditModeOverride;
+  if (auditMode.override !== undefined) return auditMode.override;
   if (typeof process !== "undefined" && process.env) {
     return process.env.TYPESUGAR_SHOW_SUPPRESSED_DIAGNOSTICS === "1";
   }
@@ -224,7 +235,7 @@ export function isDiagnosticSuppressionAuditEnabled(): boolean {
  * Pass `undefined` to revert to environment-variable detection.
  */
 export function setDiagnosticSuppressionAuditMode(enabled: boolean | undefined): void {
-  auditModeOverride = enabled;
+  auditMode.override = enabled;
 }
 
 // ---------------------------------------------------------------------------

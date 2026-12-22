@@ -71,7 +71,12 @@ function makeProject(compilerOptions: Record<string, unknown>): string {
   dirs.push(dir);
   fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
   const files: Record<string, string> = {
-    "package.json": JSON.stringify({ name: "shapes", private: true, type: "module" }),
+    "package.json": JSON.stringify({
+      name: "shapes",
+      private: true,
+      type: "module",
+      typesugar: { requiredGuard: "off" },
+    }),
     "tsconfig.json": JSON.stringify({
       compilerOptions: {
         target: "ES2022",
@@ -111,7 +116,7 @@ describe("derived values, imported, called and re-exported by name", () => {
     expect(shapes).toContain("export declare function Circle(r: number)");
     expect(shapes).toContain("export declare function Point(x: number, y: number): Point;");
     expect(shapes).toContain("export declare const destructureCircle");
-    expect(shapes).toContain("/** @impl Eq<Point> */");
+    expect(shapes).toContain('/** @impl import("@typesugar/std").Eq<Point> */');
     expect(read(dir, "dts/index.d.ts")).toContain('export { cloneShape } from "./instances.js";');
     expect(read(dir, "dts/instances.d.ts")).toContain(
       "export declare const cloneShape: Clone<Shape>;"
@@ -153,7 +158,10 @@ describe("derived values, imported, called and re-exported by name", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-reexport-"));
       dirs.push(dir);
       fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-      fs.writeFileSync(path.join(dir, "package.json"), `{"type":"module"}`);
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        `{"type":"module","typesugar":{"requiredGuard":"off"}}`
+      );
       fs.writeFileSync(
         path.join(dir, "tsconfig.json"),
         JSON.stringify({

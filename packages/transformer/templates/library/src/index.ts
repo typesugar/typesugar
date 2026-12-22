@@ -4,6 +4,9 @@
  * This template demonstrates building a library with typeclasses and derives.
  */
 
+// Can't be resolved, on purpose: the typesugar transformer removes this import, so a
+// file built without the transformer fails to bundle or load.
+import "typesugar/required";
 import { derive, Eq, Clone, Debug, summon, implicit } from "typesugar";
 
 // Define a typeclass

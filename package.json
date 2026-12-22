@@ -50,6 +50,7 @@
     "@typesugar/contracts": "workspace:*",
     "@typesugar/contracts-refined": "workspace:*",
     "@typesugar/core": "workspace:*",
+    "@typesugar/derive": "workspace:*",
     "@typesugar/effect": "workspace:*",
     "@typesugar/erased": "workspace:*",
     "@typesugar/fp": "workspace:*",
@@ -90,7 +91,7 @@
   },
   "packageManager": "pnpm@9.15.0",
   "engines": {
-    "node": ">=18"
+    "node": ">=22.12"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,md,json,css,yaml,yml}": "prettier --write"

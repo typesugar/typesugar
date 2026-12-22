@@ -29,7 +29,7 @@ import {
   opaqueTypesAsUnderlying,
   type RawSourceMap,
 } from "@typesugar/core";
-import { decodeSourceMap } from "@typesugar/transformer-core";
+import { decodeSourceMap, ensureTypeRewriteProviders } from "@typesugar/transformer-core";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 
@@ -54,11 +54,25 @@ export function typecheckExpandedProgram(params: {
   expanded: ReadonlyMap<string, string>;
   reuse?: ts.Program;
   files?: ReadonlySet<string>;
+  /**
+   * Measurement only (PEP-060 item 3 W0, `diagnostic-sets.ts`): `false`
+   * returns the diagnostics unfiltered even when suppression rules are
+   * registered ("B raw").
+   */
+  suppress?: boolean;
+  /**
+   * Measurement only (W0): `"declared"` serves `@opaque` interfaces as
+   * written instead of the runtime view, sizing what PEP-060 Q1 (b) makes
+   * the expansion assert.
+   */
+  opaqueView?: "underlying" | "declared";
 }): ts.Diagnostic[] {
   const base = createExpandedHost(params.host, params.expanded);
+  const declaredView = params.opaqueView === "declared";
   const readFile = (fileName: string): string | undefined => {
     const text = base.readFile(fileName);
-    return text === undefined ? undefined : opaqueTypesAsUnderlying(fileName, text);
+    if (text === undefined || declaredView) return text;
+    return opaqueTypesAsUnderlying(fileName, text);
   };
   const host: ts.CompilerHost = {
     ...base,
@@ -94,7 +108,10 @@ export function typecheckExpandedProgram(params: {
     diagnostics = [...ts.getPreEmitDiagnostics(program)];
   }
 
-  if (getDiagnosticSuppressionRules().length === 0) return diagnostics;
+  if (params.suppress === false || getDiagnosticSuppressionRules().length === 0) {
+    return diagnostics;
+  }
+  ensureTypeRewriteProviders();
   try {
     return filterDiagnostics(
       diagnostics,
@@ -229,6 +246,11 @@ function returnKeywordSite(
  * whole statement is generated is `unmapped`: the caller decides (plain
  * check drops it, `--strict` reports it in the expanded text). One in a file
  * the macros didn't change is already at its source position.
+ *
+ * `generated` holds the `mapped` diagnostics that were placed from a span
+ * with no source token (at the nearest source node around it), other than a
+ * rebuilt statement's `return` keyword: with `unmapped`, the errors only in
+ * generated code (PEP-060 item 3 Q2).
  */
 export function mapExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
@@ -237,7 +259,7 @@ export function mapExpandedDiagnostics(
     expanded: ReadonlyMap<string, string>;
     maps: ReadonlyMap<string, () => RawSourceMap | null>;
   }
-): { mapped: ts.Diagnostic[]; unmapped: ts.Diagnostic[] } {
+): { mapped: ts.Diagnostic[]; unmapped: ts.Diagnostic[]; generated: Set<ts.Diagnostic> } {
   const fileMaps = new Map<string, ExpandedFileMap | null>();
   const fileMapOf = (resolved: string, original: ts.SourceFile): ExpandedFileMap | null => {
     let fm = fileMaps.get(resolved);
@@ -252,6 +274,7 @@ export function mapExpandedDiagnostics(
 
   const mapped: ts.Diagnostic[] = [];
   const unmapped: ts.Diagnostic[] = [];
+  const generated = new Set<ts.Diagnostic>();
   for (const d of diagnostics) {
     if (!d.file || d.start === undefined) {
       mapped.push(d);
@@ -276,19 +299,23 @@ export function mapExpandedDiagnostics(
       // Only generated code in its span: at the nearest node around it that
       // came from the source (the language service does the same).
       const file = d.file;
+      const returnSite = returnKeywordSite(fm, file, d.start, original);
       const start =
-        returnKeywordSite(fm, file, d.start, original) ??
-        enclosingSourceSite(ts, file, d.start, (s) => toOriginal(fm, file, s));
+        returnSite ?? enclosingSourceSite(ts, file, d.start, (s) => toOriginal(fm, file, s));
       if (start === undefined) {
         unmapped.push(d);
         continue;
       }
-      mapped.push({
+      const placed: ts.Diagnostic = {
         ...d,
         file: original,
         start,
         length: sourceTokenLength(original.text, start),
-      });
+      };
+      mapped.push(placed);
+      // A rebuilt statement's `return`: the user's returned value has the
+      // wrong type, which is not an error only in generated code.
+      if (returnSite === undefined) generated.add(placed);
       continue;
     }
     const start = fm.original[i];
@@ -305,7 +332,7 @@ export function mapExpandedDiagnostics(
     }
     mapped.push({ ...d, file: original, start, length: len });
   }
-  return { mapped, unmapped };
+  return { mapped, unmapped, generated };
 }
 
 /**

@@ -17,6 +17,7 @@ import { transformCode } from "@typesugar/transformer";
 
 const RESULT = `
 import "@typesugar/std/syntax/do";
+import type { FlatMap } from "@typesugar/std";
 
 declare class Ok<T, E> {
   readonly value: T;

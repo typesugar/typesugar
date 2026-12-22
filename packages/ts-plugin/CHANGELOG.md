@@ -1,5 +1,30 @@
 # @typesugar/ts-plugin
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [9d33acf]
+- Updated dependencies [bb98960]
+  - @typesugar/transformer@0.4.0
+
+## 0.2.0
+
+### Minor Changes
+
+- e91b2d9: **Breaking:** every package now requires Node `>=22.12` (was `>=20`). Loading `typesugar.config.*` already needed `process.getBuiltinModule` (Node 20.16+), and CI only tests Node 22. Decided in PEP-060 D10.
+
+### Patch Changes
+
+- Updated dependencies [1818b10]
+- Updated dependencies [b722c99]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [56218cb]
+- Updated dependencies [fbd2c2e]
+- Updated dependencies [11bee67]
+- Updated dependencies [b91b946]
+  - @typesugar/transformer@0.3.0
+
 ## 0.1.2
 
 ### Patch Changes

@@ -12,7 +12,7 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import * as ts from "typescript";
-import { MacroContextImpl, createMacroContext, clearTypeRewrites } from "@typesugar/core";
+import { MacroContextImpl, createMacroContext } from "@typesugar/core";
 import { expandFluentMatch } from "../packages/std/src/macros/match.js";
 
 // ============================================================================
@@ -130,7 +130,6 @@ describe("fluent match() extractor patterns (PEP-008 Wave 4)", () => {
     // Option/Either as @opaque (None → null constant constructor) can't leak in
     // and change this file's extractor codegen. These tests assert the default,
     // unregistered behavior.
-    clearTypeRewrites();
   });
 
   // Extractor patterns (Some/None, Left/Right, Cons/Nil, Ok/Err, products,

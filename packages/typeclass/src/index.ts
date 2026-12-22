@@ -12,7 +12,8 @@
  *
  * @example
  * ```typescript
- * import { derive, summon, extend } from "@typesugar/typeclass";
+ * import { summon, extend } from "@typesugar/typeclass";
+ * import type { Eq } from "@typesugar/std";
  *
  * /** @typeclass *\/
  * interface Show<A> {
@@ -24,11 +25,11 @@
  *   show: (n) => String(n)
  * };
  *
- * /** @derive(Show, Eq) *\/
+ * /** @derive(Eq) *\/
  * interface Point { x: number; y: number }
  *
- * const showPoint = summon<Show<Point>>();
- * extend(myPoint).show();
+ * const eqPoint = summon<Eq<Point>>(); // derived from Point's fields
+ * extend(42).show(); // "42"
  * ```
  *
  * @module

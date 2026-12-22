@@ -119,9 +119,8 @@ describe("import suggestion system", () => {
       const suggestions = getSuggestionsForTypeclass("Show");
 
       expect(suggestions).toHaveLength(1);
-      // Deep review core #32: `Show` is exported (as a type) by @typesugar/fp;
-      // the umbrella re-export row was removed because typesugar has no Show.
-      expect(suggestions[0].module).toBe("@typesugar/fp");
+      // `Show` is std's (PEP-060 item 13, wave 3); fp re-exports it.
+      expect(suggestions[0].module).toBe("@typesugar/std");
       expect(suggestions[0].kind).toBe("typeclass");
     });
 

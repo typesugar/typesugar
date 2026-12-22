@@ -67,8 +67,7 @@ interface Post {
 
 // @service generates:
 // - LoggerTag class (extends Context.Tag)
-// - Logger namespace with accessor functions
-// - Registry entry for layer resolution
+// - Logger namespace with accessor functions (and Logger.Tag)
 
 @service
 interface Logger {
@@ -127,7 +126,7 @@ const loggerLive = {
   debug: (message: string, data?: unknown) =>
     Effect.sync(() => console.debug(`[DEBUG] ${new Date().toISOString()} ${message}`, data)),
 };
-// Compiles to: const loggerLive = Layer.succeed(LoggerTag, { ... })
+// Compiles to: const loggerLive = Layer.succeed(Logger.Tag, { ... })
 
 @layer(Database)
 const databaseLive = {
@@ -204,12 +203,12 @@ yield: ({
 });
 // Compiles to:
 //   const userRepoLive = Layer.effect(
-//     UserRepoTag,
+//     UserRepo.Tag,
 //     Effect.flatMap(Database, (db) =>
 //       Effect.map(Logger, (logger) => ({ ... }))
 //     )
 //   )
-// + registers in layerRegistry: { provides: "UserRepo", requires: ["Database", "Logger"] }
+// resolveLayer<R>() reads provides/requires from this decorator; nothing is registered.
 
 @layer(PostRepo, { requires: [Database, Logger] })
 const postRepoLive =

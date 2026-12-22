@@ -148,7 +148,9 @@ const userRepoLive = Effect.gen(function* () {
 });
 ```
 
-A plain object becomes `Layer.succeed(HttpClientTag, { ... })`; an `Effect` body becomes `Layer.effect(UserRepoTag, ...)`.
+A plain object becomes `Layer.succeed(HttpClient.Tag, { ... })`; an `Effect` body becomes `Layer.effect(UserRepo.Tag, ...)`. `HttpClient.Tag` is the tag in the namespace `@service` generates, reached through the name you wrote, so `@layer(Http)` after `import { HttpClient as Http }` works too. The service can also be a `Context.Tag` class or tag value you wrote yourself (`@layer(Clock)`): the layer is built on it directly.
+
+What a layer provides and requires is read from its `@layer` decorator, and services are matched through the type checker, by the declaration each name resolves to. A renamed import names the same service; two unrelated `Database` interfaces in different modules are two services, and each layer provides only its own.
 
 ### Layer Wiring — Two Approaches
 
@@ -183,9 +185,9 @@ error: [EFFECT001] No layer provides `Database`
   = help: Add a layer providing Database to the layerMake<R>() arguments.
 ```
 
-#### `resolveLayer<R>()` — Implicit (from registered layers)
+#### `resolveLayer<R>()` — Implicit (from the `@layer` consts in scope)
 
-The compiler resolves layers automatically from `@layer` registrations visible in your import scope:
+The compiler finds the layers itself, among the `@layer` consts declared in this file or imported into it:
 
 ```typescript
 import { resolveLayer } from "@typesugar/effect";
@@ -198,10 +200,14 @@ const runnable = program.pipe(
 );
 ```
 
-Only layers from files in your import graph are considered — no global action-at-a-distance. If the
-only layer for a required service is declared in a file you don't import, that is a compile error
-naming the layer and its file (there is no fallback to "any registered layer"). Layers declared in
-another file are only known once that file has been transformed in the same process.
+A layer is a candidate only if this file can name it: it is declared here, or imported (under any
+name; the composition uses the name you imported it as). If the only layer for a required service is
+declared in a file you don't import, that is a compile error naming the layer and its file. A layer
+declared in this file wins over imported ones for the same service, the way a local declaration
+shadows an import. When several imported layers provide one service the composition needs (say
+`prodLive` and `testLive`, both `@layer(Database)`), that is an [EFFECT003](../errors/EFFECT003.md)
+error listing them: import only the one you want, or wire them explicitly with
+`layerMake<R>(prodLive, ...)`.
 
 #### Layer Dependency Resolution
 
@@ -486,17 +492,16 @@ recursive types work; a discriminated union must be declared from named variant 
 
 ### Service & Layer
 
-| Export                    | Description                                                 |
-| ------------------------- | ----------------------------------------------------------- |
-| `@service`                | Generate Context.Tag and accessors                          |
-| `@layer(Service, opts?)`  | Create layer with dependency tracking                       |
-| `layerMake<R>(...layers)` | ZIO-style explicit wiring from listed layers                |
-| `resolveLayer<R>(opts?)`  | Implicit wiring from `@layer` registrations in import scope |
-| `formatDebugTree()`       | Format resolved graph as a tree string (`/macros` only)     |
-| `serviceRegistry`         | Registered services (`/macros` only)                        |
-| `layerRegistry`           | Registered layers (`/macros` only)                          |
+| Export                    | Description                                                           |
+| ------------------------- | --------------------------------------------------------------------- |
+| `@service`                | Generate Context.Tag and accessors                                    |
+| `@layer(Service, opts?)`  | Create layer with dependency tracking                                 |
+| `layerMake<R>(...layers)` | ZIO-style explicit wiring from listed layers                          |
+| `resolveLayer<R>(opts?)`  | Implicit wiring from the `@layer` consts in scope                     |
+| `formatDebugTree()`       | Format resolved graph as a tree string (`/macros` only)               |
+| `getProgramLayers()`      | A program's `@layer` consts, from their declarations (`/macros` only) |
 
-The last three are exported from `@typesugar/effect/macros`, not the package root.
+The last two are exported from `@typesugar/effect/macros`, not the package root.
 
 ### Zero-Cost Macros
 
@@ -515,7 +520,7 @@ The last three are exported from `@typesugar/effect/macros`, not the package roo
 | --------- | ------------------- | -------- | ------------------------------------ | ------- |
 | EFFECT001 | Service Resolution  | error    | No layer provides required service   | Emitted |
 | EFFECT002 | Service Resolution  | error    | Layer provides wrong service type    | Planned |
-| EFFECT003 | Service Resolution  | warning  | Multiple layers provide same service | Planned |
+| EFFECT003 | Service Resolution  | error    | Multiple layers provide same service | Emitted |
 | EFFECT010 | Error Completeness  | warning  | Unhandled error types                | Planned |
 | EFFECT011 | Error Completeness  | info     | Redundant error handler              | Planned |
 | EFFECT020 | Layer Dependency    | error    | Circular layer dependency            | Emitted |

@@ -23,8 +23,6 @@ vi.mock("@typesugar/macros", async (importOriginal) => {
 import {
   createMacroContext,
   globalRegistry,
-  clearTypeRewrites,
-  standaloneExtensionRegistry,
   scanImportsForScope,
   globalResolutionScope,
 } from "@typesugar/core";
@@ -174,14 +172,10 @@ function printCall(e: ts.Expression): string {
 }
 
 beforeEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
@@ -190,13 +184,14 @@ describe("method sugar: instance-resolution failure is visible (core #43)", () =
     const out = withContext(
       {
         "point.ts": [
-          'import type { Eq } from "typesugar";',
+          // The typeclass main.ts declares: a derive names its typeclass by identity.
+          'import type { Eq } from "./main";',
           "/** @derive(Eq) */",
           "export class Point { constructor(public x: number, public y: number) {} }",
         ].join("\n"),
         "main.ts": [
           "/** @typeclass */",
-          "interface Eq<A> {",
+          "export interface Eq<A> {",
           "  equals(a: A, b: A): boolean;",
           "}",
           'import { Point } from "./point";',

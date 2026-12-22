@@ -14,17 +14,15 @@
  * Each test transforms a real on-disk program and executes the output.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { clearTypeRewrites, standaloneExtensionRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
-import { resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 function transform(main: string): TransformCodeResult {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "generic-ext-chains-")));
@@ -140,18 +138,6 @@ const PRELUDE = [
   `  { name: "c", score: 2, group: "x" },`,
   `];`,
 ].join("\n");
-
-beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("extension chains through generic mapped/conditional return types (remeda F6)", () => {
   it("users.sortBy(f).groupBy(g) rewrites both calls and runs", () => {

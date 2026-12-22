@@ -156,11 +156,6 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     onError?: (message: string) => void,
     shouldCreateNewSourceFile?: boolean
   ): ts.SourceFile | undefined {
-    const languageVersion =
-      typeof languageVersionOrOptions === "number"
-        ? languageVersionOrOptions
-        : languageVersionOrOptions.languageVersion;
-
     // Override > HKT-preprocessed > custom reader content.
     const text =
       this.contentOverrides.get(fileName) ??
@@ -168,7 +163,12 @@ export class VirtualCompilerHost implements ts.CompilerHost {
       this.customReadFile(fileName);
 
     if (text !== undefined) {
-      return this.cachedSourceFile(fileName, text, languageVersion, shouldCreateNewSourceFile);
+      return this.cachedSourceFile(
+        fileName,
+        text,
+        languageVersionOrOptions,
+        shouldCreateNewSourceFile
+      );
     }
 
     // Fall back to base host for real filesystem files
@@ -192,13 +192,21 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   private cachedSourceFile(
     fileName: string,
     text: string,
-    languageVersion: ts.ScriptTarget,
+    languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
     shouldCreateNewSourceFile?: boolean
   ): ts.SourceFile {
-    const key = `${languageVersion}:${fileName}`;
+    // The options object, not just its languageVersion: it carries the file's
+    // module format (impliedNodeFormat), which decides how the file's imports
+    // resolve under node16/nodenext. Dropping it made every overridden or
+    // preprocessed file resolve its package imports in CommonJS mode.
+    const options =
+      typeof languageVersionOrOptions === "number"
+        ? { languageVersion: languageVersionOrOptions }
+        : languageVersionOrOptions;
+    const key = `${options.languageVersion}:${options.impliedNodeFormat ?? ""}:${fileName}`;
     const hit = this.sourceFileCache.get(key);
     if (hit && hit.text === text && !shouldCreateNewSourceFile) return hit.sf;
-    const sf = ts.createSourceFile(fileName, text, languageVersion, true);
+    const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
     this.sourceFileCache.set(key, { text, sf });
     return sf;
   }

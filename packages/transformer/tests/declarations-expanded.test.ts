@@ -69,7 +69,12 @@ function makeProject(compilerOptions: Record<string, unknown>, files: Record<str
   );
   fs.writeFileSync(
     path.join(dir, "package.json"),
-    JSON.stringify({ name: "dts-fixture", private: true, type: "module" })
+    JSON.stringify({
+      name: "dts-fixture",
+      private: true,
+      type: "module",
+      typesugar: { requiredGuard: "off" },
+    })
   );
   for (const [rel, content] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });

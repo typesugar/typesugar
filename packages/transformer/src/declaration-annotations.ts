@@ -40,13 +40,16 @@
 
 import * as ts from "typescript";
 import {
-  getAllTypeRewrites,
+  getProgramTypeRewrites,
+  getTypeRewriteForType,
   isSyntheticNode,
-  typeRewriteEntryCoversFile,
   typeToPortableTypeNode,
-  type TypeRewriteEntry,
 } from "@typesugar/core";
-import { hasInlinedCallSites, isInlinedCallSite } from "@typesugar/transformer-core";
+import {
+  ensureTypeRewriteProviders,
+  hasInlinedCallSites,
+  isInlinedCallSite,
+} from "@typesugar/transformer-core";
 
 /**
  * `expanded` (the macro transformer's output for `original`, a file of
@@ -58,13 +61,15 @@ export function annotateInferredOpaqueTypes(
   original: ts.SourceFile,
   expanded: ts.SourceFile
 ): ts.SourceFile {
-  const rewrites = getAllTypeRewrites();
   if (original.isDeclarationFile) return expanded;
-  if (rewrites.length === 0 && !hasInlinedCallSites(original)) return expanded;
+  ensureTypeRewriteProviders();
+  if (getProgramTypeRewrites(program).length === 0 && !hasInlinedCallSites(original)) {
+    return expanded;
+  }
   const checker = program.getTypeChecker();
   const exported = exportedDeclarations(checker, original);
   if (exported.size === 0) return expanded;
-  const annotator = new Annotator(program, checker, original, rewrites);
+  const annotator = new Annotator(program, checker, original);
   const factory = ts.factory;
 
   /** The parse-tree node `node` was made from, if it is one of this file's exported declarations. */
@@ -272,8 +277,7 @@ class Annotator {
   constructor(
     private readonly program: ts.Program,
     private readonly checker: ts.TypeChecker,
-    private readonly file: ts.SourceFile,
-    private readonly rewrites: readonly TypeRewriteEntry[]
+    private readonly file: ts.SourceFile
   ) {}
 
   /**
@@ -348,21 +352,9 @@ class Annotator {
     return false;
   }
 
+  /** Is `type` an @opaque/@adt type, by the declaration its symbol resolves to? */
   private isOpaque(type: ts.Type): boolean {
-    for (const symbol of [type.aliasSymbol, type.getSymbol()]) {
-      if (!symbol) continue;
-      const files = (symbol.declarations ?? []).map((d) => d.getSourceFile().fileName);
-      if (
-        this.rewrites.some(
-          (entry) =>
-            entry.typeName === symbol.getName() &&
-            files.some((f) => typeRewriteEntryCoversFile(f, entry))
-        )
-      ) {
-        return true;
-      }
-    }
-    return false;
+    return getTypeRewriteForType(this.program, type) !== undefined;
   }
 }
 

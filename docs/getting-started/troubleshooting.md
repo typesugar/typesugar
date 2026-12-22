@@ -253,6 +253,20 @@ const result: Show<User> = summon<Show<User>>();
 
 ## Build Tool Issues
 
+### `typesugar/required` Cannot Be Resolved
+
+The messages vary: `Could not resolve "typesugar/required"` (esbuild), `No known conditions
+for "./required" specifier in "typesugar" package` (Vite), or `Package subpath './required'
+is not defined by "exports"` (Node).
+
+**Cause:** the file named in the error was built or run without the typesugar transformer.
+[`import "typesugar/required"`](./app-developer.md#step-4-guard-your-files) is there to
+report exactly that; the transformer removes it from every file it handles.
+
+**Fix:** add the transformer to that build ([step 3](./app-developer.md#step-3-expand-macros-in-your-build)),
+or check that the plugin's `include`/`exclude` and a `"use no typesugar"` directive don't
+skip the file. Don't delete the import: the file's macros would still be unexpanded.
+
 ### Vite: Macros Not Expanding
 
 1. Check plugin is in the array:

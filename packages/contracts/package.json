@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/contracts",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "description": "Design by Contract macros for typesugar — requires/ensures/invariant with configurable stripping and compile-time proofs",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -14,12 +14,25 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "macros": [
+        "./dist/macros.d.ts"
+      ],
+      "syntax": [
+        "./dist/syntax.d.ts"
+      ],
+      "refined": [
+        "./dist/refined.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "import": {
@@ -49,6 +62,16 @@
       "require": {
         "types": "./dist/syntax.d.cts",
         "default": "./dist/syntax.cjs"
+      }
+    },
+    "./refined": {
+      "import": {
+        "types": "./dist/refined.d.ts",
+        "default": "./dist/refined.js"
+      },
+      "require": {
+        "types": "./dist/refined.d.cts",
+        "default": "./dist/refined.cjs"
       }
     }
   },

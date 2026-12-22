@@ -416,17 +416,10 @@ old();
 
 ### @typesugar/contracts-refined {#contracts-refined}
 
-Refinement type integration for contracts.
-
-```bash
-npm install @typesugar/contracts-refined
-```
-
-**Exports:**
+**Deprecated.** Re-exports `@typesugar/contracts/refined` (widening helpers and length-indexed vectors, with the same names); import from there instead. The contracts prover needs no setup for refined types: it reads each refined type's facts (`@refinement`, `@widens`, `@decidable`) from its declaration.
 
 ```typescript
-registerRefinementPredicate();
-getRegisteredPredicates();
+import { widen, widenTo, VecConstructors, isVec } from "@typesugar/contracts/refined";
 ```
 
 [Guide](/guides/contracts-refined)
@@ -745,7 +738,7 @@ npm install @typesugar/effect effect
 service(); // decorator
 layer(); // decorator
 layerMake<R>(); // ZIO-style explicit wiring
-resolveLayer<R>(); // implicit wiring from import scope
+resolveLayer<R>(); // implicit wiring from the @layer consts in scope
 // "@typesugar/effect/macros": formatDebugTree() — resolved graph visualization
 
 // Derives

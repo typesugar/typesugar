@@ -15,7 +15,7 @@ import * as os from "os";
 import * as path from "path";
 import { createMacroContext, MacroExpansionCache } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
-import { tryDeriveViaGeneric } from "./auto-derive.js";
+import { stdTypeclass, tryDeriveViaGeneric } from "./auto-derive.js";
 import { collectTypesMacro } from "./module-graph.js";
 
 function withProgram<T>(
@@ -72,7 +72,7 @@ describe("#6 derivation disk cache key includes the type name", () => {
       const derive = (decl: string, name: string) =>
         withProgram({ "a.ts": `${decl}\nexport {};` }, "a.ts", (ctx) => {
           (ctx as { expansionCache?: MacroExpansionCache }).expansionCache = cache;
-          const r = tryDeriveViaGeneric(ctx, "Show", name);
+          const r = tryDeriveViaGeneric(ctx, stdTypeclass("Show"), name);
           return r.expression ? print(r.expression) : null;
         });
       expect(derive("interface Point { x: number }", "Point")).toContain("Point(");

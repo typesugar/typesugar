@@ -14,3 +14,6 @@
  * @syntax-methods Default
  */
 export const __typesugar_syntax_methods_Default = true;
+
+// The typeclass the tag names, resolved in this module (PEP-060 item 13).
+export type { Default } from "../typeclasses/index.js";

@@ -12,10 +12,24 @@
  * result per `ts.Program`; watch/LSP rebuilds produce a fresh program, so the cache
  * invalidates naturally.
  *
+ * Keyed by declaration (PEP-060 item 13): two modules' typeclasses of one name
+ * are two entries, never merged, and a lookup names the typeclass by its
+ * symbol. The built-in seeds are std's typeclasses named `(module, name)`;
+ * they serve only references with no declaration (a host without module
+ * resolution, such as the playground) and declarations whose (module, name)
+ * they are.
+ *
  * @packageDocumentation
  */
 
 import * as ts from "typescript";
+import {
+  followTypeclassSymbol,
+  sameTypeclassRef,
+  typeclassModuleOf,
+  type TypeclassRef,
+} from "@typesugar/core";
+import { typeclassRefOf, type TypeclassArg } from "./typeclass-identity.js";
 import {
   extractOpsFromJSDoc,
   getStandardTypeclassOpInfos,
@@ -27,6 +41,11 @@ import {
 export interface TypeclassOpInfo {
   /** The typeclass name (e.g., "Eq"). */
   name: string;
+  /**
+   * The typeclass: its declaration's symbol, or `(module, name)` for a
+   * built-in seed. Candidates carry it, so dispatch resolves instances by it.
+   */
+  ref: TypeclassRef;
   /** Map from operator token (e.g., "===") to the method it dispatches to (e.g., "equals"). */
   opToMethod: Map<string, string>;
   /**
@@ -54,12 +73,6 @@ export interface TypeclassOpInfo {
   /** All method names declared by the typeclass interface. */
   methodNames: Set<string>;
   /**
-   * Operators that two same-named declarations mapped to DIFFERENT methods — the
-   * bare name is ambiguous for these, so they are excluded from `opToMethod` and
-   * yield no operator candidate (native fallback).
-   */
-  conflictedOps: Set<string>;
-  /**
    * The full typeclass definition (methods, typeParam, fullSignatureText, …) — the
    * registry-free replacement for `typeclassRegistry.get(name)`, used by HKT
    * expansion and the public `getTypeclass`/`getTypeclasses` API (PEP-052 Phase C).
@@ -74,7 +87,18 @@ export interface TypeclassOpInfo {
   isHkt: boolean;
 }
 
-const indexCache = new WeakMap<ts.Program, Map<string, TypeclassOpInfo>>();
+/** The typeclasses of one program: source declarations by symbol, then the built-in seeds. */
+interface TypeclassIndex {
+  readonly checker: ts.TypeChecker;
+  readonly bySymbol: Map<ts.Symbol, TypeclassOpInfo>;
+  /** Built-in seeds (std's typeclasses, by `(module, name)`). */
+  readonly seeds: TypeclassOpInfo[];
+}
+
+const indexCache = new WeakMap<ts.Program, TypeclassIndex>();
+
+/** Module of the package the built-in seeds describe. */
+const SEED_MODULE = "@typesugar/std";
 
 /** Does this declaration carry a `@typeclass` JSDoc tag? */
 function hasTypeclassTag(node: ts.Node): boolean {
@@ -93,7 +117,10 @@ function memberParameters(
   return undefined;
 }
 
-function readTypeclassInterface(iface: ts.InterfaceDeclaration): TypeclassOpInfo {
+function readTypeclassInterface(
+  iface: ts.InterfaceDeclaration,
+  symbol: ts.Symbol
+): TypeclassOpInfo {
   const opToMethod = new Map<string, string>();
   const unaryOpToMethod = new Map<string, string>();
   const mixedOperandOps = new Set<string>();
@@ -142,12 +169,12 @@ function readTypeclassInterface(iface: ts.InterfaceDeclaration): TypeclassOpInfo
 
   return {
     name: iface.name.text,
+    ref: { name: iface.name.text, symbol },
     opToMethod,
     unaryOpToMethod,
     mixedOperandOps,
     selfResultOps,
     methodNames,
-    conflictedOps: new Set(),
     def,
     // Direct Kind<F, ...> usage only; buildIndex's finalize pass folds in
     // heritage (a typeclass extending an HKT typeclass is itself HKT).
@@ -156,33 +183,23 @@ function readTypeclassInterface(iface: ts.InterfaceDeclaration): TypeclassOpInfo
 }
 
 /** Build (and cache) the typeclass index for a program. */
-function buildIndex(program: ts.Program): Map<string, TypeclassOpInfo> {
+function buildIndex(program: ts.Program): TypeclassIndex {
   const cached = indexCache.get(program);
   if (cached) return cached;
 
-  const index = new Map<string, TypeclassOpInfo>();
+  const checker = program.getTypeChecker();
+  // Built-in standard typeclass metadata (plain static data), so std's
+  // typeclasses resolve in a host whose program has no std declarations.
+  const seeds: TypeclassOpInfo[] = getStandardTypeclassOpInfos().map((info) => ({
+    name: info.name,
+    ref: { name: info.name, module: SEED_MODULE },
+    opToMethod: new Map(info.opToMethod),
+    methodNames: new Set(info.methodNames),
+    def: info.def,
+    isHkt: false,
+  }));
 
-  // Seed with the built-in standard typeclass metadata (plain static data) so
-  // standard typeclasses (Eq/Ord/Show/…) resolve even when their interface isn't
-  // in the program's source. Source `@typeclass` interfaces below merge over this.
-  for (const info of getStandardTypeclassOpInfos()) {
-    index.set(info.name, {
-      name: info.name,
-      opToMethod: new Map(info.opToMethod),
-      methodNames: new Set(info.methodNames),
-      conflictedOps: new Set(),
-      def: info.def,
-      isHkt: false,
-    });
-  }
-
-  // Names that came from the built-in seed. The FIRST source `@typeclass`
-  // declaration of such a name is authoritative and REPLACES the seed (rather than
-  // merging) — otherwise the built-in `Eq` would mask/conflict with a user `Eq`
-  // that maps the same operator to a different method. Subsequent same-name source
-  // declarations then merge against the (now source-authoritative) entry.
-  const seededNames = new Set(index.keys());
-
+  const bySymbol = new Map<ts.Symbol, TypeclassOpInfo>();
   for (const sourceFile of program.getSourceFiles()) {
     // Default lib files (lib.es*.d.ts) never carry @typeclass — skip the scan cost.
     if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
@@ -193,64 +210,60 @@ function buildIndex(program: ts.Program): Map<string, TypeclassOpInfo> {
     for (const stmt of sourceFile.statements) {
       if (!ts.isInterfaceDeclaration(stmt)) continue;
       if (!hasTypeclassTag(stmt)) continue;
-
-      const info = readTypeclassInterface(stmt);
-      if (seededNames.has(info.name)) {
-        // First source declaration overrides the built-in seed.
-        index.set(info.name, info);
-        seededNames.delete(info.name);
-        continue;
-      }
-      const existing = index.get(info.name);
-      if (existing) {
-        // Same-named typeclass declared in multiple modules (e.g. std `Eq` vs a
-        // third-party `Eq`). Union the method names. For op→method mappings: if the
-        // two declarations AGREE, keep it; if they CONFLICT (map the same operator
-        // to different methods), the bare name is ambiguous — drop that op entirely
-        // so the operator falls back to native rather than emitting a call to a
-        // method the resolved instance may not implement (silent miscompile).
-        // A fully correct fix keys activation by declaring module, not bare name.
-        for (const [op, method] of info.opToMethod) {
-          if (existing.conflictedOps.has(op)) continue;
-          const prev = existing.opToMethod.get(op);
-          if (prev === undefined) {
-            existing.opToMethod.set(op, method);
-          } else if (prev !== method) {
-            existing.opToMethod.delete(op);
-            existing.conflictedOps.add(op);
-          }
-        }
-        // Unary operators: same agree/conflict rule, tracked under a "unary "
-        // key prefix so a unary conflict never hides the binary mapping.
-        for (const [op, method] of info.unaryOpToMethod ?? []) {
-          const key = `unary ${op}`;
-          if (existing.conflictedOps.has(key)) continue;
-          const unary = (existing.unaryOpToMethod ??= new Map());
-          const prev = unary.get(op);
-          if (prev === undefined) {
-            unary.set(op, method);
-          } else if (prev !== method) {
-            unary.delete(op);
-            existing.conflictedOps.add(key);
-          }
-        }
-        for (const op of info.mixedOperandOps ?? []) {
-          (existing.mixedOperandOps ??= new Set()).add(op);
-        }
-        for (const op of info.selfResultOps ?? []) {
-          (existing.selfResultOps ??= new Set()).add(op);
-        }
-        for (const m of info.methodNames) existing.methodNames.add(m);
-      } else {
-        index.set(info.name, info);
-      }
+      const symbol = checker.getSymbolAtLocation(stmt.name);
+      // One entry per declaration: a same-named typeclass of another module is
+      // another entry. Merged declarations of one interface share a symbol;
+      // the first tagged one is read.
+      if (!symbol || bySymbol.has(symbol)) continue;
+      bySymbol.set(symbol, readTypeclassInterface(stmt, symbol));
     }
   }
 
+  const index: TypeclassIndex = { checker, bySymbol, seeds };
   finalizeHeritage(index);
 
   indexCache.set(program, index);
   return index;
+}
+
+/**
+ * The entry for a typeclass. By its declaration when the reference has one;
+ * a declaration with no `@typeclass` tag in the program (a `.d.ts` that lost
+ * its JSDoc) gets the seed whose `(module, name)` it is. A reference with no
+ * declaration gets the declaration whose `(module, name)` it names, else that
+ * seed; by a bare name, the program's one declaration of that name (none when
+ * two modules declare it), else the seed.
+ */
+function lookup(index: TypeclassIndex, tc: TypeclassArg): TypeclassOpInfo | undefined {
+  const ref = typeclassRefOf(tc);
+  if (ref.symbol) {
+    const own = index.bySymbol.get(ref.symbol);
+    if (own) return own;
+    const seed = index.seeds.find((s) => s.name === ref.name);
+    return seed && typeclassModuleOf(ref.symbol) === SEED_MODULE ? seed : undefined;
+  }
+  const named = [...index.bySymbol.values()].filter((i) => i.name === ref.name);
+  if (ref.module) {
+    // `(module, name)`: the declaration that is that pair, else the seed.
+    const own = named.find((i) => i.ref.symbol && typeclassModuleOf(i.ref.symbol) === ref.module);
+    return own ?? index.seeds.find((s) => sameTypeclassRef(s.ref, ref));
+  }
+  if (named.length === 1) return named[0];
+  if (named.length > 1) return undefined;
+  return index.seeds.find((s) => s.name === ref.name);
+}
+
+/**
+ * Every typeclass of the program: the declarations, then the seeds that no
+ * declaration of the same `(module, name)` stands for.
+ */
+function allEntries(index: TypeclassIndex): TypeclassOpInfo[] {
+  const declared = [...index.bySymbol.values()];
+  const shadowed = (seed: TypeclassOpInfo) =>
+    declared.some(
+      (d) => d.name === seed.name && d.ref.symbol && typeclassModuleOf(d.ref.symbol) === SEED_MODULE
+    );
+  return [...declared, ...index.seeds.filter((s) => !shadowed(s))];
 }
 
 const signaturePrinter = ts.createPrinter({ removeComments: true });
@@ -336,10 +349,10 @@ function printMember(member: ts.TypeElement, sourceFile: ts.SourceFile): string 
  * Own-member metadata (`opToMethod`, `methodNames`) is deliberately NOT
  * flattened — operator/method-sugar activation semantics are unchanged.
  */
-function finalizeHeritage(index: Map<string, TypeclassOpInfo>): void {
+function finalizeHeritage(index: TypeclassIndex): void {
   type FlatMember = { name: string; node: ts.TypeElement; sourceFile: ts.SourceFile };
   type Flat = { members: FlatMember[]; isHkt: boolean };
-  const memo = new Map<string, Flat>();
+  const memo = new Map<TypeclassOpInfo, Flat>();
 
   function ownMembers(def: NonNullable<TypeclassOpInfo["def"]>): FlatMember[] {
     return (def.memberEntries ?? []).map((m) => ({
@@ -349,25 +362,40 @@ function finalizeHeritage(index: Map<string, TypeclassOpInfo>): void {
     }));
   }
 
-  function flatten(name: string, visiting: Set<string>): Flat {
-    const cached = memo.get(name);
+  /** The parent typeclass a heritage entry names, by declaration. */
+  function parentOf(h: { expression?: ts.Expression }): TypeclassOpInfo | undefined {
+    if (!h.expression) return undefined;
+    try {
+      const sym = followTypeclassSymbol(
+        index.checker,
+        index.checker.getSymbolAtLocation(h.expression)
+      );
+      return sym ? index.bySymbol.get(sym) : undefined;
+    } catch {
+      return undefined; // an unresolvable parent contributes nothing, as an unknown one
+    }
+  }
+
+  function flatten(info: TypeclassOpInfo, visiting: Set<TypeclassOpInfo>): Flat {
+    const cached = memo.get(info);
     if (cached) return cached;
 
-    const def = index.get(name)?.def;
-    // Unknown parent, built-in seed, or cycle: nothing to inherit.
-    if (!def?.memberEntries || visiting.has(name)) {
+    const def = info.def;
+    // Built-in seed, or cycle: nothing to inherit.
+    if (!def?.memberEntries || visiting.has(info)) {
       return { members: def ? ownMembers(def) : [], isHkt: def?.usesKind ?? false };
     }
 
-    visiting.add(name);
+    visiting.add(info);
     const members = ownMembers(def);
     const seen = new Set(members.map((m) => m.name));
     let isHkt = def.usesKind === true;
 
     for (const h of def.heritage ?? []) {
-      const parentDef = index.get(h.name)?.def;
-      if (!parentDef) continue;
-      const parentFlat = flatten(h.name, visiting);
+      const parent = parentOf(h);
+      const parentDef = parent?.def;
+      if (!parent || !parentDef) continue;
+      const parentFlat = flatten(parent, visiting);
       const parentParams = parentDef.typeParams ?? [parentDef.typeParam];
       // Rename map for this heritage edge, built once. Only identifier
       // arguments can be applied as an AST rename; a non-identifier argument
@@ -396,16 +424,16 @@ function finalizeHeritage(index: Map<string, TypeclassOpInfo>): void {
       // the parent's (first, Kind-bearing) type param goes.
       if (parentFlat.isHkt && h.typeArgs[0] === def.typeParam) isHkt = true;
     }
-    visiting.delete(name);
+    visiting.delete(info);
 
     const flat: Flat = { members, isHkt };
-    memo.set(name, flat);
+    memo.set(info, flat);
     return flat;
   }
 
-  for (const [name, info] of index) {
-    if (!info.def?.memberEntries) continue; // built-in seed — leave untouched
-    const flat = flatten(name, new Set());
+  for (const info of index.bySymbol.values()) {
+    if (!info.def?.memberEntries) continue;
+    const flat = flatten(info, new Set());
     info.isHkt = flat.isHkt;
     if (flat.members.length > 0) {
       info.def.fullSignatureText = `{ ${flat.members
@@ -416,25 +444,33 @@ function finalizeHeritage(index: Map<string, TypeclassOpInfo>): void {
 }
 
 /**
- * Whether the named typeclass is higher-kinded, derived from its `@typeclass`
+ * Whether the typeclass is higher-kinded, derived from its `@typeclass`
  * declaration in the program: some member signature (own or inherited) applies
  * the interface's type parameter as a type constructor (`Kind<F, ...>`).
  * Registry-free replacement for the hardcoded `hktTypeclassNames` set.
  */
-export function isHktTypeclass(program: ts.Program, tcName: string): boolean {
-  return buildIndex(program).get(tcName)?.isHkt ?? false;
+export function isHktTypeclass(program: ts.Program, tc: TypeclassArg): boolean {
+  return lookup(buildIndex(program), tc)?.isHkt ?? false;
 }
 
 /**
- * Get the operator/method metadata for a typeclass by name, read generically from
- * its `@typeclass` declaration in the program. Returns `undefined` if no such
+ * Get the operator/method metadata for a typeclass, read generically from its
+ * `@typeclass` declaration in the program. Returns `undefined` if no such
  * typeclass is declared.
  */
 export function getOpMapForTypeclass(
   program: ts.Program,
-  tcName: string
+  tc: TypeclassArg
 ): TypeclassOpInfo | undefined {
-  return buildIndex(program).get(tcName);
+  return lookup(buildIndex(program), tc);
+}
+
+/** An operator a typeclass maps, for dispatch: the typeclass by identity and its method. */
+export interface OperatorCandidate {
+  typeclass: TypeclassRef;
+  method: string;
+  rightOperandIsSelf: boolean;
+  resultIsSelf: boolean;
 }
 
 /**
@@ -448,32 +484,24 @@ export function getOpMapForTypeclass(
  * method's right parameter is the typeclass's type parameter, i.e. whether the
  * right operand must be the instance type for the dispatch to be well-typed.
  * `resultIsSelf` says whether the method returns the type parameter (see
- * {@link TypeclassOpInfo.selfResultOps}).
+ * {@link TypeclassOpInfo.selfResultOps}). Each candidate's `typeclass` is the
+ * activated reference (by declaration).
  */
 export function getOperatorCandidates(
   program: ts.Program,
-  activatedTypeclasses: Iterable<string>,
+  activatedTypeclasses: Iterable<TypeclassArg>,
   op: string,
   arity: "binary" | "unary" = "binary"
-): Array<{
-  typeclass: string;
-  method: string;
-  rightOperandIsSelf: boolean;
-  resultIsSelf: boolean;
-}> {
-  const candidates: Array<{
-    typeclass: string;
-    method: string;
-    rightOperandIsSelf: boolean;
-    resultIsSelf: boolean;
-  }> = [];
+): OperatorCandidate[] {
+  const index = buildIndex(program);
+  const candidates: OperatorCandidate[] = [];
   for (const tc of activatedTypeclasses) {
-    const info = getOpMapForTypeclass(program, tc);
+    const info = lookup(index, tc);
     if (!info) continue;
     const method = arity === "unary" ? info.unaryOpToMethod?.get(op) : info.opToMethod.get(op);
     if (method) {
       candidates.push({
-        typeclass: tc,
+        typeclass: typeclassRefOf(tc),
         method,
         rightOperandIsSelf: arity === "binary" && !info.mixedOperandOps?.has(op),
         resultIsSelf: arity === "binary" && !!info.selfResultOps?.has(op),
@@ -486,22 +514,28 @@ export function getOperatorCandidates(
 /**
  * The complement of {@link getOperatorCandidates}: every typeclass in the
  * program's index (source `@typeclass` declarations + built-in seeds) that maps
- * the operator but is NOT in `activatedTypeclasses`. Used only for the TS9804
- * "operator syntax not activated" hint, which must agree exactly with what
- * {@link getOperatorCandidates} would return once the file activated the
- * typeclass — hence the same per-typeclass lookup, over the other names.
+ * the operator but is NOT in `activatedTypeclasses` (compared by identity).
+ * Used only for the TS9804 "operator syntax not activated" hint, which must
+ * agree exactly with what {@link getOperatorCandidates} would return once the
+ * file activated the typeclass — hence the same per-typeclass lookup.
  */
 export function getInactiveOperatorCandidates(
   program: ts.Program,
-  activatedTypeclasses: ReadonlySet<string>,
+  activatedTypeclasses: Iterable<TypeclassRef>,
   op: string,
   arity: "binary" | "unary" = "binary"
-): Array<{ typeclass: string; method: string; rightOperandIsSelf: boolean }> {
-  const inactive: string[] = [];
-  for (const name of buildIndex(program).keys()) {
-    if (!activatedTypeclasses.has(name)) inactive.push(name);
-  }
+): OperatorCandidate[] {
+  const active = [...activatedTypeclasses];
+  const inactive = allEntries(buildIndex(program))
+    .map((info) => info.ref)
+    .filter((ref) => !active.some((a) => sameTypeclassRef(a, ref)));
   return getOperatorCandidates(program, inactive, op, arity);
+}
+
+/** A typeclass method, for method syntax: the typeclass by identity and the method name. */
+export interface MethodCandidate {
+  typeclass: TypeclassRef;
+  method: string;
 }
 
 /**
@@ -511,13 +545,16 @@ export function getInactiveOperatorCandidates(
  */
 export function getMethodCandidates(
   program: ts.Program,
-  activatedTypeclasses: Iterable<string>,
+  activatedTypeclasses: Iterable<TypeclassArg>,
   methodName: string
-): Array<{ typeclass: string; method: string }> {
-  const candidates: Array<{ typeclass: string; method: string }> = [];
+): MethodCandidate[] {
+  const index = buildIndex(program);
+  const candidates: MethodCandidate[] = [];
   for (const tc of activatedTypeclasses) {
-    const info = getOpMapForTypeclass(program, tc);
-    if (info?.methodNames.has(methodName)) candidates.push({ typeclass: tc, method: methodName });
+    const info = lookup(index, tc);
+    if (info?.methodNames.has(methodName)) {
+      candidates.push({ typeclass: typeclassRefOf(tc), method: methodName });
+    }
   }
   return candidates;
 }
@@ -530,31 +567,28 @@ export function getMethodCandidates(
  * import (PEP-052's two-trigger-class rule), so it needs no separate
  * `@syntax-methods` gate. Instance-method sugar (`p.equals(q)`) is a distinct,
  * syntactic-trigger path and uses the scoped `getMethodCandidates` instead
- * (Phase E).
+ * (Phase E). Each typeclass by identity: two modules' same-named typeclasses
+ * are two candidates.
  */
 export function getTypeclassesDeclaringMethod(
   program: ts.Program,
   methodName: string
-): Array<{ typeclass: string; method: string }> {
-  const candidates: Array<{ typeclass: string; method: string }> = [];
-  for (const info of buildIndex(program).values()) {
-    if (info.methodNames.has(methodName)) {
-      candidates.push({ typeclass: info.name, method: methodName });
-    }
-  }
-  return candidates;
+): MethodCandidate[] {
+  return allEntries(buildIndex(program))
+    .filter((info) => info.methodNames.has(methodName))
+    .map((info) => ({ typeclass: info.ref, method: methodName }));
 }
 
 /**
- * Get the full definition of a typeclass by name, read from its `@typeclass`
+ * Get the full definition of a typeclass, read from its `@typeclass`
  * declaration in the program (or the built-in seed). Registry-free replacement for
  * `typeclassRegistry.get(name)` — used by HKT expansion (`fullSignatureText`).
  */
-export function getTypeclassDef(program: ts.Program, tcName: string): TypeclassInfo | undefined {
-  return buildIndex(program).get(tcName)?.def;
+export function getTypeclassDef(program: ts.Program, tc: TypeclassArg): TypeclassInfo | undefined {
+  return lookup(buildIndex(program), tc)?.def;
 }
 
-/** Whether a typeclass with the given name is declared/seeded for the program. */
-export function isTypeclassDeclared(program: ts.Program, tcName: string): boolean {
-  return buildIndex(program).has(tcName);
+/** Whether the typeclass is declared (or seeded) for the program. */
+export function isTypeclassDeclared(program: ts.Program, tc: TypeclassArg): boolean {
+  return lookup(buildIndex(program), tc) !== undefined;
 }

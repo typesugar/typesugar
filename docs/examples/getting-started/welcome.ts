@@ -1,6 +1,7 @@
 //! Welcome to typesugar
 //! See how macros transform your code — check JS Output!
 
+import "typesugar/required";
 import { comptime, staticAssert, derive, Eq, pipe } from "typesugar";
 import { match } from "@typesugar/std";
 // Opt this file into Eq's operator syntax (PEP-052) — without this import,

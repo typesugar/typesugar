@@ -21,10 +21,8 @@ import {
   getResultSources,
   registerResultSource,
   registerInstanceMethodsFromAST,
-  getInstanceMethods,
-  isRegisteredInstance,
-  getRegisteredInstanceNames,
-  getInstanceOrIntrinsicMethods,
+  getInstanceMethodsForDeclaration,
+  getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
   classifyInlineFailureDetailed,
   getInlineFailureHelp,
@@ -164,18 +162,57 @@ describe("Result algebra registry", () => {
     expect(algebra!.targetTypes).toEqual([{ module: "test-lib", name: "TestType" }]);
   });
 
-  it("re-registering an algebra by name replaces it", () => {
+  it("algebras are keyed by the declarations they target, not by name", () => {
     const base = {
       rewriteOk: (_ctx: unknown, value: ts.Expression) => value,
       rewriteErr: (_ctx: unknown, error: ts.Expression) => error,
       preservesError: false,
     };
-    registerResultAlgebra({ ...base, name: "Twice", targetTypes: [{ global: "A" }] });
-    registerResultAlgebra({ ...base, name: "Twice", targetTypes: [{ global: "B" }] });
+    // Same name, different targets: two algebras.
+    registerResultAlgebra({
+      ...base,
+      name: "Twice",
+      targetTypes: [{ module: "lib-a", name: "T" }],
+    });
+    registerResultAlgebra({
+      ...base,
+      name: "Twice",
+      targetTypes: [{ module: "lib-b", name: "T" }],
+    });
+    expect(getResultAlgebras().filter((a) => a.name === "Twice")).toHaveLength(2);
 
-    const twice = getResultAlgebras().filter((a) => a.name === "Twice");
-    expect(twice).toHaveLength(1);
-    expect(twice[0].targetTypes).toEqual([{ global: "B" }]);
+    // Same targets (in any order): the later registration replaces the earlier.
+    registerResultAlgebra({
+      ...base,
+      name: "First",
+      targetTypes: [{ module: "lib-c", name: "X" }, { global: "Y" }],
+    });
+    registerResultAlgebra({
+      ...base,
+      name: "Second",
+      targetTypes: [{ global: "Y" }, { module: "lib-c", name: "X" }],
+    });
+    const forC = getResultAlgebras().filter((a) =>
+      a.targetTypes.some((t) => "module" in t && t.module === "lib-c")
+    );
+    expect(forC.map((a) => a.name)).toEqual(["Second"]);
+  });
+
+  it("sources are keyed by their Result type's declaration, not by name", () => {
+    const mk = (module: string) => ({
+      name: "SameName",
+      type: { module, name: "Result" },
+      ok: [{ module, name: "ok" }],
+      err: [{ module, name: "err" }],
+    });
+    registerResultSource(mk("lib-d"));
+    registerResultSource(mk("lib-e"));
+    registerResultSource(mk("lib-e"));
+    const same = getResultSources().filter((s) => s.name === "SameName");
+    expect(same.map((s) => (s.type as { module: string }).module).sort()).toEqual([
+      "lib-d",
+      "lib-e",
+    ]);
   });
 
   it("registerResultSource adds a source to getResultSources", () => {
@@ -198,69 +235,32 @@ describe("Result algebra registry", () => {
 // ============================================================================
 
 describe("instance method registry", () => {
-  it("registerInstanceMethodsFromAST stores methods and brand", () => {
-    const sf = ts.createSourceFile(
-      "test-functor.ts",
-      `const fn = (fa: number[], f: (a: number) => number) => fa.map(f);`,
-      ts.ScriptTarget.Latest,
-      true
-    );
-    const varStmt = sf.statements[0] as ts.VariableStatement;
-    const init = varStmt.declarationList.declarations[0].initializer!;
+  const firstInit = (code: string) => {
+    const sf = ts.createSourceFile("test.ts", code, ts.ScriptTarget.Latest, true);
+    const decl = (sf.statements[0] as ts.VariableStatement).declarationList.declarations[0];
+    return { decl, init: decl.initializer! };
+  };
 
+  it("registerInstanceMethodsFromAST stores methods and brand under the declaration", () => {
+    const { decl, init } = firstInit(
+      `const fn = (fa: number[], f: (a: number) => number) => fa.map(f);`
+    );
     const astMethods = new Map<string, { node?: ts.Expression; params: string[] }>();
     astMethods.set("map", { node: init, params: ["fa", "f"] });
-    registerInstanceMethodsFromAST("testFunctor", "TestF", astMethods);
+    registerInstanceMethodsFromAST(decl, "TestF", astMethods);
 
-    expect(isRegisteredInstance("testFunctor")).toBe(true);
-    const methods = getInstanceMethods("testFunctor");
-    expect(methods).toBeDefined();
+    const methods = getInstanceMethodsForDeclaration(decl);
     expect(methods!.brand).toBe("TestF");
-    expect(methods!.methods.has("map")).toBe(true);
     expect(methods!.methods.get("map")!.params).toEqual(["fa", "f"]);
+    expect(methods!.methods.get("map")!.node).toBe(init);
   });
 
-  it("registerInstanceMethodsFromAST stores methods with AST nodes", () => {
-    const sf = ts.createSourceFile(
-      "test.ts",
-      `const fn = (a: number) => a + 1;`,
-      ts.ScriptTarget.Latest,
-      true
-    );
-    const varStmt = sf.statements[0] as ts.VariableStatement;
-    const init = varStmt.declarationList.declarations[0].initializer!;
-
-    const methods = new Map<string, { node?: ts.Expression; params: string[] }>();
-    methods.set("increment", { node: init, params: ["a"] });
-
-    registerInstanceMethodsFromAST("testInc", "Inc", methods);
-
-    expect(isRegisteredInstance("testInc")).toBe(true);
-    const result = getInstanceMethods("testInc");
-    expect(result!.methods.get("increment")!.node).toBe(init);
+  it("an unregistered declaration has no entry", () => {
+    expect(getInstanceMethodsForDeclaration(firstInit(`const x = 1;`).decl)).toBeUndefined();
   });
 
-  it("getRegisteredInstanceNames returns all names", () => {
-    registerInstanceMethodsFromAST("regTestA", "A", new Map());
-
-    const names = getRegisteredInstanceNames();
-    expect(names).toContain("regTestA");
-  });
-
-  it("isRegisteredInstance returns false for unknown", () => {
-    expect(isRegisteredInstance("nonexistent_xyz_123")).toBe(false);
-  });
-
-  it("getInstanceMethods returns undefined for unknown", () => {
-    expect(getInstanceMethods("nonexistent_xyz_123")).toBeUndefined();
-  });
-
-  it("getInstanceOrIntrinsicMethods falls back to intrinsics", () => {
-    // Primitive intrinsics are registered at module load
-    // Test that the function at least returns something for known primitives
-    // or undefined for unknown ones
-    const result = getInstanceOrIntrinsicMethods("nonexistent_xyz_456");
-    expect(result).toBeUndefined();
+  it("getPrimitiveIntrinsicMethods returns undefined for an unknown name", () => {
+    expect(getPrimitiveIntrinsicMethods("nonexistent_xyz_456")).toBeUndefined();
   });
 });
 
@@ -300,7 +300,7 @@ describe("primitive intrinsic registry (PEP-052 Wave 7 reflection extraction)", 
 
   for (const name of REGISTERED_INTRINSIC_NAMES) {
     it(`${name} is registered with a real AST node (not a source string)`, () => {
-      const entry = getInstanceOrIntrinsicMethods(name);
+      const entry = getPrimitiveIntrinsicMethods(name);
       expect(entry).toBeDefined();
       expect(entry!.methods.size).toBeGreaterThan(0);
       for (const method of entry!.methods.values()) {
@@ -312,8 +312,8 @@ describe("primitive intrinsic registry (PEP-052 Wave 7 reflection extraction)", 
   }
 
   it("rejects hashNumber/hashBigint at registration (their real bodies reference hashString, unbound at inline sites)", () => {
-    expect(getInstanceOrIntrinsicMethods("hashNumber")).toBeUndefined();
-    expect(getInstanceOrIntrinsicMethods("hashBigint")).toBeUndefined();
+    expect(getPrimitiveIntrinsicMethods("hashNumber")).toBeUndefined();
+    expect(getPrimitiveIntrinsicMethods("hashBigint")).toBeUndefined();
   });
 
   it("registry content is a direct function of primitives.ts's CURRENT live state, not a fixed/stale copy", async () => {
@@ -339,7 +339,7 @@ describe("primitive intrinsic registry (PEP-052 Wave 7 reflection extraction)", 
       );
 
     for (const name of REGISTERED_INTRINSIC_NAMES) {
-      const entry = getInstanceOrIntrinsicMethods(name)!;
+      const entry = getPrimitiveIntrinsicMethods(name)!;
       const liveDict = primitivesMod[name] as Record<string, (...args: unknown[]) => unknown>;
       for (const [methodName, method] of entry.methods) {
         const liveFn = liveDict[methodName];
@@ -366,12 +366,12 @@ describe("primitive intrinsic registry (PEP-052 Wave 7 reflection extraction)", 
       );
 
     const showText = printNode(
-      getInstanceOrIntrinsicMethods("showString")!.methods.get("show")!.node!
+      getPrimitiveIntrinsicMethods("showString")!.methods.get("show")!.node!
     );
     expect(showText).toContain("JSON.stringify");
 
     const compareText = printNode(
-      getInstanceOrIntrinsicMethods("ordString")!.methods.get("compare")!.node!
+      getPrimitiveIntrinsicMethods("ordString")!.methods.get("compare")!.node!
     );
     expect(compareText).not.toContain("localeCompare");
   });

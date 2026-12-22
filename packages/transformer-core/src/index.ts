@@ -65,6 +65,13 @@ export {
   type ExpansionRecord,
 } from "@typesugar/core";
 
+// The `import "typesugar/required"` guard
+export {
+  REQUIRED_GUARD_MODULE,
+  isCoveredByRequiredGuard,
+  isRequiredGuardModule,
+} from "./required-guard.js";
+
 // MacroTransformer class - the core transformation engine
 export { MacroTransformer } from "./transformer.js";
 
@@ -80,6 +87,18 @@ export {
   findInactiveOperatorMatch,
   operatorActivationSpecifier,
 } from "./operator-activation.js";
+
+// The expanded-program check (PEP-060 item 3 W1). @internal: shared by the
+// CLI, the unplugin pipeline and transformCode; not part of the public API.
+export {
+  checkExpandedProgram,
+  type CheckExpandedProgramParams,
+  type CheckExpandedProgramResult,
+  type ExpandedCheckFile,
+  type ExpandedDropReason,
+  type WrittenText,
+} from "./expanded-check.js";
+export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
 // Browser-compatible transform function
 export { transformCode, type TransformCodeOptions, type TransformCodeResult } from "./transform.js";
@@ -119,13 +138,7 @@ export {
   extractTypeInfo,
 } from "./macro-helpers.js";
 
-// Consumer-side @opaque type discovery from published .d.ts files (PEP-056
-// Wave 3, moved from @typesugar/transformer — it only ever needed ts.Program
-// + injectable file access, no genuine Node dependency).
-export {
-  discoverOpaqueTypesFromImports,
-  resetDtsDiscovery,
-  type DtsFileAccess,
-} from "./dts-opaque-discovery.js";
-// The same for @opaque types declared in the program's own source files.
-export { registerProgramOpaqueTypes } from "./project-opaque-discovery.js";
+// The built-in type-rewrite providers (@opaque in source and published .d.ts,
+// @adt) for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
+// is found from its declaration, not its name).
+export { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";

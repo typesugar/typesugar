@@ -1,15 +1,16 @@
 /**
- * Tests for .d.ts post-processing and consumer-side @opaque discovery.
- *
- * Part 1: transformDtsContent — rewrites @opaque interfaces to type aliases
- * Part 2: discoverOpaqueTypesFromImports — derives TypeRewriteEntry from .d.ts
+ * Tests for .d.ts post-processing: `transformDtsContent` rewrites @opaque
+ * interfaces to type aliases. (Consumer-side discovery of an `@opaque` type
+ * in a published .d.ts is transformer-core's `.d.ts` type-rewrite provider:
+ * see transformer-core's dts-opaque-discovery and
+ * opaque-declaration-resolution tests.)
  */
 
 import { describe, it, expect } from "vitest";
 import { transformDtsContent } from "../src/dts-transform.js";
 
 // ============================================================================
-// Part 1: .d.ts post-processor
+// .d.ts post-processor
 // ============================================================================
 
 describe("transformDtsContent", () => {

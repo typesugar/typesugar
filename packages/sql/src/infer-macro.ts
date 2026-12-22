@@ -27,8 +27,7 @@
  * `@schema("users")` on an interface was meant to make `SELECT * FROM users`
  * infer that interface. It is not implemented: `@schema` only reports a
  * warning, and without an explicit type argument a SELECT infers
- * `Record<string, unknown>`. (`registerSchema` + `tryInferResultType` are the
- * unfinished plumbing for it.)
+ * `Record<string, unknown>`.
  *
  * ## SQL Parsing
  *
@@ -54,8 +53,6 @@ import {
   defineAttributeMacro,
   defineExpressionMacro,
   type MacroContext,
-  createGenericRegistry,
-  type GenericRegistry,
   isSyntheticNode,
 } from "@typesugar/core";
 import { runtimeRef } from "./derive-common.js";
@@ -174,27 +171,6 @@ function extractColumnName(expr: string): string | null {
   if (funcMatch) return funcMatch[1].toLowerCase();
 
   return null;
-}
-
-// ============================================================================
-// Schema Registry (For Type Inference)
-// ============================================================================
-
-/**
- * Global registry mapping table names to their TypeScript types.
- * Nothing populates it yet (`@schema` does not; see schemaMacro), so schema
- * inference never fires unless a macro-time caller uses `registerSchema`.
- */
-const schemaRegistry: GenericRegistry<string, string> = createGenericRegistry({
-  name: "SchemaRegistry",
-  duplicateStrategy: "replace",
-});
-
-/**
- * Register a table schema for type inference.
- */
-export function registerSchema(tableName: string, typeName: string): void {
-  schemaRegistry.set(tableName.toLowerCase(), typeName);
 }
 
 // ============================================================================
@@ -396,15 +372,12 @@ function createTypedFragmentCall(
   if (explicitResultType) {
     resultType = explicitResultType;
   } else if (parsed.type === "SELECT" || parsed.isReturning) {
-    // Try to infer from schema
-    const inferredType = tryInferResultType(ctx, parsed);
-    // Record<string, unknown> (= SqlRow) built inline: no type-only import needed.
-    resultType =
-      inferredType ??
-      factory.createTypeReferenceNode("Record", [
-        factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword),
-        unknownType(),
-      ]);
+    // No schema inference (see @schema below): Record<string, unknown>
+    // (= SqlRow), built inline so no type-only import is needed.
+    resultType = factory.createTypeReferenceNode("Record", [
+      factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword),
+      unknownType(),
+    ]);
   } else {
     resultType = factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword);
   }
@@ -421,33 +394,6 @@ function createTypedFragmentCall(
     [paramTypeTuple, resultType],
     [segmentsArray, paramsArray]
   );
-}
-
-/**
- * Try to infer result type from schema registry.
- */
-function tryInferResultType(ctx: MacroContext, parsed: ParsedSql): ts.TypeNode | null {
-  const factory = ctx.factory;
-
-  if (parsed.tables.length !== 1) return null;
-  const tableName = parsed.tables[0];
-  const typeName = schemaRegistry.get(tableName);
-  if (!typeName) return null;
-
-  if (parsed.columns === "*") {
-    // Return full table type
-    return factory.createTypeReferenceNode(typeName);
-  }
-
-  // Return Pick<TableType, columns>
-  const columnUnion = factory.createUnionTypeNode(
-    parsed.columns.map((col) => factory.createLiteralTypeNode(factory.createStringLiteral(col)))
-  );
-
-  return factory.createTypeReferenceNode("Pick", [
-    factory.createTypeReferenceNode(typeName),
-    columnUnion,
-  ]);
 }
 
 // ============================================================================

@@ -9,13 +9,13 @@
  * namespaces, and a `const` and a type alias of the same name merge into one
  * export. The type is the typeclass's own interface (an alias to it, not a
  * copy), so `Clone<Point>` from here and from `@typesugar/std` are one type.
- * The aliases are type-only: nothing of `@typesugar/std` or `@typesugar/fp` is
- * loaded at run time. (PEP-060 item 13, smallest version: there, the marker
+ * The aliases are type-only: nothing of `@typesugar/std` is loaded at run
+ * time. (PEP-060 item 13, smallest version: there, the marker
  * becomes the companion value of the interface in `@typesugar/std`, and these
  * stay as aliases.)
  *
- * `Default` and `TypeGuard` have no typeclass interface in any package yet
- * (`@derive(Default)` generates `{ default() }`), so they are values only.
+ * A derive picks its derivation by the typeclass its name resolves to
+ * (PEP-060 item 13), so every marker here is also the typeclass as a type.
  */
 import {
   Eq as EqMarker,
@@ -23,15 +23,21 @@ import {
   Clone as CloneMarker,
   Debug as DebugMarker,
   Hash as HashMarker,
-  Default,
+  Default as DefaultMarker,
   Json as JsonMarker,
-  TypeGuard,
+  TypeGuard as TypeGuardMarker,
   Show as ShowMarker,
   Semigroup as SemigroupMarker,
   Monoid as MonoidMarker,
 } from "@typesugar/macros/runtime";
 
-export { Default, TypeGuard };
+/** `@derive(Default)`, and the `Default` typeclass (`@typesugar/std`). */
+export const Default: typeof DefaultMarker = DefaultMarker;
+export type Default<A> = import("@typesugar/std").Default<A>;
+
+/** `@derive(TypeGuard)`, and the `TypeGuard` typeclass (`@typesugar/std`). */
+export const TypeGuard: typeof TypeGuardMarker = TypeGuardMarker;
+export type TypeGuard<A> = import("@typesugar/std").TypeGuard<A>;
 
 /** `@derive(Eq)`, and the `Eq` typeclass (`@typesugar/std`). */
 export const Eq: typeof EqMarker = EqMarker;
@@ -57,9 +63,9 @@ export type Hash<A> = import("@typesugar/std").Hash<A>;
 export const Json: typeof JsonMarker = JsonMarker;
 export type Json<A> = import("@typesugar/std").Json<A>;
 
-/** `@derive(Show)`, and the `Show` typeclass (`@typesugar/fp`). */
+/** `@derive(Show)`, and the `Show` typeclass (`@typesugar/std`). */
 export const Show: typeof ShowMarker = ShowMarker;
-export type Show<A> = import("@typesugar/fp").Show<A>;
+export type Show<A> = import("@typesugar/std").Show<A>;
 
 /** `@derive(Semigroup)`, and the `Semigroup` typeclass (`@typesugar/std`). */
 export const Semigroup: typeof SemigroupMarker = SemigroupMarker;

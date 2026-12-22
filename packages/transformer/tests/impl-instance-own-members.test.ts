@@ -34,7 +34,10 @@ function project(files: Record<string, string>): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-impl-members-"));
   dirs.push(dir);
   fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-  fs.writeFileSync(path.join(dir, "package.json"), `{"type":"module"}`);
+  fs.writeFileSync(
+    path.join(dir, "package.json"),
+    `{"type":"module","typesugar":{"requiredGuard":"off"}}`
+  );
   fs.writeFileSync(
     path.join(dir, "tsconfig.json"),
     JSON.stringify({

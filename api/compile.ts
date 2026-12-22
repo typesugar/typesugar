@@ -3,7 +3,12 @@ import * as ts from "typescript";
 import * as path from "path";
 import { transformCode, type TransformDiagnostic } from "@typesugar/transformer";
 import { AMBIENT_DECLARATIONS } from "./playground-declarations.js";
-import { registerTypeRewrite, globalRegistry, type MethodInlinePattern } from "@typesugar/core";
+import {
+  registerTypeRewriteProvider,
+  globalRegistry,
+  type ConstructorRewrite,
+  type MethodInlinePattern,
+} from "@typesugar/core";
 import { setComptimeEvaluationEnabled } from "@typesugar/macros";
 
 // Force-load ALL macro packages that register via side effects. Import each
@@ -119,12 +124,17 @@ const EXPECTED_MACROS: ReadonlyArray<{ name: string; from: string }> = [
 const AMBIENT_FILE = path.resolve("__playground_ambient__.d.ts");
 
 // ---------------------------------------------------------------------------
-// Pre-populate the type rewrite registry for @opaque types.
+// The playground's rewrite for @typesugar/fp's Option.
 //
-// The @opaque macro normally fires when compiling @typesugar/fp's source,
-// but in single-file playground compilation those sources are never compiled.
-// We register the entries manually so the transformer can erase constructors
-// and rewrite dot-syntax method calls to standalone functions.
+// The compile runs on the real file system, so fp's published .d.ts is in the
+// program and the built-in .d.ts provider would derive Option's methods and
+// constructors from its `@opaque A | null` tag. The playground adds zero-cost
+// inline patterns and the lower-case constructors on top, so it provides its
+// own entry for THAT declaration: the one `@typesugar/fp` exports as `Option`,
+// resolved through module resolution and the checker (alias -> declaration).
+// Never the bare type name or the declaring file's path (PEP-060 D2): an
+// unrelated `Option` in user code or another package is not fp's. A custom
+// provider takes precedence over the built-in ones.
 // ---------------------------------------------------------------------------
 
 function methodMap(names: string[]): ReadonlyMap<string, string> {
@@ -145,7 +155,7 @@ const OPTION_INLINES: ReadonlyMap<string, MethodInlinePattern> = new Map<
   ["fold", { kind: "fold" }],
 ]);
 
-registerTypeRewrite({
+const optionRewrite = {
   typeName: "Option",
   underlyingTypeText: "A | null",
   sourceModule: "@typesugar/fp/data/option",
@@ -177,8 +187,51 @@ registerTypeRewrite({
     ["some", { kind: "identity" }],
     ["none", { kind: "constant", value: "null" }],
     ["fromNullable", { kind: "identity" }],
-  ]),
+  ]) as ReadonlyMap<string, ConstructorRewrite>,
   transparent: true,
+};
+
+/** Where module resolution for `@typesugar/fp` starts: the playground's virtual file's directory. */
+const FP_IMPORTER = path.resolve("__playground_importer__.ts");
+
+/**
+ * The declarations of the type `@typesugar/fp` exports as `Option` in
+ * `program`: the package entry is resolved as the playground file would
+ * resolve it, and its `Option` export followed through any re-export aliases
+ * to the declaring node. Empty when the program never loads fp (nothing in it
+ * can have fp's Option type then). Cached per program.
+ */
+const fpOptionByProgram = new WeakMap<ts.Program, ReadonlySet<ts.Node>>();
+
+function fpOptionDeclarations(program: ts.Program): ReadonlySet<ts.Node> {
+  const cached = fpOptionByProgram.get(program);
+  if (cached) return cached;
+  const found = new Set<ts.Node>();
+  const resolved = ts.resolveModuleName(
+    "@typesugar/fp",
+    FP_IMPORTER,
+    program.getCompilerOptions(),
+    ts.sys
+  ).resolvedModule;
+  const entry = resolved && program.getSourceFile(resolved.resolvedFileName);
+  if (entry) {
+    const checker = program.getTypeChecker();
+    const moduleSymbol = checker.getSymbolAtLocation(entry);
+    let option = moduleSymbol && checker.tryGetMemberInModuleExports("Option", moduleSymbol);
+    if (option && option.flags & ts.SymbolFlags.Alias) option = checker.getAliasedSymbol(option);
+    for (const d of option?.declarations ?? []) found.add(d);
+  }
+  fpOptionByProgram.set(program, found);
+  return found;
+}
+
+registerTypeRewriteProvider({
+  name: "playground @typesugar/fp Option",
+  derive(declaration, program) {
+    // Identity: is this node the declaration fp exports as `Option`?
+    if (!fpOptionDeclarations(program).has(declaration)) return undefined;
+    return { ...optionRewrite, declarationFile: declaration.getSourceFile().fileName };
+  },
 });
 
 // ---------------------------------------------------------------------------

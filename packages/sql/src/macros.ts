@@ -8,8 +8,7 @@
  * package's `.` entry. See PEP-050.
  *
  * Provides the compile-time macros: `sql`, `sql$`/`@schema`, `@derive(Meta)`,
- * and `@derive(Read|Write|Codec)`, plus the `validateSqlSyntax` macro util and
- * the `registerSchema` compile-time registration helper.
+ * and `@derive(Read|Write|Codec)`, plus the `validateSqlSyntax` macro util.
  */
 
 import { globalRegistry } from "@typesugar/core";
@@ -21,7 +20,7 @@ import { deriveReadMacro, deriveWriteMacro, deriveCodecMacro } from "./derive-ty
 
 // Re-export the macro definitions + compile-time helpers.
 export { sqlMacro } from "./macro.js";
-export { sql$Macro, schemaMacro, registerSchema } from "./infer-macro.js";
+export { sql$Macro, schemaMacro } from "./infer-macro.js";
 export { deriveMetaMacro } from "./derive-meta.js";
 export { deriveReadMacro, deriveWriteMacro, deriveCodecMacro } from "./derive-typeclasses.js";
 export { validateSqlSyntax } from "./macro-utils.js";

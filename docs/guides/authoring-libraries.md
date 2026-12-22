@@ -131,6 +131,44 @@ src/macros.ts   →  the `./macros` entry: regexMacro/htmlMacro/fmtMacro/rawMacr
 
 `tsup.config.ts`: `entry: ["src/index.ts", "src/macros.ts"]`.
 
+### A lazy `pipe` of your own
+
+If your library has a lazy `pipe(data, ...steps)`, its `./macros` entry can declare the steps
+with `defineLazyPipe` from `@typesugar/fusion/macros`, and typesugar compiles each `pipe` call
+in your users' code (and your own) into one loop with your `pipe`'s semantics. Each step must
+also be callable data-first, `map(data, f)`, with the behaviour of `map(f)(data)` (remeda's
+`purry`): the compiled code uses that form where it runs a step on a whole array. See
+[Compiling a library's `pipe`](./fusion.md#compiling-a-librarys-pipe).
+
+For a library that publishes only `dist/` today, this `exports` and `files` shape passes
+`attw` and `publint` (from the remeda case study), with `@typesugar/fusion` as an optional
+peer dependency:
+
+```jsonc
+// package.json
+{
+  "exports": {
+    ".": { "import": "./dist/index.js", "require": "./dist/index.cjs" },
+    "./macros": { "types": "./macros.d.cts", "default": "./macros.cjs" },
+  },
+  "files": ["dist/*", "macros.cjs", "macros.d.cts", "macros/package.json"],
+  "typesugar": { "macros": "./macros" },
+  "peerDependencies": { "@typesugar/fusion": "^0.2.0" },
+  "peerDependenciesMeta": { "@typesugar/fusion": { "optional": true } },
+}
+```
+
+- `macros.cjs` calls `defineLazyPipe(...)`, required from `@typesugar/fusion/macros`. It is
+  CommonJS because the macro loader `require()`s the entry (below).
+- `macros.d.cts` is `export {};`, so typed resolution of `./macros` succeeds.
+- `macros/package.json` (`{ "main": "../macros.cjs", "types": "../macros.d.cts" }`) is for
+  node10 resolution, which ignores `exports`.
+- `@typesugar/fusion` is an optional peer: only users who build with typesugar load the
+  entry.
+
+Your own tests can import your package by name (a tsconfig `paths` entry onto `src/`):
+that is your own code, so your macros load without approval there.
+
 ### Declarations for a library that uses macros
 
 Your `.d.ts` files must describe the **expanded** code: a consumer's `tsc` never sees
@@ -156,9 +194,10 @@ public members of exported classes. A type the module has no way to name (not ex
 from anything the file imports, nor from a source file of the project) keeps the expanded
 type; annotate such a declaration yourself.
 
-tsup bundles the declarations into one `.d.ts` per entry. That is fine for instances,
-derives and extractors, but not for `@opaque` types, whose companions consumers find per
-module: see rule 1 under Case 2 below.
+tsup bundles the declarations into one `.d.ts` per entry. That works for instances,
+derives, extractors and `@opaque` types, as long as each `@opaque` type's companions are
+exported under the method names from the entry that declares the type: see rule 1 under
+Case 2 below.
 
 Check the result: the `.d.ts` files should import nothing from typesugar packages unless
 your public types really use them. Type tests that run plain `tsc` should import the
@@ -182,20 +221,26 @@ consumer-side transformer reads to enable dot-syntax.
 
 ### Rules
 
-1. **Ship `@opaque` types with per-module declarations and JavaScript, not a bundled
-   `.d.ts`.** A consumer's transformer finds an `@opaque` type's companions in the
-   `.d.ts` module that declares it: `export`ed function declarations named after the
-   methods, imported from that module's own path (`@your-pkg/data/option`). A bundled
-   `.d.ts` (rollup-plugin-dts, which tsup's `dts` uses) declares them as
-   `declare function map` with one `export { … }` list at the end, renames colliding
-   symbols (`map` → `map$1`) and has no per-module path, so the consumer's `opt.map(f)` is not rewritten
-   and throws at run time. Use `typesugar build --emitDeclarationOnly`
-   (`tsc --emitDeclarationOnly` if the source has no macros), `tsup` `bundle:false` so
-   every module is a real importable file, and a `"./*"` export.
-   Instances (`@impl`, `@derive` companions, `derived<…>()`) and `Destructure`
-   extractors don't need this: their JSDoc tags survive bundling, and an instance is
-   imported by its exported name even when the bundler renamed its declaration. A
-   library without `@opaque` types can use `withTypesugar({ dts: true })`, as the
+1. **Export each `@opaque` type's companions, under the method names, from the module
+   that declares the type.** A consumer's transformer finds the companions among the
+   exports of the `.d.ts` module that declares the `@opaque` type: exported functions
+   whose first parameter is the type become its methods (`map(opt, f)` for `opt.map(f)`),
+   exported PascalCase functions returning it and constants typed `Option<never>` become
+   its constructors. The
+   exports are read through the type checker, so a per-module `.d.ts` (`export declare
+function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
+   `declare function map` with one `export { … }` list, renames included) both work. The
+   consumer imports the companions by the specifier that module resolution maps to that
+   `.d.ts`: the subpath your `exports` map gives it (`@your-pkg/data/option`), or the
+   package entry for a bundled one. The JavaScript at that specifier must export the same
+   names. A bundler renames colliding declarations (`map` → `map$1`) and can export only
+   one of them as `map`, so two `@opaque` types whose methods share a name need separate
+   entries: per-module output (`typesugar build --emitDeclarationOnly`, or
+   `tsc --emitDeclarationOnly` if the source has no macros, with `tsup` `bundle:false`
+   and a `"./*"` export) or one tsup entry per type. Instances (`@impl`, `@derive`
+   companions, `derived<…>()`) and `Destructure` extractors have no such constraint: an
+   instance is imported by its exported name even when the bundler renamed its
+   declaration. A library can use `withTypesugar({ dts: true })`, as the
    `typesugar create library` template does.
 2. **Companions must be importable and collision-free.** Same-named companions for
    different types (Option's `map` vs Either's `map`) can't be one top-level export —
@@ -209,8 +254,12 @@ consumer-side transformer reads to enable dot-syntax.
    or `derived<TC<T>>()`) in the module that declares the type is found by consumers
    who import that module, or an index that re-exports it: their `===`, `summon`,
    `= implicit()` and method syntax use it. A `@derive` companion is declared as a member
-   of the type's namespace with an `/** @impl Eq<Point> */` tag (`Point.Eq`), so the
-   declarations must come from typesugar (the table above), not plain `tsc`. Re-export
+   of the type's namespace with an `/** @impl import("@typesugar/std").Eq<Point> */` tag
+   (`Point.Eq`), so the declarations must come from typesugar (the table above), not
+   plain `tsc`. A hand-written `@impl` tag names its typeclass by declaration, and
+   declaration emit drops an import that only the tag uses: write
+   `@impl import("<module>").TC<T>` in a library, or use the typeclass elsewhere in the
+   file so its import stays. Re-export
    the type by name as a value (`export { Point } from "./point.js"`), not with
    `export type`: the companion is part of the value `Point`, and `export type` leaves it
    out of the JavaScript. `typesugar check` and `build` accept the value form under
@@ -271,8 +320,9 @@ and document that dot-syntax requires the transformer.
 - [ ] If publishing outside the `@typesugar/` scope, your README mentions the
       one-time `typesugar approve-macros` step consumers will hit.
 - [ ] `typescript`/`@typesugar/core` are peer/dev deps, not runtime deps.
-- [ ] If you ship `@opaque` types: declarations and JS are per-module, with an export
-      for each module's path (not a bundled `.d.ts`).
+- [ ] If you ship `@opaque` types: each type's companions are exported under the
+      method names from the entry or subpath that declares the type (per-module output
+      when two types' methods share a name).
 - [ ] If the source uses macros, the declarations come from the expanded program
       (`withTypesugar` for tsup, `typesugar build` otherwise) and import nothing from
       typesugar.

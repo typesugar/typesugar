@@ -16,7 +16,7 @@
    - **Challenge:** Tricky when the specialized function is passed as a callback (e.g., to `map`, `reduce`). Would need to trace through higher-order functions or limit to direct call sites.
 
 4. **Keyword / Named Arguments**
-   - **What:** A preprocessor feature that allows calling functions with named arguments (e.g., `fn(a=1, b=2)`).
+   - **What:** Calling functions with named arguments. `fn(a=1, b=2)` would need the custom syntax PEP-047 removed (it is an assignment in TypeScript), so the form would have to be valid TypeScript, e.g. `fn({ a: 1, b: 2 })` rewritten by a macro.
    - **Why:** The macro rewrites them into positional arguments at compile time based on the function signature, bringing Python/C#-style named arguments to TS with zero runtime cost.
 
 5. **`transformInto` Macro Expansion (`@typesugar/mapper`)**
@@ -201,7 +201,6 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
   - `getTypeclassDef(program, name)` (typeclass.ts:2233; fp's `@impl FlatMap` bridges get fp's FlatMap, not std's);
   - `typeclass.ts:1863` `tcName` via `getText()`;
   - `hkt.ts:184` walking files for a type-constructor name;
-  - `getGenericMeta(typeName)`;
   - `findTypeSymbol`'s name fallback in `implicit()`;
   - `implicits.ts` `findEmittableInstanceByName`;
   - `tryReturnTypeDrivenSpecialize`'s `returnTypeName !== "Either"`.

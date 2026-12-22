@@ -4,33 +4,26 @@
  * Semigroup: A type with an associative binary operation.
  * Monoid: A Semigroup with an identity element.
  *
+ * `Semigroup` and `Monoid` are `@typesugar/std`'s own typeclasses,
+ * re-exported, so an fp instance is a std instance and std's operator and
+ * method syntax works on it. `Monoid.empty` is a method: `M.empty()`. The
+ * combinators and the product, all and any instances below are fp's.
+ *
  * Laws:
  *   - Semigroup Associativity: combine(combine(x, y), z) === combine(x, combine(y, z))
- *   - Monoid Left Identity: combine(empty, x) === x
- *   - Monoid Right Identity: combine(x, empty) === x
+ *   - Monoid Left Identity: combine(empty(), x) === x
+ *   - Monoid Right Identity: combine(x, empty()) === x
  */
 
-// ============================================================================
-// Semigroup
-// ============================================================================
+import type { Semigroup, Monoid } from "@typesugar/std/typeclasses";
+import {
+  semigroupNumber,
+  monoidNumber,
+  semigroupString,
+  monoidString,
+} from "@typesugar/std/typeclasses";
 
-/**
- * Semigroup typeclass
- */
-export interface Semigroup<A> {
-  readonly combine: (x: A, y: A) => A;
-}
-
-// ============================================================================
-// Monoid
-// ============================================================================
-
-/**
- * Monoid typeclass - Semigroup with identity
- */
-export interface Monoid<A> extends Semigroup<A> {
-  readonly empty: A;
-}
+export type { Semigroup, Monoid };
 
 // ============================================================================
 // Derived Operations
@@ -50,7 +43,7 @@ export function combineAll<A>(S: Semigroup<A>): (as: A[]) => A | undefined {
  * Combine all elements using the Monoid (returns empty for empty array)
  */
 export function combineAllMonoid<A>(M: Monoid<A>): (as: A[]) => A {
-  return (as) => as.reduce((acc, a) => M.combine(acc, a), M.empty);
+  return (as) => as.reduce((acc, a) => M.combine(acc, a), M.empty());
 }
 
 /**
@@ -83,7 +76,7 @@ export function intercalate<A>(S: Semigroup<A>): (sep: A, as: A[]) => A | undefi
  * Returns true if the value equals the monoid's empty
  */
 export function isEmpty<A>(M: Monoid<A>, eq: (x: A, y: A) => boolean): (a: A) => boolean {
-  return (a) => eq(a, M.empty);
+  return (a) => eq(a, M.empty());
 }
 
 // ============================================================================
@@ -140,80 +133,56 @@ export function max<A>(compare: (x: A, y: A) => number): Semigroup<A> {
 // ============================================================================
 
 /**
- * Semigroup for string concatenation
+ * Semigroup and Monoid for string concatenation, and for number addition
+ * (`semigroupSum`, `monoidSum`): std's instances, re-exported, so a program
+ * that sees both packages has one instance of each, not two.
  */
-/** @impl Semigroup<string> */
-export const semigroupString: Semigroup<string> = {
-  combine: (x, y) => x + y,
-};
+export { semigroupString, monoidString };
+export { semigroupNumber as semigroupSum, monoidNumber as monoidSum };
+
 /**
- * Monoid for string concatenation
+ * Semigroup for number multiplication. This and the other alternatives below
+ * (product, boolean AND and OR) are dictionaries, not instances: they are
+ * checked with `satisfies`, not annotated, so `summon<Semigroup<number>>()`
+ * finds only the sum (std's) and `Monoid<boolean>` has no instance to be
+ * ambiguous between. Pass the one you mean.
  */
-/** @impl Monoid<string> */
-export const monoidString: Monoid<string> = {
-  ...semigroupString,
-  empty: "",
-};
+export const semigroupProduct = {
+  combine: (x: number, y: number): number => x * y,
+} satisfies Semigroup<number>;
 /**
- * Semigroup for number addition
+ * Monoid for number multiplication.
  */
-/** @impl Semigroup<number> */
-export const semigroupSum: Semigroup<number> = {
-  combine: (x, y) => x + y,
-};
-/**
- * Monoid for number addition
- */
-/** @impl Monoid<number> */
-export const monoidSum: Monoid<number> = {
-  ...semigroupSum,
-  empty: 0,
-};
-/**
- * Semigroup for number multiplication
- */
-/** @impl SemigroupProduct<number> */
-export const semigroupProduct: Semigroup<number> = {
-  combine: (x, y) => x * y,
-};
-/**
- * Monoid for number multiplication
- */
-/** @impl MonoidProduct<number> */
-export const monoidProduct: Monoid<number> = {
+export const monoidProduct = {
   ...semigroupProduct,
-  empty: 1,
-};
+  empty: (): number => 1,
+} satisfies Monoid<number>;
 /**
- * Semigroup for boolean AND
+ * Semigroup for boolean AND.
  */
-/** @impl SemigroupAll<boolean> */
-export const semigroupAll: Semigroup<boolean> = {
-  combine: (x, y) => x && y,
-};
+export const semigroupAll = {
+  combine: (x: boolean, y: boolean): boolean => x && y,
+} satisfies Semigroup<boolean>;
 /**
- * Monoid for boolean AND
+ * Monoid for boolean AND.
  */
-/** @impl MonoidAll<boolean> */
-export const monoidAll: Monoid<boolean> = {
+export const monoidAll = {
   ...semigroupAll,
-  empty: true,
-};
+  empty: (): boolean => true,
+} satisfies Monoid<boolean>;
 /**
- * Semigroup for boolean OR
+ * Semigroup for boolean OR.
  */
-/** @impl SemigroupAny<boolean> */
-export const semigroupAny: Semigroup<boolean> = {
-  combine: (x, y) => x || y,
-};
+export const semigroupAny = {
+  combine: (x: boolean, y: boolean): boolean => x || y,
+} satisfies Semigroup<boolean>;
 /**
- * Monoid for boolean OR
+ * Monoid for boolean OR.
  */
-/** @impl MonoidAny<boolean> */
-export const monoidAny: Monoid<boolean> = {
+export const monoidAny = {
   ...semigroupAny,
-  empty: false,
-};
+  empty: (): boolean => false,
+} satisfies Monoid<boolean>;
 /**
  * Semigroup for arrays (concatenation)
  */
@@ -229,7 +198,7 @@ export function semigroupArray<A>(): Semigroup<A[]> {
 export function monoidArray<A>(): Monoid<A[]> {
   return {
     ...semigroupArray<A>(),
-    empty: [],
+    empty: () => [],
   };
 }
 
@@ -248,7 +217,7 @@ export function semigroupFunction<A>(): Semigroup<(a: A) => A> {
 export function monoidFunction<A>(): Monoid<(a: A) => A> {
   return {
     ...semigroupFunction<A>(),
-    empty: (a) => a,
+    empty: () => (a) => a,
   };
 }
 
@@ -267,7 +236,7 @@ export function semigroupTuple<A, B>(SA: Semigroup<A>, SB: Semigroup<B>): Semigr
 export function monoidTuple<A, B>(MA: Monoid<A>, MB: Monoid<B>): Monoid<[A, B]> {
   return {
     ...semigroupTuple(MA, MB),
-    empty: [MA.empty, MB.empty],
+    empty: () => [MA.empty(), MB.empty()],
   };
 }
 
@@ -310,10 +279,11 @@ export function makeSemigroup<A>(combine: (x: A, y: A) => A): Semigroup<A> {
 }
 
 /**
- * Create a Monoid from a combine function and empty value
+ * Create a Monoid from an empty value and a combine function. `empty` is
+ * returned by every `empty()` call, so it should not be mutated.
  */
 export function makeMonoid<A>(empty: A, combine: (x: A, y: A) => A): Monoid<A> {
-  return { empty, combine };
+  return { empty: () => empty, combine };
 }
 
 // ============================================================================
@@ -333,7 +303,7 @@ export function getDual<A>(S: Semigroup<A>): Semigroup<A> {
 export function getDualMonoid<A>(M: Monoid<A>): Monoid<A> {
   return {
     ...getDual(M),
-    empty: M.empty,
+    empty: () => M.empty(),
   };
 }
 
@@ -352,6 +322,6 @@ export type Endo<A> = (a: A) => A;
 export function monoidEndo<A>(): Monoid<Endo<A>> {
   return {
     combine: (f, g) => (a) => f(g(a)),
-    empty: (a) => a,
+    empty: () => (a) => a,
   };
 }

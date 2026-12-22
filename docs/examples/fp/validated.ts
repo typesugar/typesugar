@@ -1,6 +1,7 @@
 //! Error Accumulation
 //! Validated.mapN collects ALL errors instead of short-circuiting
 
+import "typesugar/required";
 import { Validated, validNel, invalidNel } from "@typesugar/fp";
 import type { ValidatedNel } from "@typesugar/fp";
 import { match } from "@typesugar/std";

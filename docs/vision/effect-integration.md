@@ -83,7 +83,7 @@ The macro:
 
 1. Generates a `Context.Tag` class with the interface shape
 2. Creates a companion namespace with `Effect.serviceFunctionEffect` accessors
-3. Registers the service in the service registry for later layer resolution
+3. Lets `@layer` and `resolveLayer` find the service from the interface declaration itself
 
 ---
 
@@ -113,7 +113,7 @@ yield: ({ findById: (id) => db.query(sql`SELECT * FROM users WHERE id = ${id}`) 
 
 ### resolveLayer\<R\>() — Automatic Layer Composition
 
-Given registered layers, automatically build the dependency graph:
+Given the `@layer` consts in scope, automatically build the dependency graph:
 
 ```typescript
 // Registered layers:

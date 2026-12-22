@@ -1,0 +1,996 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-060 item 3: checking the expanded program — flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b6470;
+        --line: #9aa3ad;
+        --panel: #ffffff;
+        --border: #d7dbe0;
+        --shared: #eef1f5;
+        --today: #fdecea;
+        --todayb: #c0504d;
+        --prop: #e6f4ea;
+        --propb: #2f7d4a;
+        --out: #eaf1fb;
+        --outb: #2f5f9e;
+        --host: #f5f0e6;
+        --hostb: #8a6d3b;
+        --focus: #1f6feb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181c;
+          --fg: #e6e8eb;
+          --muted: #9aa4ae;
+          --line: #6b7480;
+          --panel: #1d2126;
+          --border: #333a42;
+          --shared: #252b32;
+          --today: #3a2423;
+          --todayb: #e0786f;
+          --prop: #1f3326;
+          --propb: #6cc38a;
+          --out: #1f2a3a;
+          --outb: #7fa8e0;
+          --host: #332c20;
+          --hostb: #d2b37a;
+          --focus: #58a6ff;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          15px/1.45 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      header {
+        padding: 16px 20px 8px;
+      }
+      h1 {
+        font-size: 19px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+        max-width: 980px;
+      }
+      .bar {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 8px 20px;
+      }
+      .toggle {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .toggle button {
+        border: 0;
+        background: var(--panel);
+        color: var(--fg);
+        padding: 7px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .toggle button[aria-pressed="true"] {
+        background: var(--fg);
+        color: var(--bg);
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        flex-wrap: wrap;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 5px;
+        vertical-align: -1px;
+        border: 1.5px solid;
+      }
+      .lg-shared::before {
+        background: var(--shared);
+        border-color: var(--line) !important;
+      }
+      .lg-today::before {
+        background: var(--today);
+        border-color: var(--todayb) !important;
+      }
+      .lg-prop::before {
+        background: var(--prop);
+        border-color: var(--propb) !important;
+      }
+      .lg-out::before {
+        background: var(--out);
+        border-color: var(--outb) !important;
+      }
+      .lg-host::before {
+        background: var(--host);
+        border-color: var(--hostb) !important;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 0;
+        min-height: calc(100vh - 120px);
+      }
+      @media (max-width: 1000px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      .canvas {
+        padding: 6px 12px 20px 20px;
+        overflow: auto;
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        min-width: 900px;
+        display: block;
+      }
+      .node rect {
+        stroke-width: 1.5;
+        rx: 8;
+      }
+      .node text {
+        font-size: 13px;
+        fill: var(--fg);
+        pointer-events: none;
+      }
+      .node text.sub {
+        font-size: 11px;
+        fill: var(--muted);
+      }
+      .node {
+        cursor: pointer;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .node:focus rect,
+      .node.sel rect {
+        stroke: var(--focus);
+        stroke-width: 3;
+      }
+      .k-shared rect {
+        fill: var(--shared);
+        stroke: var(--line);
+      }
+      .k-today rect {
+        fill: var(--today);
+        stroke: var(--todayb);
+      }
+      .k-prop rect {
+        fill: var(--prop);
+        stroke: var(--propb);
+      }
+      .k-out rect {
+        fill: var(--out);
+        stroke: var(--outb);
+      }
+      .k-host rect {
+        fill: var(--host);
+        stroke: var(--hostb);
+      }
+      .edge {
+        fill: none;
+        stroke: var(--line);
+        stroke-width: 1.6;
+      }
+      .edge-label {
+        font-size: 11px;
+        fill: var(--muted);
+      }
+      .lane {
+        font-size: 12px;
+        fill: var(--muted);
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      aside {
+        border-left: 1px solid var(--border);
+        background: var(--panel);
+        padding: 16px 18px 28px;
+        overflow: auto;
+        max-height: calc(100vh - 120px);
+        position: sticky;
+        top: 0;
+      }
+      @media (max-width: 1000px) {
+        aside {
+          border-left: 0;
+          border-top: 1px solid var(--border);
+          max-height: none;
+          position: static;
+        }
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .kind {
+        color: var(--muted);
+        font-size: 12px;
+        margin-bottom: 10px;
+      }
+      aside h3 {
+        font-size: 13px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 14px 0 4px;
+      }
+      aside p,
+      aside li {
+        margin: 0 0 6px;
+      }
+      aside ul {
+        padding-left: 18px;
+        margin: 0;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols > div {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      .cols > div.t {
+        border-color: var(--todayb);
+      }
+      .cols > div.p {
+        border-color: var(--propb);
+      }
+      .cols h3 {
+        margin-top: 0;
+      }
+      code {
+        font:
+          12.5px ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+      }
+      .hint {
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-060 item 3: check the expanded program</h1>
+      <p>
+        From the source as written to diagnostics, JS and <code>.d.ts</code>, today and as proposed.
+        Click a step (or focus it and press Enter) to see what it does today and in the plan, its
+        inputs and outputs, and the decisions and checks that govern it. Program A is the program
+        over the preprocessed source that macros query; program B is the program over the expanded
+        text.
+      </p>
+    </header>
+    <div class="bar">
+      <div class="toggle" role="group" aria-label="View">
+        <button type="button" id="btn-today" aria-pressed="false">Today</button>
+        <button type="button" id="btn-prop" aria-pressed="true">Proposed</button>
+      </div>
+      <div class="legend">
+        <span class="lg-shared">in both</span>
+        <span class="lg-today">today only</span>
+        <span class="lg-prop">proposed only</span>
+        <span class="lg-out">output</span>
+        <span class="lg-host">host / consumer</span>
+      </div>
+    </div>
+    <main>
+      <div class="canvas">
+        <svg id="flow" viewBox="0 0 1240 640" role="img" aria-label="Flow diagram"></svg>
+      </div>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      "use strict";
+      const W = 158,
+        H = 58;
+      // kind: shared | today | prop | out | host. views: which view shows it.
+      const nodes = [
+        {
+          id: "src",
+          label: "Source as written",
+          sub: ".ts / .tsx files",
+          x: 20,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "pre",
+          label: "Preprocess",
+          sub: "HKT, comprehensions",
+          x: 205,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "progA",
+          label: "Program A",
+          sub: "checker macros query",
+          x: 390,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "expand",
+          label: "Macro expansion",
+          sub: "transformer + printer",
+          x: 575,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        // today-only
+        {
+          id: "aCheck",
+          label: "A's full check",
+          sub: "getPreEmitDiagnostics",
+          x: 390,
+          y: 90,
+          kind: "today",
+          views: ["today"],
+        },
+        {
+          id: "rules",
+          label: "13 suppression rules",
+          sub: "filterDiagnostics",
+          x: 575,
+          y: 90,
+          kind: "today",
+          views: ["today"],
+        },
+        {
+          id: "blind",
+          label: "Blind-spot check",
+          sub: "B, underlying view",
+          x: 760,
+          y: 90,
+          kind: "today",
+          views: ["today"],
+        },
+        {
+          id: "aEmit",
+          label: "A's emit",
+          sub: "before transformers",
+          x: 760,
+          y: 250,
+          kind: "today",
+          views: ["today"],
+        },
+        {
+          id: "dProg",
+          label: "Declaration program",
+          sub: "a third program",
+          x: 760,
+          y: 400,
+          kind: "today",
+          views: ["today"],
+        },
+        {
+          id: "checkers",
+          label: "Other B checkers",
+          sub: "six more, see panel",
+          x: 575,
+          y: 400,
+          kind: "today",
+          views: ["today"],
+        },
+        // proposed-only
+        {
+          id: "map",
+          label: "Composed map",
+          sub: "preprocess ∘ expansion",
+          x: 575,
+          y: 400,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "progB",
+          label: "Program B",
+          sub: "the expanded text",
+          x: 760,
+          y: 250,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "policy",
+          label: "Diagnostic policy",
+          sub: "map, attribute, cascade",
+          x: 760,
+          y: 90,
+          kind: "prop",
+          views: ["prop"],
+        },
+        // outputs
+        {
+          id: "diag",
+          label: "Diagnostics",
+          sub: "positions as written",
+          x: 960,
+          y: 90,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        {
+          id: "js",
+          label: "JS + source maps",
+          sub: "",
+          x: 960,
+          y: 250,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        {
+          id: "dts",
+          label: ".d.ts",
+          sub: "generated members",
+          x: 960,
+          y: 400,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        // hosts
+        {
+          id: "cli",
+          label: "CLI",
+          sub: "check, build, watch",
+          x: 20,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "unplugin",
+          label: "Bundlers",
+          sub: "unplugin, tsup",
+          x: 260,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "editor",
+          label: "Editor",
+          sub: "tsserver plugin",
+          x: 500,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "playground",
+          label: "Playgrounds",
+          sub: "",
+          x: 740,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+        {
+          id: "other",
+          label: "ESLint, Node loader",
+          sub: "no type check",
+          x: 980,
+          y: 540,
+          kind: "host",
+          views: ["today", "prop"],
+        },
+      ];
+      const edges = [
+        ["src", "pre", "both"],
+        ["pre", "progA", "both"],
+        ["progA", "expand", "both"],
+        ["progA", "aCheck", "today"],
+        ["aCheck", "rules", "today"],
+        ["rules", "blind", "today"],
+        ["expand", "blind", "today"],
+        ["blind", "diag", "today"],
+        ["expand", "aEmit", "today"],
+        ["aEmit", "js", "today"],
+        ["expand", "dProg", "today"],
+        ["dProg", "dts", "today"],
+        ["expand", "checkers", "today"],
+        ["pre", "map", "prop", "layers"],
+        ["expand", "map", "prop"],
+        ["expand", "progB", "prop"],
+        ["progB", "policy", "prop"],
+        ["map", "policy", "prop"],
+        ["progA", "policy", "prop", "syntax, macro, discarded-code errors"],
+        ["policy", "diag", "prop"],
+        ["progB", "js", "prop"],
+        ["progB", "dts", "prop"],
+        ["map", "js", "prop", "composed"],
+      ];
+
+      const panels = {
+        src: {
+          title: "Source as written",
+          kind: "Input",
+          today:
+            "<p>The user's <code>.ts</code>/<code>.tsx</code> files. Every diagnostic should point here; today some don't (HKT-rewritten files in the CLI, unmappable positions sent to offset 0 or dropped).</p>",
+          prop: "<p>Unchanged. It is the only coordinate system users see: every diagnostic, source map and directive (<code>@ts-expect-error</code>) is resolved against this text.</p>",
+          inputs: ["Files named by <code>tsconfig.json</code>"],
+          outputs: [
+            "Text to the preprocessors",
+            "The text source maps point at (<code>sourcesContent</code>)",
+          ],
+          decisions: [
+            "Directives such as <code>@ts-expect-error</code> apply here, after mapping (policy 4)",
+          ],
+          checks: [
+            "Position suites (<code>tests/diagnostic-positioning.test.ts</code>) assert diagnostics land at written positions",
+          ],
+        },
+        pre: {
+          title: "Preprocess",
+          kind: "Text rewrite",
+          today:
+            "<p>Two text rewrites before any program exists: HKT <code>F&lt;A&gt;</code> → <code>Kind&lt;F, A&gt;</code>, and expression-position comprehensions. Each has its own map; the CLI maps the comprehension layer back but not the HKT one, and the comprehension layer sends unmappable positions to offset 0.</p>",
+          prop: "<p>The same rewrites (PEP-066 Wave 1 later removes the comprehension one; item 2 later moves both into <code>VirtualCompilerHost</code>). Each contributes a <em>layer</em> to the composed map, so neither move changes the map's shape.</p>",
+          inputs: ["Source text"],
+          outputs: ["Preprocessed text for program A", "One map layer per rewrite"],
+          decisions: ["Item 2 (Engine) is not a prerequisite: D6 puts it in 1.1"],
+          checks: ["W1: an error in an HKT-rewritten file lands where it was written"],
+        },
+        progA: {
+          title: "Program A",
+          kind: "TypeScript program over the preprocessed source",
+          today:
+            "<p>The program macros query for types. It is also fully type-checked (<code>getPreEmitDiagnostics</code>), and those diagnostics are what <code>check</code> mainly reports, after the suppression rules filter them.</p>",
+          prop: "<p>Only macros query it; nothing asks for its semantic diagnostics, so its checker resolves only what macros touch. It still supplies syntax errors (about the text as written), macro diagnostics, and errors in code a macro discarded (<code>cfg</code> branches, <code>comptime</code>, <code>staticAssert</code>; policy 8), for which it fully checks only the files concerned. Skipping A's full check elsewhere may bring the total under the PEP's 1.5–2× estimate; W0 measures it.</p>",
+          inputs: ["Preprocessed text", "Compiler options (declaration emit off)"],
+          outputs: ["Checker answers for macros", "Syntax errors", "Macro diagnostics (TS9xxx)"],
+          decisions: ["A file with a syntax error gets no B diagnostics (policy 6)"],
+          checks: ["W0 records the time of A's checks today; W1 removes A's semantic check"],
+        },
+        expand: {
+          title: "Macro expansion",
+          kind: "Transformer + printer",
+          today:
+            "<p>The macro transformer rewrites each file's AST using A's checker; the result is printed to text for the declaration program and the blind-spot check, and also fed to A's own emit as <code>before</code> transformers. <code>@opaque</code> constructors are erased (<code>Some(x)</code> → <code>x</code>), so the text holds underlying values.</p>",
+          prop: "<p>The same transformer, printed once. Under Q1 (b) it also writes an assertion wherever it erases or crosses an <code>@opaque</code>/<code>@adt</code> type, <code>(e satisfies U) as unknown as T</code>, so the text type-checks against the declared interfaces; user code converts explicitly (<code>fromNullable</code>/<code>toNullable</code>). It tags every output root with the invocation that produced it (policy 2), leaves <code>@ts-expect-error</code>-style directives out of the printed text (policy 4), and from W3 removes consumed macro imports by declaration.</p>",
+          inputs: ["Program A and its checker", "Macro set from the file's imports"],
+          outputs: [
+            "Expanded text per changed file",
+            "Expansion map layer",
+            "Expansion record: which macro produced which output",
+          ],
+          decisions: [
+            "Q1: declared view (recommended) vs underlying view",
+            "Q1 (c) fallback: keep implicit conversions through a B-side rule",
+          ],
+          checks: [
+            "W2: the corpus's <code>@opaque</code> cases check with <code>TypeRewriteAssignment</code> unregistered; JS byte-identical",
+            "W2: plain <code>tsc --noEmit</code> over <code>typesugar expand</code> output reports what W1 reports (TS 7 readiness)",
+          ],
+        },
+        aCheck: {
+          title: "A's full check",
+          kind: "Today only",
+          today:
+            "<p>Every semantic diagnostic of the unexpanded source. Much of it is phantom: methods that are really extensions, names a comprehension binds, operators on non-numeric types, assignments to <code>@opaque</code> types. The rules that follow can also hide real errors: PEP-059's review found them hiding every <code>money + 1</code>.</p>",
+          prop: "<p>Gone. B reports semantic errors; A supplies only syntax and macro diagnostics.</p>",
+          inputs: ["Program A"],
+          outputs: ["Raw diagnostics to the rules"],
+          decisions: ["Dean, 2026-12-20: the expanded check is the default"],
+          checks: [
+            "F21 (<code>const o: Option&lt;number&gt; = half(4)</code>) is reported here as TS2322 today",
+          ],
+        },
+        rules: {
+          title: "13 suppression rules",
+          kind: "Today only",
+          today:
+            "<p>Heuristics in <code>@typesugar/macros</code> (3,742 lines) that guess which of A's errors the expansion will fix, plus core's <code>MacroGenerated</code>. Each must mirror a transformer decision; review rounds keep finding where they drift (check-build agreement suite).</p>",
+          prop: "<p>Deleted in W6 (after W2 for <code>TypeRewriteAssignment</code>). <code>MacroGenerated</code> becomes policy 2 (attribution, not dropping) under Q2 (a), and the rule API goes. Under Q1 (c), <code>TypeRewriteAssignment</code> stays on B. If Q3 is (b), they survive one 0.x release behind <code>--legacy-check</code>.</p>",
+          inputs: ["A's diagnostics", "A's checker"],
+          outputs: ["Filtered diagnostics", "Which rule hid what (feeds blind-spot regions)"],
+          decisions: ["Q3: opt-out for one release (recommended), none, or through 1.x"],
+          checks: [
+            "W6: <code>git grep -I DiagnosticSuppressionRule</code> finds nothing in <code>packages/</code>",
+            "W5: CI grep — no host calls <code>filterDiagnostics</code>",
+          ],
+        },
+        blind: {
+          title: "Blind-spot check",
+          kind: "Today only",
+          today:
+            "<p><code>strict-check.ts</code>: a second program over the expanded text with <code>@opaque</code> types served as their underlying types. By default only diagnostics inside regions where a rule hid a bound name, or inside <code>@impl</code> instances, are kept; <code>--strict</code> keeps all. Errors only in generated code are dropped unless <code>--strict</code>.</p>",
+          prop: "<p>Replaced by program B over every file, with no regions. Its mapping code (<code>mapExpandedDiagnostics</code>, <code>enclosingSourceSite</code>) seeds the shared policy.</p>",
+          inputs: ["Expanded text", "Regions from the rules"],
+          outputs: ["Expanded diagnostics, filtered to regions"],
+          decisions: ["Q2: generated-only errors reported at the macro (recommended) or dropped"],
+          checks: ["W1: every B diagnostic is reported or counted as a cascade drop"],
+        },
+        aEmit: {
+          title: "A's emit",
+          kind: "Today only",
+          today:
+            "<p><code>program.emit</code> on A with the macro transformer as a <code>before</code> transformer, plus helpers that keep imports only the expansion references. JS and maps come from A's nodes, not from the checked text.</p>",
+          prop: "<p>Gone in W3: JS comes from B. The import-keeping helpers go with it.</p>",
+          inputs: ["Program A", "Transformer factories"],
+          outputs: ["JS and source maps"],
+          decisions: [],
+          checks: ["W3: B's JS differs from A's only in listed whitespace and comment differences"],
+        },
+        dProg: {
+          title: "Declaration program",
+          kind: "Today only",
+          today:
+            "<p><code>emitExpandedDeclarations</code> builds a third program over the expanded text (declared view, no reuse of A's files) to emit <code>.d.ts</code>, so generated members already appear (Turf F5). Inferred <code>@opaque</code> types are written in as annotations first.</p>",
+          prop: "<p>Folded into B in W3: one program checks and emits. Under Q1 (b) inference gives the opaque type directly, so the annotation step may go.</p>",
+          inputs: ["Expanded text"],
+          outputs: [".d.ts"],
+          decisions: [
+            "Q1 (a) would need this program to stay, since the underlying view can't emit the declared interfaces",
+          ],
+          checks: [
+            "W2: a library fixture with its own <code>@opaque</code> type matches golden <code>.d.ts</code> from <code>build</code> and <code>withTypesugar</code>",
+          ],
+        },
+        checkers: {
+          title: "Other expanded-code checkers",
+          kind: "Today only",
+          today:
+            "<ul><li><code>TransformationPipeline.strictTypecheck</code> (unplugin <code>strict</code>): no position mapping, no view rewrite.</li><li><code>typecheckOutput</code> (<code>strictOutput</code>, used by tests): underlying view.</li><li><code>typecheckOutputCode</code> in transformer-core (<code>transformCode</code>): declared view, <code>strictNullChecks</code> off.</li><li>The tsserver plugin: tsserver's own program over expanded snapshots, declared view, 13 rules plus <code>MacroGenerated</code>, its own mapping.</li><li>The in-browser playground worker: drops TS2304, TS2552, TS2503 and anything unmappable.</li><li>The docs playground server (<code>api/compile.ts</code>, <code>api/ls.ts</code>): declared view, <code>strictNullChecks</code> off.</li></ul>",
+          prop: "<p>All use program B's diagnostics through the one policy (W1 for the CLI, unplugin and <code>transformCode</code>; W5 for the editor and both playgrounds).</p>",
+          inputs: ["Expanded text"],
+          outputs: ["Host-specific diagnostics"],
+          decisions: [],
+          checks: [
+            "W5 parity test: every corpus case gives the same diagnostics in CLI, plugin and playground",
+          ],
+        },
+        map: {
+          title: "Composed map",
+          kind: "Proposed",
+          today:
+            "<p>Three source-map generators and separate maps per layer; the CLI composes the expansion and comprehension layers by hand and skips the HKT layer.</p>",
+          prop: "<p>One map per file from B's text to the source as written: the preprocessing layers and the expansion layer, composed once. Diagnostics go through it (W1); JS source maps are B's emit map composed with it (W3). Item 5's \"one composed map\".</p>",
+          inputs: ["HKT and comprehension layers", "Expansion layer"],
+          outputs: ["B → source position mapping", "Base for JS source maps"],
+          decisions: [
+            "A list of layers, so item 2 and PEP-066 change who supplies layers, not the map",
+          ],
+          checks: [
+            "<code>tests/red-team-source-map.test.ts</code> and the positioning suite pass through it (W1, W3)",
+          ],
+        },
+        progB: {
+          title: "Program B",
+          kind: "Proposed",
+          today:
+            "<p>Exists only as the blind-spot check (underlying view), the declaration program (declared view) and the editor's tsserver program — three programs that disagree.</p>",
+          prop: "<p>One program over the expanded text, reusing A's SourceFile for every file the macros left alone, served the real declarations (Q1 (b)). Its diagnostics are the user-visible type errors; it emits JS, maps and <code>.d.ts</code>; in watch each B is built from the previous one. In the editor it is tsserver's program, as today.</p>",
+          inputs: ["Expanded text", "A's unchanged SourceFiles", "Previous B (watch)"],
+          outputs: ["Semantic, global and option diagnostics", "JS, maps, .d.ts"],
+          decisions: [
+            "Q1: declared view (recommended)",
+            "Honours TypeScript's <code>noCheck</code> (W4)",
+            "<code>incremental</code>/<code>composite</code> stay unsupported in 1.0",
+          ],
+          checks: [
+            "F21 passes with no rule registered (W1)",
+            "Budget: median check and watch cycle ≤ 2× today, peak memory ≤ 1.5× (W0 measures, W4 enforces)",
+          ],
+        },
+        policy: {
+          title: "Diagnostic policy",
+          kind: "Proposed",
+          today:
+            "<p>Each host has its own: the CLI drops generated-only errors (or shows them in expanded text with <code>--strict</code>), the comprehension layer uses offset 0, the plugin and playground filter differently.</p>",
+          prop: '<ol style="padding-left:18px;margin:0"><li>Map through the composed map.</li><li>Every output root is tagged with its invocation; generated spans (including source nodes a macro copied) go to the nearest source node, else to the invocation, with the expanded snippet attached. Never dropped, never offset 0.</li><li>Cascades: generated-code errors inside a macro call that reported its own error are dropped.</li><li>Directives apply on the source as written; B\'s own copies in an expanded file are cleared, because the printer can move them (W1).</li><li>Unused-binding errors are dropped for bindings the source as written references, or that an applied JSDoc <code>@derive</code> tag names (W1).</li><li>Syntax errors from A.</li><li>Duplicates collapse.</li><li>Errors in code a macro discarded come from A: arguments and bodies a macro read, whole statements, and decorators the printer drops (those outside any invocation need no rule).</li></ol>',
+          inputs: [
+            "B's diagnostics",
+            "Composed map",
+            "Expansion record",
+            "A's syntax and macro diagnostics",
+          ],
+          outputs: ["One diagnostic list, positions as written"],
+          decisions: [
+            "Q2 (a), decided: report generated-only errors at the macro call",
+            "<code>MacroGenerated</code> is the one rule left, as attribution",
+          ],
+          checks: [
+            "W1: must-report corpus cases reported with the same code at the same position",
+            "W1: <code>check</code> and <code>build</code> report the same set",
+          ],
+        },
+        diag: {
+          title: "Diagnostics",
+          kind: "Output",
+          today:
+            "<p>Union of A's filtered diagnostics, blind-spot diagnostics, macro diagnostics and declaration diagnostics, deduplicated by message and line. The editor shows a different set.</p>",
+          prop: "<p>One list from the policy, the same in every host. Exit code is non-zero on any error.</p>",
+          inputs: ["Policy output"],
+          outputs: ["Terminal, bundler errors, editor squiggles, playground markers"],
+          decisions: [],
+          checks: ["Exit-code suite rewritten in W6", "W5 parity test"],
+        },
+        js: {
+          title: "JS + source maps",
+          kind: "Output",
+          today: "<p>From A's emit. Maps follow A's nodes; synthetic nodes have none.</p>",
+          prop: "<p>From B's emit (W3), maps composed back to the text as written. Bundlers compile the same expanded text B checks, so what ships is what was checked.</p>",
+          inputs: ["Program B", "Composed map"],
+          outputs: ["<code>.js</code>, <code>.js.map</code>"],
+          decisions: ["<code>noEmitOnError</code> reads the mapped diagnostics"],
+          checks: [
+            'W3: <code>/*#__PURE__*/</code>, <code>"use client"</code>, shebangs and JSDoc survive printing',
+            "W3: the unplugin's text for a file equals B's",
+            "W3: each fork's own tests pass",
+          ],
+        },
+        dts: {
+          title: ".d.ts",
+          kind: "Output",
+          today: "<p>From the declaration program, so generated members are already present.</p>",
+          prop: "<p>From B, the program that was checked.</p>",
+          inputs: ["Program B"],
+          outputs: [
+            "<code>.d.ts</code>, <code>.d.ts.map</code>; tsup's <code>dts</code> step bundles them",
+          ],
+          decisions: [
+            "Q1 (b) keeps declared interfaces in declarations without a separate program",
+          ],
+          checks: [
+            "W3: a <code>@derive</code> companion's members appear in the <code>.d.ts</code>",
+            "W2: fp and std declarations unchanged",
+          ],
+        },
+        cli: {
+          title: "CLI check / build / watch",
+          kind: "Host",
+          today:
+            "<p>Checks A with the rules, plus blind-spot regions of B (all of B with <code>--strict</code>); <code>build</code> emits JS from A and <code>.d.ts</code> from a third program; <code>watch</code> repeats the check per cycle and emits <code>.d.ts</code> from A.</p>",
+          prop: "<p>B by default (W6). <code>--strict</code> and <code>--strict=incremental</code> become deprecated aliases; <code>--legacy-check</code> for one release if Q3 is (b). Watch keeps B across cycles and stops reporting A's diagnostics (W4).</p>",
+          inputs: ["tsconfig"],
+          outputs: ["Diagnostics, exit code, emitted files"],
+          decisions: ["Dean, 2026-12-20: default in 1.0", "Q3: opt-out"],
+          checks: [
+            "Measured on the examples and the four case-study forks: five cold runs, median and range, peak memory, phase split (<code>TYPESUGAR_PROFILE=1</code>)",
+          ],
+        },
+        unplugin: {
+          title: "Bundlers",
+          kind: "Host",
+          today:
+            "<p>Per-file expansion, no type check by default; <code>strict: true</code> runs <code>strictTypecheck</code> at build end with unmapped positions. tsup's <code>withTypesugar</code> feeds the declaration program's <code>.d.ts</code> to tsup's <code>dts</code> step.</p>",
+          prop: "<p>The bundler compiles the same expanded text B checks. <code>typecheck: true</code> (renamed from <code>strict</code>) runs the W1 checker at build end; off by default. tsup's <code>.d.ts</code> comes from B. Needs item 19's one-Program-per-build fix first.</p>",
+          inputs: ["Bundler transform calls"],
+          outputs: ["Expanded text to the bundler", "Optional type errors"],
+          decisions: [],
+          checks: ["W3: unplugin text equals B text for a file"],
+        },
+        editor: {
+          title: "Editor (tsserver plugin)",
+          kind: "Host",
+          today:
+            "<p>tsserver's program is already B: the plugin serves expanded snapshots. It runs the 13 rules plus <code>MacroGenerated</code> on B's diagnostics and maps positions with its own code.</p>",
+          prop: "<p>Same B, now the declared view everywhere (Q1 (b)), so completions and hover keep the <code>@opaque</code> methods. Diagnostics go through the shared policy with no rules (W5).</p>",
+          inputs: ["Open buffers"],
+          outputs: ["Squiggles, hovers, completions, quick fixes"],
+          decisions: ["D5: the plugin is the single editor engine for 1.0"],
+          checks: [
+            "W5 parity test via the integration suite",
+            'Editor timing after one edit is the reference for "the editor already pays"',
+          ],
+        },
+        playground: {
+          title: "Playgrounds",
+          kind: "Host",
+          today:
+            "<p>Two: the in-browser worker (a language service over expanded text that drops TS2304, TS2552, TS2503 and anything the position mapper can't map) and the docs playground server (<code>api/compile.ts</code>, <code>api/ls.ts</code>, <code>strictNullChecks</code> off).</p>",
+          prop: "<p>The shared policy and the CLI's options; their filters go (W5).</p>",
+          inputs: ["Editor buffer"],
+          outputs: ["Markers"],
+          decisions: [],
+          checks: ["W5 parity test"],
+        },
+        other: {
+          title: "ESLint, Node loader, other commands",
+          kind: "Host",
+          today:
+            "<p>The ESLint processor lints expanded text with mapped positions; the Node loader expands at run time. Neither type-checks. <code>typesugar expand</code>, <code>preprocess</code> and <code>run</code> expand single files through the pipeline. ts-patch is dropped at 1.0 (D3).</p>",
+          prop: "<p><code>expand</code> prints the expansion <code>build</code> makes, and <code>build --emit-expanded &lt;dir&gt;</code> (W1) writes it for a project. The rest is unchanged. Typed lint rules build their own program over the source and are out of scope. Plain <code>tsc --noEmit</code> stays unsupported; the docs point CI at <code>typesugar check</code>.</p>",
+          inputs: [],
+          outputs: [],
+          decisions: [],
+          checks: [],
+        },
+      };
+
+      let view = "prop";
+      let selected = "progB";
+      const svg = document.getElementById("flow");
+      const NS = "http://www.w3.org/2000/svg";
+      const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+
+      function el(name, attrs, parent) {
+        const e = document.createElementNS(NS, name);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        if (parent) parent.appendChild(e);
+        return e;
+      }
+
+      function anchor(a, b) {
+        // Connect from the side of a facing b to the side of b facing a.
+        const ac = { x: a.x + W / 2, y: a.y + H / 2 },
+          bc = { x: b.x + W / 2, y: b.y + H / 2 };
+        const dx = bc.x - ac.x,
+          dy = bc.y - ac.y;
+        if (Math.abs(dx) * H > Math.abs(dy) * W) {
+          const s = Math.sign(dx);
+          return [{ x: ac.x + (s * W) / 2, y: ac.y }, { x: bc.x - (s * W) / 2, y: bc.y }, "h"];
+        }
+        const s = Math.sign(dy);
+        return [{ x: ac.x, y: ac.y + (s * H) / 2 }, { x: bc.x, y: bc.y - (s * H) / 2 }, "v"];
+      }
+
+      function render() {
+        svg.textContent = "";
+        const defs = el("defs", {}, svg);
+        const m = el(
+          "marker",
+          {
+            id: "arrow",
+            viewBox: "0 0 10 10",
+            refX: "9",
+            refY: "5",
+            markerWidth: "7",
+            markerHeight: "7",
+            orient: "auto-start-reverse",
+          },
+          defs
+        );
+        el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--line)" }, m);
+        el("text", { x: 20, y: 525, class: "lane" }, svg).textContent = "WHO CONSUMES IT";
+        el(
+          "line",
+          {
+            x1: 20,
+            y1: 510,
+            x2: 1220,
+            y2: 510,
+            stroke: "var(--border)",
+            "stroke-dasharray": "4 4",
+          },
+          svg
+        );
+
+        for (const [from, to, v, label] of edges) {
+          if (v !== "both" && v !== view) continue;
+          const a = byId[from],
+            b = byId[to];
+          if (!a.views.includes(view) || !b.views.includes(view)) continue;
+          const [p, q, dir] = anchor(a, b);
+          const d =
+            dir === "h"
+              ? `M${p.x},${p.y} C${(p.x + q.x) / 2},${p.y} ${(p.x + q.x) / 2},${q.y} ${q.x},${q.y}`
+              : `M${p.x},${p.y} C${p.x},${(p.y + q.y) / 2} ${q.x},${(p.y + q.y) / 2} ${q.x},${q.y}`;
+          el("path", { d, class: "edge", "marker-end": "url(#arrow)" }, svg);
+          if (label) {
+            const t = el(
+              "text",
+              { x: (p.x + q.x) / 2 + 4, y: (p.y + q.y) / 2 - 5, class: "edge-label" },
+              svg
+            );
+            t.textContent = label;
+          }
+        }
+        // Hosts read the outputs: one dashed bracket rather than 15 arrows.
+        el(
+          "path",
+          {
+            d: "M1039,458 L1039,490 L99,490 L99,540",
+            class: "edge",
+            "stroke-dasharray": "5 4",
+            "marker-end": "url(#arrow)",
+          },
+          svg
+        );
+        el("text", { x: 620, y: 484, class: "edge-label" }, svg).textContent =
+          "every host reads these outputs";
+
+        for (const n of nodes) {
+          if (!n.views.includes(view)) continue;
+          const g = el(
+            "g",
+            {
+              class: `node k-${n.kind}${n.id === selected ? " sel" : ""}`,
+              tabindex: "0",
+              role: "button",
+              "aria-label": `${n.label}: open details`,
+            },
+            svg
+          );
+          el("rect", { x: n.x, y: n.y, width: W, height: H, rx: 8 }, g);
+          const t = el("text", { x: n.x + 10, y: n.y + (n.sub ? 24 : 34) }, g);
+          t.textContent = n.label;
+          if (n.sub) {
+            const s = el("text", { x: n.x + 10, y: n.y + 42, class: "sub" }, g);
+            s.textContent = n.sub;
+          }
+          const open = () => {
+            selected = n.id;
+            render();
+            showPanel(n.id);
+          };
+          g.addEventListener("click", open);
+          g.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              open();
+            }
+          });
+        }
+      }
+
+      function list(items) {
+        return items && items.length
+          ? `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>`
+          : '<p class="hint">None.</p>';
+      }
+
+      function showPanel(id) {
+        const p = panels[id];
+        document.getElementById("panel").innerHTML = `
+    <h2>${p.title}</h2><div class="kind">${p.kind}</div>
+    <div class="cols"><div class="t"><h3>Today</h3>${p.today}</div><div class="p"><h3>Proposed</h3>${p.prop}</div></div>
+    <h3>Inputs</h3>${list(p.inputs)}
+    <h3>Outputs</h3>${list(p.outputs)}
+    <h3>Decisions</h3>${list(p.decisions)}
+    <h3>Checks</h3>${list(p.checks)}`;
+      }
+
+      function setView(v) {
+        view = v;
+        document.getElementById("btn-today").setAttribute("aria-pressed", String(v === "today"));
+        document.getElementById("btn-prop").setAttribute("aria-pressed", String(v === "prop"));
+        if (!byId[selected].views.includes(v)) selected = v === "today" ? "rules" : "progB";
+        render();
+        showPanel(selected);
+      }
+      document.getElementById("btn-today").addEventListener("click", () => setView("today"));
+      document.getElementById("btn-prop").addEventListener("click", () => setView("prop"));
+      const start = new URLSearchParams(location.search).get("view");
+      setView(start === "today" ? "today" : "prop");
+    </script>
+  </body>
+</html>

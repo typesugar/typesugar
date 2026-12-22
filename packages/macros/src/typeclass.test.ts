@@ -18,7 +18,6 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { registerHKTExpansion, getHKTExpansionForTest } from "./typeclass.js";
-import { withDerivationContext, setCoverageHooks } from "./typeclass.js";
 import { isHktTypeclass, getTypeclassDef } from "./typeclass-index.js";
 
 // ---------------------------------------------------------------------------
@@ -153,54 +152,5 @@ describe("HKT expansion registry (per-program, PEP-052 Wave 4)", () => {
     // Program-keyed: no cross-program leakage, and no manual cleanup needed —
     // the WeakMap entry dies with the program.
     expect(getHKTExpansionForTest(programB, "TaskF")).toBe("TaskF");
-  });
-});
-
-// ============================================================================
-// withDerivationContext
-// ============================================================================
-
-describe("withDerivationContext", () => {
-  it("returns the value from the callback", () => {
-    const result = withDerivationContext(null as any, () => 42);
-    expect(result).toBe(42);
-  });
-
-  it("restores context after normal return", () => {
-    // Just test that no errors occur with nested calls
-    const result = withDerivationContext(null as any, () => {
-      return withDerivationContext(null as any, () => "inner");
-    });
-    expect(result).toBe("inner");
-  });
-
-  it("restores context after exception", () => {
-    try {
-      withDerivationContext(null as any, () => {
-        throw new Error("test error");
-      });
-    } catch (e) {
-      // Error is expected; context should be cleaned up
-    }
-    // Should not throw on next call
-    const result = withDerivationContext(null as any, () => "recovered");
-    expect(result).toBe("recovered");
-  });
-});
-
-// ============================================================================
-// Coverage Hooks
-// ============================================================================
-
-describe("setCoverageHooks", () => {
-  it("accepts hook functions without error", () => {
-    // setCoverageHooks registers callbacks used during the derive pipeline.
-    // The hooks are invoked by notifyPrimitiveRegistered() and
-    // checkCoverageForDerive() — both internal to the derivation flow
-    // which requires a full MacroContext. Here we verify registration
-    // itself doesn't throw and the validate hook shape is accepted.
-    const registerFn = (_typeName: string, _tcName: string) => {};
-    const validateFn = () => true;
-    expect(() => setCoverageHooks(registerFn, validateFn)).not.toThrow();
   });
 });

@@ -8,6 +8,10 @@
 
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { transformCode } from "@typesugar/transformer";
 import { transformAndRun } from "./match-exec-helpers.js";
 
 const ACTIVATE = `import "@typesugar/std/syntax/match";\n`;
@@ -466,7 +470,9 @@ export function show(o: Option<number>): string {
     expect(r.code).toMatch(
       /switch \(true\) \{\s*case o != null: \{\s*const v = o as unknown as number;/
     );
-    expect(r.code).toMatch(/case o == null:\s*return "none";/);
+    // The last case covers what is left, so it is the default: TypeScript
+    // sees that no value leaves the switch (PEP-060 item 3, TS2366).
+    expect(r.code).toMatch(/default:\s*return "none";/);
   });
 
   it("mixes case null with object patterns (switch(true), null-safe tests)", () => {
@@ -899,8 +905,7 @@ export function f(s: Slot): string {
       return "none";
     case { kind: "empty" }:
       return "empty";
-    // The coverage check (shared with the fluent form) doesn't see that
-    // Some/None inside a field cover the field's type, so this needs a default.
+    // Not needed since F19 (next test); a default still compiles.
     default:
       return "?";
   }
@@ -911,6 +916,300 @@ export function f(s: Slot): string {
     expect(f({ kind: "slot", value: 4 })).toBe("some 4");
     expect(f({ kind: "slot", value: null })).toBe("none");
     expect(f({ kind: "empty" })).toBe("empty");
+  });
+
+  // Review of #121, round 4: the switch's top-level object test accepts a
+  // function with the pattern's fields, as the fluent test and the coverage
+  // check do.
+  it("a function with the pattern's fields matches an object case", () => {
+    const r = transformAndRun(`${ACTIVATE}import { match } from "@typesugar/std";
+type In = { w: "x" } | { w: "y" };
+type B = (() => number) & { kind: "b"; v: In };
+type U = { kind: "a"; v: In } | B | null;
+export function f(u: U): string {
+  match: switch (u) {
+    case null:
+      return "null";
+    case { v: { w: "x" } }:
+      return "x";
+    case { v: { w: "y" } }:
+      return "y";
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (u: unknown) => string;
+    expect(f(Object.assign(() => 1, { kind: "b", v: { w: "x" } }))).toBe("x");
+    expect(f({ kind: "a", v: { w: "y" } })).toBe("y");
+    expect(f(null)).toBe("null");
+  });
+
+  // Review of #121, round 5: a nested object pattern tests that the value
+  // is an object, as in the fluent form, so it neither binds a string's
+  // fields nor destructures null.
+  it("a nested object pattern only matches an object", () => {
+    const R = `class Ok<T, E> { constructor(readonly value: T) {} }
+class Err<T, E> { constructor(readonly error: E) {} }
+type Result<T, E> = Ok<T, E> | Err<T, E>;
+/** @impl import("@typesugar/std").Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+ *  @destructure has value -> value */
+const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
+/** @impl import("@typesugar/std").Destructure<typeof Err, Result<unknown, unknown>, unknown>
+ *  @destructure has error -> error */
+const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
+export const err = (e: unknown) => new Err(e);
+`;
+    const r = transformAndRun(`${ACTIVATE}${R}
+export function f(r: Result<number, string | { kind: string }>): string {
+  match: switch (r) {
+    case Ok(v):
+      return "ok " + v;
+    case Err({ kind }):
+      return "obj " + kind;
+    case Err(s):
+      return "str " + String(s);
+  }
+}
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports.f as (x: unknown) => string;
+    const err = r.exports.err as (e: unknown) => unknown;
+    expect(f(err("x"))).toBe("str x");
+    expect(f(err({ kind: "k" }))).toBe("obj k");
+    const missing = transformAndRun(`${ACTIVATE}${R}
+export function g(r: Result<number, string | { kind: "k" }>): string {
+  match: switch (r) {
+    case Ok(v):
+      return "ok";
+    case Err({ kind }):
+      return "obj " + kind;
+  }
+}
+type S = { kind: "a"; a: { b: number } | null } | { kind: "z" };
+export function h(s: S): string {
+  match: switch (s) {
+    case { kind: "a", a: { b } }:
+      return "b " + b;
+    case { kind: "z" }:
+      return "z";
+  }
+}
+`);
+    expect(missing.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(2);
+  });
+
+  // Review of #121, round 6: a field is destructured without a test only
+  // when every member that may reach the case has it, always set.
+  it("keeps the object test when a member may reach the case without the field set", () => {
+    const r = transformAndRun(`${ACTIVATE}
+type T = { k: "a"; p: { x: number } } | Record<string, unknown>;
+export function f(t: T): string {
+  match: switch (t) {
+    case { k: "a", p: { x } }:
+      return "x " + x;
+    default:
+      return "other";
+  }
+}
+class CA { readonly kind = "a" as const; declare data: { x: number }; }
+class CB { readonly kind = "b" as const; }
+export function g(u: CA | CB): string {
+  match: switch (u) {
+    case { kind: "a", data: { x } }:
+      return "x " + x;
+    default:
+      return "other";
+  }
+}
+export const mkA = () => new CA();
+`);
+    expect(r.errors).toEqual([]);
+    expect((r.exports.f as (t: unknown) => string)({ k: "a", p: null })).toBe("other");
+    expect((r.exports.f as (t: unknown) => string)({ k: "a", p: { x: 1 } })).toBe("x 1");
+    expect((r.exports.g as (u: unknown) => string)((r.exports.mkA as () => unknown)())).toBe(
+      "other"
+    );
+  });
+
+  // Review of #121, round 7: a setter-only field reads as undefined, a field
+  // without strictPropertyInitialization may be unset, and without
+  // strictNullChecks any field may be null.
+  it("keeps the object test for setter-only fields and unchecked initialization", () => {
+    const CASES = `
+export function f(s: S | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`;
+    const setter = transformAndRun(`${ACTIVATE}${CASES}
+class S { readonly k = "a" as const; set inner(v: { x: number }) {} }`);
+    expect(setter.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+    const unset = transformAndRun(
+      `${ACTIVATE}${CASES}
+class S { readonly k = "a" as const; inner: { x: number }; }`,
+      { compilerOptions: { strict: true, strictPropertyInitialization: false } }
+    );
+    expect(unset.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+    const loose = transformAndRun(
+      `${ACTIVATE}
+class C { constructor(public k: "a", public inner: { x: number }) {} }
+export function f(c: C): string {
+  match: switch (c) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    default:
+      return "other";
+  }
+}
+export const mk = (inner: unknown) => new C("a", inner as { x: number });
+`,
+      { strict: false }
+    );
+    expect(loose.errors).toEqual([]);
+    const mk = loose.exports.mk as (i: unknown) => unknown;
+    expect((loose.exports.f as (c: unknown) => string)(mk(null))).toBe("other");
+    expect((loose.exports.f as (c: unknown) => string)(mk({ x: 2 }))).toBe("x 2");
+  });
+
+  // Review of #121, round 8: strictPropertyInitialization checks only
+  // instance fields with an identifier, private or computed name, and no
+  // definite-assignment check reaches a namespace's \`let\`.
+  it("keeps the object test for fields nothing checks are assigned", () => {
+    const CASES = (scrutinee: string) => `
+export function f(s: ${scrutinee} | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`;
+    for (const [decl, scrutinee] of [
+      [`class S { readonly k = "a" as const; "inner": { x: number }; }`, "S"],
+      [`class S { static readonly k = "a" as const; static inner: { x: number }; }`, "typeof S"],
+      [`namespace S { export const k = "a"; export let inner: { x: number }; }`, "typeof S"],
+    ]) {
+      const r = transformAndRun(`${ACTIVATE}${decl}${CASES(scrutinee)}`);
+      expect(
+        r.errors.filter((e) => /Non-exhaustive/.test(e)),
+        decl
+      ).toHaveLength(1);
+    }
+  });
+
+  // Review of #121, round 9: nothing checks assignment in a file that isn't
+  // type-checked, or for a JSDoc-only JS field; ambient declarations nested
+  // in a .ts file are trusted.
+  it("keeps the object test for fields in unchecked files; trusts nested ambient ones", () => {
+    const CASES = `
+export function f(s: S | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`;
+    const nocheck = transformAndRun(`// @ts-nocheck
+${ACTIVATE}class S { readonly k = "a" as const; inner: { x: number }; }${CASES}`);
+    expect(nocheck.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+
+    // JS files are read from disk (module resolution doesn't go through
+    // transformCode's readFile), so each one is written next to this test.
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const main = path.resolve(here, "__match_r9_main.ts");
+    const jsPath = path.resolve(here, "__match_r9_s.js");
+    const jsCase = (js: string, checkJs: boolean) => {
+      fs.writeFileSync(jsPath, js);
+      try {
+        const out = transformCode(`${ACTIVATE}import { S } from "./__match_r9_s.js";${CASES}`, {
+          fileName: main,
+          compilerOptions: { strict: true, allowJs: true, checkJs },
+        });
+        return (out.diagnostics ?? [])
+          .map((d: { message?: string }) => String(d.message))
+          .filter((m) => /Non-exhaustive/.test(m)).length;
+      } finally {
+        fs.rmSync(jsPath, { force: true });
+      }
+    };
+    // `k` is cast to its literal type: a plain `k = "a"` in JS is `string`.
+    const K = `k = /** @type {const} */ ("a");`;
+    const field = `export class S { ${K} /** @type {{ x: number }} */ inner`;
+    // Control: S resolves, and an initialized field is trusted.
+    expect(jsCase(`${field} = { x: 3 }; }`, false)).toBe(0);
+    expect(jsCase(`${field}; }`, false)).toBe(1);
+    expect(
+      jsCase(
+        `export class S { ${K} constructor(ok) { /** @type {{ x: number }} */ this.inner; if (ok) this.inner = { x: 1 }; } }`,
+        true
+      )
+    ).toBe(1);
+
+    const ambient = transformAndRun(`${ACTIVATE}
+declare namespace S { export const k: "a"; export const inner: { x: number }; }
+export function f(s: typeof S | T2): string {
+  match: switch (s) {
+    case { k: "a", inner: { x } }:
+      return "x " + x;
+    case { k: "b" }:
+      return "b";
+  }
+}
+class T2 { readonly k = "b" as const; }
+`);
+    expect(ambient.errors.filter((e) => /Non-exhaustive/.test(e))).toEqual([]);
+  });
+
+  // neverthrow case study F19 (the reverse nesting): Some/None inside a
+  // field cover the field's type, so no default is needed.
+  it("Some/None inside a field cover it, in both forms", () => {
+    const SLOT = `import { Some, None, type Option } from "@typesugar/fp";
+import { match } from "@typesugar/std";
+type Slot = { kind: "slot"; value: Option<number> } | { kind: "empty" };
+`;
+    const r = transformAndRun(`${ACTIVATE}${SLOT}
+export function f(s: Slot): string {
+  match: switch (s) {
+    case { kind: "slot", value: Some(v) }:
+      return "some " + v;
+    case { kind: "slot", value: None }:
+      return "none";
+    case { kind: "empty" }:
+      return "empty";
+  }
+}
+export const g = (s: Slot) =>
+  match(s).case({ kind: "slot", value: Some(v) }).then("some " + v)
+    .case({ kind: "slot", value: None }).then("none")
+    .case({ kind: "empty" }).then("empty");
+`);
+    expect(r.errors).toEqual([]);
+    for (const fn of [r.exports.f, r.exports.g] as ((s: unknown) => string)[]) {
+      expect(fn({ kind: "slot", value: 4 })).toBe("some 4");
+      expect(fn({ kind: "slot", value: null })).toBe("none");
+      expect(fn({ kind: "empty" })).toBe("empty");
+    }
+    const missing = transformAndRun(`${ACTIVATE}${SLOT}
+export function f(s: Slot): string {
+  match: switch (s) {
+    case { kind: "slot", value: Some(v) }:
+      return "some " + v;
+    case { kind: "empty" }:
+      return "empty";
+  }
+}
+`);
+    expect(missing.errors.join("\n")).toMatch(/Non-exhaustive/);
   });
 
   it("an extractor's literal argument is a test (Some(0))", () => {
@@ -1080,5 +1379,121 @@ export function f(t: T): string {
     expect(f({ kind: "a", inner: { tag: "x", n: 9 } })).toBe("big x");
     expect(f({ kind: "a", inner: { tag: "x", n: 1 } })).toBe("a");
     expect(f({ kind: "a", inner: { tag: "y", n: 9 } })).toBe("a");
+  });
+});
+
+// PEP-060 item 3: the expanded program is what gets type-checked, so a
+// `match: switch` whose cases cover the type must not leave TypeScript a way
+// out of the switch (TS2366 "lacks ending return statement" on a function
+// that returns from every arm; neverthrow case study).
+describe("match: switch — the output type-checks when the cases cover the type", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const RESULT = `import "@typesugar/std/syntax/match";
+class Ok<T, E> { constructor(readonly value: T) {} }
+class Err<T, E> { constructor(readonly error: E) {} }
+type Result<T, E> = Ok<T, E> | Err<T, E>;
+/** @impl import("@typesugar/std").Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+ *  @destructure has value -> value */
+const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
+/** @impl import("@typesugar/std").Destructure<typeof Err, Result<unknown, unknown>, unknown>
+ *  @destructure has error -> error */
+const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
+type ParseError = { kind: "parse" } | { kind: "range"; value: number };
+`;
+  /**
+   * Expand `code`, then type-check the expanded text under `strict` (the
+   * transformer's `strictOutput` check is deliberately lax, and TS2366 needs
+   * strict null checks).
+   */
+  const strict = (code: string, name: string) => {
+    const fileName = path.resolve(here, `__match_switch_${name}.ts`);
+    const options: ts.CompilerOptions = {
+      strict: true,
+      noEmit: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      types: [],
+    };
+    const out = transformCode(RESULT + code, { fileName, compilerOptions: options });
+    const expanded = out.code as string;
+    const host = ts.createCompilerHost(options);
+    const getSourceFile = host.getSourceFile.bind(host);
+    host.getSourceFile = (f, lang, ...rest) =>
+      f === fileName ? ts.createSourceFile(f, expanded, lang) : getSourceFile(f, lang, ...rest);
+    const program = ts.createProgram([fileName], options, host);
+    const messages = [
+      ...(out.diagnostics ?? []).map((d: { message?: string }) => String(d.message)),
+      ...ts
+        .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
+        .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`),
+    ];
+    return { code: expanded, messages };
+  };
+
+  it("a guarded arm, then arms that cover: the last binding arm is the default", () => {
+    const { code, messages } = strict(
+      `
+export function describe(r: Result<{ id: number }, ParseError>): string {
+  match: switch (r) {
+    case Ok(u) && u.id >= 100:
+      return "big " + u.id;
+    case Ok(u):
+      return "user " + u.id;
+    case Err(e):
+      return "error " + e.kind;
+  }
+}
+`,
+      "bind"
+    );
+    expect(messages).toEqual([]);
+    expect(code).toMatch(/default: \{\s*const e = r\.error;/);
+  });
+
+  it("a last case that binds nothing is the default, whatever the earlier tests narrow", () => {
+    const { code, messages } = strict(
+      `
+type T = { kind: "a"; n: number } | { kind: "b" } | null;
+export function f(t: T): string {
+  match: switch (t) {
+    case { kind: "a", n } && n > 5:
+      return "big";
+    case { kind: "a" }:
+      return "a";
+    case { kind: "b" }:
+      return "b";
+    case null:
+      return "none";
+  }
+}
+`,
+      "nobind"
+    );
+    expect(messages).toEqual([]);
+    expect(code).toMatch(/default: return "none";/);
+  });
+
+  it("nested extractors before a binding arm: the last arm keeps its test", () => {
+    // `"value" in r && "value" in r.value` failing doesn't narrow `r`, so
+    // `r.error` in a default wouldn't type-check: the case stays a case, and
+    // TypeScript still sees a way out of the switch (a known gap, PEP-060).
+    const { code, messages } = strict(
+      `
+export function nested(r: Result<Result<number, string>, string>): string {
+  match: switch (r) {
+    case Ok(Ok(v)):
+      return "ok " + v;
+    case Ok(Err(e)):
+      return "inner " + e;
+    case Err(e):
+      return "outer " + e;
+  }
+}
+`,
+      "nested"
+    );
+    expect(code).not.toMatch(/default:/);
+    expect(messages).toEqual([expect.stringMatching(/^TS2366/)]);
   });
 });

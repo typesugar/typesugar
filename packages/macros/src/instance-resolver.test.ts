@@ -143,6 +143,7 @@ describe("Instance Resolver", () => {
     const { ctx, scanner, getType } = createResolverContext(
       {
         "main.ts": `
+interface Ord<A> { compare(a: A, b: A): number }
 /** @impl("Ord<number>") */
 export const ordNumber = {
   compare: (a: number, b: number): number => a < b ? -1 : a > b ? 1 : 0,
@@ -166,6 +167,7 @@ export const ordNumber = {
     const { ctx, scanner, getType } = createResolverContext(
       {
         "lib.ts": `
+interface Ord<A> { compare(a: A, b: A): number }
 /** @impl("Ord<number>") */
 export const ordNumber = {
   compare: (a: number, b: number): number => a < b ? -1 : a > b ? 1 : 0,
@@ -193,6 +195,7 @@ export const x = ordNumber;
     const { ctx, scanner, getType } = createResolverContext(
       {
         "lib.ts": `
+interface Ord<A> { compare(a: A, b: A): number }
 export const Ord: unique symbol = Symbol("Ord");
 /** @impl("Ord<number>") */
 export const ordNumber = {
@@ -224,10 +227,12 @@ export const x = Ord;
     const { ctx, scanner, getType } = createResolverContext(
       {
         "lib.ts": `
+interface Eq<A> { equals(a: A, b: A): boolean }
 /** @impl("Eq<number>") */
 export const eqNumber = { eq: (a: number, b: number): boolean => a === b };
       `,
         "main.ts": `
+interface Eq<A> { equals(a: A, b: A): boolean }
 import { eqNumber } from "./lib.js";
 
 /** @impl("Eq<number>") */
@@ -251,10 +256,12 @@ export const localEqNumber = { eq: (a: number, b: number): boolean => a === b };
     const { ctx, scanner, getType } = createResolverContext(
       {
         "lib-a.ts": `
+interface Eq<A> { equals(a: A, b: A): boolean }
 /** @impl("Eq<number>") */
 export const eqNumberA = { eq: (a: number, b: number): boolean => a === b };
       `,
         "lib-b.ts": `
+interface Eq<A> { equals(a: A, b: A): boolean }
 export const Eq: unique symbol = Symbol("Eq");
 /** @impl("Eq<number>") */
 export const eqNumberB = { eq: (a: number, b: number): boolean => a === b };
@@ -283,11 +290,13 @@ export const y = Eq;
     const { ctx, scanner, getType } = createResolverContext(
       {
         "lib-a.ts": `
+interface Ord<A> { compare(a: A, b: A): number }
 export const Ord: unique symbol = Symbol("Ord");
 /** @impl("Ord<number>") */
 export const ordNumberA = { compare: (a: number, b: number): number => a - b };
       `,
         "lib-b.ts": `
+interface Ord<A> { compare(a: A, b: A): number }
 /** @impl("Ord<number>") */
 export const ordNumberB = { compare: (a: number, b: number): number => a - b };
       `,
@@ -342,6 +351,7 @@ export const x = 1;
     const { ctx, scanner, typeChecker } = createResolverContext(
       {
         "main.ts": `
+interface Ord<A> { compare(a: A, b: A): number }
 type MyNum = number;
 
 /** @impl("Ord<number>") */
@@ -382,6 +392,8 @@ export const field: MyNum = 42;
     const { ctx, scanner, getType } = createResolverContext(
       {
         "main.ts": `
+interface Ord<A> { compare(a: A, b: A): number }
+interface Show<A> { show(a: A): string }
 /** @impl("Show<number>") */
 export const showNumber = { show: (a: number): string => String(a) };
 
@@ -413,6 +425,7 @@ export const ordNumber = {
     const { ctx, scanner, getType } = createResolverContext(
       {
         "main.ts": `
+interface Eq<A> { equals(a: A, b: A): boolean }
 /** @impl("Eq<number>") */
 export const eqNumber = { eq: (a: number, b: number): boolean => a === b };
       `,
@@ -486,6 +499,7 @@ describe("resolveDoNotationInstance (PEP-052 Wave 3)", () => {
     const t = createResolverContext(
       {
         "main.ts": `
+import type { FlatMap } from "@typesugar/std";
 /** @impl FlatMap<Box> */
 const flatMapBox = { flatMap: (fa: any, f: any) => f(fa) };
 export {};
@@ -504,6 +518,7 @@ export {};
     const t = createResolverContext(
       {
         "instances.ts": `
+import type { FlatMap } from "@typesugar/std";
 /**
  * @impl FlatMap<Task>
  * @do-methods bind=andThen map=map style=static receiver=Task
@@ -534,6 +549,7 @@ export {};
     const t = createResolverContext(
       {
         "main.ts": `
+import type { FlatMap } from "@typesugar/std";
 /** @impl FlatMap<OptionF> */
 const flatMapOption = {};
 export {};
@@ -550,6 +566,7 @@ export {};
     const t = createResolverContext(
       {
         "instances.ts": `
+import type { FlatMap } from "@typesugar/std";
 /** @impl FlatMap<Task> */
 export const flatMapTask = {};
         `,
@@ -565,6 +582,7 @@ export const flatMapTask = {};
     const t = createResolverContext(
       {
         "main.ts": `
+import type { ParCombine } from "@typesugar/std";
 /** @impl ParCombine<Task> */
 const parCombineTask = {};
 export {};
@@ -596,6 +614,7 @@ describe("getDoInstanceModule (PEP-052 Wave 4)", () => {
         // mirroring a provider package whose .d.ts is in the program while
         // the current file lacks the activation import.
         "provider.ts": `
+import type { FlatMap } from "@typesugar/std";
 /**
  * @impl FlatMap<TaskF>
  * @do-instance-module my-lib/syntax/do

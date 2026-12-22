@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/fp",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Functional programming library with typeclasses and data types for typesugar",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -14,7 +14,7 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "type": "module",
   "main": "./dist/index.cjs",

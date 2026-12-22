@@ -1,6 +1,7 @@
 //! PEG Parser
 //! grammar macro validates at compile time + combinator comparison
 
+import "typesugar/required";
 import { grammar, literal, digit, many1, map, seq, alt, between, lazy, token } from "@typesugar/parser";
 import { comptime } from "typesugar";
 
