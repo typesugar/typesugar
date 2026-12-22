@@ -202,6 +202,7 @@ declare const two: { kind: "a"; type: "x"; n: 1 } | { kind: "b"; type: "y"; m: 2
 declare const opt: { kind?: "a"; type: "b" | "c" };
 declare const done: { done: boolean; n: number };
 declare const res: { ok: true; v: number } | { ok: false; e: string };
+declare const valid: { valid: true; v: number } | { valid: false; e: string };
 declare const wide: { kind: string; n: number };
 declare const open: { kind: unknown; n: number };
 declare const node: { name: string; nodeType: "p" | "q"; n: number };
@@ -210,6 +211,7 @@ const b: number = match(two, { a: (v) => v.n, y: (v) => v.m });
 const c: string = match(opt, { a: () => "1", b: (v) => v.type, c: () => "3" });
 const d: number = match(done, { true: (v) => v.n, false: (v) => v.n });
 const e: number = match(res, { true: (r) => r.v, false: (r) => r.e.length });
+const e2: number = match(valid, { true: (r) => r.v, false: (r) => r.e.length });
 const f: number = match(wide, { x: (v) => v.n, _: (v) => v.n });
 const g: number = match(open, { x: (v) => v.n, _: (v) => v.n });
 const h: number = match(node, { p: (v) => v.n, q: (v) => v.n });
@@ -226,6 +228,12 @@ const a = <T, E>(r: Result<T, E>): T | E => match(r, { Ok: (x) => x.value, Err: 
 const b = <T, E>(r: Result<T, E>, d: T): T => match(r, { Ok: (x) => x.value, _: () => d });
 const c = <T,>(r: { done: boolean; value: T }): T | null =>
   match(r, { true: () => null, false: (x) => x.value });
+const d = <T,>(r: { done: true; value: T } | { done: false }): T | null =>
+  match(r, { true: (x) => x.value, false: () => null });
+const e = <T extends boolean>(r: { done: T }) => match(r, { true: () => 1, false: () => 2 });
+// \`name\` is a property \`match\` looks for, and T could be any tag: say which one is.
+const f = <T,>(r: { kind: "n"; name: T } | { kind: "m" }, d: T): T =>
+  match(r, { n: (x) => x.name, _: () => d }, "kind");
 `);
     expect(messages(diags)).toEqual([]);
   });

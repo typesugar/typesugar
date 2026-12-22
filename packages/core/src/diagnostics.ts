@@ -1157,7 +1157,7 @@ itself, but not one that is missing or null. For those, name the property too:
 match(value, { a: f, undefined: g }, "kind").
 
 It asks for no _ handler where the type has no list of values (string, number,
-any, an object with an index signature), for a value whose type is a type
+any, an object with a string index signature), for a value whose type is a type
 parameter, for a mix of objects and primitives, or when the third argument
 isn't a single known name. There, a value with no handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
