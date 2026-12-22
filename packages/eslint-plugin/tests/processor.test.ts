@@ -421,12 +421,6 @@ describe("Plugin Configuration", () => {
     expect(plugin.fullConfig.processor).toBe("@typesugar/typesugar-full");
   });
 
-  it("should export strict config", async () => {
-    const plugin = await import("../src/index.js");
-    expect(plugin.strictConfig).toBeDefined();
-    expect(plugin.strictConfig.name).toBe("@typesugar/strict");
-  });
-
   // A flat config object without `files` applies only to files another object
   // selects, so ESLint ignores `.ts` files when a preset is the whole config.
   it.each(["recommended", "full"] as const)("%s alone lints .ts and .tsx files", async (name) => {

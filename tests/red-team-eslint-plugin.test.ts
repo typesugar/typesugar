@@ -414,17 +414,6 @@ describe("ESLint Plugin Configuration Edge Cases", () => {
       expect(fullConfig.name).toBe("@typesugar/full");
       expect(fullConfig.processor).toBe("@typesugar/typesugar-full");
     });
-
-    it("should have strict config extending recommended", async () => {
-      const { strictConfig, recommendedConfig } =
-        await import("../packages/eslint-plugin/src/index.js");
-
-      expect(strictConfig.name).toBe("@typesugar/strict");
-      // Strict should have at least the same rules as recommended
-      expect(strictConfig.rules?.["no-unused-labels"]).toBe(
-        recommendedConfig.rules?.["no-unused-labels"]
-      );
-    });
   });
 
   // ==========================================================================

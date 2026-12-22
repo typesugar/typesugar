@@ -52,20 +52,7 @@
 //   - More accurate but slower — suitable for CI, not real-time linting
 
 // ============================================================================
-// 3. STRICT CONFIG — Additional checks
-// ============================================================================
-
-// Strict mode extends recommended with additional strictness:
-//
-//   import { strictConfig } from "@typesugar/eslint-plugin";
-//
-//   export default [
-//     strictConfig,
-//     // ... your other configs
-//   ];
-
-// ============================================================================
-// 4. MANUAL PLUGIN SETUP — Fine-grained control
+// 3. MANUAL PLUGIN SETUP — Fine-grained control
 // ============================================================================
 
 // For projects that need to customize the processor per-glob:
@@ -94,7 +81,7 @@
 //   ];
 
 // ============================================================================
-// 5. WHAT THE PROCESSOR HANDLES — Pattern transformations
+// 4. WHAT THE PROCESSOR HANDLES — Pattern transformations
 // ============================================================================
 
 // The lightweight processor (recommended config) handles these patterns:
@@ -114,7 +101,7 @@
 // The full processor runs the actual transformer for complete expansion.
 
 // ============================================================================
-// 6. FALSE POSITIVE FILTERING — Unused import suppression
+// 5. FALSE POSITIVE FILTERING — Unused import suppression
 // ============================================================================
 
 // The processor automatically filters ESLint errors for "unused" typesugar
@@ -133,7 +120,7 @@
 //   - @typesugar/*
 
 // ============================================================================
-// 7. PROCESSORS — Two modes of operation
+// 6. PROCESSORS — Two modes of operation
 // ============================================================================
 
 // The plugin exports two processors:
@@ -147,7 +134,7 @@
 // The full processor runs the actual typesugar transformer — handles 100%.
 
 // ============================================================================
-// 8. EXPORTS — What the package provides
+// 7. EXPORTS — What the package provides
 // ============================================================================
 
 // Default export:
@@ -157,11 +144,10 @@
 //   plugin                    Same as default export
 //   recommendedConfig         Pre-built flat config (fast processor)
 //   fullConfig                Pre-built flat config (full processor)
-//   strictConfig              Pre-built flat config (strict mode)
 //   clearTransformCache()     Clear the full processor's transform cache
 
 // ============================================================================
-// 9. INTEGRATION WITH OTHER TOOLS
+// 8. INTEGRATION WITH OTHER TOOLS
 // ============================================================================
 
 // With typescript-eslint:

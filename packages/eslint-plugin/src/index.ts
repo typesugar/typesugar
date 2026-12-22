@@ -102,24 +102,14 @@ const fullConfig: Linter.Config = {
   },
 };
 
-// Strict config - enables additional checks
-const strictConfig: Linter.Config = {
-  ...recommendedConfig,
-  name: "@typesugar/strict",
-  rules: {
-    ...recommendedConfig.rules,
-  },
-};
-
 // Add configs to the plugin object
 (plugin.configs as Record<string, Linter.Config>) = {
   recommended: recommendedConfig,
   full: fullConfig,
-  strict: strictConfig,
 };
 
 export default plugin;
 
 // Named exports for ESM
-export { plugin, recommendedConfig, fullConfig, strictConfig, clearTransformCache };
+export { plugin, recommendedConfig, fullConfig, clearTransformCache };
 export type { Linter, ESLint };

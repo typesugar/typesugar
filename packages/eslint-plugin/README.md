@@ -65,10 +65,6 @@ Uses the actual typesugar transformer for complete accuracy.
 - Slower due to full TypeScript compilation
 - Most accurate - sees exactly what TypeScript sees after transformation
 
-### `strict`
-
-Extends `recommended` with additional checks.
-
 ## How It Works
 
 The plugin provides ESLint processors that transform your code before linting:
