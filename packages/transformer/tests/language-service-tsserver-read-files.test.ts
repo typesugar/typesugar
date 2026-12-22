@@ -135,10 +135,11 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
     const updates = () => server.log().match(/Starting updateGraphWorker/g)?.length ?? 0;
     // tsserver notices a new or deleted file a moment later.
     const settled = async (what: () => boolean) => {
-      await vi.waitFor(async () => {
+      // Not vi.waitFor, which would try again after a request that failed.
+      while (!what()) {
         await errors();
-        expect(what()).toBe(true);
-      }, 20_000);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     };
     let before = updates();
     await settled(() => updates() > before);
