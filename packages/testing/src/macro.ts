@@ -128,7 +128,7 @@ function instrumentAssertion(
     if (ts.isPropertyAccessExpression(src)) return src.name.getStart(sourceFile) - exprStart;
     if (ts.isElementAccessExpression(src)) return src.expression.getEnd() - exprStart;
     if (ts.isCallExpression(src)) {
-      let callee = src.expression;
+      let callee: ts.Expression = src.expression;
       while (ts.isParenthesizedExpression(callee) || ts.isNonNullExpression(callee)) {
         callee = callee.expression;
       }
