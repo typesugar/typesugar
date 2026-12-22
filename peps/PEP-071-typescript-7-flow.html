@@ -607,7 +607,7 @@
           prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text", "<code>tsconfig.json</code>"],
           outputs: ["Raw errors", "JavaScript and <code>.d.ts</code>"],
-          decisions: ["D1: this is the proposal", "Starts after PEP-060 item 3 W3"],
+          decisions: ["D1: this is the proposal", "Starts after PEP-060 item 3 W6"],
           checks: [
             "Check corpus: the same 22 errors on 5.9 and 7.1; one is reported on the name instead of the whole import",
             "Six example projects: same errors, and the built programs print the same output",
