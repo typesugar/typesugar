@@ -12,17 +12,17 @@ import type { Semigroup } from "../typeclasses/semigroup.js";
 type Combine<A> = (x: A, y: A) => A;
 type CombineMany<A> = (xs: readonly A[]) => A;
 
-const fastPaths = new WeakMap<Combine<never>, CombineMany<never>>();
+const fastPaths = new WeakMap<object, unknown>();
 
 /** Declare that `many(xs)` gives what combining the non-empty `xs` one at a time gives. */
 export function withCombineMany<A>(combine: Combine<A>, many: CombineMany<A>): Combine<A> {
-  fastPaths.set(combine as Combine<never>, many as unknown as CombineMany<never>);
+  fastPaths.set(combine, many);
   return combine;
 }
 
 /** Combine the non-empty `xs` in order. */
 export function combineMany<A>(S: Semigroup<A>, xs: readonly A[]): A {
-  const many = fastPaths.get(S.combine as Combine<never>) as CombineMany<A> | undefined;
+  const many = fastPaths.get(S.combine) as CombineMany<A> | undefined;
   return many !== undefined && xs.length > 1 ? many(xs) : xs.reduce((x, y) => S.combine(x, y));
 }
 
