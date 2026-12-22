@@ -8,6 +8,7 @@ import { EXAMPLE_GROUPS, DEFAULT_CODE } from "./playground-examples";
 import type { ExamplePreset } from "./playground-examples";
 import { TSServerClient } from "./playground-server-client";
 import { PlaygroundLanguageAdapter } from "./playground-language-adapter";
+import { CompileClient } from "./playground-compile-client";
 import { registerMonacoTypes } from "./playground-package-types";
 
 interface TransformResult {
@@ -77,7 +78,7 @@ const selectedPreset = ref<string>("Welcome");
 const strictMode = ref(false);
 
 // Language service adapter — provides completions, hover, and diagnostics
-// via a Web Worker running TypeScript on the transformed code
+// from /api/ls, which runs TypeScript on the transformed code
 const languageAdapter = shallowRef<PlaygroundLanguageAdapter | null>(null);
 
 // Sidebar state — track which groups are collapsed
@@ -330,101 +331,7 @@ interface RawSourceMap {
   sourcesContent?: string[];
 }
 
-// Client-side cache for compiled results (LRU, 50 entries)
-const compileCache = new Map<string, ServerCompileResult>();
-const COMPILE_CACHE_MAX_SIZE = 50;
-
-function fnv1aHash(str: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    hash ^= str.charCodeAt(i);
-    hash = (hash * 16777619) >>> 0;
-  }
-  return hash.toString(36);
-}
-
-function getCacheKey(code: string, fileName: string): string {
-  return fnv1aHash(code + "\0" + fileName);
-}
-
-function getFromCompileCache(key: string): ServerCompileResult | undefined {
-  const entry = compileCache.get(key);
-  if (!entry) return undefined;
-  // Move to end (most recently used)
-  compileCache.delete(key);
-  compileCache.set(key, entry);
-  return entry;
-}
-
-function setInCompileCache(key: string, value: ServerCompileResult): void {
-  if (compileCache.has(key)) {
-    compileCache.delete(key);
-  }
-  compileCache.set(key, value);
-  if (compileCache.size > COMPILE_CACHE_MAX_SIZE) {
-    const oldest = compileCache.keys().next().value;
-    if (oldest) compileCache.delete(oldest);
-  }
-}
-
-const COMPILE_TIMEOUT_MS = 10000; // 10 second timeout
-
-async function compileCodeOnServer(
-  code: string,
-  fileName: string
-): Promise<ServerCompileResult | null> {
-  // Check client-side cache first
-  const cacheKey = getCacheKey(code, fileName);
-  const cached = getFromCompileCache(cacheKey);
-  if (cached) {
-    return { ...cached, cached: true };
-  }
-
-  // Create abort controller for timeout
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), COMPILE_TIMEOUT_MS);
-
-  try {
-    const response = await fetch("/api/compile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, fileName, strict: strictMode.value }),
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      if (response.status === 429) {
-        console.warn("[Playground] Server rate limited, using fallback");
-      } else {
-        console.warn(`[Playground] Server compile failed: ${response.status}`);
-      }
-      return null;
-    }
-
-    // Log server cache status for debugging
-    const serverCached = response.headers.get("X-Compile-Cached") === "true";
-    if (serverCached) {
-      console.log("[Playground] Server returned cached result");
-    }
-
-    const result = (await response.json()) as ServerCompileResult;
-
-    // Cache the result
-    setInCompileCache(cacheKey, result);
-
-    return result;
-  } catch (err) {
-    clearTimeout(timeoutId);
-    if (err instanceof Error && err.name === "AbortError") {
-      console.warn("[Playground] Server compile timed out, using fallback");
-    } else {
-      console.warn("[Playground] Server compile error:", err);
-    }
-    return null;
-  }
-}
+const compileClient = new CompileClient<ServerCompileResult>("Playground");
 
 async function warmUpServer(): Promise<void> {
   try {
@@ -441,6 +348,8 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function doTransform() {
   if (!inputEditor.value) return;
+  // This run covers the scheduled one, which would only cancel it and start over.
+  if (debounceTimer) clearTimeout(debounceTimer);
 
   const code = inputEditor.value.getValue();
   transformError.value = null;
@@ -455,8 +364,17 @@ async function doTransform() {
   const start = performance.now();
 
   try {
-    const serverResult = await compileCodeOnServer(code, fileName.value);
-    if (serverResult) {
+    const outcome = await compileClient.compile({
+      code,
+      fileName: fileName.value,
+      strict: strictMode.value,
+    });
+    // The newer request owns the page's state now.
+    if (outcome.status === "superseded") return;
+    isTransforming.value = false;
+
+    if (outcome.status === "ok") {
+      const serverResult = outcome.result;
       transformTime.value = serverResult.compileTimeMs ?? Math.round(performance.now() - start);
 
       const diagnostics =
@@ -491,6 +409,11 @@ async function doTransform() {
         );
       }
 
+      // Code nothing expanded in is checked as it stands.
+      if (!serverResult.changed) {
+        languageAdapter.value?.updateTransformedCode(code, code, null);
+      }
+
       // Show macro diagnostics as inline squiggly underlines in the editor
       const model = inputEditor.value?.getModel();
       if (model && monaco.value) {
@@ -514,18 +437,20 @@ async function doTransform() {
         monaco.value.editor.setModelMarkers(model, "typesugar", markers);
       }
     } else {
+      languageAdapter.value?.clear();
       transformError.value =
         "Server compilation unavailable. Please check your connection and try again.";
     }
   } catch (e) {
     const err = e instanceof Error ? e : new Error(String(e));
     transformError.value = `Server compilation failed: ${err.message}`;
-  } finally {
     isTransforming.value = false;
   }
 }
 
 function scheduleTransform() {
+  // Its positions are for the text before this edit.
+  compileClient.cancel();
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
@@ -827,8 +752,8 @@ async function initMonaco() {
     if (outputContainer.value) {
       // Use "javascript" for the output editor so Monaco's built-in TS checker
       // doesn't run diagnostics on the transformed code (which references types
-      // the editor doesn't know about). Real diagnostics come from the worker
-      // and are shown in the Errors tab.
+      // the editor doesn't know about). The server checks it, and the errors
+      // are underlined in the input editor.
       outputEditor.value = monacoInstance.editor.create(outputContainer.value, {
         value: "",
         language: "javascript",
@@ -857,24 +782,18 @@ async function initMonaco() {
       }
     }
 
-    // Initialize the TypeScript language service worker lazily.
-    // Initialize the server-side language service client.
-    // No worker or type stubs needed — the server has real node_modules.
-    setTimeout(() => {
-      const ed = inputEditor.value;
-      const m = ed?.getModel();
-      if (!ed || !m || !monaco.value) return;
+    // Before the first transform, whose reply feeds it.
+    const inputModel = inputEditor.value?.getModel();
+    if (inputModel) {
       try {
-        const client = new TSServerClient();
-        const adapter = new PlaygroundLanguageAdapter(client);
-        adapter.register(monaco.value!, m);
+        const adapter = new PlaygroundLanguageAdapter(new TSServerClient());
+        adapter.register(monacoInstance, inputModel);
         adapter.markReady();
         languageAdapter.value = adapter;
-        console.log("[Playground] Language service client ready (server-side)");
       } catch (e) {
-        console.warn("[Playground] Failed to init language service client:", e);
+        console.warn("[Playground] No type errors, hovers or completions:", e);
       }
-    }, 100);
+    }
 
     loadingProgress.value = 100;
     loadingMessage.value = "Ready";
@@ -924,6 +843,7 @@ onUnmounted(() => {
   if (saveTimer) {
     clearTimeout(saveTimer);
   }
+  compileClient.cancel();
   document.removeEventListener("click", handleDocumentClick);
   languageAdapter.value?.dispose();
   inputEditor.value?.dispose();

@@ -66,12 +66,13 @@ export class PlaygroundLanguageAdapter {
       monacoInstance.languages.registerCompletionItemProvider("typescript", {
         triggerCharacters: [".", '"', "'", "/", "<"],
         provideCompletionItems: async (model, position) => {
-          if (model !== inputModel || !this.mapper) return undefined;
+          const mapper = this.mapper;
+          if (model !== inputModel || !mapper) return undefined;
           const offset = model.getOffsetAt(position);
-          const xformOffset = this.mapper.toTransformed(offset);
+          const xformOffset = mapper.toTransformed(offset);
           if (xformOffset === null) return undefined;
           const result = await this.client.getCompletions(INPUT_FILE, xformOffset);
-          if (!result) return undefined;
+          if (this.mapper !== mapper || !result) return undefined;
           return {
             suggestions: result.entries.map((e) => ({
               label: e.name,
@@ -90,15 +91,16 @@ export class PlaygroundLanguageAdapter {
     this.disposables.push(
       monacoInstance.languages.registerHoverProvider("typescript", {
         provideHover: async (model, position) => {
-          if (model !== inputModel || !this.mapper) return undefined;
+          const mapper = this.mapper;
+          if (model !== inputModel || !mapper) return undefined;
           const offset = model.getOffsetAt(position);
-          const xformOffset = this.mapper.toTransformed(offset);
+          const xformOffset = mapper.toTransformed(offset);
           if (xformOffset === null) return undefined;
           const info = await this.client.getQuickInfo(INPUT_FILE, xformOffset);
-          if (!info || !info.displayParts) return undefined;
+          if (this.mapper !== mapper || !info || !info.displayParts) return undefined;
 
-          const origStart = this.mapper.toOriginal(info.textSpan.start);
-          const origEnd = this.mapper.toOriginal(info.textSpan.start + info.textSpan.length);
+          const origStart = mapper.toOriginal(info.textSpan.start);
+          const origEnd = mapper.toOriginal(info.textSpan.start + info.textSpan.length);
           if (origStart === null || origEnd === null) return undefined;
 
           const startPos = model.getPositionAt(origStart);
@@ -124,15 +126,16 @@ export class PlaygroundLanguageAdapter {
     this.disposables.push(
       monacoInstance.languages.registerDefinitionProvider("typescript", {
         provideDefinition: async (model, position) => {
-          if (model !== inputModel || !this.mapper) return undefined;
+          const mapper = this.mapper;
+          if (model !== inputModel || !mapper) return undefined;
           const offset = model.getOffsetAt(position);
-          const xformOffset = this.mapper.toTransformed(offset);
+          const xformOffset = mapper.toTransformed(offset);
           if (xformOffset === null) return undefined;
           const defs = await this.client.getDefinition(INPUT_FILE, xformOffset);
-          if (!defs || defs.length === 0) return undefined;
+          if (this.mapper !== mapper || !defs || defs.length === 0) return undefined;
           return defs
             .map((d) => {
-              const origStart = this.mapper!.toOriginal(d.textSpan.start);
+              const origStart = mapper.toOriginal(d.textSpan.start);
               if (origStart === null) return null;
               const startPos = model.getPositionAt(origStart);
               return {
@@ -161,6 +164,11 @@ export class PlaygroundLanguageAdapter {
     transformed: string,
     sourceMap: RawSourceMap | null
   ) {
+    // Without a map, positions in expanded code say nothing about the source.
+    if (!sourceMap && original !== transformed) {
+      this.clear();
+      return;
+    }
     this._version++;
     this.currentOriginal = original;
     this.mapper = createPositionMapperCore(sourceMap, original, transformed);
@@ -168,6 +176,16 @@ export class PlaygroundLanguageAdapter {
     // Send source map to worker for diagnostic filtering (MacroGenerated rule)
     await this.client.setSourceMap(sourceMap, original, transformed);
     this._scheduleDiags();
+  }
+
+  /** Forget the last code, for when there is nothing to check the current text with. */
+  clear() {
+    this._version++;
+    this.mapper = null;
+    if (this._diagTimer) clearTimeout(this._diagTimer);
+    if (this.monaco && this._inputModel) {
+      this.monaco.editor.setModelMarkers(this._inputModel, "typesugar-ls", []);
+    }
   }
 
   async addLib(fileName: string, content: string) {

@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, watch, shallowRef, computed } from "vue";
 import type * as Monaco from "monaco-editor";
 import { compressToEncodedURIComponent } from "lz-string";
+import { CompileClient } from "./playground-compile-client";
 
 interface TransformResult {
   original: string;
@@ -19,100 +20,9 @@ interface TransformResult {
   preprocessed?: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// Server compilation — same /api/compile endpoint the full /playground page
-// uses (Playground.vue), so embedded snippets get the real compiler (real
-// node_modules, real macro registrations) instead of the client-side
-// transformer-core-only bundle. That bundle diverges from the real compiler
-// in ways that are invisible until you actually run the output — e.g. it has
-// no method-sugar dispatcher at all, and (independently, fixed via task #30 /
-// the InstanceScanner same-pass registration) it used to be unable to see a
-// same-file `@derive` companion. Mirrors Playground.vue's compileCodeOnServer.
-// ---------------------------------------------------------------------------
+type ServerCompileResult = Pick<TransformResult, "code" | "changed" | "diagnostics">;
 
-interface ServerCompileResult {
-  code: string;
-  diagnostics: TransformResult["diagnostics"];
-  changed: boolean;
-  cached?: boolean;
-  compileTimeMs?: number;
-}
-
-const compileCache = new Map<string, ServerCompileResult>();
-const COMPILE_CACHE_MAX_SIZE = 50;
-
-function fnv1aHash(str: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    hash ^= str.charCodeAt(i);
-    hash = (hash * 16777619) >>> 0;
-  }
-  return hash.toString(36);
-}
-
-function getCacheKey(code: string, fileName: string): string {
-  return fnv1aHash(code + "\0" + fileName);
-}
-
-function getFromCompileCache(key: string): ServerCompileResult | undefined {
-  const entry = compileCache.get(key);
-  if (!entry) return undefined;
-  compileCache.delete(key);
-  compileCache.set(key, entry);
-  return entry;
-}
-
-function setInCompileCache(key: string, value: ServerCompileResult): void {
-  if (compileCache.has(key)) {
-    compileCache.delete(key);
-  }
-  compileCache.set(key, value);
-  if (compileCache.size > COMPILE_CACHE_MAX_SIZE) {
-    const oldest = compileCache.keys().next().value;
-    if (oldest) compileCache.delete(oldest);
-  }
-}
-
-const COMPILE_TIMEOUT_MS = 10000;
-
-async function compileCodeOnServer(
-  code: string,
-  fileNameArg: string
-): Promise<ServerCompileResult | null> {
-  const cacheKey = getCacheKey(code, fileNameArg);
-  const cached = getFromCompileCache(cacheKey);
-  if (cached) return { ...cached, cached: true };
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), COMPILE_TIMEOUT_MS);
-
-  try {
-    const response = await fetch("/api/compile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, fileName: fileNameArg }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      console.warn(`[PlaygroundEmbed] Server compile failed: ${response.status}`);
-      return null;
-    }
-
-    const result = (await response.json()) as ServerCompileResult;
-    setInCompileCache(cacheKey, result);
-    return result;
-  } catch (err) {
-    clearTimeout(timeoutId);
-    if (err instanceof Error && err.name === "AbortError") {
-      console.warn("[PlaygroundEmbed] Server compile timed out");
-    } else {
-      console.warn("[PlaygroundEmbed] Server compile error:", err);
-    }
-    return null;
-  }
-}
+const compileClient = new CompileClient<ServerCompileResult>("PlaygroundEmbed");
 
 const props = withDefaults(
   defineProps<{
@@ -198,16 +108,20 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function doTransform() {
   if (!inputEditor.value) return;
+  // This run covers the scheduled one, which would only cancel it and start over.
+  if (debounceTimer) clearTimeout(debounceTimer);
 
   const code = inputEditor.value.getValue();
   transformError.value = null;
 
   try {
-    const result = await compileCodeOnServer(code, fileName.value);
-    if (!result) {
+    const outcome = await compileClient.compile({ code, fileName: fileName.value, strict: false });
+    if (outcome.status === "superseded") return;
+    if (outcome.status === "failed") {
       transformError.value = "Server compile failed or timed out.";
       return;
     }
+    const { result } = outcome;
 
     const diagnostics = result.diagnostics.map((d) => {
       const model = inputEditor.value?.getModel();
@@ -237,6 +151,8 @@ async function doTransform() {
 
 function scheduleTransform() {
   if (props.readonly) return;
+  // Its positions are for the text before this edit.
+  compileClient.cancel();
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
@@ -365,6 +281,7 @@ onUnmounted(() => {
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
+  compileClient.cancel();
   inputEditor.value?.dispose();
   outputEditor.value?.dispose();
 });
