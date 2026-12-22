@@ -284,7 +284,7 @@ export function isDAG(graph: Graph): boolean {
  * graph is undirected, with one edge for each connected pair.
  */
 export function transitiveClosure(graph: Graph): Graph {
-  const nodeIds = graph.nodes.map((n) => n.id);
+  const nodeIds = [...adjacencyList(graph).keys()];
   const newEdges: GraphEdge[] = [];
 
   const adjacency = indexed(graph);
@@ -307,7 +307,9 @@ export function transitiveClosure(graph: Graph): Graph {
     done.add(nodeId);
   }
 
-  return { nodes: [...graph.nodes], edges: newEdges, directed: graph.directed };
+  const listed = new Map(graph.nodes.map((n) => [n.id, n]));
+  const nodes = nodeIds.map((id) => listed.get(id) ?? { id });
+  return { nodes, edges: newEdges, directed: graph.directed };
 }
 
 /** Reverse all edges in a directed graph. */

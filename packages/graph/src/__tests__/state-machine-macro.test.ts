@@ -56,6 +56,7 @@ describe("stateMachine macro: valid machines", () => {
     result = transform(`import { stateMachine } from "@typesugar/graph";
 const IDLE = "Idle";
 const NAMES = { done: "Done" } as const;
+enum Start { State = "Idle" }
 
 export const plain = stateMachine\`${SM_DSL}\`;
 export const next = plain.create().transition("start");
@@ -72,6 +73,11 @@ export const fromConst = stateMachine\`
   @terminal \${NAMES.done}
   \${IDLE} --start--> \${NAMES.done}
 \`;
+export const fromEnum = stateMachine\`
+  @initial \${Start.State}
+  @terminal Done
+  Idle --start--> Done
+\`;
 export const typed = stateMachine<"Idle" | "Running" | "Done", "start" | "stop">\`${SM_DSL}\`;
 export const narrowed = typed.create<"Idle", "start">().current;
 export const dense = stateMachine\`
@@ -86,6 +92,7 @@ ${dense.join("\n")}
   it("expand with no diagnostics, output types included", () => {
     expect(result.diagnostics).toEqual([]);
     expect(result.code).not.toContain("stateMachine`");
+    expect(result.code).toMatch(/#__PURE__\*\/\s*__typesugar_createStateMachine/);
   });
 
   it("run", () => {
@@ -100,6 +107,7 @@ ${dense.join("\n")}
     expect(out.literal.initial).toBe("Idle");
     expect(out.fromConst.states).toEqual(["Idle", "Done"]);
     expect(out.fromConst.initial).toBe("Idle");
+    expect(out.fromEnum.initial).toBe("Idle");
   });
 
   it("expands a fully connected 12-state machine without enumerating its cycles", () => {
@@ -162,6 +170,35 @@ export const dynamic = stateMachine<"Idle" | "Done", "start">\`
 \`;
 const dynamicState: "Idle" | "Done" = dynamic.create().current;
 export { dynamicState };
+
+let current: "Idle" | "Running" = "Idle";
+const advance = () => { current = "Running"; };
+advance();
+export const reassigned = stateMachine\`
+  @initial \${current}
+  @terminal Done
+  Idle --start--> Running
+  Running --stop--> Done
+\`;
+
+const box: { state: "Idle" | "Running" } = { state: "Idle" };
+box.state = "Idle";
+const mutate = (b: { state: "Idle" | "Running" }) => { b.state = "Running"; };
+mutate(box);
+export const mutated = stateMachine\`
+  @initial \${box.state}
+  @terminal Done
+  Idle --start--> Running
+  Running --stop--> Done
+\`;
+
+export let loads = 0;
+const load = (): { readonly name: "Idle" } => { loads++; return { name: "Idle" }; };
+export const loaded = stateMachine\`
+  @initial \${load().name}
+  @terminal Done
+  Idle --start--> Done
+\`;
 `);
     all = diagnostics.join("\n");
     out = run(code);
@@ -192,10 +229,16 @@ export { dynamicState };
   });
 
   it("warns when an interpolation hides the machine, and keeps the type arguments", () => {
-    expect(all.match(/not verified at build time/g)).toHaveLength(1);
+    expect(all.match(/not verified at build time/g)).toHaveLength(4);
     expect(all).not.toMatch(/Type 'string' is not assignable/);
     expect(out.dynamic.states).toEqual(["Idle", "Done"]);
     expect(out.dynamicState).toBe("Idle");
+  });
+
+  it("reads a value that can change, or that a call returns, at run time", () => {
+    expect(out.reassigned.initial).toBe("Running");
+    expect(out.mutated.initial).toBe("Running");
+    expect([out.loaded.initial, out.loads]).toEqual(["Idle", 1]);
   });
 });
 

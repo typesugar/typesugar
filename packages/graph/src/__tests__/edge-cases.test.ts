@@ -7,6 +7,7 @@ import {
   bfs,
   createDigraph,
   createInstance,
+  defineStateMachine,
   degree,
   detectCycles,
   dfs,
@@ -22,6 +23,7 @@ import {
   parseStateMachine,
   removeEdge,
   reverseGraph,
+  shortestPath,
   stronglyConnectedComponents,
   toGraph,
   toMermaid,
@@ -66,6 +68,9 @@ describe("nodes that only an edge names", () => {
     };
     expect(topoSort(g)).toEqual({ ok: false, cycle: ["a", "b", "a"] });
     expect(detectCycles(g)).toEqual([["a", "b"]]);
+    expect(stronglyConnectedComponents(g).map((c) => c.sort())).toEqual([["a", "b"]]);
+    expect(transitiveClosure(g).nodes.map((n) => n.id)).toEqual(["a", "b"]);
+    expect(transitiveClosure(g).edges).toHaveLength(4);
   });
 
   it("traversal and adjacencyList follow their edges", () => {
@@ -109,6 +114,8 @@ describe("cost: edges are read a fixed number of times, not once per node", () =
   it.each<[string, (g: Graph) => unknown]>([
     ["bfs", (g) => bfs(g, "v0")],
     ["dfs", (g) => dfs(g, "v0")],
+    ["hasPath", (g) => hasPath(g, "v0", "v199")],
+    ["shortestPath", (g) => shortestPath(g, "v0", "v199")],
     ["topoSort", topoSort],
     ["hasCycles", hasCycles],
     ["stronglyConnectedComponents", stronglyConnectedComponents],
@@ -251,5 +258,25 @@ describe("toMermaid", () => {
         "  s2 --> s3: #34;x#34;#59;",
       ].join("\n")
     );
+  });
+
+  it("keeps clear of the IDs and statements Mermaid reads anywhere", () => {
+    const sm = defineStateMachine([
+      { from: "root", event: "change direction TB now", to: "root_start" },
+    ]);
+    expect(toMermaid(sm)).toBe(
+      [
+        "stateDiagram-v2",
+        '  state "root" as s1',
+        '  state "root_start" as s2',
+        "  [*] --> s1",
+        "  s1 --> s2: change #100;irection TB now",
+      ].join("\n")
+    );
+  });
+
+  it("draws a state that only a transition names", () => {
+    const sm = { states: ["A"], transitions: [{ from: "A", event: "go", to: "C" }], initial: "A" };
+    expect(toMermaid(sm)).toContain("A --> C: go");
   });
 });
