@@ -164,6 +164,16 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     expect(checkUnplugin(tmpDir).status).toBe("pass");
   });
 
+  it("warns about a bundler that doesn't use the plugin, even when npm installed it", () => {
+    write({
+      "package.json": { dependencies: { typesugar: "^1.0.0" }, devDependencies: { vite: "^6" } },
+      "tsconfig.json": { compilerOptions: {} },
+    });
+    fs.writeFileSync(path.join(tmpDir, "vite.config.ts"), "export default {};");
+    fs.mkdirSync(path.join(tmpDir, "node_modules", "unplugin-typesugar"), { recursive: true });
+    expect(checkUnplugin(tmpDir).status).toBe("warn");
+  });
+
   it("a bundler plugin beside a tspc build still needs the transform plugin", () => {
     write({
       "package.json": {

@@ -591,13 +591,14 @@ export function checkUnplugin(cwd: string): DiagnosticCheck {
 
     const hasBundler =
       allDeps["vite"] || allDeps["webpack"] || allDeps["esbuild"] || allDeps["rollup"];
-    const hasUnplugin = hasPackage(cwd, "unplugin-typesugar") || bundlerConfigUsesTypesugar(cwd);
+    // Installed is no sign of use: `typesugar` depends on it.
+    const hasUnplugin = usesBundlerPlugin(cwd);
 
     if (hasBundler && !hasUnplugin) {
       return {
         name: "unplugin-typesugar (for bundlers)",
         status: "warn",
-        message: "Bundler detected but unplugin-typesugar not installed",
+        message: "Bundler detected but it doesn't use unplugin-typesugar",
         fix: "npm install --save-dev unplugin-typesugar",
       };
     }
