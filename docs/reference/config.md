@@ -356,16 +356,17 @@ export default [
   // The TypeScript parser, which typesugar's configs don't set
   ...tseslint.configs.recommended,
 
-  // Recommended: lightweight processor
+  // Recommended: lints the source as written
   typesugar.configs.recommended,
 
-  // Or: full transformer (slower, more accurate)
+  // Or: lints the expanded code (slower, and reports generated code)
   // typesugar.configs.full,
 ];
 ```
 
 Each typesugar `configs.*` entry is a single config object, so it goes in the array as is
-(not spread with `...`). It applies to `.ts` and `.tsx` files.
+(not spread with `...`). `recommended` applies to `.ts`, `.tsx`, `.mts` and `.cts` files, `full` to
+`.ts` and `.tsx`.
 
 ## VSCode Extension
 

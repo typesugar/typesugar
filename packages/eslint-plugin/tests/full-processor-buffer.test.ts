@@ -11,7 +11,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Linter } from "eslint";
+import { ESLint, Linter } from "eslint";
+import tseslint from "typescript-eslint";
 import { fullConfig, clearTransformCache } from "../src/index.js";
 
 let dir: string;
@@ -86,4 +87,49 @@ describe("full processor lints the buffer, not the disk (tooling #5)", () => {
     expect(lines[0]).toBe(`import { comptime } from "typesugar";`);
     expect(lines[3]).toBe(`export { a, b };`);
   });
+});
+
+it("--fix keeps a label the transformer left in place", () => {
+  // Without `import "@typesugar/contracts/syntax"` the block isn't expanded, so
+  // ESLint sees the label. Deleting it would delete the contract.
+  const text = `export function half(n: number) {
+  requires: {
+    console.assert(n > 0);
+  }
+  return n / 2;
+}
+`;
+  const result = new Linter({ configType: "flat", cwd: dir }).verifyAndFix(
+    text,
+    [
+      { files: ["**/*.ts"], rules: { "no-unused-labels": "error" } },
+      { languageOptions: { parser: tseslint.parser } },
+      fullConfig,
+    ] as Linter.Config[],
+    { filename: join(dir, "a.ts") }
+  );
+  expect(result.output).toBe(text);
+  expect(result.messages).toEqual([]);
+});
+
+it("hides an unused typesugar import and reports another package's", () => {
+  const text = `import { Eq } from "@typesugar/std";\nimport { foo } from "lodash";\n`;
+  const messages = new Linter({ configType: "flat", cwd: dir }).verify(
+    text,
+    [{ files: ["**/*.ts"], rules: { "no-unused-vars": "error" } }, fullConfig] as Linter.Config[],
+    { filename: join(dir, "a.ts") }
+  );
+  expect(messages.map((m) => `${m.line}:${m.column} ${m.ruleId}`)).toEqual(["2:10 no-unused-vars"]);
+});
+
+it("the full preset alone lints .ts and .tsx files", async () => {
+  const eslint = new ESLint({
+    cwd: dir,
+    overrideConfigFile: true,
+    overrideConfig: [fullConfig, { rules: { "no-var": "error" } }],
+  });
+  for (const filePath of ["fixture.ts", "fixture.tsx"]) {
+    const [result] = await eslint.lintText("var x = 1;\n", { filePath });
+    expect(result.messages.map((m) => m.ruleId ?? m.message)).toEqual(["no-var"]);
+  }
 });

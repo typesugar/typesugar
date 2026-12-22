@@ -1,9 +1,8 @@
 /**
  * @typesugar/eslint-plugin
  *
- * ESLint plugin that runs the typesugar macro transformer before linting.
- * This allows ESLint to see the expanded code, eliminating false positives
- * from macro syntax like undefined identifiers in @derive(Eq, Clone).
+ * Lets ESLint parse and lint files with typesugar macros, without false
+ * reports on macro syntax and without `--fix` deleting it.
  *
  * Usage in eslint.config.mjs:
  *
@@ -16,7 +15,7 @@
  *     // ... your other configs
  *   ];
  *
- * For full macro expansion (slower but more accurate):
+ * To lint the expanded code instead (slower, and reports generated code):
  *
  *   import tseslint from "typescript-eslint";
  *   import { fullConfig } from "@typesugar/eslint-plugin";
@@ -43,7 +42,7 @@ const plugin: ESLint.Plugin = {
   },
 
   processors: {
-    // Lightweight processor (pattern-based, fast)
+    // Lightweight processor (no macro expansion, fast)
     typesugar: lightweightProcessor,
     // Full processor (actual transformer, slower but accurate)
     "typesugar-full": fullProcessor,
@@ -54,20 +53,28 @@ const plugin: ESLint.Plugin = {
   rules: {},
 };
 
-/**
- * The files the processors handle. ESLint ignores TypeScript files unless some
- * config object selects them.
- */
-const TYPESCRIPT_FILES = ["**/*.ts", "**/*.tsx"];
+// The files each processor handles. ESLint ignores TypeScript files unless some
+// config object selects them.
+const FULL_FILES = ["**/*.ts", "**/*.tsx"];
+const LIGHTWEIGHT_FILES = [...FULL_FILES, "**/*.mts", "**/*.cts"];
 
-// Flat config presets - Lightweight (fast, pattern-based)
+/**
+ * A macro label (`requires:`, `let:`, `match:`) is unused to ESLint, and
+ * `no-unused-labels --fix` deletes it, which deletes the macro. The full
+ * processor needs this too: a file it can't expand keeps its labels.
+ */
+const LABEL_RULES: Linter.RulesRecord = {
+  "no-unused-labels": "off",
+  "no-labels": "off",
+};
+
+// Lightweight: no type checker, no macro expansion
 const recommendedConfig: Linter.Config = {
   name: "@typesugar/recommended",
-  files: TYPESCRIPT_FILES,
+  files: LIGHTWEIGHT_FILES,
   plugins: {
     "@typesugar": plugin,
   },
-  // Process all .ts/.tsx files through the lightweight typesugar processor
   processor: "@typesugar/typesugar",
   languageOptions: {
     parserOptions: {
@@ -75,17 +82,13 @@ const recommendedConfig: Linter.Config = {
       sourceType: "module",
     },
   },
-  rules: {
-    // Rules that are redundant after macro expansion
-    "no-unused-labels": "off", // requires:/ensures: blocks
-    "no-labels": "off",
-  },
+  rules: LABEL_RULES,
 };
 
 // Full config - uses actual typesugar transformer (slower but accurate)
 const fullConfig: Linter.Config = {
   name: "@typesugar/full",
-  files: TYPESCRIPT_FILES,
+  files: FULL_FILES,
   plugins: {
     "@typesugar": plugin,
   },
@@ -96,10 +99,7 @@ const fullConfig: Linter.Config = {
       sourceType: "module",
     },
   },
-  rules: {
-    // With full transformation, we get proper expanded code
-    // so most rules can stay enabled
-  },
+  rules: LABEL_RULES,
 };
 
 // Add configs to the plugin object
