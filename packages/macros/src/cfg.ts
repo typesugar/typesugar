@@ -32,7 +32,7 @@
 import * as ts from "typescript";
 import { defineExpressionMacro, defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import { MacroContext, AttributeTarget } from "@typesugar/core";
-import { stripDecorator, evaluateConditionExpr } from "@typesugar/core";
+import { stripDecorator, evaluateConditionExpr, isSyntheticNode } from "@typesugar/core";
 
 // =============================================================================
 // Configuration Store
@@ -256,6 +256,49 @@ export const cfgMacro = defineExpressionMacro({
 // @cfgAttr — Attribute-level conditional compilation
 // =============================================================================
 
+/**
+ * The condition of a JSDoc `@cfgAttr("...")` tag, as macro arguments. The
+ * dispatcher passes a JSDoc tag as a synthetic decorator that has the tag's
+ * text range and no arguments. Read from the source with the scanner: the
+ * leading `("...")` only, text after it is description.
+ */
+function jsDocCondition(ctx: MacroContext, decorator: ts.Decorator): ts.Expression[] {
+  const tagText = ctx.sourceFile.text.slice(decorator.pos, decorator.end);
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, undefined, tagText);
+  const next = (): ts.SyntaxKind => {
+    let token = scanner.scan();
+    // The `*` a line of the comment starts with is not part of the tag.
+    while (token === ts.SyntaxKind.AsteriskToken && scanner.hasPrecedingLineBreak()) {
+      token = scanner.scan();
+    }
+    return token;
+  };
+  if (next() !== ts.SyntaxKind.AtToken || next() !== ts.SyntaxKind.Identifier) return [];
+  if (next() !== ts.SyntaxKind.OpenParenToken) return [];
+  const literal = next();
+  if (literal === ts.SyntaxKind.CloseParenToken) return [];
+  const condition =
+    literal === ts.SyntaxKind.StringLiteral ||
+    literal === ts.SyntaxKind.NoSubstitutionTemplateLiteral
+      ? ctx.factory.createStringLiteral(scanner.getTokenValue())
+      : ctx.factory.createIdentifier(scanner.getTokenText());
+  return next() === ts.SyntaxKind.CloseParenToken ? [condition] : [];
+}
+
+function hasOverloads(target: ts.Declaration): boolean {
+  if (!ts.isFunctionDeclaration(target)) return false;
+  // A tag expanded before this one may have replaced the parsed declaration.
+  const declared = ts.getOriginalNode(target, ts.isFunctionDeclaration);
+  const { parent } = declared;
+  if (!ts.isSourceFile(parent) && !ts.isModuleBlock(parent) && !ts.isBlock(parent)) return false;
+  const sameName = parent.statements.filter(
+    (s): s is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(s) && s.name?.text === declared.name?.text
+  );
+  // Several bodies and no signature: alternatives, each with its own condition.
+  return sameName.length > 1 && sameName.some((f) => !f.body);
+}
+
 export const cfgAttrMacro = defineAttributeMacro({
   name: "cfgAttr",
   cacheable: false, // depends on the cfg configuration, not just the call text
@@ -269,11 +312,25 @@ export const cfgAttrMacro = defineAttributeMacro({
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node {
+    const isJSDocTag = !isSyntheticNode(decorator) && isSyntheticNode(decorator.expression);
+    // A decorator can't be written on a variable, a JSDoc tag can.
+    if (ts.isVariableDeclaration(target)) {
+      ctx.reportError(
+        decorator,
+        "@cfgAttr can't remove a variable. Use cfg(condition, value) for its value."
+      );
+      return target;
+    }
+    // Only this signature or body would go: the others would stay.
+    if (isJSDocTag && hasOverloads(target)) {
+      ctx.reportError(decorator, "@cfgAttr can't remove a function that has overloads.");
+      return target;
+    }
     return expandConditionalDeclaration(
       ctx,
       decorator,
       target,
-      args,
+      isJSDocTag ? jsDocCondition(ctx, decorator) : args,
       "cfgAttr",
       evaluateCfgCondition
     );
