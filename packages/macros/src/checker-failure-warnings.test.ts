@@ -105,6 +105,14 @@ function find<T extends ts.Node>(root: ts.Node, pred: (n: ts.Node) => n is T): T
   return found;
 }
 
+/** The nodes an attribute macro returned, as text. */
+function printed(result: ts.Node | ts.Node[]): string {
+  const file = ts.createSourceFile("out.ts", "", ts.ScriptTarget.Latest);
+  const printer = ts.createPrinter();
+  // The last node is the generated one.
+  return printer.printNode(ts.EmitHint.Unspecified, [result].flat().at(-1)!, file);
+}
+
 describe("a caught checker failure that degrades is reported", () => {
   it("hkt: a type the checker can't read is treated as a data type, with a warning", () => {
     const fx = programOf(`export interface Box<A> { readonly value: A }\n`);
@@ -296,9 +304,31 @@ declare const b: Box<string>;
         throwing(fx.program.getTypeChecker(), "getTypeAtLocation"),
         (ctx) => reflectAttribute.expand(ctx, undefined as unknown as ts.Decorator, decl, [])
       );
-      expect(whole.warnings.join("\n")).toMatch(/@reflect on 'User' left out every field/);
+      expect(whole.warnings.join("\n")).toMatch(
+        /@reflect on 'User' left out every field and method/
+      );
+      expect(printed(whole.result)).toContain('kind: "interface"');
     } finally {
       fx.cleanup();
+    }
+  });
+
+  it("@reflect: a type whose members or variants the checker can't read is reported", () => {
+    for (const [source, method, left] of [
+      [`type F = { (a: number): string; x: 1 };`, "getPropertiesOfType", "every field and method"],
+      [`type U = { a: 1 } | { a: 2 };`, "typeToString", "every variant"],
+    ] as const) {
+      const fx = programOf(`${source}\n`);
+      try {
+        const decl = find(fx.sourceFile, ts.isTypeAliasDeclaration);
+        const { warnings } = withContext(fx, throwing(fx.program.getTypeChecker(), method), (ctx) =>
+          reflectAttribute.expand(ctx, undefined as unknown as ts.Decorator, decl, [])
+        );
+        expect(warnings, source).toHaveLength(1);
+        expect(warnings[0]).toContain(left);
+      } finally {
+        fx.cleanup();
+      }
     }
   });
 });
