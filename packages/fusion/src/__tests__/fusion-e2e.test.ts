@@ -162,6 +162,8 @@ it("the loops type-check where the chains do", () => {
     "return fused([1].map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).filter((b) => b.v > 1).some((b) => b.v > 2));",
     // A type declared in a callback that has the name of one outside it.
     "class Box { constructor(readonly q: string) {} } return [new Box(''), fused([1].map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).reduce((a, b) => a + b.v, 0))];",
+    // A key declared in a callback.
+    "return fused([1].map((x) => { const key = Symbol(); return { [key]: x, v: x }; }).reduce((a, b) => a + b.v, 0));",
     // An accumulator wider than its initial value, with a callback whose type can't be written.
     "return fused([1].map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).reduce<number | undefined>((a, b) => (a === undefined ? b.v : a + b.v), undefined));",
     // Results as wide as the chain's: literal types, any, unknown.

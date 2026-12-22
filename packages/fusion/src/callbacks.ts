@@ -405,6 +405,9 @@ export function namesResolveAt(
     else if (ts.isTypeQueryNode(n)) {
       id = leftmost(n.exprName);
       meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Namespace;
+    } else if (ts.isComputedPropertyName(n)) {
+      id = leftmost(n.expression);
+      meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Namespace;
     }
     if (id && !bound.has(id.text)) {
       try {
