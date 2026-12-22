@@ -243,11 +243,11 @@ export const appLayer = resolveLayer<UserRepo>();
 export const keep = userRepoLive;
 `,
     };
-    const orders = [
+    for (const order of [
       [...DEFINING, "src/app.ts"],
       ["src/app.ts", ...DEFINING],
-    ];
-    for (const outputs of transformInOrders(orders, files)) {
+    ]) {
+      const outputs = transformInOrder(order, files);
       const errors = outputs["src/app.ts"].errors.join("\n");
       expect(errors).toMatch(/\[EFFECT001\] No layer provides `Database`/);
       // Names the provider of a's Database only: b's is a different service.
