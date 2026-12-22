@@ -9,6 +9,7 @@
 - An array callback gets every argument the Array method passes when its type hides a parameter (`const f: (s: string) => number = parseInt`) or it reads `arguments`. After the first step, a callback that may read its array argument leaves the chain unfused, because the loop never builds that array.
 - Each callback is created once, before the loop, instead of once per element.
 - When a chain is left unfused, a warning says why.
+- The loop type-checks where the chain does when a result has literal types, `any` or `unknown`, and when `lazy()` gets its item type from the call (`lazy<number>(new Set())`).
 
 Smaller fixes:
 

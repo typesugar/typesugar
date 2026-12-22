@@ -361,15 +361,14 @@ export function withParameterTypes(
 }
 
 /**
- * Does every name `type` uses resolve where `at` is? Names the node binds
- * itself (its type parameters, `infer` names) and names inside `import()`
- * types (resolved from the module) are skipped.
+ * Does every name `type` uses mean the same declaration where `at` is? Names
+ * the node binds itself (its type parameters, `infer` names) and names inside
+ * `import()` types (resolved from the module) are skipped.
  *
- * This asks whether the name is in scope there, which is what decides
- * whether the compiled code compiles. It doesn't check the name means the
- * same declaration (an outer `Box` shadowed by one inside a callback): the
- * checker's node builder doesn't say which symbol it printed. That case
- * gives an error in the compiled code, not a hidden one.
+ * The checker's node builder records the symbol each name was printed for, so
+ * the comparison is by declaration: a `Box` from inside a callback isn't
+ * mistaken for one outside it. TypeScript has no public accessor for that
+ * record; a name without one only has to be in scope.
  */
 export function namesResolveAt(
   macro: string,
@@ -409,7 +408,9 @@ export function namesResolveAt(
     }
     if (id && !bound.has(id.text)) {
       try {
-        if (!ctx.typeChecker.resolveName(id.text, at, meaning, false)) ok = false;
+        const found = ctx.typeChecker.resolveName(id.text, at, meaning, false);
+        const printed = (id as { symbol?: ts.Symbol }).symbol;
+        ok = !!found && (!printed || sameDeclaration(ctx.typeChecker, found, printed));
       } catch (err) {
         ctx.reportWarning(
           at,
@@ -422,4 +423,11 @@ export function namesResolveAt(
   };
   visit(type);
   return ok;
+}
+
+function sameDeclaration(checker: ts.TypeChecker, a: ts.Symbol, b: ts.Symbol): boolean {
+  const target = (s: ts.Symbol) =>
+    s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
+  const [x, y] = [target(a), target(b)];
+  return x === y || !!x.declarations?.some((d) => y.declarations?.includes(d));
 }

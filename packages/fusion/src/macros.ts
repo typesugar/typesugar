@@ -342,27 +342,28 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable
   const inScope = <T extends ts.TypeNode>(type: T | undefined): T | undefined =>
     type && namesResolveAt(MACRO, ctx, type, plan.chain) ? type : undefined;
 
+  // The chain's own type, for the variable that becomes the result: its
+  // initial value (`[]`, `null`, a `reduce` start) may have a narrower one.
+  const resultType = () => inScope(typeNodeOf(ctx, plan.chain));
+
   const src = name("src");
-  // An array literal gets its type from where it stands: `[]` alone would be
-  // an implicit `any[]`.
-  const srcType = ts.isArrayLiteralExpression(skipParens(plan.iterable))
-    ? inScope(typeNodeOf(ctx, plan.iterable))
-    : undefined;
-  evaluated.push(declareVariable(src, plan.iterable, Const, srcType));
+  evaluated.push(declareVariable(src, plan.iterable, Const, inScope(sourceType(ctx, plan))));
 
   /**
    * Bind a callback, and give the call the loop makes to it. `stage` counts
-   * the steps before it; `leading` are the arguments before the value.
+   * the steps before it; `leading` is the argument before the value, with its
+   * type.
    */
   const bindCallback = (
     step: { readonly fn: ts.Expression; readonly at: ts.Node; readonly type: string },
     stage: number,
     value: ts.Expression,
-    leading: readonly ts.Expression[] = []
+    leading?: { readonly arg: ts.Expression; readonly type: ts.TypeNode | undefined }
   ): ts.Expression | Unfusable => {
     const { reads, declaresThis } = callbackFacts(ctx, step.fn);
     // An array method passes the index and the array after the value.
-    const passed = leading.length + (mode === "array" ? 3 : 1);
+    const before = leading ? 1 : 0;
+    const passed = before + (mode === "array" ? 3 : 1);
     const count = Math.min(reads ?? Infinity, passed);
     if (mode === "array" && count === passed && stage > 0) {
       return new Unfusable(
@@ -374,8 +375,8 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable
       );
     }
 
-    const args = [...leading, value];
-    if (count > leading.length + 1) {
+    const args = [...(leading ? [leading.arg] : []), value];
+    if (count > before + 1) {
       const index = name("i");
       state.push(declareVariable(index, f.createNumericLiteral(0), Let));
       args.push(f.createPostfixUnaryExpression(index, ts.SyntaxKind.PlusPlusToken), src);
@@ -391,6 +392,9 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable
       // Its type can't be written here, but called in place it needs none. One
       // with a name can refer to itself, so it has to be one function.
       callee = f.createParenthesizedExpression(literal);
+      // Its parameters take their types from the arguments, and a variable's
+      // may be narrowed to what it holds so far.
+      if (leading?.type && count > 0) args[0] = f.createAsExpression(leading.arg, leading.type);
     } else if (!type && (literal || declaresThis || reads === undefined)) {
       return new Unfusable(
         step.at,
@@ -457,10 +461,9 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable
   switch (terminal.type) {
     case "reduce": {
       const acc = name("acc");
-      const call = bindCallback(terminal, stage, value, [acc]);
+      const type = resultType();
+      const call = bindCallback(terminal, stage, value, { arg: acc, type });
       if (call instanceof Unfusable) return call;
-      // The chain's own type: the initial value (`[]`) may have a narrower one.
-      const type = inScope(typeNodeOf(ctx, plan.chain));
       evaluated.push(declareVariable(acc, terminal.init, Let, type));
       body.push(assign(acc, call));
       result = acc;
@@ -468,7 +471,7 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable
     }
     case "toArray": {
       const items = name("items");
-      state.push(declareVariable(items, f.createArrayLiteralExpression([]), Const));
+      state.push(declareVariable(items, f.createArrayLiteralExpression([]), Const, resultType()));
       body.push(
         f.createExpressionStatement(
           f.createCallExpression(f.createPropertyAccessExpression(items, "push"), undefined, [
@@ -519,7 +522,7 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable
       break;
     case "last": {
       const last = name("last");
-      state.push(declareVariable(last, f.createNull(), Let));
+      state.push(declareVariable(last, f.createNull(), Let, resultType()));
       body.push(assign(last, value));
       result = last;
       break;
@@ -567,12 +570,38 @@ function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable
   ]);
 }
 
-/** The type the checker gave `expr` in the source, as a type node this file can name. */
-function typeNodeOf(ctx: MacroContext, expr: ts.Expression): ts.TypeNode | undefined {
+/**
+ * The type to declare the source with, where the expression needs one: `[]`
+ * alone is an implicit `any[]`, and the argument of `lazy` may get its type
+ * from the call (`lazy<number>(new Set())`). A name or a member keeps its own.
+ */
+function sourceType(ctx: MacroContext, { mode, iterable }: Plan): ts.TypeNode | undefined {
+  const source = skipParens(iterable);
+  if (ts.isArrayLiteralExpression(source)) return typeNodeOf(ctx, iterable);
+  if (
+    mode === "array" ||
+    ts.isIdentifier(source) ||
+    ts.isPropertyAccessExpression(source) ||
+    ts.isElementAccessExpression(source)
+  ) {
+    return undefined;
+  }
+  return typeNodeOf(ctx, iterable, (e) => ctx.typeChecker.getContextualType(e));
+}
+
+/**
+ * The type the checker gave `expr` in the source (or the one `read` gives), as
+ * a type node this file can name.
+ */
+function typeNodeOf(
+  ctx: MacroContext,
+  expr: ts.Expression,
+  read = (e: ts.Expression): ts.Type | undefined => ctx.typeChecker.getTypeAtLocation(e)
+): ts.TypeNode | undefined {
   if (isSyntheticNode(expr)) return undefined;
   try {
-    const type = ctx.typeChecker.getTypeAtLocation(expr);
-    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
+    const type = read(expr);
+    if (!type) return undefined;
     return typeToPortableTypeNode(ctx.program, ctx.typeChecker, ctx.sourceFile, type, expr);
   } catch (err) {
     ctx.reportWarning(

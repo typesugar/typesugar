@@ -148,6 +148,8 @@ it("the loops type-check where the chains do", () => {
     // take without and with a filter: labels only where they are used.
     "return fused(lazy([1, 2, 3]).map((x) => x * 2).take(2).toArray());",
     "return fused(lazy([1, 2, 3]).filter((x) => x > 1).take(1).toArray());",
+    // fused through a namespace.
+    "return F.fused([1, 2].map((x) => x + 1).reduce((a, b) => a + b, 0));",
     // Callbacks that take fewer arguments than the chain passes.
     "return fused([1, 2, 3].map((x) => x * 2).filter(() => true).some(() => false));",
     "const yes = () => true; return fused(lazy([1, 2, 3]).filter(yes).toArray());",
@@ -158,15 +160,29 @@ it("the loops type-check where the chains do", () => {
     `return fused(lazy<[string, number]>([["a", 1]]).map(([k, v]) => k + v).toArray());`,
     "const same = <T,>(x: T): T => x; return fused([1, 2].map(same).reduce((a, b) => a + b, 0));",
     "return fused([1].map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).filter((b) => b.v > 1).some((b) => b.v > 2));",
-    // Sources whose own type alone would be an implicit any.
+    // A type declared in a callback that has the name of one outside it.
+    "class Box { constructor(readonly q: string) {} } return [new Box(''), fused([1].map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).reduce((a, b) => a + b.v, 0))];",
+    // An accumulator wider than its initial value, with a callback whose type can't be written.
+    "return fused([1].map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).reduce<number | undefined>((a, b) => (a === undefined ? b.v : a + b.v), undefined));",
+    // Results as wide as the chain's: literal types, any, unknown.
+    `const xs: ("a" | "b")[] = ["a"]; const r: ("a" | "b")[] = fused(lazy(xs).toArray()); return r;`,
+    `const xs: ("a" | "b")[] = ["a"]; const r: "a" | "b" | null = fused(lazy(xs).map((x) => x).last()); return r;`,
+    "return fused([1].reduce<any>((o, x) => { o[x] = x; return o; }, {})).foo;",
+    "const xs: any[] = []; return fused(xs.reduce((a, b) => a + b, 0)).foo;",
+    "return fused([1].reduce<unknown>((_a, b) => b, 0));",
+    // Sources typed only by the chain.
     "return fused([].map((x) => x).some(() => true));",
+    "return fused(lazy<number>([]).toArray());",
+    "return fused(lazy<number>(new Set()).map((x) => x + 1).toArray());",
+    "return fused(lazy<(n: number) => number>(new Set([(n) => n + 1])).map((f) => f(1)).toArray());",
+    "const c = [1].length > 0; return fused(lazy<(n: number) => number>(c ? [(n) => n + 1] : []).map((f) => f(1)).toArray());",
     // The index and the array, and a callback typed with fewer parameters than it is passed.
     "return fused([1, 2].map((x, i, all) => x + i + all.length).reduce((a, b, i) => a + b * i, 0));",
     "const f: (s: string) => number = parseInt; return fused(['1'].map(f).reduce((a, b) => a + b, 0));",
   ];
   const { code, source, expanded } = strictExpanded(
     path.resolve(__dirname, "../../__fusion_strict_input.ts"),
-    `import { fused, lazy } from "@typesugar/fusion";\n` +
+    `import { fused, lazy } from "@typesugar/fusion";\nimport * as F from "@typesugar/fusion";\n` +
       bodies.map((b, k) => `export function s${k}() { ${b} }`).join("\n")
   );
   expect(source).toEqual([]);

@@ -1,7 +1,7 @@
 /**
  * Expand a source file and type-check the expanded text under strict
- * options (PEP-060 item 3: the expanded program is what gets checked, so a
- * macro must not add errors to code that type-checks as written). The
+ * options: the expanded program is what gets checked, so a macro must not add
+ * errors to code that type-checks as written. The
  * transformer's own `strictOutput` check is deliberately lax (no `strict`),
  * so the tests that need `noImplicitAny`, strict null checks and
  * `allowUnusedLabels: false` use this.
