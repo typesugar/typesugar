@@ -5,6 +5,7 @@ import {
   Kind,
   parse,
   Source,
+  validateSchema,
   type DefinitionNode,
   type GraphQLSchema,
 } from "graphql";
@@ -12,9 +13,21 @@ import { SchemaError, type SchemaFile, type SchemaSite } from "@typesugar/schema
 
 /** Build a schema from SDL files (joined into one), or one introspection result. */
 export function loadSchema(files: readonly SchemaFile[], site: SchemaSite): GraphQLSchema {
+  const names = files.map((file) => site.displayPath(file.path)).join(", ");
+  const schema = buildSchema(files, site, names);
+  // graphql-js checks what parsing doesn't (a Query type, the fields an
+  // interface asks for) only when a query is validated, and then throws.
+  valid(names, () => {
+    const [error] = validateSchema(schema);
+    if (error) throw error;
+  });
+  return schema;
+}
+
+function buildSchema(files: readonly SchemaFile[], site: SchemaSite, names: string): GraphQLSchema {
   const [first] = files;
   if (files.length === 1 && first.path.endsWith(".json")) {
-    return valid(site.displayPath(first.path), () => {
+    return valid(names, () => {
       const result = JSON.parse(first.text);
       return buildClientSchema(result.data ?? result);
     });
@@ -31,9 +44,7 @@ export function loadSchema(files: readonly SchemaFile[], site: SchemaSite): Grap
     }
     definitions.push(...valid(name, () => parse(new Source(file.text, name)).definitions));
   }
-  return valid(files.map((file) => site.displayPath(file.path)).join(", "), () =>
-    buildASTSchema({ kind: Kind.DOCUMENT, definitions })
-  );
+  return valid(names, () => buildASTSchema({ kind: Kind.DOCUMENT, definitions }));
 }
 
 function valid<T>(name: string, load: () => T): T {

@@ -69,6 +69,22 @@ const CASES: Record<string, string> = {
         viewer { login @include(if: $all) id ... @skip(if: $all) { id name } }
       }\`);`,
 
+  "a field that two interfaces declare differently, read as the object declares it": `expectType<
+        { pin: { target: { id: string; login: string } } | null },
+        None
+      >()(gql\`{
+        pin { ... on WithNode { target { id } } ... on WithUser { target { login } } }
+      }\`);`,
+
+  "an interface that no type implements has no value": `expectType<{ unused: null }, None>()(
+        gql\`{ unused { id } }\`
+      );`,
+
+  "an ID variable takes a number too, and a defaulted input field is optional": `expectType<
+        { addStar: { id: string } | null },
+        { input: { repositoryId: string | number; note?: string | null; at?: unknown; weight?: number } }
+      >()(gql\`mutation ($input: AddStarInput!) { addStar(input: $input) { id } }\`);`,
+
   "introspection fields": `expectType<{ __typename: "Query"; __type: { name: string | null } | null }, None>()(
         gql\`{ __typename __type(name: "User") { name } }\`
       );`,
@@ -163,6 +179,32 @@ describe("custom scalars", () => {
 
     project = new TestProject({ "a.ts": source, "s.ts": mapping("DateTime: Date; URI: string") });
     expect(project.expand("a.ts", "s.ts").flatMap((result) => result.diagnostics)).toEqual([]);
+  });
+
+  it("another file carries the warning once the first has nothing to warn about", () => {
+    const source = `${PRELUDE} ${QUERY}`;
+    project = new TestProject({ "a.ts": source, "b.ts": source });
+    const pipeline = project.pipeline("a.ts", "b.ts");
+    const warnings = (name: string) => pipeline.transform(project.path(name)).diagnostics.length;
+    expect([warnings("a.ts"), warnings("b.ts")]).toEqual([1, 0]);
+    project.write("a.ts", `${PRELUDE} gql\`{ viewer { login } }\`;`);
+    project.write("b.ts", source + "\n");
+    pipeline.invalidate(project.path("a.ts"));
+    pipeline.invalidate(project.path("b.ts"));
+    expect([warnings("a.ts"), warnings("b.ts")]).toEqual([0, 1]);
+  });
+
+  it("each config's schema has its own warning", () => {
+    const source = `${PRELUDE} ${QUERY}`;
+    const config = "schema: ../../schema.graphql";
+    project = new TestProject({
+      "packages/a/.graphqlrc.yml": config,
+      "packages/b/.graphqlrc.yml": config,
+      "packages/a/a.ts": source,
+      "packages/b/b.ts": source,
+    });
+    const results = project.expand("packages/a/a.ts", "packages/b/b.ts");
+    expect(results.map((result) => result.diagnostics.length)).toEqual([1, 1]);
   });
 
   it("a mapping added later changes the type without expanding again", () => {

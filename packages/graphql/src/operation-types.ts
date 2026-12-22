@@ -1,6 +1,7 @@
 /** The TypeScript types of a document's result and variables, as AST. */
 
 import {
+  getNamedType,
   getNullableType,
   isAbstractType,
   isCompositeType,
@@ -8,7 +9,7 @@ import {
   isInputObjectType,
   isListType,
   isNonNullType,
-  isObjectType,
+  isRequiredInputField,
   isScalarType,
   Kind,
   SchemaMetaFieldDef,
@@ -58,27 +59,26 @@ export function documentTypes(
   const operation = document.definitions.find((d) => d.kind === Kind.OPERATION_DEFINITION);
   if (operation) {
     return {
-      result: builder.selections(schema.getRootType(operation.operation)!, [
-        { set: operation.selectionSet, conditional: false },
-      ]),
+      result: builder.root(schema.getRootType(operation.operation)!, operation.selectionSet),
       variables: builder.variables(operation),
       truncatedInputs: builder.truncatedInputs,
     };
   }
   const fragment = document.definitions.find((d) => d.kind === Kind.FRAGMENT_DEFINITION)!;
   return {
-    result: builder.selections(
+    result: builder.root(
       schema.getType(fragment.typeCondition.name.value) as GraphQLCompositeType,
-      [{ set: fragment.selectionSet, conditional: false }]
+      fragment.selectionSet
     ),
     variables: builder.noVariables(),
     truncatedInputs: builder.truncatedInputs,
   };
 }
 
-/** A selection set, and whether `@include`/`@skip` can leave it out. */
+/** A selection set, the type it is written on, and whether `@include`/`@skip` can leave it out. */
 interface Selected {
   readonly set: SelectionSetNode;
+  readonly on: GraphQLCompositeType;
   readonly conditional: boolean;
 }
 
@@ -87,6 +87,19 @@ interface SelectedField {
   /** The type the field is selected on, which declares its type. */
   readonly parent: GraphQLCompositeType;
   readonly conditional: boolean;
+}
+
+/** The type `parent` declares for a field. Validated, so it has the field. */
+function declaredType(parent: GraphQLCompositeType, field: string): GraphQLOutputType {
+  const declaration =
+    META_FIELDS.find(({ name }) => name === field) ??
+    // A union has no fields of its own to select.
+    (parent as GraphQLObjectType).getFields()[field];
+  return declaration.type;
+}
+
+function distinct(types: readonly GraphQLOutputType[]): GraphQLOutputType[] {
+  return [...new Map(types.map((type) => [String(type), type])).values()];
 }
 
 class TypeBuilder {
@@ -111,9 +124,13 @@ class TypeBuilder {
   // Results
   // -------------------------------------------------------------------------
 
+  root(type: GraphQLCompositeType, set: SelectionSetNode): ts.TypeNode {
+    return this.selections(type, [{ set, on: type, conditional: false }]);
+  }
+
   /** The object type `selected` yields on `parent`: a union of shapes if `parent` is abstract. */
-  selections(parent: GraphQLCompositeType, selected: readonly Selected[]): ts.TypeNode {
-    if (!isAbstractType(parent)) return this.shape(parent, selected, [parent]);
+  private selections(parent: GraphQLCompositeType, selected: readonly Selected[]): ts.TypeNode {
+    if (!isAbstractType(parent)) return this.shape(selected, [parent]);
 
     // Runtime types that satisfy the same type conditions have the same shape.
     const conditions = this.typeConditions(selected);
@@ -124,18 +141,14 @@ class TypeBuilder {
       if (group) group.push(type);
       else groups.set(key, [type]);
     }
-    return this.union([...groups.values()].map((group) => this.shape(parent, selected, group)));
+    return this.union([...groups.values()].map((group) => this.shape(selected, group)));
   }
 
   /** The fields selected when the runtime type is one of `types`. */
-  private shape(
-    parent: GraphQLCompositeType,
-    selected: readonly Selected[],
-    types: readonly GraphQLObjectType[]
-  ): ts.TypeNode {
+  private shape(selected: readonly Selected[], types: readonly GraphQLObjectType[]): ts.TypeNode {
     const fields = new Map<string, SelectedField[]>();
-    for (const { set, conditional } of selected) {
-      this.collectFields(parent, set, conditional, types[0], fields);
+    for (const { set, on, conditional } of selected) {
+      this.collectFields(on, set, conditional, types[0], fields);
     }
     const members = [...fields].map(([responseKey, occurrences]) =>
       this.property(
@@ -183,26 +196,32 @@ class TypeBuilder {
     occurrences: readonly SelectedField[],
     types: readonly GraphQLObjectType[]
   ): ts.TypeNode {
-    // An object type can narrow the field an interface declares, so prefer it.
-    const { node, parent } = occurrences.find((f) => isObjectType(f.parent)) ?? occurrences[0];
-    if (node.name.value === "__typename") return this.stringUnion(types.map((type) => type.name));
+    // Validated, so every occurrence selects the same field.
+    const name = occurrences[0].node.name.value;
+    if (name === "__typename") return this.stringUnion(types.map((type) => type.name));
 
-    // Validated, so the parent has the field, and a union parent has none of its own.
-    const { type } =
-      META_FIELDS.find((field) => field.name === node.name.value) ??
-      (parent as GraphQLObjectType).getFields()[node.name.value];
-    const selected = occurrences.flatMap((field) =>
-      field.node.selectionSet
+    // Where interfaces declare a field differently, each occurrence's own
+    // selections are read against the type it was written on.
+    const selected = occurrences.flatMap(({ node, parent, conditional }) =>
+      node.selectionSet
         ? [
             {
-              set: field.node.selectionSet,
+              set: node.selectionSet,
+              on: getNamedType(declaredType(parent, name)) as GraphQLCompositeType,
               // With one occurrence, the field being there means its selections are.
-              conditional: field.conditional && occurrences.length > 1,
+              conditional: conditional && occurrences.length > 1,
             },
           ]
         : []
     );
-    return this.outputType(type, selected);
+    // The runtime types can narrow what an interface declares, each in its own
+    // way; then the declared type covers them all, if there is only one.
+    let fieldTypes = distinct(types.map((type) => declaredType(type, name)));
+    if (fieldTypes.length > 1) {
+      const declared = distinct(occurrences.map(({ parent }) => declaredType(parent, name)));
+      if (declared.length === 1) fieldTypes = declared;
+    }
+    return this.union(fieldTypes.map((type) => this.outputType(type, selected)));
   }
 
   private outputType(type: GraphQLOutputType, selected: readonly Selected[]): ts.TypeNode {
@@ -260,7 +279,7 @@ class TypeBuilder {
         return this.inputProperty(
           definition.variable.name.value,
           type,
-          definition.defaultValue !== undefined,
+          definition.defaultValue !== undefined || !isNonNullType(type),
           []
         );
       })
@@ -290,10 +309,10 @@ class TypeBuilder {
   private inputProperty(
     name: string,
     type: GraphQLInputType,
-    hasDefault: boolean,
+    optional: boolean,
     enclosing: readonly GraphQLInputObjectType[]
   ): ts.PropertySignature {
-    return this.property(name, hasDefault || !isNonNullType(type), this.inputType(type, enclosing));
+    return this.property(name, optional, this.inputType(type, enclosing));
   }
 
   private inputType(
@@ -316,7 +335,13 @@ class TypeBuilder {
         )
       : isInputObjectType(inner)
         ? this.inputObject(inner, enclosing)
-        : this.leafType(inner);
+        : isScalarType(inner) && inner.name === "ID"
+          ? // Servers accept an integer as an ID, and always return a string.
+            this.union([
+              this.keyword(ts.SyntaxKind.StringKeyword),
+              this.keyword(ts.SyntaxKind.NumberKeyword),
+            ])
+          : this.leafType(inner);
   }
 
   private inputObject(
@@ -350,7 +375,7 @@ class TypeBuilder {
     }
     return this.factory.createTypeLiteralNode(
       fields.map((field) =>
-        this.inputProperty(field.name, field.type, field.defaultValue !== undefined, inside)
+        this.inputProperty(field.name, field.type, !isRequiredInputField(field), inside)
       )
     );
   }
@@ -385,6 +410,8 @@ class TypeBuilder {
   }
 
   private union(types: readonly ts.TypeNode[]): ts.TypeNode {
+    // An interface can have no implementing type, and then no value.
+    if (types.length === 0) return this.keyword(ts.SyntaxKind.NeverKeyword);
     return types.length === 1 ? types[0] : this.factory.createUnionTypeNode(types);
   }
 

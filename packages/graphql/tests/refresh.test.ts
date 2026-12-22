@@ -1,13 +1,26 @@
 /** Call sites follow the schema and config on disk: in the pipeline, and in a real tsserver. */
 import { buildSchema, introspectionFromSchema } from "graphql";
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   hasPluginBuild,
   TsServer,
   writePluginProbe,
 } from "../../transformer/tests/tsserver-harness.js";
 import { SCHEMA, TestProject } from "./helpers.js";
+
+const WAIT = { timeout: 60_000, interval: 100 };
+const TSCONFIG = {
+  target: "ES2022",
+  module: "ESNext",
+  moduleResolution: "Bundler",
+  strict: true,
+  skipLibCheck: true,
+  noEmit: true,
+  types: [],
+};
 
 let project: TestProject;
 afterEach(() => project.dispose());
@@ -66,28 +79,68 @@ describe("the pipeline", () => {
   });
 });
 
+describe.skipIf(!hasPluginBuild)("typesugar watch", () => {
+  // TypeScript re-emits an importer only when the exported type changes. The
+  // first edit gets through on the initial build state, so this makes two.
+  it("re-emits a query each time an imported fragment changes", async () => {
+    const fragment = (field: string) =>
+      `import { gql } from "@typesugar/graphql";\nexport const F = gql\`fragment F on User { ${field} }\`;`;
+    project = new TestProject({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { ...TSCONFIG, noEmit: false, outDir: "out", rootDir: "src" },
+        include: ["src"],
+      }),
+      "src/f.ts": fragment("id"),
+      "src/a.ts": `import { gql } from "@typesugar/graphql";
+        import { F } from "./f";
+        export const Q = gql\`{ viewer { ...F } } \${F}\`;`,
+    });
+    const cli = path.resolve(__dirname, "../../transformer/dist/cli.js");
+    const child = spawn(process.execPath, [cli, "watch"], { cwd: project.directory });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    const emitted = () => {
+      const file = project.path("out/a.js");
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    };
+    try {
+      await vi.waitFor(() => expect(output).toContain("Watching for file changes"), WAIT);
+      for (const field of ["name", "createdAt", "url"]) {
+        project.write("src/f.ts", fragment(field));
+        await vi.waitFor(() => expect(emitted(), output).toContain(`"${field}"`), WAIT);
+      }
+    } finally {
+      const closed = new Promise((resolve) => child.on("close", resolve));
+      child.kill("SIGTERM");
+      await closed;
+    }
+  }, 200_000);
+});
+
 describe.skipIf(!hasPluginBuild)("a real tsserver", () => {
   it("checks queries again after the schema is saved, with the file untouched", async () => {
-    project = new TestProject({ "src/a.ts": SOURCE });
+    project = new TestProject({
+      "src/a.ts": SOURCE,
+      "src/f.ts": `import { gql } from "@typesugar/graphql";\nexport const F = gql\`fragment F on User { name }\`;`,
+      "src/index.ts": `export * from "./f";`,
+      "src/q.ts": `import { gql } from "@typesugar/graphql";
+        import { F } from "./index";
+        const Q = gql\`{ viewer { ...F } } \${F}\`;
+        declare const result: NonNullable<ReturnType<NonNullable<(typeof Q)["__apiType"]>>>;
+        export const name = result.viewer.name;`,
+    });
     project.write(
       "tsconfig.json",
       JSON.stringify({
-        compilerOptions: {
-          target: "ES2022",
-          module: "ESNext",
-          moduleResolution: "Bundler",
-          strict: true,
-          skipLibCheck: true,
-          noEmit: true,
-          types: [],
-        },
+        compilerOptions: TSCONFIG,
         include: ["src"],
       })
     );
     const file = path.join(project.directory, "src/a.ts");
     // Only errors: TS9705, the missing-guard warning, is not about queries.
-    const errors = async () =>
-      (await server.semanticDiagnostics(file)).filter((d) => d.category === "error");
+    const errors = async (of = file) =>
+      (await server.semanticDiagnostics(of)).filter((d) => d.category === "error");
     const server = new TsServer(project.directory, writePluginProbe(project.directory));
     try {
       server.open(file);
@@ -110,6 +163,15 @@ describe.skipIf(!hasPluginBuild)("a real tsserver", () => {
 
       project.write("schema.graphql", SCHEMA);
       expect(await errors()).toEqual([]);
+
+      // An unsaved edit to a fragment behind a re-export.
+      const query = project.path("src/q.ts");
+      const fragment = project.path("src/f.ts");
+      server.open(query);
+      server.open(fragment);
+      expect(await errors(query)).toEqual([]);
+      server.replace(fragment, fs.readFileSync(fragment, "utf8"), "name", "login");
+      expect((await errors(query)).map((e) => e.text).join()).toContain("'name' does not exist");
     } finally {
       await server.exit();
     }

@@ -7,19 +7,19 @@ import { Kind, visit, type DocumentNode, type GraphQLSchema } from "graphql";
 import * as ts from "typescript";
 import { globalRegistry, jsValueToExpression } from "@typesugar/core";
 import { defineSchemaProvider, SchemaError, type SchemaSite } from "@typesugar/schema-provider";
-import { findProject } from "./config.js";
+import { findProject, type GraphQLInputs } from "./config.js";
 import { checkedDocument } from "./document.js";
 import { documentTypes } from "./operation-types.js";
 import { exportedType, MODULE, scalarType, warnUnmappedScalars } from "./scalars.js";
 import { loadSchema } from "./schema.js";
 
-export const gqlMacro = defineSchemaProvider<GraphQLSchema>({
+export const gqlMacro = defineSchemaProvider<GraphQLSchema, GraphQLInputs>({
   name: "gql",
   module: MODULE,
   description: "A GraphQL document, checked and typed against the project's schema",
   inputs: findProject,
   load: loadSchema,
-  expand(schema, site, { project }) {
+  expand(schema, site, { project, configPath }) {
     const document = checkedDocument(schema, site);
     if (!document) return undefined;
     const operations = document.definitions.filter((d) => d.kind === Kind.OPERATION_DEFINITION);
@@ -35,7 +35,7 @@ export const gqlMacro = defineSchemaProvider<GraphQLSchema>({
       scalars.add(name);
       return scalarType(f, project, name);
     });
-    if (scalars.size > 0) warnUnmappedScalars(site, schema, project, scalars);
+    warnUnmappedScalars(site, schema, { project, configPath }, scalars);
     if (types.truncatedInputs.size > 0) {
       site.ctx.reportWarning(
         site.node.tag,
@@ -55,13 +55,18 @@ export const gqlMacro = defineSchemaProvider<GraphQLSchema>({
   },
 });
 
+/** Lists that clients read without checking that they are there: `[]` and `{}` as arguments. */
+const REQUIRED_LISTS = new Set(["values", "fields"]);
+
 /** The document as an object literal, without what a client doesn't read, as graphql-codegen does. */
 function documentLiteral(site: SchemaSite, document: DocumentNode): ts.Expression {
   const compact = visit(document, {
     enter(node) {
       const entries = Object.entries(node).filter(
         ([key, value]) =>
-          key !== "loc" && value !== undefined && !(Array.isArray(value) && value.length === 0)
+          key !== "loc" &&
+          value !== undefined &&
+          !(Array.isArray(value) && value.length === 0 && !REQUIRED_LISTS.has(key))
       );
       return Object.fromEntries(entries);
     },

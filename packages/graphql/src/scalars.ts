@@ -59,7 +59,7 @@ interface Warned {
   position: number;
 }
 
-/** The call site that carries the warning for each project (and its config's root). */
+/** The call site that carries the warning for each project of each config file. */
 const warnedAt = new Map<string, Warned>();
 
 /**
@@ -70,17 +70,25 @@ const warnedAt = new Map<string, Warned>();
 export function warnUnmappedScalars(
   site: SchemaSite,
   schema: GraphQLSchema,
-  project: string,
+  { project, configPath }: { project: string; configPath: string },
   used: ReadonlySet<string>
 ): void {
+  const key = `${configPath}\0${project}`;
+  const { ctx, node, fileName } = site;
+  const known = warnedAt.get(key);
+  if (known?.fileName === fileName) {
+    // Expanding the carrier, or its file's new version, decides again: another
+    // call site can take over once this one has nothing to warn about.
+    if (known.sourceFile === ctx.sourceFile && known.position !== node.pos) return;
+    warnedAt.delete(key);
+  } else if (known && ctx.program.getSourceFile(known.fileName)) {
+    return;
+  }
+
+  if (used.size === 0) return;
   const mapped = mappedScalars(site.ctx, site.node.tag, project);
   if (!mapped || [...used].every((name) => mapped.has(name))) return;
 
-  const key = `${site.root}\0${project}`;
-  const { ctx, node, fileName } = site;
-  const known = warnedAt.get(key);
-  if (known && known.fileName !== fileName && ctx.program.getSourceFile(known.fileName)) return;
-  if (known?.sourceFile === ctx.sourceFile && known.position !== node.pos) return;
   warnedAt.set(key, { fileName, sourceFile: ctx.sourceFile, position: node.pos });
 
   const unmapped = Object.values(schema.getTypeMap())

@@ -37,13 +37,18 @@ interface Project {
   readonly exclude: readonly string[];
 }
 
-export function findProject(site: SchemaSite): SchemaInputs {
+export interface GraphQLInputs extends SchemaInputs {
+  readonly configPath: string;
+}
+
+export function findProject(site: SchemaSite): GraphQLInputs {
   const configPath = findConfig(site);
   const directory = path.dirname(configPath);
   const project = projectOf(site, configPath, readProjects(site, configPath));
   return {
+    configPath,
     project: project.name,
-    files: project.schema.flatMap((pointer) => schemaFiles(site, directory, pointer)),
+    files: schemaFiles(site, directory, project.schema),
   };
 }
 
@@ -55,10 +60,12 @@ function findConfig(site: SchemaSite): string {
   for (let directory = path.dirname(site.fileName); ; directory = path.dirname(directory)) {
     for (const name of SUPPORTED_NAMES) {
       const candidate = path.join(directory, name);
-      if (fs.existsSync(candidate)) return candidate;
+      // Recorded whether or not it exists: creating it re-expands the call.
+      if (site.hash(candidate) !== undefined) return candidate;
     }
     const unsupported = UNSUPPORTED_NAMES.find((name) => fs.existsSync(path.join(directory, name)));
     if (unsupported) {
+      site.hash(path.join(directory, unsupported));
       throw new SchemaError(
         `gql can't use ${site.displayPath(path.join(directory, unsupported))}: loading it would run ` +
           `its code in the editor and the build. Write the config as YAML or JSON (.graphqlrc.yml).`
@@ -66,8 +73,6 @@ function findConfig(site: SchemaSite): string {
     }
     if (directory === site.root || directory === path.dirname(directory)) break;
   }
-  // Creating the config re-expands the call.
-  for (const name of SUPPORTED_NAMES) site.hash(path.join(site.root, name));
   throw new SchemaError(
     `gql needs a GraphQL config naming the schema. ` +
       `Create .graphqlrc.yml in "${site.root}" with the line "schema: path/to/schema.graphql".`
@@ -194,19 +199,46 @@ function withoutDotSlash(glob: string): string {
 /** Globs are expanded once per program, not once per call site. */
 const expandedGlobs = new WeakMap<ts.Program, Map<string, readonly string[]>>();
 
-function schemaFiles(site: SchemaSite, directory: string, pointer: string): readonly string[] {
-  if (!picomatch.scan(pointer).isGlob) return [site.resolve(directory, pointer)];
+function schemaFiles(
+  site: SchemaSite,
+  directory: string,
+  pointers: readonly string[]
+): readonly string[] {
+  const ignore = pointers.filter((pointer) => pointer.startsWith("!")).map((p) => p.slice(1));
+  const files = pointers
+    .filter((pointer) => !pointer.startsWith("!"))
+    .flatMap((pointer) =>
+      picomatch.scan(pointer).isGlob
+        ? filesMatching(site, directory, pointer, ignore)
+        : [site.resolve(directory, pointer)]
+    );
+  // Two patterns can match the same file.
+  return [...new Set(files)];
+}
+
+function filesMatching(
+  site: SchemaSite,
+  directory: string,
+  glob: string,
+  ignore: readonly string[]
+): readonly string[] {
+  // Before searching, so that `../../**` doesn't walk the disk to be refused.
+  site.resolve(directory, picomatch.scan(glob).base);
 
   let globs = expandedGlobs.get(site.ctx.program);
   if (!globs) expandedGlobs.set(site.ctx.program, (globs = new Map()));
-  const key = `${directory}\0${pointer}`;
+  const key = [directory, glob, ...ignore].join("\0");
   let files = globs.get(key);
   if (!files) {
-    files = globSync(pointer, { cwd: directory, ignore: ["**/node_modules/**"] })
+    files = globSync(glob, { cwd: directory, ignore: ["**/node_modules/**", ...ignore] })
       .sort()
       .map((file) => site.resolve(directory, file));
     globs.set(key, files);
   }
-  if (files.length === 0) throw new SchemaError(`No schema file matches "${pointer}".`);
+  if (files.length === 0) {
+    throw new SchemaError(
+      `No schema file matches "${glob}". After adding one, save this file to check it again.`
+    );
+  }
   return files;
 }

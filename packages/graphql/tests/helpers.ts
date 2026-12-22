@@ -26,6 +26,12 @@ type Repository implements Node {
 }
 type Issue implements Node { id: ID!  title: String!  author: Actor }
 union SearchResult = Repository | User
+
+interface WithNode { target: Node }
+interface WithUser { target: User }
+type Pin implements WithNode & WithUser { target: User! }
+interface Unused { id: ID! }
+extend type Query { pin: Pin  unused: Unused }
 enum Visibility { PUBLIC PRIVATE }
 input AddStarInput { repositoryId: ID!  note: String  at: DateTime  weight: Int! = 1 }
 input IssueFilter { title: String  labels: [String!]  and: [IssueFilter!]  since: DateTime }

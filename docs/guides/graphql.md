@@ -72,7 +72,7 @@ declare module "@typesugar/graphql" {
 }
 ```
 
-`default` is the project name of a config without `projects`. The mapping only describes values. If you map `DateTime` to `Date`, your client has to parse it.
+`default` is the project name of a config without `projects`. The warning goes away when the file that shows it is next saved. The mapping only describes values. If you map `DateTime` to `Date`, your client has to parse it.
 
 ## Fragments
 
@@ -122,19 +122,19 @@ A file that matches no project, or more than one, is an error. `Scalars` then ha
 | Setting                            | Supported                                                                                                                                 |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | File name                          | `.graphqlrc`, `.graphqlrc.yml`, `.yaml` or `.json`, and `graphql.config` with the same extensions. The nearest one above the file applies |
-| `schema`                           | A path, a glob or a list: `.graphql`, `.graphqls` and `.gql` files, or one introspection `.json` file                                     |
+| `schema`                           | A path, a glob or a list of them, where `!` leaves files out: `.graphql`, `.graphqls` and `.gql` files, or one introspection `.json` file |
 | `documents`, `include`, `exclude`  | Globs that choose the project                                                                                                             |
 | `.ts`, `.js` or `.toml` configs    | No. A TypeScript or JavaScript config would run code in your editor                                                                       |
 | Schema URLs, environment variables | No. A build must not depend on the network, so save the schema to a file                                                                  |
 
-Paths can't leave the repository (the nearest directory with a `.git`).
+Paths can't leave the repository (the nearest directory with a `.git`). This checks the path as written and doesn't follow symlinks.
 
 ## Limits
 
 - One operation per template, because a template has one result type.
 - Where an input type refers to itself, as filter types often do, the inner occurrence is `unknown`.
 - A query's input types are written out up to 2,000 fields. Past that the rest are `unknown`, with a warning naming them.
-- A schema file added to a glob is picked up when the query's file is next expanded.
+- A schema file added to a glob is picked up when a file with a query is next saved.
 
 ## Related
 

@@ -59,6 +59,7 @@
     "@types/react": "^19.2.14",
     "@typesugar/transformer": "workspace:*",
     "graphql": "^16.12.0",
+    "graphql-17": "npm:graphql@^17.0.0",
     "react": "^19.0.0",
     "rxjs": "^7.8.0",
     "urql": "^5.0.0",

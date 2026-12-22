@@ -145,9 +145,14 @@ function interpolatedFragments(
       }
       if (seen.has(declared)) continue;
       seen.add(declared);
-      dependOn(site, declared.getSourceFile());
+      // Recorded even when imported directly: `typesugar watch` re-emits an
+      // importer only if the exported type changes, and a fragment's never does.
+      const declaredIn = declared.getSourceFile();
+      if (declaredIn !== site.ctx.sourceFile) {
+        site.ctx.addDependency(path.resolve(declaredIn.fileName));
+      }
 
-      const template = new GraphQLTemplate(declared, declared.getSourceFile());
+      const template = new GraphQLTemplate(declared, declaredIn);
       let document: DocumentNode;
       try {
         document = parse(template.source);
@@ -200,19 +205,4 @@ function gqlTemplateOf(
 function resolvedSymbol(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | undefined {
   const symbol = checker.getSymbolAtLocation(node);
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-}
-
-/**
- * Hosts already re-expand a file when a module it imports changes. A fragment
- * re-exported through another module needs recording.
- */
-function dependOn(site: SchemaSite, declaredIn: ts.SourceFile): void {
-  const { sourceFile, typeChecker } = site.ctx;
-  if (declaredIn === sourceFile) return;
-  const importedDirectly = sourceFile.statements.some(
-    (statement) =>
-      ts.isImportDeclaration(statement) &&
-      typeChecker.getSymbolAtLocation(statement.moduleSpecifier)?.valueDeclaration === declaredIn
-  );
-  if (!importedDirectly) site.ctx.addDependency(path.resolve(declaredIn.fileName));
 }

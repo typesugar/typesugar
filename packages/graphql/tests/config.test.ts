@@ -11,14 +11,18 @@ import { TestProject } from "./helpers.js";
 let project: TestProject;
 afterEach(() => project.dispose());
 
+/** Every file the last lookup depends on. */
+const dependencies = new Set<string>();
+
 /** The project and schema files `name` is checked against, and the root fields of the schema. */
 function lookUp(name: string) {
+  dependencies.clear();
   const sourceFile = ts.createSourceFile(project.path(name), "gql``", ts.ScriptTarget.Latest, true);
   const [statement] = sourceFile.statements as unknown as [ts.ExpressionStatement];
   const ctx = {
     sourceFile,
     program: { getCompilerOptions: () => ({}), getCurrentDirectory: () => project.directory },
-    addDependency: () => {},
+    addDependency: (file: string) => dependencies.add(path.relative(project.directory, file)),
   } as unknown as MacroContext;
   const site = new SchemaSite(ctx, statement.expression as ts.TaggedTemplateExpression);
   const found = findProject(site);
@@ -96,6 +100,23 @@ describe("the config file", () => {
     expect(lookUp("packages/a.ts").files).toEqual(["schema.graphql"]);
   });
 
+  it("is looked for again when one is created nearer to the file", () => {
+    project = new TestProject();
+    lookUp("packages/app/a.ts");
+    expect([...dependencies]).toEqual(
+      expect.arrayContaining([
+        "packages/app/.graphqlrc.yml",
+        "packages/graphql.config.json",
+        "graphql.config.yml",
+        ".graphqlrc.yml",
+        "schema.graphql",
+      ])
+    );
+    project.remove(".graphqlrc.yml");
+    expect(() => lookUp("packages/app/a.ts")).toThrow();
+    expect(dependencies).toContain("packages/app/.graphqlrc.yml");
+  });
+
   it("written in TypeScript is an error: it is never run", () => {
     project = new TestProject({ "graphql.config.ts": "throw new Error('ran')" });
     project.remove(".graphqlrc.yml");
@@ -119,6 +140,7 @@ describe("the config file", () => {
     ],
     ["an environment variable", 'schema: "${SCHEMA}"', /environment variable/],
     ["a path outside the repository", "schema: ../../schema.graphql", /is outside/],
+    ["a glob outside the repository", "schema: ../../**/*.graphql", /is outside/],
     ["no schema", "documents: src", /"schema" is missing/],
     ["an empty file", "", /expected a "schema" or "projects" key/],
     ["invalid YAML", "schema: [", /\.graphqlrc\.yml: /],
@@ -132,6 +154,30 @@ describe("the config file", () => {
 });
 
 describe("the schema", () => {
+  it.each([
+    ["patterns that overlap", "[parts/*.graphql, ./parts/a.graphql]", ["a", "b"]],
+    ["a pattern to leave out", '[parts/*.graphql, "!parts/b.graphql"]', ["a"]],
+  ])("can be a list with %s", (_, schema, fields) => {
+    project = new TestProject({
+      ".graphqlrc.yml": `schema: ${schema}`,
+      "parts/a.graphql": "type Query { a: Int }",
+      "parts/b.graphql": "extend type Query { b: Int }",
+    });
+    expect(lookUp("a.ts").fields).toEqual(fields);
+  });
+
+  it.each([
+    ["without a Query type", "type User { id: ID }", /^schema\.graphql: Query root type/],
+    [
+      "that leaves out an interface's field",
+      "type Query { a: A }\ninterface N { id: ID }\ntype A implements N { b: Int }",
+      /^schema\.graphql:\d+:\d+: Interface field N\.id expected/,
+    ],
+  ])("%s is an error naming the file", (_, text, message) => {
+    project = new TestProject({ "schema.graphql": text });
+    expect(() => lookUp("a.ts")).toThrow(message);
+  });
+
   it("can be split over the files of a glob, with extensions", () => {
     project = new TestProject({
       ".graphqlrc.yml": "schema: parts/**/*.graphql",

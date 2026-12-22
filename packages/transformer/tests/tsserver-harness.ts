@@ -120,6 +120,15 @@ export class TsServer {
     this.send("change", { file, line: 1, offset: 1, endLine: 1, endOffset: 1, insertString });
   }
 
+  /** Replace `from` with `to` in an open file whose current text is `text`, without saving it. */
+  replace(file: string, text: string, from: string, to: string): void {
+    const before = text.slice(0, text.indexOf(from)).split("\n");
+    const line = before.length;
+    const offset = before[line - 1].length + 1;
+    const end = { endLine: line, endOffset: offset + from.length };
+    this.send("change", { file, line, offset, ...end, insertString: to });
+  }
+
   /** The file's semantic diagnostics, once tsserver answers. */
   semanticDiagnostics(file: string): Promise<ProtocolDiagnostic[]> {
     const seq = this.send("semanticDiagnosticsSync", { file });

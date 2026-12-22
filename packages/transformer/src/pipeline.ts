@@ -75,8 +75,9 @@ import {
  */
 const READ_FILE_HASH_PREFIX = "read:";
 
-function readFileDependencyHash(fileName: string): string {
-  return READ_FILE_HASH_PREFIX + (hashFileOnDisk(fileName) ?? "<missing>");
+/** A file that can be a source file of the program as well as read by a macro. */
+export function isScriptFile(fileName: string): boolean {
+  return /\.[cm]?[jt]sx?$/.test(fileName);
 }
 
 // ---------------------------------------------------------------------------
@@ -2399,7 +2400,7 @@ export class TransformationPipeline {
     for (const dep of dependencies) {
       dependencyHashes.set(
         dep,
-        readFiles?.has(dep) ? readFileDependencyHash(dep) : this.dependencyHash(dep)
+        readFiles?.has(dep) ? this.readFileHash(dep) : this.dependencyHash(dep)
       );
     }
 
@@ -2441,6 +2442,16 @@ export class TransformationPipeline {
   }
 
   /**
+   * A script can be read by a macro both ways: from disk (`includeStr`) and
+   * through the program (a fragment that `gql` finds in another module), which
+   * an editor's unsaved text changes first. Its hash covers both.
+   */
+  private readFileHash(fileName: string): string {
+    const onDisk = READ_FILE_HASH_PREFIX + (hashFileOnDisk(fileName) ?? "<missing>");
+    return isScriptFile(fileName) ? `${onDisk}:${this.dependencyHash(fileName, true)}` : onDisk;
+  }
+
+  /**
    * The current hash of a dependency, computed the same way as `stored` was:
    * a file a macro read is hashed from its bytes on disk (the stored hash
    * carries the `READ_FILE_HASH_PREFIX`), any other dependency through the
@@ -2449,7 +2460,7 @@ export class TransformationPipeline {
    */
   private currentDependencyHash(fileName: string, stored: string): string {
     return stored.startsWith(READ_FILE_HASH_PREFIX)
-      ? readFileDependencyHash(fileName)
+      ? this.readFileHash(fileName)
       : this.dependencyHash(fileName, true);
   }
 

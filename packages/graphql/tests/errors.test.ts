@@ -99,6 +99,12 @@ describe("the emitted document", () => {
     );
   });
 
+  it("keeps empty list and object arguments, which clients read", () => {
+    const query =
+      '{ repository(owner: "o", name: "n") { issues(filter: { labels: [], and: {} }) { id } } }';
+    expect(run(`export const Q = gql\`${query}\`;`)).toBe(print(parse(query)));
+  });
+
   it("includes each interpolated fragment once, from this file or another", () => {
     const text = run(
       `import { A } from "./fragments";
