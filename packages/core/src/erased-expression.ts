@@ -316,7 +316,19 @@ export function exponentBase(factory: ts.NodeFactory, left: ts.Expression): ts.E
     ts.isTypeOfExpression(e) ||
     ts.isVoidExpression(e) ||
     ts.isDeleteExpression(e);
-  return parenthesizeValue(factory, left, (e, erased) => erased && unary(e)) ?? left;
+  return bareAngleCast(
+    factory,
+    parenthesizeValue(factory, left, (e, erased) => erased && unary(e)) ?? left
+  );
+}
+
+/** `<T>v` that an erasure left there needs a pair around it too: it is a unary operator in TypeScript. */
+function bareAngleCast(factory: ts.NodeFactory, e: ts.Expression): ts.Expression {
+  if (!ts.isPartiallyEmittedExpression(e)) return e;
+  const inner = ts.isTypeAssertionExpression(e.expression)
+    ? factory.createParenthesizedExpression(e.expression)
+    : bareAngleCast(factory, e.expression);
+  return factory.updatePartiallyEmittedExpression(e, inner);
 }
 
 /**

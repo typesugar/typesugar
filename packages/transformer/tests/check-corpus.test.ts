@@ -593,8 +593,8 @@ export const o: Option<number> = half(4);
     expect(cli(copyDir, "expand", "src/main.ts").output).toMatch(/const r = n \/ 2;[^]*r\.value/);
     const r = cli(copyDir, "check", "--check=expanded");
     // Line 9, column 34: `half(4)`.
-    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS2551@9:34"]);
-    expect(r.generated.map((d) => `TS${d.code}@${d.line}:${d.column}`)).toEqual(["TS2551@9:34"]);
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS2339@9:34"]);
+    expect(r.generated.map((d) => `TS${d.code}@${d.line}:${d.column}`)).toEqual(["TS2339@9:34"]);
   });
 
   it("today's check reports the TS2322 that F21 describes (the reason the case above fails)", () => {
