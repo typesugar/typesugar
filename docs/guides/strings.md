@@ -42,7 +42,7 @@ const bad = regex`[invalid`;
 ```
 
 `regex` takes no flags and no interpolations. The pattern is checked without flags, by the Node version that runs the build. A
-pattern that needs a flag is either refused or, like `` regex`^\p{L}+$` ``, accepted and never matches a letter.
+pattern that needs a flag is refused, or accepted with the wrong meaning: `` regex`^\p{L}+$` `` never matches a letter.
 For those, use a regex literal such as `/^\p{L}+$/u`, which TypeScript checks itself.
 
 ### html — Escaped Values
@@ -94,8 +94,8 @@ It does **not** protect these positions, and reports nothing when you use them:
 | Script                                          | `<script>const a = ${v}</script>` | `alert(1)`                             |
 | Style element, attribute                        | `<style>a{color:${v}}</style>`    | `red}*{background:url(//evil.example)` |
 
-Don't put a value you don't control in any of them. For a URL, check the scheme and the host yourself: an ordinary `https:`
-address in the `src` of a script or iframe is enough to run someone else's code.
+Don't put a value you don't control in any of them. For a URL, check the scheme and the host yourself:
+in the `src` of a script, an ordinary `https:` address runs someone else's code in your page.
 
 ### fmt — String Formatting
 
