@@ -569,6 +569,13 @@ describe("arithmetic after .to()", () => {
     expect(celsius(100).to(fahrenheit).to(kelvin).value).toBe(373.15);
   });
 
+  it("prints any unit's own number", () => {
+    for (const [unit, , symbol] of DEFINITIONS) {
+      const plain = new Unit(unit(12.5).value) as ReturnType<typeof unit>;
+      expect(plain.to(unit).toString()).toBe(`12.5 ${symbol}`.trim());
+    }
+  });
+
   it("displays a caller's own unit that sets no display factor", () => {
     const yards = (v: number) => new Unit(v * 0.9144, "yd") as ReturnType<typeof meters>;
     expect(meters(9.144).to(yards).toString()).toBe("10 yd");
@@ -661,6 +668,22 @@ describe("equals", () => {
     for (let i = 1; i <= 1000; i++) {
       const km = i * 1000.1;
       expect(kilometers(km).equals(miles(km / 1.609344))).toBe(true);
+    }
+  });
+
+  it("allows one part in 10¹², at any size", () => {
+    for (const size of [1e-9, 1, 1e9]) {
+      expect(meters(size).equals(meters(size * (1 + 1e-13)))).toBe(true);
+      expect(meters(size).equals(meters(size * (1 + 1e-11)))).toBe(false);
+    }
+  });
+
+  it("counts a difference of exactly the tolerance, in any unit", () => {
+    for (const [unit] of DEFINITIONS) {
+      for (let n = 0; n <= 100; n++) {
+        expect(unit(n).equals(unit(n + 1), unit(1))).toBe(true);
+        expect(unit(n).equals(unit(n + 1), unit(0.999))).toBe(false);
+      }
     }
   });
 
