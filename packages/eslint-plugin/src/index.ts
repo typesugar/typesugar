@@ -7,18 +7,22 @@
  *
  * Usage in eslint.config.mjs:
  *
+ *   import tseslint from "typescript-eslint";
  *   import typesugarPlugin from "@typesugar/eslint-plugin";
  *
  *   export default [
+ *     ...tseslint.configs.recommended, // sets the TypeScript parser
  *     typesugarPlugin.configs.recommended,
  *     // ... your other configs
  *   ];
  *
  * For full macro expansion (slower but more accurate):
  *
+ *   import tseslint from "typescript-eslint";
  *   import { fullConfig } from "@typesugar/eslint-plugin";
  *
  *   export default [
+ *     ...tseslint.configs.recommended,
  *     fullConfig,
  *     // ... your other configs
  *   ];
@@ -50,9 +54,16 @@ const plugin: ESLint.Plugin = {
   rules: {},
 };
 
+/**
+ * The files the processors handle. ESLint ignores TypeScript files unless some
+ * config object selects them.
+ */
+const TYPESCRIPT_FILES = ["**/*.ts", "**/*.tsx"];
+
 // Flat config presets - Lightweight (fast, pattern-based)
 const recommendedConfig: Linter.Config = {
   name: "@typesugar/recommended",
+  files: TYPESCRIPT_FILES,
   plugins: {
     "@typesugar": plugin,
   },
@@ -74,6 +85,7 @@ const recommendedConfig: Linter.Config = {
 // Full config - uses actual typesugar transformer (slower but accurate)
 const fullConfig: Linter.Config = {
   name: "@typesugar/full",
+  files: TYPESCRIPT_FILES,
   plugins: {
     "@typesugar": plugin,
   },

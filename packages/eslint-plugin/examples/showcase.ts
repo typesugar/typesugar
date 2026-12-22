@@ -7,7 +7,7 @@
  * so ESLint sees valid TypeScript without macro syntax. This eliminates
  * false positives from decorators, labeled blocks, and custom operators.
  *
- * Install: npm install @typesugar/eslint-plugin
+ * Install: npm install --save-dev eslint typescript-eslint @typesugar/eslint-plugin
  */
 
 // ============================================================================
@@ -16,9 +16,11 @@
 
 // In eslint.config.mjs:
 //
+//   import tseslint from "typescript-eslint";
 //   import typesugarPlugin from "@typesugar/eslint-plugin";
 //
 //   export default [
+//     ...tseslint.configs.recommended, // sets the TypeScript parser
 //     typesugarPlugin.configs.recommended,
 //     // ... your other configs
 //   ];
@@ -35,9 +37,11 @@
 
 // For CI or when accuracy matters more than speed:
 //
+//   import tseslint from "typescript-eslint";
 //   import { fullConfig } from "@typesugar/eslint-plugin";
 //
 //   export default [
+//     ...tseslint.configs.recommended,
 //     fullConfig,
 //     // ... your other configs
 //   ];

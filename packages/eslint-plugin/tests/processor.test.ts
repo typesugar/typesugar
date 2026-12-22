@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
+import type { Linter } from "eslint";
 import { createProcessor } from "../src/processor.js";
 
 describe("ESLint Lightweight Processor", () => {
@@ -424,6 +425,21 @@ describe("Plugin Configuration", () => {
     const plugin = await import("../src/index.js");
     expect(plugin.strictConfig).toBeDefined();
     expect(plugin.strictConfig.name).toBe("@typesugar/strict");
+  });
+
+  // A flat config object without `files` applies only to files another object
+  // selects, so ESLint ignores `.ts` files when a preset is the whole config.
+  it.each(["recommended", "full"] as const)("%s alone lints .ts and .tsx files", async (name) => {
+    const { default: plugin } = await import("../src/index.js");
+    const { ESLint } = await import("eslint");
+    const eslint = new ESLint({
+      overrideConfigFile: true,
+      overrideConfig: [plugin.configs![name] as Linter.Config, { rules: { "no-var": "error" } }],
+    });
+    for (const filePath of ["fixture.ts", "fixture.tsx"]) {
+      const [result] = await eslint.lintText("var x = 1;\n", { filePath });
+      expect(result.messages.map((m) => m.ruleId ?? m.message)).toEqual(["no-var"]);
+    }
   });
 
   it("should disable no-unused-labels in recommended config", async () => {
