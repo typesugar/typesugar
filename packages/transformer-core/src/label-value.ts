@@ -162,7 +162,7 @@ export function isWrappedLabelValue(node: ts.Node): node is ts.Expression {
  * Undefined when the macro produced none; the arrow then stays.
  */
 export function unwrapLabelValue(
-  factory: ts.NodeFactory,
+  { factory, sourceFile }: MacroContextImpl,
   visited: ts.Node,
   original: ts.Expression
 ): ts.Expression | undefined {
@@ -170,9 +170,21 @@ export function unwrapLabelValue(
   if (!arrow) return undefined;
   const value = ts.isBlock(arrow.body) ? labelValueReturnedBy(arrow.body) : arrow.body;
   if (!value) return undefined;
-  return isPrimary(value) || (standsAlone(original) && !isCommaExpression(value))
+  const fits = isPrimary(value) || (standsAlone(original) && !isCommaExpression(value));
+  return fits && !startsWithComment(value, sourceFile)
     ? value
     : factory.createParenthesizedExpression(value);
+}
+
+/**
+ * Does `value` print with a comment in front? After `return`, `throw` or
+ * `yield` the comment's line end would end the statement: the value then needs
+ * parentheses.
+ */
+export function startsWithComment(value: ts.Expression, sourceFile: ts.SourceFile): boolean {
+  let first: ts.Node | undefined = value;
+  while (first && first.pos < 0) first = ts.forEachChild(first, (child) => child);
+  return !!first && !!ts.getLeadingCommentRanges(sourceFile.text, first.pos)?.length;
 }
 
 const isCommaExpression = (e: ts.Expression) =>
@@ -196,10 +208,17 @@ function isPrimary(e: ts.Expression): boolean {
   );
 }
 
+/** Is `node` in `for (<here>; …)`, where an `in` outside brackets would end it? */
+function isInForInitializer(node: ts.Node): boolean {
+  let n = node;
+  while (n.parent && !ts.isStatement(n.parent)) n = n.parent;
+  return !!n.parent && ts.isForStatement(n.parent) && n.parent.initializer === n;
+}
+
 /** Is `node` between delimiters, so that any expression but a comma one fits in its place? */
 function standsAlone(node: ts.Expression): boolean {
   const { parent } = node;
-  if (!parent) return false;
+  if (!parent || isInForInitializer(node)) return false;
   return (
     ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== node) ||
     (ts.isElementAccessExpression(parent) && parent.argumentExpression === node) ||

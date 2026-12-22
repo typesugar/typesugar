@@ -48,9 +48,9 @@
  * `c ? (sum: {…}) : d`.
  *
  * The recovered parse is right only up to the first such block. So each block
- * found is masked by a name of the same length and its statement parsed again,
- * until the statement is clean; where each block stands is then read from that
- * clean parse (placeBlocks).
+ * is masked by a name of the same length and the text parsed again, until it is
+ * clean; where each block stands is then read from that clean parse
+ * (placeBlocks).
  */
 
 import * as ts from "typescript";
@@ -182,7 +182,10 @@ export function preprocessLabelExpressions(
       }
       case "wrap":
         s.prependLeft(start, placement.async ? "(await (async () => { " : "(() => { ");
-        s.appendRight(end, `${sep} return ${tag}; })()${placement.async ? ")" : ""}`);
+        s.appendRight(
+          end,
+          `${sep} return ${tag}; })()${placement.async ? ")" : ""}${block.endsLine ? ";" : ""}`
+        );
         break;
     }
   }
@@ -327,6 +330,12 @@ interface LabeledBlock {
   label: string;
   /** Whether the text up to `end` already ends a statement (it is a block). */
   endsStatement: boolean;
+  /**
+   * The next line starts a new statement, though it could go on with this one:
+   * a `(`, `[`, template, `/` or `<`, outside brackets. In code without
+   * semicolons it is more likely one than a call or an index of the block's value.
+   */
+  endsLine: boolean;
   /** Offset of the bare `return` on the line before it, if that is what returns it. */
   bareReturn?: number;
   /** What the block does that an arrow around it would change. */
@@ -338,8 +347,13 @@ interface LabeledBlock {
 interface BlockEffects {
   awaits: boolean;
   yields: boolean;
-  /** `return`, or a `break`/`continue` whose target is outside the block. */
-  jumps: boolean;
+  /** Has a `return`. */
+  returns: boolean;
+  /** Has a `break` or a `continue` without a label, of a loop or switch around the block. */
+  breaks: boolean;
+  continues: boolean;
+  /** The labels outside the block that a `break` or `continue` in it names. */
+  labels: string[];
 }
 
 type Placement =
@@ -363,9 +377,8 @@ interface Rewrite {
 }
 
 /**
- * How much text to parse with a block or statement at first. The whole rest
- * of the file would do, but then a file with many blocks costs the square of
- * its length.
+ * How much text to parse with a block at first. The whole rest of the file
+ * would do, but then a file with many blocks costs the square of its length.
  */
 const FIRST_WINDOW = 2_000;
 
@@ -397,50 +410,91 @@ class BlockFinder {
     );
   }
 
-  private mayHaveBlock(text: string, from: number): boolean {
-    this.label.lastIndex = from;
-    return this.label.test(text);
+  /** `sf` with `block` masked, as {@link maskBlock} masks its text; parses only what changed. */
+  private masked(sf: ts.SourceFile, block: LabeledBlock): ts.SourceFile {
+    const span = ts.createTextSpan(block.start, block.end - block.start);
+    const change = ts.createTextChangeRange(span, span.length);
+    return ts.updateSourceFile(sf, maskBlock(sf.text, block), change);
   }
 
   /** Every block of `source`, outer before inner, with its place. */
   blocksOf(source: string): PlacedBlock[] {
-    const placed: PlacedBlock[] = [];
-    let text = source;
-    let base = 0;
-    // The whole file first: most files that get here have no block to rewrite.
-    let size = source.length;
-    let pending: LabeledBlock[] = [];
-    while (base < text.length && (pending.length > 0 || this.mayHaveBlock(text, base))) {
-      const rest = text.slice(base);
-      const sf = this.parse(rest.slice(0, size));
-      // Top-level statements the window may cut short wait for a larger one.
-      const complete = sf.statements.filter((stmt) => fitsWindow(rest, size, stmt.end));
-      const limit = size >= rest.length ? rest.length : complete.at(-1)?.end;
-      if (limit === undefined) {
-        size *= 2;
-        continue;
-      }
-      const block = this.firstBlock(rest, sf, -1, limit);
-      if (!block) {
-        placed.push(...placeBlocks(pending, sf, rest).map((b) => shifted(b, base)));
-        pending = [];
-        base += limit;
-        size = FIRST_WINDOW;
-        continue;
-      }
-      // Mask it, and parse again from the statement it is in: everything
-      // before that statement is clean and has no block.
-      text = text.slice(0, base) + maskBlock(rest, block);
-      const from = block.bareReturn ?? block.start;
-      const statement = sf.statements.find((stmt) => stmt.pos <= from && from < stmt.end);
-      const skip = statement?.pos ?? 0;
-      const done = pending.filter((b) => b.start < skip);
-      placed.push(...placeBlocks(done, sf, rest).map((b) => shifted(b, base)));
-      pending = [...pending.filter((b) => b.start >= skip), block].map((b) => shifted(b, -skip));
-      base += skip;
-      size = FIRST_WINDOW;
+    if (source.search(this.label) < 0) return [];
+    const guess = this.guessBlocks(source);
+    return this.completed(guess.blocks, guess.sf) ?? this.completed([], this.parse(source))!;
+  }
+
+  /**
+   * `blocks`, all masked in `sf`, and those they miss, found one at a time: the
+   * recovered parse is right up to the first block. Undefined if a missed one
+   * comes before or around one of `blocks`: that one was then judged in a parse
+   * the missed one had broken.
+   */
+  private completed(blocks: readonly LabeledBlock[], sf: ts.SourceFile): PlacedBlock[] | undefined {
+    const found: LabeledBlock[] = [];
+    while (true) {
+      const block = this.firstBlock(sf.text, sf, found.at(-1)?.start ?? -1, sf.text.length);
+      if (!block) break;
+      if (blocks.some((b) => b.end > block.start)) return undefined;
+      found.push(block);
+      sf = this.masked(sf, block);
     }
-    return placed.flatMap(withInner);
+    const all = [...blocks, ...found].sort((a, b) => a.start - b.start);
+    return placeBlocks(all, sf).flatMap(withInner);
+  }
+
+  /**
+   * Most blocks of `source`, at the cost of a few parses in all, where
+   * `completed` alone needs one per block. Takes every label on a `{` for a
+   * block, masks them all, and drops those whose name then isn't where a value
+   * is (an object key, a parameter, a statement's own label), until none is.
+   */
+  private guessBlocks(source: string): { blocks: LabeledBlock[]; sf: ts.SourceFile } {
+    const starts = [...source.matchAll(this.label)].map((match) => match.index);
+    const parsed = new Map<number, LabeledBlock | undefined>();
+    for (let round = 0; round < 8; round++) {
+      const blocks: LabeledBlock[] = [];
+      const pieces: string[] = [];
+      let end = 0;
+      for (const start of starts) {
+        if (start < end) continue; // in the block before it
+        if (!parsed.has(start)) parsed.set(start, this.parseBlock(source, start, true));
+        const block = parsed.get(start);
+        if (!block) continue;
+        pieces.push(source.slice(end, start), maskOf(block));
+        blocks.push(block);
+        end = block.end;
+      }
+      const sf = this.parse(pieces.join("") + source.slice(end));
+      let changed = false;
+      for (const block of blocks) {
+        const name = nameAt(sf, block.start);
+        if (!name || !isValue(name, sf)) {
+          parsed.set(block.start, undefined);
+          changed = true;
+          continue;
+        }
+        const statement = name.parent;
+        const bareReturn = ts.isExpressionStatement(statement)
+          ? bareReturnBefore(statement, sf)?.getStart(sf)
+          : undefined;
+        const endsLine = !isInBrackets(name) && startsStatementAfter(source, block);
+        const whole =
+          ts.isReturnStatement(name.parent) || bareReturn !== undefined
+            ? (this.parseBlock(source, block.start, false) ?? block)
+            : block;
+        if (
+          whole.end !== block.end ||
+          endsLine !== block.endsLine ||
+          bareReturn !== block.bareReturn
+        ) {
+          parsed.set(block.start, { ...whole, endsLine, bareReturn });
+          changed = true;
+        }
+      }
+      if (!changed) return { blocks, sf };
+    }
+    return { blocks: [], sf: this.parse(source) };
   }
 
   /** The first labeled block used as a value in `sf` that starts in (`from`, `to`). */
@@ -452,7 +506,7 @@ class BlockFinder {
   ): LabeledBlock | undefined {
     const visit = (node: ts.Node): LabeledBlock | undefined => {
       if (node.pos >= to || node.end <= from) return undefined;
-      const label = valuePositionOf(node);
+      const label = valuePositionOf(node, sf);
       if (label && this.syntax.has(label.text)) {
         const start = label.getStart(sf);
         const block = start > from && start < to ? this.blockAtLabel(text, sf, label) : undefined;
@@ -477,7 +531,9 @@ class BlockFinder {
     const { parent } = label;
     if (ts.isLabeledStatement(parent)) {
       const block = this.parseBlock(text, start, /*endAtComma*/ false);
-      return block && { ...block, bareReturn: bareReturnBefore(parent)!.getStart(sf) };
+      if (!block) return undefined;
+      const endsLine = startsStatementAfter(text, block);
+      return { ...block, endsLine, bareReturn: bareReturnBefore(parent, sf)!.getStart(sf) };
     }
     const colon = tokenAt(text, label.end);
     if (colon.kind !== ts.SyntaxKind.ColonToken) return undefined;
@@ -487,7 +543,7 @@ class BlockFinder {
     // still open there (`c ? (() => sum: {…})() : 3`), with an error at the colon.
     let conditional = false;
     const owned = new Set<number>();
-    const openBracket = hasParseErrorAt(sf, colon.start);
+    const openBracket = parseErrorsOf(sf).includes(colon.start);
     for (let n: ts.Node = label; n.parent; n = n.parent) {
       if (ts.isParameter(n)) break; // `(sum: {…})`, recovered as an arrow's parameter
       const { parent } = n;
@@ -503,6 +559,7 @@ class BlockFinder {
     }
     // Where a comma ends the expression around the block, it ends the block's.
     const block = this.parseBlock(text, start, !ts.isReturnStatement(parent));
+    if (block && !isInBrackets(label)) block.endsLine = startsStatementAfter(text, block);
     if (block && conditional) {
       // `c ? () => sum : { … }` is a plain conditional unless the block is
       // followed by the `:` the conditional still needs.
@@ -532,11 +589,11 @@ class BlockFinder {
     labelStart: number,
     endAtComma: boolean
   ): LabeledBlock | undefined {
-    let rest = text.slice(labelStart);
+    const rest = text.slice(labelStart);
     let size = FIRST_WINDOW;
+    let sf = this.parse(rest.slice(0, size));
     const inner: LabeledBlock[] = [];
     while (true) {
-      const sf = this.parse(rest.slice(0, size));
       const [main, next] = sf.statements;
       if (
         !main ||
@@ -554,6 +611,7 @@ class BlockFinder {
           : undefined;
       const last = continuation ?? main;
       if (!fitsWindow(rest, size, last.end)) {
+        sf = this.parse(sf.text + rest.slice(size, 2 * size));
         size *= 2;
         continue;
       }
@@ -571,13 +629,22 @@ class BlockFinder {
           end = value.end;
         }
       }
-      const found = this.firstBlock(rest, sf, 0, end);
+      // `rest` for what follows a block near the end of the window; the blocks
+      // masked so far are all before the one looked for.
+      const found = this.firstBlock(sf.text + rest.slice(size), sf, inner.at(-1)?.start ?? 0, end);
       if (found) {
         inner.push(found);
-        rest = maskBlock(rest, found);
+        sf = this.masked(sf, found);
         continue;
       }
-      const effects: BlockEffects = { awaits: false, yields: false, jumps: false };
+      const effects: BlockEffects = {
+        awaits: false,
+        yields: false,
+        returns: false,
+        breaks: false,
+        continues: false,
+        labels: [],
+      };
       for (const stmt of continuation ? [main, continuation] : [main]) {
         addEffects(stmt.statement, effects, inner, sf);
       }
@@ -586,8 +653,9 @@ class BlockFinder {
         end: labelStart + end,
         label: main.label.text,
         endsStatement: ts.isBlock(last.statement),
+        endsLine: false,
         effects,
-        inner: placeBlocks(inner, sf, rest).map((b) => shifted(b, labelStart)),
+        inner: placeBlocks(inner, sf).map((b) => shifted(b, labelStart)),
       };
     }
   }
@@ -617,17 +685,12 @@ function withInner(block: PlacedBlock): PlacedBlock[] {
  * valid TypeScript, so that a colon and `{` after it make it a labeled block.
  * Decided from the recovered parse, where the block's label is such a name.
  */
-function valuePositionOf(node: ts.Node): ts.Identifier | undefined {
+function valuePositionOf(node: ts.Node, sf: ts.SourceFile): ts.Identifier | undefined {
   // `return` on the line before the block.
-  if (ts.isLabeledStatement(node)) return bareReturnBefore(node) ? node.label : undefined;
-  // `(sum: { … })` parses as the parameters of an arrow function, whose `=>`
-  // is then missing.
-  if (
-    ts.isArrowFunction(node) &&
-    node.equalsGreaterThanToken.pos === node.equalsGreaterThanToken.end
-  ) {
+  if (ts.isLabeledStatement(node)) return bareReturnBefore(node, sf) ? node.label : undefined;
+  if (ts.isArrowFunction(node)) {
     const name = node.parameters[0]?.name;
-    if (name && ts.isIdentifier(name)) return name;
+    if (name && ts.isIdentifier(name) && !isRealArrow(node, sf)) return name;
   }
   if (!ts.isIdentifier(node) || !node.parent) return undefined;
   const { parent } = node;
@@ -668,6 +731,7 @@ function valuePositionOf(node: ts.Node): ts.Identifier | undefined {
     case ts.SyntaxKind.TypeOfExpression:
     case ts.SyntaxKind.VoidExpression:
     case ts.SyntaxKind.ParenthesizedExpression:
+    case ts.SyntaxKind.ComputedPropertyName:
     case ts.SyntaxKind.TemplateSpan:
     case ts.SyntaxKind.JsxExpression:
     case ts.SyntaxKind.JsxSpreadAttribute:
@@ -677,12 +741,69 @@ function valuePositionOf(node: ts.Node): ts.Identifier | undefined {
   }
 }
 
-/** The bare `return` (its line ended there) that `stmt` directly follows. */
-function bareReturnBefore(stmt: ts.Statement): ts.ReturnStatement | undefined {
+/**
+ * Whether `arrow`, whose first parameter may be a block's label, is one the
+ * user wrote. `(sum: { … })` parses as the parameters of an arrow function. Its
+ * `=>` is then missing, or it is a later one, taken after an error in what
+ * would be the parameter's type, or it leaves a conditional without its `:`
+ * (`c ? (sum: { … }) : (x) => x`).
+ */
+function isRealArrow(arrow: ts.ArrowFunction, sf: ts.SourceFile): boolean {
+  if (isMissing(arrow.equalsGreaterThanToken)) return false;
+  const { parent } = arrow;
+  if (ts.isConditionalExpression(parent) && parent.whenTrue === arrow) {
+    if (isMissing(parent.colonToken)) return false;
+  }
+  const { type } = arrow.parameters[0];
+  if (!type) return true;
+  const after = tokenAt(sf.text, type.end).start;
+  return !parseErrorsOf(sf).some((at) => at >= type.pos && at <= after);
+}
+
+/** Whether the parser made `token` up, for one that isn't there. */
+const isMissing = (token: ts.Node) => token.pos === token.end;
+
+/** The bare `return` (no `;`: its line ended there) that `stmt` directly follows. */
+function bareReturnBefore(stmt: ts.Statement, sf: ts.SourceFile): ts.ReturnStatement | undefined {
   const { parent } = stmt;
   if (!isStatementList(parent)) return undefined;
   const previous = parent.statements[parent.statements.indexOf(stmt) - 1];
-  return previous && ts.isReturnStatement(previous) && !previous.expression ? previous : undefined;
+  return previous && ts.isReturnStatement(previous) && previous.getText(sf) === "return"
+    ? previous
+    : undefined;
+}
+
+/** Whether `node` is inside brackets that its statement opened, where a line's end ends nothing. */
+function isInBrackets(node: ts.Node): boolean {
+  for (let n = node; n.parent && !ts.isBlock(n.parent); n = n.parent) {
+    const { parent } = n;
+    if (ts.isExpressionStatement(parent) || ts.isVariableStatement(parent)) return false;
+    if (ts.isReturnStatement(parent) || ts.isThrowStatement(parent)) return false;
+    if (ts.isExportAssignment(parent) || ts.isPropertyDeclaration(parent)) return false;
+    if (
+      ts.isParameter(parent) ||
+      ts.isParenthesizedExpression(parent) ||
+      ts.isArrayLiteralExpression(parent) ||
+      ts.isObjectLiteralExpression(parent) ||
+      ts.isComputedPropertyName(parent) ||
+      ts.isTemplateSpan(parent) ||
+      ts.isJsxExpression(parent) ||
+      ts.isJsxSpreadAttribute(parent) ||
+      ts.isStatement(parent) ||
+      ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== n) ||
+      (ts.isElementAccessExpression(parent) && parent.expression !== n)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether the line after `block` starts with something that could also go on with it. */
+function startsStatementAfter(text: string, block: LabeledBlock): boolean {
+  if (!block.endsStatement) return false;
+  const next = tokenAt(text, block.end);
+  return text.slice(block.end, next.start).includes("\n") && STARTS_STATEMENT.has(next.kind);
 }
 
 /** Where statements can be added next to one another (not a `case`: labels don't expand there). */
@@ -692,21 +813,32 @@ function isStatementList(
   return !!node && (ts.isBlock(node) || ts.isSourceFile(node) || ts.isModuleBlock(node));
 }
 
-/**
- * `text` with a block replaced by one name of the same length, so positions
- * hold. A `(`, `[`, template, `/` or `<` on the line after the block starts a
- * new statement: in code without semicolons it is more likely one than a call
- * or an index of the block's value.
- */
-function maskBlock(text: string, block: LabeledBlock): string {
+/** What stands for a block in the text while the rest is parsed: a name of its length. */
+function maskOf(block: LabeledBlock): string {
   const length = block.end - block.start;
-  const next = tokenAt(text, block.end);
-  const endsHere =
-    block.endsStatement &&
-    text.slice(block.end, next.start).includes("\n") &&
-    STARTS_STATEMENT.has(next.kind);
-  const name = endsHere ? "_".repeat(length - 1) + ";" : "_".repeat(length);
-  return text.slice(0, block.start) + name + text.slice(block.end);
+  return block.endsLine ? "_".repeat(length - 1) + ";" : "_".repeat(length);
+}
+
+function maskBlock(text: string, block: LabeledBlock): string {
+  return text.slice(0, block.start) + maskOf(block) + text.slice(block.end);
+}
+
+/**
+ * Whether `mask`, which stands for a label and its block, is a value, and the
+ * colon was the label's: without it, no conditional or `case` around it is
+ * short of one (`c ? () => sum : { a: 1 }`).
+ */
+function isValue(mask: ts.Identifier, sf: ts.SourceFile): boolean {
+  if (ts.isExpressionStatement(mask.parent)) return !!bareReturnBefore(mask.parent, sf);
+  if (valuePositionOf(mask, sf) !== mask) return false;
+  for (let n: ts.Node = mask; n.parent; n = n.parent) {
+    const { parent } = n;
+    if (ts.isConditionalExpression(parent) && isMissing(parent.colonToken)) return false;
+    if (ts.isCaseClause(parent) && parent.expression === n) {
+      return tokenAt(sf.text, n.end).kind === ts.SyntaxKind.ColonToken;
+    }
+  }
+  return true;
 }
 
 const STARTS_STATEMENT: ReadonlySet<ts.SyntaxKind> = new Set([
@@ -719,22 +851,17 @@ const STARTS_STATEMENT: ReadonlySet<ts.SyntaxKind> = new Set([
 ]);
 
 /**
- * Where each of `blocks` stands, read from `sf`: the parse of `text` with all
- * of them masked.
+ * Where each of `blocks` stands, read from `sf`: the parse with all of them
+ * masked.
  */
-function placeBlocks(
-  blocks: readonly LabeledBlock[],
-  sf: ts.SourceFile,
-  text: string
-): PlacedBlock[] {
-  return blocks.map((block) => ({ ...block, placement: placementOf(block, blocks, sf, text) }));
+function placeBlocks(blocks: readonly LabeledBlock[], sf: ts.SourceFile): PlacedBlock[] {
+  return blocks.map((block) => ({ ...block, placement: placementOf(block, blocks, sf) }));
 }
 
 function placementOf(
   block: LabeledBlock,
   blocks: readonly LabeledBlock[],
-  sf: ts.SourceFile,
-  text: string
+  sf: ts.SourceFile
 ): Placement {
   const node = nameAt(sf, block.start);
   const parent = node?.parent;
@@ -769,8 +896,8 @@ function placementOf(
         kind: "hoist",
         start,
         prefix:
-          text.slice(statement.getStart(sf), decls[0].getStart(sf)) +
-          text.slice(declStart, block.start),
+          sf.text.slice(statement.getStart(sf), decls[0].getStart(sf)) +
+          sf.text.slice(declStart, block.start),
         lead: index === 0 ? "" : "; ",
       };
     }
@@ -778,7 +905,8 @@ function placementOf(
   if (block.effects.yields) {
     return { kind: "unsupported", why: "it contains a `yield`, which only its generator can run" };
   }
-  if (block.effects.jumps) {
+  const { returns, breaks, continues, labels } = block.effects;
+  if (returns || breaks || continues || labels.length > 0) {
     return {
       kind: "unsupported",
       why: "it contains a `return`, `break` or `continue` that leaves the block",
@@ -800,7 +928,7 @@ function nameAt(sf: ts.SourceFile, position: number): ts.Identifier | undefined 
 /**
  * Add to `effects` what `body` does outside nested functions. The text is
  * parsed as a script, where `await` and `yield` are names. `inner` are the
- * blocks masked in it; what they do counts too.
+ * blocks masked in it; what they do counts too, where they do it.
  */
 function addEffects(
   body: ts.Statement,
@@ -808,8 +936,30 @@ function addEffects(
   inner: readonly LabeledBlock[],
   sf: ts.SourceFile
 ): void {
-  const visit = (node: ts.Node, breaks: boolean, continues: boolean, labels: string[]): void => {
-    if (ts.isFunctionLike(node) || ts.isClassLike(node) || isTypeNode(node)) return;
+  interface Targets {
+    break: boolean;
+    continue: boolean;
+    labels: readonly string[];
+  }
+  const jump = (kind: "break" | "continue", label: string | undefined, targets: Targets) => {
+    if (label !== undefined) {
+      if (!targets.labels.includes(label)) effects.labels.push(label);
+    } else if (!targets[kind]) {
+      effects[kind === "break" ? "breaks" : "continues"] = true;
+    }
+  };
+  const visit = (node: ts.Node, targets: Targets): void => {
+    if (isTypeNode(node)) return;
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) {
+      // Runs later, but for what is evaluated with the definition.
+      const now = ts.isClassLike(node)
+        ? [...(node.heritageClauses ?? []), ...node.members.map((member) => member.name)]
+        : [node.name];
+      for (const n of now) {
+        if (n && (ts.isHeritageClause(n) || ts.isComputedPropertyName(n))) visit(n, targets);
+      }
+      return;
+    }
     if (ts.isIdentifier(node)) {
       const { parent } = node;
       const isValue =
@@ -821,37 +971,48 @@ function addEffects(
       const start = node.getStart(sf);
       const masked = inner.find((block) => block.start === start);
       if (masked) {
-        effects.awaits ||= masked.effects.awaits;
-        effects.yields ||= masked.effects.yields;
-        effects.jumps ||= masked.effects.jumps;
-        if (masked.bareReturn !== undefined) effects.jumps = true;
+        const its = masked.effects;
+        effects.awaits ||= its.awaits;
+        effects.yields ||= its.yields;
+        effects.returns ||= its.returns || masked.bareReturn !== undefined;
+        if (its.breaks) jump("break", undefined, targets);
+        if (its.continues) jump("continue", undefined, targets);
+        for (const label of its.labels) jump("break", label, targets);
       }
-    } else if (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier)) {
+    } else if (
+      ts.isAwaitExpression(node) ||
+      (ts.isForOfStatement(node) && node.awaitModifier) ||
+      (ts.isVariableDeclarationList(node) &&
+        (node.flags & ts.NodeFlags.AwaitUsing) === ts.NodeFlags.AwaitUsing)
+    ) {
       effects.awaits = true;
     } else if (ts.isYieldExpression(node)) {
       effects.yields = true;
     } else if (ts.isReturnStatement(node)) {
-      effects.jumps = true;
+      effects.returns = true;
     } else if (ts.isBreakStatement(node)) {
-      if (node.label ? !labels.includes(node.label.text) : !breaks) effects.jumps = true;
+      jump("break", node.label?.text, targets);
     } else if (ts.isContinueStatement(node)) {
-      if (node.label ? !labels.includes(node.label.text) : !continues) effects.jumps = true;
+      jump("continue", node.label?.text, targets);
     }
     const loop = ts.isIterationStatement(node, /*lookInLabeledStatements*/ false);
-    const inBreaks = breaks || loop || ts.isSwitchStatement(node);
-    const inLabels = ts.isLabeledStatement(node) ? [...labels, node.label.text] : labels;
-    ts.forEachChild(node, (child) => visit(child, inBreaks, continues || loop, inLabels));
+    const inside: Targets = {
+      break: targets.break || loop || ts.isSwitchStatement(node),
+      continue: targets.continue || loop,
+      labels: ts.isLabeledStatement(node) ? [...targets.labels, node.label.text] : targets.labels,
+    };
+    ts.forEachChild(node, (child) => visit(child, inside));
   };
-  visit(body, false, false, []);
+  visit(body, { break: false, continue: false, labels: [] });
 }
 
-/** Whether the parser reported an error at `position`. */
-function hasParseErrorAt(sf: ts.SourceFile, position: number): boolean {
+/** Where the parser reported errors. */
+function parseErrorsOf(sf: ts.SourceFile): number[] {
   // Internal to TypeScript, and there from the parse on.
   const { parseDiagnostics } = sf as unknown as {
     parseDiagnostics?: readonly { start?: number }[];
   };
-  return parseDiagnostics?.some((d) => d.start === position) ?? false;
+  return parseDiagnostics?.flatMap((d) => (d.start === undefined ? [] : [d.start])) ?? [];
 }
 
 /**
@@ -878,6 +1039,8 @@ function tokenAt(text: string, position: number): { kind: ts.SyntaxKind; start: 
 function isTypeNode(node: ts.Node): boolean {
   // Skip TypeNode subtrees — comprehensions don't appear in types, and scanning
   // inside type positions can mislead downstream logic.
+  // `extends f(x)` counts as a type node, but holds an expression.
+  if (ts.isExpressionWithTypeArguments(node)) return false;
   return (
     ts.isTypeNode(node) ||
     node.kind === ts.SyntaxKind.TypeLiteral ||

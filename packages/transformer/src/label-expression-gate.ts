@@ -42,7 +42,8 @@ const TRIVIA = String.raw`(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
  * label under any name, so its imports decide (labelExpressionSyntaxOf).
  */
 const LABEL_ON_BLOCK = new RegExp(
-  String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*${TRIVIA}:${TRIVIA}\{`,
+  // From a name's start only: else a long run of letters is tried from each of them.
+  String.raw`(?<![\p{ID_Continue}$])[\p{ID_Start}$_][\p{ID_Continue}$]*${TRIVIA}:${TRIVIA}\{`,
   "u"
 );
 
