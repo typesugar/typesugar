@@ -76,10 +76,18 @@ const MARKERS = [
 it("plain tsc: every marker is std's typeclass, and summon returns it", () => {
   const r = plainTsc(`import { derive, summon, typeInfo, ${MARKERS.join(", ")} } from "typesugar";
 import type { TypeInfo, FieldInfo, MethodInfo, ParameterInfo } from "typesugar";
+import { defineConfig, type MacroContext, type MacroKind, type TypesugarConfig } from "typesugar";
+import type * as core from "@typesugar/core";
 import type * as std from "@typesugar/std";
 import type * as fp from "@typesugar/fp";
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 ${MARKERS.map((n) => `export const same${n}: Same<${n}<number>, std.${n}<number>> = true;`).join("\n")}
+export const sameCore: [
+  Same<MacroContext, core.MacroContext>,
+  Same<MacroKind, core.MacroKind>,
+  Same<ReturnType<typeof defineConfig>, TypesugarConfig>,
+] = [true, true, true];
+export const isKind: MacroKind = "expression";
 export const sameFpShow: Same<Show<number>, fp.Show<number>> = true;
 @derive(Eq, Clone)
 ${POINT}
