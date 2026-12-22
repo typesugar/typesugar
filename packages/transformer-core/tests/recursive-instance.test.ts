@@ -131,6 +131,26 @@ const cases: Record<string, Case> = {
     result: "ABCAF",
     growth: 10,
   },
+  "itself passed to another instance's method": {
+    source: `interface Fold<A> { fold(o: A | null, f: (t: A) => string): string }
+      interface Via<A> { via(o: A | null, S: Show<A>): string }
+      /** @impl Fold<Tree> */
+      const foldTree: Fold<Tree> = { fold: (o, f) => (o === null ? "." : f(o)) };
+      /** @impl Via<Tree> */
+      const viaTree: Via<Tree> = { via: (o, S) => (o === null ? "." : S.show(o)) };
+      /** @impl Show<Tree> */
+      const showMethod: Show<Tree> = {
+        show: (t) => t.v + foldTree.fold(t.l, showMethod.show) + foldTree.fold(t.r, showMethod.show),
+      };
+      /** @impl Show<Tree> */
+      const showWhole: Show<Tree> = {
+        show: (t) => t.v + viaTree.via(t.l, showWhole) + viaTree.via(t.r, showWhole),
+      };
+      const t: Tree = { v: 1, l: { v: 2, l: null, r: null }, r: { v: 3, l: { v: 4, l: null, r: null }, r: null } };
+      export const result = [showMethod.show(t), showWhole.show(t)];`,
+    result: ["12..34...", "12..34..."],
+    growth: 5,
+  },
   "an argument read before an effect in the method it is passed to": {
     source: `interface Get<A> { get(a: A): number }
       interface Pair<A> { pair(a: A): number[] }

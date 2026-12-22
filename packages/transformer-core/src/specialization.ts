@@ -3028,7 +3028,9 @@ function recursivelyInlineInstanceCalls(
   if (depth >= MAX_RECURSIVE_INLINE_DEPTH) return node;
 
   function visit(n: ts.Node): ts.Node {
-    const method = instanceMethodCalled(ctx, n, location);
+    const method = ts.isCallExpression(n)
+      ? instanceMethodNamed(ctx, n.expression, location)
+      : undefined;
     if (
       method &&
       !callsItself(ctx, method, location) &&
@@ -3049,29 +3051,23 @@ function recursivelyInlineInstanceCalls(
   return ts.visitNode(node, visit) as ts.Expression;
 }
 
-/** The known instance method `n` calls as `instance.method(...)`, if it is such a call. */
-function instanceMethodCalled(
+/** The known instance method `n` names as `instance.method`, if it does. */
+function instanceMethodNamed(
   ctx: MacroContextImpl,
   n: ts.Node,
   location: ts.Node | undefined
 ): DictMethod | undefined {
-  if (
-    !ts.isCallExpression(n) ||
-    !ts.isPropertyAccessExpression(n.expression) ||
-    !ts.isIdentifier(n.expression.expression)
-  ) {
-    return undefined;
-  }
-  return resolveDictForIdentifier(ctx, n.expression.expression, location, true)?.methods.get(
-    n.expression.name.text
-  );
+  if (!ts.isPropertyAccessExpression(n) || !ts.isIdentifier(n.expression)) return undefined;
+  return resolveDictForIdentifier(ctx, n.expression, location, true)?.methods.get(n.name.text);
 }
 
 /** {@link callsItself}'s answers, per file being transformed, by the method's source node. */
 const selfCallingMethods = new WeakMap<MacroContextImpl, Map<ts.Node, boolean>>();
 
 /**
- * Can `method` reach a call to itself through the instance methods it calls?
+ * Can `method` reach itself through the instance methods it names? Naming one
+ * is enough: passed as an argument (`fold(tail, showList.show)`, or the whole
+ * instance), it is a call once the callee's parameter is replaced by it.
  * Inlining one inside another body has no end, and when several instances call
  * each other (the types of a syntax tree) it multiplies at every step. Methods
  * are compared by source node: extracting an instance twice gives two objects.
@@ -3090,13 +3086,20 @@ function callsItself(
   if (cached !== undefined) return cached;
 
   const seen = new Set<ts.Node>();
-  const reaches = (n: ts.Node): boolean => {
-    const callee = instanceMethodCalled(ctx, n, location);
-    const next = callee && sourceOf(callee);
+  const leadsBack = (m: DictMethod): boolean => {
+    const next = sourceOf(m);
     if (next === source) return true;
-    if (next && !seen.has(next)) {
-      seen.add(next);
-      if (bodyReaches(callee)) return true;
+    if (!next || seen.has(next)) return false;
+    seen.add(next);
+    return bodyReaches(m);
+  };
+  const reaches = (n: ts.Node): boolean => {
+    const named = instanceMethodNamed(ctx, n, location);
+    if (named && leadsBack(named)) return true;
+    for (const arg of ts.isCallExpression(n) ? n.arguments : []) {
+      const passed =
+        ts.isIdentifier(arg) && resolveDictForIdentifier(ctx, arg, location, true)?.methods;
+      if (passed && [...passed.values()].some(leadsBack)) return true;
     }
     return ts.forEachChild(n, reaches) ?? false;
   };
