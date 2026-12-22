@@ -319,10 +319,11 @@ export function tryResolveTypeclassMethod(
  * The type a typeclass method-sugar call (`p.clone()`) will have after its
  * rewrite, for a call the checker typed as an error: when exactly one
  * activated typeclass declaring `method` has an instance (or a `@derive`
- * companion) for the receiver's type, and that method's declared return type
- * is the typeclass's own type parameter (`clone(a: A): A`), the result is the
- * receiver's type. Anything else (other return types, ambiguity, a static
- * companion receiver) is not inferred.
+ * companion) for the receiver, and that method's declared return type is the
+ * typeclass's own type parameter (`clone(a: A): A`), the result is the type the
+ * instance is for: the receiver's own, or for a class (`User.fromJson(json)`)
+ * its instance type, by the same {@link receiverViews} as the rewrite. Anything
+ * else (other return types, ambiguity) is not inferred.
  *
  * Quiet by design: it reports nothing, because the call it inspects is itself
  * rewritten (and diagnosed) on its own visit. Only original nodes reach the
@@ -355,34 +356,41 @@ export function inferMethodSugarCallType(
       : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
   if (activated.size === 0) return undefined;
 
+  const views = receiverViews(ctx, receiver, receiverType).filter(
+    (view) => !isBuiltinMethodReceiver(view.type)
+  );
   let found: TypeclassRef | undefined;
-  // A literal receiver is retried with its base type, as in
-  // tryResolveTypeclassMethod.
-  const widened = widenLiteralType(ctx.typeChecker, receiverType);
+  let result: ts.Type | undefined;
   for (const { typeclass } of getMethodCandidates(ctx.program, activated, methodName)) {
-    let has = false;
-    try {
-      const r = resolveInstance(ctx, typeclass, receiverType);
-      has = r?.kind === "resolved";
-      if (!has && widened !== receiverType) {
-        has = resolveInstance(ctx, typeclass, widened)?.kind === "resolved";
-      }
-    } catch {
-      // Quiet: the call's own rewrite reports a resolution failure.
-      has = false;
-    }
-    if (!has) has = typeDerivesTypeclass(ctx, receiverType, typeclass) !== undefined;
-    if (!has) continue;
+    const view = views.find((v) => hasInstance(ctx, v.type, typeclass));
+    if (!view) continue;
     if (found) return undefined; // ambiguous: reported by the call's own rewrite
     found = typeclass;
+    result = view.type;
   }
   if (!found) return undefined;
 
   const def = getOpMapForTypeclass(ctx.program, found)?.def;
   const method = def?.methods.find((m) => m.name === methodName);
   if (!def || !method || method.returnType !== def.typeParam) return undefined;
-  if (isBuiltinMethodReceiver(receiverType)) return undefined;
-  return receiverType;
+  return result;
+}
+
+/**
+ * Would {@link resolveMethodSugarInstance} find an instance of `typeclass` for
+ * `type`, or for the base type of a literal one? Reports nothing.
+ */
+function hasInstance(ctx: MacroContextImpl, type: ts.Type, typeclass: TypeclassRef): boolean {
+  for (const candidate of new Set([type, widenLiteralType(ctx.typeChecker, type)])) {
+    try {
+      if (resolveInstance(ctx, typeclass, candidate)?.kind === "resolved") return true;
+    } catch {
+      // Quiet: the call's own rewrite reports a resolution failure.
+    }
+  }
+  return (
+    !isTypeValue(ctx.typeChecker, type) && typeDerivesTypeclass(ctx, type, typeclass) !== undefined
+  );
 }
 
 /**

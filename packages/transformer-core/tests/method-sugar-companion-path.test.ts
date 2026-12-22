@@ -29,6 +29,14 @@ const ARRAY_EQ = `${EQ}type Ids = number[];
   };
   `;
 
+const READ = `import type { Debug, Json } from "@typesugar/std";
+  import "@typesugar/std/syntax/debug";
+  import "@typesugar/std/syntax/json";
+  `;
+const USER = `/** @derive(Debug, Json) */
+  export class User { constructor(public id: number) {} }
+  `;
+
 interface Case {
   files: Record<string, string>;
   /** Expected `result`; absent when the call must be reported instead. */
@@ -243,6 +251,81 @@ const cases: Record<string, Case> = {
         export const result = mk(1).equals(mk(1));`,
     },
     error: ["'Point'", "point.ts', which this file does not import"],
+  },
+  "a value read by a static call": {
+    files: {
+      "main.ts": `${READ}${USER}
+        const p = User.fromJson({ id: 1 });
+        export const result = p.debug();`,
+    },
+    result: "User { id: 1 }",
+  },
+  "a call on the result of a static call": {
+    files: {
+      "main.ts": `${READ}${USER}export const result = User.fromJson({ id: 1 }).debug();`,
+    },
+    result: "User { id: 1 }",
+  },
+  "a value read by a static call on an imported, renamed class": {
+    files: {
+      "user.ts": READ + USER,
+      "main.ts": `${READ}import { User as Account } from "./user";
+        const p = Account.fromJson({ id: 1 });
+        export const result = [p.debug(), Account.fromJson({ id: 2 }).debug()];`,
+    },
+    result: ["User { id: 1 }", "User { id: 2 }"],
+  },
+  "a value read by a static call on a class under a second name, or on this": {
+    files: {
+      "main.ts": `${READ}/** @derive(Debug, Json) */
+        class User {
+          constructor(public id: number) {}
+          static read(json: unknown) {
+            const p = this.fromJson(json);
+            return p.debug();
+          }
+        }
+        const U = User;
+        const p = U.fromJson({ id: 1 });
+        export const result = [p.debug(), User.read({ id: 2 })];`,
+    },
+    result: ["User { id: 1 }", "User { id: 2 }"],
+  },
+  "a value read by a static call on a generic class": {
+    files: {
+      "main.ts": `${READ}/** @derive(Debug, Json) */
+        class Box<T> { label?: T; constructor(public id: number) {} }
+        const p = Box.fromJson({ id: 1 });
+        export const result = [p.debug(), Box.fromJson({ id: 1 }).debug()].map((s) => s.includes("id: 1"));`,
+    },
+    result: [true, true],
+  },
+  "a value read by a static call on an interface's namespace": {
+    files: {
+      "main.ts": `${READ}/** @derive(Debug, Json) */
+        interface User { id: number }
+        namespace User { export const none = 0; }
+        const p = User.fromJson({ id: 1 });
+        export const result = [p.debug(), User.fromJson({ id: 2 }).debug()];`,
+    },
+    result: ["User { id: 1 }", "User { id: 2 }"],
+  },
+  "the result of a method for the class itself": {
+    files: {
+      "main.ts": `/** @typeclass */
+        interface Same<A> { same(a: A): A }
+        /** @typeclass */
+        interface Kind<A> { kindOf(a: A): string }
+        class User { static label = "class"; }
+        /** @impl Same<typeof User> */
+        const sameUser: Same<typeof User> = { same: (c) => c };
+        /** @impl Kind<typeof User> */
+        const kindUser: Kind<typeof User> = { kindOf: (c) => c.label };
+        const U = User;
+        const c = U.same();
+        export const result = c.kindOf();`,
+    },
+    result: "class",
   },
   "super as the receiver": {
     files: {
