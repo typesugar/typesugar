@@ -58,14 +58,16 @@ describe("a library file is parsed once per process", () => {
     expect(hostFor({ [file]: text }).getSourceFile(file, es2022)).toBe(a);
   });
 
-  it.each(["main.ts", "user.d.ts", "node_modules/pkg/index.d.ts"])(
-    "%s, which may use typesugar, is never shared",
-    (name) => {
-      const other = `${root}/${name}`;
-      const a = hostFor({ [other]: text }).getSourceFile(other, es2022);
-      expect(hostFor({ [other]: text }).getSourceFile(other, es2022)).not.toBe(a);
-    }
-  );
+  it.each([
+    "main.ts",
+    "user.d.ts",
+    "node_modules/pkg/index.d.ts",
+    "node_modules/@types/lib/node_modules/pkg/index.d.ts",
+  ])("%s, which may use typesugar, is never shared", (name) => {
+    const other = `${root}/${name}`;
+    const a = hostFor({ [other]: text }).getSourceFile(other, es2022);
+    expect(hostFor({ [other]: text }).getSourceFile(other, es2022)).not.toBe(a);
+  });
 
   it("options that change parsing or binding get their own SourceFile", () => {
     const files = { [file]: text };

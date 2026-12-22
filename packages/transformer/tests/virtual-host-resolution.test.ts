@@ -127,8 +127,11 @@ describe("imports resolve as TypeScript resolves them", () => {
   it.each([
     ["./user", "src/user.ts"],
     ["./user", "src/user/index.ts"],
+    ["@/user", "src/user.ts"],
+    ["src/user", "src/user.ts"],
   ])("a macro still reads a type from %s (%s), which only a bundler resolves", (name, file) => {
-    expect(namesOfUser(name, { [file]: right }, nodeNext)).toBe('["right"]');
+    const options = { ...nodeNext, baseUrl: root, paths: { "@/*": ["./src/*"] } };
+    expect(namesOfUser(name, { [file]: right }, options)).toBe('["right"]');
   });
 
   it.each(["styles.css", "logo.svg"])("importing ./%s is not a crash", (asset) => {

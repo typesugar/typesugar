@@ -106,10 +106,13 @@ export class SharedDeclarationFiles {
  * one program must not leave behind for the next.
  */
 const SHARED_FILES =
-  /[\\/]node_modules[\\/](?:typescript[\\/]lib|@types)[\\/].*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
+  /[\\/]node_modules[\\/](?:typescript[\\/]lib|@types)[\\/](?!.*[\\/]node_modules[\\/]).*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
 
-/** A program with the DOM library and `@types/node` holds about 5 million characters. */
-const sharedDeclarationFiles = new SharedDeclarationFiles(32_000_000);
+/**
+ * Room for two programs with the DOM library and `@types/node`, about 5 million
+ * characters each. A character costs up to 70 bytes of heap once checked.
+ */
+const sharedDeclarationFiles = new SharedDeclarationFiles(12_000_000);
 
 /**
  * The compiler options a SourceFile's parsing and binding depend on, as a
@@ -155,10 +158,11 @@ export function createSharedSourceFile(
 }
 
 /**
- * `ts.resolveModuleName`, except that a relative import it doesn't resolve is
- * looked up as a bundler would. Under node16 and nodenext `./user` is an error
- * in an ES module, but a bundler builds it, and a macro that reads a type
- * imported that way would otherwise see nothing and say nothing.
+ * `ts.resolveModuleName`, except that an import it doesn't resolve is looked up
+ * as a bundler would. Under node16 and nodenext `./user`, or an alias from
+ * `paths` without an extension, is an error in an ES module, but a bundler
+ * builds it, and a macro that reads a type imported that way would otherwise
+ * see nothing and say nothing.
  */
 function resolveModule(
   name: string,
@@ -171,7 +175,7 @@ function resolveModule(
   const resolve = (opts: ts.CompilerOptions) =>
     ts.resolveModuleName(name, containingFile, opts, host, undefined, redirectedReference, mode);
   const result = resolve(options);
-  if (result.resolvedModule || !/^\.\.?(?:\/|$)/.test(name)) return result;
+  if (result.resolvedModule) return result;
   const asBundler = resolve({
     ...options,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
