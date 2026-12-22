@@ -19,21 +19,17 @@
  * ```
  */
 
-import * as ts from "typescript";
+import type * as ts from "typescript";
 import {
   config,
   defineExpressionMacro,
   defineAttributeMacro,
   globalRegistry,
-  stripDecorator,
-  type MacroContext,
   type AttributeTarget,
 } from "@typesugar/core";
-import { evaluateConditionOrReport } from "./cfg.js";
+import { expandConditionalDeclaration, expandConditionalExpression } from "./cfg.js";
 
-// =============================================================================
-// config.when Expression Macro
-// =============================================================================
+const evaluate = (condition: string): boolean => config.evaluate(condition);
 
 export const configWhenMacro = defineExpressionMacro({
   name: "config.when",
@@ -42,63 +38,9 @@ export const configWhenMacro = defineExpressionMacro({
   exportName: "when", // config.when is the "when" property of config
   description: "Conditional compilation based on configuration",
 
-  expand(
-    ctx: MacroContext,
-    callExpr: ts.CallExpression,
-    args: readonly ts.Expression[]
-  ): ts.Expression {
-    if (args.length < 2 || args.length > 3) {
-      ctx.reportError(
-        callExpr,
-        "config.when expects 2-3 arguments: config.when(condition, thenValue, elseValue?)"
-      );
-      return callExpr;
-    }
-
-    const conditionArg = args[0];
-    const thenArg = args[1];
-    const elseArg = args[2];
-
-    // Extract condition string
-    let condition: string;
-    if (ts.isStringLiteral(conditionArg)) {
-      condition = conditionArg.text;
-    } else {
-      ctx.reportError(callExpr, "config.when: first argument must be a string literal");
-      return callExpr;
-    }
-
-    const isActive = evaluateConditionOrReport(ctx, callExpr, condition, (c) => config.evaluate(c));
-    if (isActive === undefined) return callExpr;
-
-    if (isActive) {
-      if (ts.isArrowFunction(thenArg) || ts.isFunctionExpression(thenArg)) {
-        return ctx.factory.createCallExpression(
-          ctx.factory.createParenthesizedExpression(thenArg),
-          undefined,
-          []
-        );
-      }
-      return thenArg;
-    } else {
-      if (elseArg) {
-        if (ts.isArrowFunction(elseArg) || ts.isFunctionExpression(elseArg)) {
-          return ctx.factory.createCallExpression(
-            ctx.factory.createParenthesizedExpression(elseArg),
-            undefined,
-            []
-          );
-        }
-        return elseArg;
-      }
-      return ctx.factory.createIdentifier("undefined");
-    }
-  },
+  expand: (ctx, callExpr, args) =>
+    expandConditionalExpression(ctx, callExpr, args, "config.when", evaluate),
 });
-
-// =============================================================================
-// @config.when Attribute Macro
-// =============================================================================
 
 export const configWhenAttrMacro = defineAttributeMacro({
   name: "config.when",
@@ -108,43 +50,10 @@ export const configWhenAttrMacro = defineAttributeMacro({
   description: "Conditionally include a declaration based on configuration",
   validTargets: ["class", "method", "property", "function"] as AttributeTarget[],
 
-  expand(
-    ctx: MacroContext,
-    decorator: ts.Decorator,
-    target: ts.Declaration,
-    args: readonly ts.Expression[]
-  ): ts.Node | ts.Node[] {
-    if (args.length !== 1) {
-      ctx.reportError(decorator, "@config.when expects one argument: @config.when(condition)");
-      return target;
-    }
-
-    const conditionArg = args[0];
-
-    let condition: string;
-    if (ts.isStringLiteral(conditionArg)) {
-      condition = conditionArg.text;
-    } else {
-      ctx.reportError(decorator, "@config.when: argument must be a string literal");
-      return target;
-    }
-
-    const isActive = evaluateConditionOrReport(ctx, decorator, condition, (c) =>
-      config.evaluate(c)
-    );
-    if (isActive === undefined) return target;
-
-    if (isActive) {
-      return stripDecorator(ctx, target, decorator);
-    } else {
-      return ctx.factory.createEmptyStatement();
-    }
+  expand(ctx, decorator, target: ts.Declaration, args) {
+    return expandConditionalDeclaration(ctx, decorator, target, args, "config.when", evaluate);
   },
 });
-
-// =============================================================================
-// Register Macros
-// =============================================================================
 
 globalRegistry.register(configWhenMacro);
 globalRegistry.register(configWhenAttrMacro);
