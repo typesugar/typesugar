@@ -246,10 +246,7 @@ function scheduleTransform() {
 function openInPlayground() {
   const code = inputEditor.value?.getValue() ?? props.code;
   const compressed = compressToEncodedURIComponent(code);
-  const params = new URLSearchParams({
-    code: compressed,
-    ts: "5.8",
-  });
+  const params = new URLSearchParams({ code: compressed });
   const url = `/playground#${params.toString()}`;
   window.open(url, "_blank");
 }

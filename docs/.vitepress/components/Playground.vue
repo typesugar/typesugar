@@ -37,7 +37,6 @@ interface ConsoleMessage {
 
 const STORAGE_KEYS = {
   code: "typesugar-playground-code",
-  tsVersion: "typesugar-playground-tsVersion",
   showConsole: "typesugar-playground-showConsole",
 };
 
@@ -55,11 +54,8 @@ const outputContainer = ref<HTMLElement | null>(null);
 const inputEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
 const outputEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
 const monaco = shallowRef<typeof Monaco | null>(null);
-const sandboxIframe = ref<HTMLIFrameElement | null>(null);
-const runtimeCode = ref<string>("");
 
 const fileType = ref<".ts">(".ts");
-const tsVersion = ref("5.8");
 const isLoading = ref(true);
 const isRunning = ref(false);
 const isTransforming = ref(false);
@@ -536,87 +532,6 @@ function scheduleTransform() {
   debounceTimer = setTimeout(doTransform, 300);
 }
 
-async function loadPlayground() {
-  try {
-    loadingProgress.value = 20;
-    loadingMessage.value = "Loading TypeScript...";
-    const ts = await import("typescript");
-    (window as Record<string, unknown>).ts = ts;
-
-    loadingProgress.value = 60;
-    loadingMessage.value = "Loading runtime libraries...";
-    const runtimeMod = await import("../../../packages/playground/dist/runtime.global.js?raw");
-    runtimeCode.value = runtimeMod.default;
-
-    loadingProgress.value = 80;
-    loadingMessage.value = "Ready";
-  } catch (e) {
-    console.error("Failed to load playground:", e);
-    transformError.value = `Failed to load playground: ${e}`;
-  }
-}
-
-function createSandboxHtml(code: string): string {
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>body { margin: 0; font-family: monospace; }</style>
-</head>
-<body>
-<script>
-// Console capture
-const originalConsole = { log: console.log, error: console.error, warn: console.warn, info: console.info };
-['log', 'error', 'warn', 'info'].forEach(method => {
-  console[method] = (...args) => {
-    originalConsole[method](...args);
-    parent.postMessage({ type: 'console', method, args: args.map(a => {
-      try { return typeof a === 'object' ? JSON.stringify(a) : String(a); }
-      catch { return String(a); }
-    })}, '*');
-  };
-});
-
-// Error capture
-window.onerror = (msg, url, line, col, err) => {
-  parent.postMessage({ type: 'console', method: 'error', args: [\`Error: \${msg} (line \${line})\`] }, '*');
-  return true;
-};
-
-window.onunhandledrejection = (e) => {
-  parent.postMessage({ type: 'console', method: 'error', args: [\`Unhandled rejection: \${e.reason}\`] }, '*');
-};
-
-// Browser shims for Node.js globals used by bundled dependencies
-if (typeof process === 'undefined') {
-  window.process = { env: {}, argv: [], platform: 'browser', version: '', stdout: {}, stderr: {} };
-}
-if (typeof global === 'undefined') {
-  window.global = window;
-}
-<\/script>
-${runtimeCode.value ? `<script>${runtimeCode.value}<\/script>` : ""}
-<script>
-// Execution timeout
-const __timeout = setTimeout(() => {
-  parent.postMessage({ type: 'console', method: 'error', args: ['Execution timeout (5s)'] }, '*');
-  parent.postMessage({ type: 'done' }, '*');
-}, 5000);
-
-try {
-  ${code}
-  clearTimeout(__timeout);
-  parent.postMessage({ type: 'done' }, '*');
-} catch (e) {
-  clearTimeout(__timeout);
-  parent.postMessage({ type: 'console', method: 'error', args: [e.message || String(e)] }, '*');
-  parent.postMessage({ type: 'done' }, '*');
-}
-<\/script>
-</body>
-</html>`;
-}
-
 async function runCode() {
   if (!lastResult.value || isRunning.value) return;
 
@@ -658,9 +573,8 @@ async function runCode() {
         });
       }
     } else if (response.status === 403) {
-      // Server-side execution is disabled on the public playground. The
-      // in-browser sandbox (createSandboxHtml) is not wired to a message
-      // listener, so there is no runner to fall back to.
+      // Server-side execution is disabled on the public playground, and there
+      // is no in-browser runner to fall back to.
       consoleMessages.value.push({
         type: "error",
         args: [
@@ -698,10 +612,7 @@ async function runCode() {
 function buildShareUrl(): string {
   const code = inputEditor.value?.getValue() ?? "";
   const compressed = compressToEncodedURIComponent(code);
-  const params = new URLSearchParams({
-    code: compressed,
-    ts: tsVersion.value,
-  });
+  const params = new URLSearchParams({ code: compressed });
   return `${window.location.origin}${window.location.pathname}#${params.toString()}`;
 }
 
@@ -759,7 +670,6 @@ function loadFromUrl(): boolean {
   try {
     const params = new URLSearchParams(hash);
     const compressedCode = params.get("code");
-    const ts = params.get("ts");
 
     if (compressedCode) {
       // Try lz-string decompression first
@@ -778,9 +688,6 @@ function loadFromUrl(): boolean {
         inputEditor.value?.setValue(code);
       }
     }
-    if (ts) {
-      tsVersion.value = ts;
-    }
     return true;
   } catch (e) {
     console.error("Failed to load from URL:", e);
@@ -796,7 +703,6 @@ function saveToStorage() {
   try {
     const code = inputEditor.value?.getValue() ?? "";
     localStorage.setItem(STORAGE_KEYS.code, code);
-    localStorage.setItem(STORAGE_KEYS.tsVersion, tsVersion.value);
     localStorage.setItem(STORAGE_KEYS.showConsole, String(showConsole.value));
   } catch (e) {
     console.warn("Failed to save to localStorage:", e);
@@ -808,14 +714,10 @@ function loadFromStorage(): boolean {
 
   try {
     const savedCode = localStorage.getItem(STORAGE_KEYS.code);
-    const savedTsVersion = localStorage.getItem(STORAGE_KEYS.tsVersion);
     const savedShowConsole = localStorage.getItem(STORAGE_KEYS.showConsole);
 
     if (savedCode && inputEditor.value) {
       inputEditor.value.setValue(savedCode);
-    }
-    if (savedTsVersion) {
-      tsVersion.value = savedTsVersion;
     }
     if (savedShowConsole !== null) {
       showConsole.value = savedShowConsole === "true";
@@ -887,8 +789,6 @@ async function initMonaco() {
 
     // Warm up the server compilation endpoint (non-blocking)
     warmUpServer();
-
-    await loadPlayground();
 
     const isDark = document.documentElement.classList.contains("dark");
     const theme = isDark ? "typesugar-dark" : "typesugar-light";
@@ -1009,10 +909,6 @@ function scheduleSave() {
 
 function handleDocumentClick(_event: MouseEvent) {}
 
-watch(tsVersion, () => {
-  saveToStorage();
-});
-
 watch(showConsole, () => {
   saveToStorage();
 });
@@ -1065,12 +961,6 @@ onUnmounted(() => {
           >
             <span aria-hidden="true">{{ sidebarCollapsed ? "☰" : "✕" }}</span>
           </button>
-
-          <select v-model="tsVersion" class="ts-version-select" aria-label="TypeScript version">
-            <option value="5.8">TypeScript 5.8</option>
-            <option value="5.7">TypeScript 5.7</option>
-            <option value="5.6">TypeScript 5.6</option>
-          </select>
         </div>
 
         <div class="toolbar-center">
@@ -1290,15 +1180,6 @@ onUnmounted(() => {
         <!-- /.editors-column -->
       </main>
 
-      <!-- Hidden sandbox iframe -->
-      <iframe
-        ref="sandboxIframe"
-        class="sandbox-iframe"
-        sandbox="allow-scripts"
-        title="Code execution sandbox"
-        aria-hidden="true"
-      />
-
       <!-- Loading overlay -->
       <div
         v-if="isLoading"
@@ -1426,20 +1307,6 @@ onUnmounted(() => {
   background: var(--vp-c-brand-soft);
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-brand-1);
-}
-
-.ts-version-select {
-  padding: 6px 12px;
-  border: 1px solid var(--vp-c-divider);
-  background: var(--vp-c-bg);
-  color: var(--vp-c-text-2);
-  border-radius: 4px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.ts-version-select:hover {
-  background: var(--vp-c-bg-mute);
 }
 
 .status {
@@ -1963,14 +1830,6 @@ button.error-item.warning {
   color: var(--vp-c-text-1);
 }
 
-.sandbox-iframe {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
-
 .loading-overlay {
   position: absolute;
   inset: 0;
@@ -2163,11 +2022,6 @@ button.error-item.warning {
 
   .toolbar {
     padding: 8px;
-  }
-
-  .ts-version-select {
-    padding: 4px 8px;
-    font-size: 12px;
   }
 
   .share-btn,
