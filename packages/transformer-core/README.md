@@ -132,7 +132,7 @@ The remaining exports (`MacroTransformer`, `checkExpandedProgram`, the specialis
 
 ## In a browser
 
-The packages this one depends on import Node's `path`, `fs`, `crypto` and `vm`, so a browser bundle has to alias those to shims. The playground does this: see [its build configuration](https://github.com/typesugar/typesugar/blob/main/packages/playground/tsup.config.ts) and [its shims](https://github.com/typesugar/typesugar/tree/main/packages/playground/src/browser-shims).
+This package and the ones it depends on import Node's `path`, `fs`, `crypto` and `vm`, so a browser bundle has to alias those to shims. The playground does this: see [its build configuration](https://github.com/typesugar/typesugar/blob/main/packages/playground/tsup.config.ts) and [its shims](https://github.com/typesugar/typesugar/tree/main/packages/playground/src/browser-shims).
 
 ## License
 
