@@ -409,7 +409,8 @@ export const bimap = <A, B, C, D>([a, b]: [A, B], f: (a: A) => C, g: (b: B) => D
 // ============================================================================
 
 /**
- * Lazy - a value that is computed only when needed
+ * Lazy - a value that is computed only when needed. Not stack-safe: forcing a
+ * chain of a few thousand unforced `map`s or `flatMap`s can overflow.
  */
 export class Lazy<A> {
   private _value: A | undefined;
@@ -473,7 +474,6 @@ export const lazy = <A>(thunk: () => A): Lazy<A> => Lazy.of(thunk);
 // Memoization
 // ============================================================================
 
-/**
 const objectIds = new WeakMap<object, number>();
 const symbolIds = new Map<symbol, number>();
 let nextId = 0;
@@ -487,6 +487,7 @@ function idIn<K>(
   return id;
 }
 
+/**
  * Cache key for `memoize`. Different values never share a key, except objects
  * that differ only in private or non-enumerable state changed in place.
  *
