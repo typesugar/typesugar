@@ -361,6 +361,7 @@ function init(modules: { typescript: typeof ts }) {
 
         pipeline = new TransformationPipeline(compilerOptions, fileNames, {
           config: projectDir ? typesugarConfig.capture() : undefined,
+          transformerConfig: { warnMissingGuard: true },
           // Opt-in (plugin config `"verbose": true` or TYPESUGAR_VERBOSE=1);
           // was hard-coded on, flooding the tsserver log (review #20).
           verbose:

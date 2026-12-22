@@ -1,6 +1,6 @@
 {
   "name": "typesugar",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Syntactic sugar for TypeScript with zero calories. Typeclasses, operator overloading, pattern matching and more through compile-time macros and zero-cost abstractions.",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -32,6 +32,14 @@
       "require": {
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
+      }
+    },
+    "./required": {
+      "import": {
+        "types": "./required.d.ts"
+      },
+      "require": {
+        "types": "./required.d.cts"
       }
     },
     "./core": {
@@ -155,7 +163,9 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "required.d.ts",
+    "required.d.cts"
   ],
   "sideEffects": [
     "./dist/register.js",

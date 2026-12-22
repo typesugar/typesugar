@@ -1,6 +1,7 @@
 //! pipe & compose
 //! Zero-cost function composition
 
+import "typesugar/required";
 import { pipe, compose } from "typesugar";
 
 // pipe() and compose() transform at compile time

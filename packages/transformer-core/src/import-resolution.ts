@@ -97,7 +97,7 @@ export function recordMacroImport(
  * names, and declaration names, but counts shorthand properties and
  * `export { x }` specifiers.
  */
-function collectValueReferences(statements: readonly ts.Statement[]): Set<string> {
+export function collectValueReferences(statements: readonly ts.Statement[]): Set<string> {
   const refs = new Set<string>();
   // Iterative (an explicit stack of node/parent pairs): a transformed
   // expression can be thousands of levels deep (a long generated chain).
@@ -191,7 +191,7 @@ function originalSourceFile(node: ts.Node): ts.SourceFile | undefined {
  * synthetic comments; the printer drops an original node's comments with the
  * node). Comment text is copied verbatim, not generated.
  */
-function commentPlaceholderFor(factory: ts.NodeFactory, stmt: ts.Statement): ts.Statement {
+export function commentPlaceholderFor(factory: ts.NodeFactory, stmt: ts.Statement): ts.Statement {
   const placeholder = factory.createNotEmittedStatement(factory.createEmptyStatement());
   const sf = stmt.getSourceFile();
   if (!sf || stmt.pos < 0) return placeholder;

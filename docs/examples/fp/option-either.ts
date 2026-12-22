@@ -1,6 +1,7 @@
 //! Option — Zero-Cost
 //! Some(x) is x, None is null. Dot-syntax compiles to null checks.
 
+import "typesugar/required";
 import { Some, None } from "@typesugar/fp";
 import type { Option } from "@typesugar/fp";
 

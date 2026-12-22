@@ -71,7 +71,12 @@ function makeProject(compilerOptions: Record<string, unknown>): string {
   dirs.push(dir);
   fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
   const files: Record<string, string> = {
-    "package.json": JSON.stringify({ name: "shapes", private: true, type: "module" }),
+    "package.json": JSON.stringify({
+      name: "shapes",
+      private: true,
+      type: "module",
+      typesugar: { requiredGuard: "off" },
+    }),
     "tsconfig.json": JSON.stringify({
       compilerOptions: {
         target: "ES2022",
@@ -153,7 +158,10 @@ describe("derived values, imported, called and re-exported by name", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-reexport-"));
       dirs.push(dir);
       fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-      fs.writeFileSync(path.join(dir, "package.json"), `{"type":"module"}`);
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        `{"type":"module","typesugar":{"requiredGuard":"off"}}`
+      );
       fs.writeFileSync(
         path.join(dir, "tsconfig.json"),
         JSON.stringify({

@@ -32,7 +32,10 @@ function build(files: Record<string, string>): { dir: string; out: string; statu
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-dead-import-"));
   dirs.push(dir);
   fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-  fs.writeFileSync(path.join(dir, "package.json"), `{"type":"module"}`);
+  fs.writeFileSync(
+    path.join(dir, "package.json"),
+    `{"type":"module","typesugar":{"requiredGuard":"off"}}`
+  );
   fs.writeFileSync(
     path.join(dir, "tsconfig.json"),
     JSON.stringify({

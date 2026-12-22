@@ -1,5 +1,13 @@
 # @typesugar/ts-plugin
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [9d33acf]
+- Updated dependencies [bb98960]
+  - @typesugar/transformer@0.4.0
+
 ## 0.2.0
 
 ### Minor Changes

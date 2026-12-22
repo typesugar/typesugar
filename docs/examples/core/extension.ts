@@ -4,6 +4,7 @@
 // Extensions activate when you import the function — no import, no method.
 // The transformer rewrites n.clamp(0, 100) → clamp(n, 0, 100).
 // No prototype mutation. Zero runtime cost.
+import "typesugar/required";
 import { clamp, isEven, isPrime, toHex, toRoman } from "@typesugar/std";
 import { capitalize, kebabCase, reverse, isPalindrome } from "@typesugar/std";
 

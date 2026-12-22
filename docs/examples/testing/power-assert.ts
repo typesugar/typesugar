@@ -1,6 +1,7 @@
 //! Power Assert
 //! Sub-expression capture turns "expected true, got false" into real diagnostics
 
+import "typesugar/required";
 import { assert } from "@typesugar/testing";
 import { staticAssert, comptime } from "typesugar";
 

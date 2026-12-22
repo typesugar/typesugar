@@ -91,7 +91,11 @@ time, after TypeScript has already type-checked the file. So a patched `tsc`:
   reports `TS1206: Decorators are not valid here`, and method sugar or `let:` labels
   are checked as written;
 - reports macro errors (they are added to the emit diagnostics, so `tsc` exits
-  non-zero on them);
+  non-zero on them), and prints the missing-guard warning
+  ([TS9705](../../errors/TS9705.md)) without failing;
+- with `declaration: true`, copies an `import "typesugar/required"` guard into the `.d.ts`
+  file, because the transformer runs only on the JavaScript. If you publish the package,
+  emit its declarations with `typesugar build`, which drops the import;
 - with `--noEmit`, never runs the transformer at all, so it is not a useful check.
 
 For type-checking, and as your CI gate, use the typesugar CLI: `typesugar check`

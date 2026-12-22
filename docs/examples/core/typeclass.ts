@@ -1,6 +1,7 @@
 //! @typeclass
 //! Typeclasses, instances, and generic functions
 
+import "typesugar/required";
 import { summon, implicit } from "typesugar";
 import type { Show } from "typesugar";
 

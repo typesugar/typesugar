@@ -13,6 +13,7 @@
  */
 
 import * as ts from "typescript";
+import { removeRequiredGuard } from "./required-guard.js";
 
 import {
   hasImplicitParams,
@@ -1270,6 +1271,10 @@ class MacroTransformer {
     let cleanedStatements = ts.isSourceFile(node)
       ? cleanupMacroImports(this.ctx.factory, this.macroImportSpecifiers, collapsed, this.verbose)
       : collapsed;
+    // `import "typesugar/required";` did its job: this file was transformed.
+    if (ts.isSourceFile(node)) {
+      cleanedStatements = removeRequiredGuard(this.ctx.factory, cleanedStatements);
+    }
     // Only in a file that changed anyway (a nested expansion counts): an
     // unchanged file must stay byte-identical, never reprinted.
     if (

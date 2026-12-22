@@ -790,6 +790,7 @@ function build(options: CliOptions): void {
   const transformerFactory = macroTransformerFactory(program, {
     verbose: options.verbose,
     onDiagnostic: (d) => macroDiagnostics.push(d),
+    warnMissingGuard: true,
   });
   profiler.end("cli.build.createTransformerFactory");
 
@@ -1469,6 +1470,7 @@ function watch(options: CliOptions): void {
       program,
       {
         verbose: options.verbose,
+        warnMissingGuard: true,
       },
       transformerState
     );
@@ -1769,6 +1771,7 @@ async function run(options: CliOptions): Promise<void> {
   }
   const pipeline = new TransformationPipeline(config.options, rootFiles, {
     verbose: options.verbose,
+    transformerConfig: { warnMissingGuard: true },
     ...(options.cache ? { diskCache: options.cache } : {}),
   });
 

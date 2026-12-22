@@ -1,6 +1,7 @@
 //! forward<S>() — Interceptors Without a Proxy
 //! A typed forwarding object for an interface, with around-advice inlined per method
 
+import "typesugar/required";
 import { forward } from "typesugar";
 
 interface Counter {
