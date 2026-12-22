@@ -176,6 +176,50 @@ const REJECTED: Record<string, [statement: string, message: RegExp]> = {
     "const f = (r: any) => ({ ...r }); export const v: Row[] = anys.map(f);",
     ANY,
   ],
+  "rows mapped from parsed JSON, with a number": [
+    "export const v: Row[] = JSON.parse('[]').map((r: any) => ({ ...r, id: -5 }));",
+    BESIDE,
+  ],
+  "rows mapped from parsed JSON as they are, then filtered": [
+    "export const v: Row[] = JSON.parse('[]').map((r: any) => ({ ...r })).filter(Boolean);",
+    ANY,
+  ],
+  "rows mapped from any with a number, then sorted": [
+    "export const v: Row[] = anys.map((r) => ({ ...r, id: -5 })).sort((a, b) => a.id - b.id);",
+    BESIDE,
+  ],
+  "rows flat-mapped from any, one of two ways wrong": [
+    "export const v: Row[] = anys.flatMap((r) => (r.x ? [{ ...r, id: pos }] : [{ ...r, id: -5 }]));",
+    BESIDE,
+  ],
+  "rows flat-mapped from any, by lists nobody looked at": [
+    "export const v: Row[] = anys.flatMap((r) => [...r.rows]);",
+    ANY,
+  ],
+  "rows made by Array.from, with a number": [
+    "export const v: Row[] = Array.from(anys, (r) => ({ ...r, id: -5 }));",
+    BESIDE,
+  ],
+  "filtered rows of parsed JSON": [
+    "export const v: Row[] = JSON.parse('[]').filter((r: any) => r.id > 0);",
+    ANY,
+  ],
+  "a number spread after any": [
+    "const over = { level: -5 }; export const v: Config = { ...any, ...over };",
+    BESIDE,
+  ],
+  "a number that may be there, spread after any and the refined property": [
+    "declare const over: { level?: number }; export const v: Config = { ...any, level: pos, ...over };",
+    BESIDE,
+  ],
+  "a cast of a number spread after any": [
+    "const over = { level: -5 }; export const v = { ...any, ...over } as Config;",
+    BESIDE,
+  ],
+  "a getter of a number beside any that is spread": [
+    "export const v: Config = { ...any, get level() { return -5; } };",
+    ANY,
+  ],
   "any spread over the refined property": ["export const v: Config = { level: pos, ...any };", ANY],
   "a number beside any that is spread": ["export const v: Config = { ...any, level: -5 };", BESIDE],
   "a new array filled with a number": [
@@ -285,6 +329,16 @@ export function f(x: number): Positive | undefined { return Positive.is(x) ? x :
     "export const f = (raw: any): Config => ({ ...raw, level: Positive.refine(raw.level) });",
   "rows with their refined property checked":
     "export const v: Row[] = anys.map((r) => ({ ...r, id: Positive.refine(r.id) })); export const w: Row[] = anys.map((r) => { const id = Positive.refine(r.id); return { ...r, id }; });",
+  "rows of parsed JSON with their refined property checked":
+    "export const v: Row[] = JSON.parse('[]').map((r: any) => ({ ...r, id: Positive.refine(r.id) })); export const f = async (r: Response): Promise<Row[]> => (await r.json()).map((r: any) => ({ ...r, id: Positive.refine(r.id) }));",
+  "checked rows, filtered and sorted":
+    "export const v: Row[] = anys.map((r) => ({ ...r, id: Positive.refine(r.id) })).filter((r) => r.name).sort((a, b) => a.id - b.id);",
+  "checked rows from flatMap and Array.from":
+    "export const v: Row[] = anys.flatMap((r) => (r.id > 0 ? [{ ...r, id: Positive.refine(r.id) }] : [])); export const w: Row[] = Array.from(anys, (r) => ({ ...r, id: Positive.refine(r.id) }));",
+  "rows made by a function that returns rows":
+    "const toRow = (r: any): Row => ({ ...r, id: Positive.refine(r.id) }); export const v: Row[] = any.map(toRow); export const w: Row[] = anys.map(toRow);",
+  "typed properties spread after any":
+    "export const v: Config = { ...any, ...holder }; export const w: Config = { ...any, level: pos, ...{ name: 'b' } };",
   "a property taken out of any, and tested":
     "export const f = (raw: any) => { const { level } = raw; if (Positive.is(level)) take(level); };",
   "a new array":

@@ -106,7 +106,7 @@ A condition in `requires:`, `ensures:`, `assert:` (Wave 3), `@invariant` and inl
     depends on it). For a method of a union, each member's declaration must be: the value can be any of them;
   - a built-in on a list resolved by declaration in the TypeScript lib files: `Math` except `random`,
     `Number.isFinite` and its siblings, `Array.isArray`/`from`, `Object.is`/`keys`/`values`/`entries`,
-    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), `structuredClone`, the methods of an iterator made in the condition, the non-mutating
+    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), `structuredClone`, the methods of an iterator made in the condition (not `flatMap`), the non-mutating
     `Array.prototype`, `String.prototype`, `Date.prototype`, `Map` and `Set` methods (`includes`, `every`,
     `toSorted`, `trim`, `getTime`, `has`, ...), and regular-expression `test` on a literal without the `g`
     or `y` flag, or on a `const` that holds one;

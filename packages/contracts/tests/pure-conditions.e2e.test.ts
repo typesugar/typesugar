@@ -129,6 +129,10 @@ const REJECTED: Record<string, [condition: string, message: RegExp]> = {
     /calls \(any as/,
   ],
   "an iterator helper's callback": ["xs.values().every(untagged)", /passes untagged/],
+  "an iterator's flatMap, which uses up what its function returns": [
+    "m.values().flatMap(() => (any as IteratorObject<number>)) !== null",
+    /calls m\.values\(\)\.flatMap/,
+  ],
   "structuredClone that takes a buffer": [
     "structuredClone(o, { transfer: any }).n > 0",
     /calls structuredClone/,

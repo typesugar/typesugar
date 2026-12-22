@@ -104,8 +104,9 @@ call included:
   - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
     dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
     its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, `structuredClone`, the methods of an
-    iterator made in the condition (`m.values().every(...)`), and `.test` on a regular expression without
-    the `g` or `y` flag, written in place or held in a `const`;
+    iterator made in the condition (`m.values().every(...)`, but not `flatMap`, whose function may return
+    another iterator), and `.test` on a regular expression without the `g` or `y` flag, written in place
+    or held in a `const`;
   - `old(...)` and `comptime(...)`.
 
 ```typescript
@@ -502,6 +503,9 @@ const rows: Row[] = raws.map((r) => ({ ...r, id: Positive.refine(r.id) })); // â
 const { level } = raw; // TypeScript narrows a variable of type any, but not raw.level
 if (Positive.is(level)) take(level); // âœ“
 ```
+
+`flatMap` and `Array.from` work like `map`, and `.filter(...)` or `.sort(...)` may follow. Give the variable its type:
+without `: Row[]`, `rows` is an `any[]`, and passing it on is an error.
 
 The report lists every use of `unsafeRefine`, every `Vec.from<T, N>(array)` (which takes the length on trust), and
 every refinement you define, whatever name the file uses for them.
