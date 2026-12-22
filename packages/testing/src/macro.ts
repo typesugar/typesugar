@@ -25,6 +25,7 @@ import {
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
+  writtenFormOf,
   type MacroContext,
   type DeriveTypeInfo,
   type DeriveFieldInfo,
@@ -229,7 +230,12 @@ function instrumentAssertion(
   // The original is preferred even when `n` has a position: a node rebuilt
   // around an expanded child (`xs.uniq()[0]`) keeps its position, but the child
   // has none. Every child of the original has one.
+  //
+  // An erased expression (`b.value`, which is `b` at run time) is drawn where
+  // the source has it.
   const sourceOf = (n: ts.Node): ts.Node | undefined => {
+    const written = ts.isPartiallyEmittedExpression(n) ? writtenFormOf(n) : undefined;
+    if (written) return sourceOf(written);
     const original = ts.getOriginalNode(n);
     if (!isSyntheticNode(original)) return original;
     return isSyntheticNode(n) ? undefined : n;
@@ -288,13 +294,19 @@ function instrumentAssertion(
     return offset(src);
   };
 
-  const inChain = (n: ts.Node): boolean => (n.flags & ts.NodeFlags.OptionalChain) !== 0;
+  // An erased read is the link it was written as.
+  const inChain = (n: ts.Expression): boolean => {
+    const written = ts.isPartiallyEmittedExpression(n) ? writtenFormOf(n) : undefined;
+    return ((written ?? n).flags & ts.NodeFlags.OptionalChain) !== 0;
+  };
 
   // Under `!`, only plain reads and calls are recorded. A literal, function or
   // `&&` there needs the contextual type or narrowing that recording removes.
   let nonNullDepth = 0;
   const isRead = (e: ts.Expression): boolean =>
-    ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)
+    ts.isParenthesizedExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isPartiallyEmittedExpression(e)
       ? isRead(e.expression)
       : ts.isIdentifier(e) ||
         ts.isPropertyAccessExpression(e) ||
@@ -332,7 +344,10 @@ function instrumentAssertion(
     }
 
     let rebuilt: ts.Expression = n;
-    if (ts.isBinaryExpression(n)) {
+    if (ts.isPartiallyEmittedExpression(n)) {
+      const chainLink = inChain(n) && inChain(n.expression);
+      rebuilt = factory.updatePartiallyEmittedExpression(n, visit(n.expression, !chainLink));
+    } else if (ts.isBinaryExpression(n)) {
       const left = isAssignmentOperator(n.operatorToken.kind) ? n.left : visit(n.left, true);
       const right = isShortCircuitOperator(n.operatorToken.kind)
         ? visitMaybeSkipped(n.right)

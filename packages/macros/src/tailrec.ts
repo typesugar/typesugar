@@ -67,7 +67,7 @@
  */
 
 import * as ts from "typescript";
-import { cloneNodeDeep, defineAttributeMacro, globalRegistry, TS9220 } from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry, TS9220 } from "@typesugar/core";
 import { MacroContext, AttributeTarget } from "@typesugar/core";
 
 /** Report a user-facing `@tailrec` failure as TS9220 ("@tailrec: {reason}"). */
@@ -270,6 +270,8 @@ class CannotRewrite extends Error {
 interface ParamSlot {
   /** Parameter name as written. */
   name: string;
+  /** The node that spells it. */
+  parameter: ts.Identifier;
   /** The loop-carried variable holding the next iteration's raw argument. */
   carried: ts.Identifier;
   /** Default-value initializer, if any. */
@@ -338,6 +340,7 @@ function transformTailRecursion(
     const name = param.name.text;
     slots.push({
       name,
+      parameter: param.name,
       carried: ctx.tryShortName(`_${name}`),
       initializer: param.initializer,
       isRest: !!param.dotDotDotToken,
@@ -702,12 +705,16 @@ function transformTailRecursion(
   // earlier parameters (and not later ones), outside the body block so a
   // default can't see the body's own declarations — matching parameter scope.
   const prologue = slots.map((slot) => {
+    // Still the parameter, for a later pass that asks what the name declares.
+    const name = ts.setOriginalNode(factory.createIdentifier(slot.name), slot.parameter);
     const carried = factory.createIdentifier(slot.carried.text);
     const init = slot.initializer
       ? factory.createConditionalExpression(
           factory.createStrictEquality(carried, factory.createVoidZero()),
           factory.createToken(ts.SyntaxKind.QuestionToken),
-          cloneNodeDeep(slot.initializer),
+          // The source's own node, not a copy: what is still to be expanded in
+          // it (`Box(0).value`) is found by asking the checker.
+          slot.initializer,
           factory.createToken(ts.SyntaxKind.ColonToken),
           factory.createIdentifier(slot.carried.text)
         )
@@ -715,7 +722,7 @@ function transformTailRecursion(
     return factory.createVariableStatement(
       undefined,
       factory.createVariableDeclarationList(
-        [factory.createVariableDeclaration(slot.name, undefined, undefined, init)],
+        [factory.createVariableDeclaration(name, undefined, undefined, init)],
         ts.NodeFlags.Let
       )
     );

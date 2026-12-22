@@ -87,3 +87,50 @@ describe("full processor lints the buffer, not the disk (tooling #5)", () => {
     expect(lines[3]).toBe(`export { a, b };`);
   });
 });
+
+// What is linted has `q.value = 5` as written, and the JavaScript `q = 5`.
+describe("full processor on writes through an erased accessor", () => {
+  const box = `import "typesugar";
+/** @opaque A */
+export interface Box<A> { value: A }
+export function Box<A>(a: A): Box<A> { return a as unknown as Box<A>; }
+`;
+  const lintErased = (body: string) => {
+    writeFileSync(join(dir, "box.ts"), box);
+    const linter = new Linter({ configType: "flat", cwd: dir });
+    const rules = { "prefer-const": "error", "no-self-assign": "error" };
+    return linter
+      .verify(
+        `import "typesugar";\nimport { Box } from "./box.js";\n${body}\n`,
+        [{ files: ["**/*.ts"], ...fullConfig, rules }] as Linter.Config[],
+        { filename: join(dir, "a.ts") }
+      )
+      .map((m) => `${m.line}:${m.column} ${m.ruleId ?? m.message}`);
+  };
+
+  it("reports nothing that is only so in the checked text", () => {
+    expect(
+      lintErased(`const holder = { b: Box(1) };
+const c = [Box(1)];
+const fixed = Object.freeze({ b: Box(2) });
+let q = Box(1);
+holder.b.value = 1;
+holder.b.value += 2;
+c[0].value = 3;
+fixed.b.value = 4;
+q.value = 5;
+export { q };`)
+    ).toEqual([]);
+  });
+
+  it("still reports what the user wrote", () => {
+    expect(
+      lintErased(`const holder = { b: Box(1) };
+let never = Box(1);
+let q = Box(1);
+q.value = 5;
+holder.b = holder.b;
+export { q, never };`)
+    ).toEqual(["4:5 prefer-const", "7:12 no-self-assign"]);
+  });
+});

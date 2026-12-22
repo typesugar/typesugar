@@ -559,6 +559,10 @@ export interface Option<A> {
 
 Within the defining module, the type is "transparent" — implementations can use `=== null` directly without fighting the type system.
 
+Constructors, constants and the `value` accessor are erased only where that is proven not to
+change the value. `Some(5)` is `5`, and a constructor that validates its argument is called:
+[the rule for each](./authoring-libraries.md#what-is-erased).
+
 ### Converting to and from the representation
 
 An `Option<number>` and a `number | null` are the same value at runtime, but not the same type:

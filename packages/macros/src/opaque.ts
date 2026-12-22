@@ -34,6 +34,8 @@ import {
   hasTypeRewriteProviders,
   isJSDocTagAtLineStart,
   isSyntheticNode,
+  readsRepresentation,
+  signatureProvesIdentity,
 } from "@typesugar/core";
 import {
   type TypeRewriteEntry,
@@ -137,8 +139,10 @@ function isConstantForType(
 }
 
 /**
- * Find exported constants (variable declarations) whose type references the
- * opaque type name. These are treated as constant constructors (e.g., `None`).
+ * The exported constants of the opaque type whose value is a literal
+ * (`None = null as any`): a reference to one can be replaced by it. Anything
+ * else (`Marathon = Km(42.195)`) is a value of its own, computed once, and its
+ * references stay.
  */
 function findConstantConstructors(
   exported: readonly ExportedValue[],
@@ -155,52 +159,51 @@ function findConstantConstructors(
 
     if (methodNames.has(name)) continue;
     if (!isConstructorLike(name)) continue;
+    if (!isConst || !decl.initializer) continue;
     if (!isConstantForType(checker, decl, typeSymbol)) continue;
 
-    if (isConst && decl.initializer) {
-      const initText = decl.initializer.getText();
-      if (initText === "null" || initText.includes("as unknown as")) {
-        constructors.set(name, {
-          kind: "constant",
-          value: extractConstantValue(decl.initializer),
-        });
-      } else {
-        constructors.set(name, { kind: "constant", value: initText });
-      }
-    }
+    const value = literalValue(decl.initializer, checker);
+    if (value !== undefined) constructors.set(name, { kind: "constant", value });
   }
 
   return constructors;
 }
 
-/**
- * Extract the constant value from an initializer, stripping type assertions.
- */
-function extractConstantValue(expr: ts.Expression): string {
-  if (ts.isAsExpression(expr)) {
-    return extractConstantValue(expr.expression);
+/** The value of a literal, its type assertions aside, as `ConstructorRewrite.value` has it. */
+function literalValue(e: ts.Expression, checker: ts.TypeChecker): string | undefined {
+  e = withoutCasts(e);
+  switch (e.kind) {
+    case ts.SyntaxKind.NullKeyword:
+      return "null";
+    case ts.SyntaxKind.TrueKeyword:
+      return "true";
+    case ts.SyntaxKind.FalseKeyword:
+      return "false";
   }
-  if (ts.isParenthesizedExpression(expr)) {
-    return extractConstantValue(expr.expression);
+  if (ts.isIdentifier(e)) {
+    const symbol = checker.getSymbolAtLocation(e);
+    return symbol && checker.isUndefinedSymbol(symbol) ? "undefined" : undefined;
   }
-  if (expr.kind === ts.SyntaxKind.NullKeyword) {
-    return "null";
-  }
-  if (ts.isIdentifier(expr) && expr.text === "undefined") {
-    return "undefined";
-  }
-  return expr.getText();
+  if (ts.isStringLiteralLike(e)) return JSON.stringify(e.text);
+  const signed = ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken;
+  const number = signed ? withoutCasts((e as ts.PrefixUnaryExpression).operand) : e;
+  if (!ts.isNumericLiteral(number)) return undefined;
+  const value = Number(number.text);
+  return Number.isFinite(value) ? `${signed ? "-" : ""}${value}` : undefined;
 }
 
 /**
  * Find exported function declarations that return the opaque type and are
- * PascalCase — treated as identity constructors (e.g., `Some`).
+ * PascalCase, and do nothing but return their argument: the identity
+ * constructors (e.g., `Some`).
  */
 function findFunctionConstructors(
   exported: readonly ExportedValue[],
   checker: ts.TypeChecker,
   typeSymbol: ts.Symbol,
-  methodNames: Set<string>
+  methodNames: Set<string>,
+  opaque: ts.InterfaceDeclaration,
+  underlyingTypeText: string
 ): Map<string, ConstructorRewrite> {
   const constructors = new Map<string, ConstructorRewrite>();
 
@@ -212,7 +215,10 @@ function findFunctionConstructors(
     const sig = checker.getSignatureFromDeclaration(declaration);
     if (!sig) continue;
 
-    if (typeIsOpaqueType(checker.getReturnTypeOfSignature(sig), typeSymbol)) {
+    if (
+      typeIsOpaqueType(checker.getReturnTypeOfSignature(sig), typeSymbol) &&
+      returnsItsParameter(declaration, checker, opaque, underlyingTypeText)
+    ) {
       constructors.set(name, { kind: "identity" });
     }
   }
@@ -221,21 +227,75 @@ function findFunctionConstructors(
 }
 
 /**
- * Collect property signatures from an interface that should become accessors.
- *
- * A property named "value" on an opaque type is treated as an identity accessor
- * (the value IS the underlying representation). Other properties are noted but
- * not given automatic rewrite rules (they'd need explicit annotation).
+ * Does the function do nothing but return its parameter, casts aside? A call
+ * can be replaced by its argument only then: one that validates (`if (n < 0)
+ * throw …`), converts (`parseFloat(s) as unknown as Meters`) or has a default
+ * has work to do. With no body to read, its signature has to prove it.
  */
-function collectInterfaceAccessors(iface: ts.InterfaceDeclaration): Map<string, AccessorRewrite> {
+function returnsItsParameter(
+  fn: ts.FunctionDeclaration,
+  checker: ts.TypeChecker,
+  opaque: ts.InterfaceDeclaration,
+  underlyingTypeText: string
+): boolean {
+  const symbol = fn.name && checker.getSymbolAtLocation(fn.name);
+  const declarations = (symbol?.declarations ?? [fn]).filter(ts.isFunctionDeclaration);
+  // Of overloads, the one with the body.
+  const implementation = declarations.find((d) => d.body);
+  if (!implementation?.body) {
+    return signatureProvesIdentity(declarations, opaque, underlyingTypeText, checker);
+  }
+  const [parameter, ...others] = implementation.parameters;
+  const [statement, ...more] = implementation.body.statements;
+  if (!parameter || others.length > 0 || !statement || more.length > 0) return false;
+  if (!ts.isIdentifier(parameter.name) || parameter.dotDotDotToken || parameter.initializer) {
+    return false;
+  }
+  if (implementation.asteriskToken || !ts.isReturnStatement(statement) || !statement.expression) {
+    return false;
+  }
+  const value = withoutCasts(statement.expression);
+  return (
+    ts.isIdentifier(value) &&
+    checker.getSymbolAtLocation(value) === checker.getSymbolAtLocation(parameter.name)
+  );
+}
+
+/** `e` without the parentheses and type assertions around it. */
+function withoutCasts(e: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAssertionExpression(e) ||
+    ts.isSatisfiesExpression(e) ||
+    ts.isNonNullExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
+/**
+ * The accessors an `@opaque` interface declares: a property named `value`,
+ * declared with the type of the representation, is the identity accessor
+ * (`m.value` erases to `m`). One of another type (`value: number` on `{ value:
+ * number; unit: string }`) is a member of the representation, or an error.
+ * Other properties get no rewrite. Shared by the source provider and the
+ * published-`.d.ts` provider, which reads the same interface.
+ */
+export function collectInterfaceAccessors(
+  iface: ts.InterfaceDeclaration,
+  underlyingTypeText: string,
+  checker: ts.TypeChecker
+): Map<string, AccessorRewrite> {
   const accessors = new Map<string, AccessorRewrite>();
   for (const member of iface.members) {
-    if (ts.isPropertySignature(member) && member.name && ts.isIdentifier(member.name)) {
-      const name = member.name.text;
-      // "value" is the conventional identity accessor for opaque types
-      if (name === "value") {
-        accessors.set(name, { kind: "identity" });
-      }
+    if (
+      ts.isPropertySignature(member) &&
+      ts.isIdentifier(member.name) &&
+      member.name.text === "value" &&
+      readsRepresentation(member, iface, underlyingTypeText, checker)
+    ) {
+      accessors.set("value", { kind: "identity" });
     }
   }
   return accessors;
@@ -348,7 +408,14 @@ export function deriveOpaqueInterfaceRewrite(
   }
 
   // 5. Find constructors (PascalCase functions/constants that return the type)
-  const fnConstructors = findFunctionConstructors(exported, checker, typeSymbol, methodNameSet);
+  const fnConstructors = findFunctionConstructors(
+    exported,
+    checker,
+    typeSymbol,
+    methodNameSet,
+    target,
+    underlyingTypeText
+  );
   const constConstructors = findConstantConstructors(exported, checker, typeSymbol, methodNameSet);
   const constructors = new Map<string, ConstructorRewrite>([
     ...fnConstructors,
@@ -356,7 +423,7 @@ export function deriveOpaqueInterfaceRewrite(
   ]);
 
   // 6. Collect accessor rewrites from property signatures
-  const accessors = collectInterfaceAccessors(target);
+  const accessors = collectInterfaceAccessors(target, underlyingTypeText, checker);
 
   return {
     typeName,

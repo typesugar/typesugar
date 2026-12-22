@@ -31,14 +31,20 @@ import {
   getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
+  onlyValueOf,
   registerTypeRewriteProvider,
   scanImportsForScope,
+  signatureProvesIdentity,
   type ConstructorRewrite,
   type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type TypeRewriteProvider,
 } from "@typesugar/core";
-import { deriveAdtTypeRewrite, deriveOpaqueInterfaceRewrite } from "@typesugar/macros";
+import {
+  collectInterfaceAccessors,
+  deriveAdtTypeRewrite,
+  deriveOpaqueInterfaceRewrite,
+} from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
 import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
 
@@ -154,8 +160,9 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
 /**
  * The entry for an `@opaque` type in a `.d.ts`: methods are the exported
  * functions whose first parameter is the type, constructors the PascalCase
- * functions returning it, constants the PascalCase constants of type
- * `T<never>` (`None: Option<never>`). "Is the type" is symbol identity.
+ * functions whose signature proves they return their argument as it is, and
+ * constants the PascalCase ones whose type allows one value (`None:
+ * Option<never>`). "Is the type" is symbol identity.
  */
 function deriveDtsOpaqueRewrite(
   declaration: TypeRewriteDeclaration,
@@ -199,20 +206,34 @@ function deriveDtsOpaqueRewrite(
     if (fn) {
       if (isOpaque(fn.parameters[0]?.type)) {
         methods.set(name, name);
-      } else if (isPascalCase(name) && isOpaque(fn.type) && fn.parameters.length > 0) {
+      } else if (
+        isPascalCase(name) &&
+        // No body to read: erased only when the signature proves the argument
+        // is returned as it is. Otherwise the call stays, which is always right.
+        signatureProvesIdentity(
+          declarations.filter(ts.isFunctionDeclaration),
+          declaration,
+          underlying,
+          checker
+        )
+      ) {
         constructors.set(name, { kind: "identity" });
       }
       continue;
     }
     const variable = declarations.find(ts.isVariableDeclaration);
     if (variable && isPascalCase(name)) {
-      if (!variable.type || !isOpaque(variable.type) || !isPayloadFree(variable.type)) continue;
-      constructors.set(name, {
-        kind: "constant",
-        value: inferConstantValue(underlying) ?? "null",
-      });
+      // Its value isn't in the .d.ts: erased only when its type allows one
+      // (`None: Option<never>`). `Marathon: Km` stays a reference.
+      const value = variable.type && onlyValueOf(variable.type, declaration, underlying, checker);
+      if (value !== undefined) constructors.set(name, { kind: "constant", value });
     }
   }
+
+  // `value`, where it reads the representation (`m.value` → `m`), as in the source.
+  const accessors = ts.isInterfaceDeclaration(declaration)
+    ? collectInterfaceAccessors(declaration, underlying, checker)
+    : new Map();
 
   return {
     typeName: declaration.name.text,
@@ -221,6 +242,7 @@ function deriveDtsOpaqueRewrite(
     declarationFile: dtsFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,
+    accessors: accessors.size > 0 ? accessors : undefined,
     // Consumers rewrite; the library's own compiled code is not ours to touch.
     transparent: false,
   };
@@ -232,30 +254,11 @@ function typeIsOpaqueType(type: ts.Type, typeSymbol: ts.Symbol): boolean {
   return type.isUnion() && type.types.some((t) => typeIsOpaqueType(t, typeSymbol));
 }
 
-/**
- * A genuine nullary/zero-cost constructor (`None: Option<never>`) carries no
- * payload: its type arguments are all `never` (or it has none). A constant
- * that names a real payload type (`Do: Option<{}>`) is a regular value and
- * must NOT be erased to `null`.
- */
-function isPayloadFree(typeNode: ts.TypeNode): boolean {
-  if (!ts.isTypeReferenceNode(typeNode)) return false;
-  const args = typeNode.typeArguments;
-  return !args || args.every((arg) => arg.kind === ts.SyntaxKind.NeverKeyword);
-}
-
 function isPascalCase(name: string): boolean {
   if (name.length === 0) return false;
   if (name[0] !== name[0].toUpperCase() || name[0] === name[0].toLowerCase()) return false;
   // Reject ALL_CAPS_SNAKE_CASE
   return !/^[A-Z][A-Z0-9_]*$/.test(name);
-}
-
-/** What a nullary constructor erases to: `null` for `T | null`, `undefined` for `T | undefined`. */
-function inferConstantValue(underlying: string): string | undefined {
-  if (underlying.includes("| null")) return "null";
-  if (underlying.includes("| undefined")) return "undefined";
-  return undefined;
 }
 
 /** The `@opaque` tag's value from a node's leading JSDoc (a `.d.ts` keeps it as a comment). */

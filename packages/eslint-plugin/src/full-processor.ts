@@ -30,6 +30,7 @@ import * as ts from "typescript";
 import { createPipeline, type TransformationPipeline } from "@typesugar/transformer/pipeline";
 import { assertSupportedTypeScript } from "@typesugar/transformer";
 import {
+  LineIndex,
   isTypesugarUnusedImportError,
   mapMessages,
   stripBom,
@@ -78,7 +79,76 @@ function getPipeline(): TransformationPipeline | null {
 
 // Removed by postprocess, so a long-lived ESLint process doesn't retain
 // every file it has linted.
-const fileStates = new Map<string, MappingState>();
+const fileStates = new Map<string, MappingState & { readonly erased: string }>();
+
+/**
+ * Says of the checked text what isn't so of the JavaScript, `state.erased`:
+ *
+ * - `prefer-const` for a variable that only `q.value = 5` assigns, which is
+ *   `q = 5` there;
+ * - `no-self-assign` for the `(c = c).value = 5` in which TypeScript reports a
+ *   `c` that can't be assigned. The user didn't write that assignment.
+ */
+function isAboutCheckedTextOnly(
+  message: Linter.LintMessage,
+  state: MappingState & { readonly erased: string }
+): boolean {
+  if (message.ruleId !== "prefer-const" && message.ruleId !== "no-self-assign") return false;
+  const { transformedSource: checked, erased, originalSource: source } = state;
+  if (checked === erased) return false;
+  const at = new LineIndex(checked).toOffset(message.line, message.column);
+  if (message.ruleId === "prefer-const") {
+    const name = /^[\w$\p{ID_Continue}]+/u.exec(checked.slice(at))?.[0];
+    return name !== undefined && writesOf(name, erased) > writesOf(name, checked);
+  }
+  const original = state.toOriginal(at);
+  const isAssigned = (text: string, offset: number): boolean =>
+    /=\s*$/.test(text.slice(Math.max(0, offset - 200), offset));
+  return isAssigned(checked, at) && original !== null && !isAssigned(source, original);
+}
+
+/** How often the code assigns the variable `name`: `q = 1`, `q++`, `[q] = xs`. */
+function writesOf(name: string, code: string): number {
+  const file = ts.createSourceFile("lint.tsx", code, ts.ScriptTarget.Latest, true);
+  let count = 0;
+  const stack: ts.Node[] = [file];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (ts.isIdentifier(n) && n.text === name && isAssigned(n)) count++;
+    ts.forEachChild(n, (c) => void stack.push(c));
+  }
+  return count;
+}
+
+function isAssigned(e: ts.Expression): boolean {
+  let child: ts.Node = e;
+  for (let p = e.parent; p; child = p, p = p.parent) {
+    if (ts.isBinaryExpression(p)) {
+      const op = p.operatorToken.kind;
+      const assigns = op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment;
+      return assigns && p.left === child;
+    }
+    if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) {
+      return (
+        p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken
+      );
+    }
+    if (ts.isForInStatement(p) || ts.isForOfStatement(p)) return p.initializer === child;
+    if (ts.isPropertyAssignment(p) && p.initializer !== child) return false;
+    const continues =
+      ts.isPropertyAssignment(p) ||
+      ts.isShorthandPropertyAssignment(p) ||
+      ts.isParenthesizedExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isArrayLiteralExpression(p) ||
+      ts.isObjectLiteralExpression(p) ||
+      ts.isSpreadElement(p) ||
+      ts.isSpreadAssignment(p);
+    if (!continues) return false;
+  }
+  return false;
+}
 
 /**
  * Create the full processor that uses the actual typesugar transformer
@@ -128,13 +198,17 @@ export function createFullProcessor(): Linter.Processor {
             return [text];
           }
 
+          // The text that is type-checked: calls and member reads the
+          // JavaScript doesn't have are there as written.
+          const { code, mapper } = result.checked ?? result;
           fileStates.set(filename, {
             originalSource: source,
-            transformedSource: result.code,
-            toOriginal: (offset) => result.mapper.toOriginal(offset),
+            transformedSource: code,
+            toOriginal: (offset) => mapper.toOriginal(offset),
+            erased: result.code,
           });
 
-          return [result.code];
+          return [code];
         } catch (e) {
           console.warn(`[typesugar-eslint] Transform failed for ${filename}:`, e);
         }
@@ -151,7 +225,8 @@ export function createFullProcessor(): Linter.Processor {
         return messages.flat();
       }
 
-      return mapMessages(messages.flat(), state).filter(
+      const own = messages.flat().filter((message) => !isAboutCheckedTextOnly(message, state));
+      return mapMessages(own, state).filter(
         (message) => !isTypesugarUnusedImportError(message, state.originalSource)
       );
     },

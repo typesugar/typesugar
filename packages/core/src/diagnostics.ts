@@ -1154,6 +1154,45 @@ exhaustiveness-checked; a missing handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
 };
 
+export const TS9228: DiagnosticDescriptor = {
+  code: 9228,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
+  explanation: `A value of an @opaque type is its underlying value at run time: the members
+its interface declares don't exist on it. typesugar rewrites each use of one
+(b.value becomes b, o.map(f) becomes a call of the companion function). The
+same goes for the methods of an @adt type's variants. This use was left in
+the generated code, where it reads undefined or throws.
+
+Reported when the expanded code is checked (typesugar check --check=expanded,
+and the checks that use it).
+
+The uses typesugar doesn't rewrite:
+1. Inside the module that declares the type. Convert there instead:
+     export const double = (b: Box<number>) => Box((b as unknown as number) * 2);
+2. Destructuring, a key in brackets, or a method that isn't called:
+   const { value } = b, b["value"], xs.map(m.plus). Write b.value, or
+   xs.map((x) => m.plus(x)).
+3. A member with no companion function exported from the declaring module.
+   Export one: export function plus(a: Meters, b: Meters): Meters { ... }
+4. A value whose type is a union or intersection of an @opaque type and another
+   type, or a mapped view of one (Readonly<Box<number>>), and a method on a
+   type parameter (<T extends Meters>(x: T) => x.plus(x)). Narrow it, or use
+   the type itself.
+5. A method call after a ?. (o?.total.plus(m)). Test the value first:
+     o && o.total.plus(m)
+6. A name a macro binds (match, let:), or what match(...) returns: the type is
+   known only once the macro has run. Give it one, then read it:
+     const b: Box<number> = match(job)...; b.value
+7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
+   delete b.value.
+8. A property that isn't declared with the type in the tag: value: number on
+   @opaque string. Declare a method with a companion function instead.`,
+  seeAlso: "https://typesugar.org/errors/TS9228",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -1648,6 +1687,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9224, TS9224],
   [9225, TS9225],
   [9226, TS9226],
+  [9228, TS9228],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

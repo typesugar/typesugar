@@ -33,9 +33,10 @@ export function typeToPortableTypeNode(
   checker: ts.TypeChecker,
   file: ts.SourceFile,
   type: ts.Type,
-  enclosing: ts.Node
+  enclosing: ts.Node,
+  extraFlags: ts.NodeBuilderFlags = ts.NodeBuilderFlags.None
 ): ts.TypeNode | undefined {
-  const node = checker.typeToTypeNode(type, enclosing, PORTABLE_NODE_BUILDER_FLAGS);
+  const node = checker.typeToTypeNode(type, enclosing, PORTABLE_NODE_BUILDER_FLAGS | extraFlags);
   return node ? portableTypeNode(program, checker, file, node) : undefined;
 }
 
