@@ -46,6 +46,7 @@
 import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
 import { predicateImpurity } from "../parser/purity.js";
+import { parsePredicate } from "./expr.js";
 import type { Decidability, ProofStrategy, TypeFact } from "./type-facts.js";
 import {
   STANDARD_GLOBALS,
@@ -405,6 +406,9 @@ function parsePredicateTemplate(
   }
   const impurity = predicateImpurity(expression);
   if (impurity) {
+    // One the prover cannot read (`Url`'s calls `new URL($)`) never proves
+    // anything, so there is nothing to tell its author.
+    if (!parsePredicate(rewritten)) return {};
     return {
       problem: `@refinement must be pure, but this one ${impurity}, so it gives no facts: ${text}`,
     };

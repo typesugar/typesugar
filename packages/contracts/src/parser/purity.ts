@@ -21,7 +21,13 @@
  */
 
 import * as ts from "typescript";
-import { declaredExportOf, hasJsDocTag, isSyntheticNode, type MacroContext } from "@typesugar/core";
+import {
+  assignmentTargets,
+  declaredExportOf,
+  hasJsDocTag,
+  isSyntheticNode,
+  type MacroContext,
+} from "@typesugar/core";
 import type { ContractBlockDiagnostic } from "./predicate.js";
 
 const READERS = {
@@ -165,19 +171,8 @@ function impuritiesIn(root: ts.Node, resolver: Resolver): Impurity[] {
 
   const visit = (node: ts.Node): void => {
     if (ts.isTypeNode(node)) return;
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
-    ) {
-      error(node, `assigns to ${text(node.left)}`);
-    } else if (
-      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-      (node.operator === ts.SyntaxKind.PlusPlusToken ||
-        node.operator === ts.SyntaxKind.MinusMinusToken)
-    ) {
-      error(node, `assigns to ${text(node.operand)}`);
-    } else if (ts.isDeleteExpression(node)) {
+    for (const target of assignmentTargets(node)) error(node, `assigns to ${text(target)}`);
+    if (ts.isDeleteExpression(node)) {
       error(node, `deletes ${text(node.expression)}`);
     } else if (ts.isNewExpression(node)) {
       error(node, `runs a constructor (${text(node)})`);
@@ -198,11 +193,6 @@ function impuritiesIn(root: ts.Node, resolver: Resolver): Impurity[] {
       !resolver.reiterable(node.expression)
     ) {
       error(node, `iterates ${text(node.expression)}, which may use it up`);
-    } else if (
-      (ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-      !ts.isVariableDeclarationList(node.initializer)
-    ) {
-      error(node, `assigns to ${text(node.initializer)}`);
     } else if (
       (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
       resolver.runsGetter(node)
@@ -436,8 +426,8 @@ export function checkConditionPurity(
         ? `A contract condition must be pure: this one ${what}. Its check disappears when it is ` +
             `proven or stripped, and its effect would go with it. Compute the value before the ` +
             `contract, or mark a function that has no effects @pure (from "@typesugar/type-system").`
-        : `This contract condition ${what}. A getter can run any code; add a @pure JSDoc tag to it ` +
-            `if it has no effects.`,
+        : `This contract condition ${what}. A getter can run any code; mark it @pure if it has ` +
+            `no effects.`,
       severity
     );
   }

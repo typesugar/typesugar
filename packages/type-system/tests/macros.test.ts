@@ -162,6 +162,65 @@ export { g };
   });
 });
 
+describe("@pure may write only to its own variables (PEP-069 Wave 1)", () => {
+  const errorsOf = (body: string, before = "") =>
+    expand(`import { pure } from "@typesugar/type-system";
+let n = 0; const seen = new Map<string, number>(); const state = { n: 0, xs: [1] };
+${before}
+${body}
+export { f };
+`).errors;
+
+  it.each([
+    ["an outer variable", "@pure function f() { return ++n; }", /assigns n/],
+    ["through destructuring", "@pure function f() { [n] = [1]; ({ n } = { n: 2 }); }", /assigns n/],
+    ["in a loop header", "@pure function f() { for (n of [1]) {} }", /assigns n/],
+    ["a property", "@pure function f() { state.n = 1; }", /writes to state\.n/],
+    ["an element", "@pure function f() { state.xs[0]++; }", /writes to state\.xs\[0\]/],
+    ["a parameter's property", "@pure function f(o: { a: number }) { o.a = 1; }", /writes to o\.a/],
+    ["delete", "@pure function f(o: { a?: number }) { delete o.a; }", /deletes o\.a/],
+    ["in a nested function", "@pure function f() { return [1].map(() => n++); }", /assigns n/],
+    ["in a parameter default", "@pure function f(a = n++) { return a; }", /assigns n/],
+    ["its own name", "@pure function f() { (f as any) = 1; }", /assigns f/],
+    ["a const arrow with the tag", "/** @pure */ const f = () => ++n;", /assigns n/],
+  ])("reports %s", (_name, source, message) => {
+    const errors = errorsOf(source);
+    expect(errors.some((e) => message.test(e) && /@pure function 'f'/.test(e)), errors.join("\n")).toBe(true);
+  });
+
+  it("allows its own variables and parameters", () => {
+    expect(
+      errorsOf(`@pure function f(xs: number[], total = 0) {
+  let n = 0;
+  for (const x of xs) { n += x; total++; }
+  const bump = () => { n++; };
+  let a, b;
+  [a, { b }] = [1, { b: 2 }];
+  return n + total + a + b;
+}`)
+    ).toEqual([]);
+  });
+
+  it("works on accessors, and leaves the tag", () => {
+    const { code, errors } = expand(`import { pure } from "@typesugar/type-system";
+export class C {
+  #n = 1;
+  @pure get n(): number { return this.#n; }
+  @pure get next(): number { return ++this.#n; }
+}
+`);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/@pure function 'next' writes to this\.#n/);
+    expect(code).toMatch(/@pure\s*\*\/\s*get n\(\)/);
+    expect(run(code)).toBeDefined();
+  });
+
+  it("is still an error on anything that is not a function", () => {
+    expect(errorsOf("@pure class f {}").join()).toMatch(/functions, methods and accessors/);
+    expect(errorsOf("/** @pure */ const f = 1;").join()).toMatch(/functions, methods and accessors/);
+  });
+});
+
 describe("TSP-11: @existential codegen", () => {
   const SRC = `import { existential } from "@typesugar/type-system";
 @existential

@@ -379,14 +379,20 @@ function bad(): void {
 assertPure(() => add(1, 2));
 ```
 
-`@pure` is checked by the macro (it must be imported from `@typesugar/type-system`): it
-reports an error for every call to a function declared `@effect(...)`. There is no `@io`
+`@pure` goes on a function, method or accessor, and is checked by the macro (it must be imported from
+`@typesugar/type-system`). These are errors in a `@pure` function:
+
+- a call to a function declared `@effect(...)`;
+- an assignment to a variable the function does not declare;
+- a write to any property or element (`o.n = 1`, `xs[0] = 1`, `delete o.n`).
+
+A call to a function with neither mark is allowed, so `@pure` stays a promise you make. There is no `@io`
 or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`, `io` and
 `async` exports are value wrappers that tag a value with the `Pure<T>`, `IO<T>` and
 `Async<T>` types.
 
 The macro replaces `@pure` with the JSDoc tag `/** @pure */`, which a published `.d.ts` keeps. You can
-write the tag yourself, on a `const` arrow function or a getter too. A
+write the tag yourself, on a `const` arrow function too. A
 [contract condition](/guides/contracts#conditions-must-be-pure) may call only functions marked either
 way.
 

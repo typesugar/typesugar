@@ -105,9 +105,11 @@ function isSorted(xs: readonly number[]): boolean {
 }
 ```
 
-`@pure` is your promise. The macro reports calls to functions marked `@effect(...)` and nothing else.
+`@pure` is your promise. The macro reports a write to anything but the function's own variables and a call
+to a function marked `@effect(...)`; a call to a function marked neither way is allowed, so it is up to
+you that the function has no effects.
 
-Reading a property that runs a getter is a warning, unless the getter has a `@pure` JSDoc tag.
+Reading a property that runs a getter is a warning, unless the getter is marked `@pure`.
 Operators and template literals can call an object's `valueOf` or `toString`; those are not checked.
 An extension method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
 

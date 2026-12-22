@@ -46,6 +46,7 @@ export class Box {
   get size(): number { return this.n; }
   /** @pure */
   get level(): number { return this.n; }
+  @pure get depth(): number { return this.n; }
 }
 export const box = new Box(1);
 `;
@@ -90,7 +91,7 @@ const ACCEPTED: Record<string, string> = {
   "a @pure function": "tagged(x)",
   "a const arrow documented @pure": "isEven(x)",
   "a @pure method, renamed and namespace decorators": "box.isFull() && box.isOpen()",
-  "a @pure getter": "box.level > 0",
+  "a @pure getter": "box.level > 0 && box.depth > 0",
   "array readers":
     "xs.includes(x) && xs.every((n) => n > 0) && xs.at(-1) === x && xs.slice(1).length > 0",
   "string readers": "s.trim() === s && s.toLowerCase().startsWith('a') && s.charCodeAt(0) > 1",
@@ -165,11 +166,8 @@ export function own(p: { age: number }): void { ensures: { old(p); } p.age = 61;
 import type { Refined, Url } from "@typesugar/type-system";
 /** @refinement $ > Math.random() */
 export type Lucky = Refined<number, "Lucky">;
-/** @refinement [$].pop() === $ */
-export type Popped = Refined<number, "Popped">;
-export function lucky(x: Lucky): number { requires: { x > Math.random(); } return x; }
-export function popped(x: Popped): number { requires: { x > 0; } return x; }
-export function url(u: Url): string { requires: { URL.canParse(u); } return u; }
+export function lucky(x: Lucky): number { requires: { x > 0; } return x; }
+export function url(u: Url): string { requires: { u.length > 0; } return u; }
 `,
   // A frozen object's getter can return something new each time.
   "frozen-getter.ts": `import "@typesugar/contracts/syntax";
@@ -289,15 +287,12 @@ describe("@refinement predicates", () => {
     expect(warnings.some((w) => /Lucky/.test(w) && /must be pure.*Math\.random/.test(w))).toBe(
       true
     );
-    expect(warnings.some((w) => /Popped/.test(w) && /must be pure.*pop/.test(w))).toBe(true);
-    const body = (name: string) => code.slice(code.indexOf(`function ${name}(`)).split("\n}")[0];
-    expect(body("lucky")).toContain("PreconditionError");
-    expect(body("popped")).toContain("PreconditionError");
+    expect(code.match(/new \w*PreconditionError/g)).toHaveLength(2);
   });
 
-  it("Url's predicate is one a condition can state", () => {
-    const { code } = project.transform("refinements.ts");
-    expect(code.slice(code.indexOf("function url("))).not.toContain("PreconditionError");
+  it("are left alone when the prover cannot read them anyway", () => {
+    // Url's runs `new URL($)`.
+    expect(project.transform("refinements.ts").warnings.filter((w) => /Url/.test(w))).toEqual([]);
   });
 });
 
@@ -334,7 +329,7 @@ describe("@pure leaves its mark in a .d.ts", () => {
       ts.forEachChild(node, visit);
     };
     visit(parsed);
-    expect(pure).toEqual(expect.arrayContaining(["tagged", "isFull", "isOpen"]));
+    expect(pure).toEqual(expect.arrayContaining(["tagged", "isFull", "isOpen", "depth"]));
     expect(pure).not.toContain("untagged");
     expect(pure).not.toContain("grow");
   });

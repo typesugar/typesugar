@@ -417,7 +417,7 @@ export const Email = refinement<string, "Email">(
 
 /**
  * Valid URL.
- * @refinement URL.canParse($)
+ * @refinement (() => { try { new URL($); return true; } catch { return false; } })()
  * @decidable runtime constant
  */
 export type Url = Refined<string, "Url">;

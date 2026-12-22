@@ -7,7 +7,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import { assignmentTargets, isSyntheticNode } from "@typesugar/core";
 
 const PRIMITIVE =
   ts.TypeFlags.NumberLike |
@@ -47,29 +47,15 @@ export function isRedeclared(checker: ts.TypeChecker, param: ts.ParameterDeclara
 export function namesAssignedIn(roots: Iterable<ts.Node>): ReadonlySet<string> | undefined {
   const names = new Set<string>();
   let anything = false;
-  const target = (node: ts.Node): void => {
-    if (ts.isIdentifier(node)) names.add(node.text);
-    // `o.p = v` and the `p:` of a destructuring target assign no variable.
-    else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return;
-    else if (ts.isPropertyAssignment(node)) target(node.initializer);
-    else ts.forEachChild(node, target);
-  };
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
-    ) {
-      target(node.left);
-    } else if (
-      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-      (node.operator === ts.SyntaxKind.PlusPlusToken ||
-        node.operator === ts.SyntaxKind.MinusMinusToken)
-    ) {
-      target(node.operand);
-    } else if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
-      if (!ts.isVariableDeclarationList(node.initializer)) target(node.initializer);
-    } else if (ts.isIdentifier(node) && (node.text === "eval" || node.text === "arguments")) {
+    for (const target of assignmentTargets(node)) {
+      if (ts.isIdentifier(target)) names.add(target.text);
+      // `o.p = v` assigns no variable.
+      else if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) {
+        anything = true;
+      }
+    }
+    if (ts.isIdentifier(node) && (node.text === "eval" || node.text === "arguments")) {
       anything = true;
     }
     ts.forEachChild(node, visit);
