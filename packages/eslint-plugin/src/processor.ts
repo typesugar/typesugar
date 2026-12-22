@@ -87,11 +87,11 @@ function isMacroArtefact(
 /**
  * `message` without the edits that could change what a macro does:
  *
- * - removing an unused import. `p.show()` can use an imported instance, and
- *   `p.dist(q)` a function in an `import * as` namespace, but only the type
- *   checker knows;
- * - replacing a whole declaration whose decorator ESLint didn't see. The
- *   decorator would stay behind and apply to the next declaration.
+ * - removing an unused import, or making one type-only. `p.show()` can use an
+ *   imported instance, and `p.dist(q)` a function in an `import * as`
+ *   namespace, but only the type checker knows;
+ * - replacing a whole declaration that has a decorator ESLint didn't see, or a
+ *   macro's JSDoc tag. It would stay behind and apply to the next declaration.
  */
 function withoutUnsafeFixes(
   message: Linter.LintMessage,
@@ -99,9 +99,12 @@ function withoutUnsafeFixes(
   syntax: MacroSyntax
 ): Linter.LintMessage {
   if (!message.fix && !message.suggestions) return message;
-  const unusedImport = UNUSED_RULES.has(message.ruleId ?? "") && syntax.importedNames.has(offset);
+  const changesImport =
+    message.ruleId === "@typescript-eslint/consistent-type-imports" ||
+    (UNUSED_RULES.has(message.ruleId ?? "") && syntax.importedNames.has(offset));
   const isSafe = ({ range }: Rule.Fix): boolean =>
-    !unusedImport && !syntax.decorated.some(([start, end]) => range[0] <= start && range[1] >= end);
+    !changesImport &&
+    !syntax.decorated.some(([start, end]) => range[0] <= start && range[1] >= end);
   const { fix, suggestions, ...rest } = message;
   const safeSuggestions = suggestions?.filter((s) => isSafe(s.fix)) ?? [];
   return {

@@ -7,8 +7,8 @@
  * name a macro uses is matched to a declaration by its text. That is safe
  * because of what a wrong match can do. It only hides a report, and a hidden
  * report takes its fix with it, so `--fix` changes less code, never different
- * code. A missed match can't change code either: the processor never lets a
- * fix remove an import.
+ * code. The edits a missed match would let through, removing an import or
+ * making it type-only, are dropped whatever the names say.
  */
 
 import * as ts from "typescript";
@@ -48,7 +48,10 @@ export interface MacroSyntax {
    * macro reads it as a pattern.
    */
   patterns: ReadonlyArray<readonly [start: number, end: number]>;
-  /** Each declaration that lost its decorators, from its first remaining token. */
+  /**
+   * Each declaration with a commented-out decorator, or with a JSDoc tag
+   * TypeScript doesn't know (`@tailrec`), from a token after them to its end.
+   */
   decorated: ReadonlyArray<readonly [start: number, end: number]>;
   /** Names used in a commented-out decorator or in a JSDoc tag, or imported with `@extension`. */
   usedNames: ReadonlySet<string>;
@@ -144,7 +147,9 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
     let body: ts.Node = node.statement;
     if (ts.isExpressionStatement(body)) {
       expressions.add(body.getStart(sf));
-      if (ts.isArrowFunction(body.expression)) body = body.expression.body;
+      if (node.label.text === "ensures" && ts.isArrowFunction(body.expression)) {
+        body = body.expression.body;
+      }
     }
     const statements = ts.isBlock(body) ? body.statements : [];
     for (const s of statements) {
@@ -161,6 +166,7 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
     }
     if (ts.isStatement(node)) {
       for (const tag of ts.getJSDocTags(node)) {
+        if (ts.isJSDocUnknownTag(tag)) decorated.push([node.getStart(sf), node.end]);
         if (tag.tagName.text === "extension" && ts.isImportDeclaration(node)) {
           if (node.importClause) addIdentifiers(node.importClause);
         }

@@ -51,8 +51,8 @@ typescript-eslint, ESLint stops at the first type annotation.
 Lints your code as you wrote it, without expanding macros. It handles `.ts`, `.tsx`, `.mts` and
 `.cts` files, and turns off `no-unused-labels` and `no-labels`.
 
-- **Decorators** on an interface, function, type alias or variable are commented out before
-  parsing.
+- **Decorators** on an interface, function, type alias, variable, enum or namespace are commented
+  out before parsing.
 - **Contract, `let:`/`yield:` and `match:` blocks** are linted. Reports that misread them (an unused
   expression in `requires:`, a constant condition in a guarded `case`) are hidden.
 - **Unused names** are not reported when a macro uses them: names in those decorators and in
@@ -63,8 +63,8 @@ Lints your code as you wrote it, without expanding macros. It handles `.ts`, `.t
 Names are matched by their text, so an unused `map` import goes unreported in a file that calls
 `xs.map(f)`. The other way round, an import that only the type checker can tie to its use is
 still reported: an instance behind `p.show()`, or a function in an `import * as` namespace called
-as `p.dist(q)`. For that reason `--fix` and editor suggestions never remove an import while this
-preset is on.
+as `p.dist(q)`. For that reason `--fix` and editor suggestions never remove an import, or turn one
+into `import type`, while this preset is on.
 
 ESLint can't parse a block used as a value, `const r = let: { … }`, and reports a parsing error.
 Use `full` for those files, or exclude them.

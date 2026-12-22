@@ -166,11 +166,28 @@ export const text = p.show() + p.dist(q);
     expect(suggestions(source)).toEqual([]);
   });
 
-  it("offers no removal of a declaration whose decorator would stay behind", () => {
+  it("reports an import used only as a type, without making it type-only", () => {
+    const rule = "@typescript-eslint/consistent-type-imports";
+    const source = `import * as P from "./points";
+/** @extension */
+import { PointOps } from "./ops";
+
+export type Ops = typeof PointOps;
+export const f = (a: P.Point) => a.dist(a);
+`;
+    const alone = fix(source, { setup: "none", rules: { [rule]: "error" } });
+    expect(alone.output).toContain("import type * as P");
+    expect(fix(source, { rules: { [rule]: "error" } })).toEqual({
+      output: source,
+      messages: [`1:1 ${rule}`, `3:1 ${rule}`],
+    });
+  });
+
+  it.each(["@tailrec", "/** @tailrec */"])("offers no removal that leaves %s behind", (tag) => {
     const rules: Linter.RulesRecord = { [UNUSED]: "off", "no-unused-vars": "error" };
-    const source = "@tailrec\nfunction a() {}\nfunction b() {}\nexport {};\n";
-    expect(lint(source, { rules })).toEqual(["2:10 no-unused-vars", "3:10 no-unused-vars"]);
-    expect(suggestions(source, rules)).toEqual(["3:10 no-unused-vars"]);
+    const source = `${tag}\nfunction a() {}\n/** @returns 1 */\nfunction b() {}\nexport {};\n`;
+    expect(lint(source, { rules })).toEqual(["2:10 no-unused-vars", "4:10 no-unused-vars"]);
+    expect(suggestions(source, rules)).toEqual(["4:10 no-unused-vars"]);
   });
 });
 
@@ -213,10 +230,13 @@ export class Token {}
     case 1:
       s;
   }
+  yield: () => {
+    s;
+  };
 }
 `;
     const rule = "@typescript-eslint/no-unused-expressions";
-    expect(lint(source)).toEqual([`4:7 ${rule}`, `9:7 ${rule}`]);
+    expect(lint(source)).toEqual([`4:7 ${rule}`, `9:7 ${rule}`, `12:5 ${rule}`]);
   });
 
   it("an ordinary unused label, with the processor alone", () => {
