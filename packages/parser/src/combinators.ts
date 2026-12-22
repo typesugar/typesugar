@@ -383,7 +383,18 @@ export function float(): Parser<number> {
   });
 }
 
-/** Parse a double-quoted string with backslash escape support. */
+const JSON_ESCAPES: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+
+/** Parse a double-quoted string with the escapes JSON has: `\" \\ \/ \b \f \n \r \t \uXXXX`. */
 export function quotedString(): Parser<string> {
   return mkParser((input, pos) => {
     if (pos >= input.length || input[pos] !== '"') {
@@ -397,28 +408,15 @@ export function quotedString(): Parser<string> {
         i++;
         if (i >= input.length) return fail(i, "escape character");
         const esc = input[i];
-        switch (esc) {
-          case '"':
-            value += '"';
-            break;
-          case "\\":
-            value += "\\";
-            break;
-          case "n":
-            value += "\n";
-            break;
-          case "r":
-            value += "\r";
-            break;
-          case "t":
-            value += "\t";
-            break;
-          case "/":
-            value += "/";
-            break;
-          default:
-            value += esc;
-            break;
+        if (esc === "u") {
+          const hex = input.slice(i + 1, i + 5);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) return fail(i + 1, "four hex digits");
+          value += String.fromCharCode(parseInt(hex, 16));
+          i += 4;
+        } else if (Object.hasOwn(JSON_ESCAPES, esc)) {
+          value += JSON_ESCAPES[esc];
+        } else {
+          return fail(i, "escape character");
         }
         i++;
       } else if (ch === '"') {
