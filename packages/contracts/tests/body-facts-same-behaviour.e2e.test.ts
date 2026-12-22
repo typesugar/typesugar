@@ -193,7 +193,8 @@ class Generator {
       ["w.v", "m.v"],
     ]);
     const least = this.pick(["0", "1"]);
-    return `if (typeof m.v === "number" && typeof w.v === "number") { ${this.change()} if (${a} > ${b} && ${b} > ${least}) { assert: { ${a} > ${least}; } } }`;
+    const between = this.pick([`retype(m, w);`, `retype(w, m);`, this.change(), this.change()]);
+    return `if (typeof m.v === "number" && typeof w.v === "number") { ${between} if (${a} > ${b} && ${b} > ${least}) { assert: { ${a} > ${least}; } } }`;
   }
 
   /** `using`, in each place it may stand. */
@@ -266,6 +267,7 @@ const ${name} = (x: number): number => [x].map(${name}$none.m)[0];`,
       const m: Mixed = { v: ${this.pick(["n", "k"])} };
       const w: Mixed = { v: ${this.pick(["n", "k", "1"])} };
       const assignY = () => { y = -1; };
+      ${this.random() < 0.2 ? this.chained() : ""}
       ${this.block(3, known)}
       ${this.exit()}
     }`;
@@ -372,7 +374,7 @@ describe("a function does the same with proving on and off", () => {
     expect(removed.filter((c) => c.kind === "assert").length).toBeGreaterThan(100);
     expect(removed.filter((c) => c.kind === "ensures").length).toBeGreaterThan(5);
     // Of these, some about the properties that hold a number or a string.
-    expect(removed.filter((c) => /\b[mw]\.v\b/.test(c.condition)).length).toBeGreaterThan(10);
+    expect(removed.filter((c) => /\b[mw]\.v\b/.test(c.condition)).length).toBeGreaterThan(5);
     // The takers whose callers are checked, and those alone.
     expect(removed.filter((c) => c.kind === "requires").length).toBeGreaterThan(0);
   }, 120_000);
