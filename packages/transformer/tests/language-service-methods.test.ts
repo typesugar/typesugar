@@ -869,6 +869,144 @@ export const s = p + q;
     }
   );
 
+  /** `vector` with a `-` that also gives a vector, and a method that numbers have too. */
+  const withMinus = (rest: string) =>
+    vector(rest)
+      .replace("combine(a: A, b: A): A;", "$&\n  /** @op - */\n  minus(a: A, b: A): A;")
+      .replace("public y: number) {}", "$& toFixed() { return this.x; }")
+      .replace(") };\nconst p", "), minus: (a, b) => new V(a.x - b.x, a.y - b.y) };\nconst p");
+
+  it.each([
+    [
+      "a member that numbers have too",
+      withMinus("export const all = [(p - q).toFixed(), p.toFixed()];\n"),
+      ["toFixed() {", "toFixed(), p", "toFixed()];"],
+      ["NEW() { return", "[(p - q).NEW(), p.NEW()]"],
+    ],
+    [
+      "a literal typed by a macro's result",
+      vector("const s = p + q;\nexport const o: typeof s = { x: 1, y: 2 };\n"),
+      ["x: number", "x: 1"],
+      ["public NEW: number", "{ NEW: 1, y: 2 }"],
+    ],
+    [
+      "a state updated with a literal",
+      vector(`declare function useState<T>(t: T): [T, (t: T) => void];
+const [sum, setSum] = useState(p + q);
+setSum({ ...sum, x: 0 });
+export const now = sum.x;
+`),
+      ["x: number", "x: 0", "x;\n"],
+      ["public NEW: number", "NEW: 0", "now = sum.NEW"],
+    ],
+  ])("a rename from anywhere reaches every use: %s", (_, main, names, expected) => {
+    const files = sources(main);
+    const { proxy } = createPlugin(files);
+    for (const name of names) {
+      const [text] = renamed(proxy, files, MAIN, main.indexOf(name));
+      for (const part of expected) expect(text, name).toContain(part);
+    }
+  });
+
+  it.each<[string, string, string[], boolean?]>([
+    [
+      "a name that a let: block binds",
+      `import "@typesugar/std/syntax/do";
+declare function users(): { id: number; tags: string[] }[];
+export const user = 1;
+let: {
+  user << users();
+  tag << user.tags;
+}
+yield: ({ user, tag })
+`,
+      ["user << ", "user.tags", "user, tag", "tag << ", "tag })"],
+    ],
+    [
+      "a variable whose property the source can't find, without affixes",
+      vector(
+        "export function len(a: V, b: V) {\n  const d = a + b;\n  const { x, y } = d;\n  return x * x + y;\n}\n"
+      ),
+      ["x, y }"],
+      false,
+    ],
+    [
+      "the key of a match pattern",
+      `import "@typesugar/std/syntax/match";
+type Shape = { kind: "circle"; radius: number } | { kind: "dot" };
+export function area(s: Shape): number {
+  match: switch (s) {
+    case { kind: "circle", radius: r }:
+      return r * r;
+    case { kind: "dot" }:
+      return 0;
+  }
+}
+`,
+      ["radius: r", "r }:", "r * r"],
+    ],
+  ])("refuses a rename that would leave uses behind: %s", (_, main, names, affixes = true) => {
+    const files = sources(main);
+    const { proxy, languageService } = createPlugin(files);
+    expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).not.toBe(main);
+    for (const name of names) {
+      expect(renamed(proxy, files, MAIN, main.indexOf(name), affixes)[0], name).toBe(main);
+      if (affixes) {
+        expect(proxy.getRenameInfo(MAIN, main.indexOf(name), {}).canRename, name).toBe(false);
+      }
+    }
+  });
+
+  it("a name outside a let: block that binds the same one keeps its own uses", () => {
+    const main = `import "@typesugar/std/syntax/do";
+declare function users(): { id: number }[];
+export const user = 1;
+let: {
+  user << users();
+}
+yield: { user.id }
+export const next = user + 1;
+`;
+    const files = sources(main);
+    const { proxy } = createPlugin(files);
+    for (const name of ["user = 1", "user + 1"]) {
+      expect(renamed(proxy, files, MAIN, main.indexOf(name))[0], name).toBe(
+        main.replace("user = 1", "NEW = 1").replace("user + 1", "NEW + 1")
+      );
+    }
+  });
+
+  it("answers at the names that a match pattern binds", () => {
+    const main = `import "@typesugar/std/syntax/match";
+type Geometry =
+  | { type: "Point"; coordinates: number[] }
+  | { type: "LineString"; coordinates: number[][] };
+export function size(geom: Geometry): number {
+  match: switch (geom) {
+    case { type: "Point", coordinates: [x, y] }:
+      return x + y;
+    case { type: "LineString", coordinates }:
+      return coordinates.length;
+  }
+}
+`;
+    const { proxy } = createPlugin(sources(main));
+    for (const [name, type] of [
+      ["x + y", "const x: number"],
+      ["coordinates.length", "const coordinates: number[][]"],
+    ]) {
+      const position = main.indexOf(name);
+      const { displayParts, textSpan } = proxy.getQuickInfoAtPosition(MAIN, position)!;
+      expect(ts.displayPartsToString(displayParts)).toBe(type);
+      expect(textSpan.start).toBe(position);
+      const starts = (spans?: readonly ts.DocumentSpan[]) =>
+        spans?.map((span) => span.textSpan.start);
+      expect(starts(proxy.getDefinitionAtPosition(MAIN, position))).toEqual([position]);
+      expect(starts(proxy.getReferencesAtPosition(MAIN, position))).toEqual([position]);
+      expect(proxy.findRenameLocations(MAIN, position, false, false, {})).toBeUndefined();
+    }
+  });
+
   it.each([
     [
       "names",
