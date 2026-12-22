@@ -56,6 +56,26 @@ const PASSED_THROUGH = [
   "getEmitOutput",
 ];
 
+/** JSDoc tags that no macro reads; TypeScript has no node of their own for them. */
+const DOCUMENTATION_TAGS = new Set([
+  "alpha",
+  "beta",
+  "category",
+  "default",
+  "defaultValue",
+  "description",
+  "example",
+  "experimental",
+  "group",
+  "internal",
+  "note",
+  "remarks",
+  "since",
+  "summary",
+  "todo",
+  "version",
+]);
+
 /** A file's transform: its source, and the code TypeScript sees. */
 interface ExpandedFile {
   original: string;
@@ -668,13 +688,76 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       if (!place || !places.has(place)) return undefined;
       found.add(place);
     }
-    return found.size === places.size ? inSource : undefined;
+    if (found.size === 0 || found.size < places.size) return undefined;
+    return hasUnknownUse(inExpanded, inSource) ? undefined : inSource;
   }
 
   const renamePlace = (location: ts.RenameLocation): string => {
     const { fileName, textSpan, prefixText = "", suffixText = "" } = location;
     return JSON.stringify([fileName, textSpan.start, textSpan.length, prefixText, suffixText]);
   };
+
+  /**
+   * Is the same name in the source somewhere that neither program explains?
+   * Both miss the `Eq` of `@derive(Eq)`: TypeScript finds no declaration for it
+   * in the source, and the expanded code has lost it. A name that the expanded
+   * code still has is another symbol's.
+   */
+  function hasUnknownUse(
+    inExpanded: readonly ts.RenameLocation[],
+    inSource: readonly ts.RenameLocation[]
+  ): boolean {
+    const names = new Map<string, Set<string>>();
+    for (const { fileName, textSpan } of inExpanded) {
+      const code = expandedResult(fileName)?.code;
+      if (code === undefined) continue;
+      const ofFile = names.get(fileName) ?? new Set();
+      names.set(fileName, ofFile.add(code.slice(textSpan.start, textSpan.start + textSpan.length)));
+    }
+    return [...names].some(([fileName, ofFile]) => {
+      const result = expandedResult(fileName)!;
+      const sourceFile = sourceFileOf(tsModule, fileName, result);
+      const renamed = new Set(
+        inSource.filter((at) => at.fileName === fileName).map((at) => at.textSpan.start)
+      );
+      return [...ofFile].some((name) => {
+        const places = placesOf(fileName, result, name);
+        return wordsIn(result.original, name).some(
+          (start) =>
+            !renamed.has(start) &&
+            (isInMacroTag(sourceFile, start) ||
+              (!places.has(start) && isName(sourceFile, start, name)))
+        );
+      });
+    });
+  }
+
+  /** An identifier, or a string that names a property: `{ "x": 1 }`, `a["x"]`. */
+  function isName(file: ts.SourceFile, start: number, name: string): boolean {
+    const [parent, node] = nodesAround(file, start, start + name.length).slice(-2);
+    if (!node) return false;
+    if (tsModule.isIdentifier(node)) return node.text === name;
+    return (
+      tsModule.isStringLiteralLike(node) &&
+      node.text === name &&
+      ((parent as ts.NamedDeclaration).name === node ||
+        (tsModule.isBindingElement(parent) && parent.propertyName === node) ||
+        tsModule.isElementAccessExpression(parent))
+    );
+  }
+
+  /** Is this in a JSDoc tag that a macro may read, as `@impl Eq<User>`? */
+  const isInMacroTag = (file: ts.SourceFile, start: number): boolean =>
+    nodesAround(file, start, start + 1)
+      .flatMap((node) => (node as { jsDoc?: ts.JSDoc[] }).jsDoc ?? [])
+      .flatMap((doc) => doc.tags ?? [])
+      .some(
+        ({ kind, tagName, pos, end }) =>
+          kind === tsModule.SyntaxKind.JSDocTag &&
+          !DOCUMENTATION_TAGS.has(tagName.text) &&
+          pos <= start &&
+          start < end
+      );
 
   /** The source of a span, if it has the same text there. */
   function sameText(fileName: string, span: ts.TextSpan): ts.TextSpan | null {

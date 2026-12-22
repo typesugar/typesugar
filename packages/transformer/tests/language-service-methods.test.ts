@@ -4,7 +4,7 @@
  * doesn't have. These tests go through every method and check its answers on
  * an expanded file against plain TypeScript's on the source.
  */
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeAll, describe, it, expect } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
 import init from "../src/language-service.js";
@@ -65,6 +65,7 @@ function createHost(files: Map<string, string>): ts.LanguageServiceHost {
   return {
     getCompilationSettings: () => ({
       target: ts.ScriptTarget.ES2022,
+      lib: ["lib.es2022.d.ts"],
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       strict: true,
@@ -72,7 +73,7 @@ function createHost(files: Map<string, string>): ts.LanguageServiceHost {
       types: [],
     }),
     getScriptFileNames: () => [...files.keys()],
-    getScriptVersion: () => "1",
+    getScriptVersion: (f) => files.get(f) ?? "1",
     getScriptSnapshot: (f) => {
       const text = files.get(f) ?? ts.sys.readFile(f);
       return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
@@ -84,13 +85,37 @@ function createHost(files: Map<string, string>): ts.LanguageServiceHost {
   };
 }
 
+/** Shared, so that TypeScript's library is parsed once and not by every service. */
+const REGISTRY = ts.createDocumentRegistry();
+const opened = new Set<ts.LanguageService>();
+
+function createService(host: ts.LanguageServiceHost): ts.LanguageService {
+  const service = ts.createLanguageService(host, REGISTRY);
+  opened.add(service);
+  return service;
+}
+
+/** The plugin's own services use the registry too. */
+const TYPESCRIPT = {
+  ...ts,
+  createLanguageService: (host, registry = REGISTRY, mode) =>
+    ts.createLanguageService(host, registry, mode),
+} as typeof ts;
+
+// Those created outside a test serve a whole `describe`.
+beforeAll(() => opened.clear());
+afterEach(() => {
+  for (const service of opened) service.dispose();
+  opened.clear();
+});
+
 function createPlugin(
   files: Map<string, string>,
   projectName = path.join(PROJECT, "tsconfig.json"),
   service?: ts.LanguageService
 ) {
   const host = createHost(files);
-  const languageService = service ?? ts.createLanguageService(host);
+  const languageService = service ?? createService(host);
   const info = {
     languageService,
     languageServiceHost: host,
@@ -99,13 +124,14 @@ function createPlugin(
       getCompilerOptions: () => host.getCompilationSettings(),
       getFileNames: () => [...files.keys()],
       getCurrentDirectory: () => DIR,
-      projectService: { logger: { info: vi.fn(), msg: vi.fn() } },
-      markAsDirty: vi.fn(),
+      // No `vi.fn()`: Vitest keeps each mock and its `this`, and so the whole project.
+      projectService: { logger: { info() {}, msg() {} } },
+      markAsDirty() {},
     },
     serverHost: {},
     config: {},
   } as unknown as ts.server.PluginCreateInfo;
-  return { proxy: init({ typescript: ts }).create(info), languageService, host };
+  return { proxy: init({ typescript: TYPESCRIPT }).create(info), languageService, host };
 }
 
 function apply(text: string, changes: readonly ts.TextChange[]): string {
@@ -160,7 +186,7 @@ function spansIn(answer: unknown): string[] {
 
 describe("every LanguageService method", () => {
   const { proxy } = createPlugin(sources());
-  const plain = ts.createLanguageService(createHost(sources()));
+  const plain = createService(createHost(sources()));
   const methods = Object.keys(plain);
   const at = (text: string) => SOURCE.indexOf(text);
   const range = (text: string) => ({ pos: at(text), end: at(text) + text.length });
@@ -309,7 +335,7 @@ describe("every LanguageService method", () => {
 
 describe("answers on an expanded file", () => {
   const { proxy, languageService: expanded } = createPlugin(sources());
-  const plain = ts.createLanguageService(createHost(sources()));
+  const plain = createService(createHost(sources()));
   const at = (text: string) => SOURCE.indexOf(text);
 
   it("the fixture is expanded, and its positions move", () => {
@@ -549,8 +575,7 @@ export interface Handler { run: () => void }
 });
 
 /** Declarations that macros wrap, repeat and refer to, some with no mapping at their ends. */
-describe("declarations around generated code", () => {
-  const source = `import { derive, fieldNames } from "@typesugar/macros";
+const DECLARATIONS = `import { derive, fieldNames } from "@typesugar/macros";
 import { Clone, Debug, Eq } from "@typesugar/std";
 /** @typeclass */
 export interface Show<A> { show(a: A): string }
@@ -596,14 +621,29 @@ const ax = new V(1, 2), bx = new V(3, 4);
 export const sum = ax + bx;
 export const extra = 1;
 `;
-  const files = sources(source);
+
+/** A class with an operator, whose every use a macro replaces. */
+const vector = (rest: string) => `/** @typeclass */
+export interface Semi<A> {
+  /** @op + */
+  combine(a: A, b: A): A;
+}
+export class V { constructor(public x: number, public y: number) {} }
+/** @impl Semi<V> */
+export const semiV: Semi<V> = { combine: (a, b) => new V(a.x + b.x, a.y + b.y) };
+const p = new V(1, 2), q = new V(3, 4);
+${rest}`;
+
+describe("declarations around generated code", () => {
+  const files = sources(DECLARATIONS);
   const { proxy, languageService } = createPlugin(files);
-  const plain = ts.createLanguageService(createHost(sources(source)));
+  const plain = createService(createHost(files));
   const at = (text: string) => {
-    expect(source.split(text), text).toHaveLength(2);
-    return source.indexOf(text);
+    expect(DECLARATIONS.split(text), text).toHaveLength(2);
+    return DECLARATIONS.indexOf(text);
   };
-  const text = (span?: ts.TextSpan) => span && source.slice(span.start, span.start + span.length);
+  const text = (span?: ts.TextSpan) =>
+    span && DECLARATIONS.slice(span.start, span.start + span.length);
 
   it("the fixture is expanded", () => {
     const code = languageService.getProgram()!.getSourceFile(MAIN)!.text;
@@ -618,7 +658,7 @@ export const extra = 1;
     ["multi(s", true],
     ["n = Number", true],
     ["after = ", true],
-    // A companion or an inlined instance mentions these.
+    // Generated code mentions these.
     ["Money {", false],
     ["cents: ", false],
     ["x: number", false],
@@ -711,7 +751,7 @@ export const extra = 1;
   );
 
   it("completes an import statement being typed", () => {
-    const main = `${source}import pip\n`;
+    const main = `${DECLARATIONS}import pip\n`;
     const preferences: ts.UserPreferences = {
       includeCompletionsForModuleExports: true,
       includeCompletionsForImportStatements: true,
@@ -723,264 +763,13 @@ export const extra = 1;
       const imports = entries.filter((entry) => entry.insertText?.includes('"./pipe"'));
       return imports.map(({ insertText, replacementSpan }) => ({ insertText, replacementSpan }));
     };
-    const expected = complete(ts.createLanguageService(createHost(sources(main))));
+    const expected = complete(createService(createHost(sources(main))));
     expect(expected).toHaveLength(1);
     expect(complete(createPlugin(sources(main)).proxy)).toEqual(expected);
   });
 });
 
-describe("a short file whose generated code shares letters with the source", () => {
-  const vector = (rest: string) => `/** @typeclass */
-export interface Semi<A> {
-  /** @op + */
-  combine(a: A, b: A): A;
-}
-export class V { constructor(public x: number, public y: number) {} }
-/** @impl Semi<V> */
-export const semiV: Semi<V> = { combine: (a, b) => new V(a.x + b.x, a.y + b.y) };
-const p = new V(1, 2), q = new V(3, 4);
-${rest}`;
-  const services = (source: string) => ({
-    proxy: createPlugin(sources(source)).proxy,
-    plain: ts.createLanguageService(createHost(sources(source))),
-  });
-
-  /** The files after renaming the name at `position` of `file` to NEW. */
-  const renamed = (
-    service: ts.LanguageService,
-    files: Map<string, string>,
-    file: string,
-    position: number,
-    affixes = true,
-    inComments = false
-  ) => {
-    const locations = service.findRenameLocations(file, position, false, inComments, {
-      providePrefixAndSuffixTextForRename: affixes,
-    });
-    return [...files].map(([name, text]) => {
-      const changes = (locations ?? [])
-        .filter((location) => location.fileName === name)
-        .map(({ textSpan, prefixText = "", suffixText = "" }) => ({
-          span: textSpan,
-          newText: `${prefixText}NEW${suffixText}`,
-        }));
-      return apply(text, changes);
-    });
-  };
-
-  /** The start of every name in a file, except those of the typeclass the fixtures share. */
-  const namesIn = (file: string, text: string) => {
-    const starts: number[] = [];
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-    const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node)) starts.push(node.getStart(source));
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-    return starts;
-  };
-
-  const user = path.join(DIR, "use.ts");
-  it.each<[string, string, string, string?]>([
-    ["export follows", "sum n", "export const sum = p + q;\nexport const n = 1;\n"],
-    ["const follows", "sum extra yes", "const sum = p + q;\nconst extra = 1, yes = 2;\n"],
-    [
-      "a function",
-      "p q f k",
-      "export function f(l: V, r: V) { return l + r; }\nexport const k = f(p, q);\n",
-    ],
-    [
-      "a local named as a member",
-      "p q add sum y",
-      "export function add(a: V, b: V) {\n  const sum = a + b;\n  const x = 5;\n  const y = 6;\n  return x + y;\n}\n",
-    ],
-    ["names on one line", "all", "export const all = (x: number, y: number) => [(p + q), x, y];\n"],
-    [
-      "a shorthand after an operator",
-      "p q f total t",
-      "export function f(left: V, right: V) {\n  const total =\n    left + right;\n  return { left, right, total };\n}\nexport const t = f(p, q).left;\n",
-    ],
-    ["a value beside a shorthand", "o r", "export const o = { r: p + q, q };\n"],
-    ["exports after an operator", "r", "export const r =\n  p + q;\nexport { p, q };\n"],
-    [
-      "a property that a shorthand declares",
-      "o r p s deep",
-      "export const o = { p, q };\nexport const r = o.p;\nexport const s = p + q;\nexport const { p: { x: deep } } = o;\n",
-    ],
-    ["names outside ASCII", "p q f", "export function f(é: V, 名: V) { return é + 名; }\n"],
-    [
-      "aliases in two files",
-      "qq outer p s inner Vec x names v both",
-      "export { q as qq, p as outer, p };\nexport const s = p + q;\n",
-      `import { fieldNames } from "@typesugar/macros";
-import { qq, outer, p as inner, V as Vec } from "./main";
-interface Point { x: number }
-export const names = fieldNames<Point>();
-export const v: Vec = inner, both = [qq, outer];
-`,
-    ],
-    [
-      "an alias of a derived type",
-      "Rect width s Q r",
-      `/** @derive(Eq, Clone) */
-export interface Rect { width: number }
-export const s = p + q;
-`,
-      `import { Rect as Q } from "./main";\nexport const r: Q = { width: 1 };\n`,
-    ],
-  ])("renaming any name is plain TypeScript's, or refused: %s", (_, names, rest, use) => {
-    const files = sources(vector(rest));
-    if (use) files.set(user, use);
-    const { proxy, languageService } = createPlugin(files);
-    const plain = ts.createLanguageService(createHost(files));
-    expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).not.toBe(files.get(MAIN));
-    const done = new Set<string>();
-    for (const file of use ? [MAIN, user] : [MAIN]) {
-      const text = files.get(file)!;
-      for (const at of namesIn(file, text)) {
-        for (const affixes of [true, false]) {
-          const where = `${path.basename(file)}:${at} ${text.slice(at, at + 12)} ${affixes}`;
-          const preferences = { providePrefixAndSuffixTextForRename: affixes };
-          const { canRename } = proxy.getRenameInfo(file, at, preferences);
-          const result = renamed(proxy, files, file, at, affixes);
-          if (canRename) done.add(/^[\p{L}\p{N}]+/u.exec(text.slice(at))![0]);
-          expect(result, where).toEqual(
-            canRename ? renamed(plain, files, file, at, affixes) : [...files.values()]
-          );
-        }
-      }
-    }
-    for (const shared of ["A", "combine", "a", "b"]) done.delete(shared);
-    expect([...done].join(" ")).toBe(names);
-  });
-
-  it.each<[string, string, string[]]>([
-    [
-      "an operand, although a comment has the name",
-      vector("// pp is a vector\nconst pp = p;\nexport const s = pp + q;\n"),
-      ["pp = p", "pp + q"],
-    ],
-    [
-      "an operand in a file with a syntax error",
-      vector("export const s = p + q;\nexport const u = s.\n"),
-      ["p = new", "p + q"],
-    ],
-    [
-      "an operand in a block with a label",
-      vector(`export function walk(vs: V[], start: V): V {
-  let total = start;
-  scan: { if (!vs.length) break scan; total = total + vs[0]; }
-  return total;
-}
-`),
-      ["total = start", "total = total", "total + vs", "total;"],
-    ],
-    [
-      "a member whose object a macro computes",
-      vector(
-        "const s = p + q;\nconst { x } = s;\nexport const twice = x + (p + q).x + s.x;\nexport const other = (x: number) => x;\n"
-      ),
-      ["x: number, public", "x + s.x", "x;\nexport const other"],
-    ],
-    [
-      "a key beside an operator",
-      vector(`export function patch<T>(t: T, o: Partial<T>): T { return { ...t, ...o }; }
-export const z = patch(p + q, { x: 3 });
-export function f(a: V, b: V) { const sum = a + b, { x: sx } = sum; return sx; }
-`),
-      ["x: number, public", "x: 3", "x: sx"],
-    ],
-    [
-      "a literal typed by a macro's result",
-      vector("const s = p + q;\nexport const o: typeof s = { x: 1, y: 2 };\n"),
-      ["x: number, public", "x: 1"],
-    ],
-    [
-      "a name that a let: block binds",
-      `import "@typesugar/std/syntax/do";
-declare function users(): { id: number; tags: string[] }[];
-export const user = 1;
-let: {
-  user << users();
-  tag << user.tags;
-}
-yield: ({ user, tag })
-`,
-      ["user << ", "user.tags", "user, tag", "tag << ", "tag })"],
-    ],
-    [
-      "a name outside a let: block that binds the same one",
-      `import "@typesugar/std/syntax/do";
-declare function users(): { id: number }[];
-export const user = 1;
-let: {
-  user << users();
-}
-yield: { user.id }
-export const next = user + 1;
-`,
-      ["user = 1", "user + 1"],
-    ],
-    [
-      "a name that a let: expression binds",
-      `import "@typesugar/std/syntax/do";
-const id = 1;
-export function f(ids: number[]) {
-  const a = let: { id << ids; }
-  yield: { id + 1 }
-  return [a, id];
-}
-`,
-      ["id = 1", "id << ", "id + 1", "id];"],
-    ],
-    [
-      "the key of a match pattern",
-      `import "@typesugar/std/syntax/match";
-type Shape = { kind: "circle"; radius: number } | { kind: "dot" };
-export function area(s: Shape): number {
-  match: switch (s) {
-    case { kind: "circle", radius: r }:
-      return r * r;
-    case { kind: "dot" }:
-      return 0;
-  }
-}
-`,
-      ["radius: number", "radius: r", "r }:", "r * r"],
-    ],
-    [
-      "a name that a match pattern binds, or one like it outside",
-      `import "@typesugar/std/syntax/match";
-type Shape = { kind: "circle"; radius: number } | { kind: "rect"; w: number; h: number };
-const h = 2;
-export function area(s: Shape): number {
-  match: switch (s) {
-    case { kind: "circle", radius }: return radius * h;
-    case { kind: "rect", w, h }: return w * h;
-  }
-}
-`,
-      ["h = 2", "radius }", "radius * h", "h;\n    case", "w, h", "h }", "w * h", "h;\n  }"],
-    ],
-  ])("refuses a rename that could change too little or too much: %s", (_, main, names) => {
-    const files = sources(main);
-    const { proxy } = createPlugin(files);
-    for (const name of names) {
-      const position = main.indexOf(name);
-      expect(position, name).toBeGreaterThan(-1);
-      for (const affixes of [true, false]) {
-        const preferences = { providePrefixAndSuffixTextForRename: affixes };
-        expect(
-          proxy.findRenameLocations(MAIN, position, false, true, preferences),
-          `${name} ${affixes}`
-        ).toBeUndefined();
-        expect(proxy.getRenameInfo(MAIN, position, preferences).canRename, name).toBe(false);
-      }
-    }
-  });
-
-  it("answers at the names that a match pattern binds", () => {
-    const main = `import "@typesugar/std/syntax/match";
+const GEOMETRY = `import "@typesugar/std/syntax/match";
 type Geometry =
   | { type: "Point"; coordinates: number[] }
   | { type: "LineString"; coordinates: number[][] };
@@ -993,12 +782,271 @@ export function size(geom: Geometry): number {
   }
 }
 `;
-    const { proxy } = createPlugin(sources(main));
+
+const DERIVED = `import { derive } from "@typesugar/macros";
+import { Clone, Eq } from "@typesugar/std";
+@derive(Eq, Clone)
+export class Money {
+  constructor(public cents: number, private note = "") {}
+  half() { return new Money(this.cents / 2, this.note); }
+}
+const spare = new Money(3);
+export const { cents } = spare, again = { cents }, sum = spare.cents + cents;
+`;
+
+/** What follows `vector` in a file, and another file that imports it. */
+const VECTORS: [string, string, string?][] = [
+  [
+    "a name in strings and comments too",
+    `/** The sum of p and q, a size.
+ * @example sum.x */
+export const sum = p + q;
+// Print the sum.
+export const label = ["sum", (p + q).x + "sum", sum];
+`,
+  ],
+  ["export follows", "export const sum = p + q;\nexport const n = 1;\n"],
+  ["const follows", "const sum = p + q;\nconst extra = 1, yes = 2;\n"],
+  ["a function", "export function f(l: V, r: V) { return l + r; }\nexport const k = f(p, q);\n"],
+  [
+    "a local named as a member",
+    "export function add(a: V, b: V) {\n  const sum = a + b;\n  const x = 5;\n  const y = 6;\n  return x + y;\n}\n",
+  ],
+  ["names on one line", "export const all = (x: number, y: number) => [(p + q), x, y];\n"],
+  [
+    "a shorthand after an operator",
+    "export function f(left: V, right: V) {\n  const total =\n    left + right;\n  return { left, right, total };\n}\nexport const t = f(p, q).left;\n",
+  ],
+  ["a value beside a shorthand", "export const o = { r: p + q, q };\n"],
+  ["exports after an operator", "export const r =\n  p + q;\nexport { p, q };\n"],
+  [
+    "a property that a shorthand declares",
+    "export const o = { p, q };\nexport const r = o.p;\nexport const s = p + q;\nexport const { p: { x: deep } } = o;\n",
+  ],
+  ["names outside ASCII", "export function f(é: V, 名: V) { return é + 名; }\n"],
+  [
+    "aliases in two files",
+    "export { q as qq, p as outer, p };\nexport const s = p + q;\n",
+    `import { fieldNames } from "@typesugar/macros";
+import { qq, outer, p as inner, V as Vec } from "./main";
+interface Point { x: number }
+export const names = fieldNames<Point>();
+export const v: Vec = inner, both = [qq, outer];
+`,
+  ],
+  [
+    "an alias of a derived type",
+    `/** @derive(Eq, Clone) */
+export interface Rect { width: number }
+export const s = p + q;
+`,
+    `import { Rect as Q } from "./main";\nexport const r: Q = { width: 1 };\n`,
+  ],
+];
+
+/** Names in files where a rename from them could change too little or too much. */
+const REFUSED: [string, string, string[]][] = [
+  [
+    "a property that an operator's untyped result has",
+    `/** @typeclass */
+export interface Semi<A> {
+  /** @op + */
+  combine(a: A, b: A): A;
+}
+export interface Vec { x: number; y: number }
+/** @impl Semi<Vec> */
+export const semiVec: Semi<Vec> = { combine: (a, b) => ({ x: a.x + b.x, y: a.y + b.y }) };
+export const p: Vec = { x: 1, y: 2 }, q: Vec = { x: 3, y: 4 };
+declare function useState<S>(s: S): [S, (next: S) => void];
+const [pos, setPos] = useState(p + q);
+setPos({ x: 0, y: pos.y });
+export const now = pos.x;
+`,
+    ["x: number", "x + b.x", "x: 1"],
+  ],
+  [
+    "a derived class or its field, and a typeclass that @derive names",
+    DERIVED,
+    ["Clone, Eq }", "Eq } from", "Money {", "cents: ", "cents / 2", "cents + cents"],
+  ],
+  [
+    "a typeclass that an @impl tag names",
+    vector("export const s = p + q;\n"),
+    ["Semi<A> {", "Semi<V> = {"],
+  ],
+  [
+    "an operand, although a comment has the name",
+    vector("// pp is a vector\nconst pp = p;\nexport const s = pp + q;\n"),
+    ["pp = p", "pp + q"],
+  ],
+  [
+    "an operand in a file with a syntax error",
+    vector("export const s = p + q;\nexport const u = s.\n"),
+    ["p = new", "p + q"],
+  ],
+  [
+    "an operand in a block with a label",
+    vector(`export function walk(vs: V[], start: V): V {
+  let total = start;
+  scan: { if (!vs.length) break scan; total = total + vs[0]; }
+  return total;
+}
+`),
+    ["total = start", "total = total", "total + vs", "total;"],
+  ],
+  [
+    "a member whose object a macro computes",
+    vector(
+      "const s = p + q;\nconst { x } = s;\nexport const twice = x + (p + q).x + s.x;\nexport const other = (x: number) => x;\n"
+    ),
+    ["x: number, public", "x + s.x", "x;\nexport const other"],
+  ],
+  [
+    "a key beside an operator",
+    vector(`export function patch<T>(t: T, o: Partial<T>): T { return { ...t, ...o }; }
+export const z = patch(p + q, { x: 3 });
+export function f(a: V, b: V) { const sum = a + b, { x: sx } = sum; return sx; }
+`),
+    ["x: number, public", "x: 3", "x: sx"],
+  ],
+  [
+    "a literal typed by a macro's result",
+    vector("const s = p + q;\nexport const o: typeof s = { x: 1, y: 2 };\n"),
+    ["x: number, public", "x: 1"],
+  ],
+  [
+    "a name that a let: block binds",
+    `import "@typesugar/std/syntax/do";
+declare function users(): { id: number; tags: string[] }[];
+export const user = 1;
+let: {
+  user << users();
+  tag << user.tags;
+}
+yield: ({ user, tag })
+`,
+    ["user << ", "user.tags", "user, tag", "tag << ", "tag })"],
+  ],
+  [
+    "a name outside a let: block that binds the same one",
+    `import "@typesugar/std/syntax/do";
+declare function users(): { id: number }[];
+export const user = 1;
+let: {
+  user << users();
+}
+yield: { user.id }
+export const next = user + 1;
+`,
+    ["user = 1", "user + 1"],
+  ],
+  [
+    "a name that a let: expression binds",
+    `import "@typesugar/std/syntax/do";
+const id = 1;
+export function f(ids: number[]) {
+  const a = let: { id << ids; }
+  yield: { id + 1 }
+  return [a, id];
+}
+`,
+    ["id = 1", "id << ", "id + 1", "id];"],
+  ],
+  [
+    "the key of a match pattern",
+    `import "@typesugar/std/syntax/match";
+type Shape = { kind: "circle"; radius: number } | { kind: "dot" };
+export function area(s: Shape): number {
+  match: switch (s) {
+    case { kind: "circle", radius: r }:
+      return r * r;
+    case { kind: "dot" }:
+      return 0;
+  }
+}
+`,
+    ["radius: number", "radius: r", "r }:", "r * r"],
+  ],
+  [
+    "a name that a match pattern binds, or one like it outside",
+    `import "@typesugar/std/syntax/match";
+type Shape = { kind: "circle"; radius: number } | { kind: "rect"; w: number; h: number };
+const h = 2;
+export function area(s: Shape): number {
+  match: switch (s) {
+    case { kind: "circle", radius }: return radius * h;
+    case { kind: "rect", w, h }: return w * h;
+  }
+}
+`,
+    ["h = 2", "radius }", "radius * h", "h;\n    case", "w, h", "h }", "w * h", "h;\n  }"],
+  ],
+];
+
+const SEARCHED: [string, string][] = [
+  [
+    "names",
+    `import { fieldNames } from "@typesugar/macros";
+interface Point { x: number; y: number }
+export class W { static names = fieldNames<Point>();
+  z = 1; }
+`,
+  ],
+  ["both", vector("export const both = p + q;\nexport const n = 1;\n")],
+  ["add", vector("export class W { add() { return p + q; }\n  z() { return 1; } }\n")],
+  ["cell", vector('export class W { ["cell"] = 1; }\nexport const s = p + q;\n')],
+];
+
+describe("a short file whose generated code shares letters with the source", () => {
+  const services = (source: string) => ({
+    proxy: createPlugin(sources(source)).proxy,
+    plain: createService(createHost(sources(source))),
+  });
+
+  it.each(REFUSED)(
+    "refuses a rename that could change too little or too much: %s",
+    (_, main, names) => {
+      const files = sources(main);
+      const { proxy } = createPlugin(files);
+      for (const name of names) {
+        const position = main.indexOf(name);
+        expect(position, name).toBeGreaterThan(-1);
+        for (const affixes of [true, false]) {
+          const preferences = { providePrefixAndSuffixTextForRename: affixes };
+          expect(
+            proxy.findRenameLocations(MAIN, position, false, true, preferences),
+            `${name} ${affixes}`
+          ).toBeUndefined();
+          expect(proxy.getRenameInfo(MAIN, position, preferences).canRename, name).toBe(false);
+        }
+      }
+    }
+  );
+
+  it.each<[string, string, string[], string]>([
+    [
+      "a name in strings and comments too",
+      vector(VECTORS[0][1]),
+      ["sum = p", "sum];"],
+      '// Print the sum.\nexport const label = ["sum", (p + q).x + "sum", NEW];',
+    ],
+  ])("renames %s", (_, main, names, expected) => {
+    const files = sources(main);
+    const { proxy } = createPlugin(files);
+    for (const name of names) {
+      const locations = proxy.findRenameLocations(MAIN, main.indexOf(name), false, false, {});
+      const changes = locations!.map(({ textSpan }) => ({ span: textSpan, newText: "NEW" }));
+      expect(apply(main, changes), name).toContain(expected);
+    }
+  });
+
+  it("answers at the names that a match pattern binds", () => {
+    const { proxy } = createPlugin(sources(GEOMETRY));
     for (const [name, type] of [
       ["x + y", "const x: number"],
       ["coordinates.length", "const coordinates: number[][]"],
     ]) {
-      const position = main.indexOf(name);
+      const position = GEOMETRY.indexOf(name);
       const { displayParts, textSpan } = proxy.getQuickInfoAtPosition(MAIN, position)!;
       expect(ts.displayPartsToString(displayParts)).toBe(type);
       expect(textSpan.start).toBe(position);
@@ -1010,25 +1058,171 @@ export function size(geom: Geometry): number {
     }
   });
 
-  it.each([
-    [
-      "names",
-      `import { fieldNames } from "@typesugar/macros";
-interface Point { x: number; y: number }
-export class W { static names = fieldNames<Point>();
-  z = 1; }
-`,
-    ],
-    ["both", vector("export const both = p + q;\nexport const n = 1;\n")],
-    ["add", vector("export class W { add() { return p + q; }\n  z() { return 1; } }\n")],
-    ["cell", vector('export class W { ["cell"] = 1; }\nexport const s = p + q;\n')],
-  ])("a search finds %s, whose value a macro wrote", (name, source) => {
+  it.each(SEARCHED)("a search finds %s, whose value a macro wrote", (name, source) => {
     const { proxy, plain } = services(source);
     const spans = (service: ts.LanguageService) =>
       service.getNavigateToItems(name, undefined, MAIN).map((item) => item.textSpan);
     expect(spans(plain)).toHaveLength(1);
     expect(spans(proxy)).toEqual(spans(plain));
   });
+});
+
+const NUMBERS = vector("export const all = [(p - q).toFixed(), p.toFixed()];\n")
+  .replace("combine(a: A, b: A): A;", "$&\n  /** @op - */\n  minus(a: A, b: A): A;")
+  .replace("public y: number) {}", "$& toFixed() { return this.x; }")
+  .replace(") };\nconst p", "), minus: (a, b) => new V(a.x - b.x, a.y - b.y) };\nconst p");
+
+describe("a rename in an expanded file changes what plain TypeScript's does, or nothing", () => {
+  /** How many of the names (each with and without affixes) can't be renamed: fewer is better. */
+  const REFUSALS: Record<string, string> = {
+    "the shared fixture": "16 of 44",
+    "declarations around generated code": "73 of 167",
+    "a derived class in two files": "25 of 64",
+    "a method that numbers have too": "54 of 110",
+    "patterns that bind names": "22 of 28",
+    "a name in strings and comments too": "40 of 74",
+    "export follows": "36 of 68",
+    "const follows": "36 of 70",
+    "a function": "40 of 82",
+    "a local named as a member": "60 of 84",
+    "names on one line": "44 of 74",
+    "a shorthand after an operator": "46 of 92",
+    "a value beside a shorthand": "38 of 70",
+    "exports after an operator": "40 of 70",
+    "a property that a shorthand declares": "46 of 86",
+    "names outside ASCII": "40 of 74",
+    "aliases in two files": "52 of 110",
+    "an alias of a derived type": "36 of 80",
+    "a property that an operator's untyped result has": "50 of 106",
+    "a derived class or its field, and a typeclass that @derive names": "18 of 38",
+    "a typeclass that an @impl tag names": "36 of 66",
+    "an operand, although a comment has the name": "36 of 70",
+    "an operand in a file with a syntax error": "36 of 70",
+    "an operand in a block with a label": "48 of 90",
+    "a member whose object a macro computes": "42 of 86",
+    "a key beside an operator": "66 of 110",
+    "a literal typed by a macro's result": "40 of 74",
+    "a name that a let: block binds": "16 of 22",
+    "a name outside a let: block that binds the same one": "14 of 20",
+    "a name that a let: expression binds": "14 of 20",
+    "the key of a match pattern": "18 of 24",
+    "a name that a match pattern binds, or one like it outside": "32 of 38",
+    names: "6 of 16",
+    both: "36 of 68",
+    add: "36 of 70",
+    cell: "36 of 68",
+  };
+  const FIXTURES: [name: string, main: string, use?: string][] = [
+    ["the shared fixture", SOURCE],
+    ["declarations around generated code", DECLARATIONS],
+    [
+      "a derived class in two files",
+      DERIVED,
+      `import { Money, sum } from "./main";
+import { Money as Cash } from "./main";
+export const first: Money = new Money(2), all = [first.cents, new Cash(1).half(), sum];
+`,
+    ],
+    ["a method that numbers have too", NUMBERS],
+    ["patterns that bind names", GEOMETRY],
+    ...VECTORS.map(([name, rest, use]) => [name, vector(rest), use] as [string, string, string?]),
+    ...REFUSED.map(([name, main]) => [name, main] as [string, string]),
+    ...SEARCHED,
+  ];
+
+  const namesIn = (file: string, text: string) => {
+    const starts: number[] = [];
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node)) starts.push(node.getStart(source));
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return starts;
+  };
+
+  it.each(FIXTURES)(
+    "%s",
+    (name, main, use) => {
+      const files = sources(main);
+      if (use) files.set(path.join(DIR, "use.ts"), use);
+      const { proxy, languageService } = createPlugin(files);
+      const plain = createService(createHost(files));
+      expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).not.toBe(main);
+
+      const editsAt = (service: ts.LanguageService, file: string, at: number, affixes: boolean) =>
+        service
+          .findRenameLocations(file, at, false, false, {
+            providePrefixAndSuffixTextForRename: affixes,
+          })
+          ?.map(({ fileName, textSpan, prefixText = "", suffixText = "" }) => ({
+            fileName,
+            span: textSpan,
+            newText: `${prefixText}NEW${suffixText}`,
+          }))
+          .sort((a, b) => a.fileName.localeCompare(b.fileName) || a.span.start - b.span.start);
+
+      const refused = new Set<string>();
+      const renames = new Map<
+        string,
+        { where: string; edits: NonNullable<ReturnType<typeof editsAt>> }
+      >();
+      let asked = 0;
+      for (const file of use ? [MAIN, path.join(DIR, "use.ts")] : [MAIN]) {
+        const text = files.get(file)!;
+        for (const at of namesIn(file, text)) {
+          for (const affixes of [true, false]) {
+            const where = `${path.basename(file)}:${at} ${text.slice(at, at + 12)} ${affixes}`;
+            const preferences = { providePrefixAndSuffixTextForRename: affixes };
+            const edits = editsAt(proxy, file, at, affixes);
+            const expected = editsAt(plain, file, at, affixes);
+            const { canRename } = proxy.getRenameInfo(file, at, preferences);
+            if (!plain.getRenameInfo(file, at, preferences).canRename) {
+              expect(canRename, where).toBe(false);
+              continue;
+            }
+            expect(canRename, where).toBe(Boolean(edits?.length));
+            asked++;
+            if (!edits?.length) {
+              refused.add(`${at} ${file} ${affixes}`);
+              continue;
+            }
+            expect(edits, where).toEqual(expected);
+            // Without affixes, TypeScript's own rename can break a `{ x }`.
+            if (affixes) renames.set(JSON.stringify(edits), { where, edits });
+          }
+        }
+      }
+
+      const errors = () =>
+        [...files.keys()]
+          .flatMap((file) => [
+            ...proxy.getSyntacticDiagnostics(file),
+            ...proxy.getSemanticDiagnostics(file),
+          ])
+          .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error)
+          .map((diagnostic) => diagnostic.code);
+      const before = errors();
+      const originals = new Map(files);
+      const broken: string[] = [];
+      for (const { where, edits } of renames.values()) {
+        for (const [file, text] of originals) {
+          files.set(
+            file,
+            apply(
+              text,
+              edits.filter((edit) => edit.fileName === file)
+            )
+          );
+        }
+        const after = errors();
+        if (after.join() !== before.join()) broken.push(`${where}: ${after}, not ${before}`);
+      }
+      expect(broken).toEqual([]);
+      expect(`${refused.size} of ${asked}`).toBe(REFUSALS[name]);
+    },
+    60_000
+  );
 });
 
 describe("which projects the plugin leaves alone", () => {
