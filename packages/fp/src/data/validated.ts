@@ -239,7 +239,7 @@ export function pure<E = never, A = unknown>(a: A): Validated<E, A> {
  * Uses property presence check to handle Valid(undefined) correctly.
  */
 export function isValid<E, A>(v: Validated<E, A>): v is Valid<A, E> {
-  return "value" in v;
+  return "value" in v && (v.value !== undefined || v.error === undefined);
 }
 
 /**
@@ -247,7 +247,7 @@ export function isValid<E, A>(v: Validated<E, A>): v is Valid<A, E> {
  * Uses property presence check to handle edge cases correctly.
  */
 export function isInvalid<E, A>(v: Validated<E, A>): v is Invalid<E, A> {
-  return !("value" in v);
+  return !isValid(v);
 }
 
 // ============================================================================

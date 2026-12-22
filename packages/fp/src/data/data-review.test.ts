@@ -4,12 +4,35 @@
 import { describe, it, expect } from "vitest";
 import { List, toArray, Nil } from "./list.js";
 import { NEL, type NonEmptyList } from "./nonempty-list.js";
-import { Some, None, isSome } from "./option.js";
+import { Some, None, isSome, type Option } from "./option.js";
+import { Left, Right, isLeft, isRight, fold as eitherFold, type Either } from "./either.js";
 import { State, traverse as stateTraverse, whileM, untilM } from "./state.js";
 import { Reader, traverse as readerTraverse, replicateA as readerReplicateA } from "./reader.js";
-import { Writer, traverse as writerTraverse } from "./writer.js";
-import { Valid, traverse as validatedTraverse } from "./validated.js";
-import { Success, traverse as rdTraverse } from "./remote-data.js";
+import { Writer, combineAll as writerCombineAll, traverse as writerTraverse } from "./writer.js";
+import {
+  Valid,
+  Invalid,
+  isValid,
+  isInvalid,
+  traverse as validatedTraverse,
+  type Validated,
+} from "./validated.js";
+import {
+  Failure,
+  Loading,
+  Success,
+  isFailure,
+  isSuccess,
+  traverse as rdTraverse,
+  type RemoteData,
+} from "./remote-data.js";
+import {
+  combineAll,
+  combineAllMonoid,
+  monoidArray,
+  semigroupString,
+} from "../typeclasses/semigroup.js";
+import * as fp from "../index.js";
 
 describe("List / NEL: Nil inside Option (#4)", () => {
   it("tail of a one-element list is Nil, not 'no tail'", () => {
@@ -122,3 +145,47 @@ describe("linear traverse (#22)", () => {
     expect(a).not.toBe(b);
   });
 });
+
+describe("a variant that carries the other fields as undefined, which the types allow", () => {
+  it("Either: a Left with `right: undefined` is a Left", () => {
+    const e: Either<string, number> = { left: "e", right: undefined };
+    expect([isLeft(e), isRight(e)]).toEqual([true, false]);
+    expect(
+      eitherFold(
+        e,
+        (l) => `left ${l}`,
+        (r) => `right ${r}`
+      )
+    ).toBe("left e");
+    const r: Either<string, number> = { right: 1, left: undefined };
+    expect([isLeft(r), isRight(r)]).toEqual([false, true]);
+  });
+
+  it("Validated: an Invalid with `value: undefined` is Invalid", () => {
+    const v: Validated<string, number> = { error: "e", value: undefined };
+    expect([isValid(v), isInvalid(v)]).toEqual([false, true]);
+  });
+
+  it("RemoteData: the variant with a value or an error is the one", () => {
+    const failure: RemoteData<string, number> = { error: "e", value: undefined };
+    expect([isFailure(failure), isSuccess(failure)]).toEqual([true, false]);
+    const success: RemoteData<string, number> = { value: 1, error: undefined };
+    expect([isFailure(success), isSuccess(success)]).toEqual([false, true]);
+    const loading: RemoteData<string, number> = {
+      ...Loading<string, number>(),
+      error: undefined,
+      value: undefined,
+    };
+    expect([isFailure(loading), isSuccess(loading)]).toEqual([false, false]);
+  });
+
+  it("a constructor called with undefined still gives its own variant", () => {
+    expect([isRight(Right(undefined)), isLeft(Left(undefined))]).toEqual([true, true]);
+    expect([isValid(Valid(undefined)), isInvalid(Invalid(undefined))]).toEqual([true, true]);
+    expect([isSuccess(Success(undefined)), isFailure(Failure(undefined))]).toEqual([true, true]);
+    expect([isSuccess(Failure(undefined)), isFailure(Success(undefined))]).toEqual([false, false]);
+  });
+});
+
+// Combining one at a time copies the left operand each step: n * n / 2 elements for
+// n logs of one. The test counts the elements copied instead of timing the run.
