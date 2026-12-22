@@ -36,13 +36,64 @@ export function keptFormOf(node: ts.Node): ts.Expression | undefined {
  */
 export function withKeptForms<T extends ts.Node>(tree: T, context: ts.TransformationContext): T {
   if (!eraseLateEnabled()) return tree;
-  // Where an erasure had no type to assert, the erased node IS the argument
-  // (`Box(x)` → `x`), so the kept call holds its own key: its direct
-  // children are visited without substituting that node again.
+  const hot = nodesAboveKept(tree);
+  if (hot.size === 0) return tree;
+  // Only the paths down to an erased node are rebuilt, so the recursion is
+  // as deep as the deepest erasure, not the deepest expression (a generated
+  // `a + a + ...` chain can be thousands of levels). Where an erasure had no
+  // type to assert, the erased node IS the argument (`Box(x)` → `x`), so the
+  // kept call holds its own key: its direct children are visited without
+  // substituting that node again.
   const visit = (node: ts.Node, self?: ts.Node): ts.Node => {
     const call = node === self ? undefined : kept.get(node);
     if (call) return ts.visitEachChild(call, (child) => visit(child, node), context);
+    if (!hot.has(node)) return node;
     return ts.visitEachChild(node, (child) => visit(child), context);
   };
-  return ts.visitEachChild(tree, (child) => visit(child), context);
+  return visit(tree) as T;
+}
+
+/**
+ * Every node with an erased node below it (iterative: the tree can be too
+ * deep for recursion). A kept call's own children are walked too, for an
+ * erasure nested in its argument.
+ */
+function nodesAboveKept(tree: ts.Node): Set<ts.Node> {
+  const parents = new Map<ts.Node, ts.Node[]>();
+  const found: ts.Node[] = [];
+  const seen = new Set<ts.Node>();
+  const stack: ts.Node[] = [tree];
+  const push = (child: ts.Node, parent: ts.Node) => {
+    const list = parents.get(child);
+    if (list) list.push(parent);
+    else parents.set(child, [parent]);
+    if (!seen.has(child)) {
+      seen.add(child);
+      stack.push(child);
+    }
+  };
+  seen.add(tree);
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const call = kept.get(node);
+    if (call) {
+      found.push(node);
+      ts.forEachChild(call, (child) => {
+        push(child, node);
+      });
+    }
+    ts.forEachChild(node, (child) => {
+      push(child, node);
+    });
+  }
+  const hot = new Set<ts.Node>();
+  const up = [...found];
+  while (up.length > 0) {
+    for (const parent of parents.get(up.pop()!) ?? []) {
+      if (hot.has(parent)) continue;
+      hot.add(parent);
+      up.push(parent);
+    }
+  }
+  return hot;
 }
