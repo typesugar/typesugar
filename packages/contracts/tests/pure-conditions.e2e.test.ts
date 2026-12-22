@@ -142,6 +142,10 @@ export function boxed(b: Box): Box { ensures: (r) => { r.isFull(); r.level > 0; 
 @invariant((self) => self.items.includes(1) && self.ok())
 export class Holds { items = [1]; @pure ok(): boolean { return true; } }
 `,
+  "invariant-impure-method.ts": `${HEADER}
+@invariant((self) => self.n >= 0)
+export class Counter { n = 0; @pure bump(): number { let m = 1; m += 1; return (this.n = m); } }
+`,
   "result-impure.ts": `${HEADER}
 export function popped(xs: number[]): number[] { ensures: (r) => { r.pop() === 1; } return xs; }
 export function callback(xs: number[]): number[] { ensures: (r) => { r.every(untagged); } return xs; }
@@ -261,6 +265,14 @@ describe("the value a postcondition or an invariant is about", () => {
     expect(m.listed([1, 2])).toEqual([1, 2]);
     expect(() => m.listed([2])).toThrow(PostconditionError);
     expect(() => m.implicit(" a")).toThrow(PostconditionError);
+    // @invariant has rebuilt the method by the time @pure sees it.
+    expect(new m.Holds().ok()).toBe(true);
+  });
+
+  it("a @pure method of an @invariant class is still checked, as written", () => {
+    const { errors } = project.transform("invariant-impure-method.ts");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/@pure function 'bump' writes to this\.n/);
   });
 
   it("is checked like any other", () => {

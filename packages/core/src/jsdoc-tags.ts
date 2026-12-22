@@ -29,10 +29,12 @@ export function hasJsDocTag(declaration: ts.Node, name: string): boolean {
  * unchanged, then the merged block last. Nothing is added when the original
  * already has a tag of that name.
  *
- * `node` is the updated declaration (decorator removed), `original` the one in
- * the source its comments are read from.
+ * `node` is the updated declaration (decorator removed), `target` the one the
+ * macro was given. The comments are read from the declaration in the source,
+ * which `target` is not when another macro has already rebuilt it.
  */
-export function withJsDocTag<T extends ts.Node>(node: T, original: ts.Node, tag: string): T {
+export function withJsDocTag<T extends ts.Node>(node: T, target: ts.Node, tag: string): T {
+  const original = ts.getOriginalNode(target);
   const synthetic = isSyntheticNode(original);
   const name = tag.replace(/^@/, "").split(/\s/, 1)[0];
   if (!synthetic && hasJsDocTag(original, name)) return node;

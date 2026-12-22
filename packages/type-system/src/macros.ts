@@ -1457,8 +1457,16 @@ function withModifiers(
       );
 }
 
-/** Report what a `@pure` function does besides compute, as far as the macro checks. */
-function checkPure(ctx: MacroContext, name: string, fn: ts.FunctionLikeDeclaration): void {
+/**
+ * Report what a `@pure` function does besides compute, as far as the macro
+ * checks. The function is checked as the user wrote it: another macro may have
+ * rebuilt it already (`@invariant` wraps the methods of its class), and what
+ * that macro added is not the user's, nor something the checker knows.
+ */
+function checkPure(ctx: MacroContext, name: string, target: ts.FunctionLikeDeclaration): void {
+  const original = ts.getOriginalNode(target);
+  const fn =
+    ts.isFunctionLike(original) && "body" in original ? (original as typeof target) : target;
   if (fn.body) walkForEffectViolations(ctx, { name, pure: true, effects: new Set() }, fn.body);
   // Parameter defaults run too.
   for (const part of [...fn.parameters, ...(fn.body ? [fn.body] : [])]) {
