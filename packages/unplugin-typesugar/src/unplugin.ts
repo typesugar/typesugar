@@ -15,7 +15,7 @@ import {
   isRequiredGuardModule,
   type TransformationPipeline,
 } from "@typesugar/transformer";
-import { assertSupportedTypeScript } from "@typesugar/core";
+import { assertSupportedTypeScript, config as typesugarConfig } from "@typesugar/core";
 
 export interface TypesugarPluginOptions {
   /** Path to tsconfig.json (default: auto-detected) */
@@ -74,6 +74,17 @@ function findTsConfig(cwd: string, explicit?: string): string {
     );
   }
   return found;
+}
+
+/** `configPath` and every tsconfig it extends. */
+function configFilesOf(configPath: string): string[] {
+  // The parser below throws a TypeError for a missing file; createPipeline names it.
+  if (!ts.sys.fileExists(configPath)) return [configPath];
+  const source = ts.readJsonConfigFile(configPath, ts.sys.readFile);
+  // Resolving `extends` fills in extendedSourceFiles; the file list isn't needed.
+  const host = { ...ts.sys, readDirectory: () => [] };
+  ts.parseJsonSourceFileConfigFileContent(source, host, path.dirname(configPath));
+  return [configPath, ...(source.extendedSourceFiles ?? [])];
 }
 
 type FilterPattern = RegExp | string | Array<RegExp | string>;
@@ -243,17 +254,34 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   let warnedTooManyViews = false;
   /** Error from creating the pipeline; reported (fatally) by buildStart/transform. */
   let setupError: unknown;
+  /** The config files the views were created from, with the text each had. */
+  const configTexts = new Map<string, string | undefined>();
   const verbose = options?.verbose ?? false;
-  const emitJs = needsEmitJs(meta?.framework ?? "unknown");
+  const framework: string = meta?.framework ?? "unknown";
+  const emitJs = needsEmitJs(framework);
   /** Project root: Vite's `config.root` when known, else process.cwd(). */
   let root = process.cwd();
   /** include/exclude predicate, rebuilt if the root changes. */
   let transformFilter: { root: string; test: (id: string) => boolean } | undefined;
 
+  function recordConfigFile(file: string): void {
+    configTexts.set(path.normalize(file), ts.sys.readFile(file));
+  }
+
+  /** Drop every view, so that the next transform reads the config files again. */
+  function reset(): void {
+    for (const view of views) view.pipeline.cleanup();
+    views.length = 0;
+    configTexts.clear();
+    setupError = undefined;
+  }
+
   function createView(): View | undefined {
     if (setupError) return undefined;
     try {
       const configPath = findTsConfig(root, options?.tsconfig);
+      // Before createPipeline: a config that doesn't load is watched as well.
+      if (views.length === 0) configFilesOf(configPath).forEach(recordConfigFile);
       const code = new Map<string, string>();
       const pipeline = createPipeline(configPath, {
         verbose,
@@ -263,10 +291,13 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         transformerConfig: { cfgConfig: options?.cfgConfig, warnMissingGuard: true },
         readFile: (f) => code.get(path.normalize(f)) ?? ts.sys.readFile(f),
       });
+      // createPipeline loads the project's typesugar config and leaves it current.
+      const typesugarConfigPath = typesugarConfig.getConfigFilePath();
+      if (views.length === 0 && typesugarConfigPath) recordConfigFile(typesugarConfigPath);
       if (verbose) {
         console.log(`[typesugar] Loaded config from ${configPath}`);
         console.log(`[typesugar] Program has ${pipeline.getFileNames().length} files`);
-        console.log(`[typesugar] Framework: ${meta?.framework ?? "unknown"}, emitJs: ${emitJs}`);
+        console.log(`[typesugar] Framework: ${framework}, emitJs: ${emitJs}`);
       }
       const view: View = { pipeline, code, rewritten: false };
       views.push(view);
@@ -328,12 +359,27 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   /** A file changed on disk: every view reads it again. */
   function fileChanged(file: string): Set<string> {
     const dependents = new Set<string>();
+    if (configTexts.has(file)) {
+      reset();
+      return dependents;
+    }
     for (const view of views) {
       view.code.delete(file);
       for (const dep of view.pipeline.getDependents(file)) dependents.add(dep);
       view.pipeline.invalidate(file);
     }
     return dependents;
+  }
+
+  /** Handle the edits since the last build, for a bundler that doesn't report them. */
+  function findChangedFiles(): void {
+    const files = new Set(views.flatMap((view) => [...view.code.keys()]));
+    for (const file of files) {
+      const onDisk = ts.sys.readFile(file);
+      if (views.some((view) => view.code.has(file) && view.code.get(file) !== onDisk)) {
+        fileChanged(file);
+      }
+    }
   }
 
   return {
@@ -352,8 +398,9 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         const scan = (resolveOptions as { scan?: boolean } | undefined)?.scan;
         return scan && isRequiredGuardModule(id) ? { id, external: true } : null;
       },
-      // HMR: an edit to a file must also re-run macros in the files that
-      // depend on it (a derive/reflect macro reads the dependency's types).
+      // An edit must also re-run macros in the files that depend on the file (a
+      // derive/reflect macro reads the dependency's types). Vite reuses the old
+      // transform of a file that imports it statically, unless a hook names it.
       handleHotUpdate(ctx) {
         const dependents = fileChanged(path.normalize(ctx.file));
         if (dependents.size === 0) return;
@@ -366,6 +413,11 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     },
 
     buildStart() {
+      const configChanged = [...configTexts].some(([f, text]) => ts.sys.readFile(f) !== text);
+      if (setupError || configChanged) reset();
+      // unplugin has no watchChange for esbuild. esbuild reads each file from
+      // disk, so a text that differs from disk is one that has been edited.
+      if (framework === "esbuild") findChangedFiles();
       ensurePipeline();
       if (setupError) {
         // Fail the build visibly: continuing would ship raw, unexpanded
@@ -397,6 +449,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         throw new Error(msg);
       }
 
+      for (const configFile of configTexts.keys()) this?.addWatchFile?.(configFile);
       const result = view.pipeline.transform(file);
 
       // Re-run when anything this file's expansion depends on changes.
@@ -445,12 +498,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
 
     // File watcher integration for cache invalidation
     watchChange(id) {
-      if (views.length > 0) {
-        const file = path.normalize(fileOf(id));
-        fileChanged(file);
-        if (verbose) {
-          console.log(`[typesugar] Invalidated cache for ${file}`);
-        }
+      const file = path.normalize(fileOf(id));
+      fileChanged(file);
+      if (verbose) {
+        console.log(`[typesugar] Invalidated cache for ${file}`);
       }
     },
 

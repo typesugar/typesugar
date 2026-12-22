@@ -1,0 +1,180 @@
+/**
+ * Small projects built, edited and rebuilt by the real bundlers.
+ *
+ * Rollup and Vite come from Vitest's own dependencies. webpack isn't installed
+ * in this repository, so its cases call the plugin's hooks.
+ */
+
+import { describe, it, expect, afterAll, beforeAll, vi } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { createRequire } from "module";
+import { pathToFileURL } from "url";
+import * as esbuild from "esbuild";
+import { unplugin, type TypesugarPluginOptions } from "../unplugin.js";
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const TSCONFIG = {
+  compilerOptions: {
+    target: "ES2022",
+    module: "ESNext",
+    moduleResolution: "Bundler",
+    lib: ["ES2022"],
+    strict: true,
+    skipLibCheck: true,
+    types: [],
+  },
+  include: ["src"],
+};
+
+/** A project inside the repository, so that `typesugar` resolves. */
+function project(files: Record<string, string>) {
+  const dir = fs.mkdtempSync(path.join(__dirname, "__fixture_bundlers_"));
+  dirs.push(dir);
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  write("tsconfig.json", JSON.stringify(TSCONFIG));
+  for (const [rel, text] of Object.entries(files)) write(rel, text);
+  return { dir, write, file: (rel: string) => path.join(dir, rel) };
+}
+
+const user = (fields: string) => `export interface User { ${fields} }\nexport const version = 1;\n`;
+
+/** Imports a value and a type from user.ts, so user.ts is in the bundle too. */
+const NAMES = `import { fieldNames } from "typesugar";
+import { version, type User } from "./user.ts";
+export const names = fieldNames<User>();
+export { version };
+`;
+
+/** The exports of a bundle, by running it. */
+async function run(code: string): Promise<Record<string, unknown>> {
+  return import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`);
+}
+
+describe("esbuild", () => {
+  async function context(dir: string, options: TypesugarPluginOptions = {}) {
+    const ctx = await esbuild.context({
+      absWorkingDir: dir,
+      entryPoints: ["src/index.ts"],
+      bundle: true,
+      write: false,
+      format: "esm",
+      logLevel: "silent",
+      plugins: [unplugin.esbuild({ tsconfig: path.join(dir, "tsconfig.json"), ...options })],
+    });
+    const build = async () => run((await ctx.rebuild()).outputFiles[0].text);
+    return { ctx, build };
+  }
+
+  it("a rebuild sees edits to a bundled file that a macro reads a type from", async () => {
+    const { dir, write } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": user("id: number"),
+    });
+    const { ctx, build } = await context(dir, { strict: true });
+    try {
+      expect((await build()).names).toEqual(["id"]);
+      write("src/user.ts", user("id: number; name: string"));
+      expect((await build()).names).toEqual(["id", "name"]);
+      write("src/user.ts", user("id: number; name: string; email: string"));
+      expect((await build()).names).toEqual(["id", "name", "email"]);
+
+      // `strict` checks the edited text as well.
+      write("src/user.ts", `${user("id: number")}export const n: number = "text";\n`);
+      await expect(build()).rejects.toThrow(/not assignable/);
+      write("src/user.ts", user("id: number"));
+      expect((await build()).names).toEqual(["id"]);
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
+  it("a rebuild reads the tsconfig again, after an error and after an edit", async () => {
+    const { dir, write, file } = project({
+      "src/index.ts": `import { cfg } from "typesugar";\nexport const mode = cfg("debug", () => "debug", () => "release");\n`,
+      "base.json": `{ "compilerOptions": { "target": "nope" } }`,
+    });
+    fs.rmSync(file("tsconfig.json"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { ctx, build } = await context(dir, { cfgConfig: { debug: true } });
+    try {
+      await expect(build()).rejects.toThrow(/Cannot read file/);
+      write("tsconfig.json", `{ "extends": "./base.json", "include": ["src"] }`);
+      await expect(build()).rejects.toThrow(/target/);
+      write("base.json", JSON.stringify({ compilerOptions: TSCONFIG.compilerOptions }));
+      expect((await build()).mode).toBe("debug");
+      write("base.json", `{ "compilerOptions": { "target": "nope" } }`);
+      await expect(build()).rejects.toThrow(/target/);
+    } finally {
+      vi.restoreAllMocks();
+      await ctx.dispose();
+    }
+  });
+
+  it("a rebuild reads the typesugar config file again after an edit", async () => {
+    const { dir, write } = project({
+      "src/index.ts": `import { comptime } from "typesugar";\nexport const x = comptime(() => 1);\n`,
+      ".typesugarrc.json": `{ "requiredGuard": "warn" }`,
+    });
+    const { ctx } = await context(dir);
+    const warnings = async () => (await ctx.rebuild()).warnings.map((w) => w.text);
+    try {
+      // TS9705: the file has no `import "typesugar/required"`.
+      expect(await warnings()).toEqual([expect.stringContaining("typesugar/required")]);
+      write(".typesugarrc.json", `{ "requiredGuard": "off" }`);
+      expect(await warnings()).toEqual([]);
+    } finally {
+      await ctx.dispose();
+    }
+  });
+});
+
+// Neither is a dependency of this package: Vite is Vitest's, and Rollup is Vite's.
+const vitestRequire = createRequire(createRequire(import.meta.url).resolve("vitest/package.json"));
+const viteRequire = createRequire(vitestRequire.resolve("vite/package.json"));
+
+describe("Vite", () => {
+  type Vite = {
+    createServer(options: Record<string, unknown>): Promise<{
+      transformRequest(url: string): Promise<{ code: string } | null>;
+      close(): Promise<void>;
+    }>;
+  };
+  let vite: Vite;
+  beforeAll(async () => {
+    vite = (await import(pathToFileURL(viteRequire.resolve("vite")).href)) as unknown as Vite;
+  });
+
+  it("the dev server expands again after an edit to a macro's dependency", async () => {
+    const { dir, write } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": user("id: number"),
+    });
+    const server = await vite.createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [unplugin.vite()],
+    });
+    const names = async () => (await server.transformRequest("/src/index.ts"))?.code;
+    try {
+      expect(await names()).toContain(`["id"]`);
+      write("src/user.ts", user("id: number; name: string"));
+      await vi.waitFor(async () => expect(await names()).toContain(`["id", "name"]`), {
+        timeout: 20_000,
+        interval: 100,
+      });
+    } finally {
+      await server.close();
+    }
+  });
+});
