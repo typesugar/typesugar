@@ -410,11 +410,14 @@ function wordsIn(text: string, word: string): number[] {
 }
 
 const WORDS = /(\p{ID_Continue}+)/u;
-/** As `wordsIn`, but `$` ends a word, as in a template's `Vec${x}`. For a word without `$`. */
+/**
+ * As `wordsIn`, for a word without `$`, but `$` ends a word, as in a template's
+ * `Vec${x}`, and so does a backslash and a letter, as in `/\bVec/`.
+ */
 const textsIn = (text: string, word: string): number[] =>
-  [...text.matchAll(new RegExp(`(?<!\\p{ID_Continue})${word}(?!\\p{ID_Continue})`, "gu"))].map(
-    (match) => match.index
-  );
+  [
+    ...text.matchAll(new RegExp(`(?<!(?<!\\\\)\\p{ID_Continue})${word}(?!\\p{ID_Continue})`, "gu")),
+  ].map((match) => match.index);
 
 const WORD = /^[\p{ID_Continue}$]+$/u;
 const WORD_BEFORE = /[\p{ID_Continue}$]*$/u;
@@ -743,16 +746,15 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const name = sourceText(inSource[0].fileName, inSource[0].textSpan);
     // By its path: TypeScript also calls a file external when a link in
     // `node_modules` leads to it, as to another package of the workspace.
-    // Declarations that only an import reaches are what a package was built to:
-    // they may mention another type of this name, and a rename in them is refused.
-    const roots = new Set(ctx.sourceHost.getScriptFileNames());
+    // Such a package's declarations are left out: they may mention another type
+    // of this name, and a rename that reaches them is refused.
     const files = program
       .getSourceFiles()
       .filter(
         (file) =>
           !program.isSourceFileDefaultLibrary(file) &&
           !file.fileName.includes("/node_modules/") &&
-          (!file.isDeclarationFile || roots.has(file.fileName))
+          !(file.isDeclarationFile && program.isSourceFileFromExternalLibrary(file))
       );
     const fileNames = new Set(files.map((file) => file.fileName));
     if (
@@ -937,11 +939,28 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     );
   }
 
-  /** Is this outside comments? True if in doubt. */
+  /** Is this outside comments and the paths of imports? True if in doubt. */
   function isInCode(file: ts.SourceFile, start: number): boolean {
-    const node = nodesAround(file, start, start + 1).at(-1);
-    // A comment is before the next token, or at the end of the file.
-    return node !== undefined && node.getStart(file) <= start;
+    const [parent, node] = nodesAround(file, start, start + 1).slice(-2);
+    const inner = node ?? parent;
+    if (!inner || inner.getStart(file) > start) return false;
+    if (tsModule.isToken(inner)) {
+      return !(
+        (tsModule.isImportDeclaration(parent) || tsModule.isExportDeclaration(parent)) &&
+        parent.moduleSpecifier === inner
+      );
+    }
+    // Between the children of a node are only punctuation, keywords and comments.
+    let from = inner.getStart(file);
+    tsModule.forEachChild(inner, (child) => {
+      if (child.end <= start) from = Math.max(from, child.end);
+    });
+    const { Latest } = tsModule.ScriptTarget;
+    const scanner = tsModule.createScanner(Latest, true, file.languageVariant, file.text);
+    scanner.resetTokenState(from);
+    do scanner.scan();
+    while (scanner.getTokenEnd() <= start);
+    return scanner.getTokenStart() <= start;
   }
 
   function isInString(file: ts.SourceFile, start: number): boolean {

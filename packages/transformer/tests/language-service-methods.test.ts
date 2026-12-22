@@ -65,9 +65,11 @@ function sources(main = SOURCE): Map<string, string> {
 /** Where a package that is linked into `node_modules` is. */
 const LINKED = path.join(DIR, "linked");
 const realPath = (file: string) => file.replace(path.join(DIR, "node_modules", "@ws"), LINKED);
-/** The files a project names; it reaches those of a linked package by its imports. */
+/** Declarations outside the files a project names. */
+const HAND_WRITTEN = path.join(DIR, "hand-written.d.ts");
+/** The files a project names; it reaches the others by its imports. */
 const rootsOf = (files: Map<string, string>) =>
-  [...files.keys()].filter((file) => !file.startsWith(LINKED));
+  [...files.keys()].filter((file) => !file.startsWith(LINKED) && file !== HAND_WRITTEN);
 
 function createHost(files: Map<string, string>): ts.LanguageServiceHost {
   return {
@@ -1278,6 +1280,26 @@ export const eqVec: Eq<§Vec> = { equals: () => true, notEquals: () => false };
       { use: `// Not a Vec.\nexport const n = 1;\n` },
     ],
     [
+      "in a generated string, and after an escape in a regular expression",
+      false,
+      DESCRIBED,
+      { use: `export const isVec = (text: string) => /\\bVec\\b/.test(text);\n` },
+    ],
+    [
+      "in a generated string, and in comments that end a block, a type and a list",
+      true,
+      DESCRIBED,
+      {
+        use: `export type T = { a: 1 /* Vec */ };\nexport function f() {\n  // Not a Vec.\n}\nexport const list = [\n  1, // Vec\n];\n`,
+      },
+    ],
+    [
+      "in a generated string, and in the path of an import",
+      true,
+      DESCRIBED,
+      { Vec: `export const n = 1;\n`, use: `import { n } from "./Vec";\nexport const m = n;\n` },
+    ],
+    [
       "in a generated string, and in a regular expression",
       false,
       DESCRIBED,
@@ -1415,6 +1437,16 @@ describe("a rename of a type that generated code names", () => {
     expect(names).toContain(path.join(LINKED, "built", "index.d.ts"));
     const position = main.indexOf("Vec =");
     expect(proxy.findRenameLocations(MAIN, position, false, false, {})).toHaveLength(2);
+  });
+
+  it("is refused where declarations that only an import reaches use a generated name", () => {
+    const main = `import type { Check } from "./hand-written";\n${unmarked(UNION)}export type C = Check;\n`;
+    const files = sources(main);
+    files.set(HAND_WRITTEN, `export type Check = typeof import("./main").isCircle;\n`);
+    const { proxy, languageService } = createPlugin(files);
+    expect(languageService.getProgram()!.getSourceFile(HAND_WRITTEN)).toBeDefined();
+    const position = main.indexOf("Circle {");
+    expect(proxy.findRenameLocations(MAIN, position, false, false, {})).toBeUndefined();
   });
 
   it("runs no comptime code when another project may", () => {
