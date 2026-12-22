@@ -2,7 +2,7 @@
 
 > 📖 **Full documentation:** [Functional Programming guide](https://typesugar.org/guides/fp). The microsite is the canonical reference; this README is a quickstart.
 
-A functional programming toolkit (inspired by Scala's Cats): typeclasses (Functor, Monad, Applicative), data types (Option, Either, List, Validated), monad transformers, and a stack-safe IO. Data types use `@opaque` macros for **zero-cost dot syntax** — `Option<A>` is `A | null` at runtime, but you write `.map()`/`.flatMap()`/`.getOrElse()`.
+A functional programming toolkit (inspired by Scala's Cats): typeclasses (Functor, Monad, Applicative), data types (Option, Either, List, NonEmptyList, Validated, RemoteData, State, Reader, Writer), and a stack-safe IO. `Option` is **zero-cost**: at runtime it is the value or `null`, but you still write `.map()`, `.flatMap()` and `.getOrElse()`, because its type is `@opaque`.
 
 ## Installation
 
@@ -12,7 +12,11 @@ npm install @typesugar/fp
 
 ## Quick Start
 
+`Option`'s methods need the typesugar transformer. `import "typesugar/required"` turns a build that
+doesn't run it into a compile error; without it, `Some(5).map(…)` type-checks and then throws.
+
 ```typescript
+import "typesugar/required";
 import { Some, None, pipe } from "@typesugar/fp";
 import type { Option } from "@typesugar/fp";
 
@@ -28,6 +32,9 @@ const result = Some(5)
 // Or point-free with pipe
 const doubled = pipe(5, (n) => n * 2); // 10
 ```
+
+`Option.map(opt, f)`, `Either.map(either, f)` and the same for `List`, `NEL`, `Validated` and
+`RemoteData` are plain functions, which need no transformer.
 
 The constructors are also extractor patterns for `match` from `@typesugar/std`: fp ships a
 `Destructure` instance for each of `Some`/`None`, `Left`/`Right`, `Cons`/`Nil` and
@@ -56,6 +63,6 @@ re-exported, so the `===` and `<` operator rewrites work on fp's instances; see
 
 ## Documentation
 
-- [Functional Programming guide](https://typesugar.org/guides/fp) — Option, Either, IO, typeclasses, transformers
+- [Functional Programming guide](https://typesugar.org/guides/fp) — Option, Either, IO, typeclasses
 - [Zero-cost @opaque types](https://typesugar.org/guides/type-system)
 - [Do-notation](https://typesugar.org/guides/do-notation) · [Pattern matching](https://typesugar.org/guides/pattern-matching)
