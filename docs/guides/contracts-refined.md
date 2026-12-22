@@ -123,7 +123,7 @@ If every constructor of your type freezes its values, say so with `@frozen`. Fre
 TypeScript allows these with no cast and no error, and the prover does not see them. A check removed on the strength of the type is then wrong. These are the ones we know of; there may be others:
 
 - **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, which still has type `Positive`. So does `const n: { p: number } = o; n.p = -5` for a property.
-- **A function in a method's place.** A method declared as `scale(by: number)` can be given a function that takes a `Positive`: `const s: Scaler = { scale: take }`, an event handler typed as React types them, or an object whose class doesn't say `implements Scaler`.
+- **A function in a method's place.** A method declared as `scale(by: number)` can be given a function that takes a `Positive`: `const s: Scaler = { scale: take }`, an event handler typed as React types them, or an object that becomes a `Scaler` only later, when its class doesn't say `implements Scaler` or the object literal has no type written for it.
 - **A function called with any arguments**: through the type `Function`, or by `Reflect.apply(take, undefined, [-5])`.
 - **A property that the value's type didn't mention.** With `const mid: { a: number } = raw`, where `raw` also has `p: -5`, `mid` is accepted as an `{ a: number; p?: Positive }`.
 - **`Object.defineProperty(o, "p", { value: -5 })`** and `Object.assign(o, { p: -5 })`.

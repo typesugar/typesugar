@@ -155,10 +155,12 @@ shallow, so such a type gives only the facts about the value's own properties (`
 `by: Positive` can be reached with any number through the class or interface member it overrides or
 implements. Such a parameter gives no facts, nor does any parameter without `strictFunctionTypes`. A
 method in an object literal gives facts only when every type the literal is written for declares the
-member and takes nothing wider; one whose type is inferred from the literal says nothing. Nor does a
+member and takes nothing wider. Where the literal is an argument and the parameter's type is inferred from
+it (`register<T extends Sink>({ … })`), it gives none. Nor does a
 parameter with a default, or an optional one, give facts: a caller that doesn't know of it may pass anything.
-Assigning the object to an unrelated interface with a wider method is not seen, and is a documented
-hole (below).
+A literal with no type written for it, such as `const kit = { scale(by: Positive) { … } }`, does give facts.
+Assigning that object, or one of an unrelated class, to an interface with a wider method later is not seen, and
+is a documented hole (below).
 
 Outputs:
 
