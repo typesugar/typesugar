@@ -53,6 +53,14 @@ export const holder: { b: Box<Inner>; o?: { b: Box<Inner> } } = { b: Box({ k: 9 
 import { Box } from "./box.js";
 export let shared = Box(1);
 `,
+  // A declaration file no package specifier reaches: its companions can't be imported.
+  "num.d.ts": `/** @opaque number */
+export interface Num { readonly value: number; plus(o: Num): Num }
+export declare function Num(n: number): Num;
+export declare function plus(a: Num, b: Num): Num;
+`,
+  "num.js": `export const Num = (n) => n, plus = (a, b) => a + b;
+`,
   "names.ts": `export * as ns from "./shared.js";
 `,
 };
@@ -202,6 +210,8 @@ export async function f() {
   m.shared.[TS9228]value = 1;
   return [ns.shared.value, m.shared.value];
 }`,
+  "a type of a declaration file that no specifier reaches": `import { Num } from "./num.js";
+export const total = (a: Num, b: Num) => a.[TS9228]plus(b).value;`,
   "undefined for a parameter with a default": `import { tailrec } from "typesugar";
 /** @tailrec */
 export function f(n: number, from: number = 7): number {

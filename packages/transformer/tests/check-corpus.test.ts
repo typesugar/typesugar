@@ -481,6 +481,21 @@ export declare function plus(a: Num, b: Num): Num;
     expect(cli(d, "expand", "src/main.ts").output).toContain("four = Num(4);");
   }, 180_000);
 
+  it("reports Option's methods where no subpath of @typesugar/fp resolves", () => {
+    const d = makeProject(
+      {
+        "src/main.ts": `import "typesugar";
+import { Some } from "@typesugar/fp";
+export const a = Some(3).map((x) => x + 1);
+`,
+      },
+      {},
+      { moduleResolution: "Node10", ignoreDeprecations: "5.0" }
+    );
+    const r = cli(d, "check", "--check=expanded");
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS9228@3:26"]);
+  }, 120_000);
+
   it("build --check=expanded reports what check --check=expanded reports", () => {
     const build = cli(dir, "build", "--check=expanded");
     const key = (d: SetsDiagnostic) => `${d.file}:TS${d.code}@${d.line}:${d.column}`;
