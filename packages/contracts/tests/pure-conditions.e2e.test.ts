@@ -52,6 +52,7 @@ export const box = new Box(1);
 `;
 
 const REJECTED: Record<string, [condition: string, message: RegExp]> = {
+  "a namespace decorator, which does not expand": ["box.isOpen()", /calls box\.isOpen/],
   assignment: ["(x = 1) > 0", /assigns to x/],
   "compound assignment": ["(o.n += 1) > 0", /assigns to o\.n/],
   increment: ["x++ > 0", /assigns to x/],
@@ -90,7 +91,7 @@ const ACCEPTED: Record<string, string> = {
   "arithmetic and logic": "x > 0 && !(x % 2 === 1 || o.n < -x) && typeof s === 'string'",
   "a @pure function": "tagged(x)",
   "a const arrow documented @pure": "isEven(x)",
-  "a @pure method, renamed and namespace decorators": "box.isFull() && box.isOpen()",
+  "a @pure method, by a renamed decorator": "box.isFull()",
   "a @pure getter": "box.level > 0 && box.depth > 0",
   "array readers":
     "xs.includes(x) && xs.every((n) => n > 0) && xs.at(-1) === x && xs.slice(1).length > 0",
@@ -128,6 +129,28 @@ export function inline(x: number): number { req(untagged(x)); return x; }
 export function inlinePost(x: number): number { ens(untagged(x)); return x; }
 @invariant((self) => untagged(self.n))
 export class C { n = 1; }
+`,
+  // The value a postcondition or an invariant is about has no type of its own.
+  "result-pure.ts": `${HEADER}
+export function listed(xs: number[]): number[] {
+  ensures: (r) => { r.includes(1); xs.every((x) => r.includes(x)); r.every((x) => r.includes(x)); r.slice(1).length < r.length; [...r].length > 0; }
+  return xs;
+}
+export function implicit(s: string): string { ensures: { result.trim() === result; result.startsWith("a"); } return s; }
+export async function later(s: string): Promise<string> { ensures: (r) => { r.trim() === r; } return s; }
+export function boxed(b: Box): Box { ensures: (r) => { r.isFull(); r.level > 0; } return b; }
+@invariant((self) => self.items.includes(1) && self.ok())
+export class Holds { items = [1]; @pure ok(): boolean { return true; } }
+`,
+  "result-impure.ts": `${HEADER}
+export function popped(xs: number[]): number[] { ensures: (r) => { r.pop() === 1; } return xs; }
+export function callback(xs: number[]): number[] { ensures: (r) => { r.every(untagged); } return xs; }
+export function grows(b: Box): Box { ensures: (r) => { r.grow(); } return b; }
+export function shadowed(xs: any[]): number[] { ensures: (r) => { xs.every((r) => r.trim()); } return xs; }
+export function unknown(xs: any): any { ensures: (r) => { r.includes(1); } return xs; }
+export function used(xs: Set<number>): IterableIterator<number> { ensures: (r) => { [...r].length > 0; } return xs.values(); }
+@invariant((self) => self.items.pop() === 1)
+export class Pops { items = [1]; }
 `,
   "getter.ts": `${HEADER}
 export function f(b: Box): number { requires: { b.size > 0; } return b.n; }
@@ -226,6 +249,35 @@ describe("a pure condition is accepted, with no diagnostics", () => {
     const { errors, warnings } = project.transform(`accept-${slug(name)}.ts`);
     expect(errors).toEqual([]);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe("the value a postcondition or an invariant is about", () => {
+  it("has the type the function returns, or the class", () => {
+    const { errors, warnings } = project.transform("result-pure.ts");
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+    const m = project.load("result-pure.ts");
+    expect(m.listed([1, 2])).toEqual([1, 2]);
+    expect(() => m.listed([2])).toThrow(PostconditionError);
+    expect(() => m.implicit(" a")).toThrow(PostconditionError);
+  });
+
+  it("is checked like any other", () => {
+    const { errors } = project.transform("result-impure.ts");
+    const impure = errors.filter((e) => /must be pure/.test(e));
+    expect(impure).toHaveLength(7);
+    for (const what of [
+      "calls r.pop",
+      "passes untagged",
+      "calls r.grow",
+      "calls r.trim",
+      "calls r.includes",
+      "iterates r",
+      "calls self.items.pop",
+    ]) {
+      expect(impure.filter((e) => e.includes(what))).toHaveLength(1);
+    }
   });
 });
 
@@ -329,7 +381,7 @@ describe("@pure leaves its mark in a .d.ts", () => {
       ts.forEachChild(node, visit);
     };
     visit(parsed);
-    expect(pure).toEqual(expect.arrayContaining(["tagged", "isFull", "isOpen", "depth"]));
+    expect(pure).toEqual(expect.arrayContaining(["tagged", "isFull", "depth"]));
     expect(pure).not.toContain("untagged");
     expect(pure).not.toContain("grow");
   });

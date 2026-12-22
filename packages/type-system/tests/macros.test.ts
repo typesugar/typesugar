@@ -185,7 +185,10 @@ export { f };
     ["a const arrow with the tag", "/** @pure */ const f = () => ++n;", /assigns n/],
   ])("reports %s", (_name, source, message) => {
     const errors = errorsOf(source);
-    expect(errors.some((e) => message.test(e) && /@pure function 'f'/.test(e)), errors.join("\n")).toBe(true);
+    expect(
+      errors.some((e) => message.test(e) && /@pure function 'f'/.test(e)),
+      errors.join("\n")
+    ).toBe(true);
   });
 
   it("allows its own variables and parameters", () => {
@@ -217,7 +220,9 @@ export class C {
 
   it("is still an error on anything that is not a function", () => {
     expect(errorsOf("@pure class f {}").join()).toMatch(/functions, methods and accessors/);
-    expect(errorsOf("/** @pure */ const f = 1;").join()).toMatch(/functions, methods and accessors/);
+    expect(errorsOf("/** @pure */ const f = 1;").join()).toMatch(
+      /functions, methods and accessors/
+    );
   });
 });
 

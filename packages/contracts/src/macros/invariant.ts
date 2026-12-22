@@ -33,7 +33,7 @@ import {
   type AttributeTarget,
 } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
-import { checkConditionPurity, reportTo } from "../parser/purity.js";
+import { checkConditionPurity, reportTo, selfSubject } from "../parser/purity.js";
 import {
   bodyLabels,
   contractLabelKindIn,
@@ -67,7 +67,12 @@ export const invariantAttribute = defineAttributeMacro({
 
     // Checked before stripping: a predicate with effects changes what the
     // program does when it is stripped.
-    checkConditionPurity(ctx.program, args[0], reportTo(ctx));
+    checkConditionPurity(
+      ctx.program,
+      args[0],
+      reportTo(ctx),
+      selfSubject(ctx.program, target, args[0])
+    );
 
     // If invariants are stripped, just remove the decorator
     if (!shouldEmitCheck("invariant")) {

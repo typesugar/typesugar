@@ -35,7 +35,7 @@ import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { tryProve } from "../prover/index.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
-import { checkConditionPurity, reportTo } from "../parser/purity.js";
+import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
 import type { ContractCondition } from "../parser/predicate.js";
 
 export const contractAttribute = defineAttributeMacro({
@@ -95,10 +95,16 @@ export const contractAttribute = defineAttributeMacro({
 
     // An impure condition can change what every later one is about, so with one
     // in the function nothing in it is proven (the error is reported anyway).
-    const conditions = [...parsed.requires, ...parsed.ensures.flatMap((e) => e.conditions)];
-    const pure = conditions
-      .map((condition) => checkConditionPurity(ctx.program, condition.expression, report))
-      .every(Boolean);
+    const areAllPure = (conditions: readonly ContractCondition[], result?: string): boolean => {
+      const subject = resultSubject(ctx.program, fn, result);
+      return conditions
+        .map((c) => checkConditionPurity(ctx.program, c.expression, report, subject))
+        .every(Boolean);
+    };
+    const pure = [
+      areAllPure(parsed.requires),
+      ...parsed.ensures.map((e) => areAllPure(e.conditions, e.resultParam)),
+    ].every(Boolean);
     const prove = config.proveAtCompileTime && pure;
 
     // --- Precondition checks (entry state: parameter facts are valid) ---

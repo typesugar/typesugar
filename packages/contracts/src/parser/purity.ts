@@ -250,7 +250,10 @@ function isDeclaredPure(checker: ts.TypeChecker, declaration: ts.Declaration): b
   return (modifiers ?? []).some((m) => {
     if (!ts.isDecorator(m)) return false;
     const callee = ts.isCallExpression(m.expression) ? m.expression.expression : m.expression;
-    const target = declaredExportOf(checker, callee as ts.Expression);
+    // The transformer expands a decorator written as a plain name only, so
+    // `@ns.pure` is neither checked nor left in the `.d.ts`: not a mark.
+    if (!ts.isIdentifier(callee)) return false;
+    const target = declaredExportOf(checker, callee);
     return target?.module === TYPE_SYSTEM && target.name === "pure";
   });
 }
@@ -272,7 +275,45 @@ function memberName(declaration: ts.Declaration): string | undefined {
   return name && ts.isIdentifier(name) ? name.text : undefined;
 }
 
-function checkerResolver(program: ts.Program): Resolver {
+/**
+ * A name the checker gives no type, and the type it stands for: `result` in a
+ * postcondition (an implicit name, or a parameter of `ensures: (result) =>`,
+ * which nothing types), or an `@invariant`'s untyped `(self) =>`.
+ */
+export interface Subject {
+  readonly name: string;
+  readonly type: ts.Type | undefined;
+}
+
+/** The value an `ensures:` block of `fn` calls `name`: what it returns, awaited. */
+export function resultSubject(
+  program: ts.Program,
+  fn: ts.SignatureDeclaration,
+  name: string | undefined
+): Subject | undefined {
+  if (name === undefined || isSyntheticNode(fn)) return undefined;
+  const checker = program.getTypeChecker();
+  const signature = checker.getSignatureFromDeclaration(fn);
+  if (!signature) return undefined;
+  const returned = checker.getReturnTypeOfSignature(signature);
+  const isAsync = (ts.canHaveModifiers(fn) ? (ts.getModifiers(fn) ?? []) : []).some(
+    (m) => m.kind === ts.SyntaxKind.AsyncKeyword
+  );
+  return { name, type: isAsync ? checker.getAwaitedType(returned) : returned };
+}
+
+/** The instance an `@invariant` predicate on `target` calls `self`. */
+export function selfSubject(
+  program: ts.Program,
+  target: ts.ClassDeclaration,
+  predicate: ts.Expression
+): Subject | undefined {
+  const name = ts.isArrowFunction(predicate) && predicate.parameters[0]?.name;
+  if (!name || !ts.isIdentifier(name) || isSyntheticNode(target)) return undefined;
+  return { name: name.text, type: program.getTypeChecker().getTypeAtLocation(target) };
+}
+
+function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subject): Resolver {
   const checker = program.getTypeChecker();
   const isLib = (d: ts.Declaration) => program.isSourceFileDefaultLibrary(d.getSourceFile());
 
@@ -281,6 +322,49 @@ function checkerResolver(program: ts.Program): Resolver {
     return symbol && symbol.flags & ts.SymbolFlags.Alias
       ? checker.getAliasedSymbol(symbol)
       : symbol;
+  };
+
+  /** Does `node` name the subject, rather than something the condition declares? */
+  const namesSubject = (node: ts.Identifier): boolean => {
+    if (node.text !== subject?.name) return false;
+    const declarations = checker.getSymbolAtLocation(node)?.declarations ?? [];
+    return declarations.every(
+      (d) =>
+        ts.isParameter(d) &&
+        !d.type &&
+        d.parent.pos <= condition.pos &&
+        d.parent.end >= condition.end
+    );
+  };
+
+  /** The type of an expression read from the subject, which the checker calls `any`. */
+  const typeFromSubject = (expression: ts.Expression): ts.Type | undefined => {
+    const node = unwrap(expression);
+    if (ts.isIdentifier(node)) return namesSubject(node) ? subject?.type : undefined;
+    if (ts.isPropertyAccessExpression(node)) {
+      const property = propertyFromSubject(node);
+      return property && checker.getTypeOfSymbolAtLocation(property, node);
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const of = typeFromSubject(node.expression);
+      return of && checker.getIndexTypeOfType(checker.getNonNullableType(of), ts.IndexKind.Number);
+    }
+    if (ts.isCallExpression(node)) {
+      // With several overloads there is no telling which one it is.
+      const signatures = typeFromSubject(node.expression)?.getCallSignatures() ?? [];
+      return signatures.length === 1 ? signatures[0].getReturnType() : undefined;
+    }
+    return undefined;
+  };
+
+  const propertyFromSubject = (node: ts.PropertyAccessExpression): ts.Symbol | undefined => {
+    const of = typeFromSubject(node.expression);
+    return of && checker.getPropertyOfType(checker.getNonNullableType(of), node.name.text);
+  };
+
+  const typeOf = (node: ts.Expression): ts.Type => {
+    const type = checker.getTypeAtLocation(node);
+    return type.flags & ts.TypeFlags.Any ? (typeFromSubject(node) ?? type) : type;
   };
 
   const calls = (call: ts.CallExpression, module: string, name: string): boolean => {
@@ -292,13 +376,14 @@ function checkerResolver(program: ts.Program): Resolver {
   const isPure = (callee: ts.Expression, chosen?: ts.Declaration): boolean => {
     // The overload picked, and every other declaration of that name (`@pure`
     // may be written on the implementation, or on the variable holding it).
-    const symbol = symbolOf(
-      ts.isPropertyAccessExpression(callee)
-        ? callee.name
-        : ts.isElementAccessExpression(callee)
-          ? callee.argumentExpression
-          : callee
-    );
+    const symbol =
+      symbolOf(
+        ts.isPropertyAccessExpression(callee)
+          ? callee.name
+          : ts.isElementAccessExpression(callee)
+            ? callee.argumentExpression
+            : callee
+      ) ?? (ts.isPropertyAccessExpression(callee) ? propertyFromSubject(callee) : undefined);
     const declarations = new Set<ts.Declaration>(symbol?.declarations ?? []);
     if (chosen) declarations.add(chosen);
     if (declarations.size === 0) return false;
@@ -327,15 +412,25 @@ function checkerResolver(program: ts.Program): Resolver {
     type !== undefined &&
     (type.isUnion() ? type.types : [type]).some((t) => t.getCallSignatures().length > 0);
 
+  /** Does `call` take a function where `argument` is? */
+  const takesFunction = (call: ts.CallExpression, argument: ts.Expression): boolean => {
+    if (isCallable(checker.getContextualType(argument))) return true;
+    const signatures = typeFromSubject(call.expression)?.getCallSignatures() ?? [];
+    return signatures.some((signature) => {
+      const parameter = signature.parameters[call.arguments.indexOf(argument)];
+      return parameter && isCallable(checker.getTypeOfSymbolAtLocation(parameter, call));
+    });
+  };
+
   /** The first argument that is a function not known to be pure. */
   const impureCallback = (call: ts.CallExpression): ts.Expression | undefined =>
     call.arguments.find((argument) => {
       const value = unwrap(argument);
       if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return false; // walked
       if (isSyntheticNode(value)) return false;
-      const passed = checker.getTypeAtLocation(value);
+      const passed = typeOf(value);
       const isAny = (passed.flags & ts.TypeFlags.Any) !== 0;
-      if (!isCallable(passed) && !(isAny && isCallable(checker.getContextualType(argument)))) {
+      if (!isCallable(passed) && !(isAny && takesFunction(call, argument))) {
         return false;
       }
       return !isPure(value);
@@ -373,9 +468,9 @@ function checkerResolver(program: ts.Program): Resolver {
     runsGetter(read) {
       if (isSyntheticNode(read)) return false;
       try {
-        const symbol = symbolOf(
-          ts.isPropertyAccessExpression(read) ? read.name : read.argumentExpression
-        );
+        const symbol =
+          symbolOf(ts.isPropertyAccessExpression(read) ? read.name : read.argumentExpression) ??
+          (ts.isPropertyAccessExpression(read) ? propertyFromSubject(read) : undefined);
         return (symbol?.declarations ?? []).some(
           (d) => ts.isGetAccessorDeclaration(d) && !isLib(d) && !isDeclaredPure(checker, d)
         );
@@ -386,7 +481,7 @@ function checkerResolver(program: ts.Program): Resolver {
     reiterable(value) {
       if (isSyntheticNode(value)) return false;
       try {
-        const type = checker.getTypeAtLocation(value);
+        const type = typeOf(value);
         const parts = type.isUnion() ? type.types : [type];
         return parts.every((part) => {
           const t = checker.getApparentType(part);
@@ -416,9 +511,10 @@ function checkerResolver(program: ts.Program): Resolver {
 export function checkConditionPurity(
   program: ts.Program,
   condition: ts.Node,
-  onDiagnostic: ContractBlockDiagnostic
+  onDiagnostic: ContractBlockDiagnostic,
+  subject?: Subject
 ): boolean {
-  const found = impuritiesIn(condition, checkerResolver(program));
+  const found = impuritiesIn(condition, checkerResolver(program, condition, subject));
   for (const { node, what, severity } of found) {
     onDiagnostic(
       isSyntheticNode(node) ? condition : node,
