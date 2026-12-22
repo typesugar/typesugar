@@ -59,7 +59,8 @@ describe("a tag with a member", () => {
       'export const x = [withMembers`a`, withMembers.one`a`, withMembers["two"]`a`];'
     );
     expect(code).toContain('["withMembers/none", "withMembers/one", "withMembers/two"]');
-    expect(code).not.toContain("import");
+    // The import of the tag it replaced goes; the unused one stays.
+    expect(code).toContain(`import { plain } from "${MODULE}"`);
   });
 
   it("is left as written for any other macro", () => {
