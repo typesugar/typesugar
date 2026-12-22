@@ -17,7 +17,8 @@ For how typesugar actually works today, see the [guides](/guides/).
 
 > **Plan doc.** Phase 1 shipped as `@typesugar/erased`, now **Frozen**
 > ([PEP-048](../../peps/PEP-048-package-triage.md)). Phase 2 unstarted. Retained
-> for design history.
+> for design history. The package was removed in December 2026; see
+> [Lists of mixed types](../guides/typeclasses.md#mixed-lists).
 
 ## Status: PHASE 1 IMPLEMENTED
 

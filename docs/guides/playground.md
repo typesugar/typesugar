@@ -29,9 +29,9 @@ playground: `typesugar` / `@typesugar/macros`, `@typesugar/std`, `@typesugar/fp`
 `@typesugar/effect`, `@typesugar/contracts`, `@typesugar/type-system`,
 `@typesugar/units`, `@typesugar/sql`, `@typesugar/parser`, `@typesugar/graph`,
 `@typesugar/codec`, `@typesugar/mapper`, `@typesugar/strings`,
-`@typesugar/testing`, `@typesugar/validate`, `@typesugar/erased` and
-`@typesugar/fusion`. The `typeInfo<T>()` macro of `@typesugar/reflect` is
-registered by `@typesugar/macros`, so it expands too.
+`@typesugar/testing`, `@typesugar/validate` and `@typesugar/fusion`. The
+`typeInfo<T>()` macro of `@typesugar/reflect` is registered by `@typesugar/macros`,
+so it expands too.
 
 `@typesugar/validate` and `@typesugar/testing` both have an `assert` macro.
 Both are loaded, and the one you import is the one that expands (see

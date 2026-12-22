@@ -31,7 +31,6 @@ import "@typesugar/graph";
 import "@typesugar/parser";
 import "@typesugar/strings";
 import "@typesugar/testing/macros";
-import "@typesugar/erased";
 import "@typesugar/effect";
 import "@typesugar/type-system";
 import "@typesugar/contracts";
@@ -205,7 +204,6 @@ const EXPECTED_MACROS: ReadonlyArray<{ name: string; from: string }> = [
   { name: "staticAssert", from: "typesugar" },
   { name: "typeclass", from: "typesugar" },
   { name: "typeInfo", from: "typesugar" },
-  { name: "erased", from: "@typesugar/erased" },
   { name: "grammar", from: "@typesugar/parser" },
   { name: "transformInto", from: "@typesugar/mapper" },
   { name: "lazy", from: "@typesugar/fusion" },

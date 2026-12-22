@@ -14,7 +14,7 @@ import { setComptimeEvaluationEnabled } from "@typesugar/macros";
 // Force-load ALL macro packages that register via side effects. Import each
 // package's `/macros` entry: since PEP-055 the root entries are runtime-only
 // (and `"sideEffects": false`), so `import "@typesugar/std"` registers nothing
-// — that left match/letYield/parYield/erased/grammar/lazy/units/sql unexpanded
+// — that left match/letYield/parYield/grammar/lazy/units/sql unexpanded
 // on the playground. The deployed function has no node_modules for the
 // transformer's macro-package discovery to find, so these imports are the only
 // way the macros get registered there.
@@ -38,7 +38,6 @@ import "@typesugar/graph/macros";
 import "@typesugar/parser/macros";
 import "@typesugar/strings/macros";
 import "@typesugar/testing/macros";
-import "@typesugar/erased/macros";
 import "@typesugar/effect/macros";
 import "@typesugar/type-system/macros";
 import "@typesugar/contracts/macros";
@@ -78,7 +77,6 @@ const EXPECTED_MACROS: ReadonlyArray<{ name: string; from: string }> = [
   { name: "typeclass", from: "typesugar" },
   { name: "typeInfo", from: "typesugar" },
   // Package-specific macros
-  { name: "erased", from: "@typesugar/erased" },
   { name: "grammar", from: "@typesugar/parser" },
   { name: "transformInto", from: "@typesugar/mapper" },
   { name: "fused", from: "@typesugar/fusion" }, // `lazy` is a runtime function, not a macro

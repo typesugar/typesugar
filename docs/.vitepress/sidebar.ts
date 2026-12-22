@@ -121,7 +121,6 @@ export const sidebar: DefaultTheme.SidebarItem[] = [
         collapsed: true,
         items: [
           { text: "Functional Programming", link: "/guides/fp" },
-          { text: "Type Erasure (frozen)", link: "/guides/erased" },
           { text: "Loop Fusion", link: "/guides/fusion" },
           { text: "Parser Combinators (frozen)", link: "/guides/parser" },
           { text: "Graph Algorithms", link: "/guides/graph" },

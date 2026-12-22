@@ -52,7 +52,6 @@
     "@typesugar/core": "workspace:*",
     "@typesugar/derive": "workspace:*",
     "@typesugar/effect": "workspace:*",
-    "@typesugar/erased": "workspace:*",
     "@typesugar/fp": "workspace:*",
     "@typesugar/fusion": "workspace:*",
     "@typesugar/graph": "workspace:*",

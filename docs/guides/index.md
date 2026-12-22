@@ -65,7 +65,6 @@ Powerful abstractions with zero runtime cost:
 | Guide                                          | Description                                             |
 | ---------------------------------------------- | ------------------------------------------------------- |
 | [Functional Programming](./fp.md)              | Option, Either, IO with @opaque dot syntax              |
-| [Type Erasure](./erased.md)                    | dyn Trait for heterogeneous collections (frozen)        |
 | [Loop Fusion](./fusion.md)                     | Single-pass iterator pipelines                          |
 | [Parser Combinators](./parser.md)              | PEG grammar to parser (Boost.Spirit) (frozen)           |
 | [Collections](/reference/packages#collections) | Typeclasses for collections, HashSet, HashMap (frozen)  |

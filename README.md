@@ -129,7 +129,6 @@ actively maintained surface.
 | [@typesugar/parser](packages/parser)           | PEG parser generation                                               |
 | [@typesugar/codec](packages/codec)             | Versioned codecs, schema evolution                                  |
 | [@typesugar/collections](packages/collections) | HashSet/HashMap (still released — `@typesugar/graph` depends on it) |
-| [@typesugar/erased](packages/erased)           | Type erasure / dyn Trait                                            |
 | [@typesugar/strings](packages/strings)         | `regex`, `html`, `raw` tagged templates                             |
 
 ## Getting Started
