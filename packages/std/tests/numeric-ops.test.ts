@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { gcdWith, lcmWith, pow, powFrac, sum, product } from "../src/typeclasses/numeric-ops.js";
+import { gcdWith, lcmWith, pow, powFrac, sum, productWith } from "../src/typeclasses/numeric-ops.js";
 import {
   numericNumber,
   numericBigInt,
@@ -185,25 +185,25 @@ describe("powFrac", () => {
   });
 });
 
-describe("sum / product (sanity)", () => {
+describe("sum / productWith (sanity)", () => {
   it("sum of empty iterable is zero", () => {
     expect(sum([], numericNumber)).toBe(0);
   });
 
-  it("product of empty iterable is one", () => {
-    expect(product([], numericNumber)).toBe(1);
+  it("productWith of empty iterable is one", () => {
+    expect(productWith([], numericNumber)).toBe(1);
   });
 
   it("sum([1..5]) === 15", () => {
     expect(sum([1, 2, 3, 4, 5], numericNumber)).toBe(15);
   });
 
-  it("product([1..5]) === 120", () => {
-    expect(product([1, 2, 3, 4, 5], numericNumber)).toBe(120);
+  it("productWith([1..5]) === 120", () => {
+    expect(productWith([1, 2, 3, 4, 5], numericNumber)).toBe(120);
   });
 
   it("works for bigint", () => {
     expect(sum([1n, 2n, 3n], numericBigInt)).toBe(6n);
-    expect(product([1n, 2n, 3n, 4n], numericBigInt)).toBe(24n);
+    expect(productWith([1n, 2n, 3n, 4n], numericBigInt)).toBe(24n);
   });
 });

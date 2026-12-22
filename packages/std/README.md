@@ -300,7 +300,7 @@ an imported object supplies extension methods only when its import opts in (PEP-
 | **ObjectExt**   | 30+ methods: `pick`, `omit`, `mapValues`, `deepMerge`, ...         |
 | **BooleanExt**  | 20+ methods: `toInt`, `and`, `or`, `implies`, ...                  |
 | **DateExt**     | 40+ methods: `addDays`, `startOfMonth`, `format`, `isWeekend`, ... |
-| **MapExt**      | 15+ methods: `mapValues`, `filterKeys`, `merge`, ...               |
+| **MapExt**      | 15+ methods: `getOrDefault`, `mapMapValues`, `mergeMap`, ...       |
 | **PromiseExt**  | 20+ methods: `tap`, `timeout`, `retry`, `mapError`, ...            |
 | **FunctionExt** | 25+ methods: `memoize`, `debounce`, `throttle`, `compose`, ...     |
 

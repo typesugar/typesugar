@@ -1,18 +1,24 @@
 /**
  * Global Augmentation ↔ Extension Implementation Consistency (PEP-012 Wave 8)
  *
- * Validates that every method declared in global-augmentations.ts has a
- * corresponding exported function in the extension module for that type.
- * This catches drift when extension functions are added/renamed but the
- * augmentation file isn't updated, or vice versa.
- *
- * Uses file parsing (not runtime imports) to avoid issues with the
- * "use extension" directive and .js path mappings in test context.
+ * Every method declared in global-augmentations.ts must be the function of that
+ * name in the type's extension module, a member of the type's `*Ext` object,
+ * and an export of the package under the same name. tsc accepts a declared
+ * method whatever is imported, so one that can't be imported by its name
+ * type-checks and throws when it is called.
  */
 
 import { describe, it, expect } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as std from "../src/index.js";
+import * as arrays from "../src/extensions/array.js";
+import * as booleans from "../src/extensions/boolean.js";
+import * as dates from "../src/extensions/date.js";
+import * as maps from "../src/extensions/map.js";
+import * as numbers from "../src/extensions/number.js";
+import * as promises from "../src/extensions/promise.js";
+import * as strings from "../src/extensions/string.js";
 
 const EXTENSIONS_DIR = path.resolve(__dirname, "../src/extensions");
 
@@ -64,53 +70,53 @@ function parseAugmentedMethods(): Map<string, Set<string>> {
   return result;
 }
 
-/**
- * Parse a TypeScript source file and extract exported function names.
- * Matches both `export function name(` and `export async function name(`.
- */
-function parseExportedFunctions(filePath: string): Set<string> {
-  const source = fs.readFileSync(filePath, "utf-8");
-  const result = new Set<string>();
+type Functions = Record<string, unknown>;
 
-  for (const line of source.split("\n")) {
-    const match = line.match(/^export\s+(?:async\s+)?function\*?\s+(\w+)/);
-    if (match) {
-      result.add(match[1]);
-    }
-  }
-
-  return result;
-}
-
-const INTERFACE_TO_FILE: Record<string, string> = {
-  Number: "number.ts",
-  String: "string.ts",
-  Array: "array.ts",
-  Boolean: "boolean.ts",
-  Date: "date.ts",
-  Map: "map.ts",
-  Promise: "promise.ts",
+const EXTENSIONS: Record<string, { module: Functions; ext: Functions }> = {
+  Number: { module: numbers, ext: numbers.NumberExt },
+  String: { module: strings, ext: strings.StringExt },
+  Array: { module: arrays, ext: arrays.ArrayExt },
+  Boolean: { module: booleans, ext: booleans.BooleanExt },
+  Date: { module: dates, ext: dates.DateExt },
+  Map: { module: maps, ext: maps.MapExt },
+  Promise: { module: promises, ext: promises.PromiseExt },
 };
+
+/** Two types declare these, so the package exports one function that takes either. */
+const SHARED = new Set(["last", "toInt"]);
 
 describe("global augmentation consistency", () => {
   const augmented = parseAugmentedMethods();
 
   it("should parse augmentation declarations for all expected interfaces", () => {
-    for (const iface of Object.keys(INTERFACE_TO_FILE)) {
+    for (const iface of Object.keys(EXTENSIONS)) {
       expect(augmented.has(iface), `missing interface: ${iface}`).toBe(true);
       expect(augmented.get(iface)!.size, `${iface} has no methods`).toBeGreaterThan(0);
     }
   });
 
-  for (const [iface, file] of Object.entries(INTERFACE_TO_FILE)) {
-    it(`all ${iface} augmentation methods have extension implementations`, () => {
-      const methods = augmented.get(iface)!;
-      const exports = parseExportedFunctions(path.join(EXTENSIONS_DIR, file));
-      const missing = [...methods].filter((m) => !exports.has(m));
-      expect(
-        missing,
-        `${iface} augmentation declares methods not found in ${file}: ${missing.join(", ")}`
-      ).toEqual([]);
+  for (const [iface, { module, ext }] of Object.entries(EXTENSIONS)) {
+    const methods = [...augmented.get(iface)!];
+
+    it(`every ${iface} method is a function of its module and of ${iface}Ext`, () => {
+      expect(methods.filter((m) => typeof module[m] !== "function")).toEqual([]);
+      expect(methods.filter((m) => ext[m] !== module[m])).toEqual([]);
+    });
+
+    it(`every ${iface} method is exported by the package under its own name`, () => {
+      const root = std as Functions;
+      const wrong = methods.filter((m) =>
+        SHARED.has(m) ? typeof root[m] !== "function" : root[m] !== module[m]
+      );
+      expect(wrong).toEqual([]);
     });
   }
+
+  it("the functions two types share take a value of either", () => {
+    expect([std.toInt(true), std.toInt(false), std.toInt("42px"), std.toInt("ff", 16)]).toEqual([
+      1, 0, 42, 255,
+    ]);
+    expect(std.toInt("x")).toBeUndefined();
+    expect([std.last([1, 2]), std.last(std.to(1, 5))]).toEqual([2, 5]);
+  });
 });
