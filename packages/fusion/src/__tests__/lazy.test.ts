@@ -805,3 +805,64 @@ describe("LazyPipeline — reads only what it needs", () => {
     expect(seen).toEqual([undefined, undefined, undefined, undefined]);
   });
 });
+
+describe("LazyPipeline is iterable", () => {
+  it("works in for...of, spread and Array.from", () => {
+    const pipeline = lazy([1, 2, 3, 4]).filter((x) => x % 2 === 0);
+    const seen: number[] = [];
+    for (const x of pipeline) seen.push(x);
+    expect(seen).toEqual([2, 4]);
+    expect([...pipeline.map((x) => x * 10)]).toEqual([20, 40]);
+    expect(Array.from(pipeline)).toEqual([2, 4]);
+  });
+
+  it("can be the source, the inner iterable of flatMap, or zipped", () => {
+    expect(lazy(range(0, 3)).toArray()).toEqual([0, 1, 2]);
+    expect(
+      lazy([1, 2])
+        .flatMap((n) => range(0, n))
+        .toArray()
+    ).toEqual([0, 0, 1]);
+    expect(lazy(["a", "b"]).zip(range(0, Infinity)).toArray()).toEqual([
+      ["a", 0],
+      ["b", 1],
+    ]);
+  });
+
+  it("reads the source one item at a time, and closes it on break", () => {
+    const log: string[] = [];
+    const pipeline = lazy(logged(log, "a"))
+      .flatMap((n) => [n, n + 0.5])
+      .filter((n) => n > 0)
+      .zip(logged(log, "b"));
+    for (const [x] of pipeline) {
+      log.push(`got ${x}`);
+      if (x === 1) break;
+    }
+    expect(log).toEqual(["a0", "b0", "got 0.5", "a1", "b1", "got 1", "a closed", "b closed"]);
+  });
+
+  it("gives what toArray gives, for every step", () => {
+    const steps: ((p: LazyPipeline<number>) => LazyPipeline<number>)[] = [
+      (p) => p.map((x) => x + 1),
+      (p) => p.filter((x) => x % 3 !== 0),
+      (p) => p.flatMap((x) => [x, x * 2]),
+      (p) => p.take(5),
+      (p) => p.take(0),
+      (p) => p.drop(2),
+      (p) => p.takeWhile((x) => x < 9),
+      (p) => p.dropWhile((x) => x < 3),
+      (p) => p.zip([5, 6, 7, 8]).map(([a, b]) => a * b),
+      (p) => p.scan((a, b) => a + b, 0),
+      (p) => p.distinct((x) => x % 4),
+    ];
+    for (const a of steps) {
+      for (const b of steps) {
+        for (const c of steps) {
+          const pipeline = c(b(a(lazy([3, 1, 4, 1, 5, 9, 2, 6]))));
+          expect([...pipeline]).toEqual(pipeline.toArray());
+        }
+      }
+    }
+  });
+});

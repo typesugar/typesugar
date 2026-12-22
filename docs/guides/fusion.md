@@ -83,6 +83,19 @@ p.join(", "); // join strings
 
 Calling any terminal runs the entire pipeline in a single pass.
 
+A pipeline is also an iterable, computed one item at a time. It works in `for...of` and spread, and as the source of
+another pipeline:
+
+```typescript
+for (const n of range(1, Infinity).filter((x) => x % 7 === 0)) {
+  if (n > 30) break; // 7, 14, 21, 28
+}
+
+lazy([1, 2, 3])
+  .flatMap((n) => range(0, n))
+  .toArray(); // [0, 0, 1, 0, 1, 2]
+```
+
 ## Infinite Sources
 
 Generate data on the fly — combined with `take()`, these are safe to use:
@@ -298,7 +311,7 @@ after an early stop, and memory: between steps it holds one item at a time.
 
 `@typesugar/fusion` is designed to interoperate with the rest of the typesugar ecosystem:
 
-- **Any Iterable source** — `lazy()` accepts any `Iterable`: plain arrays, Sets, Maps, strings and generators. `@typesugar/std`'s `Range` and `@typesugar/fp`'s `List` are plain data, not iterables, so convert them to an array first (for a Range, `toArray(range)` from `@typesugar/std`).
+- **Any Iterable source** — `lazy()` accepts any `Iterable`: plain arrays, Sets, Maps, strings, generators and other pipelines. `@typesugar/std`'s `Range` and `@typesugar/fp`'s `List` are plain data, not iterables, so convert them to an array first (for a Range, `toArray(range)` from `@typesugar/std`).
 - **Vec + numeric math** — `vec()` operations (`add`, `scale`, `dot`, etc.) provide SIMD-style element-wise arithmetic on numeric arrays, complementing the iterator pipeline for batch math workloads.
 - **Macro registration** — the `fused` macro is loaded from the package's `./macros` entry, like every other typesugar macro package. `lazy` is a plain runtime function, not a macro.
 

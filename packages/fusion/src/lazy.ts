@@ -23,7 +23,7 @@ import type { PipelineStep } from "./types.js";
  *   .toArray(); // [20, 40] — single pass, no intermediate arrays
  * ```
  */
-export class LazyPipeline<T> {
+export class LazyPipeline<T> implements Iterable<T> {
   private readonly source: Iterable<unknown>;
   private readonly steps: PipelineStep[];
 
@@ -84,6 +84,14 @@ export class LazyPipeline<T> {
   /** Emit only distinct elements (by value or by keyFn) */
   distinct(keyFn?: (value: T) => unknown): LazyPipeline<T> {
     return this.chain({ type: "distinct", keyFn });
+  }
+
+  /**
+   * Run the pipeline one item at a time, for `for...of`, spread and anything
+   * else that takes an iterable, another pipeline included.
+   */
+  [Symbol.iterator](): Iterator<T> {
+    return pull(this.source, this.steps) as Iterator<T>;
   }
 
   // ---------------------------------------------------------------------------
@@ -378,6 +386,54 @@ function stage(step: PipelineStep, next: Sink, zipped: Set<Iterator<unknown>>): 
       };
     }
   }
+}
+
+/**
+ * The items that come out of the steps, computed as they are asked for. Every
+ * step but flatMap gives at most one item for one it receives, so a run of
+ * those needs no more than one item held back; a flatMap gives the run after
+ * it a source of its own.
+ */
+function* pull(source: Iterable<unknown>, steps: readonly PipelineStep[]): Generator<unknown> {
+  const at = steps.map((step) => step.type).lastIndexOf("flatMap");
+  const last = steps[at];
+  const items =
+    last?.type === "flatMap" ? flatten(pull(source, steps.slice(0, at)), last.f) : source;
+
+  let item: unknown;
+  let arrived = false;
+  const zipped = new Set<Iterator<unknown>>();
+  const first = stages(
+    steps.slice(at + 1),
+    (value) => {
+      item = value;
+      arrived = true;
+      return false;
+    },
+    zipped
+  );
+  if (!first) return;
+  let failed = false;
+  try {
+    for (const value of items) {
+      arrived = false;
+      const stop = first(value);
+      if (arrived) yield item;
+      if (stop) break;
+    }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    closeAll(zipped, failed);
+  }
+}
+
+function* flatten(
+  source: Iterable<unknown>,
+  f: (value: any) => Iterable<unknown>
+): Generator<unknown> {
+  for (const value of source) yield* f(value);
 }
 
 /**

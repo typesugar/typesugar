@@ -224,6 +224,12 @@ export const CHAINS: readonly Chain[] = [
     )
   ),
 
+  {
+    name: "a lazy callback gets no this",
+    pre: ARR,
+    expr: "lazy(arr).map(function (this: unknown, x) { return this === undefined ? x : -1; }).toArray()",
+  },
+
   // lazy() is found by what the name refers to.
   {
     name: "a renamed import of lazy",
