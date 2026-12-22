@@ -119,7 +119,7 @@ Runtime support is from tests on Node 22 and 26, Chrome, Firefox and WebKit; the
 | Feature                                | Verdict            | Why                                                                                                                                                                                                                                                                       |
 | -------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `using`, `await using`                 | **Extend**         | Runs in Node 26 and the browsers, not Node 22; esbuild can lower it. It already works inside contracts, `match` and generic functions. A comprehension has no way to close what it opens ([below](#await-using-steps-in-comprehensions)).                                 |
-| `erasableSyntaxOnly`                   | **Fix a conflict** | A project with this option on gets TS1294 at `@derive` and `@impl` under `check --strict`, because the companion is a `namespace`. PEP-060 item 3 makes that check the default ([below](#derive-under-erasablesyntaxonly)).                                               |
+| `erasableSyntaxOnly`                   | **Fix a conflict** | A project with this option on gets TS1294 at `@impl` under `check`, and at `@derive` too under `check --strict`, because the companion is a `namespace`. PEP-060 item 3 makes the strict check the default ([below](#derive-and-impl-under-erasablesyntaxonly)).          |
 | Import attributes for macro activation | Ignore             | Node throws on an attribute it doesn't know. PEP-064 rejected it for the same reason.                                                                                                                                                                                     |
 | Text, bytes and JSON imports           | Ignore for now     | Text doesn't work in Node or Firefox, and bytes only in bundlers. `includeStr` and `includeBytes` work everywhere, because they leave nothing to load. JSON works everywhere but still widens `"admin"` to `string`, so typing a file's contents stays a job for PEP-067. |
 | `import source` for WebAssembly        | Not yet            | Node 24 and later (tested on 26), and no browser. TypeScript 6 can neither parse nor generate it, so it has to wait for Wave 5 in files with macros. It doesn't check the module's exports ([below](#typed-imports-of-wasm-files)).                                       |
@@ -167,7 +167,7 @@ The first version is for `Promise` in `seq:` only. Everything else is a compile 
 
 **Done when** the resource is still open while later steps and the `yield` run, a failing step still closes it, two resources close in reverse order, and each form in the table reports its error.
 
-### `@derive` under `erasableSyntaxOnly`
+### `@derive` and `@impl` under `erasableSyntaxOnly`
 
 ```typescript
 /** @derive(Eq) */
@@ -178,7 +178,7 @@ interface Point {
 // check --strict: error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
 ```
 
-The option asks people not to write such syntax, and the user didn't. So TS1294 on code a macro generated should be dropped, and still reported on code the user
+An `@impl` instance gets the same error, under the default `check` as well. The option asks people not to write such syntax, and the user didn't. So TS1294 on code a macro generated should be dropped, and still reported on code the user
 wrote. **Done when** the check corpus covers `@derive`, `@impl`, a `namespace` and an `enum` the user wrote, and a constructor with `public x: number` in a class that has a `@derive`.
 
 ### `@typeclass` under `isolatedDeclarations`
