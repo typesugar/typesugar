@@ -15,7 +15,6 @@ import * as path from "path";
 import { transformCode } from "../src/pipeline.js";
 import { transformWithDecls } from "./opaque-fixture.js";
 import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
-import { withoutErasureAssertions as shape } from "../../../tests/helpers/erasure.js";
 
 beforeEach(() => {});
 
@@ -100,7 +99,7 @@ const result = Some(5).map(n => n * 2);
     const result = transformCode(code, { fileName: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // Inside defining file: .map() should NOT be rewritten to standalone call
-    expect(shape(result.code)).toContain(".map(");
+    expect(result.code).toContain(".map(");
   });
 
   it("preserves identity constructor calls inside the defining file", () => {
@@ -113,7 +112,7 @@ const result = Some(5);
     const result = transformCode(code, { fileName: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // Some(5) should NOT be erased to 5
-    expect(shape(result.code)).toContain("Some(5)");
+    expect(result.code).toContain("Some(5)");
   });
 
   it("preserves constant constructor references inside the defining file", () => {
@@ -126,8 +125,8 @@ const result = None;
     const result = transformCode(code, { fileName: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // None should NOT be erased to null
-    expect(shape(result.code)).toMatch(/\bNone\b/);
-    expect(shape(result.code)).not.toMatch(/const result = null/);
+    expect(result.code).toMatch(/\bNone\b/);
+    expect(result.code).not.toMatch(/const result = null/);
   });
 
   it("preserves accessor accesses inside the defining file", () => {
@@ -141,7 +140,7 @@ const result = opt.value;
     const result = transformCode(code, { fileName: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // .value should NOT be erased to just the receiver
-    expect(shape(result.code)).toContain(".value");
+    expect(result.code).toContain(".value");
   });
 
   it("preserves entire pipeline inside the defining file", () => {
@@ -154,10 +153,10 @@ const result = Some(10).map(n => n * 2).filter(n => n > 5).getOrElse(() => 0);
     const result = transformCode(code, { fileName: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // Everything preserved: Some, .map, .filter, .getOrElse
-    expect(shape(result.code)).toContain("Some(10)");
-    expect(shape(result.code)).toContain(".map(");
-    expect(shape(result.code)).toContain(".filter(");
-    expect(shape(result.code)).toContain(".getOrElse(");
+    expect(result.code).toContain("Some(10)");
+    expect(result.code).toContain(".map(");
+    expect(result.code).toContain(".filter(");
+    expect(result.code).toContain(".getOrElse(");
   });
 
   it("allows implementations to use === null directly (no casts needed)", () => {
@@ -172,9 +171,9 @@ function mapImpl<A, B>(o: Option<A>, f: (a: A) => B): Option<B> {
     const result = transformCode(code, { fileName: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // The === null comparison should be preserved
-    expect(shape(result.code)).toContain("=== null");
+    expect(result.code).toContain("=== null");
     // The null return should be preserved
-    expect(shape(result.code)).toContain("? null");
+    expect(result.code).toContain("? null");
   });
 });
 
@@ -197,8 +196,8 @@ const result = Some(5).map(n => n * 2);
     // In consumer file: .map() SHOULD be rewritten, Some(5) SHOULD be erased.
     // `map` collides with the fixture's own `declare function map`, so
     // ctx.ensureImport aliases it.
-    expect(shape(result.code)).toContain("__map_ts0__(5,");
-    expect(shape(result.code)).not.toMatch(/\.map\(/);
+    expect(result.code).toContain("__map_ts0__(5,");
+    expect(result.code).not.toMatch(/\.map\(/);
   });
 
   it("erases identity constructors in a different file", () => {
@@ -212,8 +211,8 @@ const result = Some(5);
 `;
     const result = transformWithDecls(code, consumerFile, { declsFile: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(shape(result.code)).toContain("const result = 5");
-    expect(shape(result.code)).not.toContain("Some(");
+    expect(result.code).toContain("const result = 5");
+    expect(result.code).not.toContain("Some(");
   });
 
   it("erases constant constructor references in a different file", () => {
@@ -227,7 +226,7 @@ const result = None;
 `;
     const result = transformWithDecls(code, consumerFile, { declsFile: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(shape(result.code)).toContain("const result = null");
+    expect(result.code).toContain("const result = null");
   });
 
   it("erases accessor accesses in a different file", () => {
@@ -242,8 +241,8 @@ const result = opt.value;
 `;
     const result = transformWithDecls(code, consumerFile, { declsFile: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(shape(result.code)).toContain("const result = opt");
-    expect(shape(result.code)).not.toContain(".value");
+    expect(result.code).toContain("const result = opt");
+    expect(result.code).not.toContain(".value");
   });
 
   it("full pipeline is rewritten in consumer file", () => {
@@ -259,11 +258,11 @@ const result = Some(10).map(n => n * 2).filter(n => n > 5).getOrElse(() => 0);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // `map`/`filter`/`getOrElse` all collide with the fixture's own `declare
     // function`s, so ctx.ensureImport aliases all three.
-    expect(shape(result.code)).toContain("__getOrElse_ts0__(__filter_ts1__(__map_ts2__(10,");
-    expect(shape(result.code)).not.toContain("Some(");
-    expect(shape(result.code)).not.toMatch(/\.map\(/);
-    expect(shape(result.code)).not.toMatch(/\.filter\(/);
-    expect(shape(result.code)).not.toMatch(/\.getOrElse\(/);
+    expect(result.code).toContain("__getOrElse_ts0__(__filter_ts1__(__map_ts2__(10,");
+    expect(result.code).not.toContain("Some(");
+    expect(result.code).not.toMatch(/\.map\(/);
+    expect(result.code).not.toMatch(/\.filter\(/);
+    expect(result.code).not.toMatch(/\.getOrElse\(/);
   });
 });
 
@@ -283,8 +282,8 @@ const result = Some(5).map(n => n * 2);
     const result = transformCode(code, { fileName: definingFile });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     // Should be transparent — preserve method calls
-    expect(shape(result.code)).toContain(".map(");
-    expect(shape(result.code)).toContain("Some(");
+    expect(result.code).toContain(".map(");
+    expect(result.code).toContain("Some(");
   });
 
   it("does not match unrelated files", () => {
@@ -300,8 +299,8 @@ const result = Some(5).map(n => n * 2);
     // This file declares its OWN Option/Some/map. They are not the registered
     // @typesugar/fp/data/option type (erasure is scoped to the declaring
     // symbol), so nothing here may be rewritten or erased.
-    expect(shape(result.code)).toContain("Some(5)");
-    expect(shape(result.code)).toContain(".map(");
+    expect(result.code).toContain("Some(5)");
+    expect(result.code).toContain(".map(");
   });
 });
 
@@ -333,7 +332,7 @@ const value = io.run();
     // transparent: false → rewriting happens even in defining file.
     // `unsafeRunSync` collides with the fixture's own `declare function
     // unsafeRunSync`, so ctx.ensureImport aliases it.
-    expect(shape(result.code)).toContain("__unsafeRunSync_ts0__(io)");
-    expect(shape(result.code)).not.toMatch(/\.run\(/);
+    expect(result.code).toContain("__unsafeRunSync_ts0__(io)");
+    expect(result.code).not.toMatch(/\.run\(/);
   });
 });

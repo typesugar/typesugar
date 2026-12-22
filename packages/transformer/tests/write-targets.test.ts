@@ -1,8 +1,8 @@
 /**
  * Writes through an erased accessor in TypeScript's own emit (PEP-060 item 3
- * W2): the expansion asserts the target (`(q as unknown as number)++`), and
- * the CommonJS and private-field transforms look for a bare name or field
- * there. Each case runs the emitted JavaScript. The watch case reuses the
+ * W2): the target has a node around it that says what was erased, or a cast of
+ * the user's, and the CommonJS and private-field transforms look for a bare
+ * name or field there. Each case runs the emitted JavaScript. The watch case reuses the
  * SourceFile of an unchanged file, as a rebuild does.
  */
 
@@ -11,7 +11,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
-import typesugar, { macroTransformerFactory } from "../src/index.js";
+import typesugar from "../src/index.js";
 import { TransformationPipeline, transpileExpanded } from "../src/pipeline.js";
 
 const repoRoot = path.resolve(__dirname, "..", "..", "..");
@@ -163,8 +163,8 @@ export async function write(): Promise<void> { for await (q.value of [4, 5]); }`
     const main = `import { Box } from "./box.js";
 let q = Box(1);
 export { q };
-class P { #a = Box(1); inc() { return ++this.#a.value; } }
-export const r = () => { q.value++; return new P().inc(); };`;
+class P { #a = Box(1); inc() { return ++(this.#a.value as number); } }
+export const r = () => { (q.value as number)++; return new P().inc(); };`;
     const program = programOf({ "main.ts": main }, {});
     const pipeline = new TransformationPipeline(
       program.getCompilerOptions(),
@@ -174,7 +174,7 @@ export const r = () => { q.value++; return new P().inc(); };`;
     const out: Record<string, string> = {};
     for (const name of ["main", "box"]) {
       const { code } = pipeline.transform(at(`${name}.ts`));
-      if (name === "main") expect(code).toContain("(q as unknown as number)++");
+      if (name === "main") expect(code).toContain("(q as number)++");
       out[`${name}.js`] = transpileExpanded(code, at(`${name}.ts`), options, {
         module: ts.ModuleKind.CommonJS,
       }).outputText;
@@ -182,17 +182,6 @@ export const r = () => { q.value++; return new P().inc(); };`;
     const exports = load(out, "main.js") as { q: number; r(): number };
     expect(exports.r(), out["main.js"]).toBe(2);
     expect(exports.q).toBe(2);
-  });
-
-  it("keeps the assertion in the printed expansion", () => {
-    const program = programOf(
-      { "main.ts": `import { Box } from "./box.js";\nexport let q = Box(1);\nq.value++;` },
-      {}
-    );
-    const { transformed } = ts.transform(program.getSourceFile(at("main.ts"))!, [
-      macroTransformerFactory(program),
-    ]);
-    expect(ts.createPrinter().printFile(transformed[0])).toContain("(q as unknown as number)++");
   });
 });
 

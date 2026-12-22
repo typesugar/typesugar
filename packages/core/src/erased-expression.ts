@@ -244,7 +244,7 @@ function withImports(file: ts.SourceFile, imports: readonly KeptImport[]): ts.So
  * For each member name, which of a file's reads of it (`x.name`, counted in
  * document order) the JavaScript doesn't have. The checked text has them all,
  * so a check of it can't tell them from the ones no erasure was made for
- * (TS9227). Plain data: it is cached with the text.
+ * (TS9228). Plain data: it is cached with the text.
  */
 export type ErasedReads = Readonly<Record<string, { readonly of: number; readonly at: number[] }>>;
 

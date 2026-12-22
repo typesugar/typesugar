@@ -27,7 +27,6 @@ import * as os from "os";
 
 import { transformCode } from "../src/transform.js";
 import { provideTypeRewrite, type TestTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
-import { withoutErasureAssertions as shape } from "../../../tests/helpers/erasure.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -169,8 +168,8 @@ describe("@opaque erasure is scoped to the registered declaration (finding #3)",
 
     it(`still erases the real imported constructors (order: ${order.join(" -> ")})`, () => {
       const out = transformInOrder(project, order);
-      expect(shape(out["a.ts"])).toMatch(/x(: Option<number>)? = 1;/);
-      expect(shape(out["a.ts"])).toContain("y = null");
+      expect(out["a.ts"]).toMatch(/x(: Option<number>)? = 1;/);
+      expect(out["a.ts"]).toContain("y = null");
     });
   }
 

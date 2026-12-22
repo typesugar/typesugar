@@ -185,20 +185,16 @@ typesugar:
 | any other bundler | `typesugar build --emitDeclarationOnly --declarationDir dist` after it                                                                                      |
 | a script          | `emitDeclarations({ project, declarationDir })` from `@typesugar/transformer`                                                                               |
 
-An `@opaque` type is erased in the JavaScript (`Some(3)` is `3`), but the expanded code
-the declarations come from converts explicitly where it erases one (`(3 satisfies number |
-null) as unknown as Option<number>`), so an exported declaration whose type is inferred is
-declared with the type the source infers: `export const a = Some(3)` is `declare const a:
+An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`). The expanded code
+the declarations come from still has `Some(3)`, so TypeScript infers an exported
+declaration's type from the call: `export const a = Some(3)` is `declare const a:
 Option<number>`, and `function mk(n: number) { return n > 0 ? Some(n) : None }` returns
-`Option<number>`. A type the module has no way to name at the erasure (not exported from
-anything the file imports, nor from a source file of the project) gets no conversion, and
-`typesugar check --check=expanded` reports the error there; annotate or convert it
-yourself.
+`Option<number>`.
 
 Nothing is erased inside the module that declares the `@opaque` type, so `m.value` or
 `m.add(n)` there reads a member the number doesn't have. Convert explicitly in that file
 (`m as unknown as number`). `typesugar check --check=expanded` reports each such use, and any
-other member the expansion left in the code, as [TS9227](../errors/TS9227.md).
+other member the expansion left in the code, as [TS9228](../errors/TS9228.md).
 
 tsup bundles the declarations into one `.d.ts` per entry. That works for instances,
 derives, extractors and `@opaque` types, as long as each `@opaque` type's companions are
@@ -232,7 +228,10 @@ consumer-side transformer reads to enable dot-syntax.
    exports of the `.d.ts` module that declares the `@opaque` type: exported functions
    whose first parameter is the type become its methods (`map(opt, f)` for `opt.map(f)`),
    exported PascalCase functions returning it and constants typed `Option<never>` become
-   its constructors. The
+   its constructors. A constructor call is replaced by its argument, so a constructor must
+   return its argument as it is (`return value as unknown as Option<A>`). Give a function
+   that converts it a lower-case name (`metersFrom(text)`): a `.d.ts` doesn't show the
+   conversion, so a consumer would get the unconverted value with no error. The
    exports are read through the type checker, so a per-module `.d.ts` (`export declare
 function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    `declare function map` with one `export { … }` list, renames included) both work. The

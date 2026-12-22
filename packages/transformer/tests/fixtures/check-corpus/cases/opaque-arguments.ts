@@ -12,9 +12,9 @@ export const wrongRequest = Handler((request) => request./*!TS2339*/uri);
 
 // A representation written with Readonly or Record has its argument's members.
 export const x: number = Vec({ x: 1, y: 2 }).x;
-export const norm: number = Vec({ x: 1, y: 2 })./*!TS9227@expanded*/norm;
+export const norm: number = Vec({ x: 1, y: 2 })./*!TS9228@expanded*/norm;
 export const low: number = Range({ low: 1, high: 2 }).low;
-export const middle: number = Range({ low: 1, high: 2 })./*!TS9227@expanded*/middle;
+export const middle: number = Range({ low: 1, high: 2 })./*!TS9228@expanded*/middle;
 
 // An `any` beside it, or arithmetic no typeclass gives, costs a value nothing.
 type Cents = number & { readonly __unit: "cents" };

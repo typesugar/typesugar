@@ -2,11 +2,9 @@
  * A library with its own `@opaque` type, built to JavaScript and `.d.ts` by
  * `typesugar build` and by tsup's `withTypesugar` (PEP-060 item 3 W2).
  *
- * The expansion erases `Meters(3)` to `3` and `Some(x)` to `x`, so the
- * expanded program declarations are emitted from would infer `number` and
- * `Meters | null`. Each erasure asserts the type the source had (`(3 satisfies
- * number) as unknown as Meters`), so the declarations say `Meters` and
- * `Option<Meters>` as written, and the JavaScript is the erased value.
+ * The JavaScript erases `Meters(3)` to `3` and `Some(x)` to `x`. The text the
+ * declarations are emitted from still has the calls, so they say `Meters` and
+ * `Option<Meters>`.
  *
  * The declarations are compared byte for byte with golden files in
  * `fixtures/library-opaque/golden/`; a consumer then uses the type from the
@@ -157,22 +155,17 @@ describe.skipIf(!hasBuild)("a library's own @opaque type, in its .d.ts", () => {
         }
       });
 
-      it(
-        "the JavaScript is the erased values, with no assertion left",
-        { timeout: 180_000 },
-        () => {
-          const js = fs
-            .readdirSync(path.join(library(), "dist"))
-            .filter((f) => f.endsWith(".js"))
-            .map((f) => fs.readFileSync(path.join(library(), "dist", f), "utf-8"))
-            .join("\n");
-          expect(js).not.toMatch(/satisfies|as unknown/);
-          expect(js).toMatch(/zero = 0;/);
-          expect(js).toMatch(/Number\.isFinite\(n\) \? n : null/);
-          expect(js).toMatch(/legs = \[marathon, null\]/);
-          expect(js).toMatch(/scale\(marathon, 0\.5\)/);
-        }
-      );
+      it("the JavaScript is the erased values", { timeout: 180_000 }, () => {
+        const js = fs
+          .readdirSync(path.join(library(), "dist"))
+          .filter((f) => f.endsWith(".js"))
+          .map((f) => fs.readFileSync(path.join(library(), "dist", f), "utf-8"))
+          .join("\n");
+        expect(js).toMatch(/zero = 0;/);
+        expect(js).toMatch(/Number\.isFinite\(n\) \? n : null/);
+        expect(js).toMatch(/legs = \[marathon, null\]/);
+        expect(js).toMatch(/scale\(marathon, 0\.5\)/);
+      });
 
       it(
         "a consumer uses the type from the .d.ts: it checks clean and runs",
@@ -191,7 +184,6 @@ describe.skipIf(!hasBuild)("a library's own @opaque type, in its .d.ts", () => {
           const build = spawn([cliPath, "build", "--check=expanded"], dir);
           expect(build.status, build.output).toBe(0);
           const js = fs.readFileSync(path.join(dir, "dist", "main.js"), "utf-8");
-          expect(js).not.toMatch(/satisfies|as unknown/);
           const run = spawn([path.join(dir, "dist", "main.js")], dir);
           expect(run.status, run.output).toBe(0);
           expect(JSON.parse(run.output)).toEqual({

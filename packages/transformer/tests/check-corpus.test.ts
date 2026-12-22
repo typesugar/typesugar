@@ -538,13 +538,12 @@ export const o: Option<number> = half(4);
     );
   }, 60_000);
 
-  // The copy returns `number | null`; the call is asserted to the type it is
-  // specialised for, checked against the Option's representation (Q1 (b)).
+  // The checked text's copy still returns `None` and `Some(n / 2)`.
   it("the expansion specialises the call to return the Option's representation", () => {
     const r = cli(dir, "expand", "src/main.ts");
     expect(r.status, r.output).toBe(0);
     expect(r.output).toMatch(
-      /export const o: Option<number> = \(\(__typesugar___half_Option_\d+__\(4\) satisfies number \| null\) as unknown as Option<number>\)/
+      /export const o: Option<number> = __typesugar___half_Option_\d+__\(4\);/
     );
     expect(r.output).toMatch(/\(n % 2 \? null : n \/ 2\)/);
   });

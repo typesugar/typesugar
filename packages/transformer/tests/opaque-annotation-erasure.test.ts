@@ -22,7 +22,6 @@ import * as path from "path";
 import { transformCode } from "../src/pipeline.js";
 import { transformWithDecls, DECLS_FILE } from "./opaque-fixture.js";
 import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
-import { withoutErasureAssertions as shape } from "../../../tests/helpers/erasure.js";
 
 beforeEach(() => {});
 
@@ -49,20 +48,6 @@ function registerOptionType(declarationFile: string = DECLS_FILE): void {
   });
 }
 
-function registerEitherType(declarationFile: string = DECLS_FILE): void {
-  provideTypeRewrite({
-    typeName: "Either",
-    sourceModule: "@typesugar/fp/data/either",
-    declarationFile,
-    underlyingTypeText: "{ _tag: 'Left', left: E } | { _tag: 'Right', right: A }",
-    constructors: new Map([
-      ["Right", { kind: "identity" }],
-      ["Left", { kind: "identity" }],
-    ]),
-    transparent: true,
-  });
-}
-
 const optionDeclarations = `
 /** @opaque A | null */
 interface Option<A> {
@@ -78,15 +63,6 @@ declare function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B>;
 declare function flatMap<A, B>(o: Option<A>, f: (a: A) => Option<B>): Option<B>;
 declare function getOrElse<A>(o: Option<A>, d: () => A): A;
 declare function filter<A>(o: Option<A>, pred: (a: A) => boolean): Option<A>;
-`.trim();
-
-const eitherDeclarations = `
-/** @opaque { _tag: 'Left', left: E } | { _tag: 'Right', right: A } */
-interface Either<E, A> {
-  readonly _tag: string;
-}
-declare function Right<A>(a: A): Either<never, A>;
-declare function Left<E>(e: E): Either<E, never>;
 `.trim();
 
 function expandStrict(code: string, fileName: string) {
@@ -119,11 +95,11 @@ console.log(discount, greeting, empty, raw);
     expect(r.code).toContain(
       'const discount: Option<Money> = (new Money(500, "USD") as unknown as Option<Money>);'
     );
-    expect(shape(r.code)).toContain('const discount: Option<Money> = new Money(500, "USD");');
-    expect(shape(r.code)).toContain('let greeting: Option<string> = "hello";');
-    expect(shape(r.code)).toContain("const empty: Option<number> = null;");
-    expect(shape(r.code)).toContain("const raw: Option<number> = 3;");
-    expect(shape(r.code)).not.toContain("Some(");
+    expect(r.code).toContain('const discount: Option<Money> = new Money(500, "USD");');
+    expect(r.code).toContain('let greeting: Option<string> = "hello";');
+    expect(r.code).toContain("const empty: Option<number> = null;");
+    expect(r.code).toContain("const raw: Option<number> = 3;");
+    expect(r.code).not.toContain("Some(");
   });
 
   it("parameters: an erased argument, an erased default, a method call on the parameter", () => {
@@ -145,11 +121,11 @@ console.log(fo(Some(2)), withDefault(), withNone());
     );
     expect(r.errors).toEqual([]);
     expect(r.strict).toEqual([]);
-    expect(shape(r.code)).toContain("function fo(o: Option<number>): number");
-    expect(shape(r.code)).toMatch(/getOrElse\w*\(o, \(\) => 0\)/);
-    expect(shape(r.code)).toContain("function withDefault(opt: Option<number> = 0)");
-    expect(shape(r.code)).toContain("function withNone(opt: Option<number> = null)");
-    expect(shape(r.code)).toContain("fo(2)");
+    expect(r.code).toContain("function fo(o: Option<number>): number");
+    expect(r.code).toMatch(/getOrElse\w*\(o, \(\) => 0\)/);
+    expect(r.code).toContain("function withDefault(opt: Option<number> = 0)");
+    expect(r.code).toContain("function withNone(opt: Option<number> = null)");
+    expect(r.code).toContain("fo(2)");
   });
 
   it("returns, properties, arrays and type arguments", () => {
@@ -175,34 +151,14 @@ console.log(find(1), half(2), holder, new Box(), list, table, viaGeneric);
     );
     expect(r.errors).toEqual([]);
     expect(r.strict).toEqual([]);
-    expect(shape(r.code)).toContain("function find(n: number): Option<number>");
-    expect(shape(r.code)).toContain("return n > 0 ? n : null;");
-    expect(shape(r.code)).toContain("const half = (n: number): Option<number> => n / 2;");
-    expect(shape(r.code)).toContain("value: Option<number>;");
-    expect(shape(r.code)).toContain('field: Option<string> = "x";');
-    expect(shape(r.code)).toContain("const list: Option<number>[] = [1, null];");
-    expect(shape(r.code)).toContain("const viaGeneric = id<Option<number>>(4);");
-    expect(shape(r.code)).not.toContain("Some(");
-  });
-
-  it("Either: an identity constructor whose argument isn't the representation is reported", () => {
-    // The entry says `Right(a)` IS `a`, but the representation is a tagged
-    // object: the erasure's `satisfies` half catches the mismatch, where the
-    // runtime view (before W2) let it through.
-    registerEitherType();
-    const r = expandStrict(
-      `${eitherDeclarations}
-const result: Either<string, number> = Right(42);
-function f(e: Either<string, number>) { return e; }
-console.log(result, f(Left("no")));
-`,
-      "annotation-either.ts"
-    );
-    expect(r.errors).toEqual([]);
-    expect(r.strict).toHaveLength(2);
-    expect(r.strict[0]).toMatch(/Type 'number' does not satisfy the expected type/);
-    expect(r.strict[1]).toMatch(/Type 'string' does not satisfy the expected type/);
-    expect(shape(r.code)).toContain("const result: Either<string, number> = 42;");
+    expect(r.code).toContain("function find(n: number): Option<number>");
+    expect(r.code).toContain("return n > 0 ? n : null;");
+    expect(r.code).toContain("const half = (n: number): Option<number> => n / 2;");
+    expect(r.code).toContain("value: Option<number>;");
+    expect(r.code).toContain('field: Option<string> = "x";');
+    expect(r.code).toContain("const list: Option<number>[] = [1, null];");
+    expect(r.code).toContain("const viaGeneric = id<Option<number>>(4);");
+    expect(r.code).not.toContain("Some(");
   });
 
   it("inside the defining module (transparent), nothing is rewritten", () => {
@@ -248,9 +204,9 @@ console.log(fo(Some(2)), a, b, list, inc(a), new Holder(), viaGeneric);
       { fileName, strictOutput: true, transformerConfig: { cacheDir: false } }
     );
     expect(r.diagnostics.map((d) => d.message)).toEqual([]);
-    expect(shape(r.code)).toContain("function fo(o: Option<number>): number");
-    expect(shape(r.code)).toContain("const a: Option<number> = 3;");
-    expect(shape(r.code)).toContain("fo(2)");
-    expect(shape(r.code)).toContain("const viaGeneric = id<Option<number>>(4);");
+    expect(r.code).toContain("function fo(o: Option<number>): number");
+    expect(r.code).toContain("const a: Option<number> = 3;");
+    expect(r.code).toContain("fo(2)");
+    expect(r.code).toContain("const viaGeneric = id<Option<number>>(4);");
   });
 });

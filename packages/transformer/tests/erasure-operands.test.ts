@@ -1,9 +1,7 @@
 /**
- * An erasure's assertion, `((e satisfies U) as unknown as T)`, around every
- * shape of `e` (PEP-060 item 3 W2). `ts.factory` doesn't parenthesize the
- * operand of `as`, and the bundler plugin, the expanded check and `.d.ts`
- * emit all parse the PRINTED text, so each case is parsed, transpiled and run
- * from the text, not from the tree.
+ * Every shape of the value an erasure leaves (PEP-060 item 3 W2). The call's
+ * parentheses go with it, and the bundler plugin parses the PRINTED text, so
+ * each case is parsed, transpiled and run from the text, not from the tree.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -119,7 +117,7 @@ describe("an erasure's operand, from the printed text", () => {
     ],
     ["an object literal", `export const r = Box({ a: 1 }).value.a;`, 1],
     [
-      "a type the site can't write (no satisfies)",
+      "a type the site can't name",
       `const c = [1].length > 0;\nconst p = Pick2(c ? { k: 1 } : { k: 2 });\nexport const r = p.value.k;`,
       1,
     ],
@@ -142,16 +140,14 @@ describe("an erasure's operand, from the printed text", () => {
     });
   }
 
-  it("checks against the constructor's parameter where the representation can't be written", () => {
-    const { code } = expand(
-      `declare const c: boolean;\nexport const p = Pick2(c ? { k: 1 } : { k: 2 });`
+  it("the argument is checked against the constructor's parameter", () => {
+    const { code, strict } = expand(
+      `declare const c: boolean;\nexport const p = Pick2(c ? { k: 1 } : { k: "x" });`
     );
-    expect(code).toContain(
-      "((c ? { k: 1 } : { k: 2 }) satisfies Parameters<typeof Pick2>[0]) as unknown as Pick2"
-    );
+    expect(strict.join("\n"), code).toMatch(/'string' is not assignable to type 'number'/);
   });
 
-  it("a write through a const is reported (TS2588), not hidden by the assertion", () => {
+  it("a write through a const is reported (TS2588)", () => {
     const { code, strict } = expand(`const b = Box({ a: 1 });\nb.value = { a: 2 };`);
     expect(strict.join("\n"), code).toMatch(/Cannot assign to 'b' because it is a constant/);
   });

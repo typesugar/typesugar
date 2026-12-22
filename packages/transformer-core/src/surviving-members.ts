@@ -5,7 +5,7 @@
  * The expanded program (B) is checked against the types as declared, where
  * `b.value` is valid, so TypeScript doesn't report one that wasn't erased. At
  * run time the value has no such member: the read gives `undefined` or the
- * call throws. Each is reported here as TS9227. The reads that were erased are
+ * call throws. Each is reported here as TS9228. The reads that were erased are
  * in B's text as well, as written; the expansion says which those are
  * (`erasedReads`).
  *
@@ -17,7 +17,7 @@
 
 import * as ts from "typescript";
 import {
-  TS9227,
+  TS9228,
   type ErasedReads,
   type TypeRewriteEntry,
   findErasedReads,
@@ -547,9 +547,9 @@ function diagnosticAt(
     start,
     length: node.end - start,
     category: ts.DiagnosticCategory.Error,
-    code: TS9227.code,
+    code: TS9228.code,
     source: "typesugar",
-    messageText: TS9227.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]),
+    messageText: TS9228.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]),
   };
 }
 

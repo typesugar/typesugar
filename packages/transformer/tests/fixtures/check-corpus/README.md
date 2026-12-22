@@ -37,9 +37,9 @@ outside the CLI.
   bug). It registers no suppression rule on the corpus, and `build --check=expanded` reports the
   same errors as `check`. Since W2 it reads `@opaque` and `@adt` types as declared: an implicit
   conversion between a type and its representation is an error there (the `@expanded` markers in
-  `opaque-conversions.ts`), and every erasure the expansion makes asserts its boundary, so
+  `opaque-conversions.ts`), and what the JavaScript erases is still in the checked text, so
   `opaque-erasures.ts` checks clean. A member the expansion leaves behind is valid to TypeScript, so
-  the check reports it itself, as TS9227 (`opaque-missed.ts`).
+  the check reports it itself, as TS9228 (`opaque-missed.ts`).
 - **W6:** the rule unit tests are deleted with their rules; their cases live on here.
 
 neverthrow F21 is a separate case in the test file, not here: it needs a macro package in
@@ -55,14 +55,14 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `opaque-violations.ts`   | none; misuse of an `@opaque` type                          | W1                                      |
 | `opaque-erasures.ts`     | none; every erasure point (helper modules `meters.ts`, `shapes.ts`) | new (W2)                     |
 | `opaque-narrowing.ts`    | none; narrowing and optional chains through an erased accessor (helper module `boxes.ts`) | W2 review |
-| `opaque-missed.ts`       | none; members the expansion doesn't erase (TS9227), also marked in `boxes.ts` | W2 review |
+| `opaque-missed.ts`       | none; members the expansion doesn't erase (TS9228), also marked in `boxes.ts` | W2 review |
 | `opaque-macro-types.ts`  | none; `@opaque` values of names a macro binds              | W2 review                               |
 | `opaque-shadowed-names.ts` | none; `@opaque` values of a macro-bound name that shadows another | W2 review |
 | `opaque-literals.ts`     | none; literals and narrowing in `@opaque` values inside a macro | W2 review                          |
 | `opaque-imported.ts`, `priced.ts` | none; operator and `match` results that another file exports, in `@opaque` values | W2 review |
 | `opaque-operator-values.ts` | none; `@opaque` values of rewritten operators           | W2 review                               |
 | `opaque-arguments.ts` | none; what an erased constructor's argument is checked against (helper module `opaque-records.ts`) | W2 review |
-| `opaque-nocheck.ts`      | none; a `@ts-nocheck` file gives no TS9227                 | W2 review                               |
+| `opaque-nocheck.ts`      | none; a `@ts-nocheck` file gives no TS9228                 | W2 review                               |
 | `comprehension-block.ts` | ComprehensionBlock                                         | `check-build-agreement.test.ts`         |
 | `match-chain.ts`         | MacroCallChain                                             | `check-build-agreement.test.ts`         |
 | `match-switch.ts`        | MatchSwitch                                                | `check-build-agreement.test.ts`         |

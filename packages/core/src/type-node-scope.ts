@@ -1,8 +1,7 @@
 /**
  * Can a type node from the checker's node builder be written at a place in a
  * file? Used where generated code writes a type the checker computed: the
- * annotations declaration emit adds (transformer's declaration-annotations.ts)
- * and the conversions an `@opaque` erasure asserts (erasure-assertion.ts).
+ * annotations declaration emit adds (transformer's declaration-annotations.ts).
  */
 
 import * as ts from "typescript";

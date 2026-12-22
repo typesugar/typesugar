@@ -15,9 +15,9 @@
  * annotation is AST, from the checker's node builder (`typeToTypeNode`), on
  * the copy that is printed for the declarations; the JavaScript is untouched.
  *
- * `@opaque` types need no annotation: each erasure asserts the type the
- * source had (`Some(3)` expands to `(3 satisfies number | null) as unknown as
- * Option<number>`, PEP-060 item 3 Q1 (b)), so the expanded program infers it.
+ * `@opaque` types need no annotation: the declarations are made from a text
+ * where `Some(3)` is still a call (core's erased-expression.ts), so the
+ * expanded program infers its type.
  *
  * An annotation is only added when every name it uses can be written at the
  * declaration (`nameableAt`): a local class (`function loc() { class L {...}

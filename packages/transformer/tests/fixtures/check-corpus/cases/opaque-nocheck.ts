@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Not checked as written, so not checked for missed erasures (TS9227) either.
+// Not checked as written, so not checked for missed erasures (TS9228) either.
 import "typesugar";
 import { Box } from "./boxes";
 

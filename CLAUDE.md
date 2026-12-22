@@ -62,20 +62,16 @@ PEP for migration):
   tokens, not a regex; after parsing, `$` and the placeholders are
   substituted on the syntax tree. A predicate that is not a single
   expression is reported and gives no facts. Not a migration target.
-- `core/src/erasure-assertion.ts` — `parseTypeText` parses a type-rewrite
+- `core/src/underlying-type.ts` — `parseTypeText` parses a type-rewrite
   entry's `underlyingTypeText` with `ts.createSourceFile` (outside any
-  `MacroContext`), once per entry, so each erasure point can assert
-  `(e satisfies U) as unknown as T` (PEP-060 item 3 W2). For `@opaque` the
-  text is the tag's comment, user-written source the checker hands over only
-  as text (the refinement-index case). For `@adt` the entry's text is joined
-  from the variant names when the index builds the entry (`adt.ts`), so the
-  string contract is the entry's, not this file's; making
-  `TypeRewriteEntry` carry a type node instead is the bigger refactor, like
-  the `auto-derive.ts` caches. Text that does not parse as exactly one type
-  gives only the `as unknown as T` half (no `satisfies U`). After
-  parsing, type parameters are substituted on the syntax tree and every
-  other name is checked to resolve to the same symbol at the declaration
-  and at the site.
+  `MacroContext`), once per entry, for the TS9228 check to tell which of the
+  type's members the representation has too. Nothing is generated from it.
+  For `@opaque` the text is the tag's comment, user-written source the
+  checker hands over only as text (the refinement-index case). For `@adt`
+  the entry's text is joined from the variant names when the index builds
+  the entry (`adt.ts`), so the string contract is the entry's, not this
+  file's; making `TypeRewriteEntry` carry a type node instead is the bigger
+  refactor, like the `auto-derive.ts` caches.
 
 The original `builtinDerivations` + `convertToCompanionAssignment` legacy exception
 was removed in 2026-05 after they were confirmed to be dead code (orphaned by

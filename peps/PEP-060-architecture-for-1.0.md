@@ -520,7 +520,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      readiness check).
      _Risks:_ a missed assertion shows as a false error (visible, so the safe direction).
      A missed erasure does not: a member left in the code is valid against the declared
-     types, so the check has to look for it (TS9227, below). `as unknown as` checks
+     types, so the check has to look for it (TS9228, below). `as unknown as` checks
      nothing beyond its `satisfies`; third-party
      `ResultAlgebra`s get the assertion from specialisation, not from their own
      `rewriteOk`/`rewriteErr`, which receive no target type.
@@ -561,7 +561,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        companion functions on the representation (`map(self: A | null, …)`), a hand copy of
        fp's types. It is deleted; the real module resolves.
 
-     _Members left behind (TS9227)._ The underlying view reported a member the expansion
+     _Members left behind (TS9228)._ The underlying view reported a member the expansion
      left in the code, because a number has no `value`. The declared types accept it, so W2 at
      first checked clean on code that reads `undefined` or throws. `survivingMemberDiagnostics`
      (`surviving-members.ts`) now looks for them in B: every property access, literal element
@@ -617,7 +617,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        that holds such a type is `((x as unknown as T) satisfies unknown)`: TypeScript writes both
        out in full.
      - An accessor on a macro-bound name that shadows an `@opaque` variable is erased with no
-       assertion (`price?.value` is left, and reported as TS9227), so the check compares what the code really reads: in
+       assertion (`price?.value` is left, and reported as TS9228), so the check compares what the code really reads: in
        `match(line).case({ price }).then(price.value)`, with a `price: Box<number>` outside and a
        plain record in the pattern, the wrong value is a TS2322 (see the bug below).
      - A pattern that takes a narrowed property (`const { user } = b.value` after testing
@@ -650,12 +650,12 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
      _Bug to fix before 1.0 (L): nothing is erased inside the defining module._ `Own(1).value`
      in the file that declares `Own` is `undefined`, and `Own(1).plus(2)` throws. The expanded
-     check reports both (TS9227); today's check does not. Erasing them needs the declared view
+     check reports both (TS9228); today's check does not. Erasing them needs the declared view
      of the module in A too, next to conversions that the same file writes by hand (W6's
      PHILOSOPHY rewrite).
 
      _Bug to fix before 1.0 (M): a method call after `?.` is not erased._ `o?.total.plus(m)`
-     throws, and the expanded check reports it (TS9227). With `strictNullChecks` off it becomes
+     throws, and the expanded check reports it (TS9228). With `strictNullChecks` off it becomes
      `plus(o?.total, m)`, which runs `plus` on `undefined` when `o` is, with nothing reported.
      The rewrite has to test the receiver once and skip the rest of the chain with it. Not new
      in W2.
@@ -674,7 +674,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      `expanded-type-node.ts` and `literal-context.ts`. Hosts that only emit JavaScript don't need it.
 
      _Known limitations._
-     - TS9227 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
+     - TS9228 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
        give it. It looks at members the code names: a `Box` passed where a structural
        `{ value: number }` is expected, spread, taken with a rest (`const { ...r } = b`), or read
        through a computed key is not reported.
@@ -708,7 +708,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        (`match: switch (b.value) { case { kind: "user" }: return b.value.name; … }`). It goes with
        the source check (W6).
      - `.value` on a name that a macro binds, or on a `match(…)` result, is not erased, because A
-       has no type for it. The expanded check reports it (TS9227).
+       has no type for it. The expanded check reports it (TS9228).
      - A constructor's argument is checked as far as its type can be written from its parts, when it
        reads a name a macro binds, a name or a `this` property that a test around it compares with such a one
        (`sel === u.id ? Some(sel) : None`), or a rewritten operator's result. Written are: such a

@@ -365,8 +365,9 @@ OPTIONS:
                          code is reported at the macro call [build/check/watch].
                          Opt-in until it becomes the default.
   --strict               Alias of --check=expanded (also --strict=incremental)
-  --emit-expanded <dir>  Also write every source file's expanded text under <dir>
-                         [build/check]
+  --emit-expanded <dir>  Also write every source file's expanded text under <dir>, as
+                         type-checked: Some(x) and m.value on an @opaque type stay.
+                         For the code that runs, see expand [build/check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
   --emitDeclarationOnly  Write only .d.ts files, from the expanded program [build]
   --declarationDir <dir> Directory for .d.ts files (overrides tsconfig) [build]

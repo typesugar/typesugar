@@ -194,7 +194,8 @@ function extractConstantValue(expr: ts.Expression): string {
 
 /**
  * Find exported function declarations that return the opaque type and are
- * PascalCase — treated as identity constructors (e.g., `Some`).
+ * PascalCase — treated as identity constructors (e.g., `Some`), unless the
+ * body says the function converts its argument.
  */
 function findFunctionConstructors(
   exported: readonly ExportedValue[],
@@ -212,12 +213,63 @@ function findFunctionConstructors(
     const sig = checker.getSignatureFromDeclaration(declaration);
     if (!sig) continue;
 
-    if (typeIsOpaqueType(checker.getReturnTypeOfSignature(sig), typeSymbol)) {
+    if (
+      typeIsOpaqueType(checker.getReturnTypeOfSignature(sig), typeSymbol) &&
+      returnsItsParameter(declaration, checker)
+    ) {
       constructors.set(name, { kind: "identity" });
     }
   }
 
   return constructors;
+}
+
+/**
+ * Does the function return its parameter as it is, casts aside? One that
+ * returns something else (`parseFloat(s) as unknown as Meters`) can't be
+ * replaced by its argument, so its calls stay calls. A declaration with no
+ * body is taken at its word.
+ */
+function returnsItsParameter(fn: ts.FunctionDeclaration, checker: ts.TypeChecker): boolean {
+  const symbol = fn.name && checker.getSymbolAtLocation(fn.name);
+  // Of overloads, the one with the body.
+  const implementation = [fn, ...(symbol?.declarations ?? [])]
+    .filter(ts.isFunctionDeclaration)
+    .find((d) => d.body);
+  if (!implementation?.body) return true;
+  const parameter = implementation.parameters[0];
+  const parameterSymbol =
+    parameter && ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken
+      ? checker.getSymbolAtLocation(parameter.name)
+      : undefined;
+  if (!parameterSymbol) return false;
+
+  let returns = 0;
+  let others = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    if (ts.isReturnStatement(node)) {
+      let value = node.expression;
+      while (value && (isCast(value) || ts.isParenthesizedExpression(value))) {
+        value = value.expression;
+      }
+      const isParameter =
+        value !== undefined &&
+        ts.isIdentifier(value) &&
+        checker.getSymbolAtLocation(value) === parameterSymbol;
+      if (isParameter) returns++;
+      else others++;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(implementation.body);
+  return returns > 0 && others === 0;
+}
+
+function isCast(
+  e: ts.Expression
+): e is ts.AssertionExpression | ts.SatisfiesExpression | ts.NonNullExpression {
+  return ts.isAssertionExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e);
 }
 
 /**

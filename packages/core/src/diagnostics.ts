@@ -1154,8 +1154,8 @@ exhaustiveness-checked; a missing handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
 };
 
-export const TS9227: DiagnosticDescriptor = {
-  code: 9227,
+export const TS9228: DiagnosticDescriptor = {
+  code: 9228,
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate:
@@ -1187,7 +1187,7 @@ The uses typesugar doesn't rewrite:
    known only once the macro has run. Give it one, then read it:
      const b: Box<number> = match(job)...; b.value
 7. A write to a value nothing else holds: Box(n).value = 1.`,
-  seeAlso: "https://typesugar.org/errors/TS9227",
+  seeAlso: "https://typesugar.org/errors/TS9228",
 };
 
 // ============================================================================
@@ -1684,7 +1684,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9224, TS9224],
   [9225, TS9225],
   [9226, TS9226],
-  [9227, TS9227],
+  [9228, TS9228],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

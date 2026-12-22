@@ -236,14 +236,11 @@ const name: Option<string> = findUser("1").map((u) => u.name);
 ```
 
 Type annotations are kept as written, in every position (variables, parameters, returns,
-properties, type arguments), for library and same-project opaque types alike. Where the expansion
-erases an opaque type it converts explicitly, so the expanded code type-checks against the types as
-declared: `const x: Option<number> = Some(42)` expands to
-`const x: Option<number> = (42 satisfies number | null) as unknown as Option<number>`, and the
-JavaScript is `const x = 42`. `typesugar check --check=expanded`, the editor and `strictOutput`
-check that code, and the declarations emitted from it keep `Option<number>`. An exported
-declaration whose type is inferred keeps it too: `export const a = Some(3)` is declared
-`a: Option<number>`, not `a: 3` (see
+properties, type arguments), for library and same-project opaque types alike. An opaque type is
+erased only in the JavaScript: `const x: Option<number> = Some(42)` runs as `const x = 42`, while
+`typesugar check --check=expanded`, the editor and `strictOutput` type-check the expansion with
+`Some(42)` still in it. The declarations come from that text too, so an exported declaration whose
+type is inferred keeps it: `export const a = Some(3)` is declared `a: Option<number>`, not `a: 3` (see
 [Declarations for a library that uses macros](./authoring-libraries.md#declarations-for-a-library-that-uses-macros)).
 
 Converting between an opaque type and its representation is explicit:

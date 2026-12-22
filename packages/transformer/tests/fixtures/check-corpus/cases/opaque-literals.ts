@@ -81,7 +81,7 @@ export function collect(m: Msg, into: { list: Box<State>[]; last?: Box<State> })
       const byId = new Map<number, Box<State>>();
       byId.set(row.id, Box({ type: "loaded", user: { id: row.id } }));
       into.last = byId.get(1) ?? Box({ type: "loaded", user: { id: row.id } });
-      into.list.push(Box(/*!TS2345@expanded*/{ type: "lost", user: { id: row.id } }));
+      into.list.push(/*!TS2345@expanded*/Box({ type: "lost", user: { id: row.id } }));
       return new Promise<Box<State>>((resolve) => resolve(Box({ type: "loaded", user: { id: row.id } })));
     }
     case { t: "none" }: return undefined;
@@ -196,7 +196,7 @@ export const chosen = (cur: User | undefined): Promise<Box<User>> => let: { u <<
 export const chosenOutside = (sel: string | number): Promise<Box<number>> => let: { u << getUser(1); } yield: sel === u.id ? Box(sel) : Box(0);
 export function chosenWrong(m: Msg, sel: string | number): Box<string> {
   match: switch (m) {
-    case { t: "row", n }: return sel === n ? Box(/*!TS2322@expanded*/sel) : Box("");
+    case { t: "row", n }: return sel === n ? /*!TS2322@expanded*/Box(sel) : Box("");
     case { t: "none" }: return Box("");
   }
 }

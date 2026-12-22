@@ -329,6 +329,35 @@ export function Some<A>(a: A): Option<A> {
     expect(entry!.constructors!.get("Some")).toEqual({ kind: "identity" });
   });
 
+  it("leaves a constructor that converts its argument a call", () => {
+    const entry = runOpaqueMacro(`
+/** @opaque number */
+export interface Meters {
+  readonly value: number;
+}
+
+export function Meters(n: number): Meters {
+  if (n < 0) throw new Error("negative");
+  return (n as unknown) as Meters;
+}
+export function Parsed(s: string): Meters {
+  return parseFloat(s) as unknown as Meters;
+}
+export function Clamped(n: number): Meters {
+  if (n < 0) return 0 as unknown as Meters;
+  return n as unknown as Meters;
+}
+export function Either(n: number): Meters;
+export function Either(s: string): Meters;
+export function Either(x: number | string): Meters {
+  return Number(x) as unknown as Meters;
+}
+export declare function Ambient(n: number): Meters;
+`);
+
+    expect([...entry!.constructors!.keys()].sort()).toEqual(["Ambient", "Meters"]);
+  });
+
   it("detects constant constructors (exported const values of the type)", () => {
     const source = `
 /** @opaque A | null */

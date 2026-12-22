@@ -26,7 +26,7 @@ export function includes<A>(r: Ref<A>, a: A): boolean {
   return (r as unknown as A) === a;
 }
 
-export const inside = Box(1)./*!TS9227@expanded*/value;
+export const inside = Box(1)./*!TS9228@expanded*/value;
 export const converted = (b: Box<number>): number => b as unknown as number;
 
 /** @opaque string */
@@ -42,7 +42,7 @@ export function shout(n: Name): Name {
   return Name((n as unknown as string).toUpperCase());
 }
 export const size = Name("ab").length;
-export const loud = () => Name("ab")./*!TS9227@expanded*/shout();
+export const loud = () => Name("ab")./*!TS9228@expanded*/shout();
 
 /** Another type of the same name: its members are its own. */
 export function label(text: string) {

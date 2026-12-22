@@ -65,7 +65,10 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 const shared = new Map<string, ts.SourceFile | undefined>();
 
 interface Expansion {
+  /** What runs. */
   code: string;
+  /** What is type-checked, and what the declaration file is made from. */
+  checked: string;
   /** The checker's errors on the source, and on the expanded program. */
   source: string[];
   expanded: string[];
@@ -93,32 +96,36 @@ function expand(body: string, strict = true, extra: ts.CompilerOptions = {}): Ex
     return shared.get(name);
   };
   const program = ts.createProgram([file], options, host);
-  const { code } = transformCode(text, {
+  const expansion = transformCode(text, {
     fileName: file,
     compilerOptions: options,
     transformerConfig: { cacheDir: false },
   });
+  const { code, checked = { code, erasedReads: undefined } } = expansion;
   const result = checkExpandedProgram({
     program,
     host,
     mapPositions: false,
     files: new Set([file]),
-    expanded: new Map([[file, { text: code, map: () => undefined }]]),
-  } as unknown as Parameters<typeof checkExpandedProgram>[0]);
+    expanded: new Map([
+      [file, { text: checked.code, map: () => null, erasedReads: () => checked.erasedReads }],
+    ]),
+  });
   const codes = (ds: readonly ts.Diagnostic[]) => ds.map((d) => `TS${d.code}`).sort();
   const sf = program.getSourceFile(file)!;
   return {
     code,
+    checked: checked.code,
     source: codes([...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)]),
     expanded: codes(result.diagnostics),
   };
 }
 
 /**
- * The declaration file of the expanded `code`, and the errors in it and in
+ * The declaration file made from the `checked` text, and the errors in it and in
  * `use`, a module that imports what it exports.
  */
-function declarationsOf(code: string, use: string): { text: string; errors: string[] } {
+function declarationsOf(checked: string, use: string): { text: string; errors: string[] } {
   const own = path.join(dir, "published");
   const options: ts.CompilerOptions = {
     strict: true,
@@ -130,7 +137,7 @@ function declarationsOf(code: string, use: string): { text: string; errors: stri
   fs.rmSync(own, { recursive: true, force: true });
   fs.mkdirSync(own);
   const from = path.join(dir, "lib.ts");
-  fs.writeFileSync(from, code);
+  fs.writeFileSync(from, checked);
   const emitted = ts.createProgram([from], {
     ...options,
     skipLibCheck: true,
@@ -463,15 +470,16 @@ export const r = [mk().value.k, m.value.k, new C().k(), [mk()].map((x) => x.valu
     expect(loose.expanded, loose.code).toEqual(loose.source);
   });
 
-  it("never asserts inside a chain that goes on (esbuild keeps the parentheses)", () => {
+  it("a chain that goes on is still one chain", () => {
     for (const strict of [true, false]) {
-      const { code } = expand(
+      const { code, checked } = expand(
         `${VALUE}export const a = o?.b.value.k;\nexport const b = bx?.value.k;`,
         strict
       );
-      expect(code).toMatch(/\(o as unknown as [^)]*\)\?\.b\.k;/);
-      expect(code).toMatch(/\(bx as unknown as [^)]*\)\?\.k;/);
-      expect(code).not.toContain("?.b as");
+      expect(code).toContain("a = o?.b.k;");
+      expect(code).toContain("b = bx?.k;");
+      expect(checked).toContain("a = o?.b.value.k;");
+      expect(checked).toContain("b = bx?.value.k;");
     }
   });
 
@@ -523,8 +531,6 @@ export function f(v = either(), w = either()) {
     );
     expect(source).toEqual([]);
     expect(expanded, code).toEqual([]);
-    // In a declaration file `typeof this` is any.
-    expect(code).not.toContain("typeof this");
   });
 
   it("a checked element under noUncheckedIndexedAccess", async () => {
@@ -550,21 +556,19 @@ export const f = (p?: Rp) => p?.get().value.k;`
     expect(expanded, code).toEqual([]);
   });
 
-  // `(out satisfies number)` parses as the parameters of an arrow function.
   it("a variable with a modifier's name", async () => {
     const body = `const f = (out: number, declare: string, override: number[]) => [Box(out).value, Box(declare).value, Box(override).value.length];
 let accessor = Box(1);
 accessor.value = 5;
 export const r = [f(2, "x", [1]), accessor.value];`;
     const { code, source, expanded } = expand(body);
-    expect(code).toContain("((out) satisfies number)");
     expect([source, expanded]).toEqual([[], []]);
     expect(await sameResult(body, code)).toEqual([[2, "x", 1], 5]);
   });
 
-  it("keeps the source's parentheses inside the assertion, with their comment", () => {
+  it("keeps the source's parentheses, with their comment", () => {
     const { code } = expand(`const b = Box(5);\nexport const r = (/* why */ b.value);`);
-    expect(code).toMatch(/\(\( ?\/\* why \*\/ ?b\) as unknown as number\)/);
+    expect(code).toMatch(/r = \( ?\/\* why \*\/ ?b\);/);
   });
 
   it("leaves a spread call to the constructor, with no warning", () => {
@@ -582,7 +586,7 @@ export const r = [f(2, "x", [1]), accessor.value];`;
  * nothing else is. (Comprehensions: check-corpus/cases/opaque-macro-types.ts.)
  */
 // The line break in the comment would end the `return`, once the call's
-// parentheses are gone, and the assertion's with them.
+// parentheses are gone.
 describe("a comment with a line break before an erased constructor's argument", () => {
   const C = "/* checked above,\n so it is set */";
   it.each([
@@ -842,7 +846,7 @@ const bad3: Rational = maybe(1)?.value;`,
       ["TS2322", "TS2322", "TS2322"],
     ],
     [
-      "a user's type with the name of one the assertion would use",
+      "a user's type with the name of one in the erased type's module",
       `${OPS}type Extract<A, B> = [A, B];
 type NonNullable<A> = [A];
 const s = "x";
@@ -923,16 +927,13 @@ export const bad = (s: S): Box<(x: number) => string> => match(s).case({ kind: "
   });
 });
 
-describe("what the source's checker has right is written as it says", () => {
+describe("a chain of macros in a constructor's argument", () => {
   it("a chainable macro with no arms", () => {
     const { code, expanded } = expand(`import { extend } from "@typesugar/typeclass";
 import { clamp } from "@typesugar/std";
 export const b = Box(extend(150).clamp(0, 100));
 export const c = Box([extend(150).clamp(0, 100)]);
 const bad: Box<string> = Box(extend(150).clamp(0, 100));`);
-    expect(code).not.toContain("Box<>");
-    expect(code).toContain("Box<number>");
-    expect(code).toContain("Box<(number)[]>");
     expect(expanded, code).toEqual(["TS2322"]);
   });
 });
@@ -1133,10 +1134,10 @@ const l: "x" | "y" = both({ kind: "y" }).value.kind;`,
     ],
   ];
   it.each(published)("keeps that type in the declaration file: %s", (_name, body, use) => {
-    const { code, expanded } = expand(body);
-    expect(expanded, code).toEqual([]);
-    const { text, errors } = declarationsOf(code, use);
-    expect(errors, `${code}\n---\n${text}`).toEqual([]);
+    const { checked, expanded } = expand(body);
+    expect(expanded, checked).toEqual([]);
+    const { text, errors } = declarationsOf(checked, use);
+    expect(errors, `${checked}\n---\n${text}`).toEqual([]);
     // And not because it is `any`.
     expect(text).not.toMatch(/\bany\b/);
   });
@@ -1206,7 +1207,7 @@ export const r = [f(u), g(u), h(Box(u)), d("x"), w(u, "p"), m({ kind: "bot", id:
   });
 
   it("a declared type that no test or assignment can narrow keeps its name", () => {
-    const { code, expanded } = expand(`import "@typesugar/std/syntax/numeric/ops";
+    const { checked, expanded } = expand(`import "@typesugar/std/syntax/numeric/ops";
 import { rational, type Rational } from "@typesugar/math";
 let balance: Rational = rational(1n, 2n);
 export function deposit(m: Rational) {
@@ -1218,9 +1219,10 @@ export function total(xs: Rational[], acc: Rational) {
   return Box({ acc });
 }
 const bad: Box<string> = deposit(balance);`);
-    expect(code).toContain("Box<Rational>");
-    expect(code).toContain("acc: Rational");
-    expect(expanded, code).toEqual(["TS2322"]);
+    const { text } = declarationsOf(checked, "");
+    expect(text).toContain("deposit(m: Rational): Box<Rational>;");
+    expect(text).toMatch(/total\([^)]*\): Box<\{\s*acc: Rational;\s*\}>;/);
+    expect(expanded, checked).toEqual(["TS2322"]);
   });
 
   it("is checked with that type", () => {
@@ -1237,13 +1239,12 @@ export function wrong(s: Shape): Box<{ s: { kind: "c" } }> {
     case { kind: "c" }: throw new Error("no");
   }
 }`);
-    expect(code).toContain("typeof s");
     expect(expanded, code).toEqual(["TS2322"]);
   });
 });
 
 describe("a match arm without strictNullChecks", () => {
-  it("an empty array isn't written as undefined[]", () => {
+  it("an empty array has the other arm's element type", () => {
     const { code, source, expanded } = expand(
       `import { match } from "@typesugar/std";
 export const f = (k: string) => {
@@ -1255,12 +1256,11 @@ export const f = (k: string) => {
 };`,
       false
     );
-    expect(code).not.toContain("undefined[]");
     expect(source).toEqual([]);
     expect(expanded, code).toEqual([]);
   });
 
-  it("a null beside a name a macro binds isn't written as null", () => {
+  it("a null beside a name a macro binds is any", () => {
     const { code, expanded } = expand(
       `import "@typesugar/std/syntax/do";
 declare function getUser(): Promise<{ id: number }>;
@@ -1270,7 +1270,6 @@ export const f = () => {
 export const n = async () => (await f()).value.note.length;`,
       false
     );
-    expect(code).toMatch(/note: any;/);
     expect(expanded, code).toEqual([]);
   });
 });
@@ -1296,11 +1295,11 @@ export const r = [f({ t: "a", n: 1 }), f({ t: "a", n: 2 })];`);
     const { code, expanded } = expand(`import { match } from "@typesugar/std";
 type E = { t: "a"; hit: Box<number> | null } | { t: "n" };
 export const f = (hit: Box<number> | null, e: E): boolean => match(e).case({ t: "a", hit }).then(hit?.value === undefined).case({ t: "n" }).then(false);`);
-    expect(expanded, code).toEqual(["TS9227"]);
+    expect(expanded, code).toEqual(["TS9228"]);
   });
 });
 
-describe("errors an assertion must not hide", () => {
+describe("errors an erasure must not hide", () => {
   const cases: Array<[name: string, body: string, expanded: string[]]> = [
     [
       "undefined where the source only excludes null",
@@ -1314,7 +1313,7 @@ export const f = (o?: { b: Box<V> }) => { if (o?.b.value.n === null) return; use
       `export const f = (b: Box<{ u: { n: string } | null }>) => { const { u } = b.value; return u.n; };`,
       ["TS18047"],
     ],
-    ["a write to a value just made", `const o = { n: 1 };\nBox(o.n).value = 5;`, ["TS9227"]],
+    ["a write to a value just made", `const o = { n: 1 };\nBox(o.n).value = 5;`, ["TS9228"]],
     [
       "a read with no check",
       `export const f = (b: Box<{ x?: { y: number } }>) => b.value.x.y;`,

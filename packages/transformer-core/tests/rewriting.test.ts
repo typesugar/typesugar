@@ -21,6 +21,7 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
+  skipErasures,
   type TaggedTemplateMacroDef,
   type TypeMacro,
 } from "@typesugar/core";
@@ -276,8 +277,8 @@ describe("tryEraseOpaqueConstructorCall", () => {
       return tryEraseOpaqueConstructorCall(ctx, false, visit, expr);
     });
     expect(result).toBeDefined();
-    expect(ts.isNumericLiteral(result!)).toBe(true);
-    expect((result as ts.NumericLiteral).text).toBe("42");
+    expect(ts.isNumericLiteral(skipErasures(result!))).toBe(true);
+    expect((skipErasures(result!) as ts.NumericLiteral).text).toBe("42");
   });
 
   it("erases a constant constructor call to its constant value (null)", () => {
@@ -292,7 +293,7 @@ describe("tryEraseOpaqueConstructorCall", () => {
       }
     );
     expect(result).toBeDefined();
-    expect(result!.kind).toBe(ts.SyntaxKind.NullKeyword);
+    expect(skipErasures(result!).kind).toBe(ts.SyntaxKind.NullKeyword);
   });
 
   it("erases a custom constructor call to the configured identifier", () => {
@@ -307,8 +308,8 @@ describe("tryEraseOpaqueConstructorCall", () => {
       }
     );
     expect(result).toBeDefined();
-    expect(ts.isIdentifier(result!)).toBe(true);
-    expect((result as ts.Identifier).text).toBe("myCustom");
+    expect(ts.isIdentifier(skipErasures(result!))).toBe(true);
+    expect((skipErasures(result!) as ts.Identifier).text).toBe("myCustom");
   });
 
   it("returns undefined when the call expression is not an identifier", () => {
@@ -407,7 +408,7 @@ describe("tryEraseOpaqueConstantRef", () => {
       return tryEraseOpaqueConstantRef(ctx, false, initIdent);
     });
     expect(result).toBeDefined();
-    expect(result!.kind).toBe(ts.SyntaxKind.NullKeyword);
+    expect(skipErasures(result!).kind).toBe(ts.SyntaxKind.NullKeyword);
   });
 
   it("returns undefined for the variable declaration name itself", () => {
@@ -513,7 +514,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
       }
     );
     expect(result).toBeDefined();
-    expect(ts.isConditionalExpression(result!)).toBe(true);
+    expect(ts.isConditionalExpression(skipErasures(result!))).toBe(true);
     const printed = printNode(result!);
     expect(printed).toMatch(/x\s*!=\s*null\s*\?/);
   });
@@ -690,8 +691,7 @@ describe("tryEraseOpaqueAccessor", () => {
       "money"
     );
     expect(result).toBeDefined();
-    // Asserted to the property's declared type (PEP-060 item 3 W2); emit drops it.
-    expect(printNode(result!)).toBe("(m as unknown as number)");
+    expect(printNode(result!)).toBe("m");
   });
 
   it("erases a custom accessor to its configured expression", () => {
@@ -707,8 +707,7 @@ describe("tryEraseOpaqueAccessor", () => {
       "money"
     );
     expect(result).toBeDefined();
-    // Asserted to the property's declared type (PEP-060 item 3 W2); emit drops it.
-    expect(printNode(result!)).toBe("(ZERO_MONEY as unknown as number)");
+    expect(printNode(result!)).toBe("ZERO_MONEY");
   });
 
   it("returns undefined for an unregistered property name", () => {

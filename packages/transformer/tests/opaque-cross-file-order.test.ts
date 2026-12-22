@@ -18,7 +18,6 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { withoutErasureAssertions as shape } from "../../../tests/helpers/erasure.js";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(pkgRoot, "..", "..");
@@ -114,14 +113,14 @@ describe.skipIf(!fs.existsSync(cliPath))("@opaque across the files of one projec
     const dir = makeProject();
     const use = cli(dir, ["expand", "src/use.ts"]);
     expect(use.stderr).toBe("");
-    expect(shape(use.stdout)).toContain("const a: Opt<number> = 2;");
-    expect(shape(use.stdout)).toContain("const b: Opt<number> = null;");
-    expect(shape(use.stdout)).toContain("getOrElse(map(a, (x) => x + 1), () => 0)");
+    expect(use.stdout).toContain("const a: Opt<number> = 2;");
+    expect(use.stdout).toContain("const b: Opt<number> = null;");
+    expect(use.stdout).toContain("getOrElse(map(a, (x) => x + 1), () => 0)");
     expect(use.stdout).toMatch(/import \{ [^}]*\bmap\b[^}]* \} from "\.\/opt\.js";/);
 
     const use2 = cli(dir, ["expand", "src/use2.ts"]);
     expect(use2.stderr).toBe("");
-    expect(shape(use2.stdout)).toContain("getOrElse(map(mk(4), (x) => x * 10), () => 0)");
+    expect(use2.stdout).toContain("getOrElse(map(mk(4), (x) => x * 10), () => 0)");
     expect(use2.stdout).toMatch(/import \{ [^}]* \} from "\.\/opt\.js";/);
   });
 
