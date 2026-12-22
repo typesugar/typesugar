@@ -11,7 +11,6 @@
  * ## Type Inference
  * - `sql$` macro for compile-time type derivation from SQL
  * - `@derive(Meta)` for automatic encoder/decoder generation
- * - Schema-based result type inference
  *
  * ## Pure Database Operations
  * - `ConnectionIO` free monad for composable, pure database code
@@ -182,8 +181,6 @@ export {
   Right,
   sequence,
   traverse,
-  parZip,
-  parSequence,
   when,
   whenA,
   unfold,
@@ -192,7 +189,7 @@ export {
 // ============================================================================
 // Query Builder DSL (runtime)
 // ============================================================================
-// The compile-time SQL macros (`sql`, `sql$`/`@schema`, `@derive(Meta|Read|
+// The compile-time SQL macros (`sql`, `sql$`, `@derive(Meta|Read|
 // Write|Codec)`) and `validateSqlSyntax` import `typescript`
 // and live in the `./macros` entry (PEP-050) — NOT in this runtime `.` entry.
 

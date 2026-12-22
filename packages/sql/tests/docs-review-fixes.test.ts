@@ -1,6 +1,6 @@
 /**
  * Regression tests for the 2026-10 docs review of the SQL guide
- * (peps/reviews/2026-10-docs-arch-review/docs-guides-c.md, C#8, C#10, C#11,
+ * (peps/reviews/2026-10-docs-arch-review/docs-guides-c.md, C#8, C#11,
  * C#15, C#16, C#27).
  *
  * Each test is the (minimised) doc example, executed through the real
@@ -355,23 +355,6 @@ describe("C#27: sql$ infers widened parameter types", () => {
     expect(errors).toEqual([]);
     const diags = typecheck(code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'));
     expect(diags).toEqual([]);
-  });
-});
-
-// ============================================================================
-// C#10: @schema is not silent
-// ============================================================================
-
-describe("C#10: @schema warns that schema inference is not implemented", () => {
-  it("decorator form", () => {
-    const { warnings, errors } = expand(`
-      import { sql$ } from "@typesugar/sql";
-      @schema("users")
-      interface UsersTable { id: number; name: string }
-      export const q = sql$\`SELECT * FROM users\`;
-    `);
-    expect(errors).toEqual([]);
-    expect(warnings.join("\n")).toMatch(/@schema.*not implemented/i);
   });
 });
 

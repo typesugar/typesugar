@@ -787,22 +787,6 @@ export function traverse<A, B>(as: readonly A[], f: (a: A) => ConnectionIO<B>): 
 }
 
 /**
- * Run two ConnectionIO operations in parallel.
- */
-export function parZip<A, B>(cioA: ConnectionIO<A>, cioB: ConnectionIO<B>): ConnectionIO<[A, B]> {
-  // Note: True parallelism requires the interpreter to support it
-  // This is a sequential fallback
-  return cioA.zip(cioB);
-}
-
-/**
- * Run multiple ConnectionIO operations in parallel.
- */
-export function parSequence<A>(cios: readonly ConnectionIO<A>[]): ConnectionIO<A[]> {
-  return sequence(cios);
-}
-
-/**
  * Conditionally execute a ConnectionIO.
  */
 export function when(condition: boolean, cio: ConnectionIO<void>): ConnectionIO<void> {

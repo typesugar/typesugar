@@ -353,13 +353,8 @@ const findUser = sql$<User>`SELECT id, name FROM users WHERE id = ${userId}`;
 // TypedFragment<[number], User>
 ```
 
-### Schema-Based Inference (Planned — not in 1.0)
-
-Inferring a result type from a registered table schema is not implemented.
-`@schema("users")` on an interface reports a warning that it has no effect and
-leaves the declaration unchanged, and `sql$` without a type argument types its
-rows as `Record<string, unknown>` whatever the columns. Give the row type
-explicitly instead: ``sql$<UsersTable>`SELECT * FROM users` ``.
+Without a type argument, a statement that returns rows is typed `Record<string, unknown>`
+whatever its columns; `sql$` does not read your database schema.
 
 ### Query Builder DSL
 
@@ -866,7 +861,7 @@ const program = ConnectionIO.fromQueryable(
 ### Combinators
 
 ```typescript
-import { sequence, traverse, parZip, parSequence, when, whenA, unfold } from "@typesugar/sql";
+import { sequence, traverse, when, whenA, unfold } from "@typesugar/sql";
 
 // sequence — Run multiple operations, collect results
 const programs = [findUser(1), findUser(2), findUser(3)];
@@ -876,14 +871,6 @@ const all = sequence(programs);
 // traverse — Map then sequence
 const userIds = [1, 2, 3];
 const users = traverse(userIds, (id) => findUser(id));
-// ConnectionIO<(User | null)[]>
-
-// parZip — Run two operations. In 1.0 this is sequential (the same as zip).
-const both = parZip(findUser(1), findProfile(1));
-// ConnectionIO<[User | null, Profile | null]>
-
-// parSequence — Run all operations. In 1.0 this is sequential (the same as sequence).
-const all = parSequence([findUser(1), findUser(2), findUser(3)]);
 // ConnectionIO<(User | null)[]>
 
 // when — Conditional execution (void result)

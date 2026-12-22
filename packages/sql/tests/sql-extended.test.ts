@@ -16,8 +16,6 @@ import {
   ConnectionIO,
   Transactor,
   unfold,
-  parZip,
-  parSequence,
   Left,
   Right,
   type DbConnection,
@@ -203,42 +201,6 @@ describe("unfold", () => {
       n >= 3 ? ConnectionIO.pure(null) : ConnectionIO.pure([n + 1, n * 10] as [number, number])
     );
     expect(cio).toBeInstanceOf(ConnectionIO);
-  });
-});
-
-// ============================================================================
-// 4. parZip and parSequence
-// ============================================================================
-
-describe("parZip", () => {
-  it("combines two ConnectionIO values into a pair", () => {
-    const a = ConnectionIO.pure(1);
-    const b = ConnectionIO.pure("hello");
-    const zipped = parZip(a, b);
-    expect(zipped).toBeInstanceOf(ConnectionIO);
-  });
-
-  it("returns a ConnectionIO (sequential fallback via zip/flatMap)", async () => {
-    const a = ConnectionIO.pure(10);
-    const b = ConnectionIO.pure(20);
-    const zipped = parZip(a, b);
-    // parZip delegates to .zip, which is a real FlatMap node (SQL-1).
-    expect(zipped).toBeInstanceOf(ConnectionIO);
-    expect(zipped.op._tag).toBe("FlatMap");
-    expect(await Transactor.fromConnection(mockDbConnection()).run(zipped)).toEqual([10, 20]);
-  });
-});
-
-describe("parSequence", () => {
-  it("wraps an array of ConnectionIO into a single ConnectionIO", () => {
-    const ops = [ConnectionIO.pure(1), ConnectionIO.pure(2), ConnectionIO.pure(3)];
-    const combined = parSequence(ops);
-    expect(combined).toBeInstanceOf(ConnectionIO);
-  });
-
-  it("handles empty array", () => {
-    const combined = parSequence([]);
-    expect(combined).toBeInstanceOf(ConnectionIO);
   });
 });
 

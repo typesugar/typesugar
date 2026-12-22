@@ -3,7 +3,7 @@
  *
  * This macro parses SQL at compile time and infers:
  * - Parameter types from interpolated values
- * - Result types from SELECT clauses (when schema is available)
+ * - Whether the statement returns rows
  *
  * ## Usage
  *
@@ -22,12 +22,10 @@
  * // TypedFragment<[number], User>
  * ```
  *
- * ### Schema-Based Inference — NOT IMPLEMENTED
+ * ### No Schema
  *
- * `@schema("users")` on an interface was meant to make `SELECT * FROM users`
- * infer that interface. It is not implemented: `@schema` only reports a
- * warning, and without an explicit type argument a SELECT infers
- * `Record<string, unknown>`.
+ * Column types are not looked up: without an explicit type argument a SELECT
+ * infers `Record<string, unknown>`.
  *
  * ## SQL Parsing
  *
@@ -49,12 +47,7 @@
  */
 
 import * as ts from "typescript";
-import {
-  defineAttributeMacro,
-  defineExpressionMacro,
-  type MacroContext,
-  isSyntheticNode,
-} from "@typesugar/core";
+import { defineExpressionMacro, type MacroContext, isSyntheticNode } from "@typesugar/core";
 import { runtimeRef } from "./derive-common.js";
 
 // ============================================================================
@@ -403,7 +396,7 @@ function createTypedFragmentCall(
   if (explicitResultType) {
     resultType = explicitResultType;
   } else if (parsed.type === "SELECT" || parsed.isReturning) {
-    // No schema inference (see @schema below): Record<string, unknown>
+    // Column types are not inferred: Record<string, unknown>
     // (= SqlRow), built inline so no type-only import is needed.
     resultType = factory.createTypeReferenceNode("Record", [
       factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword),
@@ -426,48 +419,6 @@ function createTypedFragmentCall(
     [segmentsArray, paramsArray]
   );
 }
-
-// ============================================================================
-// @schema Attribute Macro
-// ============================================================================
-
-/**
- * @schema — NOT IMPLEMENTED: schema-based result-type inference.
- *
- * ```typescript
- * @schema("users")
- * interface UsersTable {
- *   id: number;
- *   name: string;
- * }
- * ```
- *
- * The intent is that this registers `UsersTable` for table `users` so
- * `sql$\`SELECT * FROM users\`` infers `UsersTable`. That inference is not
- * implemented (PEP-059 P1 #14): the decorator registers nothing and `sql$`
- * keeps inferring `Record<string, unknown>`. Rather than strip the decorator
- * silently, the macro reports a warning saying so and leaves the declaration
- * unchanged. Use `sql$<UsersTable>\`...\`` for an explicit result type.
- */
-export const schemaMacro = defineAttributeMacro({
-  name: "schema",
-  module: "@typesugar/sql",
-  validTargets: ["interface", "type", "class"],
-  expand(
-    ctx: MacroContext,
-    decorator: ts.Decorator,
-    target: ts.Node,
-    _args: readonly ts.Expression[]
-  ): ts.Node {
-    ctx.reportWarning(
-      decorator,
-      "@schema: schema-based result-type inference is not implemented; this decorator " +
-        "has no effect and sql$ will not infer row types from it. Give the row type " +
-        "explicitly instead: sql$<RowType>`...`"
-    );
-    return target;
-  },
-});
 
 // ============================================================================
 // Query Builder DSL
