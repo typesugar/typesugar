@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import * as syntax from "./index.js";
 import { memoize } from "./pipe.js";
+import { List } from "../data/list.js";
 import { IO } from "../io/io.js";
 import { IOApp, AppError, fail, ioApp } from "../io/io-app.js";
 
@@ -63,6 +64,8 @@ describe("memoize keys (#23)", () => {
     ["symbols with the same description", Symbol("s"), Symbol("s")],
     ["symbol-keyed properties", { [Symbol.iterator]: 1 }, { [Symbol.iterator]: 2 }],
     ["a class instance and a plain object", Object.assign(new Box(1), shared), shared],
+    ["typed arrays of different types", new Uint8Array([1]), new Int8Array([1])],
+    ["URLs", new URL("https://a.b/"), new URL("https://a.b/c")],
     ["an array and an object", ["x"], { 0: "x" }],
     ["a hole and undefined", sparse, [undefined]],
     ["nesting that prints alike", [["a"], "b"], [["a", "b"]]],
@@ -76,11 +79,27 @@ describe("memoize keys (#23)", () => {
     });
   }
 
-  it("shares results between equal plain objects, arrays and Dates", () => {
+  it("shares results between equal data", () => {
+    const record = Object.assign(Object.create(null) as object, { k: 1 });
+    const make = () => ({
+      a: [1, { b: "x" }],
+      at: new Date(5),
+      bytes: new Uint8Array([1, 2]),
+      url: new URL("https://a.b/"),
+      record: Object.assign(Object.create(null) as object, record),
+    });
     let calls = 0;
     const f = memoize((_: unknown) => ++calls);
-    const make = () => ({ a: [1, { b: "x" }], at: new Date(5) });
     expect([f(make()), f(make()), calls]).toEqual([1, 1, 1]);
+  });
+
+  it("accepts a deeply nested argument, such as a long List", () => {
+    let calls = 0;
+    const size = memoize((l: List<number>) => (calls++, List.length(l)));
+    const numbers = Array.from({ length: 10_000 }, (_, i) => i);
+    expect(size(List.fromArray(numbers))).toBe(10_000);
+    expect(size(List.fromArray(numbers))).toBe(10_000);
+    expect(calls).toBe(1);
   });
 
   it("recomputes after an argument is changed in place", () => {

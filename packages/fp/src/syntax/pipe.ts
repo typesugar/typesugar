@@ -487,16 +487,7 @@ function idIn<K>(
   return id;
 }
 
-/**
- * Cache key for `memoize`. Different values never share a key, except objects
- * that differ only in private or non-enumerable state changed in place.
- *
- * Plain objects, arrays and Dates are keyed by content. Functions and symbols
- * are keyed by identity. Any other object is keyed by identity and content:
- * identity because its private state can't be read, content so that a change
- * in place gives a new key.
- */
-function memoKey(value: unknown, enclosing: readonly object[] = []): string {
+function leafKey(value: unknown): string {
   switch (typeof value) {
     case "string":
       return JSON.stringify(value);
@@ -508,36 +499,90 @@ function memoKey(value: unknown, enclosing: readonly object[] = []): string {
       return `symbol#${idIn(symbolIds, value)}`;
     case "function":
       return `function#${idIn(objectIds, value)}`;
-    case "object":
-      break;
     default:
-      return String(value); // undefined and booleans
+      return String(value); // null, undefined and booleans
   }
-  if (value === null) return "null";
-  const cycle = enclosing.indexOf(value);
-  if (cycle >= 0) return `^${cycle}`;
+}
 
-  const inside = [...enclosing, value];
-  const key = (v: unknown) => memoKey(v, inside);
-  const fields = Reflect.ownKeys(value)
-    .filter((k) => Object.prototype.propertyIsEnumerable.call(value, k))
-    .map((k) => `${key(k)}:${key((value as Record<PropertyKey, unknown>)[k])}`);
-  const content = `{${fields.join()}}`;
+const typedArray: unknown = Object.getPrototypeOf(Uint8Array.prototype);
 
+/** What, besides its enumerable fields, tells an object from others. */
+function objectTag(value: object): string {
   const proto: unknown = Object.getPrototypeOf(value);
-  if (proto === Object.prototype) return content;
-  if (proto === Array.prototype) return `array(${(value as unknown[]).length})${content}`;
-  if (proto === Date.prototype) return `date(${(value as Date).getTime()})${content}`;
-  const items = value instanceof Map || value instanceof Set ? key([...value]) : "";
-  return `object#${idIn(objectIds, value)}${items}${content}`;
+  if (proto === Object.prototype) return "";
+  if (proto === null) return "null-prototype";
+  if (proto === Array.prototype) return `array(${(value as unknown[]).length})`;
+  if (proto === Date.prototype) return `date(${(value as Date).getTime()})`;
+  if (proto === URL.prototype) return `url(${leafKey((value as URL).href)})`;
+  if (Object.getPrototypeOf(proto) === typedArray)
+    return `typed#${idIn(objectIds, proto as object)}`;
+  return `object#${idIn(objectIds, value)}`;
+}
+
+/**
+ * Cache key for `memoize`: the same for equal plain objects, arrays, typed
+ * arrays, Dates, URLs and primitives. Any other object is keyed by identity,
+ * because its private state can't be read, and by content too, so that a
+ * change in place gives a new key. A change to private or non-enumerable
+ * state doesn't.
+ *
+ * A loop, not recursion: a `List` nests as deep as it is long.
+ */
+function memoKey(args: unknown[]): string {
+  type Step = { text: string } | { nested: object } | { leave: object };
+  let key = "";
+  const depths = new Map<object, number>(); // the objects around the current one
+  const steps: Step[] = [{ nested: args }];
+  for (let step = steps.pop(); step !== undefined; step = steps.pop()) {
+    if ("text" in step) {
+      key += step.text;
+      continue;
+    }
+    if ("leave" in step) {
+      depths.delete(step.leave);
+      continue;
+    }
+    const object = step.nested as Record<PropertyKey, unknown>;
+    const cycle = depths.get(object);
+    if (cycle !== undefined) {
+      key += `^${cycle}`;
+      continue;
+    }
+    depths.set(object, depths.size);
+
+    const inside: Step[] = [];
+    let text = objectTag(object) + "{";
+    const append = (value: unknown): void => {
+      if (typeof value !== "object" || value === null) {
+        text += leafKey(value);
+      } else {
+        inside.push({ text }, { nested: value });
+        text = "";
+      }
+    };
+    if (object instanceof Map || object instanceof Set) append([...object]);
+    for (const name of Object.keys(object)) {
+      text += `,${JSON.stringify(name)}:`;
+      append(object[name]);
+    }
+    for (const symbol of Object.getOwnPropertySymbols(object)) {
+      if (!Object.prototype.propertyIsEnumerable.call(object, symbol)) continue;
+      text += `,${leafKey(symbol)}:`;
+      append(object[symbol]);
+    }
+    steps.push({ leave: object }, { text: text + "}" });
+    for (let i = inside.length - 1; i >= 0; i--) steps.push(inside[i]);
+  }
+  return key;
 }
 
 /**
  * Memoize a function (cache results).
  *
- * Equal plain objects, arrays, Dates and primitives share a result. Functions,
- * Maps, class instances and other objects share one only with themselves. Use
- * `memoizeWith` to choose the key. The cache is unbounded unless
+ * Equal plain objects, arrays, typed arrays, Dates, URLs and primitives share a
+ * result. Functions, Maps, class instances and other objects share one only
+ * with themselves, so a new instance for each call is a new cache entry each
+ * time: use `memoizeWith` to choose the key. The cache is unbounded unless
  * `options.maxSize` is given, in which case the oldest entry is evicted first.
  */
 export function memoize<A extends unknown[], B>(
