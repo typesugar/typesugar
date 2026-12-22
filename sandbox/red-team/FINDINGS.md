@@ -88,41 +88,25 @@ Systematic adversarial testing of typesugar to find edge cases, type safety hole
 | ------------------------------------- | ----- | ---------------------------------------------- |
 | `red-team-option.test.ts`             | 19    | Option type null-collapse edge cases           |
 | `red-team-hkt.test.ts`                | 22    | HKT encoding, phantom types, unsound instances |
-| `red-team-macros.test.ts`             | 27    | match macro, specialize, type coercion         |
-| `red-team-preprocessor.test.ts`       | 35    | Pipeline, HKT syntax, cons operator            |
 | `red-team-contracts.test.ts`          | 42    | Prover, linear arithmetic, runtime checks      |
 | `red-team-comptime.test.ts`           | 68    | Value serialization, sandbox security          |
-| `red-team-derive.test.ts`             | 9     | Eq, Ord, Clone, Hash, Debug edge cases         |
-| `red-team-transformer.test.ts`        | 43    | Extension methods, operators, imports          |
-| `red-team-symbolic.test.ts`           | 48    | Evaluation, differentiation, rendering         |
 | `red-team-fusion.test.ts`             | 48    | LazyPipeline, Vec, range edge cases            |
-| `red-team-hlist.test.ts`              | 45    | HList operations, LabeledHList edge cases      |
 | `red-team-fp.test.ts`                 | 49    | Option/Either edge cases, conversions          |
-| `red-team-math.test.ts`               | 45    | Rational, Complex number edge cases            |
-| `red-team-std.test.ts`                | 46    | match patterns, P helpers, Unicode             |
-| `red-team-codec.test.ts`              | 36    | Schema validation, migration, serialization    |
 | `red-team-contracts-refined.test.ts`  | 89    | Refined type predicates, subtyping             |
 | `red-team-core.test.ts`               | 67    | Registry, config, capabilities, hygiene        |
 | `red-team-effect.test.ts`             | 29    | Service registry, layers, HKT integration      |
 | `red-team-erased.test.ts`             | 41    | VTable, capabilities, type erasure             |
 | `red-team-eslint-plugin.test.ts`      | 53    | Preprocessor, file handling, config            |
-| `red-team-graph.test.ts`              | 70    | Graph algorithms, state machines               |
-| `red-team-mapper.test.ts`             | 38    | Object mapping edge cases                      |
 | `red-team-parser.test.ts`             | 76    | PEG parsing, grammar edge cases                |
-| `red-team-prettier-plugin.test.ts`    | 40    | Custom syntax formatting                       |
 | ~~`red-team-react.test.ts`~~          | —     | Package removed 2026-03-15                     |
-| `red-team-reflect.test.ts`            | 49    | Type info, validators, field names             |
-| `red-team-specialize.test.ts`         | 47    | Specialization, instance methods               |
 | `red-team-sql.test.ts`                | 94    | SQL DSL, type mapping, ConnectionIO            |
 | `red-team-strings.test.ts`            | 38    | Escaping, Unicode, template literals           |
 | `red-team-testing.test.ts`            | 45    | Assertions, property testing, type equality    |
 | `red-team-ts-plugin.test.ts`          | 39    | Position mapping, file filtering               |
 | `red-team-type-system.test.ts`        | 71    | HKT, newtype, refined, phantom types           |
-| `red-team-typeclass.test.ts`          | 48    | Registry, instances, derive strategies         |
 | `red-team-typesugar.test.ts`          | 32    | Umbrella re-exports, macro registration        |
 | `red-team-units.test.ts`              | 56    | Unit conversion, precision, arithmetic         |
 | `red-team-unplugin-typesugar.test.ts` | 36    | Bundler plugin configuration                   |
-| `red-team-validate.test.ts`           | 40    | Schema validation, type coercion               |
 | `red-team-vscode.test.ts`             | 26    | VS Code extension configuration                |
 | `red-team-type-safety.test.ts`        | 51    | Type safety bypass, error quality (PEP-005 W6) |
 
