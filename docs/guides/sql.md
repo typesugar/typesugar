@@ -488,7 +488,7 @@ Meta.int; // INTEGER, INT (truncates to integer)
 Meta.bigint; // BIGINT
 Meta.boolean; // BOOLEAN
 Meta.date; // TIMESTAMP, TIMESTAMPTZ
-Meta.dateOnly; // DATE (without time)
+Meta.dateOnly; // DATE; writes the calendar day of a UTC-midnight or local-midnight Date
 Meta.uuid; // UUID
 Meta.json; // JSON, JSONB
 Meta.buffer; // BYTEA
