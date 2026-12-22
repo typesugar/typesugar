@@ -146,7 +146,7 @@ function buildMappingExpression(
   // Bind the source by passing it as the ARGUMENT of an arrow, not by declaring
   // it inside the arrow's body: `((src) => ({ ... }))(<expr>)`. The argument is
   // evaluated in the caller's scope, so an `await` or `yield` in <expr> keeps
-  // its meaning (FMG-4); inside a non-async arrow body it would be a SyntaxError.
+  // its meaning; inside a non-async arrow body it would be a SyntaxError.
   const tempName = ctx.generateUniqueName("src");
   const objLit = buildObjectLiteral(ctx, callExpr, tempName, fromType, toType, config, "");
   return ctx.factory.createCallExpression(
@@ -169,13 +169,24 @@ function fieldType(ctx: MacroContext, sym: ts.Symbol): { type: ts.Type; nullable
   return { type: nonNull, nullable: isOptionalSymbol(sym) || nonNull !== full };
 }
 
+/** Which of `null` and `undefined` the field's declared type allows. */
+function nullishKinds(ctx: MacroContext, sym: ts.Symbol): { null: boolean; undefined: boolean } {
+  const type = ctx.typeChecker.getTypeOfSymbol(sym);
+  const has = (flag: ts.TypeFlags) =>
+    (type.isUnion() ? type.types : [type]).some((t) => (t.flags & flag) !== 0);
+  return {
+    null: has(ts.TypeFlags.Null),
+    undefined: isOptionalSymbol(sym) || has(ts.TypeFlags.Undefined),
+  };
+}
+
 function label(prefix: string, name: string): string {
   return prefix ? `${prefix}.${name}` : name;
 }
 
 /**
  * Report an error when a source field cannot be stored in a target field
- * (FMG-2). Returns true when the mapping is acceptable.
+ *. Returns true when the mapping is acceptable.
  */
 function checkFieldAssignable(
   ctx: MacroContext,
@@ -185,7 +196,7 @@ function checkFieldAssignable(
   fromSym: ts.Symbol,
   toSym: ts.Symbol
 ): boolean {
-  if (isOptionalSymbol(fromSym) && !isOptionalSymbol(toSym)) {
+  if (isOptionalSymbol(fromSym) && !nullishKinds(ctx, toSym).undefined) {
     ctx.reportError(
       reportNode,
       `Cannot map field '${targetLabel}': source field '${sourceLabel}' is optional but the target field is required.`
@@ -371,9 +382,7 @@ function buildObjectLiteral(
       }
 
       const sourceFieldAccess = createPropertyAccess(ctx, sourceIdent, sourceName);
-      // Strip null/undefined before reading properties: the properties of
-      // `T | undefined` are empty, which used to map an optional nested
-      // object to `{}` (FMG-6).
+      // Strip null/undefined before reading properties: `T | undefined` has none.
       const from = fieldType(ctx, fromSym);
       const to = fieldType(ctx, toProp);
       checkNullability(ctx, callExpr, targetLabel, sourceLabel, from.nullable, to.nullable);
@@ -411,14 +420,11 @@ function buildObjectLiteral(
     const renamePathEntries = getRenamePaths(config, name);
     if (renamePathEntries.length > 0) {
       const childFrom = fromByName.get(name);
-      const nestedExpr = buildRenamePathsLevel(
-        ctx,
-        callExpr,
-        sourceIdent,
-        fromType,
-        childFrom ? createPropertyAccess(ctx, sourceIdent, name) : undefined,
-        childFrom ? fieldType(ctx, childFrom).type : undefined,
-        fieldType(ctx, toProp).type,
+      const nestedExpr = buildRenamePathsField(
+        { ctx, callExpr, source: sourceIdent, fromType, prefix, guarded: new Set() },
+        childFrom,
+        [name],
+        toProp,
         renamePathEntries,
         targetLabel
       );
@@ -429,7 +435,11 @@ function buildObjectLiteral(
     // Top-level renamePaths (no dot in target path): "name": "a.b.c"
     if (config.renamePaths.has(name)) {
       const sourcePath = config.renamePaths.get(name)!.split(".");
-      const resolved = resolveSourcePath(ctx, callExpr, sourceIdent, fromType, sourcePath, prefix);
+      const resolved = resolveSourcePath(
+        { ctx, callExpr, source: sourceIdent, fromType, prefix, guarded: new Set() },
+        sourcePath,
+        toProp
+      );
       if (resolved) {
         checkFieldAssignable(
           ctx,
@@ -489,53 +499,112 @@ interface RenamePathEntry {
   sourcePath: string[];
 }
 
+/** The object that `renamePaths` source paths start from. */
+interface PathRoot {
+  ctx: MacroContext;
+  callExpr: ts.CallExpression;
+  source: ts.Expression;
+  fromType: ts.Type;
+  /** Dotted path of this object in the top-level source, for diagnostics. */
+  prefix: string;
+  /** Paths ({@link pathKey}) that the code around the expression has checked for null. */
+  guarded: ReadonlySet<string>;
+}
+
+function pathKey(path: readonly string[]): string {
+  return JSON.stringify(path);
+}
+
 /**
- * Walk a dotted source path from the root source, reporting a missing segment.
+ * Walk a source path from its root, reporting a missing segment. A parent that may be null or
+ * undefined is read with `?.` when the target field accepts the resulting `undefined`.
  */
 function resolveSourcePath(
-  ctx: MacroContext,
-  reportNode: ts.Node,
-  rootSource: ts.Expression,
-  rootFromType: ts.Type,
-  path: string[],
-  prefix: string
+  root: PathRoot,
+  path: readonly string[],
+  toSym: ts.Symbol
 ): { access: ts.Expression; symbol: ts.Symbol } | undefined {
-  let access: ts.Expression = rootSource;
-  let type: ts.Type | undefined = rootFromType;
+  const { ctx } = root;
+  const acceptsUndefined = nullishKinds(ctx, toSym).undefined;
+  let access: ts.Expression = root.source;
+  let type: ts.Type | undefined = root.fromType;
   let symbol: ts.Symbol | undefined;
+  let nullable = false;
   for (let i = 0; i < path.length; i++) {
     const part = path[i];
     symbol = type ? ctx.typeChecker.getPropertyOfType(type, part) : undefined;
     if (!symbol) {
       ctx.reportError(
-        reportNode,
-        `renamePaths: source path '${label(prefix, path.join("."))}' does not exist in the source type (no field '${part}').`
+        root.callExpr,
+        `renamePaths: source path '${label(root.prefix, path.join("."))}' does not exist in the source type (no field '${part}').`
       );
       return undefined;
     }
-    access = createPropertyAccess(ctx, access, part);
-    type = fieldType(ctx, symbol).type;
+    access = createPropertyAccess(ctx, access, part, nullable && acceptsUndefined);
+    const field = fieldType(ctx, symbol);
+    type = field.type;
+    nullable = field.nullable && !root.guarded.has(pathKey(path.slice(0, i + 1)));
   }
   return symbol ? { access, symbol } : undefined;
 }
 
 /**
- * Build one nested object level for dot-notation renamePaths (FMG-12): entries
- * of length 1 are renamed here, longer ones recurse one level deeper, and the
- * remaining target fields are copied from the same-named source field — or
- * reported when there is none and the target field is required.
+ * Build a target object field that has `renamePaths` entries below it.
+ *
+ * `fromSym` is the source field at `levelPath`, whose same-named fields fill the rest of the object.
+ */
+function buildRenamePathsField(
+  root: PathRoot,
+  fromSym: ts.Symbol | undefined,
+  levelPath: readonly string[],
+  toProp: ts.Symbol,
+  entries: RenamePathEntry[],
+  targetLabel: string
+): ts.Expression {
+  const { ctx } = root;
+  const toType = fieldType(ctx, toProp).type;
+  const from = fromSym && nullishKinds(ctx, fromSym);
+  const to = nullishKinds(ctx, toProp);
+  const fromType = fromSym && fieldType(ctx, fromSym).type;
+
+  // When the whole object comes from one source object that may be absent, and the target accepts
+  // that, the absent value is passed through instead of an object full of `undefined`.
+  const passesThrough =
+    from !== undefined &&
+    (from.null || from.undefined) &&
+    (!from.null || to.null) &&
+    (!from.undefined || to.undefined) &&
+    entries.every(
+      (e) =>
+        e.sourcePath.length > levelPath.length && levelPath.every((p, i) => p === e.sourcePath[i])
+    );
+  if (!passesThrough) {
+    return buildRenamePathsLevel(root, levelPath, fromType, toType, entries, targetLabel);
+  }
+  const guarded = new Set(root.guarded).add(pathKey(levelPath));
+  const access = levelPath.reduce((e, part) => createPropertyAccess(ctx, e, part), root.source);
+  return guardNullish(
+    ctx,
+    access,
+    buildRenamePathsLevel({ ...root, guarded }, levelPath, fromType, toType, entries, targetLabel)
+  );
+}
+
+/**
+ * Build one nested object level for dot-notation renamePaths: entries of length 1 are renamed here,
+ * longer ones recurse one level deeper, and the remaining target fields are copied from the
+ * same-named field of the source object at `levelPath`, or reported when there is none and the
+ * target field is required.
  */
 function buildRenamePathsLevel(
-  ctx: MacroContext,
-  callExpr: ts.CallExpression,
-  rootSource: ts.Expression,
-  rootFromType: ts.Type,
-  levelSource: ts.Expression | undefined,
+  root: PathRoot,
+  levelPath: readonly string[],
   levelFromType: ts.Type | undefined,
   levelToType: ts.Type,
   entries: RenamePathEntry[],
   prefix: string
 ): ts.Expression {
+  const { ctx, callExpr } = root;
   const f = ctx.factory;
   const toProps = ctx.getPropertiesOfType(levelToType);
   const toPropNames = new Set(toProps.map((p) => p.name));
@@ -568,40 +637,14 @@ function buildRenamePathsLevel(
       continue;
     }
 
-    if (exact) {
-      const resolved = resolveSourcePath(
-        ctx,
-        callExpr,
-        rootSource,
-        rootFromType,
-        exact.sourcePath,
-        ""
-      );
-      if (resolved) {
-        checkFieldAssignable(
-          ctx,
-          callExpr,
-          targetLabel,
-          exact.sourcePath.join("."),
-          resolved.symbol,
-          toProp
-        );
-        properties.push(f.createPropertyAssignment(createPropName(ctx, name), resolved.access));
-      }
-      continue;
-    }
-
     const fromSym = fromByName.get(name);
 
     if (deeper.length > 0) {
-      const sub = buildRenamePathsLevel(
-        ctx,
-        callExpr,
-        rootSource,
-        rootFromType,
-        fromSym && levelSource ? createPropertyAccess(ctx, levelSource, name) : undefined,
-        fromSym ? fieldType(ctx, fromSym).type : undefined,
-        fieldType(ctx, toProp).type,
+      const sub = buildRenamePathsField(
+        root,
+        fromSym,
+        [...levelPath, name],
+        toProp,
         deeper.map((e) => ({ targetSubPath: e.targetSubPath.slice(1), sourcePath: e.sourcePath })),
         targetLabel
       );
@@ -609,14 +652,20 @@ function buildRenamePathsLevel(
       continue;
     }
 
-    if (fromSym && levelSource) {
-      checkFieldAssignable(ctx, callExpr, targetLabel, targetLabel, fromSym, toProp);
-      properties.push(
-        f.createPropertyAssignment(
-          createPropName(ctx, name),
-          createPropertyAccess(ctx, levelSource, name)
-        )
-      );
+    if (exact || fromSym) {
+      const sourcePath = exact ? exact.sourcePath : [...levelPath, name];
+      const resolved = resolveSourcePath(root, sourcePath, toProp);
+      if (resolved) {
+        checkFieldAssignable(
+          ctx,
+          callExpr,
+          targetLabel,
+          label(root.prefix, sourcePath.join(".")),
+          resolved.symbol,
+          toProp
+        );
+        properties.push(f.createPropertyAssignment(createPropName(ctx, name), resolved.access));
+      }
       continue;
     }
 
@@ -632,12 +681,26 @@ function buildRenamePathsLevel(
 }
 
 /**
- * Create a safe property access expression.
+ * `expr.name`, or `expr["name"]` when the name isn't an identifier. With `optional`, `expr?.name`;
+ * an access on top of an optional one stays in its chain, so it is skipped along with it.
  */
-function createPropertyAccess(ctx: MacroContext, expr: ts.Expression, name: string): ts.Expression {
-  return isIdentifierName(name)
-    ? ctx.factory.createPropertyAccessExpression(expr, name)
-    : ctx.factory.createElementAccessExpression(expr, ctx.factory.createStringLiteral(name));
+function createPropertyAccess(
+  ctx: MacroContext,
+  expr: ts.Expression,
+  name: string,
+  optional = false
+): ts.Expression {
+  const f = ctx.factory;
+  const key = isIdentifierName(name) ? undefined : f.createStringLiteral(name);
+  if (optional || ts.isOptionalChain(expr)) {
+    const questionDot = optional ? f.createToken(ts.SyntaxKind.QuestionDotToken) : undefined;
+    return key
+      ? f.createElementAccessChain(expr, questionDot, key)
+      : f.createPropertyAccessChain(expr, questionDot, name);
+  }
+  return key
+    ? f.createElementAccessExpression(expr, key)
+    : f.createPropertyAccessExpression(expr, name);
 }
 
 function isIdentifierName(name: string): boolean {
@@ -730,8 +793,8 @@ const CONFIG_KEYS = new Set([
 
 /**
  * Read a TransformConfig literal at compile time. Anything the macro cannot
- * read statically is reported (FMG-7) — silently dropping it used to make the
- * macro copy a same-named field instead of applying the rule.
+ * read statically is reported: dropping it would copy a same-named field
+ * instead of applying the rule.
  */
 function parseConfig(
   ctx: MacroContext,

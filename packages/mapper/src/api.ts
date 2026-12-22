@@ -2,39 +2,45 @@ import type { PathOf } from "./path-types.js";
 
 export type { PathOf } from "./path-types.js";
 
+/** The element type of an array (mutable, readonly or tuple), without `null` and `undefined`. */
+type ElementOf<T> = NonNullable<T> extends readonly (infer E)[] ? NonNullable<E> : never;
+
 /**
- * Config for array-valued fields. Maps each array field name to the
- * TransformConfig for its element type.
+ * What target field `K` is read from. A field the source doesn't have is mapped by `rename`, whose
+ * value isn't part of the type: `any` here, and the macro checks the fields.
+ */
+type SourceOf<From, K> = K extends keyof From ? NonNullable<From[K]> : any;
+type SourceElementOf<From, K> = K extends keyof From ? ElementOf<From[K]> : any;
+
+/**
+ * Config for array-valued fields: the target field name, and the rules for its elements.
  *
  * @example
  * ```ts
  * interface Source { items: { id: number }[] }
  * interface Target { items: { itemId: number }[] }
- * const config: TransformConfig<Source, Target> = {
- *   collections: { items: { rename: { itemId: "id" } } }
- * };
+ * const target = transformInto<Source, Target>(source, {
+ *   collections: { items: { rename: { itemId: "id" } } },
+ * });
  * ```
  */
 export type CollectionConfig<From, To> = {
-  [K in keyof To]?: K extends keyof From
-    ? To[K] extends (infer E)[]
-      ? From[K] extends (infer S)[]
-        ? TransformConfig<S, E>
-        : never
-      : never
-    : never;
+  [K in keyof To as NonNullable<To[K]> extends readonly unknown[] ? K : never]?: TransformConfig<
+    SourceElementOf<From, K>,
+    ElementOf<To[K]>
+  >;
 };
 
 /**
- * Recursive transform config for nested objects.
- * Used when a target field is an object that needs its own mapping rules.
+ * Config for object-valued fields: the target field name, and the rules for that object. Arrays go
+ * in `collections`.
  */
 export type NestedTransformConfig<From, To> = {
-  [K in keyof To]?: To[K] extends object
-    ? To[K] extends unknown[]
-      ? never // Use collections for arrays
-      : TransformConfig<unknown, To[K]>
-    : never;
+  [K in keyof To as NonNullable<To[K]> extends readonly unknown[]
+    ? never
+    : NonNullable<To[K]> extends object
+      ? K
+      : never]?: TransformConfig<SourceOf<From, K>, NonNullable<To[K]>>;
 };
 
 /**
@@ -70,8 +76,8 @@ export interface TransformConfig<From, To> {
    * Ignore unmapped target fields or unused source fields.
    */
   ignore?: {
-    source?: (keyof From)[];
-    target?: (keyof To)[];
+    source?: readonly (keyof From)[];
+    target?: readonly (keyof To)[];
   };
 
   /**
@@ -98,7 +104,8 @@ export interface TransformConfig<From, To> {
    * Dot-notation renames for nested fields.
    * Key: target path (e.g. "address.location").
    * Value: source path (e.g. "address.city").
-   * Accepts PathOf keys for type safety; string for deeper paths (macro validates).
+   * The macro checks both paths. A source path through an optional or nullable object gives
+   * `undefined` when that object is absent, for a target field that accepts `undefined`.
    *
    * @experimental
    *
@@ -160,7 +167,7 @@ export function transformInto<From, To>(source: From, config?: TransformConfig<F
  * @returns The transformed array.
  */
 export function transformArrayInto<From, To>(
-  items: From[],
+  items: readonly From[],
   config?: TransformConfig<From, To>
 ): To[] {
   throw new Error(
