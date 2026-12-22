@@ -316,8 +316,13 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
 /**
  * Runtime placeholder for layerMake macro.
  * The compiler plugin replaces this with the composed Layer expression.
+ *
+ * Before expansion its type is a layer that provides `R` and cannot fail. Only
+ * the expanded code (`typesugar check --strict`) shows what else the layers
+ * provide, the errors they can fail with, and the tag class that an `@service`
+ * interface in `R` stands for.
  */
-export function layerMake<R>(...args: unknown[]): never {
+export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<R> {
   void args;
   throw new Error(
     "layerMake<R>() was not transformed at compile time. " +
