@@ -20,131 +20,22 @@
 import * as ts from "typescript";
 import {
   defineExpressionMacro,
-  defineDeriveMacro,
   defineAttributeMacro,
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
   writtenFormOf,
   type MacroContext,
-  type DeriveTypeInfo,
-  type DeriveFieldInfo,
   type AttributeTarget,
 } from "@typesugar/core";
 
+import { constStatement, dataToExpression, iife, propertyName, runtimeRef } from "./codegen.js";
+import { ArbitraryDerive } from "./arbitrary.js";
+
+export { ArbitraryDerive };
+
 // Re-export test utilities from macro-context
 export { createMacroTestContext, parseSource, type TestMacroContext } from "./macro-context.js";
-
-// ============================================================================
-// Shared codegen helpers
-// ============================================================================
-
-/** Module the emitted runtime-helper references are imported from. */
-const RUNTIME_MODULE = "@typesugar/testing";
-
-function isValidIdentifierName(name: string): boolean {
-  if (name.length === 0) return false;
-  let i = 0;
-  for (const ch of name) {
-    const cp = ch.codePointAt(0)!;
-    const ok =
-      i === 0
-        ? ts.isIdentifierStart(cp, ts.ScriptTarget.Latest)
-        : ts.isIdentifierPart(cp, ts.ScriptTarget.Latest);
-    if (!ok) return false;
-    i++;
-  }
-  // Reserved words are fine here: this is only used for property names.
-  return true;
-}
-
-/**
- * Reference a runtime helper exported by @typesugar/testing, guaranteeing the
- * import (aliased if the name is taken). Returns a FRESH identifier each call:
- * `ensureImport` hands back a cached node that is also the import
- * specifier's name, and placing that one node instance in the expansion too
- * lets trivia/positions assigned to one occurrence leak into the other.
- */
-function runtimeRef(ctx: MacroContext, name: string): ts.Identifier {
-  return ctx.factory.createIdentifier(ctx.ensureImport(name, RUNTIME_MODULE).text);
-}
-
-/** A property name node: a bare identifier when valid, else a string literal. */
-function propertyName(factory: ts.NodeFactory, name: string): ts.PropertyName {
-  return isValidIdentifierName(name)
-    ? factory.createIdentifier(name)
-    : factory.createStringLiteral(name);
-}
-
-/** `const <name>[: type] = <init>;` */
-function constStatement(
-  factory: ts.NodeFactory,
-  name: ts.Identifier | string,
-  init: ts.Expression,
-  type?: ts.TypeNode,
-  flags: ts.NodeFlags = ts.NodeFlags.Const
-): ts.VariableStatement {
-  return factory.createVariableStatement(
-    undefined,
-    factory.createVariableDeclarationList(
-      [factory.createVariableDeclaration(name, undefined, type, init)],
-      flags
-    )
-  );
-}
-
-/** `(() => { ...statements })()`, async + awaited when `isAsync`. */
-function iife(factory: ts.NodeFactory, statements: ts.Statement[], isAsync = false): ts.Expression {
-  const call = factory.createCallExpression(
-    factory.createParenthesizedExpression(
-      factory.createArrowFunction(
-        isAsync ? [factory.createModifier(ts.SyntaxKind.AsyncKeyword)] : undefined,
-        undefined,
-        [],
-        undefined,
-        factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        factory.createBlock(statements, true)
-      )
-    ),
-    undefined,
-    []
-  );
-  return isAsync ? factory.createAwaitExpression(call) : call;
-}
-
-/** Plain data -> AST literal (strings, numbers, booleans, null, undefined, arrays, objects). */
-function dataToExpression(factory: ts.NodeFactory, value: unknown): ts.Expression {
-  if (value === null) return factory.createNull();
-  if (value === undefined) return factory.createIdentifier("undefined");
-  if (typeof value === "string") return factory.createStringLiteral(value);
-  if (typeof value === "boolean") return value ? factory.createTrue() : factory.createFalse();
-  if (typeof value === "number") {
-    if (Number.isNaN(value)) return factory.createIdentifier("NaN");
-    if (!Number.isFinite(value)) {
-      const inf = factory.createIdentifier("Infinity");
-      return value < 0 ? factory.createPrefixUnaryExpression(ts.SyntaxKind.MinusToken, inf) : inf;
-    }
-    if (value < 0 || Object.is(value, -0)) {
-      return factory.createPrefixUnaryExpression(
-        ts.SyntaxKind.MinusToken,
-        factory.createNumericLiteral(-value)
-      );
-    }
-    return factory.createNumericLiteral(value);
-  }
-  if (Array.isArray(value)) {
-    return factory.createArrayLiteralExpression(value.map((v) => dataToExpression(factory, v)));
-  }
-  if (typeof value === "object") {
-    return factory.createObjectLiteralExpression(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) =>
-        factory.createPropertyAssignment(propertyName(factory, k), dataToExpression(factory, v))
-      ),
-      false
-    );
-  }
-  throw new Error(`@typesugar/testing: cannot emit ${typeof value} as a literal`);
-}
 
 /** Whether `node` contains a node matching `test` that belongs to ITS function (not a nested one). */
 function containsOwn(node: ts.Node, test: (n: ts.Node) => boolean): boolean {
@@ -527,285 +418,6 @@ export const assertMacro = defineExpressionMacro({
     );
   },
 });
-
-// ============================================================================
-// @derive(Arbitrary) — Generate Random Value Generators from Types
-// ============================================================================
-
-export const ArbitraryDerive = defineDeriveMacro({
-  name: "Arbitrary",
-  description: "Generate a random value generator (Arbitrary instance) for property-based testing",
-
-  expand(
-    ctx: MacroContext,
-    _target: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
-    typeInfo: DeriveTypeInfo
-  ): ts.Statement[] {
-    const f = ctx.factory;
-    const { name, fields } = typeInfo;
-    const fnName = `arbitrary${name}`;
-    // The seeded PRNG is a runtime helper imported once per file (not a
-    // top-level function emitted per derived type, which collided — TS2393).
-    const seeded = runtimeRef(ctx, "__seededRandom");
-    const rng = f.createIdentifier("_rng");
-    const seed = f.createIdentifier("seed");
-    const count = f.createIdentifier("count");
-    const results = f.createIdentifier("results");
-    const i = f.createIdentifier("i");
-    const typeRef = () => f.createTypeReferenceNode(name);
-    const numberType = () => f.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword);
-    const exportMod = () => [f.createModifier(ts.SyntaxKind.ExportKeyword)];
-    const seedDefined = () =>
-      f.createBinaryExpression(
-        seed,
-        ts.SyntaxKind.ExclamationEqualsEqualsToken,
-        f.createIdentifier("undefined")
-      );
-
-    // export function arbitraryX(seed?: number): X {
-    //   const _rng = seed !== undefined ? __seededRandom(seed) : Math.random;
-    //   return { field: <generator>, ... };
-    // }
-    const single = f.createFunctionDeclaration(
-      exportMod(),
-      undefined,
-      fnName,
-      undefined,
-      [
-        f.createParameterDeclaration(
-          undefined,
-          undefined,
-          seed,
-          f.createToken(ts.SyntaxKind.QuestionToken),
-          numberType()
-        ),
-      ],
-      typeRef(),
-      f.createBlock(
-        [
-          constStatement(
-            f,
-            rng,
-            f.createConditionalExpression(
-              seedDefined(),
-              f.createToken(ts.SyntaxKind.QuestionToken),
-              f.createCallExpression(seeded, undefined, [seed]),
-              f.createToken(ts.SyntaxKind.ColonToken),
-              f.createPropertyAccessExpression(f.createIdentifier("Math"), "random")
-            )
-          ),
-          f.createReturnStatement(
-            f.createObjectLiteralExpression(
-              fields.map((field) =>
-                f.createPropertyAssignment(
-                  propertyName(f, field.name),
-                  arbitraryForField(f, rng, field)
-                )
-              ),
-              true
-            )
-          ),
-        ],
-        true
-      )
-    );
-
-    // export function arbitraryXMany(count: number, seed?: number): X[] {
-    //   const results: X[] = [];
-    //   for (let i = 0; i < count; i++)
-    //     results.push(arbitraryX(seed !== undefined ? seed + i : undefined));
-    //   return results;
-    // }
-    const many = f.createFunctionDeclaration(
-      exportMod(),
-      undefined,
-      `${fnName}Many`,
-      undefined,
-      [
-        f.createParameterDeclaration(undefined, undefined, count, undefined, numberType()),
-        f.createParameterDeclaration(
-          undefined,
-          undefined,
-          seed,
-          f.createToken(ts.SyntaxKind.QuestionToken),
-          numberType()
-        ),
-      ],
-      f.createArrayTypeNode(typeRef()),
-      f.createBlock(
-        [
-          constStatement(
-            f,
-            results,
-            f.createArrayLiteralExpression([]),
-            f.createArrayTypeNode(typeRef())
-          ),
-          f.createForStatement(
-            f.createVariableDeclarationList(
-              [f.createVariableDeclaration(i, undefined, undefined, f.createNumericLiteral(0))],
-              ts.NodeFlags.Let
-            ),
-            f.createBinaryExpression(i, ts.SyntaxKind.LessThanToken, count),
-            f.createPostfixUnaryExpression(i, ts.SyntaxKind.PlusPlusToken),
-            f.createBlock(
-              [
-                f.createExpressionStatement(
-                  f.createCallExpression(
-                    f.createPropertyAccessExpression(results, "push"),
-                    undefined,
-                    [
-                      f.createCallExpression(f.createIdentifier(fnName), undefined, [
-                        f.createConditionalExpression(
-                          seedDefined(),
-                          f.createToken(ts.SyntaxKind.QuestionToken),
-                          f.createBinaryExpression(seed, ts.SyntaxKind.PlusToken, i),
-                          f.createToken(ts.SyntaxKind.ColonToken),
-                          f.createIdentifier("undefined")
-                        ),
-                      ]),
-                    ]
-                  )
-                ),
-              ],
-              true
-            )
-          ),
-          f.createReturnStatement(results),
-        ],
-        true
-      )
-    );
-
-    return [single, many];
-  },
-});
-
-/** `_rng()` */
-function rngCall(f: ts.NodeFactory, rng: ts.Identifier): ts.Expression {
-  return f.createCallExpression(rng, undefined, []);
-}
-
-/** `Math.floor(<e>)` */
-function mathFloor(f: ts.NodeFactory, e: ts.Expression): ts.Expression {
-  return f.createCallExpression(
-    f.createPropertyAccessExpression(f.createIdentifier("Math"), "floor"),
-    undefined,
-    [e]
-  );
-}
-
-function arbitraryForField(
-  f: ts.NodeFactory,
-  rng: ts.Identifier,
-  field: DeriveFieldInfo
-): ts.Expression {
-  const base = arbitraryForBaseType(f, rng, field.typeString.toLowerCase());
-  if (!field.optional) return base;
-  // (_rng() > 0.5 ? <base> : undefined)
-  return f.createParenthesizedExpression(
-    f.createConditionalExpression(
-      f.createBinaryExpression(
-        rngCall(f, rng),
-        ts.SyntaxKind.GreaterThanToken,
-        f.createNumericLiteral(0.5)
-      ),
-      f.createToken(ts.SyntaxKind.QuestionToken),
-      base,
-      f.createToken(ts.SyntaxKind.ColonToken),
-      f.createIdentifier("undefined")
-    )
-  );
-}
-
-function arbitraryForBaseType(
-  f: ts.NodeFactory,
-  rng: ts.Identifier,
-  typeStr: string
-): ts.Expression {
-  if (typeStr === "number") {
-    // (_rng() * 200 - 100)
-    return f.createParenthesizedExpression(
-      f.createBinaryExpression(
-        f.createBinaryExpression(
-          rngCall(f, rng),
-          ts.SyntaxKind.AsteriskToken,
-          f.createNumericLiteral(200)
-        ),
-        ts.SyntaxKind.MinusToken,
-        f.createNumericLiteral(100)
-      )
-    );
-  }
-  if (typeStr === "string") {
-    // String.fromCharCode(...Array.from({ length: Math.floor(_rng() * 20) + 1 },
-    //                                   () => Math.floor(_rng() * 26) + 97))
-    const scaled = (n: number) =>
-      mathFloor(
-        f,
-        f.createBinaryExpression(
-          rngCall(f, rng),
-          ts.SyntaxKind.AsteriskToken,
-          f.createNumericLiteral(n)
-        )
-      );
-    return f.createCallExpression(
-      f.createPropertyAccessExpression(f.createIdentifier("String"), "fromCharCode"),
-      undefined,
-      [
-        f.createSpreadElement(
-          f.createCallExpression(
-            f.createPropertyAccessExpression(f.createIdentifier("Array"), "from"),
-            undefined,
-            [
-              f.createObjectLiteralExpression([
-                f.createPropertyAssignment(
-                  "length",
-                  f.createBinaryExpression(
-                    scaled(20),
-                    ts.SyntaxKind.PlusToken,
-                    f.createNumericLiteral(1)
-                  )
-                ),
-              ]),
-              f.createArrowFunction(
-                undefined,
-                undefined,
-                [],
-                undefined,
-                f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-                f.createBinaryExpression(
-                  scaled(26),
-                  ts.SyntaxKind.PlusToken,
-                  f.createNumericLiteral(97)
-                )
-              ),
-            ]
-          )
-        ),
-      ]
-    );
-  }
-  if (typeStr === "boolean") {
-    // (_rng() > 0.5)
-    return f.createParenthesizedExpression(
-      f.createBinaryExpression(
-        rngCall(f, rng),
-        ts.SyntaxKind.GreaterThanToken,
-        f.createNumericLiteral(0.5)
-      )
-    );
-  }
-  if (typeStr.includes("[]") || typeStr.startsWith("array")) {
-    return f.createArrayLiteralExpression([]);
-  }
-  // Default: ({} as any)
-  return f.createParenthesizedExpression(
-    f.createAsExpression(
-      f.createObjectLiteralExpression([]),
-      f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
-    )
-  );
-}
 
 // ============================================================================
 // comptimeAssert() — Compile-Time Build Assertions
@@ -1269,7 +881,8 @@ function methodNamesOf(checker: ts.TypeChecker, type: ts.Type, location: ts.Node
   for (const prop of checker.getPropertiesOfType(type)) {
     // Symbol-keyed members ("__@iterator@12") have no string key to mock by.
     if (prop.name.startsWith("__@")) continue;
-    const propType = checker.getTypeOfSymbolAtLocation(prop, location);
+    // An optional method's type is `F | undefined`, which has no signatures.
+    const propType = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(prop, location));
     if (propType.getCallSignatures().length > 0) names.push(prop.name);
   }
   return names;
@@ -1423,19 +1036,6 @@ export const mockExpressionMacro = defineExpressionMacro({
 export { type MockOf, type MockFn, createMockFn, mock } from "./index.js";
 
 // ============================================================================
-// Backward Compatibility Aliases
-// ============================================================================
-
-/** @deprecated Use `assertMacro` instead */
-export const powerAssertMacro = { ...assertMacro, name: "powerAssert" };
-
-/** @deprecated Use `staticAssertMacro` instead */
-export const comptimeAssertMacro = {
-  ...staticAssertMacro,
-  name: "comptimeAssert",
-};
-
-// ============================================================================
 // Registration
 // ============================================================================
 
@@ -1451,7 +1051,3 @@ globalRegistry.register(assertTypeMacro);
 // Note: typeInfoMacro is re-exported from @typesugar/macros and already registered there
 globalRegistry.register(mockAttribute);
 globalRegistry.register(mockExpressionMacro);
-
-// Backward compatibility aliases
-globalRegistry.register(powerAssertMacro);
-globalRegistry.register(comptimeAssertMacro);
