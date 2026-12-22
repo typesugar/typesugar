@@ -144,7 +144,7 @@ export function formatContractsReport(
       ...r,
       where: r.package === undefined ? r.owner : `${r.package}  ${r.owner}`,
     })),
-  ];
+  ].filter(({ callSites: n }) => n.proven + n.unknown + n.violated > 0);
   if (called.length > 0) {
     lines.push("", "Calls, and whether they are proven to meet a precondition:");
     for (const { where, condition, callSites: calls } of called) {

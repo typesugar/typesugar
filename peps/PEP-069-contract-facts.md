@@ -676,7 +676,8 @@ _Two codes._ TS9901 is the error, TS9902 the optional warning.
 
 _The counts_ cover every call the walk resolves, once per condition. A call that a directive accepts counts as
 violated. A condition of this program's is counted where it is written; one of another package's, which has no place in this
-program, is listed under the package's name.
+program, is listed under the package's name. The text report leaves out a
+condition that no call is about; the JSON has it.
 
 _A `requires` that a callee gains_ is not a fact its caller used, so `typesugar watch` finds the calls it breaks only when
 their file is emitted again. A build and `typesugar check` always find them.
@@ -860,7 +861,6 @@ Removed checks, and what each one trusts:
 
 Calls, and whether they are proven to meet a precondition:
   volume.ts:9:6  clamp requires lo <= hi  call sites: 1 proven, 0 unknown, 0 violated
-  volume.ts:31:6  firstAbove requires forall(levels, (l) => l >= 0 && l <= 100)  call sites: 0 proven, 0 unknown, 0 violated
 ```
 
 The errors the earlier waves add, in a caller:
