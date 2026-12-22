@@ -20,6 +20,13 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "runtime": [
+        "./dist/runtime-stubs.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "import": {
