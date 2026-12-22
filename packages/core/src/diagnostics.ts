@@ -1154,16 +1154,21 @@ export const TS9229: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate: "'{label}:' cannot be used as a value here: {why}",
-  explanation: `A labeled block can be a value as an initializer, after \`return\`, as
-an arrow function's body, and after \`export default\`. In each it must be the
-whole expression. As an operand it is not supported:
+  explanation: `A labeled block in the middle of an expression (an argument, an operand, an
+array element) can't contain code that leaves the block: a \`return\`, a
+\`break\` or \`continue\` of a loop around it, or a \`yield\` of the generator it
+is in. One on the line after its \`return\` can't be an operand either.
 
-  const r = let: { x << load() } yield: { x } + 1;
+  for (const id of ids) {
+    show(sum: { if (!id) continue; id; });
+  }
 
 Assign the block to a \`const\` first:
 
-  const loaded = let: { x << load() } yield: { x };
-  const r = loaded + 1;`,
+  for (const id of ids) {
+    const total = sum: { if (!id) continue; id; };
+    show(total);
+  }`,
   seeAlso: "https://typesugar.org/errors/TS9229",
 };
 

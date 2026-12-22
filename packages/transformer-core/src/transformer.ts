@@ -62,7 +62,9 @@ import {
 import {
   collapseLabelValues,
   expandLabeledBlock,
+  isWrappedLabelValue,
   labelValueReturnedBy,
+  unwrapLabelValue,
   reportUnfilledLabelValues,
   valueSlotAt,
 } from "./label-value.js";
@@ -603,6 +605,14 @@ class MacroTransformer {
 
     if (ts.isBinaryExpression(node) && ts.isBinaryExpression(node.left)) {
       return this.visitLeftNestedBinary(node);
+    }
+
+    // A labeled block in the middle of an expression, in the arrow the text
+    // rewrite put around it: leave only its value.
+    if (isWrappedLabelValue(node)) {
+      const visited = this.visitDispatch(node);
+      if (Array.isArray(visited)) return visited;
+      return unwrapLabelValue(this.ctx.factory, visited, node) ?? visited;
     }
 
     return this.visitDispatch(node);

@@ -8,10 +8,11 @@
  *
  *   (x) => { sum: { … } return __labelvalue_0; }
  *   sum: { … } const r = __labelvalue_0;
+ *   f(x(), (() => { sum: { … } return __labelvalue_w0; })())
  *
  * The transformer declares the tag (`const __labelvalue_0 = <value>;`), then
  * collapses the pair back to `=> <value>`, `return <value>`, `const r =
- * <value>` and `export default <value>`. Macros see none of this: they
+ * <value>`, `export default <value>` and `f(x(), <value>)`. Macros see none of this: they
  * return an expression from `expandExpression`. The block and the reading
  * statement are siblings of the container being visited, so nothing is looked
  * up in a snapshot.
@@ -21,6 +22,7 @@ import * as ts from "typescript";
 import {
   globalResolutionScope,
   isLabelValueTag,
+  isLabelValueWrapper,
   mayContainLabelValueTag,
   type LabeledBlockMacro,
   type MacroContextImpl,
@@ -129,6 +131,97 @@ export function labelValueReturnedBy(body: ts.Block): ts.Expression | undefined 
     : undefined;
 }
 
+/** `(() => { … })()`, with the arrow the rewrite made; the arrow. */
+function calledWrapper(node: ts.Node): ts.ArrowFunction | undefined {
+  if (!ts.isCallExpression(node) || node.arguments.length > 0) return undefined;
+  if (!ts.isParenthesizedExpression(node.expression)) return undefined;
+  const arrow = node.expression.expression;
+  return ts.isArrowFunction(arrow) ? arrow : undefined;
+}
+
+/** The call in `(await (async () => { … })())`, how the rewrite wraps a block that awaits. */
+function awaitedCall(node: ts.Node): ts.Expression | undefined {
+  return ts.isParenthesizedExpression(node) && ts.isAwaitExpression(node.expression)
+    ? node.expression.expression
+    : undefined;
+}
+
+/**
+ * Is `node` what the rewrite puts in place of a labeled block in the middle of
+ * an expression: `(() => { … })()`, or `(await (async () => { … })())`?
+ */
+export function isWrappedLabelValue(node: ts.Node): node is ts.Expression {
+  const awaited = awaitedCall(node);
+  const arrow = calledWrapper(awaited ?? node);
+  return !!arrow && isLabelValueWrapper(arrow) && (arrow.modifiers !== undefined) === !!awaited;
+}
+
+/**
+ * The value in `visited`, the transformed form of `original` (an
+ * {@link isWrappedLabelValue}), in parentheses where its place needs them.
+ * Undefined when the macro produced none; the arrow then stays.
+ */
+export function unwrapLabelValue(
+  factory: ts.NodeFactory,
+  visited: ts.Node,
+  original: ts.Expression
+): ts.Expression | undefined {
+  const arrow = calledWrapper(awaitedCall(visited) ?? visited);
+  if (!arrow) return undefined;
+  const value = ts.isBlock(arrow.body) ? labelValueReturnedBy(arrow.body) : arrow.body;
+  if (!value) return undefined;
+  return isPrimary(value) || (standsAlone(original) && !isCommaExpression(value))
+    ? value
+    : factory.createParenthesizedExpression(value);
+}
+
+const isCommaExpression = (e: ts.Expression) =>
+  ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.CommaToken;
+
+/** Can `e` be an operand of anything, or be called or indexed, without parentheses? */
+function isPrimary(e: ts.Expression): boolean {
+  // `a?.b` followed by `.c` would join the chain.
+  if (ts.isOptionalChain(e)) return false;
+  return (
+    ts.isIdentifier(e) ||
+    ts.isStringLiteralLike(e) ||
+    ts.isTemplateExpression(e) ||
+    ts.isArrayLiteralExpression(e) ||
+    ts.isParenthesizedExpression(e) ||
+    // Not where it would start with an object literal or function: `{}.a`.
+    ((ts.isCallExpression(e) ||
+      ts.isPropertyAccessExpression(e) ||
+      ts.isElementAccessExpression(e)) &&
+      isPrimary(e.expression))
+  );
+}
+
+/** Is `node` between delimiters, so that any expression but a comma one fits in its place? */
+function standsAlone(node: ts.Expression): boolean {
+  const { parent } = node;
+  if (!parent) return false;
+  return (
+    ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== node) ||
+    (ts.isElementAccessExpression(parent) && parent.argumentExpression === node) ||
+    (ts.isPropertyAssignment(parent) && parent.initializer === node) ||
+    ts.isArrayLiteralExpression(parent) ||
+    ts.isParenthesizedExpression(parent) ||
+    ts.isTemplateSpan(parent) ||
+    ts.isJsxExpression(parent) ||
+    ts.isVariableDeclaration(parent) ||
+    ts.isThrowStatement(parent) ||
+    ts.isIfStatement(parent) ||
+    ts.isWhileStatement(parent) ||
+    ts.isDoStatement(parent) ||
+    ts.isSwitchStatement(parent) ||
+    ts.isForInStatement(parent) ||
+    ts.isForOfStatement(parent) ||
+    (ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      parent.right === node)
+  );
+}
+
 /**
  * Collapse the declared tags of a statement list into the statements that
  * read them:
@@ -192,9 +285,8 @@ function readValue(
 
 /**
  * Report every tag the output reads but nothing declares: the block it stands
- * for was not expanded, and the output would throw at run time. That happens
- * where macros are turned off, directly in a `case`, and as the unbraced body
- * of an `if` or loop. A tag in `failed` belongs to an expansion that already
+ * for was not expanded (macros are turned off there), and the output would
+ * throw at run time. A tag in `failed` belongs to an expansion that already
  * reported an error.
  */
 export function reportUnfilledLabelValues(
@@ -254,7 +346,7 @@ export function reportUnfilledLabelValues(
     ctx.reportError(
       main,
       `'${main.label.text}:' is used as a value but was not expanded, so its value is missing. ` +
-        whyNotExpanded(main.parent)
+        `Are macros turned off here ("use no typesugar")?`
     );
   }
 }
@@ -269,14 +361,4 @@ function followedByBareYield(stmt: ts.Statement): boolean {
     ts.isYieldExpression(next.expression) &&
     !next.expression.expression
   );
-}
-
-function whyNotExpanded(parent: ts.Node): string {
-  if (ts.isCaseOrDefaultClause(parent)) {
-    return "Labeled blocks do not expand directly in a `case`: put braces around its statements.";
-  }
-  if (ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent)) {
-    return `Are macros turned off here ("use no typesugar")?`;
-  }
-  return "Put braces around the statement it is in.";
 }

@@ -27,20 +27,30 @@
  *                      (same line or next)
  *   3. export default: export default BLOCK  → BLOCK; export default __labelvalue_N;
  *   4. declaration:    const r = BLOCK       → BLOCK; const r = __labelvalue_N;
+ *   5. anywhere else:  f(x(), BLOCK)         → f(x(), (() => { BLOCK; return __labelvalue_wN; })())
+ *      (arguments, array elements, operands, property values, parentheses, …)
  *
  * Which labels are rewritten comes from the caller (label-expression-gate.ts):
  * the ones the file imports whose macro defines `expandExpression`. The
  * transformer fills each tag with that macro's expression and collapses
  * `{ const __labelvalue_N = E; return __labelvalue_N; }` back into `=> E` /
- * `return E` (transformer-core `label-value.ts`). Because the block is parsed
+ * `return E`, and the wrapper of 5 into `E` (transformer-core `label-value.ts`).
+ * Only 1-4 leave the block in a statement list of the user's own; the wrapper
+ * keeps the order of evaluation where moving the block out would change it. It
+ * is `(await (async () => …)())` when the block awaits. Because the block is parsed
  * as an ordinary statement, every form works in every one of these positions:
  * for do-notation `par:`/`all:`, nested `par:` groups, a `||`/`??` fallback on
  * the first bind, and `yield: <expr>` continuations.
  *
- * `await let:/yield:` is intentionally NOT rewritten — any wrap inside a
- * function body runs into the same stray-`}` problem as iife, and no reliable
- * hoist is available without breaking closure semantics. Users should bind
- * the comprehension to a `const` explicitly and await that.
+ * A position is a value position only where `name: {` can't be valid
+ * TypeScript (valuePositionOf): not a direct branch of a conditional, a `case`,
+ * an object key or anything with a type annotation. Parentheses make one:
+ * `c ? (sum: {…}) : d`.
+ *
+ * The recovered parse is right only up to the first such block. So each block
+ * found is masked by a name of the same length and its statement parsed again,
+ * until the statement is clean; where each block stands is then read from that
+ * clean parse (placeBlocks).
  */
 
 import * as ts from "typescript";
@@ -95,30 +105,9 @@ export function preprocessLabelExpressions(
   }
 
   const diagnostics: PreprocessDiagnostic[] = [];
+  const finder = new BlockFinder(fileName, syntax);
+  const blocks = finder.blocksOf(source);
 
-  const sourceFile = ts.createSourceFile(
-    fileName,
-    source,
-    ts.ScriptTarget.Latest,
-    /*setParentNodes*/ true
-  );
-
-  // By the label's position, so a block the recovered parse shows twice is
-  // rewritten once.
-  const rewrites = new Map<number, Rewrite>();
-  const add = (rw: Rewrite) => {
-    if (!rewrites.has(rw.labelStart)) rewrites.set(rw.labelStart, rw);
-  };
-  const reportUnsupported = (comp: ParsedLabeledBlock, why: string) =>
-    diagnostics.push({
-      code: TS9229.code,
-      start: comp.start,
-      length: comp.label.length,
-      message: `'${comp.label}:' cannot be used as a value here: ${why}. Assign it to a \`const\` first.`,
-      severity: "error",
-    });
-  let tagCounter = 0;
-  const nextTag = () => labelValueTag(tagCounter++);
   // `yield:` can't be a label in a generator; the other continuations can,
   // except `return`, which is a reserved word everywhere.
   const continuations = new Set(
@@ -131,139 +120,26 @@ export function preprocessLabelExpressions(
       ? ` Use ${[...continuations].map((label) => `\`${label}:\``).join(" or ")} instead.`
       : "";
 
-  function visit(node: ts.Node): void {
-    // Skip descending into type positions — comprehensions are statements/expressions,
-    // never types. This also avoids false positives inside function-type signatures.
-    if (isTypeNode(node)) return;
-
-    // Pattern A: arrow body is a bare label Identifier.
-    //   (x) => let: {...} yield: {...}
-    //   → (x) => { let: {...} yield: {...}; return __tag; }
-    if (ts.isArrowFunction(node)) {
-      const comp = labeledBlockValue(source, sourceFile, node.body, fileName, syntax);
-      if (comp) {
-        const labelStart = comp.start;
-        add({ kind: "block-return", start: labelStart, labelStart, comp, tag: nextTag() });
-      }
-    }
-
-    // Pattern C: `export default <Identifier LABEL>`
-    //   → let: {...} yield: {...}; export default __tag;
-    if (ts.isExportAssignment(node) && !node.isExportEquals) {
-      const comp = labeledBlockValue(source, sourceFile, node.expression, fileName, syntax);
-      if (comp) {
-        add({
-          kind: "hoist",
-          start: node.getStart(sourceFile),
-          labelStart: comp.start,
-          comp,
-          tag: nextTag(),
-          prefix: "export default ",
-          lead: "",
-        });
-      }
-    }
-
-    // Pattern B2: `return let: {...} yield: {...}` on ONE line -- parsed as
-    // `return let` (the label as an identifier expression).
-    //   → { let: {...} yield: {...}; return __tag; }
-    if (ts.isReturnStatement(node) && node.expression) {
-      const comp = labeledBlockValue(source, sourceFile, node.expression, fileName, syntax);
-      if (comp) {
-        add({
-          kind: "block-return",
-          start: node.getStart(sourceFile),
-          labelStart: comp.start,
-          comp,
-          tag: nextTag(),
-        });
-      }
-    }
-
-    // Pattern D: `const r = LABEL: {...} <cont>: {...}`.
-    //   → let: {...} <cont>: {...}; const r = __tag;
-    // (Always hoisted: the transformer's older `const x = let;` merge works
-    // on the error-recovered parse and mangles a fallback first bind, a
-    // `par:` group, `yield: <expr>`, generics in a bind, … — docs review
-    // 2026-10, A#10.)
-    // A later declarator (`const a = f(), r = let: {...}`) splits the statement
-    // there, so `f()` still runs first.
-    if (ts.isVariableStatement(node) && mayDeclareLabeledBlock(node.declarationList, syntax)) {
-      const start = node.getStart(sourceFile);
-      for (const { comp, declStart, previousEnd, listStart } of labeledInitializers(
-        source,
-        start,
-        fileName,
-        syntax
-      )) {
-        add({
-          kind: "hoist",
-          start: previousEnd ?? start,
-          lead: previousEnd === undefined ? "" : "; ",
-          labelStart: comp.start,
-          comp,
-          tag: nextTag(),
-          prefix: source.slice(start, listStart) + source.slice(declStart, comp.start),
-        });
-      }
-    }
-
-    // Pattern B: bare `return;` (no expression, ASI-inserted) immediately followed in
-    // the enclosing block by a LabeledStatement whose label is one of them.
-    //   return
-    //   let: {...} yield: {...}
-    //   → { let: {...} yield: {...}; return __tag; }
-    if (ts.isReturnStatement(node) && node.expression === undefined) {
-      const parent = node.parent;
-      if (parent && (ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent))) {
-        const siblings = parent.statements;
-        const idx = siblings.indexOf(node as unknown as ts.Statement);
-        if (idx >= 0 && idx + 1 < siblings.length) {
-          const next = siblings[idx + 1];
-          if (ts.isLabeledStatement(next) && syntax.has(next.label.text)) {
-            const labelStart = next.getStart(sourceFile);
-            const comp = parseLabeledBlockAt(source, labelStart, fileName, syntax);
-            if (comp) {
-              add({
-                kind: "block-return",
-                start: node.getStart(sourceFile),
-                labelStart,
-                comp,
-                tag: nextTag(),
-              });
-            }
-          }
-        }
-      }
-    }
-
-    ts.forEachChild(node, visit);
-  }
-
-  visit(sourceFile);
-
-  for (const [at, rw] of rewrites) {
-    if (rw.comp.isOperand) {
-      // Moving the block out would silently drop the rest of the expression.
-      rewrites.delete(at);
-      reportUnsupported(rw.comp, "it is an operand of a larger expression");
-    } else if (
-      rw.kind === "hoist" &&
-      [...rewrites.keys()].some((other) => other >= rw.start && other < rw.labelStart)
-    ) {
-      // `const { a = () => sum: {…} } = sum: {…}`: the text to move is itself rewritten.
-      rewrites.delete(at);
-      reportUnsupported(rw.comp, "the pattern it is assigned to contains another labeled block");
+  const rewrites: Rewrite[] = [];
+  for (const block of blocks) {
+    const { placement } = block;
+    if (placement.kind === "unsupported") {
+      diagnostics.push({
+        code: TS9229.code,
+        start: block.start,
+        length: block.label.length,
+        message: `'${block.label}:' cannot be used as a value here: ${placement.why}. Assign it to a \`const\` first.`,
+        severity: "error",
+      });
+    } else {
+      const tag = labelValueTag(rewrites.length, placement.kind === "wrap");
+      rewrites.push({ block, placement, tag });
     }
   }
 
-  const sites = [...rewrites.values()].map(({ comp }) => ({
-    label: comp.label,
-    start: comp.start,
-    length: comp.label.length,
-  }));
+  const sites = blocks.map(({ label, start }) => ({ label, start, length: label.length }));
 
-  if (rewrites.size === 0) {
+  if (rewrites.length === 0) {
     if (usesYield) reportYieldInGenerators(source, (position) => position);
     return { source, changed: false, diagnostics, sites };
   }
@@ -278,32 +154,36 @@ export function preprocessLabelExpressions(
   // Last label first: where one block ends inside another's `yield: <expr>`, the
   // inner one closes first, and a declarator's text is replaced before the
   // declarator in front of it adds its own ending there.
-  const ordered = [...rewrites.values()].sort((a, b) => b.labelStart - a.labelStart);
-  for (const rw of ordered) {
-    const end = rw.comp.end;
+  const ordered = [...rewrites].sort((a, b) => b.block.start - a.block.start);
+  for (const { block, placement, tag } of ordered) {
+    const { start, end } = block;
     // A separator before the follow-up statement unless the block already ends
     // one. A `}` alone doesn't say so: `yield: () => { … }` ends in one too.
-    const sep = rw.comp.endsStatement ? "" : ";";
-    switch (rw.kind) {
+    const sep = block.endsStatement ? "" : ";";
+    switch (placement.kind) {
       case "block-return":
-        if (rw.start < rw.labelStart) {
+        if (placement.start < start) {
           // `return COMP;` — the `;` closing the return goes inside the block.
-          s.overwrite(rw.start, rw.labelStart, "{ ");
+          s.overwrite(placement.start, start, "{ ");
           const semi = source.slice(end).match(/^[ \t]*;/);
-          s.appendRight(end + (semi ? semi[0].length : 0), `${sep} return ${rw.tag}; }`);
+          s.appendRight(end + (semi ? semi[0].length : 0), `${sep} return ${tag}; }`);
         } else {
-          s.prependLeft(rw.labelStart, "{ ");
-          s.appendRight(end, `${sep} return ${rw.tag}; }`);
+          s.prependLeft(start, "{ ");
+          s.appendRight(end, `${sep} return ${tag}; }`);
         }
         break;
       case "hoist": {
-        s.overwrite(rw.start, rw.labelStart, rw.lead);
+        s.overwrite(placement.start, start, placement.lead);
         // Close the moved declaration unless the source already does (`;`)
         // or continues it (`, other = …`).
         const after = source.slice(end).match(NEXT_SEPARATOR)?.[1];
-        s.appendRight(end, `${sep} ${rw.prefix}${rw.tag}${after ? "" : ";"}`);
+        s.appendRight(end, `${sep} ${placement.prefix}${tag}${after ? "" : ";"}`);
         break;
       }
+      case "wrap":
+        s.prependLeft(start, placement.async ? "(await (async () => { " : "(() => { ");
+        s.appendRight(end, `${sep} return ${tag}; })()${placement.async ? ")" : ""}`);
+        break;
     }
   }
 
@@ -339,7 +219,7 @@ export function preprocessLabelExpressions(
     if (!YIELD_LABEL.test(text)) return;
     const parsed =
       text === source
-        ? sourceFile
+        ? finder.parse(source)
         : ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true);
     const visitGenerators = (node: ts.Node): void => {
       if (
@@ -437,8 +317,8 @@ function functionAround(sourceFile: ts.SourceFile, position: number): ts.Node | 
 // Helpers
 // ============================================================================
 
-/** A labeled block parsed cleanly in statement position (see parseLabeledBlockAt). */
-interface ParsedLabeledBlock {
+/** A labeled block used as a value. Offsets are in the text it was found in. */
+interface LabeledBlock {
   /** Offset of its label. */
   start: number;
   /** End offset of the last labeled block / continuation. */
@@ -447,97 +327,522 @@ interface ParsedLabeledBlock {
   label: string;
   /** Whether the text up to `end` already ends a statement (it is a block). */
   endsStatement: boolean;
-  /** An operator after it takes it as an operand (`sum: { … } + 1`): not supported. */
-  isOperand: boolean;
+  /** Offset of the bare `return` on the line before it, if that is what returns it. */
+  bareReturn?: number;
+  /** What the block does that an arrow around it would change. */
+  effects: BlockEffects;
+  /** The blocks used as values inside it. */
+  inner: PlacedBlock[];
 }
 
-type Rewrite =
+interface BlockEffects {
+  awaits: boolean;
+  yields: boolean;
+  /** `return`, or a `break`/`continue` whose target is outside the block. */
+  jumps: boolean;
+}
+
+type Placement =
   /** `=> COMP` / `return COMP` → `{ COMP; return __tag; }` (from `start`). */
-  | {
-      kind: "block-return";
-      start: number;
-      labelStart: number;
-      comp: ParsedLabeledBlock;
-      tag: string;
-    }
-  /** `<prefix>COMP` → `COMP; <prefix>__tag` (`export default `, `const r = `). */
-  | {
-      kind: "hoist";
-      start: number;
-      labelStart: number;
-      comp: ParsedLabeledBlock;
-      tag: string;
-      prefix: string;
-      /** What to leave before the block (ends the declarators before it). */
-      lead: string;
-    };
+  | { kind: "block-return"; start: number }
+  /**
+   * `<prefix>COMP` → `COMP; <prefix>__tag` (`export default `, `const r = `).
+   * `lead` is what to leave before the block (it ends the declarators before it).
+   */
+  | { kind: "hoist"; start: number; prefix: string; lead: string }
+  /** `COMP` → `(() => { COMP; return __tag; })()`, in place. */
+  | { kind: "wrap"; async: boolean }
+  | { kind: "unsupported"; why: string };
 
-const isLabelName = (
-  node: ts.Node | undefined,
-  syntax: LabelExpressionSyntax
-): node is ts.Identifier => !!node && ts.isIdentifier(node) && syntax.has(node.text);
+type PlacedBlock = LabeledBlock & { placement: Placement };
 
-/**
- * The labeled block that `value` (what the recovered parse shows as an arrow's
- * body, an initializer, or a returned or exported expression) starts, if it is
- * a label of `syntax` on a block, and not valid TypeScript that only looks
- * like one: `c ? () => sum : { a: 1 }`, `case () => sum: { … }`.
- */
-function labeledBlockValue(
-  text: string,
-  sf: ts.SourceFile,
-  value: ts.Node,
-  fileName: string,
-  syntax: LabelExpressionSyntax
-): ParsedLabeledBlock | undefined {
-  if (!isLabelName(value, syntax)) return undefined;
-  const colon = tokenAt(text, value.end);
-  if (colon.kind !== ts.SyntaxKind.ColonToken) return undefined;
-  // Where a comma ends the expression around the block, it ends the block's.
-  const endAtComma = !ts.isReturnStatement(value.parent);
-  const start = value.getStart(sf);
-
-  // The colons that conditionals and `case`s around it own. The recovered parse
-  // of a real block gives one the label's colon too, but where a bracket is
-  // still open there (`c ? (() => sum: {…})() : 3`), with an error at the colon.
-  let conditional = false;
-  const owned = new Set<number>();
-  const openBracket = hasParseErrorAt(sf, colon.start);
-  for (let n: ts.Node = value; n.parent; n = n.parent) {
-    const { parent } = n;
-    if (ts.isCaseClause(parent) && parent.expression === n) {
-      const at = tokenAt(text, n.end).start;
-      if (at === colon.start && !openBracket) return undefined;
-      owned.add(at);
-    } else if (ts.isConditionalExpression(parent)) {
-      const at = parent.colonToken.getStart(sf);
-      owned.add(at);
-      if (at === colon.start && !openBracket) conditional = true;
-    }
-  }
-  const comp = parseLabeledBlockAt(text, start, fileName, syntax, endAtComma);
-  if (comp && conditional) {
-    // `c ? () => sum : { … }` is a plain conditional unless the block is
-    // followed by the `:` the conditional still needs.
-    const next = tokenAt(text, comp.end);
-    if (next.kind !== ts.SyntaxKind.ColonToken || owned.has(next.start)) {
-      return undefined;
-    }
-  }
-  return comp;
+interface Rewrite {
+  block: PlacedBlock;
+  placement: Placement;
+  tag: string;
 }
 
 /**
- * Whether a declarator of `list` may have a labeled block as its initializer.
- * A block in an arrow counts too (`const f = () => sum: {…}, r = sum: {…}`):
- * the recovered parse loses the declarators after it. One in a function body
- * or class doesn't end the list.
+ * How much text to parse with a block or statement at first. The whole rest
+ * of the file would do, but then a file with many blocks costs the square of
+ * its length.
  */
-function mayDeclareLabeledBlock(node: ts.Node, syntax: LabelExpressionSyntax): boolean {
-  if (ts.isBlock(node) || ts.isClassLike(node) || isTypeNode(node)) return false;
-  if (ts.isVariableDeclaration(node) && isLabelName(node.initializer, syntax)) return true;
-  if (ts.isArrowFunction(node) && isLabelName(node.body, syntax)) return true;
-  return ts.forEachChild(node, (child) => mayDeclareLabeledBlock(child, syntax)) ?? false;
+const FIRST_WINDOW = 2_000;
+
+/** Whitespace and comments, one way to match each (no backtracking through runs of them). */
+const TRIVIA = String.raw`(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
+
+/** Finds the labeled blocks of `syntax` that are used as values. */
+class BlockFinder {
+  /** One of the labels on a `{`: a text test, to parse only what may have a block. */
+  private readonly label: RegExp;
+
+  constructor(
+    private readonly fileName: string,
+    private readonly syntax: LabelExpressionSyntax
+  ) {
+    const names = [...syntax.keys()].map((name) => name.replace(/\$/g, "\\$&"));
+    this.label = new RegExp(
+      String.raw`(?<![\p{ID_Continue}$])(?:${names.join("|")})${TRIVIA}:${TRIVIA}\{`,
+      "gu"
+    );
+  }
+
+  parse(text: string): ts.SourceFile {
+    return ts.createSourceFile(
+      this.fileName,
+      text,
+      ts.ScriptTarget.Latest,
+      /*setParentNodes*/ true
+    );
+  }
+
+  private mayHaveBlock(text: string, from: number): boolean {
+    this.label.lastIndex = from;
+    return this.label.test(text);
+  }
+
+  /** Every block of `source`, outer before inner, with its place. */
+  blocksOf(source: string): PlacedBlock[] {
+    const placed: PlacedBlock[] = [];
+    let text = source;
+    let base = 0;
+    // The whole file first: most files that get here have no block to rewrite.
+    let size = source.length;
+    let pending: LabeledBlock[] = [];
+    while (base < text.length && (pending.length > 0 || this.mayHaveBlock(text, base))) {
+      const rest = text.slice(base);
+      const sf = this.parse(rest.slice(0, size));
+      // Top-level statements the window may cut short wait for a larger one.
+      const complete = sf.statements.filter((stmt) => fitsWindow(rest, size, stmt.end));
+      const limit = size >= rest.length ? rest.length : complete.at(-1)?.end;
+      if (limit === undefined) {
+        size *= 2;
+        continue;
+      }
+      const block = this.firstBlock(rest, sf, -1, limit);
+      if (!block) {
+        placed.push(...placeBlocks(pending, sf, rest).map((b) => shifted(b, base)));
+        pending = [];
+        base += limit;
+        size = FIRST_WINDOW;
+        continue;
+      }
+      // Mask it, and parse again from the statement it is in: everything
+      // before that statement is clean and has no block.
+      text = text.slice(0, base) + maskBlock(rest, block);
+      const from = block.bareReturn ?? block.start;
+      const statement = sf.statements.find((stmt) => stmt.pos <= from && from < stmt.end);
+      const skip = statement?.pos ?? 0;
+      const done = pending.filter((b) => b.start < skip);
+      placed.push(...placeBlocks(done, sf, rest).map((b) => shifted(b, base)));
+      pending = [...pending.filter((b) => b.start >= skip), block].map((b) => shifted(b, -skip));
+      base += skip;
+      size = FIRST_WINDOW;
+    }
+    return placed.flatMap(withInner);
+  }
+
+  /** The first labeled block used as a value in `sf` that starts in (`from`, `to`). */
+  private firstBlock(
+    text: string,
+    sf: ts.SourceFile,
+    from: number,
+    to: number
+  ): LabeledBlock | undefined {
+    const visit = (node: ts.Node): LabeledBlock | undefined => {
+      if (node.pos >= to || node.end <= from) return undefined;
+      const label = valuePositionOf(node);
+      if (label && this.syntax.has(label.text)) {
+        const start = label.getStart(sf);
+        const block = start > from && start < to ? this.blockAtLabel(text, sf, label) : undefined;
+        if (block) return block;
+      }
+      if (isTypeNode(node)) return undefined;
+      return ts.forEachChild(node, visit);
+    };
+    return visit(sf);
+  }
+
+  /**
+   * The labeled block that starts at `label`, unless it is valid TypeScript
+   * that only looks like one: `c ? () => sum : { a: 1 }`, `case () => sum: { … }`.
+   */
+  private blockAtLabel(
+    text: string,
+    sf: ts.SourceFile,
+    label: ts.Identifier
+  ): LabeledBlock | undefined {
+    const start = label.getStart(sf);
+    const { parent } = label;
+    if (ts.isLabeledStatement(parent)) {
+      const block = this.parseBlock(text, start, /*endAtComma*/ false);
+      return block && { ...block, bareReturn: bareReturnBefore(parent)!.getStart(sf) };
+    }
+    const colon = tokenAt(text, label.end);
+    if (colon.kind !== ts.SyntaxKind.ColonToken) return undefined;
+
+    // The colons that conditionals and `case`s around it own. The recovered parse
+    // of a real block gives one the label's colon too, but where a bracket is
+    // still open there (`c ? (() => sum: {…})() : 3`), with an error at the colon.
+    let conditional = false;
+    const owned = new Set<number>();
+    const openBracket = hasParseErrorAt(sf, colon.start);
+    for (let n: ts.Node = label; n.parent; n = n.parent) {
+      if (ts.isParameter(n)) break; // `(sum: {…})`, recovered as an arrow's parameter
+      const { parent } = n;
+      if (ts.isCaseClause(parent) && parent.expression === n) {
+        const at = tokenAt(text, n.end).start;
+        if (at === colon.start && !openBracket) return undefined;
+        owned.add(at);
+      } else if (ts.isConditionalExpression(parent)) {
+        const at = parent.colonToken.getStart(sf);
+        owned.add(at);
+        if (at === colon.start && !openBracket) conditional = true;
+      }
+    }
+    // Where a comma ends the expression around the block, it ends the block's.
+    const block = this.parseBlock(text, start, !ts.isReturnStatement(parent));
+    if (block && conditional) {
+      // `c ? () => sum : { … }` is a plain conditional unless the block is
+      // followed by the `:` the conditional still needs.
+      const next = tokenAt(text, block.end);
+      if (next.kind !== ts.SyntaxKind.ColonToken || owned.has(next.start)) return undefined;
+    }
+    return block;
+  }
+
+  /**
+   * Parse the labeled block that starts at `labelStart` the way it parses in
+   * STATEMENT position — i.e. parse `text.slice(labelStart)` on its own, where
+   * `let: { … }` is a real LabeledStatement and the continuation
+   * (`yield: { … }` or `yield: <expr>`) is its sibling. Undefined when the text
+   * there is not a block of `syntax` (e.g. a genuine variable named `par`).
+   *
+   * Blocks used as values inside it break that parse in turn (`yield: () =>
+   * let: { … } yield: y`), so each is masked and the text parsed again.
+   *
+   * `endAtComma`: the block stands where a comma ends the expression (an arrow's
+   * body, an initializer, an argument), so `yield: <expr>` stops at its first
+   * top-level comma: in `later(() => let: {…} yield: f(x), 1000)`, `1000` is
+   * `later`'s.
+   */
+  private parseBlock(
+    text: string,
+    labelStart: number,
+    endAtComma: boolean
+  ): LabeledBlock | undefined {
+    let rest = text.slice(labelStart);
+    let size = FIRST_WINDOW;
+    const inner: LabeledBlock[] = [];
+    while (true) {
+      const sf = this.parse(rest.slice(0, size));
+      const [main, next] = sf.statements;
+      if (
+        !main ||
+        !ts.isLabeledStatement(main) ||
+        !ts.isBlock(main.statement) ||
+        main.getStart(sf) !== 0
+      ) {
+        return undefined;
+      }
+      const continuations = this.syntax.get(main.label.text);
+      if (!continuations) return undefined;
+      const continuation =
+        next && ts.isLabeledStatement(next) && continuations.has(next.label.text)
+          ? next
+          : undefined;
+      const last = continuation ?? main;
+      if (!fitsWindow(rest, size, last.end)) {
+        size *= 2;
+        continue;
+      }
+      let end = last.end;
+      if (ts.isExpressionStatement(last.statement)) {
+        // Without its `;`, which ends the statement the block is in.
+        let value = last.statement.expression;
+        end = value.end;
+        while (
+          endAtComma &&
+          ts.isBinaryExpression(value) &&
+          value.operatorToken.kind === ts.SyntaxKind.CommaToken
+        ) {
+          value = value.left;
+          end = value.end;
+        }
+      }
+      const found = this.firstBlock(rest, sf, 0, end);
+      if (found) {
+        inner.push(found);
+        rest = maskBlock(rest, found);
+        continue;
+      }
+      const effects: BlockEffects = { awaits: false, yields: false, jumps: false };
+      for (const stmt of continuation ? [main, continuation] : [main]) {
+        addEffects(stmt.statement, effects, inner, sf);
+      }
+      return {
+        start: labelStart,
+        end: labelStart + end,
+        label: main.label.text,
+        endsStatement: ts.isBlock(last.statement),
+        effects,
+        inner: placeBlocks(inner, sf, rest).map((b) => shifted(b, labelStart)),
+      };
+    }
+  }
+}
+
+/** `block` and the blocks in it, moved by `by`. */
+function shifted<T extends LabeledBlock>(block: T, by: number): T {
+  if (by === 0) return block;
+  const moved: T = { ...block, start: block.start + by, end: block.end + by };
+  if (moved.bareReturn !== undefined) moved.bareReturn += by;
+  if ("placement" in moved) {
+    const placement = moved.placement as Placement;
+    if ("start" in placement) {
+      (moved as unknown as PlacedBlock).placement = { ...placement, start: placement.start + by };
+    }
+  }
+  moved.inner = block.inner.map((b) => shifted(b, by));
+  return moved;
+}
+
+function withInner(block: PlacedBlock): PlacedBlock[] {
+  return [block, ...block.inner.flatMap(withInner)];
+}
+
+/**
+ * The name that `node` has where a value is expected and `name: {` can't be
+ * valid TypeScript, so that a colon and `{` after it make it a labeled block.
+ * Decided from the recovered parse, where the block's label is such a name.
+ */
+function valuePositionOf(node: ts.Node): ts.Identifier | undefined {
+  // `return` on the line before the block.
+  if (ts.isLabeledStatement(node)) return bareReturnBefore(node) ? node.label : undefined;
+  // `(sum: { … })` parses as the parameters of an arrow function, whose `=>`
+  // is then missing.
+  if (
+    ts.isArrowFunction(node) &&
+    node.equalsGreaterThanToken.pos === node.equalsGreaterThanToken.end
+  ) {
+    const name = node.parameters[0]?.name;
+    if (name && ts.isIdentifier(name)) return name;
+  }
+  if (!ts.isIdentifier(node) || !node.parent) return undefined;
+  const { parent } = node;
+  switch (parent.kind) {
+    case ts.SyntaxKind.ArrowFunction:
+      return (parent as ts.ArrowFunction).body === node ? node : undefined;
+    case ts.SyntaxKind.VariableDeclaration:
+    case ts.SyntaxKind.PropertyAssignment:
+      return (parent as ts.VariableDeclaration | ts.PropertyAssignment).initializer === node
+        ? node
+        : undefined;
+    case ts.SyntaxKind.ExportAssignment:
+      return (parent as ts.ExportAssignment).isExportEquals ? undefined : node;
+    case ts.SyntaxKind.BinaryExpression:
+      return (parent as ts.BinaryExpression).right === node ? node : undefined;
+    case ts.SyntaxKind.CallExpression:
+    case ts.SyntaxKind.NewExpression:
+      return (parent as ts.CallExpression | ts.NewExpression).expression === node
+        ? undefined
+        : node;
+    case ts.SyntaxKind.ElementAccessExpression:
+      return (parent as ts.ElementAccessExpression).argumentExpression === node ? node : undefined;
+    case ts.SyntaxKind.ForOfStatement:
+    case ts.SyntaxKind.ForInStatement:
+    case ts.SyntaxKind.IfStatement:
+    case ts.SyntaxKind.WhileStatement:
+    case ts.SyntaxKind.DoStatement:
+    case ts.SyntaxKind.SwitchStatement:
+      return (parent as ts.IfStatement).expression === node ? node : undefined;
+    case ts.SyntaxKind.ReturnStatement:
+    case ts.SyntaxKind.ThrowStatement:
+    case ts.SyntaxKind.ArrayLiteralExpression:
+    case ts.SyntaxKind.SpreadElement:
+    case ts.SyntaxKind.SpreadAssignment:
+    case ts.SyntaxKind.PrefixUnaryExpression:
+    case ts.SyntaxKind.AwaitExpression:
+    case ts.SyntaxKind.YieldExpression:
+    case ts.SyntaxKind.TypeOfExpression:
+    case ts.SyntaxKind.VoidExpression:
+    case ts.SyntaxKind.ParenthesizedExpression:
+    case ts.SyntaxKind.TemplateSpan:
+    case ts.SyntaxKind.JsxExpression:
+    case ts.SyntaxKind.JsxSpreadAttribute:
+      return node;
+    default:
+      return undefined;
+  }
+}
+
+/** The bare `return` (its line ended there) that `stmt` directly follows. */
+function bareReturnBefore(stmt: ts.Statement): ts.ReturnStatement | undefined {
+  const { parent } = stmt;
+  if (!isStatementList(parent)) return undefined;
+  const previous = parent.statements[parent.statements.indexOf(stmt) - 1];
+  return previous && ts.isReturnStatement(previous) && !previous.expression ? previous : undefined;
+}
+
+/** Where statements can be added next to one another (not a `case`: labels don't expand there). */
+function isStatementList(
+  node: ts.Node | undefined
+): node is ts.Block | ts.SourceFile | ts.ModuleBlock {
+  return !!node && (ts.isBlock(node) || ts.isSourceFile(node) || ts.isModuleBlock(node));
+}
+
+/**
+ * `text` with a block replaced by one name of the same length, so positions
+ * hold. A `(`, `[`, template, `/` or `<` on the line after the block starts a
+ * new statement: in code without semicolons it is more likely one than a call
+ * or an index of the block's value.
+ */
+function maskBlock(text: string, block: LabeledBlock): string {
+  const length = block.end - block.start;
+  const next = tokenAt(text, block.end);
+  const endsHere =
+    block.endsStatement &&
+    text.slice(block.end, next.start).includes("\n") &&
+    STARTS_STATEMENT.has(next.kind);
+  const name = endsHere ? "_".repeat(length - 1) + ";" : "_".repeat(length);
+  return text.slice(0, block.start) + name + text.slice(block.end);
+}
+
+const STARTS_STATEMENT: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.OpenParenToken,
+  ts.SyntaxKind.OpenBracketToken,
+  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ts.SyntaxKind.TemplateHead,
+  ts.SyntaxKind.SlashToken,
+  ts.SyntaxKind.LessThanToken,
+]);
+
+/**
+ * Where each of `blocks` stands, read from `sf`: the parse of `text` with all
+ * of them masked.
+ */
+function placeBlocks(
+  blocks: readonly LabeledBlock[],
+  sf: ts.SourceFile,
+  text: string
+): PlacedBlock[] {
+  return blocks.map((block) => ({ ...block, placement: placementOf(block, blocks, sf, text) }));
+}
+
+function placementOf(
+  block: LabeledBlock,
+  blocks: readonly LabeledBlock[],
+  sf: ts.SourceFile,
+  text: string
+): Placement {
+  const node = nameAt(sf, block.start);
+  const parent = node?.parent;
+  if (block.bareReturn !== undefined) {
+    return parent && ts.isExpressionStatement(parent)
+      ? { kind: "block-return", start: block.bareReturn }
+      : { kind: "unsupported", why: "it is an operand, on the line after its `return`" };
+  }
+  if (parent && ts.isArrowFunction(parent)) return { kind: "block-return", start: block.start };
+  if (parent && ts.isReturnStatement(parent)) {
+    return { kind: "block-return", start: parent.getStart(sf) };
+  }
+  if (parent && ts.isExportAssignment(parent)) {
+    return {
+      kind: "hoist",
+      start: parent.getStart(sf),
+      prefix: "export default ",
+      lead: "",
+    };
+  }
+  // A later declarator (`const a = f(), r = let: {...}`) splits the statement
+  // there, so `f()` still runs first.
+  const statement = parent && ts.isVariableDeclaration(parent) ? parent.parent.parent : undefined;
+  if (statement && ts.isVariableStatement(statement) && isStatementList(statement.parent)) {
+    const decls = statement.declarationList.declarations;
+    const index = decls.indexOf(parent as ts.VariableDeclaration);
+    const declStart = decls[index].getStart(sf);
+    const start = index === 0 ? statement.getStart(sf) : decls[index - 1].end;
+    // Not when the text to move has a block itself (`const { a = () => sum: {…} } = sum: {…}`).
+    if (!blocks.some((other) => other.start >= start && other.start < block.start)) {
+      return {
+        kind: "hoist",
+        start,
+        prefix:
+          text.slice(statement.getStart(sf), decls[0].getStart(sf)) +
+          text.slice(declStart, block.start),
+        lead: index === 0 ? "" : "; ",
+      };
+    }
+  }
+  if (block.effects.yields) {
+    return { kind: "unsupported", why: "it contains a `yield`, which only its generator can run" };
+  }
+  if (block.effects.jumps) {
+    return {
+      kind: "unsupported",
+      why: "it contains a `return`, `break` or `continue` that leaves the block",
+    };
+  }
+  return { kind: "wrap", async: block.effects.awaits };
+}
+
+/** The name that starts at `position`. */
+function nameAt(sf: ts.SourceFile, position: number): ts.Identifier | undefined {
+  const visit = (node: ts.Node): ts.Identifier | undefined => {
+    if (position < node.pos || position >= node.end) return undefined;
+    if (ts.isIdentifier(node) && node.getStart(sf) === position) return node;
+    return ts.forEachChild(node, visit);
+  };
+  return visit(sf);
+}
+
+/**
+ * Add to `effects` what `body` does outside nested functions. The text is
+ * parsed as a script, where `await` and `yield` are names. `inner` are the
+ * blocks masked in it; what they do counts too.
+ */
+function addEffects(
+  body: ts.Statement,
+  effects: BlockEffects,
+  inner: readonly LabeledBlock[],
+  sf: ts.SourceFile
+): void {
+  const visit = (node: ts.Node, breaks: boolean, continues: boolean, labels: string[]): void => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node) || isTypeNode(node)) return;
+    if (ts.isIdentifier(node)) {
+      const { parent } = node;
+      const isValue =
+        !(ts.isPropertyAccessExpression(parent) && parent.name === node) &&
+        !(ts.isPropertyAssignment(parent) && parent.name === node) &&
+        !ts.isLabeledStatement(parent);
+      if (isValue && node.text === "await") effects.awaits = true;
+      if (isValue && node.text === "yield") effects.yields = true;
+      const start = node.getStart(sf);
+      const masked = inner.find((block) => block.start === start);
+      if (masked) {
+        effects.awaits ||= masked.effects.awaits;
+        effects.yields ||= masked.effects.yields;
+        effects.jumps ||= masked.effects.jumps;
+        if (masked.bareReturn !== undefined) effects.jumps = true;
+      }
+    } else if (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier)) {
+      effects.awaits = true;
+    } else if (ts.isYieldExpression(node)) {
+      effects.yields = true;
+    } else if (ts.isReturnStatement(node)) {
+      effects.jumps = true;
+    } else if (ts.isBreakStatement(node)) {
+      if (node.label ? !labels.includes(node.label.text) : !breaks) effects.jumps = true;
+    } else if (ts.isContinueStatement(node)) {
+      if (node.label ? !labels.includes(node.label.text) : !continues) effects.jumps = true;
+    }
+    const loop = ts.isIterationStatement(node, /*lookInLabeledStatements*/ false);
+    const inBreaks = breaks || loop || ts.isSwitchStatement(node);
+    const inLabels = ts.isLabeledStatement(node) ? [...labels, node.label.text] : labels;
+    ts.forEachChild(node, (child) => visit(child, inBreaks, continues || loop, inLabels));
+  };
+  visit(body, false, false, []);
 }
 
 /** Whether the parser reported an error at `position`. */
@@ -550,212 +855,11 @@ function hasParseErrorAt(sf: ts.SourceFile, position: number): boolean {
 }
 
 /**
- * How much text after a block (or variable statement) to parse with it at
- * first. The whole rest of the file would do, but then a file with many
- * blocks costs the square of its length.
- */
-const FIRST_WINDOW = 2_000;
-
-/**
  * Whether a parse of the first `size` characters of `text` shows what ends at
  * `end` as a parse of all of it would: the token after it is well inside.
  */
 function fitsWindow(text: string, size: number, end: number): boolean {
   return size >= text.length || tokenAt(text, end).start + 200 < size;
-}
-
-/** The first labeled block used as a value in `sf` that starts in (`from`, `to`). */
-function firstLabeledBlockValue(
-  text: string,
-  sf: ts.SourceFile,
-  from: number,
-  to: number,
-  fileName: string,
-  syntax: LabelExpressionSyntax
-): ParsedLabeledBlock | undefined {
-  const visit = (node: ts.Node): ParsedLabeledBlock | undefined => {
-    if (node.pos >= to || node.end <= from || isTypeNode(node)) return undefined;
-    const value = ts.isArrowFunction(node)
-      ? node.body
-      : ts.isReturnStatement(node)
-        ? node.expression
-        : ts.isVariableDeclaration(node)
-          ? node.initializer
-          : undefined;
-    if (value && value.getStart(sf) > from && value.getStart(sf) < to) {
-      const comp = labeledBlockValue(text, sf, value, fileName, syntax);
-      if (comp) return comp;
-    }
-    return ts.forEachChild(node, visit);
-  };
-  return visit(sf);
-}
-
-/** `text` with a block replaced by one number token of the same length, so positions hold. */
-function maskBlock(text: string, block: ParsedLabeledBlock): string {
-  return text.slice(0, block.start) + "1".repeat(block.end - block.start) + text.slice(block.end);
-}
-
-/**
- * The declarators of the variable statement at `start` whose initializer is a
- * labeled block. The recovered parse of the statement is only right up to its
- * first block, so each one found is masked and the statement parsed again.
- */
-function labeledInitializers(
-  source: string,
-  start: number,
-  fileName: string,
-  syntax: LabelExpressionSyntax
-): Array<{
-  comp: ParsedLabeledBlock;
-  declStart: number;
-  /** Where the declarator before it ends; undefined for the first one. */
-  previousEnd: number | undefined;
-  /** Where the first declarator starts (after `export const`). */
-  listStart: number;
-}> {
-  const blocks = new Map<number, ParsedLabeledBlock>();
-  let text = source.slice(start);
-  let size = FIRST_WINDOW;
-  while (true) {
-    const window = text.slice(0, size);
-    const sf = ts.createSourceFile(fileName, window, ts.ScriptTarget.Latest, true);
-    const statement = sf.statements[0];
-    if (!statement || !ts.isVariableStatement(statement)) return [];
-    if (!fitsWindow(text, size, statement.end)) {
-      size *= 2;
-      continue;
-    }
-    const comp = firstLabeledBlockValue(text, sf, -1, statement.end, fileName, syntax);
-    if (comp) {
-      blocks.set(comp.start, comp);
-      text = maskBlock(text, comp);
-      continue;
-    }
-    const decls = statement.declarationList.declarations;
-    return decls.flatMap((d, i) => {
-      const block = d.initializer && blocks.get(d.initializer.getStart(sf));
-      if (!block) return [];
-      return [
-        {
-          comp: { ...block, start: start + block.start, end: start + block.end },
-          declStart: start + d.getStart(sf),
-          previousEnd: i === 0 ? undefined : start + decls[i - 1].end,
-          listStart: start + decls[0].getStart(sf),
-        },
-      ];
-    });
-  }
-}
-
-/**
- * Parse the labeled block that starts at `labelStart` the way it parses in
- * STATEMENT position — i.e. parse `text.slice(labelStart)` on its own, where
- * `let: { … }` is a real LabeledStatement and the continuation
- * (`yield: { … }` or `yield: <expr>`) is its sibling. Returns its span, or
- * undefined when the text there is not a block of `syntax` (e.g. a genuine
- * variable named `par`).
- *
- * Blocks used as values inside it break that parse in turn (`yield: () =>
- * let: { … } yield: y`), so each is masked and the text parsed again.
- *
- * `endAtComma`: the block stands where a comma ends the expression (an arrow's
- * body, an initializer), so `yield: <expr>` stops at its first top-level
- * comma: in `later(() => let: {…} yield: f(x), 1000)`, `1000` is `later`'s.
- */
-function parseLabeledBlockAt(
-  text: string,
-  labelStart: number,
-  fileName: string,
-  syntax: LabelExpressionSyntax,
-  endAtComma = false
-): ParsedLabeledBlock | undefined {
-  let rest = text.slice(labelStart);
-  let size = FIRST_WINDOW;
-  while (true) {
-    const sf = ts.createSourceFile(
-      fileName,
-      rest.slice(0, size),
-      ts.ScriptTarget.Latest,
-      /*setParentNodes*/ true
-    );
-    const [main, next] = sf.statements;
-    if (
-      !main ||
-      !ts.isLabeledStatement(main) ||
-      !ts.isBlock(main.statement) ||
-      main.getStart(sf) !== 0
-    ) {
-      return undefined;
-    }
-    const continuations = syntax.get(main.label.text);
-    if (!continuations) return undefined;
-    const continuation =
-      next && ts.isLabeledStatement(next) && continuations.has(next.label.text) ? next : undefined;
-    const last = continuation ?? main;
-    if (!fitsWindow(rest, size, last.end)) {
-      size *= 2;
-      continue;
-    }
-    let end = last.end;
-    if (ts.isExpressionStatement(last.statement)) {
-      // Without its `;`, which ends the statement the block is in.
-      let value = last.statement.expression;
-      end = value.end;
-      while (
-        endAtComma &&
-        ts.isBinaryExpression(value) &&
-        value.operatorToken.kind === ts.SyntaxKind.CommaToken
-      ) {
-        value = value.left;
-        end = value.end;
-      }
-    }
-    const inner = firstLabeledBlockValue(rest, sf, 0, end, fileName, syntax);
-    if (inner) {
-      rest = maskBlock(rest, inner);
-      continue;
-    }
-    const isBlock = ts.isBlock(last.statement);
-    return {
-      start: labelStart,
-      end: labelStart + end,
-      label: main.label.text,
-      endsStatement: isBlock,
-      isOperand: isBlock && continuesExpression(rest, end),
-    };
-  }
-}
-
-/**
- * Whether what follows takes the block that ends at `end` as its operand. On
- * the next line only `+` and `-` count: `(`, `[` and a template there are more
- * likely a new statement in code without semicolons, and the other operators
- * are syntax errors by themselves.
- */
-function continuesExpression(text: string, end: number): boolean {
-  const { kind, start } = tokenAt(text, end);
-  if (text.slice(end, start).includes("\n")) {
-    return kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.MinusToken;
-  }
-  switch (kind) {
-    case ts.SyntaxKind.ColonToken:
-    case ts.SyntaxKind.AtToken:
-      return false;
-    case ts.SyntaxKind.DotToken:
-    case ts.SyntaxKind.QuestionDotToken:
-    case ts.SyntaxKind.OpenParenToken:
-    case ts.SyntaxKind.OpenBracketToken:
-    case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
-    case ts.SyntaxKind.TemplateHead:
-    case ts.SyntaxKind.AsKeyword:
-    case ts.SyntaxKind.SatisfiesKeyword:
-    case ts.SyntaxKind.InKeyword:
-    case ts.SyntaxKind.InstanceOfKeyword:
-      return true;
-    default:
-      return kind >= ts.SyntaxKind.FirstBinaryOperator && kind <= ts.SyntaxKind.LastBinaryOperator;
-  }
 }
 
 /** The token at or after `position`, skipping whitespace and comments. */
