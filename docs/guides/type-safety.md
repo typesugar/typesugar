@@ -118,8 +118,8 @@ and its full resolution trace.
 ::: warning `===` without an instance is reference equality
 An operator is rewritten only when an instance for the operand's type is in scope. If
 `Palette` has no `Eq` instance and no `@derive(Eq)`, `p1 === p2` compares references, with
-no diagnostic, even in a file that imports `@typesugar/std/syntax/eq/ops`. Call `summon<Eq<Palette>>()` where a missing instance must
-be an error.
+no diagnostic, even in a file that imports `@typesugar/std/syntax/eq/ops`. Call
+`summon<Eq<Palette>>()` where a missing instance must be an error.
 :::
 
 These diagnostics use typesugar's error code range (TS9001–TS9999). They work like regular TypeScript errors in the IDE and CLI.

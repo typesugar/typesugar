@@ -36,8 +36,8 @@ npm install @typesugar/reflect       # Type reflection
 npm install @typesugar/sql           # Type-safe SQL
 ```
 
-Or install the umbrella package, which brings the transformer and the bundler plugin, plus
-the standard library:
+Or install the umbrella package, plus the standard library. You import `comptime`, `derive`
+and its markers (`Eq`, `Clone`, `Debug`), `summon`, `typeInfo` and `pipe` from `typesugar`:
 
 ```bash
 npm install typesugar @typesugar/std
