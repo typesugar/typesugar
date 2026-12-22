@@ -1,5 +1,5 @@
 /**
- * VirtualCompilerHost relative module resolution (PEP-050).
+ * VirtualCompilerHost module resolution (the `.js` rule: PEP-050).
  *
  * A NodeNext-style specifier carries a `.js` extension (e.g. `./data/option.js`).
  * For type resolution the corresponding `.d.ts` must win over the emitted `.js`,
@@ -10,6 +10,8 @@
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import { VirtualCompilerHost } from "../src/virtual-host.js";
+import { TransformationPipeline } from "../src/pipeline.js";
+import "@typesugar/macros";
 
 function resolve(present: string[], specifier: string, containingFile: string) {
   const set = new Set(present);
@@ -40,6 +42,91 @@ describe("VirtualCompilerHost — relative `.js` → `.d.ts` resolution", () => 
   it("still resolves an extensionless specifier to its .ts/.d.ts", () => {
     const resolved = resolve(["/pkg/data/option.d.ts"], "./data/option", "/pkg/index.d.ts");
     expect(resolved).toBe("/pkg/data/option.d.ts");
+  });
+});
+
+describe("imports resolve as TypeScript resolves them", () => {
+  const nodeNext: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    strict: true,
+    skipLibCheck: true,
+    types: [],
+  };
+  const bundler: ts.CompilerOptions = {
+    ...nodeNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  };
+  const right = "export interface User { right: number }\n";
+  const wrong = "export interface User { wrong: number }\n";
+  // Inside this package, so `@typesugar/macros` resolves to the workspace's.
+  const root = `${import.meta.dirname}/__virtual_resolution__`;
+
+  /** `fieldNames<User>()` in `src/main.ts`, with `User` imported from `specifier`. */
+  function namesOfUser(
+    specifier: string,
+    files: Record<string, string>,
+    options: ts.CompilerOptions,
+    firstLine = ""
+  ): string {
+    const all: Record<string, string> = {
+      [`${root}/package.json`]: `{"name":"app","type":"module"}`,
+      [`${root}/src/main.ts`]:
+        `${firstLine}import { fieldNames } from "@typesugar/macros";\n` +
+        `import type { User } from "${specifier}";\n` +
+        `export const names = fieldNames<User>();\n`,
+    };
+    for (const [name, text] of Object.entries(files)) all[`${root}/${name}`] = text;
+    const main = `${root}/src/main.ts`;
+    const { code, diagnostics } = new TransformationPipeline(options, [main], {
+      cacheDir: false,
+      readFile: (f) => all[f] ?? ts.sys.readFile(f),
+      fileExists: (f) => all[f] !== undefined || ts.sys.fileExists(f),
+    }).transform(main);
+    expect(diagnostics.filter((d) => d.severity === "error").map((d) => d.message)).toEqual([]);
+    return /names = (.*);/.exec(code)?.[1] ?? code;
+  }
+
+  it("the source wins over the .d.ts and .js a build left beside it", () => {
+    const files = { "src/user.ts": right, "src/user.d.ts": wrong, "src/user.js": "export {}" };
+    expect(namesOfUser("./user.js", files, nodeNext)).toBe('["right"]');
+  });
+
+  it("a .mjs specifier means the .mts file", () => {
+    const files = { "src/user.mts": right, "src/user.ts": wrong };
+    expect(namesOfUser("./user.mjs", files, nodeNext)).toBe('["right"]');
+  });
+
+  it("an ES module import uses a package's `import` condition", () => {
+    const pkg = {
+      "node_modules/dual/package.json": JSON.stringify({
+        name: "dual",
+        type: "module",
+        exports: { ".": { import: { types: "./i.d.ts" }, require: { types: "./r.d.cts" } } },
+      }),
+      "node_modules/dual/i.d.ts": right,
+      "node_modules/dual/r.d.cts": wrong,
+    };
+    expect(namesOfUser("dual", pkg, nodeNext)).toBe('["right"]');
+  });
+
+  it("a package with only an `import` condition resolves", () => {
+    const pkg = {
+      "node_modules/esm/package.json": JSON.stringify({
+        name: "esm",
+        type: "module",
+        exports: { ".": { import: { types: "./i.d.ts" } } },
+      }),
+      "node_modules/esm/i.d.ts": right,
+    };
+    expect(namesOfUser("esm", pkg, nodeNext)).toBe('["right"]');
+  });
+
+  it.each(["styles.css", "logo.svg"])("importing ./%s is not a crash", (asset) => {
+    const files = { "src/user.ts": right, [`src/${asset}`]: "x" };
+    expect(namesOfUser("./user", files, bundler, `import "./${asset}";\n`)).toBe('["right"]');
   });
 });
 

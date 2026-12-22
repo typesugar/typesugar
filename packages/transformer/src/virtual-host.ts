@@ -367,11 +367,51 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   // ---------------------------------------------------------------------------
 
   /**
-   * Resolve module names.
-   *
-   * Resolution order:
-   * 1. Standard TypeScript extensions (.ts, .tsx, .d.ts, .js, .jsx)
-   * 2. Index files in directories
+   * What TypeScript's resolver may ask. A caller with its own `fileExists` can
+   * serve files in directories the disk doesn't have, so the resolver isn't
+   * told that a directory is missing.
+   */
+  private resolutionHost(): ts.ModuleResolutionHost {
+    return {
+      fileExists: (f) => this.fileExists(f),
+      readFile: (f) => this.readFile(f),
+      directoryExists: this.options.fileExists
+        ? undefined
+        : (d) => this.directoryExists?.(d) ?? true,
+      getCurrentDirectory: () => this.getCurrentDirectory(),
+      getDirectories: (d) => this.getDirectories?.(d) ?? [],
+      realpath: (f) => this.realpath?.(f) ?? f,
+    };
+  }
+
+  /**
+   * How a program resolves its imports: TypeScript's own resolution, with each
+   * import's own module format (it decides a package's `exports` condition).
+   */
+  resolveModuleNameLiterals(
+    moduleLiterals: readonly ts.StringLiteralLike[],
+    containingFile: string,
+    redirectedReference: ts.ResolvedProjectReference | undefined,
+    options: ts.CompilerOptions,
+    containingSourceFile: ts.SourceFile
+  ): readonly ts.ResolvedModuleWithFailedLookupLocations[] {
+    const host = this.resolutionHost();
+    return moduleLiterals.map((literal) =>
+      ts.resolveModuleName(
+        literal.text,
+        containingFile,
+        options,
+        host,
+        undefined,
+        redirectedReference,
+        ts.getModeForUsageLocation(containingSourceFile, literal, options)
+      )
+    );
+  }
+
+  /**
+   * Resolve module names from outside a program build, in the module format of
+   * `containingSourceFile`.
    */
   resolveModuleNames(
     moduleNames: string[],
@@ -379,105 +419,21 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     _reusedNames: string[] | undefined,
     redirectedReference: ts.ResolvedProjectReference | undefined,
     options: ts.CompilerOptions,
-    _containingSourceFile?: ts.SourceFile
+    containingSourceFile?: ts.SourceFile
   ): (ts.ResolvedModule | undefined)[] {
-    return moduleNames.map((moduleName) => {
-      // For relative imports, do explicit resolution with our file system
-      if (moduleName.startsWith(".") || moduleName.startsWith("/")) {
-        const baseDir = path.dirname(containingFile);
-        const resolved = this.resolveRelativeModule(moduleName, baseDir);
-        if (resolved) {
-          return resolved;
-        }
-      }
-
-      // For non-relative imports (node_modules), use TypeScript's default resolution
-      const result = ts.resolveModuleName(
-        moduleName,
-        containingFile,
-        options,
-        {
-          fileExists: (f) => this.fileExists(f),
-          readFile: (f) => this.readFile(f),
-          directoryExists: (d) => this.directoryExists?.(d) ?? true,
-          getCurrentDirectory: () => this.getCurrentDirectory(),
-          getDirectories: (p) => this.getDirectories?.(p) ?? [],
-          realpath: (p) => this.realpath?.(p) ?? p,
-        },
-        undefined,
-        redirectedReference
-      );
-
-      return result.resolvedModule;
-    });
-  }
-
-  /**
-   * Resolve a relative module path to a file.
-   *
-   * Resolution order:
-   * 1. .ts, .tsx (standard TypeScript)
-   * 2. .d.ts (declaration files)
-   * 3. .js, .jsx (JavaScript)
-   * 4. index files in directories
-   */
-  private resolveRelativeModule(
-    modulePath: string,
-    baseDir: string
-  ): ts.ResolvedModule | undefined {
-    const basePath = path.resolve(baseDir, modulePath);
-
-    // NodeNext-style specifiers carry a JS extension (e.g. `./data/option.js`).
-    // For type resolution, the corresponding declaration/source must win over the
-    // emitted `.js` itself — otherwise we'd load the typeless JavaScript and the
-    // imported types collapse to `any`. (This matters for de-bundled library .d.ts
-    // that import siblings with explicit `.js` extensions — PEP-050.)
-    const jsExt = /\.(js|mjs|cjs)$/.exec(basePath);
-    if (jsExt) {
-      const withoutExt = basePath.slice(0, -jsExt[0].length);
-      const typeExts = [".d.ts", ".ts", ".tsx", ".d.mts", ".mts", ".d.cts", ".cts"];
-      for (const ext of typeExts) {
-        const candidate = withoutExt + ext;
-        if (this.customFileExists(candidate)) {
-          return { resolvedFileName: candidate, isExternalLibraryImport: false };
-        }
-      }
-    }
-
-    // Extension order: standard TS first, then declarations, then JS
-    const extensions = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
-
-    // Try direct file with extensions
-    for (const ext of extensions) {
-      const candidate = basePath + ext;
-      if (this.customFileExists(candidate)) {
-        return {
-          resolvedFileName: candidate,
-          isExternalLibraryImport: false,
-        };
-      }
-    }
-
-    // Try index files in directory
-    for (const ext of extensions) {
-      const indexCandidate = path.join(basePath, "index" + ext);
-      if (this.customFileExists(indexCandidate)) {
-        return {
-          resolvedFileName: indexCandidate,
-          isExternalLibraryImport: false,
-        };
-      }
-    }
-
-    // Try as-is (might be a directory with package.json or exact file)
-    if (this.customFileExists(basePath)) {
-      return {
-        resolvedFileName: basePath,
-        isExternalLibraryImport: false,
-      };
-    }
-
-    return undefined;
+    const host = this.resolutionHost();
+    return moduleNames.map(
+      (moduleName) =>
+        ts.resolveModuleName(
+          moduleName,
+          containingFile,
+          options,
+          host,
+          undefined,
+          redirectedReference,
+          containingSourceFile?.impliedNodeFormat
+        ).resolvedModule
+    );
   }
 
   writeFile(
