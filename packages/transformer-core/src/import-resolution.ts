@@ -240,6 +240,55 @@ export function removeErasableSyntaxImports(
   return changed ? out : statements;
 }
 
+/** What an import declaration brings in that was used as a macro. */
+type MacroImportBindings = ReadonlySet<ts.ImportSpecifier | "namespace" | "default">;
+
+/**
+ * Does `decl`, whose every name is going, still have to run the file it
+ * names? A project file that re-exports a package's macros (`export { comptime
+ * } from "typesugar"`) is part of the program, so its other statements run. A
+ * file that declares the macros itself is the compiler's, and is dropped with
+ * them: it may import TypeScript.
+ */
+export function runsReexportingFile(
+  typeChecker: ts.TypeChecker,
+  program: ts.Program,
+  decl: ts.ImportDeclaration,
+  macros: MacroImportBindings
+): boolean {
+  if (!isNodeInProgram(program, decl.moduleSpecifier)) return false;
+  const own = resolveModuleSpecifier(decl.getSourceFile().fileName);
+  const inProject = (file: ts.SourceFile): boolean => {
+    if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) return false;
+    const pkg = resolveModuleSpecifier(file.fileName);
+    return !pkg || pkg === own || !isMacroModuleSpecifier(pkg);
+  };
+  const module = typeChecker.getSymbolAtLocation(decl.moduleSpecifier);
+  if (!module?.getDeclarations()?.some((d) => ts.isSourceFile(d) && inProject(d))) return false;
+
+  const declaredInProject = (symbol: ts.Symbol | undefined): boolean => {
+    const target =
+      symbol && symbol.flags & ts.SymbolFlags.Alias ? typeChecker.getAliasedSymbol(symbol) : symbol;
+    return !!target?.getDeclarations()?.some((d) => inProject(d.getSourceFile()));
+  };
+  for (const used of macros) {
+    if (used === "namespace") {
+      const names = new Set(globalRegistry.getAll().map((m) => m.name));
+      const exported = typeChecker.getExportsOfModule(module);
+      if (exported.some((s) => names.has(s.name) && declaredInProject(s))) return false;
+    } else {
+      const name = used === "default" ? decl.importClause?.name : used.name;
+      if (name && declaredInProject(typeChecker.getSymbolAtLocation(name))) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Remove what the imports in `macroImportSpecifiers` brought in for macros and
+ * nothing uses any more. An import left without a name goes, or stays for its
+ * file's own statements when `stillRuns` says so.
+ */
 export function cleanupMacroImports(
   factory: ts.NodeFactory,
   macroImportSpecifiers: Map<
@@ -247,7 +296,8 @@ export function cleanupMacroImports(
     Set<ts.ImportSpecifier | "namespace" | "default">
   >,
   statements: ts.Statement[],
-  verbose: boolean
+  verbose: boolean,
+  stillRuns: (decl: ts.ImportDeclaration, macros: MacroImportBindings) => boolean = () => false
 ): ts.Statement[] {
   if (macroImportSpecifiers.size === 0) return statements;
 
@@ -317,6 +367,19 @@ export function cleanupMacroImports(
           newNamedBindings = undefined;
         }
       }
+    }
+
+    if (!keepDefault && !newNamedBindings && stillRuns(stmt, tracked)) {
+      result.push(
+        factory.updateImportDeclaration(
+          stmt,
+          stmt.modifiers,
+          undefined,
+          stmt.moduleSpecifier,
+          stmt.attributes
+        )
+      );
+      continue;
     }
 
     if (!keepDefault && !newNamedBindings) {
@@ -553,10 +616,8 @@ export function fallbackNameLookupWithImports(
 ): MacroDefinition | undefined {
   const imp = findImportForName(sourceFile, name);
   const importedName = imp?.importedName ?? name;
-  const candidates = [...candidatesFor(importedName, kind)];
-  if (importedName !== name) {
-    for (const m of candidatesFor(name, kind)) if (!candidates.includes(m)) candidates.push(m);
-  }
+  // Only the name it is imported by: `import { flow as pipe }` is `flow`.
+  const candidates = candidatesFor(importedName, kind);
   if (imp) {
     const found = macroImportedFrom(
       sourceFile,
@@ -596,6 +657,13 @@ function macroImportedFrom(
   const why = `the import from "${from.module}" does not say which`;
   warnAmbiguous(sourceFile, name, kind, family, why);
   return null;
+}
+
+/** Is `symbol` the binding of `import { x as y }`, whose name `y` says nothing about what it is? */
+function isRenamedImport(symbol: ts.Symbol): boolean {
+  return !!symbol
+    .getDeclarations()
+    ?.some((d) => ts.isImportSpecifier(d) && d.propertyName && d.propertyName.text !== d.name.text);
 }
 
 /** A name as a module exports it. */
@@ -774,7 +842,11 @@ export function resolveSymbolToMacro(
 
   const declarations = resolved.getDeclarations();
   if (!declarations || declarations.length === 0) {
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
+    return (
+      fallbackNameLookupWithImports(sourceFile, macroName, kind) ??
+      macroReexportedAs(typeChecker, sourceFile, symbol, macroName, kind, [])
+    );
   }
 
   // Track whether we found any declaration resolving to a recognized
@@ -800,7 +872,7 @@ export function resolveSymbolToMacro(
       if (macro && macro.kind === kind) {
         return macro;
       }
-      if (exportName !== macroName) {
+      if (exportName !== macroName && !isRenamedImport(symbol)) {
         const macroByName = globalRegistry.getByModuleExport(moduleSpecifier, macroName, kind);
         if (macroByName && macroByName.kind === kind) {
           return macroByName;
@@ -838,11 +910,31 @@ export function resolveSymbolToMacro(
     if (byOriginalName) return byOriginalName;
   }
 
-  // No import of this file binds the name to a package: it is reached through
-  // a namespace (`T.summon`) or a project file that re-exports it. It means
-  // what importing it from the package that exports it means.
+  return macroReexportedAs(typeChecker, sourceFile, symbol, macroName, kind, declaringModules);
+}
+
+/**
+ * The macro of a name no import of this file binds to a package: it is reached
+ * through a namespace (`T.summon`) or a project file that re-exports it, and
+ * means what importing it from the package that exports it means.
+ *
+ * `declaringModules` is where the checker says it is declared. A package that
+ * declares neither the macro nor typesugar's stubs has a function of its own
+ * under that name (`@typesugar/fp`'s `pipe`), which stays a call.
+ */
+function macroReexportedAs(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol,
+  macroName: string,
+  kind: MacroDefinition["kind"],
+  declaringModules: readonly string[]
+): MacroDefinition | undefined {
+  const declaredFor = (m: MacroDefinition): boolean =>
+    declaringModules.length === 0 ||
+    declaringModules.some((d) => d === m.module || STUB_PACKAGES.has(d));
   for (const from of packageExportsOf(typeChecker, sourceFile, symbol)) {
-    const candidates = candidatesFor(from.name, kind);
+    const candidates = candidatesFor(from.name, kind).filter(declaredFor);
     const found = macroImportedFrom(
       sourceFile,
       macroName,
@@ -855,6 +947,16 @@ export function resolveSymbolToMacro(
   }
   return undefined;
 }
+
+/**
+ * The packages that declare the functions typesugar's own macros are called by
+ * (`@typesugar/testing` declares its own `staticAssert` and `typeInfo`).
+ */
+const STUB_PACKAGES: ReadonlySet<string> = new Set([
+  "typesugar",
+  "@typesugar/macros",
+  "@typesugar/testing",
+]);
 
 /**
  * Does `node` name the user's OWN implementation — a function, class or

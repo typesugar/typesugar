@@ -6,6 +6,7 @@
  * were left as calls to the runtime stub, which throws, and nothing was said.
  */
 import { describe, it, expect } from "vitest";
+import * as ts from "typescript";
 import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
 
 const INSTANCE = `
@@ -70,6 +71,13 @@ describe("the same macro through every kind of import", () => {
     });
   });
 
+  it("a package that declares the macro's function itself", () => {
+    const t = transformAll({
+      "main.ts": `import * as T from "@typesugar/testing";\nT.staticAssert(1 > 2, "no");\n`,
+    });
+    expect(transformErrors(t)["main.ts"]?.join()).toMatch(/no/);
+  });
+
   it("a name the project file changed", () => {
     const t = transformAll({
       "prelude.ts": `export { comptime as now } from "typesugar";\n`,
@@ -80,7 +88,58 @@ describe("the same macro through every kind of import", () => {
   });
 });
 
+describe("the import that brought a macro in, once every use has expanded", () => {
+  const PRELUDE = `(globalThis as any).preludeRan = ((globalThis as any).preludeRan ?? 0) + 1;
+export { comptime } from "typesugar";
+`;
+  it.each([
+    ["by name", `import { comptime } from "./prelude";\nexport const r = comptime(() => 6 * 7);\n`],
+    [
+      "as a namespace",
+      `import * as P from "./prelude";\nexport const r = P.comptime(() => 6 * 7);\n`,
+    ],
+  ])("a project file that re-exports it still runs: %s", (_how, main) => {
+    const t = transformAll({ "prelude.ts": PRELUDE, "main.ts": main });
+    expect(t.code["main.ts"]).toContain('import "./prelude"');
+    const global = globalThis as { preludeRan?: number };
+    delete global.preludeRan;
+    expect(run(t.code, "main.ts").r).toBe(42);
+    expect(global.preludeRan).toBe(1);
+    delete global.preludeRan;
+  });
+
+  it("a namespace call under moduleResolution node10, where the package's types lead nowhere", () => {
+    const t = transformAll(
+      { "main.ts": `import * as T from "typesugar";\nexport const r = T.comptime(() => 6 * 7);\n` },
+      undefined,
+      { module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10 }
+    );
+    expect(t.code["main.ts"].trim()).toBe("export const r = 42;");
+  });
+});
+
 describe("a function that only shares a macro's name stays a call", () => {
+  it("@typesugar/fp's own pipe, through a namespace and a re-export", () => {
+    const t = transformAll({
+      "prelude.ts": `export { pipe } from "@typesugar/fp";\n`,
+      "main.ts": `import * as F from "@typesugar/fp";
+import { pipe } from "./prelude";
+export const r = [F.pipe(1), F.pipe(1, (n) => n + 1), pipe(2)];
+`,
+    });
+    expect(t.diagnostics["main.ts"]).toEqual([]);
+    expect(t.code["main.ts"]).toContain("[F.pipe(1), F.pipe(1, (n) => n + 1), pipe(2)]");
+  });
+
+  it("a function imported under a macro's name", () => {
+    const t = transformAll({
+      "main.ts": `import { flow as pipe } from "typesugar";
+export const s = pipe((n: number) => n + 1, (n: number) => n * 2);
+`,
+    });
+    expect(t.code["main.ts"]).toContain("pipe((n: number) => n + 1, (n: number) => n * 2)");
+  });
+
   it("the project's own pipe, through a namespace, a name and a re-export", () => {
     const t = transformAll({
       "own.ts": `export function pipe(a: number, f: (n: number) => number): string { return "own " + f(a); }\n`,
