@@ -47,8 +47,8 @@ const LABEL_IN_EXPRESSION = new RegExp(
   "u"
 );
 
-/** `yield: {` in a generator is TS9223, in statement position too. */
-const YIELD_LABEL = /\byield\s*:\s*\{/;
+/** `yield:` in a generator is TS9223, in statement position too. */
+const YIELD_LABEL = /\byield\s*:/;
 
 /** Can `code` contain what the rewrite handles at all (a cheap text pre-filter)? */
 export function mayContainLabelExpression(code: string): boolean {

@@ -1149,6 +1149,24 @@ conflict only in a file that imports both under one name.`,
   seeAlso: "https://typesugar.org/errors/TS9227",
 };
 
+export const TS9229: DiagnosticDescriptor = {
+  code: 9229,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "'{label}:' cannot be used as a value here: {why}",
+  explanation: `A labeled block can be a value as an initializer, after \`return\`, as
+an arrow function's body, and after \`export default\`. In each it must be the
+whole expression. As an operand it is not supported:
+
+  const r = let: { x << load() } yield: { x } + 1;
+
+Assign the block to a \`const\` first:
+
+  const loaded = let: { x << load() } yield: { x };
+  const r = loaded + 1;`,
+  seeAlso: "https://typesugar.org/errors/TS9229",
+};
+
 export const TS9226: DiagnosticDescriptor = {
   code: 9226,
   severity: "error",
@@ -1675,6 +1693,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9225, TS9225],
   [9226, TS9226],
   [9227, TS9227],
+  [9229, TS9229],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],
