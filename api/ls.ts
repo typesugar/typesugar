@@ -140,20 +140,12 @@ function serializeDiagnostic(d: ts.Diagnostic): SerializedDiagnostic {
   };
 }
 
-// TS error codes that are almost always false positives from macro expansions
-const SUPPRESSED_CODES = new Set([
-  2304, // Cannot find name 'x' — match/do-notation bindings
-  2552, // Cannot find name 'x'. Did you mean 'y'? — same
-  2503, // Cannot find namespace — macro-generated references
-]);
-
 function filterDiagnostics(
   diags: readonly ts.Diagnostic[],
   mapper: PositionMapperCore | null
 ): SerializedDiagnostic[] {
   const result: SerializedDiagnostic[] = [];
   for (const d of diags) {
-    if (SUPPRESSED_CODES.has(d.code)) continue;
     // Suppress diagnostics in macro-generated code
     if (mapper && d.start !== undefined) {
       const origPos = mapper.toOriginal(d.start);
