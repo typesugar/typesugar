@@ -65,8 +65,9 @@ export type {
 // Option — Zero-cost (null-based)
 // ============================================================================
 
-export type { Option, OptionF, Defined } from "./data/option.js";
+export type { OptionF, Defined } from "./data/option.js";
 export {
+  Option, // the type and the namespace of its functions, here and below
   Some,
   None,
   isSome,
@@ -90,8 +91,16 @@ export {
 // Either — Typed error handling
 // ============================================================================
 
-export type { Either, EitherF } from "./data/either.js";
-export { Left, Right, isLeft, isRight, destructureLeft, destructureRight } from "./data/either.js";
+export type { EitherF } from "./data/either.js";
+export {
+  Either,
+  Left,
+  Right,
+  isLeft,
+  isRight,
+  destructureLeft,
+  destructureRight,
+} from "./data/either.js";
 export {
   getEq as getEitherEq,
   getOrd as getEitherOrd,
@@ -103,8 +112,8 @@ export {
 // List — Persistent linked list
 // ============================================================================
 
-export type { List, ListF } from "./data/list.js";
-export { Cons, Nil, isCons, isNil, destructureCons, destructureNil } from "./data/list.js";
+export type { ListF } from "./data/list.js";
+export { List, Cons, Nil, isCons, isNil, destructureCons, destructureNil } from "./data/list.js";
 export {
   of as listOf,
   fromArray as listFromArray,
@@ -121,6 +130,7 @@ export {
 
 export type { NonEmptyList, NonEmptyListF } from "./data/nonempty-list.js";
 export {
+  NEL,
   of as nelOf,
   singleton as nelSingleton,
   fromArray as nelFromArray,
@@ -160,15 +170,9 @@ export {
 // RemoteData — Async data state (PEP-014 Wave 4 example)
 // ============================================================================
 
-export type {
-  RemoteData,
-  RemoteDataF,
-  NotAsked,
-  Loading,
-  Failure,
-  Success,
-} from "./data/remote-data.js";
+export type { RemoteDataF, NotAsked, Loading, Failure, Success } from "./data/remote-data.js";
 export {
+  RemoteData,
   NotAsked as RemoteNotAsked,
   Loading as RemoteLoading,
   Failure as RemoteFailure,
@@ -202,8 +206,15 @@ export { Reader, Kleisli } from "./data/reader.js";
 // Writer — Logging/accumulation
 // ============================================================================
 
-export { Writer, LogWriterMonoid, SumWriterMonoid } from "./data/writer.js";
-export type { LogWriter, SumWriter, ProductWriter } from "./data/writer.js";
+export {
+  Writer,
+  LogWriter,
+  LogWriterMonoid,
+  SumWriter,
+  SumWriterMonoid,
+  ProductWriter,
+  ProductWriterMonoid,
+} from "./data/writer.js";
 
 // ============================================================================
 // Id — Identity functor

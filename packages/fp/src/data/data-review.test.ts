@@ -146,6 +146,30 @@ describe("linear traverse (#22)", () => {
   });
 });
 
+describe("the package root exports each data type's functions as a namespace", () => {
+  it("next to the type of the same name", () => {
+    const option: fp.Option<number> = fp.Option.map(fp.Some(2), (n: number) => n + 1);
+    const either: fp.Either<string, number> = fp.Either.map(
+      fp.Right<string, number>(2),
+      (n) => n + 1
+    );
+    const list: fp.List<number> = fp.List.map(fp.List.of(1, 2), (n) => n + 1);
+    const nel: fp.NonEmptyList<number> = fp.NEL.of(1, 2);
+    const remote: fp.RemoteData<string, number> = fp.RemoteData.map(
+      fp.RemoteSuccess<string, number>(2),
+      (n) => n + 1
+    );
+    const log: fp.LogWriter<void> = fp.LogWriter.log("started");
+
+    expect(option).toBe(3);
+    expect(either).toEqual({ right: 3 });
+    expect(fp.List.toArray(list)).toEqual([2, 3]);
+    expect(fp.NEL.toArray(nel)).toEqual([1, 2]);
+    expect(remote).toEqual({ value: 3 });
+    expect(log.run()[1]).toEqual(["started"]);
+  });
+});
+
 describe("List.exists", () => {
   it("finds a matching element that is null", () => {
     const list = List.of<number | null>(1, null);
