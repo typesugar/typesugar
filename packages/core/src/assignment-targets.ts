@@ -69,30 +69,52 @@ function collect(target: ts.Expression, out: ts.Expression[]): void {
 
 /**
  * Does writing to `target` change only what `scope` made: a variable declared
- * in it, or a property of an object it created and holds in a `const`?
+ * in it, a property of an object it created and holds in a `const`, or an
+ * element of a table it created (`d[i][j] = 1`)?
  *
  * Decided through the checker, so a local that shadows an outer name is still
- * a local. A property of a property (`o.a.n = 1`) is never `scope`'s own: the
- * inner object may have come from outside.
+ * a local. Other properties of properties (`o.a.n = 1`) are not `scope`'s own:
+ * the inner object may have come from outside.
  */
 export function isOwnTarget(program: ts.Program, target: ts.Expression, scope: ts.Node): boolean {
   if (ts.isIdentifier(target)) {
     const declarations = declarationsOf(program, target);
     return declarations.length > 0 && declarations.every((d) => isWithin(d, scope));
   }
-  if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
+  if (!isAccess(target)) return false;
   const holder = skipWrappers(target.expression);
-  if (!ts.isIdentifier(holder)) return false;
-  const [declaration, ...others] = declarationsOf(program, holder);
-  return (
-    others.length === 0 &&
+  const made = createdIn(program, holder, scope);
+  if (made) return true;
+  if (!isAccess(holder)) return false;
+  const table = createdIn(program, skipWrappers(holder.expression), scope);
+  return table !== undefined && holdsOnlyItsOwn(program, table, scope);
+}
+
+type Access = ts.PropertyAccessExpression | ts.ElementAccessExpression;
+
+function isAccess(node: ts.Node): node is Access {
+  return ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+}
+
+type CreatedConst = ts.VariableDeclaration & { readonly initializer: ts.Expression };
+
+/** The `const` in `scope` that `name` is, if it starts with an object created there. */
+function createdIn(
+  program: ts.Program,
+  name: ts.Expression,
+  scope: ts.Node
+): CreatedConst | undefined {
+  if (!ts.isIdentifier(name)) return undefined;
+  const [declaration, ...others] = declarationsOf(program, name);
+  return others.length === 0 &&
     declaration !== undefined &&
     isWithin(declaration, scope) &&
     ts.isVariableDeclaration(declaration) &&
     isConstVariable(declaration) &&
     declaration.initializer !== undefined &&
     createsObject(program, declaration.initializer)
-  );
+    ? (declaration as CreatedConst)
+    : undefined;
 }
 
 /** Is this a `const` (not `let` or `var`)? */
@@ -130,6 +152,8 @@ function skipWrappers(node: ts.Expression): ts.Expression {
   return node;
 }
 
+const TYPED_ARRAY = /^(Big)?(Int|Uint|Float)(8|8Clamped|16|32|64)Array(Constructor)?$/;
+
 const ARRAY_COPIES: readonly string[] = [
   ...["concat", "filter", "flat", "flatMap", "map", "slice"],
   ...["toReversed", "toSorted", "toSpliced", "with"],
@@ -145,25 +169,205 @@ const CREATORS: Readonly<Record<string, readonly string[]>> = {
 /** These return the array they are called on. */
 const RETURNS_ITSELF: readonly string[] = ["fill", "reverse", "sort"];
 
+/** A call of a standard library method: the interface that declares it, its name, its arguments. */
+interface LibCall {
+  readonly owner: string;
+  /** Undefined for a call or `new` of the value itself: `Array(3)`. */
+  readonly name: string | undefined;
+  readonly receiver: ts.Expression | undefined;
+  readonly args: readonly ts.Expression[];
+}
+
+function libCall(program: ts.Program, node: ts.Expression): LibCall | undefined {
+  if ((!ts.isCallExpression(node) && !ts.isNewExpression(node)) || isSyntheticNode(node)) {
+    return undefined;
+  }
+  const called = program.getTypeChecker().getResolvedSignature(node)?.declaration;
+  if (!called || !program.isSourceFileDefaultLibrary(called.getSourceFile())) return undefined;
+  if (!ts.isInterfaceDeclaration(called.parent)) return undefined;
+  const callee = skipWrappers(node.expression);
+  const method = !ts.isNewExpression(node) && ts.isPropertyAccessExpression(callee);
+  return {
+    owner: called.parent.name.text,
+    name: method ? callee.name.text : undefined,
+    receiver: method ? callee.expression : undefined,
+    args: node.arguments ?? [],
+  };
+}
+
+/**
+ * Is `callee` the global `structuredClone`, by its declaration? Both the DOM
+ * library and Node's types declare it; Node's are no default library.
+ */
+export function isStructuredClone(program: ts.Program, callee: ts.Expression): boolean {
+  if (!ts.isIdentifier(callee) || callee.text !== "structuredClone") return false;
+  const declarations = declarationsOf(program, callee);
+  return (
+    declarations.length > 0 &&
+    declarations.every((d) => {
+      const file = d.getSourceFile();
+      return (
+        program.isSourceFileDefaultLibrary(file) ||
+        /[\\/]node_modules[\\/]@types[\\/]node[\\/]/.test(file.fileName)
+      );
+    })
+  );
+}
+
 /** Is the value of `expression` an object nothing else can hold yet? */
 function createsObject(program: ts.Program, expression: ts.Expression): boolean {
   const node = skipWrappers(expression);
   if (ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node)) return true;
-  if ((!ts.isCallExpression(node) && !ts.isNewExpression(node)) || isSyntheticNode(node)) {
-    return false;
+  if (ts.isCallExpression(node) && isStructuredClone(program, node.expression)) return true;
+  const call = libCall(program, node);
+  if (!call) return false;
+  const { owner, name, receiver, args } = call;
+  if (name === undefined) {
+    // `new Array(3)` and `Array(3)`. Not any constructor: `new Object(x)` is `x`,
+    // and a typed array made from a buffer is a view of it.
+    return (
+      owner === "ArrayConstructor" ||
+      (TYPED_ARRAY.test(owner) &&
+        args.every((a) => {
+          const type = isSyntheticNode(a)
+            ? undefined
+            : program.getTypeChecker().getTypeAtLocation(a);
+          return type !== undefined && (isPrimitive(type) || isArray(program, type));
+        }))
+    );
   }
-  const called = program.getTypeChecker().getResolvedSignature(node)?.declaration;
-  if (!called || !program.isSourceFileDefaultLibrary(called.getSourceFile())) return false;
-  const owner = ts.isInterfaceDeclaration(called.parent) ? called.parent.name.text : undefined;
-  if (owner === undefined) return false;
-  const callee = skipWrappers(node.expression);
-  // `new Array(3)` and `Array(3)`. Not any constructor: `new Object(x)` is `x`.
-  if (ts.isNewExpression(node) || !ts.isPropertyAccessExpression(callee)) {
-    return owner === "ArrayConstructor";
+  if (owner === "ObjectConstructor") {
+    // `Object.assign` returns its first argument.
+    if (name === "assign") return args.length > 0 && createsObject(program, args[0]);
+    // With a prototype, a write can run its setter.
+    if (name === "create") return args.length === 1 && args[0].kind === ts.SyntaxKind.NullKeyword;
   }
-  const name = callee.name.text;
-  if (owner === "Array" && RETURNS_ITSELF.includes(name)) {
-    return createsObject(program, callee.expression);
+  if (receiver && (owner === "Array" || TYPED_ARRAY.test(owner)) && RETURNS_ITSELF.includes(name)) {
+    return createsObject(program, receiver);
+  }
+  if (TYPED_ARRAY.test(owner)) {
+    return owner.endsWith("Constructor") || ARRAY_COPIES.includes(name);
   }
   return CREATORS[owner]?.includes(name) ?? false;
+}
+
+// ---------------------------------------------------------------------------
+// Tables: objects that hold only objects `scope` created
+// ---------------------------------------------------------------------------
+
+/** Array methods that store their arguments in the array. */
+const STORES: readonly string[] = ["fill", "push", "unshift"];
+
+/**
+ * Is every object that `table` ever holds one `scope` created? True when it
+ * starts with only such objects, and everything written to it directly is one.
+ * A table used in any other way (passed on, given another name) is not
+ * followed, so the answer is no, unless its own function returns it.
+ */
+function holdsOnlyItsOwn(program: ts.Program, table: CreatedConst, scope: ts.Node): boolean {
+  if (!startsWithItsOwn(program, table.initializer)) return false;
+  const isTable = (node: ts.Node): boolean =>
+    ts.isIdentifier(node) &&
+    ts.isIdentifier(table.name) &&
+    node.text === table.name.text &&
+    node !== table.name &&
+    declarationsOf(program, node)[0] === table;
+  const isPart = (node: ts.Expression): node is Access =>
+    isAccess(node) && isTable(skipWrappers(node.expression));
+
+  const visit = (node: ts.Node): boolean => {
+    for (const target of assignmentTargets(node)) {
+      if (!isPart(target)) continue;
+      // `d[i] = []`, `(d[k] ??= {})`. A number from `d[k]++` or `d[k] += 1` is no object.
+      const stored = ts.isBinaryExpression(node) && skipWrappers(node.left) === target;
+      if (stored ? !isOwnValue(program, node.right) : !isUpdate(node)) return false;
+    }
+    if (isTable(node)) {
+      let use = node;
+      while (ts.isExpression(use.parent) && skipWrappers(use.parent) !== use.parent) {
+        use = use.parent;
+      }
+      const { parent } = use;
+      if (ts.isReturnStatement(parent)) return functionOf(parent) === functionOf(table);
+      if (!isAccess(parent) || parent.expression !== use) return false;
+      const call = parent.parent;
+      if (ts.isCallExpression(call) && call.expression === parent) {
+        if (!ts.isPropertyAccessExpression(parent) || parent.name.text === "splice") return false;
+        const stores = STORES.includes(parent.name.text);
+        return !stores || call.arguments.every((a) => isOwnValue(program, a));
+      }
+      return true;
+    }
+    return !ts.forEachChild(node, (child) => !visit(child));
+  };
+  return visit(scope);
+}
+
+function functionOf(node: ts.Node): ts.Node | undefined {
+  let n = node.parent;
+  while (n && !ts.isFunctionLike(n)) n = n.parent;
+  return n;
+}
+
+function isUpdate(node: ts.Node): boolean {
+  return ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node);
+}
+
+/** Does the new object that `initializer` makes hold only new objects and primitives? */
+function startsWithItsOwn(program: ts.Program, initializer: ts.Expression): boolean {
+  const node = skipWrappers(initializer);
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.every((element) => isOwnValue(program, element));
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.every(
+      (property) => ts.isPropertyAssignment(property) && isOwnValue(program, property.initializer)
+    );
+  }
+  if (ts.isCallExpression(node) && isStructuredClone(program, node.expression)) return true;
+  const call = libCall(program, node);
+  if (!call) return false;
+  const { owner, name, receiver, args } = call;
+  // `new Array(n)`; not `new Array(a, b)`.
+  if (owner === "ArrayConstructor" && name === undefined) {
+    return args.every((a) => isOwnValue(program, a));
+  }
+  if (owner === "ObjectConstructor" && name === "create") return true;
+  if (receiver && owner === "Array" && name === "fill") {
+    return startsWithItsOwn(program, receiver) && isOwnValue(program, args[0]);
+  }
+  // `Array.from({ length: n }, () => [])`, `xs.map(() => [])`
+  const isFrom = owner === "ArrayConstructor" && name === "from";
+  const isMap = (owner === "Array" || owner === "ReadonlyArray") && name === "map";
+  const make = isFrom ? args[1] : isMap ? args[0] : undefined;
+  return (
+    make !== undefined &&
+    ts.isArrowFunction(make) &&
+    !ts.isBlock(make.body) &&
+    isOwnValue(program, make.body)
+  );
+}
+
+/** Is `value` a primitive, or an object created right here? */
+function isOwnValue(program: ts.Program, value: ts.Expression): boolean {
+  if (createsObject(program, value)) return true;
+  return !isSyntheticNode(value) && isPrimitive(program.getTypeChecker().getTypeAtLocation(value));
+}
+
+function isPrimitive(type: ts.Type): boolean {
+  if (type.isUnion()) return type.types.every(isPrimitive);
+  const { TypeFlags } = ts;
+  const primitive =
+    TypeFlags.NumberLike |
+    TypeFlags.StringLike |
+    TypeFlags.BigIntLike |
+    TypeFlags.BooleanLike |
+    TypeFlags.Undefined |
+    TypeFlags.Null;
+  return (type.flags & primitive) !== 0;
+}
+
+function isArray(program: ts.Program, type: ts.Type): boolean {
+  const checker = program.getTypeChecker();
+  return checker.isArrayType(type) || checker.isTupleType(type);
 }

@@ -100,7 +100,8 @@ call included:
     method of a union, every member's must be marked;
   - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
     dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
-    its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, and `.test` on a regular expression without
+    its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, `structuredClone`, the methods of an
+    iterator made in the condition (`m.values().every(...)`), and `.test` on a regular expression without
     the `g` or `y` flag, written in place or held in a `const`;
   - `old(...)` and `comptime(...)`.
 
@@ -111,22 +112,27 @@ function isSorted(xs: readonly number[]): boolean {
 }
 ```
 
-`@pure` is your promise. The macro reports a write to anything but the function's own variables and the
-objects it creates, and a call to a function marked `@effect(...)`; a call to a function marked neither way
-is allowed, so it is up to you that the function has no effects.
+`@pure` is your promise. In a file that imports `@typesugar/type-system`, the function is checked, with
+the decorator or the tag, on a function, a method, a getter, or a function held in a `const`, class field or
+object property. The check reports a write to anything but the function's own variables and the
+[objects it creates](/guides/type-system#effect-system-annotations), and a call to a function marked
+`@effect(...)`. A call to a function marked neither way is allowed, so it is up to you that the function has
+no effects.
 
 Reading a property that runs a getter is a warning, unless the getter is marked `@pure`. An extension
 method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
 
 #### Effects that are not found
 
-These run code that the check does not look at. If that code has an effect, the program behaves
+These run code that the check does not look at. They are the ones we know of; there may be others. If that code has an effect, the program behaves
 differently once the check is proven or stripped:
 
 - a `valueOf`, `toString` or `toJSON` method, called by an operator, a template literal, `String(x)`,
   `join` or `JSON.stringify`;
 - getters read by `Object.values(o)`, `Object.entries(o)`, `JSON.stringify(o)` or `{ ...o }`;
-- a subclass's method that overrides a `@pure` one;
+- a subclass's method that overrides a `@pure` one, or a class's method that implements a `@pure` method of
+  an interface;
+- a function assigned later to a field or property marked `@pure`;
 - the test of a refinement you define, run by its `is()`;
 - inside a `@pure` function, a built-in that changes its argument (`xs.sort()`, `it.next()`) or an unmarked
   function;
@@ -218,15 +224,15 @@ function increment(counter: { value: number }): void {
 }
 ```
 
-The argument runs once, when the function is entered, whatever the condition around it says. Two uses
-that can't work are errors:
+The argument runs once, when the function is entered. If it throws then, the error is thrown where the
+condition reads the value, so a test around `old()` works as you would expect. Reading a name that exists
+only later is an error:
 
 ```typescript
 ensures: {
+  node === null || node.n > old(node.n); // ✓ a null node is never read
   xs.every((x, i) => x >= old(xs[i])); // ✗ i does not exist at entry
   xs.every((x, i) => x >= old(xs.slice())[i]); // ✓
-  node === null || node.n > old(node.n); // ✗ throws at entry when node is null
-  node === null || node.n > old(node?.n ?? 0); // ✓
 }
 ```
 

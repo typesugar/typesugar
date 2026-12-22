@@ -124,6 +124,15 @@ const REJECTED: Record<string, [condition: string, message: RegExp]> = {
     "xs.every((n) => { let c = 0; c++; o.n = c; return true; })",
     /assigns to o\.n/,
   ],
+  "an iterator helper on an iterator": [
+    "(any as IteratorObject<number>).every((n) => n > 0)",
+    /calls \(any as/,
+  ],
+  "an iterator helper's callback": ["xs.values().every(untagged)", /passes untagged/],
+  "structuredClone that takes a buffer": [
+    "structuredClone(o, { transfer: any }).n > 0",
+    /calls structuredClone/,
+  ],
   "an effect inside old()": ["old(xs.pop()) !== 1", /calls xs\.pop/],
 };
 
@@ -153,6 +162,9 @@ const ACCEPTED: Record<string, string> = {
     "new Set(xs).size === xs.length && new Map(Object.entries(o)).has('n') && new Date(x) < d",
   "copies and iterators made here":
     "Array.from(m).length > 0 && [...m.keys()].length > 0 && [...xs.entries()].every(([i, n]) => i < n) && Array.from({ length: 2 }, (_, i) => i).includes(1)",
+  "iterator helpers":
+    "xs.values().every((n) => n > 0) && m.keys().map((k) => k + s).filter(Boolean).toArray().length > 0",
+  structuredClone: "structuredClone(o).n === o.n",
   dates: "d.getTime() > 0 && d.toISOString() !== '' && Date.UTC(x) > 0",
   "more string readers":
     "s.match(/a/g) !== null && s.search('a') >= 0 && s.replace(/ /g, '') === s && s.localeCompare('a') < 0 && s.toLocaleLowerCase() === s && [...s.matchAll(/a/g)].length > 0",
@@ -177,7 +189,7 @@ export function f(${PARAMS}): number { requires: { ${condition}; } return 0; }
 `;
 }
 
-const project = new ContractProject({
+const sources: Record<string, string> = {
   ...files,
   "forms.ts": `${HEADER}
 export function post(x: number): number { ensures: (r) => { untagged(r); } return x; }
@@ -216,12 +228,37 @@ class Counts { n = 0; get(_: number): number { return ++this.n; } }
 export function f(): Counts { ensures: { result.get(1) > 0; } return new Counts(); }
 export const size = result.size;
 `,
-  "old-early.ts": `${HEADER}
+  "old-late.ts": `${HEADER}
 type N = { n: number };
-export function guarded(x: N | null): void { ensures: { x === null || old(x.n) >= 0; } }
-export function chosen(x?: N): void { ensures: { x ? old(x.n) >= 0 : true; } }
 export function late(xs: number[]): void { ensures: { xs.every((v, i) => v === old(xs[i])); } }
 export function returned(x: N): N { ensures: { result.n > old(result.n); } return x; }
+export class C { n = 1; f(xs: number[]): void { ensures: { xs.every(function (this: C) { return old(this.n) === 1; }, this); } } }
+`,
+  // What the guard keeps the condition from reading, old() must not read out loud.
+  "old-guarded.ts": `${HEADER}
+type N = { n: number; next?: N };
+/** @pure */
+function head(xs: number[]): number { if (xs.length === 0) throw new Error("empty"); return xs[0]; }
+export function byNull(x: N | null): number { ensures: { x === null || x.n >= old(x.n); } return 1; }
+export function byTernary(x?: N): number { ensures: { x ? x.n >= old(x.n) : true; } return 1; }
+export function byLength(xs: N[]): number { ensures: { xs.length === 0 || xs[0].n >= old(xs[0].n); } return 1; }
+export function byKey(m: Map<string, N>, k: string): number { ensures: { !m.has(k) || m.get(k)!.n >= old(m.get(k)!.n); } return 1; }
+export function byZero(a: bigint, d: bigint): number { ensures: { d === 0n || old(a / d) >= 0n; } return 1; }
+export function byTest(s: string): number { ensures: { !/^[0-9]+$/.test(s) || old(BigInt(s)) >= 0n; } return 1; }
+export function byHelper(xs: number[]): number { ensures: { xs.length === 0 || head(xs) === old(head(xs)); } return 1; }
+export function byCallback(xs: number[], x: N | null): number { ensures: { xs.every((v) => { if (x === null) return true; return v >= old(x.n); }); } return 1; }
+export function byChain(xs: number[] | undefined, x: N | undefined): number { ensures: { xs?.every((v) => v >= old(x!.n)) ?? true; } return 1; }
+export function byAny(x: any): number { ensures: { !x || old(x.n) >= 0; } return 1; }
+export class List { head: N | null = null; check(): number { ensures: { this.head === null || this.head.n >= old(this.head.n); } return 1; } }
+// The guard is true at exit, so the condition reads what threw at entry.
+export function filled(xs: N[]): void { ensures: { xs.length === 0 || old(xs[0].n) >= 0; } xs.push({ n: 1 }); }
+// old() must not hide the function's own error, nor lose the value it read.
+export function own(xs: N[]): number { ensures: { old(xs[0].n) === 1; } if (xs.length === 0) throw new RangeError("no items"); return xs[0].n++; }
+export function changed(xs: N[], up: boolean): void { ensures: { !up || xs[0].n === old(xs[0].n) + 1; } xs[0].n += 2; }
+export class Account {
+  balance = 5; closed = false;
+  close(x: number): void { ensures: { this.closed || this.balance === old(this.balance) - x; } this.balance -= x; }
+}
 `,
   "old-fine.ts": `${HEADER}
 type N = { n: number };
@@ -232,6 +269,7 @@ export function moved(x: N | null): void { ensures: { x === null || x.n === old(
 export function called(xs: number[], flag: boolean, by = 1): void { ensures: { flag || old(positive(xs.length + by)) || xs.length > 0; flag || old(String(flag)) === "false"; } }
 export function each(xs: number[]): void { ensures: { xs.every((v, i) => v === old(xs.slice())[i]); } }
 export function own(xs: number[]): void { ensures: { old(xs.map((v) => v + 1)).length === xs.length; } }
+export function renamedField(xs: { result: number }[]): number { ensures: { old(xs.map(({ result: r }) => r)).length === xs.length; } return 1; }
 `,
   "invariant-impure-method.ts": `${HEADER}
 @invariant((self) => self.n >= 0)
@@ -315,7 +353,8 @@ export type Started = Refined<Clock, "Started">;
 export function ticking(c: Ticking): number { requires: { c.now > 0; } return c.now; }
 export function started(c: Started): number { requires: { c.start > 0; } return c.start; }
 `,
-});
+};
+const project = new ContractProject(sources, { lib: ["lib.esnext.full.d.ts"] });
 
 beforeAll(() => {
   contracts.setContractConfig({ mode: "full", proveAtCompileTime: true });
@@ -405,10 +444,10 @@ describe("a @pure tag on a let", () => {
 });
 
 describe("old() runs at entry", () => {
-  it("so one that reads a later value, or relies on a guard, is an error", () => {
-    const { errors } = project.transform("old-early.ts");
-    expect(errors).toHaveLength(4);
-    expect(errors.filter((e) => /it can throw here/.test(e))).toHaveLength(2);
+  it("so one that reads a later value is an error", () => {
+    const { errors } = project.transform("old-late.ts");
+    expect(errors).toHaveLength(3);
+    expect(errors.filter((e) => /`this` does not exist yet/.test(e))).toHaveLength(1);
     expect(errors.filter((e) => /`i` does not exist yet/.test(e))).toHaveLength(1);
     expect(errors.filter((e) => /`result` does not exist yet/.test(e))).toHaveLength(1);
   });
@@ -420,6 +459,35 @@ describe("old() runs at entry", () => {
     expect(() => m.moved(null)).not.toThrow();
     expect(() => m.each([1, 2])).not.toThrow();
     expect(() => m.own([1])).not.toThrow();
+  });
+
+  it("but what it throws there appears only where the condition reads it", () => {
+    expect(project.transform("old-guarded.ts").errors).toEqual([]);
+    const m = project.load("old-guarded.ts");
+    const guarded: Record<string, () => number> = {
+      null: () => m.byNull(null),
+      ternary: () => m.byTernary(),
+      length: () => m.byLength([]),
+      key: () => m.byKey(new Map(), "a"),
+      zero: () => m.byZero(1n, 0n),
+      test: () => m.byTest("abc"),
+      helper: () => m.byHelper([]),
+      callback: () => m.byCallback([1], null),
+      chain: () => m.byChain(undefined, undefined),
+      any: () => m.byAny(null),
+      field: () => new m.List().check(),
+    };
+    for (const [name, run] of Object.entries(guarded)) expect(run(), name).toBe(1);
+    expect(() => m.filled([])).toThrow(TypeError);
+    expect(() => m.own([])).toThrow(RangeError);
+    expect(m.own([{ n: 1 }])).toBe(1);
+  });
+
+  it("and the value is the one at entry", () => {
+    const m = project.load("old-guarded.ts");
+    expect(() => m.changed([{ n: 1 }], false)).not.toThrow();
+    expect(() => m.changed([{ n: 1 }], true)).toThrow(PostconditionError);
+    expect(() => new m.Account().close(2)).not.toThrow();
   });
 });
 

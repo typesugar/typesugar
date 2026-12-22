@@ -106,7 +106,7 @@ A condition in `requires:`, `ensures:`, `assert:` (Wave 3), `@invariant` and inl
     depends on it). For a method of a union, each member's declaration must be: the value can be any of them;
   - a built-in on a list resolved by declaration in the TypeScript lib files: `Math` except `random`,
     `Number.isFinite` and its siblings, `Array.isArray`/`from`, `Object.is`/`keys`/`values`/`entries`,
-    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), the non-mutating
+    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), `structuredClone`, the methods of an iterator made in the condition, the non-mutating
     `Array.prototype`, `String.prototype`, `Date.prototype`, `Map` and `Set` methods (`includes`, `every`,
     `toSorted`, `trim`, `getTime`, `has`, ...), and regular-expression `test` on a literal without the `g`
     or `y` flag, or on a `const` that holds one;
@@ -121,9 +121,11 @@ passed to their methods, `any`. The check works those types out from the functio
 so `result.every((s) => s.trim() === s)` is accepted.
 
 `old(e)` runs at entry, whatever surrounds it. One that reads a callback's variable or the result is an
-error, and so is one behind `&&`, `||`, `??` or `?:` that uses a value as the type that test narrows it to
-(`x === null || old(x.n) > 0`): it would throw at entry. One that is safe on its own
-(`done || old(c.n) < c.n`) is accepted.
+error. One that may throw at entry (`x === null || old(x.n) > 0` with a null `x`) is captured together with
+its error, `const old_1 = captureOld(() => x.n)`, and the condition reads `old_1()`: the error is thrown
+there, or never when the test keeps it from being read. Refusing such an `old()` was tried and dropped,
+because whether a test makes it safe can't be decided from types (`m.has(k)`, `d !== 0n`,
+`this.closed || old(this.balance) > 0`).
 
 Property reads stay allowed. A getter can run code, so a read whose property resolves to a `get`
 accessor not marked `@pure` is a warning; everything else above is an error (D2).
@@ -139,7 +141,8 @@ predicate it cannot parse (`Url`'s calls `new URL($)`) never becomes a fact, so 
   on one that holds a call's result (`memo(...)`) it is a promise the macro cannot check.
 - It rejects only calls to `@effect` functions, so `return ++n` passes. Reject assignments to anything but the
   function's own local variables, and every property write but to an object the function created and
-  holds in a `const`. Calls to unannotated functions stay
+  holds in a `const`, or to an object inside one that holds only new objects (`table[i][j] = 1`). The
+  JSDoc form is checked on methods, accessors, fields and object properties too. Calls to unannotated functions stay
   allowed, so `@pure` remains a promise the author makes, and the guide says so.
 
 A `@pure` function may still read mutable state, so a condition that calls one can be checked at run
