@@ -60,13 +60,12 @@ function hashContent(content: string): string {
 
 /**
  * Parsed `.d.ts` files, shared by every host in the process, as TypeScript's
- * own `DocumentRegistry` shares them between language services. `lib.d.ts` and
- * the packages' declarations are most of what a small program parses and
- * binds, and a new pipeline would otherwise do it all again.
+ * own `DocumentRegistry` shares them between language services. TypeScript's
+ * library and `@types` are most of what a small program parses and binds, and
+ * a new pipeline would otherwise do it all again.
  *
- * Only declaration files: nothing expands them, so no macro changes their
- * nodes. The least recently used go when the texts together pass `maxChars`;
- * a program keeps the files it already has.
+ * The least recently used go when the texts together pass `maxChars`; a
+ * program keeps the files it already has.
  */
 export class SharedDeclarationFiles {
   private readonly files = new Map<string, { text: string; sf: ts.SourceFile }>();
@@ -100,6 +99,15 @@ export class SharedDeclarationFiles {
   }
 }
 
+/**
+ * The files worth sharing, and safe to share: nothing expands them, and they
+ * declare no instance or typeclass. For files that may, typesugar keeps facts
+ * by node or SourceFile (a warning already given, the package's name), which
+ * one program must not leave behind for the next.
+ */
+const SHARED_FILES =
+  /[\\/]node_modules[\\/](?:typescript[\\/]lib|@types)[\\/].*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
+
 /** A program with the DOM library and `@types/node` holds about 5 million characters. */
 const sharedDeclarationFiles = new SharedDeclarationFiles(32_000_000);
 
@@ -119,9 +127,9 @@ function sourceFileOptionsKey(options: ts.CompilerOptions): string {
 }
 
 /**
- * `ts.createSourceFile`, except that a `.d.ts` file already parsed from the
- * same text under equivalent options is returned again. `compilerOptions` are
- * those of the program the file is for.
+ * `ts.createSourceFile`, except that a library or `@types` file already parsed
+ * from the same text under equivalent options is returned again.
+ * `compilerOptions` are those of the program the file is for.
  */
 export function createSharedSourceFile(
   fileName: string,
@@ -131,7 +139,7 @@ export function createSharedSourceFile(
 ): ts.SourceFile {
   const parse = () => ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
   // A relative name means another file once the working directory changes.
-  if (!/\.d\.(?:[^./\\]+\.)?[cm]?ts$/.test(fileName) || !path.isAbsolute(fileName)) return parse();
+  if (!SHARED_FILES.test(fileName) || !path.isAbsolute(fileName)) return parse();
   const { languageVersion, impliedNodeFormat, jsDocParsingMode } =
     typeof languageVersionOrOptions === "number"
       ? { languageVersion: languageVersionOrOptions }
@@ -144,6 +152,31 @@ export function createSharedSourceFile(
     sourceFileOptionsKey(compilerOptions),
   ]);
   return sharedDeclarationFiles.get(key, text, parse);
+}
+
+/**
+ * `ts.resolveModuleName`, except that a relative import it doesn't resolve is
+ * looked up as a bundler would. Under node16 and nodenext `./user` is an error
+ * in an ES module, but a bundler builds it, and a macro that reads a type
+ * imported that way would otherwise see nothing and say nothing.
+ */
+function resolveModule(
+  name: string,
+  containingFile: string,
+  options: ts.CompilerOptions,
+  host: ts.ModuleResolutionHost,
+  redirectedReference: ts.ResolvedProjectReference | undefined,
+  mode: ts.ResolutionMode
+): ts.ResolvedModuleWithFailedLookupLocations {
+  const resolve = (opts: ts.CompilerOptions) =>
+    ts.resolveModuleName(name, containingFile, opts, host, undefined, redirectedReference, mode);
+  const result = resolve(options);
+  if (result.resolvedModule || !/^\.\.?(?:\/|$)/.test(name)) return result;
+  const asBundler = resolve({
+    ...options,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  });
+  return asBundler.resolvedModule ? asBundler : result;
 }
 
 /**
@@ -397,12 +430,11 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   ): readonly ts.ResolvedModuleWithFailedLookupLocations[] {
     const host = this.resolutionHost();
     return moduleLiterals.map((literal) =>
-      ts.resolveModuleName(
+      resolveModule(
         literal.text,
         containingFile,
         options,
         host,
-        undefined,
         redirectedReference,
         ts.getModeForUsageLocation(containingSourceFile, literal, options)
       )
@@ -424,12 +456,11 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     const host = this.resolutionHost();
     return moduleNames.map(
       (moduleName) =>
-        ts.resolveModuleName(
+        resolveModule(
           moduleName,
           containingFile,
           options,
           host,
-          undefined,
           redirectedReference,
           containingSourceFile?.impliedNodeFormat
         ).resolvedModule

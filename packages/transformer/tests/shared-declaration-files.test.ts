@@ -1,7 +1,8 @@
 /**
- * One parsed `.d.ts` file is shared by every compiler host in the process, so
- * these cover what sharing could break: a file that changes, two sets of
- * compiler options, two projects, and memory in a long-lived process.
+ * TypeScript's library and `@types` are parsed once and shared by every
+ * compiler host in the process, so these cover what sharing could break: a
+ * file that changes, two sets of compiler options, two projects, and memory in
+ * a long-lived process.
  */
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
@@ -27,14 +28,16 @@ function hostFor(files: Record<string, string>, compilerOptions = bundler): Virt
   });
 }
 
-/** `fieldNames<User>()` in a new pipeline, with `User` declared in `user.d.ts`. */
+/** `fieldNames<User>()` in a new pipeline, with `User` declared in `@types/user`. */
 function namesOfUser(userDts: string, options = bundler, dir = root): string {
   const main = `${dir}/main.ts`;
   const files: Record<string, string> = {
     [main]:
       `import { fieldNames } from "@typesugar/macros";\n` +
-      `import type { User } from "./user.js";\nexport const names = fieldNames<User>();\n`,
-    [`${dir}/user.d.ts`]: userDts,
+      `import type { User } from "user";\nexport const names = fieldNames<User>();\n`,
+    [`${dir}/node_modules/@types/user/index.d.ts`]: userDts,
+    // node16 and nodenext find a package's types only through this.
+    [`${dir}/node_modules/@types/user/package.json`]: `{ "name": "@types/user", "types": "index.d.ts" }`,
   };
   const pipeline = new TransformationPipeline(options, [main], {
     cacheDir: false,
@@ -45,8 +48,8 @@ function namesOfUser(userDts: string, options = bundler, dir = root): string {
   return /names = (.*);/.exec(code)?.[1] ?? code;
 }
 
-describe("a .d.ts is parsed once per process", () => {
-  const file = `${root}/lib.d.ts`;
+describe("a library file is parsed once per process", () => {
+  const file = `${root}/node_modules/@types/lib/index.d.ts`;
   const text = "export declare const a: number;";
   const es2022 = ts.ScriptTarget.ES2022;
 
@@ -55,11 +58,14 @@ describe("a .d.ts is parsed once per process", () => {
     expect(hostFor({ [file]: text }).getSourceFile(file, es2022)).toBe(a);
   });
 
-  it("a .ts file is never shared: its nodes are the transformer's to change", () => {
-    const main = `${root}/main.ts`;
-    const a = hostFor({ [main]: "export const a = 1;" }).getSourceFile(main, es2022);
-    expect(hostFor({ [main]: "export const a = 1;" }).getSourceFile(main, es2022)).not.toBe(a);
-  });
+  it.each(["main.ts", "user.d.ts", "node_modules/pkg/index.d.ts"])(
+    "%s, which may use typesugar, is never shared",
+    (name) => {
+      const other = `${root}/${name}`;
+      const a = hostFor({ [other]: text }).getSourceFile(other, es2022);
+      expect(hostFor({ [other]: text }).getSourceFile(other, es2022)).not.toBe(a);
+    }
+  );
 
   it("options that change parsing or binding get their own SourceFile", () => {
     const files = { [file]: text };
