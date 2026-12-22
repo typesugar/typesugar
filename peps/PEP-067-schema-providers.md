@@ -1,8 +1,11 @@
 # PEP-067: Schema Providers — Compile-Time Types from Schemas
 
-**Status:** Draft (2026-12-06), exploration. Not a 1.0 item. Steps 1 and 2 are
-in draft PRs [#115](https://github.com/typesugar/typesugar/pull/115) and
-[#157](https://github.com/typesugar/typesugar/pull/157); the rest is not started.
+**Status:** Draft (2026-12-06), exploration. Not a 1.0 item. Steps 1 to 4 are
+in draft PRs, each stacked on the one before:
+[#115](https://github.com/typesugar/typesugar/pull/115),
+[#157](https://github.com/typesugar/typesugar/pull/157),
+[#162](https://github.com/typesugar/typesugar/pull/162) and
+[#168](https://github.com/typesugar/typesugar/pull/168). Steps 5 and 6 are not started.
 **Flow diagram:** [PEP-067-schema-providers-flow.html](PEP-067-schema-providers-flow.html)
 **Date:** 2026-12-06
 **Author:** Claude (with Dean Povey)
@@ -128,8 +131,13 @@ per PEP-043, a remote GraphQL endpoint, wasm-bindgen metadata per PEP-061), a
 CLI step writes a checked-in snapshot:
 
 ```sh
-typesugar schema pull graphql --url https://api.example.com/graphql
+typesugar schema pull graphql --url https://api.example.com/graphql \
+  --out schemas/api.graphql
 ```
+
+The command belongs to the provider: `typesugar schema pull <name>` runs
+`@typesugar/<name>/pull` from the project, so the CLI depends on no schema
+language.
 
 Builds and the editor read only the snapshot. This keeps builds hermetic and
 keeps tool runs out of the editor.
@@ -168,24 +176,28 @@ Apollo's own `gql` never triggers it.
      the next check without re-expanding.
    - Editing the graphql-config file re-expands the files that use `gql`.
    - Saving the schema in a real tsserver session re-checks the queries.
-     (This found a bug in Wave 1, fixed in #115: tsserver kept the old expansion
-     when a request arrived before its file watcher.)
+     (This found two bugs in Wave 1, fixed in #115: tsserver kept the old
+     expansion when a request arrived before its file watcher, or when the save
+     landed while a request was being answered.)
    - With 100 files using `gql` on GitHub's schema, a check after an edit that
      leaves the schema unchanged does not re-hash it (Risks).
-3. **`gql.<project>`** (S). Tagged-template macros dispatch only when the tag
-   is a plain identifier (`tryExpandTaggedTemplate` in
-   `packages/transformer-core/src/rewriting.ts`). This step adds property-access
-   tags: the macro resolves from the object's symbol (`gql`) and receives the
-   property name as the project. `gql` is typed
+3. **`gql.<project>`** (S, in draft PR #162). A tagged-template macro that sets
+   `memberTags` also handles a member of its tag: the macro resolves from the
+   object's symbol (`gql`) and reads the member's name as the project. Any other
+   macro is unaffected. `gql` is typed
    `GqlTag & { readonly [project: string]: GqlTag }`, so a project that exists
    only in graphql-config type-checks with no generated declaration to go
    stale; the macro checks the name against the config. Success:
    `` gql.billing`...` `` in a file that belongs to `github` is checked against
-   the billing schema, `` gql.unknownProject`...` `` is an error at the call
-   site naming the configured projects, and a project with
-   `noPropertyAccessFromIndexSignature` on reports no error for `gql.billing`.
-4. **Snapshot CLI** (S). GraphQL users with a remote endpoint need it before
-   anything else.
+   the billing schema, and `` gql.unknownProject`...` `` is an error at the call
+   site naming the configured projects. A project that sets
+   `noPropertyAccessFromIndexSignature` writes `` gql["billing"]`...` ``, which
+   that option asks for everywhere else too, so no error is suppressed.
+4. **Snapshot CLI** (S, in draft PR #168). `typesugar schema pull graphql` asks a
+   server for its schema by introspection and writes it as sorted SDL. Success: a
+   pulled file types queries as a hand-written one does, pulling an unchanged
+   schema leaves the file alone, a failed pull leaves the old file, and headers
+   never follow a redirect to another address.
 5. **OpenAPI provider** (M). Compare `tsc` time and memory with openapi-fetch on
    the same calls.
 6. **Move PEP-043 onto the framework** (S).

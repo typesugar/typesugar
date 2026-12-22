@@ -229,7 +229,7 @@
         <span style="background: var(--w1)">Step 1, PR #115</span>
         <span style="background: var(--w2)">Step 2, PR #157: framework</span>
         <span style="background: var(--w3)">Step 2, PR #157: GraphQL</span>
-        <span style="background: var(--w4)">Step 4: not started</span>
+        <span style="background: var(--w4)">Step 4, PR #168</span>
       </div>
     </header>
     <main>
@@ -268,13 +268,13 @@
           fill: "--w4",
           title: "typesugar schema pull",
           tag: "step 4",
-          wave: "Step 4 (S), not started",
+          wave: "Step 4 (S), PR #168",
           today: "The codegen tool downloads the schema, often at build time.",
           prop: "A command you run writes the remote schema to a file you commit. Builds and the editor read only that file.",
-          inputs: "An endpoint URL.",
-          outputs: "A schema file.",
+          inputs: "An endpoint URL, and request headers if it needs them.",
+          outputs: "A schema file (SDL), sorted so that a later pull has a small diff.",
           decisions: "Network access never happens in a build.",
-          checks: "None yet.",
+          checks: "A failed pull leaves the old file. A redirect is an error.",
         },
         {
           id: "schema",
@@ -545,7 +545,11 @@
           if (label)
             el(
               "text",
-              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              {
+                class: "elabel",
+                x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8),
+                y: my - 2,
+              },
               edges
             ).textContent = label;
         }
@@ -565,19 +569,34 @@
       for (const n of N) {
         const g = el(
           "g",
-          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          {
+            class: "node",
+            tabindex: "0",
+            role: "button",
+            "aria-label": n.title,
+          },
           nodes
         );
         g.dataset.id = n.id;
         el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
         el(
           "text",
-          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          {
+            x: n.x + n.w / 2,
+            y: n.y + n.h / 2 - 3,
+            "text-anchor": "middle",
+            "font-weight": "600",
+          },
           g
         ).textContent = n.title;
         el(
           "text",
-          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          {
+            class: "tag",
+            x: n.x + n.w / 2,
+            y: n.y + n.h / 2 + 14,
+            "text-anchor": "middle",
+          },
           g
         ).textContent = n.tag;
         g.addEventListener("click", () => show(n.id));
