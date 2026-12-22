@@ -613,9 +613,18 @@ export const extra = 1;
     expect(code).toMatch(/sum = new V\(ax\.x \+ bx\.x/);
   });
 
-  it.each(["showNumber: ", "Money {", "multi(s", "n = Number", "cents: ", "after = ", "x: number"])(
-    "renaming and the references of the name at %s are plain TypeScript's",
-    (name) => {
+  it.each<[string, boolean]>([
+    ["showNumber: ", true],
+    ["multi(s", true],
+    ["n = Number", true],
+    ["after = ", true],
+    // A companion or an inlined instance mentions these.
+    ["Money {", false],
+    ["cents: ", false],
+    ["x: number", false],
+  ])(
+    "the references of the name at %s are plain TypeScript's, and it can be renamed: %s",
+    (name, isRenamed) => {
       const answers = (service: ts.LanguageService) => {
         const position = at(name);
         const context = ({ textSpan, contextSpan, isDefinition }: ts.ReferencedSymbolEntry) => [
@@ -625,9 +634,6 @@ export const extra = 1;
         ];
         const symbols = service.findReferences(MAIN, position)!;
         return {
-          rename: service
-            .findRenameLocations(MAIN, position, false, false, {})!
-            .map((location) => location.textSpan.start),
           references: symbols.flatMap((symbol) => symbol.references.map(context)),
           highlights: service
             .getDocumentHighlights(MAIN, position, [MAIN])!
@@ -635,6 +641,12 @@ export const extra = 1;
         };
       };
       expect(answers(proxy)).toEqual(answers(plain));
+      const rename = (service: ts.LanguageService) =>
+        service
+          .findRenameLocations(MAIN, at(name), false, false, {})
+          ?.map((location) => location.textSpan.start);
+      expect(rename(proxy)).toEqual(isRenamed ? rename(plain) : undefined);
+      expect(proxy.getRenameInfo(MAIN, at(name), {}).canRename).toBe(isRenamed);
     }
   );
 
@@ -655,28 +667,17 @@ export const extra = 1;
     "ax + bx",
   ])("a macro replaced %s, whose definition isn't that of the name beside it", (name) => {
     expect(proxy.getDefinitionAtPosition(MAIN, at(name))).toBeUndefined();
-    expect(proxy.getRenameInfo(MAIN, at(name), {})).toEqual(
-      plain.getRenameInfo(MAIN, at(name), {})
-    );
-    const starts = (service: ts.LanguageService) =>
-      service
-        .findRenameLocations(MAIN, at(name), false, false, {})
-        ?.map((location) => location.textSpan.start)
-        .sort((a, b) => a - b);
-    expect(starts(proxy)).toEqual(starts(plain));
+    expect(proxy.getRenameInfo(MAIN, at(name), {}).canRename).toBe(false);
+    expect(proxy.findRenameLocations(MAIN, at(name), false, false, {})).toBeUndefined();
   });
 
   it.each([
-    ["an operator's operands", "ax = new", 4],
-    ["a macro's type arguments", "Rect { width", 4],
-  ])("a rename reaches %s, which a macro replaced", (_, declaration, count) => {
-    const starts = (service: ts.LanguageService) =>
-      service
-        .findRenameLocations(MAIN, at(declaration), false, false, {})!
-        .map((location) => location.textSpan.start)
-        .sort((a, b) => a - b);
-    expect(starts(proxy)).toEqual(starts(plain));
-    expect(starts(proxy)).toHaveLength(count);
+    ["an operator's operands", "ax = new"],
+    ["a macro's type arguments", "Rect { width"],
+  ])("refuses to rename %s, which a macro replaced", (_, declaration) => {
+    expect(proxy.findRenameLocations(MAIN, at(declaration), false, false, {})).toBeUndefined();
+    const info = proxy.getRenameInfo(MAIN, at(declaration), {});
+    expect(info.canRename || info.localizedErrorMessage).toMatch(/^A macro rewrites code/);
   });
 
   it.each([
@@ -780,28 +781,36 @@ ${rest}`;
   };
 
   const user = path.join(DIR, "use.ts");
-  it.each<[string, string, string?]>([
-    ["export follows", "export const sum = p + q;\nexport const n = 1;\n"],
-    ["const follows", "const sum = p + q;\nconst extra = 1, yes = 2;\n"],
-    ["a function", "export function f(l: V, r: V) { return l + r; }\nexport const k = f(p, q);\n"],
+  it.each<[string, string, string, string?]>([
+    ["export follows", "sum n", "export const sum = p + q;\nexport const n = 1;\n"],
+    ["const follows", "sum extra yes", "const sum = p + q;\nconst extra = 1, yes = 2;\n"],
+    [
+      "a function",
+      "p q f k",
+      "export function f(l: V, r: V) { return l + r; }\nexport const k = f(p, q);\n",
+    ],
     [
       "a local named as a member",
+      "p q add sum y",
       "export function add(a: V, b: V) {\n  const sum = a + b;\n  const x = 5;\n  const y = 6;\n  return x + y;\n}\n",
     ],
-    ["names on one line", "export const all = (x: number, y: number) => [(p + q), x, y];\n"],
+    ["names on one line", "all", "export const all = (x: number, y: number) => [(p + q), x, y];\n"],
     [
       "a shorthand after an operator",
+      "p q f total t",
       "export function f(left: V, right: V) {\n  const total =\n    left + right;\n  return { left, right, total };\n}\nexport const t = f(p, q).left;\n",
     ],
-    ["a value beside a shorthand", "export const o = { r: p + q, q };\n"],
-    ["exports after an operator", "export const r =\n  p + q;\nexport { p, q };\n"],
+    ["a value beside a shorthand", "o r", "export const o = { r: p + q, q };\n"],
+    ["exports after an operator", "r", "export const r =\n  p + q;\nexport { p, q };\n"],
     [
       "a property that a shorthand declares",
+      "o r p s deep",
       "export const o = { p, q };\nexport const r = o.p;\nexport const s = p + q;\nexport const { p: { x: deep } } = o;\n",
     ],
-    ["names outside ASCII", "export function f(é: V, 名: V) { return é + 名; }\n"],
+    ["names outside ASCII", "p q f", "export function f(é: V, 名: V) { return é + 名; }\n"],
     [
       "aliases in two files",
+      "qq outer p s inner Vec x names v both",
       "export { q as qq, p as outer, p };\nexport const s = p + q;\n",
       `import { fieldNames } from "@typesugar/macros";
 import { qq, outer, p as inner, V as Vec } from "./main";
@@ -812,103 +821,80 @@ export const v: Vec = inner, both = [qq, outer];
     ],
     [
       "an alias of a derived type",
+      "Rect width s Q r",
       `/** @derive(Eq, Clone) */
 export interface Rect { width: number }
 export const s = p + q;
 `,
       `import { Rect as Q } from "./main";\nexport const r: Q = { width: 1 };\n`,
     ],
-  ])("renaming any name is plain TypeScript's: %s", (_, rest, use) => {
+  ])("renaming any name is plain TypeScript's, or refused: %s", (_, names, rest, use) => {
     const files = sources(vector(rest));
     if (use) files.set(user, use);
     const { proxy, languageService } = createPlugin(files);
     const plain = ts.createLanguageService(createHost(files));
     expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).not.toBe(files.get(MAIN));
+    const done = new Set<string>();
     for (const file of use ? [MAIN, user] : [MAIN]) {
       const text = files.get(file)!;
       for (const at of namesIn(file, text)) {
         for (const affixes of [true, false]) {
           const where = `${path.basename(file)}:${at} ${text.slice(at, at + 12)} ${affixes}`;
-          const rename = (service: ts.LanguageService) =>
-            renamed(service, files, file, at, affixes);
-          expect(rename(proxy), where).toEqual(rename(plain));
+          const preferences = { providePrefixAndSuffixTextForRename: affixes };
+          const { canRename } = proxy.getRenameInfo(file, at, preferences);
+          const result = renamed(proxy, files, file, at, affixes);
+          if (canRename) done.add(/^[\p{L}\p{N}]+/u.exec(text.slice(at))![0]);
+          expect(result, where).toEqual(
+            canRename ? renamed(plain, files, file, at, affixes) : [...files.values()]
+          );
         }
       }
     }
+    for (const shared of ["A", "combine", "a", "b"]) done.delete(shared);
+    expect([...done].join(" ")).toBe(names);
   });
 
-  it("a comment that has the name doesn't hide the operands", () => {
-    const files = sources(vector("// pp is a vector\nconst pp = p;\nexport const s = pp + q;\n"));
-    const at = files.get(MAIN)!.indexOf("pp = p");
-    const rename = (service: ts.LanguageService) =>
-      renamed(service, files, MAIN, at, true, true)[0];
-    expect(rename(createPlugin(files).proxy)).toContain(
-      "// NEW is a vector\nconst NEW = p;\nexport const s = NEW + q;"
-    );
-  });
-
-  it.each([
-    [true, "const { NEW: x } = s;\nexport const twice = x + (p + q).NEW + s.NEW;"],
-    [false, "const { NEW } = s;\nexport const twice = NEW + (p + q).NEW + s.NEW;"],
-  ])(
-    "a rename reaches a member whose object a macro computes (affixes: %s)",
-    (affixes, expected) => {
-      const files = sources(
-        vector(
-          "const s = p + q;\nconst { x } = s;\nexport const twice = x + (p + q).x + s.x;\nexport const other = (x: number) => x;\n"
-        )
-      );
-      const { proxy } = createPlugin(files);
-      const source = files.get(MAIN)!;
-      for (const name of ["x: number, public", "x + s.x", "x;\nexport const other"]) {
-        const [text] = renamed(proxy, files, MAIN, source.indexOf(name), affixes);
-        expect(text, name).toContain("constructor(public NEW: number, public y: number)");
-        expect(text, name).toContain(expected);
-        expect(text, name).toContain("other = (x: number) => x;");
-      }
-    }
-  );
-
-  /** `vector` with a `-` that also gives a vector, and a method that numbers have too. */
-  const withMinus = (rest: string) =>
-    vector(rest)
-      .replace("combine(a: A, b: A): A;", "$&\n  /** @op - */\n  minus(a: A, b: A): A;")
-      .replace("public y: number) {}", "$& toFixed() { return this.x; }")
-      .replace(") };\nconst p", "), minus: (a, b) => new V(a.x - b.x, a.y - b.y) };\nconst p");
-
-  it.each([
+  it.each<[string, string, string[]]>([
     [
-      "a member that numbers have too",
-      withMinus("export const all = [(p - q).toFixed(), p.toFixed()];\n"),
-      ["toFixed() {", "toFixed(), p", "toFixed()];"],
-      ["NEW() { return", "[(p - q).NEW(), p.NEW()]"],
+      "an operand, although a comment has the name",
+      vector("// pp is a vector\nconst pp = p;\nexport const s = pp + q;\n"),
+      ["pp = p", "pp + q"],
+    ],
+    [
+      "an operand in a file with a syntax error",
+      vector("export const s = p + q;\nexport const u = s.\n"),
+      ["p = new", "p + q"],
+    ],
+    [
+      "an operand in a block with a label",
+      vector(`export function walk(vs: V[], start: V): V {
+  let total = start;
+  scan: { if (!vs.length) break scan; total = total + vs[0]; }
+  return total;
+}
+`),
+      ["total = start", "total = total", "total + vs", "total;"],
+    ],
+    [
+      "a member whose object a macro computes",
+      vector(
+        "const s = p + q;\nconst { x } = s;\nexport const twice = x + (p + q).x + s.x;\nexport const other = (x: number) => x;\n"
+      ),
+      ["x: number, public", "x + s.x", "x;\nexport const other"],
+    ],
+    [
+      "a key beside an operator",
+      vector(`export function patch<T>(t: T, o: Partial<T>): T { return { ...t, ...o }; }
+export const z = patch(p + q, { x: 3 });
+export function f(a: V, b: V) { const sum = a + b, { x: sx } = sum; return sx; }
+`),
+      ["x: number, public", "x: 3", "x: sx"],
     ],
     [
       "a literal typed by a macro's result",
       vector("const s = p + q;\nexport const o: typeof s = { x: 1, y: 2 };\n"),
-      ["x: number", "x: 1"],
-      ["public NEW: number", "{ NEW: 1, y: 2 }"],
+      ["x: number, public", "x: 1"],
     ],
-    [
-      "a state updated with a literal",
-      vector(`declare function useState<T>(t: T): [T, (t: T) => void];
-const [sum, setSum] = useState(p + q);
-setSum({ ...sum, x: 0 });
-export const now = sum.x;
-`),
-      ["x: number", "x: 0", "x;\n"],
-      ["public NEW: number", "NEW: 0", "now = sum.NEW"],
-    ],
-  ])("a rename from anywhere reaches every use: %s", (_, main, names, expected) => {
-    const files = sources(main);
-    const { proxy } = createPlugin(files);
-    for (const name of names) {
-      const [text] = renamed(proxy, files, MAIN, main.indexOf(name));
-      for (const part of expected) expect(text, name).toContain(part);
-    }
-  });
-
-  it.each<[string, string, string[], boolean?]>([
     [
       "a name that a let: block binds",
       `import "@typesugar/std/syntax/do";
@@ -923,12 +909,29 @@ yield: ({ user, tag })
       ["user << ", "user.tags", "user, tag", "tag << ", "tag })"],
     ],
     [
-      "a variable whose property the source can't find, without affixes",
-      vector(
-        "export function len(a: V, b: V) {\n  const d = a + b;\n  const { x, y } = d;\n  return x * x + y;\n}\n"
-      ),
-      ["x, y }"],
-      false,
+      "a name outside a let: block that binds the same one",
+      `import "@typesugar/std/syntax/do";
+declare function users(): { id: number }[];
+export const user = 1;
+let: {
+  user << users();
+}
+yield: { user.id }
+export const next = user + 1;
+`,
+      ["user = 1", "user + 1"],
+    ],
+    [
+      "a name that a let: expression binds",
+      `import "@typesugar/std/syntax/do";
+const id = 1;
+export function f(ids: number[]) {
+  const a = let: { id << ids; }
+  yield: { id + 1 }
+  return [a, id];
+}
+`,
+      ["id = 1", "id << ", "id + 1", "id];"],
     ],
     [
       "the key of a match pattern",
@@ -943,36 +946,36 @@ export function area(s: Shape): number {
   }
 }
 `,
-      ["radius: r", "r }:", "r * r"],
+      ["radius: number", "radius: r", "r }:", "r * r"],
     ],
-  ])("refuses a rename that would leave uses behind: %s", (_, main, names, affixes = true) => {
-    const files = sources(main);
-    const { proxy, languageService } = createPlugin(files);
-    expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).not.toBe(main);
-    for (const name of names) {
-      expect(renamed(proxy, files, MAIN, main.indexOf(name), affixes)[0], name).toBe(main);
-      if (affixes) {
-        expect(proxy.getRenameInfo(MAIN, main.indexOf(name), {}).canRename, name).toBe(false);
-      }
-    }
-  });
-
-  it("a name outside a let: block that binds the same one keeps its own uses", () => {
-    const main = `import "@typesugar/std/syntax/do";
-declare function users(): { id: number }[];
-export const user = 1;
-let: {
-  user << users();
+    [
+      "a name that a match pattern binds, or one like it outside",
+      `import "@typesugar/std/syntax/match";
+type Shape = { kind: "circle"; radius: number } | { kind: "rect"; w: number; h: number };
+const h = 2;
+export function area(s: Shape): number {
+  match: switch (s) {
+    case { kind: "circle", radius }: return radius * h;
+    case { kind: "rect", w, h }: return w * h;
+  }
 }
-yield: { user.id }
-export const next = user + 1;
-`;
+`,
+      ["h = 2", "radius }", "radius * h", "h;\n    case", "w, h", "h }", "w * h", "h;\n  }"],
+    ],
+  ])("refuses a rename that could change too little or too much: %s", (_, main, names) => {
     const files = sources(main);
     const { proxy } = createPlugin(files);
-    for (const name of ["user = 1", "user + 1"]) {
-      expect(renamed(proxy, files, MAIN, main.indexOf(name))[0], name).toBe(
-        main.replace("user = 1", "NEW = 1").replace("user + 1", "NEW + 1")
-      );
+    for (const name of names) {
+      const position = main.indexOf(name);
+      expect(position, name).toBeGreaterThan(-1);
+      for (const affixes of [true, false]) {
+        const preferences = { providePrefixAndSuffixTextForRename: affixes };
+        expect(
+          proxy.findRenameLocations(MAIN, position, false, true, preferences),
+          `${name} ${affixes}`
+        ).toBeUndefined();
+        expect(proxy.getRenameInfo(MAIN, position, preferences).canRename, name).toBe(false);
+      }
     }
   });
 
