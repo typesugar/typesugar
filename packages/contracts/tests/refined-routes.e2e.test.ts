@@ -31,11 +31,19 @@ declare const record: Record<string, any>;
 declare function take(x: Positive): void;
 declare function takes(first: string, ...rest: Positive[]): void;
 declare function configure(c: Config): void;
+declare let current: Positive;
+declare const holder: { level: Positive };
+interface Circle { kind: "circle"; radius: Positive }
+interface Square { kind: "square"; side: number }
+interface Plain { kind: "plain"; radius: number }
+class Base { level: Positive = Positive.refine(1); }
+class Sub extends Base { extra = 1; }
+import { Again } from "./again.js";
 `;
 
 const CAST = /casts to the refined type/;
 const ANY = /has type any, or holds one/;
-const CHANGE = /to a number that nothing checks/;
+const CHANGE = /to one that nothing checks/;
 const WIDEN = /does not widen to/;
 const UNDECIDED = /cannot be decided/;
 
@@ -59,6 +67,50 @@ const REJECTED: Record<string, [statement: string, message: RegExp]> = {
   "a cast in a generic": [
     "export function make<T extends Positive>(v: number): T { return v as T; }",
     CAST,
+  ],
+  "a cast of nothing to an object": ["export const v = {} as Config;", CAST],
+  "a cast of an object that may lack the part": [
+    "export const f = (c: Partial<Config>) => c as Config;",
+    CAST,
+  ],
+  "a cast from a union with a plain number": [
+    "export const f = (x: number | Positive) => x as Positive;",
+    CAST,
+  ],
+  "a cast whose part is a number in one member": [
+    "export const f = (s: { radius: number } | Circle) => s as Circle;",
+    CAST,
+  ],
+  "a cast of a tuple with a number in it": [
+    "export const f = (s: [Positive, number]) => s as Positive[];",
+    CAST,
+  ],
+  "a cast to a set": ["export const v = new Set([1]) as Set<Positive>;", CAST],
+  "a write through a cast": ["(current as number) = -5;", CHANGE],
+  "a write through a cast to any": ["(current as any) = -5;", CHANGE],
+  "a write to a property through a cast": ["(holder.level as number) = -5;", CHANGE],
+  "a compound write through a cast": ["(current as number) -= 5;", CHANGE],
+  "a decrement through a cast": ["(current as number)--;", CHANGE],
+  "a loop over numbers through a cast": ["for ((current as number) of [-5]) take(pos);", CHANGE],
+  "a loop over any": ["for (current of any) take(current);", ANY],
+  "a loop over an array of any": ["for (current of anys) take(current);", ANY],
+  "a loop that sets a property": ["for (holder.level of anys) take(pos);", ANY],
+  "Array.from of any": ["export const v = Array.from<Positive>(any);", ANY],
+  "any as an iterable": ["export const v: Iterable<Positive> = any;", ANY],
+  "any as an array-like": ["export const v: ArrayLike<Positive> = any;", ANY],
+  "an array of any as an iterable": ["export const v: Iterable<Positive> = anys;", ANY],
+  "a set of any": ["export const v = new Set<Positive>(any);", ANY],
+  "any through call": ["take.call(null, any);", ANY],
+  "any through bind": ["take.bind(null, any)();", ANY],
+  "widen from a module exported by name": ["export const v = Again.widen<Positive>(neg);", WIDEN],
+  "widen by its string name": ['export const v = TS["widen"]<Positive>(neg);', WIDEN],
+  "widen taken out of the module": [
+    "const { widen: pulled } = TS; export const v = pulled<Positive>(neg);",
+    /must be called where/,
+  ],
+  "widen from a dynamic import": [
+    'export const v = async () => (await import("@typesugar/type-system")).widen<Positive>(neg);',
+    WIDEN,
   ],
   "any as an argument": ["take(any);", ANY],
   "any in a rest argument": ['takes("a", pos, any);', ANY],
@@ -117,6 +169,19 @@ export function f(x: number): Positive | undefined { return Positive.is(x) ? x :
     "export const v = [unsafeRefine<Positive>(n), TS.unsafeRefine<P>(n)]; take(unsafeRefine<P>(5));",
   "a cast to what it already is": "export const v = pos as Positive; export const w = pos as P;",
   "a cast after a test": "export const f = (x: number) => (Positive.is(x) ? (x as Positive) : 0);",
+  "a cast to the member of a union that has it":
+    "export const f = (s: Circle | Square) => (s as Circle).radius;",
+  "a cast after a test of the tag":
+    "export const f = (s: Circle | Plain) => { const { kind } = s; return kind === 'circle' ? (s as Circle).radius : 0; };",
+  "a cast to a subclass, with the part inherited":
+    "export const f = (b: Base) => (b as Sub).extra;",
+  "a cast that drops undefined, like !":
+    "export const f = (p: Positive | undefined) => p as Positive;",
+  "a cast of a filtered array":
+    "export const f = (ps: (Positive | undefined)[]) => ps.filter((p) => p !== undefined) as Positive[];",
+  "writes of refined values":
+    "current = pos; (current as Positive) = pos; for (current of [pos]) take(current); take.call(null, pos);",
+  "a write through a cast to what holds none": "let k = 1; (k as any) = 2; for (k of anys) k++;",
   "a cast away from a refined type":
     "export const v = pos as number; export const w = pos as unknown;",
   "as const": "export const v = [pos] as const;",
@@ -142,6 +207,8 @@ import type { NonNegative, Port, Positive } from "@typesugar/type-system";
 export const port = unsafeRefine<Port>(80);
 const assume = unsafeRefine<Positive>;
 export const kept: Positive = assume(-1);
+`,
+  "again.ts": `export * as Again from "@typesugar/type-system";
 `,
   "opted-out.ts": `"use no typesugar";
 import type { Positive } from "@typesugar/type-system";

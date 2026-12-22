@@ -80,7 +80,9 @@ export function recordContractCondition(
   program: ts.Program,
   record: ContractConditionRecord
 ): void {
-  storeFor(program).conditions.set(siteKey(record, record.kind), record);
+  // Conditions made by another macro share a place: their owner's.
+  const what = `${record.kind}\0${record.owner}\0${record.condition}`;
+  storeFor(program).conditions.set(siteKey(record, what), record);
 }
 
 export function recordUncheckedRoute(program: ts.Program, record: UncheckedRouteRecord): void {

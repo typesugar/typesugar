@@ -387,20 +387,35 @@ take(Positive.refine(JSON.parse(text).level)); // ✓ checked
 take(unsafeRefine<Positive>(5)); // ✓ not checked, and in the report
 ```
 
-The same goes for a type that holds a refined one: an array, tuple, promise or record of it, or an object with
-a property of it, one level deep. The report lists every `unsafeRefine`, every `Vec.from<T, N>(array)`
+The same goes for a type that holds a refined one: an array, tuple, set, iterable, promise or record of it, or an
+object with a property of it, one level deep. A cast is accepted when the value's own type already says that
+the part is refined: `(shape as Circle).radius`, or `p as Positive` from `Positive | undefined`. Writing through a cast
+(`(p as number) = -5`) is an error too.
+
+The report lists every `unsafeRefine`, every `Vec.from<T, N>(array)`
 (which takes the length on trust), and every refinement you define.
 
 These routes are not found, so a value that came through one can break a proven condition:
 
-- a cast to a type parameter with no refined bound (`x as T`), or a type guard of your own that returns
-  `true` for the wrong values;
-- a refinement whose test is weaker than its `@refinement`, a wrong `@widens`, or two refinements that share
-  one brand string;
-- a refined value more than one level deep in what is cast or is `any`, or inside a `Map` or `Set`;
-- a value that is missing where its type says it is there: `list[7]`, `x!`, a variable read before it is
-  assigned;
-- a function whose type returns `any` passed where one returning a refined type is expected;
+- **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, and so
+  does passing `positives` to a function that takes `number[]` and writes to it. A property is the same:
+  `const n: { p: number } = o; n.p = -5`.
+- **A generic function that returns what it is asked for.** `function parse<T>(s: string): T { return JSON.parse(s) }` makes `parse<Positive>("-5")` a `Positive`. So does a cast to a type parameter with no refined
+  bound (`x as T`), or to a conditional type.
+- **A function given values its parameter type excludes**: one passed where its argument is `any`
+  (`anys.map(take)`, `promise.then(take)`, `const g: (x: any) => number = take`), or a method reached through an
+  interface that declares a wider parameter, unless its class says `implements`.
+- **A function whose type is wrong about its result**: one that returns `any` passed where one returning a
+  refined type is expected, an overload whose implementation returns `number`, or a type guard of your own that
+  returns `true` for the wrong values.
+- **`Object.assign(o, { level: -5 })`**, and spreading a `Partial<Config>` whose property is `undefined`.
+- **A refinement that says too much**: a test weaker than its `@refinement`, a wrong `@widens`, or two
+  refinements that share one brand string.
+- **A length read from a tuple that has grown**: `Vec.tuple(...t)` after `t.push(3)`, or `Vec.from(t)` through a
+  `readonly` alias.
+- **A refined value deeper than one level** in what is cast or is `any`, such as the values of a `Map`.
+- **A value that is missing** where its type says it is there: `list[7]`, `x!`, a variable read before it is
+  assigned.
 - `// @ts-ignore`, `// @ts-expect-error`, a file with `"use no typesugar"`, a wrong declaration file, and
   JavaScript.
 

@@ -121,10 +121,7 @@ If every constructor of your type freezes its values, say so with `@frozen`. Fre
 
 ### Ways round a refined type
 
-TypeScript allows two more, with no cast and no error, that the prover does not see. A check removed on the strength of the type is then wrong:
-
-- **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, which still has type `Positive`. So does `const n: { p: number } = o; n.p = -5` for a property.
-- **A method reached through an unrelated interface.** Assigning an object with `scale(by: Positive)` to an interface that declares `scale(by: number)` is allowed unless its class says `implements`.
+Casts, `any` and unchecked widening are compile errors. TypeScript allows a few more ways, such as writing through a wider alias (`const ns: number[] = positives; ns[0] = -5`), that nothing finds, and a check removed on the strength of the type is then wrong. The contracts guide lists them all: [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts).
 
 ## Runtime helpers: `@typesugar/contracts/refined`
 

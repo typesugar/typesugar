@@ -195,16 +195,19 @@ de facto escape hatch: the 1.0 type-system guide says there is no `unsafeRefine`
 nothing marks it. `widen` is another: its type accepts any refined value with the same base, so
 `widen<Positive>(Negative.refine(-5))` compiles, and a `requires` on the result is removed. This wave
 closes both. Below, a type "holds" a refined type if it is one, or has one as an array element, tuple
-member, union member or property (one level deep).
+member, union member, property, or what an iterable or `ArrayLike` gives (one level deep).
 
 - A type assertion (`as T`, `<T>x`, including the last step of `as unknown as T`) to a type that holds
-  a refined type is an error, unless the operand's type is already assignable to it without being or
-  containing `any`. The message names the
+  a refined type is an error, unless the operand's type already says so. The two are compared part by part:
+  each refined part of `T` must be refined in the operand's type, in every member of a union that has that part.
+  So `(shape as Circle).radius`, a cast to a subclass that inherits the refined field, and `p as Positive`
+  from `Positive | undefined` (which is `p!`) are accepted; `{} as Config` is not. The message names the
   checked routes.
+- A write to a refined variable or property through a cast (`(p as number) = -5`, `(p as number)--`) is an error.
 - An expression whose type is `any`, or contains it as an array element, tuple member, union member or
   property (`any[]`, `{ level: any }`), and whose contextual type holds a refined type is an error at the places it
-  flows: call arguments, variable initialisers and assignments, `return` expressions, and
-  object-literal properties. (`JSON.parse(body).level` passed to a `Finite` parameter, and
+  flows: call arguments (those of `f.call` and `f.bind` too), variable initialisers and assignments, the variable a
+  `for…of` assigns, `return` expressions, and object-literal properties. (`JSON.parse(body).level` passed to a `Finite` parameter, and
   `const c: Config = JSON.parse(s)` where `Config` has a `Port` property.)
 - `widen` and `widenTo` are errors unless the source type's `@widens` tags, followed transitively,
   reach the target (`canWidenRefinement` already answers this; a type it cannot decide is an error).
@@ -212,7 +215,8 @@ member, union member or property (one level deep).
 - The checked routes are a refinement's `.refine` (throws), `.from`, `.safe` and `.is` (narrowing).
 - `unsafeRefine<T>(value)` from `@typesugar/type-system` is the explicit unchecked route: exported as
   an identity function, recognised by symbol, erased by its existing macro (`macros.ts`), and listed in the report
-  wherever it is referenced, called or not. The type-system guide's "no `unsafeRefine` in 1.0" line is replaced, and the package's
+  wherever it is referenced, called or not, and however the file reaches it (a re-export, a namespace, a
+  string index, destructuring, a dynamic `import()`): each use is resolved to its declaration. The type-system guide's "no `unsafeRefine` in 1.0" line is replaced, and the package's
   own internal casts (`refinement()`, `createVec`, the deprecated `Vec.from`) move to it.
 
 **Where the rules run.** They cover every expression, not only macro calls, so they are a per-file
@@ -223,7 +227,11 @@ The pass's cost and hit count are measured on the case-study forks before it shi
 
 **Holes that remain**, documented in the threat-model section, not checked:
 
-- a cast to a type parameter (`x as T`) later instantiated with a refined type;
+- a cast to a type parameter (`x as T`) later instantiated with a refined type, or to a conditional type;
+- a generic function that returns `any` as its type argument (`parse<T>(s): T { return JSON.parse(s) }`);
+- a function passed where its refined parameter is `any` (`anys.map(take)`, `(x: any) => number`), or where its
+  `any` result is a refined type, and an overload whose implementation returns less than it declares;
+- `Object.assign`, and a spread `Partial` whose property is `undefined`;
 - a user type predicate (`(x): x is Positive`) that returns true wrongly;
 - a `refinement()` definition whose runtime test is weaker than its type's `@refinement` tag, including
   one that reuses a built-in brand;

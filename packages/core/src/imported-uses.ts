@@ -1,17 +1,26 @@
 /**
- * Uses of a package's exports in one file, under whatever name the file
- * imports them (CLAUDE.md "What a name means in a file"): `unsafeRefine`,
- * `import { unsafeRefine as u }`, `TS.unsafeRefine`, or a project's own
- * re-export of it.
+ * Uses of a package's exports in one file, however the file reaches them:
+ * `unsafeRefine`, `import { unsafeRefine as u }`, `TS.unsafeRefine`,
+ * `TS["unsafeRefine"]`, `const { unsafeRefine } = TS`, a dynamic `import()`, or
+ * a project's own re-export of any of these.
+ *
+ * Decided by the declaration each name or property resolves to (CLAUDE.md
+ * "Deciding what a type is: by identity, not by name"), not by the forms an
+ * import can take: a property of a module object is the module's export,
+ * whatever expression the object came from.
  */
 
 import * as ts from "typescript";
-import { declaredExportOf } from "./package-identity.js";
+import { isSyntheticNode } from "./ast-utils.js";
+import { declaredExportOfSymbol } from "./package-identity.js";
 
 export class ImportedUses {
-  /** Local names bound to one of the exports, and to a whole module. */
+  /** Names imported by themselves that are one of the exports. */
   private readonly named = new Set<string>();
-  private readonly namespaces = new Set<string>();
+  private readonly found = new Map<ts.Symbol, string | undefined>();
+
+  /** True when the file imports nothing, so that no name in it can be one. */
+  readonly isEmpty: boolean;
 
   constructor(
     private readonly checker: ts.TypeChecker,
@@ -19,42 +28,62 @@ export class ImportedUses {
     private readonly module: string,
     private readonly exports: ReadonlySet<string>
   ) {
+    // What the program resolved, `import()` calls included.
+    const { imports } = file as { imports?: readonly unknown[] };
+    this.isEmpty = imports?.length === 0;
     for (const statement of file.statements) {
-      if (!ts.isImportDeclaration(statement)) continue;
-      const bindings = statement.importClause?.namedBindings;
-      if (!bindings) continue;
-      if (ts.isNamespaceImport(bindings)) {
-        this.namespaces.add(bindings.name.text);
-        continue;
-      }
-      for (const { name } of bindings.elements) {
-        if (this.exportOf(name)) this.named.add(name.text);
+      if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+      const { name, namedBindings } = statement.importClause;
+      const names = [
+        ...(name ? [name] : []),
+        ...(namedBindings && ts.isNamedImports(namedBindings)
+          ? namedBindings.elements.map((e) => e.name)
+          : []),
+      ];
+      for (const local of names) {
+        if (this.exportOf(checker.getSymbolAtLocation(local))) this.named.add(local.text);
       }
     }
   }
 
-  /** True when the file imports nothing `at` could find. */
-  get isEmpty(): boolean {
-    return this.named.size === 0 && this.namespaces.size === 0;
-  }
-
-  /** The export that `node` reads, called or not; undefined for anything else. */
+  /**
+   * The export that `node` reads, called or not; undefined for anything else.
+   * A destructuring (`const { unsafeRefine: u } = TS`) reads it at the binding.
+   */
   at(node: ts.Node): string | undefined {
-    if (ts.isPropertyAccessExpression(node)) {
-      return ts.isIdentifier(node.expression) && this.namespaces.has(node.expression.text)
-        ? this.exportOf(node)
+    if (isSyntheticNode(node)) return undefined;
+    if (ts.isIdentifier(node)) {
+      return this.named.has(node.text) && isRead(node)
+        ? this.exportOf(this.checker.getSymbolAtLocation(node))
         : undefined;
     }
-    return ts.isIdentifier(node) && this.named.has(node.text) && isRead(node)
-      ? this.exportOf(node)
-      : undefined;
+    if (ts.isPropertyAccessExpression(node)) {
+      return this.exportOf(this.checker.getSymbolAtLocation(node.name));
+    }
+    if (ts.isElementAccessExpression(node)) {
+      return ts.isStringLiteralLike(node.argumentExpression)
+        ? this.exportOf(this.checker.getSymbolAtLocation(node.argumentExpression))
+        : undefined;
+    }
+    if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+      const name = node.propertyName ?? node.name;
+      if (node.dotDotDotToken || !(ts.isIdentifier(name) || ts.isStringLiteralLike(name))) {
+        return undefined;
+      }
+      const from = this.checker.getTypeAtLocation(node.parent);
+      return this.exportOf(this.checker.getPropertyOfType(from, name.text));
+    }
+    return undefined;
   }
 
-  private exportOf(name: ts.Expression): string | undefined {
-    const target = declaredExportOf(this.checker, name);
-    return target?.module === this.module && this.exports.has(target.name)
-      ? target.name
-      : undefined;
+  private exportOf(symbol: ts.Symbol | undefined): string | undefined {
+    if (!symbol) return undefined;
+    if (!this.found.has(symbol)) {
+      const target = declaredExportOfSymbol(this.checker, symbol);
+      const isOne = target?.module === this.module && this.exports.has(target.name);
+      this.found.set(symbol, isOne ? target.name : undefined);
+    }
+    return this.found.get(symbol);
   }
 }
 
@@ -63,8 +92,10 @@ function isRead(name: ts.Identifier): boolean {
   const { parent } = name;
   return !(
     ts.isImportSpecifier(parent) ||
+    ts.isImportClause(parent) ||
     ts.isExportSpecifier(parent) ||
     ts.isTypeReferenceNode(parent) ||
+    (ts.isBindingElement(parent) && parent.initializer !== name) ||
     (ts.isPropertyAccessExpression(parent) && parent.name === name) ||
     (ts.isPropertyAssignment(parent) && parent.name === name)
   );
