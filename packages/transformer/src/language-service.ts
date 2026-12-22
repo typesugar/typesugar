@@ -703,7 +703,7 @@ function init(modules: { typescript: typeof ts }) {
     function programResult(fileName: string): TransformResult | null {
       const normalizedFileName = path.normalize(fileName);
       const last = lastServed.get(normalizedFileName);
-      if (last?.version !== boundGetScriptVersion(normalizedFileName)) {
+      if (!last || last.version !== boundGetScriptVersion(normalizedFileName)) {
         return expandedResult(fileName);
       }
       return last.result?.changed ? last.result : null;
@@ -864,7 +864,8 @@ function init(modules: { typescript: typeof ts }) {
       if (!pinServed) return getTransformResult(normalizedFileName);
       const version = boundGetScriptVersion(normalizedFileName);
       const pinned = served.get(normalizedFileName);
-      if (pinned?.version === version) return pinned.result;
+      // Not `pinned?.version`: the version of a deleted file is undefined.
+      if (pinned && pinned.version === version) return pinned.result;
       const result = getTransformResult(normalizedFileName);
       const pin = { version, result };
       served.set(normalizedFileName, pin);
