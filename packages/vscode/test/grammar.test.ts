@@ -149,6 +149,10 @@ describe("typesugar syntax", () => {
       ["42", "constant.numeric.typesugar"],
       ["km", "support.type.unit.typesugar"],
     ]);
+    expect(scopesOf("const v = units`-9.8 m/s`;").slice(1)).toEqual([
+      ["-9.8", "constant.numeric.typesugar"],
+      ["m/s", "support.type.unit.typesugar"],
+    ]);
   });
 
   it("colours a macro call inside a template literal's ${}", () => {
