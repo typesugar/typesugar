@@ -274,6 +274,14 @@ export {
   type TrustedCallee,
 } from "./contracts-report.js";
 
+// Facts one file is expanded with from another, for a host that keeps output
+export {
+  followCrossFileFacts,
+  canUseCrossFileFacts,
+  recordCrossFileFact,
+  crossFileFactsUsedIn,
+} from "./cross-file-facts.js";
+
 // Receiver vs. an extension function's first parameter (transformer + suppression)
 export {
   receiverMatchesFirstParam,

@@ -34,6 +34,7 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
+import { CrossFileEmitter } from "./cross-file-emit.js";
 import { expandedCheckRegions, inBlindSpot } from "./strict-check.js";
 import {
   collectDiagnosticSets,
@@ -1284,6 +1285,7 @@ function watch(options: CliOptions): void {
   const expandedSources = new Map<string, string>();
   const expandedMaps = new Map<string, () => RawSourceMap | null>();
   const expandedOrigins = new Map<string, () => readonly OriginSpan[]>();
+  const crossFileEmitter = new CrossFileEmitter();
   const expandedMode = options.check === "expanded";
   // The macro transformer of the current program (the expanded check runs it).
   let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
@@ -1513,9 +1515,10 @@ function watch(options: CliOptions): void {
       emitOnlyDtsFiles,
       customTransformers
     ) => {
-      const result = origEmit(targetSourceFile, writeFile, cancellationToken, emitOnlyDtsFiles, {
+      const transformers: ts.CustomTransformers = {
         ...customTransformers,
         before: [
+          crossFileEmitter.note,
           forgetExpansion,
           transformerFactory,
           captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
@@ -1523,7 +1526,17 @@ function watch(options: CliOptions): void {
           keepMacroReferencedImports(program),
           ...(customTransformers?.before ?? []),
         ],
-      });
+      };
+      const emit = (target?: ts.SourceFile): ts.EmitResult =>
+        origEmit(target, writeFile, cancellationToken, emitOnlyDtsFiles, transformers);
+      const { incremental, composite } = program.getCompilerOptions();
+      const result = targetSourceFile
+        ? emit(targetSourceFile)
+        : crossFileEmitter.emit(
+            builderProgram,
+            emit,
+            !!(incremental || composite) && !!typesugarConfig.get("contracts.proveAtCompileTime")
+          );
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the

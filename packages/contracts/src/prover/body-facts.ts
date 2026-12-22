@@ -25,6 +25,7 @@ import * as ts from "typescript";
 import {
   globalResolutionScope,
   isSyntheticNode,
+  recordCrossFileFact,
   type MacroContext,
   type TrustedFact,
 } from "@typesugar/core";
@@ -43,7 +44,7 @@ import {
 } from "./callee-summary.js";
 import type { TypeFact } from "./type-facts.js";
 import { Terms, type Place, type Term } from "./terms.js";
-import { unwrap } from "./values.js";
+import { kindOf, unwrap } from "./values.js";
 import { FunctionVariables } from "./variables.js";
 
 /** Something known at a point, and what would end it. */
@@ -422,7 +423,7 @@ export class BodyFacts {
       names.set(parameter.name, term?.kind === parameter.kind ? term : undefined);
     });
 
-    return summary.conditions.flatMap(({ expression, written }) =>
+    const facts = summary.conditions.flatMap(({ expression, written }) =>
       this.terms.condition(expression, true, { names }).flatMap((term) => {
         if (!term || term.variables.size === 0) return [];
         const trust: TrustedFact = {
@@ -442,9 +443,17 @@ export class BodyFacts {
         return [{ fact, variables: term.variables, untilEffect: term.untilEffect }];
       })
     );
+    if (facts.length > 0) {
+      recordCrossFileFact(program, sourceFile, summary.declaration.getSourceFile());
+    }
+    return facts;
   }
 
-  /** The value of an argument that is a literal, or a name that always has it. */
+  /**
+   * The value of an argument that is a literal, or a name that always has it.
+   * Its kind is the declared one: a type narrowed on the way to the call may be
+   * out of date.
+   */
   private stable(argument: ts.Expression): Term | undefined {
     const node = unwrap(argument);
     const term = this.terms.read(node);
@@ -455,7 +464,11 @@ export class BodyFacts {
     const isPlain = ts.isIdentifier(node) || ts.isLiteralExpression(node) || isNegative;
     const isBoolean =
       node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
-    return term && (isPlain || isBoolean) && this.isFixed(term) ? term : undefined;
+    if (!term || !(isPlain || isBoolean) || !this.isFixed(term)) return undefined;
+    const isDeclared = [...term.variables].every(
+      (v) => kindOf(this.checker, this.checker.getTypeOfSymbol(v)) === term.kind
+    );
+    return isDeclared ? term : undefined;
   }
 
   /** Walk each block of a statement whose blocks may run in another order, or again. */

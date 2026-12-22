@@ -292,6 +292,66 @@ export const bad: number = "oops";
     }
   }, 150_000);
 
+  it("watch: a check comes back when the function that proved it promises less (PEP-069 Wave 4)", async () => {
+    // TypeScript emits only floor.ts for the second edit: an `ensures:` block
+    // is not part of a function's type. (It takes any FIRST edit for a new type.)
+    const floor = (least: string): string => `import "@typesugar/contracts/syntax";
+export function floor(x: number): number {
+  ensures: { result >= ${least}; }
+  return Math.max(${least}, x) || 0;
+}
+`;
+    const project = makeProject("typesugar-cli-watch-ensures-", {
+      ".typesugarrc.json": JSON.stringify({
+        contracts: { mode: "full", proveAtCompileTime: true },
+      }),
+      "src/floor.ts": floor("0"),
+      "src/app.ts": `import "@typesugar/contracts/syntax";
+import { floor } from "./floor.js";
+export function app(x: number): number {
+  ensures: { result >= 0; }
+  const v = floor(x);
+  return v;
+}
+`,
+    });
+    const appJs = path.join(project, "out", "app.js");
+    const isChecked: boolean[] = [];
+    try {
+      const child = spawn(process.execPath, [cliPath, "watch"], {
+        cwd: project,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      const edits = [`${floor("0")}// edited\n`, floor("-1")];
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 100_000);
+        const onData = (chunk: Buffer): void => {
+          output += chunk.toString();
+          const seen = output.match(/Watching for file changes/g)?.length ?? 0;
+          if (seen === isChecked.length) return;
+          isChecked.push(fs.readFileSync(appJs, "utf8").includes("PostconditionError"));
+          const next = edits.shift();
+          if (next === undefined) {
+            clearTimeout(timer);
+            resolve();
+          } else {
+            // A moment after the watchers are up, or FSEvents can miss it.
+            setTimeout(() => fs.writeFileSync(path.join(project, "src", "floor.ts"), next), 1000);
+          }
+        };
+        child.stdout.on("data", onData);
+        child.stderr.on("data", onData);
+      });
+      const exited = new Promise((resolve) => child.on("close", resolve));
+      child.kill("SIGTERM");
+      await exited;
+      expect(isChecked, output).toEqual([false, false, true]);
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  }, 150_000);
+
   it("watch: runs the expanded check of what the filter hid, as check does, across a rebuild (review 8)", async () => {
     // `user` is bound by the comprehension, so the source-level check can't
     // see `user.nme` (the filter hides "Cannot find name 'user'"): only the

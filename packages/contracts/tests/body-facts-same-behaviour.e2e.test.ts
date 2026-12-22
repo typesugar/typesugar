@@ -1,5 +1,5 @@
 /**
- * Proving changes no behaviour (PEP-069 Wave 3).
+ * Proving changes no behaviour (PEP-069 Waves 3 and 4).
  *
  * Random small functions, full of branches, loops, `try`/`finally`, labelled
  * breaks, closures that assign, shadowed names, writes through aliases, `using`
@@ -7,7 +7,10 @@
  * call changes, and early exits, with `assert:` blocks and postconditions about
  * whatever is in scope. Some call a function that takes a refined parameter in a
  * way that lets any number in: a method of an object literal, or a parameter
- * with a default. Each is compiled with proving on and with it off, run on every
+ * with a default. Many call a function with an `ensures:` of its own, true or
+ * not, and assert what it says of the result: one of this file or another, under
+ * its name or another name, recursive, `async`, replaced, or one that assigns its
+ * parameters. Each is compiled with proving on and with it off, run on every
  * combination of the inputs, and must give the same result or the same error,
  * and leave its arguments in the same state. A check removed that could fail
  * shows up as a difference.
@@ -161,7 +164,126 @@ class Generator {
     return out.join(" ");
   }
 
+  private readonly callees: Callee[] = [];
+
+  /**
+   * A function with an `ensures:` that its body keeps, or doesn't, and what the
+   * file that calls it declares for it.
+   */
+  callee(name: string): { readonly theirs: string; readonly ours: string } {
+    const says = this.pick(["R >= P", "R >= Q", "R > Q", "R >= 0", "R > 0", "R <= Q", "R !== P"]);
+    const least = says.includes("0") ? "0" : says.at(-1)!.toLowerCase();
+    const isAsync = this.random() < 0.2;
+    const [promise, wait] = isAsync ? ["Promise<number>", "await "] : ["number", ""];
+    const params = this.pick(["p: number, q: number", "p: number, q = -5", "p = -5, q?: number"]);
+    // Another function of the same promise, or this one: a proof may go in a circle.
+    const isLocal = this.random() < 0.6;
+    const [again, isMutual] = this.pick([
+      [name, false],
+      [`${name}b`, true],
+    ]);
+    const down = `if (p > 0 && p < 4) { const v = ${wait}F(p - 1, q as number); return v; }`;
+    const body = this.pick([
+      `return Math.max(p, q as number, 0) + 1;`,
+      `return p;`,
+      `return ${least};`,
+      `if (p >= ${least}) return p; return ${least} as number;`,
+      `q = -5; return p;`,
+      `p = -5; return Math.max(q as number, 0);`,
+      `arguments[1] = -5; return p;`,
+      `try { return 1; } finally { if (p < 0) return p; }`,
+      `${down.replace("F", again)} return p;`,
+      `${down.replace("F", again)} return ${least} as number;`,
+    ]);
+    const condition = says.replace("R", "result").replace("P", "p").replace("Q", "q");
+    const text = (own: string, code: string, before = "function "): string =>
+      `${isAsync ? "async " : ""}${before}${own}(${params}): ${promise} { ensures: { ${condition}; } ${code} }`;
+    const pair = isMutual && body.includes(again);
+    const mutual = pair ? `export ${text(again, body.replaceAll(again, name))}` : "";
+    const plain = `export ${text(name, body)}\n${mutual}`;
+    const add = (call: string): void => void this.callees.push({ call, says, isAsync });
+    const place = (code: string, imported: string): { theirs: string; ours: string } =>
+      isLocal
+        ? { theirs: "", ours: code.replaceAll("export ", "") }
+        : { theirs: code, ours: `import { ${imported} } from "./callees.js";` };
+    const low = `(() => ${isAsync ? "Promise.resolve(-1)" : "-1"}) as any`;
+    return this.pick([
+      () => (add(name), place(plain, name)),
+      () => (add(name), place(plain, name)),
+      () => (add(name), place(plain, name)),
+      () => {
+        add(`${name}c`);
+        const own = place(plain, `${name} as ${name}c`);
+        return isLocal ? { ...own, ours: `${own.ours}\nconst ${name}c = ${name};` } : own;
+      },
+      () => {
+        add(`${name}K.m`);
+        const method = text("m", body.replaceAll(name, `${name}K.m`), "").replace(
+          /^(async )?/,
+          "static $1"
+        );
+        // A static method has no `b` twin: it calls itself.
+        const code = `export class ${name}K { ${method.replaceAll(`${name}K.mb`, `${name}K.m`)} }`;
+        const over = this.random() < 0.4 ? `\n${name}K.m = ${low};` : "";
+        const own = place(code, `${name}K`);
+        return { ...own, ours: own.ours + over };
+      },
+      () => (add(name), place(`${plain}\n(${name} as any) = ${low};`, name)),
+      () => {
+        add(`${name}v`);
+        const own = place(plain, name);
+        return { ...own, ours: `${own.ours}\nlet ${name}v = ${name}; ${name}v = ${low};` };
+      },
+    ])();
+  }
+
+  /** `const v = f(a, b);`, something that may change `a`, and what `f` says of the three. */
+  private called(isAsync: boolean): string {
+    const callee = this.pick(this.callees.filter((c) => isAsync || !c.isAsync));
+    const v = `v${this.labels++}`;
+    const x = this.pick(["x", "n"]);
+    const given =
+      this.random() < 0.15
+        ? [x, `(${x} = ${this.pick(["5", "-2"])})`] // the function has the old value of the first
+        : [this.argument(), this.argument()].slice(0, this.random() < 0.85 ? 2 : 1);
+    const [p, q = "k"] = given;
+    // Of an argument with an effect, the variable it leaves.
+    const name = (a: string): string => /^\((\w) = /.exec(a)?.[1] ?? a;
+    let says = callee.says.replace("R", v).replace("P", name(p)).replace("Q", name(q));
+    if (this.random() < 0.3) says = says.replace(" > ", " >= ").replace(" !== ", " <= ");
+    if (this.random() < 0.15) says = says.replace(/\S+$/, this.pick(["0", "k", "j", "-1"]));
+    const call = `${callee.isAsync ? "await " : ""}${callee.call}(${given.join(", ")})`;
+    const declare = this.random() < 0.9 ? "const" : "let";
+    const between = this.random() < 0.3 ? this.change() : "";
+    const spoilt = declare === "let" && this.random() < 0.5 ? `${v} = -1;` : "";
+    const after = this.pick(["", "", `x = ${v};`, `return ${v};`]);
+    return `{ ${declare} ${v} = ${call}; ${between} ${spoilt} assert: { ${says}; } ${after} }`;
+  }
+
+  private argument(): string {
+    return this.pick([
+      "k",
+      "k",
+      "j",
+      "j",
+      "n",
+      "x",
+      "y",
+      "0",
+      "1",
+      "-1",
+      "ONE",
+      "b.n",
+      "(x = 5)",
+      "(n = -2)",
+    ]);
+  }
+
+  /** Is the function being written `async`? */
+  private isAsync = false;
+
   private statement(depth: number, known: readonly string[], inLoop: boolean): string {
+    if (this.random() < 0.2) return this.called(this.isAsync);
     const kind = this.random();
     const c = this.condition();
     const inside = [...known, c, c.split(" && ")[0]];
@@ -250,7 +372,8 @@ const ${name} = (x: number): number => [x].map(${name}$none.m)[0];`,
     ])();
   }
 
-  fn(name: string): string {
+  fn(name: string, isAsync: boolean): string {
+    this.isAsync = isAsync;
     const requires = this.random() < 0.4 ? this.atom().replace(/\bx\b(?!s)/g, "k") : undefined;
     const safe = (c: string) => !/\b[xy]\b/.test(c);
     const known = requires && safe(requires) ? [requires] : [];
@@ -258,27 +381,38 @@ const ${name} = (x: number): number => [x].map(${name}$none.m)[0];`,
     post += ` ${this.pick([">", ">=", "<", "<=", "!=="])} ${this.pick(["0", "1", "-1", "k"])}`;
     // Sometimes the precondition again, which holds unless the body changes something.
     if (known.length > 0 && this.random() < 0.5) post = known[0];
-    return `export function ${name}(n: number, k: number, b: Box, c: Box, xs: number[]): number {
+    const head = isAsync ? "export async function" : "export function";
+    return `${head} ${name}(n: number, k: number, b: Box, c: Box, xs: number[]): ${isAsync ? "Promise<number>" : "number"} {
       ${known.length > 0 ? `requires: { ${requires}; }` : ""}
       ${this.random() < 0.6 ? `ensures: { ${post}; }` : ""}
       const sly: Set<number> = new Sly(b);
       let x = ${this.pick(["n", "k", "1"])};
       let y = k;
+      const j = n;
       const m: Mixed = { v: ${this.pick(["n", "k"])} };
       const w: Mixed = { v: ${this.pick(["n", "k", "1"])} };
       const assignY = () => { y = -1; };
-      ${this.random() < 0.2 ? this.chained() : ""}
+      ${this.random() < 0.35 ? this.chained() : ""}
       ${this.block(3, known)}
       ${this.exit()}
     }`;
   }
 }
 
+interface Callee {
+  readonly call: string;
+  /** Its promise: `R` is the result, `P` and `Q` the parameters. */
+  readonly says: string;
+  readonly isAsync: boolean;
+}
+
 const FUNCTIONS = 400;
 const generator = new Generator(mulberry32(0x5eed));
 const takers = Array.from({ length: 24 }, (_, i) => generator.takes(`take${i}`));
+const callees = Array.from({ length: 80 }, (_, i) => generator.callee(`g${i}`));
 const names = Array.from({ length: FUNCTIONS }, (_, i) => `f${i}`);
-const sources = names.map((name) => generator.fn(name));
+const isAsync = (i: number): boolean => i % 5 === 0;
+const sources = names.map((name, i) => generator.fn(name, isAsync(i)));
 const project = new ContractProject(
   {
     "programs.ts": `import "@typesugar/contracts/syntax";
@@ -297,7 +431,11 @@ class Sly extends Set<number> {
   override has(): boolean { return spoil(this.b); }
 }
 ${takers.join("\n")}
+${callees.map((c) => c.ours).join("\n")}
 ${sources.join("\n")}
+`,
+    "callees.ts": `import "@typesugar/contracts/syntax";
+${callees.map((c) => c.theirs).join("\n")}
 `,
   },
   { lib: ["lib.es2022.d.ts", "lib.esnext.disposable.d.ts"] }
@@ -309,7 +447,10 @@ afterAll(() => {
 });
 
 /** What a run did, NaN and -0 told apart from other values. */
-function outcomeOf(f: (...args: unknown[]) => unknown, args: () => unknown[]): string {
+function outcomeOf(
+  f: (...args: unknown[]) => unknown,
+  args: () => unknown[]
+): string | Promise<string> {
   const given = args();
   const show = (v: unknown): string =>
     Array.isArray(v)
@@ -319,13 +460,15 @@ function outcomeOf(f: (...args: unknown[]) => unknown, args: () => unknown[]): s
         : Object.is(v, -0)
           ? "-0"
           : String(v);
-  let outcome: string;
+  const returned = (v: unknown): string => `returned ${show(v)}; left ${show(given)}`;
+  const threw = (e: unknown): string =>
+    `threw ${(e as Error).name}: ${(e as Error).message}; left ${show(given)}`;
   try {
-    outcome = `returned ${show(f(...given))}`;
+    const value = f(...given);
+    return value instanceof Promise ? value.then(returned, threw) : returned(value);
   } catch (e) {
-    outcome = `threw ${(e as Error).name}: ${(e as Error).message}`;
+    return threw(e);
   }
-  return `${outcome}; left ${show(given)}`;
 }
 
 const NUMBERS = [-1, 0, 0.5, 1, 2, NaN, Infinity];
@@ -348,33 +491,37 @@ for (const n of NUMBERS) {
 describe("a function does the same with proving on and off", () => {
   const compile = (proveAtCompileTime: boolean): Record<string, any> => {
     contracts.setContractConfig({ mode: "full", proveAtCompileTime });
-    expect(project.transform("programs.ts").errors).toEqual([]);
+    for (const file of ["programs.ts", "callees.ts"]) {
+      expect(project.transform(file).errors).toEqual([]);
+    }
     return project.load("programs.ts");
   };
 
-  it("for random functions on every input", () => {
+  it("for random functions on every input", async () => {
     const proven = compile(true);
     const removed = contractsReportFor(project.program).conditions.filter(
       (c) => c.outcome === "removed"
     );
     const checked = compile(false);
     const different: string[] = [];
-    names.forEach((name, i) => {
-      const bad = inputs.find(
-        (args) => outcomeOf(proven[name], args) !== outcomeOf(checked[name], args)
-      );
-      if (bad) {
-        different.push(
-          `${sources[i]}\nproven: ${outcomeOf(proven[name], bad)}\nchecked: ${outcomeOf(checked[name], bad)}`
-        );
-      }
-    });
+    for (const [i, name] of names.entries()) {
+      const runs = inputs.map((args) => [
+        outcomeOf(proven[name], args),
+        outcomeOf(checked[name], args),
+      ]);
+      const outcomes = isAsync(i) ? await Promise.all(runs.map((r) => Promise.all(r))) : runs;
+      const bad = outcomes.find(([one, other]) => one !== other);
+      if (bad) different.push(`${sources[i]}\nproven: ${bad[0]}\nchecked: ${bad[1]}`);
+    }
     expect(different.slice(0, 3)).toEqual([]);
     // Not vacuous: the prover did remove checks, of both kinds.
     expect(removed.filter((c) => c.kind === "assert").length).toBeGreaterThan(100);
     expect(removed.filter((c) => c.kind === "ensures").length).toBeGreaterThan(5);
     // Of these, some about the properties that hold a number or a string.
     expect(removed.filter((c) => /\b[mw]\.v\b/.test(c.condition)).length).toBeGreaterThan(5);
+    // Some because of what a function called says of its result.
+    const byCallee = removed.filter((c) => c.trusts?.some((t) => t.source === "callee-ensures"));
+    expect(byCallee.length).toBeGreaterThan(20);
     // The takers whose callers are checked, and those alone.
     expect(removed.filter((c) => c.kind === "requires").length).toBeGreaterThan(0);
   }, 120_000);

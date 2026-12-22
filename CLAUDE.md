@@ -50,18 +50,21 @@ PEP for migration):
   is why a cache hit must NOT be re-visited (PEP-056 Wave 2): `parseExpression`
   strips positions, making the reparsed node synthetic, and the visitor skips
   macro expansion on synthetic nodes by design.
-- `contracts/src/prover/refinement-index.ts` — `parsePredicateTemplate`
-  parses the predicate of a refined type's `@refinement` JSDoc tag with
-  `ts.createSourceFile` (not `ctx.parseExpression`: the index is built per
-  `ts.Program`, outside any `MacroContext`). The predicate lives in a
-  comment, so the checker hands it over only as text
-  (`ts.getTextOfJSDocComment`); there is no AST to receive and keep. It is
-  user-written source, not generated code, so this is the quasi-quote case
-  rather than string codegen. The one rewrite before parsing, `${N}` → a
-  placeholder identifier for the type parameter, works on the scanner's
-  tokens, not a regex; after parsing, `$` and the placeholders are
-  substituted on the syntax tree. A predicate that is not a single
-  expression is reported and gives no facts. Not a migration target.
+- `contracts/src/prover/expression-text.ts` — `parseExpressionText` parses a
+  condition that a JSDoc tag carries, with `ts.createSourceFile` (not
+  `ctx.parseExpression`: it runs per `ts.Program`, outside any `MacroContext`).
+  Two users: the predicate of a refined type's `@refinement` tag
+  (`refinement-index.ts`) and a published function's `@contractEnsures` tags
+  (`callee-summary.ts`). The text lives in a comment, so the checker hands it
+  over only as text (`ts.getTextOfJSDocComment`); there is no AST to receive
+  and keep, and a `.d.ts` has no function body to read a condition from
+  instead. The first is user-written source; the second `@contract` prints
+  from an AST. Both only become facts: no code is generated from them. The one
+  rewrite before parsing, `${N}` → a placeholder identifier for a refinement's
+  type parameter, works on the scanner's tokens, not a regex; after parsing,
+  `$`, the placeholders and a summary's names are substituted on the syntax
+  tree. Text that is not a single expression gives no facts (a `@refinement`
+  is also reported). Not a migration target.
 
 The original `builtinDerivations` + `convertToCompanionAssignment` legacy exception
 was removed in 2026-05 after they were confirmed to be dead code (orphaned by
@@ -154,7 +157,10 @@ facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
 refined type's `@refinement`/`@widens`/`@decidable`/`@frozen` tags from the alias a
 parameter's type resolves to, built-ins included. So are the facts of a function's
 body (`prover/body-facts.ts`): read from the statements the user wrote, and none at all when
-another macro has rebuilt the body. So is which typeclass a
+another macro has rebuilt the body. So is what a function's `ensures:` promises its callers
+(`prover/callee-summary.ts`): read from its declaration, or from the tags in its `.d.ts`, and
+none when another macro is on it. A file that used one from another file records it
+(`recordCrossFileFact`), so that `watch` and the pipeline expand it again when that changes. So is which typeclass a
 `@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
 resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
 declaration emit dropped, read from the companion member's own `@impl
@@ -239,6 +245,12 @@ JSDoc tags matched by bare name, for a stated reason:
   still be readable in a published `.d.ts`, where declaration emit drops unused imports.
   They are read only from the declaration of a type that carries `Refined`'s brand, and
   only at a real tag position (`isJSDocTagAtLineStart`).
+- `@contractEnsures` and `@contractStatus` on a function or static method in a `.d.ts`
+  (`contracts/src/prover/callee-summary.ts`): what `@contract` leaves behind of its
+  `ensures:` blocks, for the reason above. Read only from the declaration a call's callee
+  resolves to, and only at a real tag position. The names are ours alone (`@ensures` is not).
+- Any tag that is the name of a registered attribute macro, on a function whose summary is
+  read (`isOnlyOurs` in the same file): it only ends summaries, never gives one.
 - `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
   the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
   decorator form is resolved to `@typesugar/type-system`'s export.

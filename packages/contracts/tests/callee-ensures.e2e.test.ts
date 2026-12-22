@@ -135,6 +135,10 @@ const REMOVED: Record<string, Case> = {
     before: `function whole(n: number): number { ensures: { Number.isInteger(result) && result >= Math.min(1, 2); } return 2; }`,
     f: `(n: number): number { const v = whole(n); assert: { Number.isInteger(v); } return v; }`,
   },
+  "a finally that returns, which the callee checks": {
+    before: `function g(n: number): number { ${NON_NEGATIVE} try { return 1; } finally { return n; } }`,
+    f: `(n: number): number { const v = g(n); assert: { v >= 0; } return v; }`,
+  },
   "a call from a method": {
     before: `class K { static m(n: number): number { const v = abs(n); assert: { v >= 0; } return v; } }`,
     f: `(n: number): number { const v = abs(K.m(n)); assert: { v >= 0; } return v; }`,
@@ -380,7 +384,43 @@ const KEPT: Record<string, Case> = {
     before: `function g(n: number, NaN: number): number { ensures: { result >= NaN; } return Math.max(n, NaN); }`,
     f: `(n: number, k: number): number { const v = g(n, k); assert: { v >= k; } return v; }`,
   },
+  "a string passed as a number": {
+    before: `function g(n: number, lo: number): number { ensures: { result >= lo; } return Math.max(n, +lo); }`,
+    f: `(s: string): number { const v = g(1, s as unknown as number); assert: { v >= (s as unknown as number); } return v; }`,
+  },
+  "an argument that TypeScript has narrowed": {
+    before: `const isNumber = (x: unknown): x is number => true;`,
+    f: `(n: number, k: number | string): number { if (!isNumber(k)) return 0; const v = atLeast(n, k); assert: { v >= k; } return v; }`,
+  },
+  "a parameter assigned through arguments": {
+    before: `function g(n: number, lo: number): number { ensures: { result >= lo; } arguments[1] = -5; return Math.max(n, lo); }`,
+    f: `(n: number, lo: number): number { const v = g(n, lo); assert: { v >= lo; } return v; }`,
+  },
+  // --- something else may change the callee or its conditions ----------------------------
+  "a callee another macro changes": {
+    files: {
+      "tailrec.ts": `import "@typesugar/contracts/syntax";\nimport { tailrec } from "@typesugar/macros";\n@tailrec\nexport function g(n: number, acc: number): number { ${UNREAD} if (n <= 0) return acc; return g(n - 1, acc + 1); }`,
+    },
+    before: `import { g } from "./tailrec.js";`,
+    f: `(n: number): number { const v = g(n, 0); assert: { v >= 0; } return v; }`,
+  },
+  "a callee whose file gives operators a meaning": {
+    files: {
+      "operators.ts": `import "@typesugar/contracts/syntax";\n/** @typeclass */ export interface Ord<A> { /** @op <= */ lessEq(a: A, b: A): boolean }\nexport function g(n: number): number { ${NON_NEGATIVE} return Math.abs(n); }`,
+    },
+    before: `import { g } from "./operators.js";`,
+    f: `(n: number): number { const v = g(n); assert: { v >= 0; } return v; }`,
+  },
+  "a static method of a class with an invariant": {
+    before: `import { invariant } from "@typesugar/contracts";\n@invariant((self: K) => self.n > 0)\nclass K { n = 1; static m(n: number): number { ${NON_NEGATIVE} return Math.abs(n); } }`,
+    f: `(n: number): number { const v = K.m(n); assert: { v >= 0; } return v; }`,
+  },
   // --- the result is not the value returned ----------------------------------------------
+  "a generator": {
+    before: `function* g(n: number): Generator<number> { yield n; }`,
+    f: `(n: number): number { const v = g(n); assert: { (v as unknown as number) >= 0; } return 1; }`,
+    breaks: [1],
+  },
   "an async function that is not awaited": {
     f: `(n: number): number { const v = later(n) as unknown as number; assert: { v >= 0; } return 1; }`,
     breaks: [1],

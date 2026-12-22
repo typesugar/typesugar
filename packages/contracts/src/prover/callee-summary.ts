@@ -23,6 +23,7 @@ import * as ts from "typescript";
 import {
   ResolutionScopeTracker,
   assignmentTargets,
+  canUseCrossFileFacts,
   declaredExportOf,
   globalRegistry,
   hasJsDocTag,
@@ -285,11 +286,11 @@ export function usableSummary(
   caller: ts.SourceFile,
   areEnsuresChecked: () => boolean
 ): CalleeSummary | undefined {
+  const isOwnFile = declaration.getSourceFile() === caller;
+  if (!isOwnFile && !canUseCrossFileFacts(program)) return undefined;
   const summary = summaryOf(program, declaration);
   if (!summary || summary.published) return summary;
-  if (declaration.getSourceFile() === caller && takesDictionary(program, declaration)) {
-    return undefined;
-  }
+  if (isOwnFile && takesDictionary(program, declaration)) return undefined;
   const packageOf = (file: ts.SourceFile): string | undefined => packageNameOfFile(file.fileName);
   return packageOf(declaration.getSourceFile()) === packageOf(caller) && areEnsuresChecked()
     ? summary

@@ -391,7 +391,9 @@ A postcondition or an `assert:` is proven from what holds where it runs:
 - **branches**: the condition of an `if`, a ternary, a `while` or a `for`, inside it;
 - **early exits**: after `if (n < 0) return 0;`, that `n < 0` is false;
 - **checks that ran**: a `requires:` or an earlier `assert:`, unless `mode` stripped it;
-- **constants**: `const MAX = 100` or `const SIZE = comptime(...)`, declared in the same file.
+- **constants**: `const MAX = 100` or `const SIZE = comptime(...)`, declared in the same file;
+- **functions called**: after `const v = clamp(x, 0, 100)`, what [`clamp` promises](#what-a-called-function-promises)
+  about its result.
 
 A postcondition is proven at every `return`, with the returned expression in place of `result`. If one
 `return` can't be proven, the check stays for all of them.
@@ -442,6 +444,79 @@ The body gives no facts at all, and every check in it stays unless the parameter
 A body that contains another macro which could expand to a `return`, such as a `let:` block or `match()`, keeps
 its postconditions' checks.
 
+### What a called function promises
+
+After `const v = f(a)`, the `ensures:` of `f` holds for `v`:
+
+```typescript
+export function clamp(x: Finite, lo: number, hi: number): number {
+  requires: {
+    lo <= hi;
+  }
+  ensures: {
+    result >= lo;
+    result <= hi;
+  }
+  if (x < lo) return lo;
+  return x > hi ? hi : x;
+}
+
+export function volume(level: Finite): number {
+  ensures: {
+    result >= 0 && result <= 100; // proven: clamp promises it for lo = 0 and hi = 100
+  }
+  const v = clamp(level, 0, 100);
+  return v;
+}
+```
+
+A condition of `f` is used when all of these hold. Otherwise the caller's check stays.
+
+- **The result goes straight into a `const`**: `const v = f(a)`, or `const v = await f(a)` when `f` is `async`.
+- **`f` can only be one function**: a function of a module, under its own name, a renamed import or a re-export; or
+  a static method called on the class that declares it (`Range.clamp(x)`). A variable or parameter that holds a
+  function may hold another one, and a subclass may override an instance method. A call through a namespace import
+  (`ns.f(a)`) is not used either.
+- **The condition is about the result and the parameters alone**, and they are numbers, strings or booleans. It
+  may use literals, operators and the [built-ins a condition may call](#conditions-must-be-pure). One that reads a
+  property, a constant of its module or a parameter that `f` assigns is not used.
+- **Each argument it mentions is a literal, a `const` or a parameter never assigned**, declared with the
+  parameter's type. In `clamp(level, 0, box.max)`, `result >= lo` is used and `result <= hi` is not.
+- **The check of `f` ran or was proven.** One that `mode` or `strip` dropped is not used, so a check in the caller
+  still catches a wrong result.
+- **`f` doesn't lead back to the caller.** A proof about a recursive function doesn't use what the function itself promises.
+
+A function has no promises for its callers when its file activates or declares a typeclass with operators, or
+contains the text `no typesugar`, or when it is a generator or has another macro or decorator on it.
+
+**Other packages.** The `ensures:` block is in the function's body, which a `.d.ts` doesn't have. So
+the build writes what callers may use into the JSDoc of each exported function:
+
+```typescript
+/**
+ * @contractEnsures result >= lo
+ * @contractEnsures result <= hi
+ * @contractStatus proven refined-parameter
+ */
+export declare function clamp(x: Finite, lo: number, hi: number): number;
+```
+
+`@contractStatus` is about all the function's conditions together:
+
+| Status     | Means                                                | Callers use it |
+| ---------- | ---------------------------------------------------- | -------------- |
+| `proven`   | every condition was proven                           | yes            |
+| `checked`  | every condition was proven or is checked at run time | yes            |
+| `stripped` | configuration dropped the check of one not proven    | no             |
+
+The words after it are what the proofs [trusted](#what-a-removed-check-trusts). With `removeComments: true`,
+TypeScript leaves the tags out, and callers keep their checks.
+
+**When a promise changes**, the files that relied on it are built again by `typesugar watch`, the bundler plugins
+and the editor. A [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) decides by itself what to
+build again, and doesn't see the change. So with `--incremental`, `composite`, `--watch` or `--build` it uses
+only the promises of functions in the caller's own file.
+
 ### What a removed check trusts
 
 A removed check is only as good as the facts that proved it. To see them, run:
@@ -458,13 +533,21 @@ Removed checks, and what each one trusts:
       refined-parameter width: Positive, so width > 0 && Number.isFinite(width)
 ```
 
-| Source               | Holds because                                                                                                  | Fails when                                                                                    |
-| -------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, or JavaScript passed it                               |
-| `body`               | a branch, an early exit or a check that ran says so                                                            | never, if the prover is right                                                                 |
-| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                      | the property is a getter behind a type that says it is a field, or the object is a `Proxy`    |
-| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                             |
-| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given |
+| Source               | Holds because                                                                                                  | Fails when                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, or JavaScript passed it                                                                     |
+| `body`               | a branch, an early exit or a check that ran says so                                                            | never, if the prover is right                                                                                                       |
+| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                      | the property is a getter behind a type that says it is a field, or the object is a `Proxy`                                          |
+| `callee-ensures`     | the check of the function that was called ran, or was proven                                                   | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code |
+| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                                                                   |
+| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                       |
+
+For `callee-ensures` the report names the function, whether its condition was proven or is checked, what a proof of
+it trusted in turn, and the package when it came from a `.d.ts`:
+
+```
+      callee-ensures (clamp from geometry: proven, refined-parameter), so v >= 0
+```
 
 A check on a constant (`1 < 2`) trusts nothing, and one proven from `body` facts alone trusts nothing outside
 the function; the report counts those and lists them with `--verbose`.
@@ -560,6 +643,16 @@ A function that is given, or gives, what its type excludes:
 - **A function whose type is wrong about its result**: one that returns `any` passed where one returning a
   refined type is expected, an overload whose implementation returns `number`, or a type guard of your own that
   returns `true` for the wrong values.
+
+A function other than the one whose promise was used:
+
+- **A function replaced while the program runs**: a module mock (`vi.mock`), or a static method overwritten from a
+  third file, or through another name (`const K = Range; K.clamp = f`). The prover looks for assignments in the
+  function's file and the caller's, by the name each of them uses.
+- **A file that is not the one TypeScript read**: a bundler alias, or a `.d.ts` from another version of the package or
+  written by hand.
+- **A file the build leaves alone**: one in the plugin's `exclude`, whose `ensures:` is then never checked. Put
+  [`import "typesugar/required"`](/errors/TS9705) in it, and the build fails instead.
 
 A type that claims more than was checked:
 
