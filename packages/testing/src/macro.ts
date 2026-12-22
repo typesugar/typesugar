@@ -153,19 +153,17 @@ function instrumentAssertion(
         ts.isPropertyAccessExpression(e) ||
         ts.isElementAccessExpression(e) ||
         ts.isCallExpression(e);
-  const visitArgument = (arg: ts.Expression): ts.Expression =>
-    nonNullDepth > 0 && !isRead(arg) ? arg : visit(arg, true);
 
   const visit = (n: ts.Expression, wantRecord: boolean): ts.Expression => {
     if (
       isSelfExplanatoryLiteral(n) ||
       n.kind === ts.SyntaxKind.SuperKeyword ||
-      ts.isPrivateIdentifier(n)
+      ts.isPrivateIdentifier(n) ||
+      (nonNullDepth > 0 && !isRead(n))
     ) {
       return n;
     }
-    if (ts.isNonNullExpression(n)) {
-      if (!isRead(n.expression)) return n;
+    if (ts.isNonNullExpression(n) && isRead(n.expression)) {
       nonNullDepth++;
       const operand = visit(n.expression, wantRecord);
       nonNullDepth--;
@@ -204,7 +202,7 @@ function instrumentAssertion(
       const newArgs = n.arguments.map((arg) =>
         ts.isSpreadElement(arg)
           ? factory.updateSpreadElement(arg, visit(arg.expression, true))
-          : visitArgument(arg)
+          : visit(arg, true)
       );
       rebuilt = factory.updateCallExpression(n, newCallee, n.typeArguments, newArgs);
     } else if (ts.isPrefixUnaryExpression(n)) {

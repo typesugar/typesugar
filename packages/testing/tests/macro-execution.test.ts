@@ -939,7 +939,19 @@ describe("assert() — the diagram", () => {
     );
   });
 
-  it("literal arguments under `!` keep their contextual type", () => {
+  it("shows the value of `(…)!` when the operand is not a plain read", async () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `const load = async () => ({ ok: false });`,
+        `export async function go() { assert((await load())!.ok); }`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    await expect(run(code).exports.go()).rejects.toThrow('{"ok":false}');
+  });
+
+  it("literals and narrowing under `!` keep their types", () => {
     const { code, diagnostics } = compile(
       [
         `import { assert } from "@typesugar/testing";`,
@@ -952,6 +964,7 @@ describe("assert() — the diagram", () => {
         `const same = (v: boolean): boolean | undefined => v;`,
         `assert(same(x.b !== null && x.b.length > 0)!);`,
         `assert((x.b ? x.b.length : undefined)! > 0);`,
+        `assert(us[x.b !== null ? x.b.length - 1 : 0]!.id === 1);`,
       ].join("\n")
     );
     expect(diagnostics).toEqual([]);
