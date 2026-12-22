@@ -155,9 +155,23 @@ buildTemplate("app", ["typecheck", "build"], (dir) => {
   if (!fs.existsSync(path.join(dir, "dist", "index.html"))) throw new Error("no dist/index.html");
   const doctor = run("npx", ["typesugar", "doctor"], dir);
   if (!doctor.includes("All checks passed")) throw new Error(`doctor:\n${doctor}`);
-  const output = run("npx", ["typesugar", "run", "src/main.ts"], dir);
-  for (const line of ["alice@example.com", "Equal: true", "WHERE id = "]) {
-    if (!output.includes(line)) throw new Error(`the app didn't print ${line}:\n${output}`);
+  // The built app too, in Node: of the browser, Vite's preload code needs only this much.
+  const browser =
+    "globalThis.document = { createElement: () => ({ relList: { supports: () => true } }) };";
+  const assets = path.join(dir, "dist", "assets");
+  const [built] = fs.readdirSync(assets).filter((file) => file.endsWith(".js"));
+  const outputs = {
+    "typesugar run": run("npx", ["typesugar", "run", "src/main.ts"], dir),
+    "the built app": run(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(browser)}`, path.join(assets, built)],
+      dir
+    ),
+  };
+  for (const [how, output] of Object.entries(outputs)) {
+    for (const line of ["alice@example.com", "Equal: true", "Parsed: User {", "WHERE id = "]) {
+      if (!output.includes(line)) throw new Error(`${how} didn't print ${line}:\n${output}`);
+    }
   }
 });
 

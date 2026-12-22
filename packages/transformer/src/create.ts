@@ -95,6 +95,19 @@ function copyDir(src: string, dest: string, verbose: boolean): void {
   }
 }
 
+/** Write `to` wherever a file in `dir` names the package `from`. */
+function renamePackage(dir: string, from: string, to: string): void {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      renamePackage(file, from, to);
+      continue;
+    }
+    const text = fs.readFileSync(file, "utf-8");
+    if (text.includes(from)) fs.writeFileSync(file, text.split(from).join(to));
+  }
+}
+
 function updatePackageJson(projectDir: string, projectName: string): void {
   const packageJsonPath = path.join(projectDir, "package.json");
 
@@ -105,6 +118,9 @@ function updatePackageJson(projectDir: string, projectName: string): void {
   const content = fs.readFileSync(packageJsonPath, "utf-8");
   const pkg = JSON.parse(content);
 
+  // A macro is found by the name of the package that declares it, so the source,
+  // the tests and the README have to use the project's name too.
+  renamePackage(projectDir, pkg.name, projectName);
   pkg.name = projectName;
   pkg.version = "1.0.0";
   for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
@@ -249,7 +265,7 @@ export async function runCreate(args: string[]): Promise<void> {
 
   copyDir(templateDir, targetDir, verbose);
 
-  // Update package.json with project name
+  // Give the project its name and this release's versions
   updatePackageJson(targetDir, projectName);
 
   // AI-assistant context (PEP-058 Wave 6). Scaffolded from the SAME shipped
