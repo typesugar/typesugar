@@ -73,9 +73,9 @@ The extension's bundled plugin works with VS Code's bundled TypeScript and with 
 version. If your `tsconfig.json` also lists `@typesugar/transformer/language-service` (needed for
 other editors), the project's installed copy is used and the bundled one stands down.
 
-The bundled plugin can't load `typesugar.config.*` files yet, so it uses the default settings and
-reports macro packages you approved there as unapproved. If your project has such a file, list
-the plugin in `tsconfig.json` and select the workspace TypeScript, as
+The bundled plugin can't load typesugar config yet (`typesugar.config.*`, `.typesugarrc*`, or
+`"typesugar"` in `package.json`), so it uses the default settings and reports macro packages you
+approved there as unapproved. If your project has such config, list the plugin in `tsconfig.json` and select the workspace TypeScript, as
 [Editor Setup](https://typesugar.org/getting-started/editor-setup) describes.
 
 ## Settings

@@ -67,9 +67,10 @@ the project's installed copy is used and the bundled one stands down; to use the
 select the workspace TypeScript ("TypeScript: Select TypeScript Version" → "Use Workspace
 Version", or `"typescript.tsdk": "node_modules/typescript/lib"` in `.vscode/settings.json`).
 
-::: warning Projects with a typesugar.config file
-The bundled plugin can't load `typesugar.config.*` files yet. It uses the default settings, and
-reports macro packages you approved there as unapproved. Use the project's copy instead: list the
+::: warning Projects with typesugar config
+The bundled plugin can't load typesugar config yet (`typesugar.config.*`, `.typesugarrc*`, or
+`"typesugar"` in `package.json`). It uses the default settings, and reports macro packages you
+approved there as unapproved. Use the project's copy instead: list the
 plugin in `tsconfig.json` and select the workspace TypeScript, as above.
 :::
 
