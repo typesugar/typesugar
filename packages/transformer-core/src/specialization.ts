@@ -2813,7 +2813,7 @@ export function tryInlineDerivedInstanceCall(
   if (!reexpressed) return undefined;
   temps?.declarations.push(...pending);
 
-  const result = recursivelyInlineInstanceCalls(ctx, reexpressed, [method], location);
+  const result = recursivelyInlineInstanceCalls(ctx, reexpressed, 0, location);
   recordInlinedCallSite(location ?? node);
 
   // Strip comments from the inlined output — the method template can carry
@@ -3016,43 +3016,31 @@ function isEffectFreeSyntax(e: ts.Expression): boolean {
  * original call site (`location`), which `methodFreeNamesResolveSameAt` has
  * already verified binds them to the same declarations the method body saw.
  *
- * `inlining` holds the methods whose bodies `node` is inside, outermost first.
- * A call to one of them is recursion (a list's `Show` showing its tail) and
- * stays a call.
+ * A call to a method that can reach itself (a list's `Show` showing its tail)
+ * stays a call: see {@link callsItself}.
  */
 function recursivelyInlineInstanceCalls(
   ctx: MacroContextImpl,
   node: ts.Expression,
-  inlining: readonly DictMethod[],
+  depth: number,
   location: ts.Node | undefined
 ): ts.Expression {
-  if (inlining.length > MAX_RECURSIVE_INLINE_DEPTH) return node;
+  if (depth >= MAX_RECURSIVE_INLINE_DEPTH) return node;
 
   function visit(n: ts.Node): ts.Node {
+    const method = instanceMethodCalled(ctx, n, location);
     if (
-      ts.isCallExpression(n) &&
-      ts.isPropertyAccessExpression(n.expression) &&
-      ts.isIdentifier(n.expression.expression)
+      method &&
+      !callsItself(ctx, method, location) &&
+      methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
-      const methName = n.expression.name.text;
-      const methodMap = resolveDictForIdentifier(ctx, n.expression.expression, location, true);
-      const method = methodMap?.methods.get(methName);
-      // The arguments are the caller's code, not the method's: visited here, so
-      // `add(add(a, b), c)` inlines both.
-      const args = n.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
-      if (
-        method &&
-        !inlining.some((m) => isSameMethod(m, method)) &&
-        methodFreeNamesResolveSameAt(ctx, method, location)
-      ) {
-        const inlined = inlineMethod(ctx, method, args);
-        const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, n);
-        const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
-        if (reexpressed) {
-          return recursivelyInlineInstanceCalls(ctx, reexpressed, [...inlining, method], location);
-        }
+      const call = n as ts.CallExpression;
+      const inlined = inlineMethod(ctx, method, Array.from(call.arguments));
+      const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, call);
+      const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
+      if (reexpressed) {
+        return recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location);
       }
-      return ctx.factory.updateCallExpression(n, n.expression, n.typeArguments, args);
     }
 
     return ts.visitEachChild(n, visit, ctx.transformContext);
@@ -3061,10 +3049,64 @@ function recursivelyInlineInstanceCalls(
   return ts.visitNode(node, visit) as ts.Expression;
 }
 
-/** By the method's source node: extracting an instance twice gives two objects. */
-function isSameMethod(a: DictMethod, b: DictMethod): boolean {
-  const source = (m: DictMethod) => ts.getOriginalNode(m.declaration ?? m.node);
-  return a === b || (source(a) !== undefined && source(a) === source(b));
+/** The known instance method `n` calls as `instance.method(...)`, if it is such a call. */
+function instanceMethodCalled(
+  ctx: MacroContextImpl,
+  n: ts.Node,
+  location: ts.Node | undefined
+): DictMethod | undefined {
+  if (
+    !ts.isCallExpression(n) ||
+    !ts.isPropertyAccessExpression(n.expression) ||
+    !ts.isIdentifier(n.expression.expression)
+  ) {
+    return undefined;
+  }
+  return resolveDictForIdentifier(ctx, n.expression.expression, location, true)?.methods.get(
+    n.expression.name.text
+  );
+}
+
+/** {@link callsItself}'s answers, per file being transformed, by the method's source node. */
+const selfCallingMethods = new WeakMap<MacroContextImpl, Map<ts.Node, boolean>>();
+
+/**
+ * Can `method` reach a call to itself through the instance methods it calls?
+ * Inlining one inside another body has no end, and when several instances call
+ * each other (the types of a syntax tree) it multiplies at every step. Methods
+ * are compared by source node: extracting an instance twice gives two objects.
+ */
+function callsItself(
+  ctx: MacroContextImpl,
+  method: DictMethod,
+  location: ts.Node | undefined
+): boolean {
+  const sourceOf = (m: DictMethod) => ts.getOriginalNode(m.declaration ?? m.node);
+  const source = sourceOf(method);
+  if (!source) return false;
+  let known = selfCallingMethods.get(ctx);
+  if (!known) selfCallingMethods.set(ctx, (known = new Map()));
+  const cached = known.get(source);
+  if (cached !== undefined) return cached;
+
+  const seen = new Set<ts.Node>();
+  const reaches = (n: ts.Node): boolean => {
+    const callee = instanceMethodCalled(ctx, n, location);
+    const next = callee && sourceOf(callee);
+    if (next === source) return true;
+    if (next && !seen.has(next)) {
+      seen.add(next);
+      if (bodyReaches(callee)) return true;
+    }
+    return ts.forEachChild(n, reaches) ?? false;
+  };
+  // The text that gets inlined, and what it was made from: an operator already
+  // rewritten to a call is only in the first.
+  const bodyReaches = (m: DictMethod): boolean =>
+    [...new Set([m.node, m.declaration])].some((n) => n !== undefined && reaches(n));
+  const result = bodyReaches(method);
+  known.set(source, result);
+  return result;
 }
 
 // ---------------------------------------------------------------------------

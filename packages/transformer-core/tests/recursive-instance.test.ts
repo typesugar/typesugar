@@ -28,25 +28,27 @@ export const showList: Show<List> = {
 };
 `;
 
+const NAMES = ["A", "B", "C", "D", "E", "F"];
+
 interface Case {
   source: string;
   result: unknown;
-  /** The self-call the output keeps. */
-  keeps?: string;
-  /** Calls the output must not contain. */
-  inlined?: string[];
+  /** How often each text occurs in the output from `result` on. */
+  uses?: Record<string, number>;
+  /** The most the output may be longer than the source, as a factor. */
+  growth?: number;
 }
 
 const cases: Record<string, Case> = {
   "only the declaration": {
     source: `${SHOW_LIST}export const result = typeof showList.show;`,
     result: "function",
-    keeps: "showList.show(",
   },
   "a call": {
     source: `${SHOW_LIST}export const result = showList.show(list(1, 2, 3, 4)!);`,
     result: "1,2,3,4",
-    keeps: "showList.show(",
+    // The body once, and the self-call in it.
+    uses: { ".next ?": 1, "showList.show(": 1 },
   },
   "a call through a function that takes the instance": {
     source: `${SHOW_LIST}const f = <A>(a: A, S: Show<A>): string => S.show(a);
@@ -65,7 +67,6 @@ const cases: Record<string, Case> = {
       const t = (r: number): Tree => ({ v: 1, l: { v: 2, l: null, r: null }, r: { v: r, l: null, r: null } });
       export const result = [eqTree.equals(t(3), t(3)), eqTree.equals(t(3), t(4)), eqTree.notEquals(t(3), t(4))];`,
     result: [true, false, true],
-    keeps: "eqTree.equals(",
   },
   "an operator": {
     source: `import "@typesugar/std/syntax/eq/ops";
@@ -109,7 +110,42 @@ const cases: Record<string, Case> = {
       const sumNumber: Sum3<number> = { sum: (a, b, c) => addNumber.add(addNumber.add(a, b), c) };
       export const result = sumNumber.sum(1, 2, 3);`,
     result: 6,
-    inlined: ["addNumber.add(", "sumNumber.sum("],
+    uses: { "addNumber.add(": 0, "sumNumber.sum(": 0 },
+  },
+  "six instances that all call each other": {
+    source: `${NAMES.map(
+      (a) =>
+        `interface ${a} { ${NAMES.filter((b) => b !== a)
+          .map((b) => `${b}?: ${b}`)
+          .join("; ")} }`
+    ).join("\n")}
+      ${NAMES.map(
+        (a) => `/** @impl Show<${a}> */
+      const show${a}: Show<${a}> = {
+        show: (x) => "${a}" + ${NAMES.filter((b) => b !== a)
+          .map((b) => `(x.${b} ? show${b}.show(x.${b}) : "")`)
+          .join(" + ")},
+      };`
+      ).join("\n")}
+      export const result = showA.show({ B: { C: { A: {} } }, F: {} });`,
+    result: "ABCAF",
+    growth: 10,
+  },
+  "an argument read before an effect in the method it is passed to": {
+    source: `interface Get<A> { get(a: A): number }
+      interface Pair<A> { pair(a: A): number[] }
+      interface Run<A> { run(a: A): number[] }
+      interface Box { v: number }
+      const box: Box = { v: 1 };
+      const bump = () => ((box.v = 2), 0);
+      /** @impl Get<Box> */
+      const getBox: Get<Box> = { get: (b) => b.v };
+      /** @impl Pair<number> */
+      const pairNumber: Pair<number> = { pair: (n) => [bump(), n] };
+      /** @impl Run<Box> */
+      const runBox: Run<Box> = { run: (b) => pairNumber.pair(getBox.get(b)) };
+      export const result = runBox.run(box);`,
+    result: [0, 1],
   },
 };
 
@@ -143,7 +179,7 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe("an instance method that calls itself", () => {
   it.each(Object.keys(cases))("%s", (name) => {
-    const { result, keeps, inlined } = cases[name];
+    const { result, uses, growth } = cases[name];
     const fileName = fileOf(name);
     const { code, diagnostics } = transformCode(program.getSourceFile(fileName)!.text, {
       program,
@@ -157,8 +193,10 @@ describe("an instance method that calls itself", () => {
     const exports: Record<string, unknown> = {};
     new Function("exports", "require", js)(exports, () => ({}));
     expect(exports.result, code).toEqual(result);
-    if (keeps) expect(code).toContain(keeps);
     const use = code.slice(code.indexOf("const result"));
-    for (const call of inlined ?? []) expect(use).not.toContain(call);
+    for (const [text, times] of Object.entries(uses ?? {})) {
+      expect(use.split(text).length - 1, `${text} in ${use}`).toBe(times);
+    }
+    if (growth) expect(code.length / (TYPES + cases[name].source).length).toBeLessThan(growth);
   });
 });
