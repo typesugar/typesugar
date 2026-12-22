@@ -50,6 +50,63 @@ function emitJs(files: Record<string, string>, extra: ts.CompilerOptions = {}): 
   return js;
 }
 
+describe("keepMacroReferencedImports: the JSX factory", () => {
+  const react = `export function createElement(tag: unknown, props?: unknown): unknown;
+export const Fragment: unique symbol;
+export const version: string;
+`;
+  // `cfg` drops the argument of a condition that isn't set, so the source names
+  // the import and the expansion, but for the JSX, doesn't.
+  const view = (importLine: string, use: string, jsx: string, pragma = "") =>
+    `${pragma}import { cfg } from "@typesugar/macros";
+${importLine}
+declare global { namespace JSX { interface IntrinsicElements { b: {} } } }
+export const version = cfg("a_condition_nobody_sets", ${use}, "none");
+export const el = ${jsx};
+`;
+
+  it.each([
+    ["React", `import * as React from "./react";`, "React.version", "<b />", "", {}],
+    ["React for a fragment", `import * as React from "./react";`, "React.version", "<></>", "", {}],
+    [
+      "jsxFactory's root",
+      `import * as P from "./react";`,
+      "P.version",
+      "<b />",
+      "",
+      { jsxFactory: "P.createElement" },
+    ],
+    [
+      "a @jsx pragma's root",
+      `import * as Q from "./react";`,
+      "Q.version",
+      "<b />",
+      "/** @jsx Q.createElement */\n",
+      {},
+    ],
+  ] as const)("keeps %s when only JSX still needs it", (_, importLine, use, jsx, pragma, extra) => {
+    const js = emitJs(
+      { "main.tsx": view(importLine, use, jsx, pragma), "react.d.ts": react },
+      { jsx: ts.JsxEmit.React, ...extra }
+    );
+    const root = use.split(".")[0];
+    expect(js).toContain(`version = "none"`);
+    expect(js).toContain(`${root}.createElement(`);
+    expect(js).toContain(importLine);
+  });
+
+  it("still drops it when the expansion has no JSX", () => {
+    const js = emitJs(
+      {
+        "main.tsx": view(`import * as React from "./react";`, "React.version", "1"),
+        "react.d.ts": react,
+      },
+      { jsx: ts.JsxEmit.React }
+    );
+    expect(js).not.toContain("./react");
+  });
+});
+
 describe("keepMacroReferencedImports: type-only uses stay elided", () => {
   it("does not rescue an import used only in implements / interface extends", () => {
     const js = emitJs({
