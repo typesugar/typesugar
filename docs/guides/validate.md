@@ -84,7 +84,7 @@ if (isValid(result)) {
 }
 ```
 
-In a union whose members have a tag, a required property with different literal values in each, the errors come from the member the tag selects: `{ kind: "paid", amount: { cents: "1" } }` is reported at `$.amount.cents`. For any other union, or an unknown tag, one error names the whole union.
+In a union whose members have a tag, a required property with different literal values in each, the errors come from the member the tag selects: `{ kind: "paid", amount: { cents: "1" } }` is reported at `$.amount.cents`. A type combined only with `null` or `undefined` reports its own errors. For any other union, or an unknown tag, one error names the whole union.
 
 (`isValid` and `List` come from `@typesugar/fp`. `Validated` values are plain
 data — there is no `.fold` method.)
