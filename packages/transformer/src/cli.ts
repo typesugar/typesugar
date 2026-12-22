@@ -13,6 +13,7 @@
  *   typesugar doctor [--verbose]
  *   typesugar create <template> [name]
  *   typesugar approve-macros [--project tsconfig.json] [--yes]
+ *   typesugar schema pull <provider> [options]
  */
 
 import * as ts from "typescript";
@@ -357,6 +358,7 @@ COMMANDS:
   create [template]  Create a new project from a template
   preprocess <files|dirs>  Preprocess files (HKT syntax only, no macro expansion)
   approve-macros     Review and approve third-party macro packages (PEP-055)
+  schema pull <provider>  Save a server's schema to a file (experimental, PEP-067)
 
 OPTIONS:
   -p, --project <path>   Path to tsconfig.json (default: tsconfig.json)
@@ -2164,6 +2166,13 @@ async function main(): Promise<void> {
   if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
     printHelp();
     process.exit(0);
+  }
+
+  // Its options belong to the provider, so parseArgs doesn't see them.
+  if (args[0] === "schema") {
+    const { runSchemaCommand } = await import("./schema-command.js");
+    process.exitCode = await runSchemaCommand(args.slice(1));
+    return;
   }
 
   const options = parseArgs(args);

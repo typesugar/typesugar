@@ -50,6 +50,23 @@ Cannot query field "stargazerCuont" on type "Repository". Did you mean "stargaze
 
 Saving the schema or the config checks the queries again, in the editor, in `typesugar watch` and in the bundler plugin.
 
+## Getting the schema from a server {#pull}
+
+Save the schema of a running server to a file, and commit it:
+
+```bash
+npx typesugar schema pull graphql --url https://api.example.com/graphql \
+  --out schemas/api.graphql --header "Authorization: Bearer $TOKEN"
+```
+
+| Option                         | Meaning                                                                                 |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| `--url <endpoint>`             | The GraphQL endpoint                                                                    |
+| `-o`, `--out <file>`           | The file to write: `.graphql`, `.graphqls` or `.gql`. Default `schema.graphql`          |
+| `-H`, `--header "Name: value"` | A request header. Repeat it for more. Take secrets from the environment, as shown above |
+
+Run it again to update the file. Definitions are sorted, so the diff shows only what changed, and the queries that no longer match become compile errors. If the server has introspection turned off, copy the schema from its repository instead.
+
 ## Where the types are checked {#checking}
 
 A type error that depends on a query's result, such as passing `string | null` where `string` is needed, appears in the editor and under [`--check=expanded`](/PERFORMANCE). The default check reads the source as written, where a query is a `TypedDocumentNode<any, any>`, so it misses these. Run this in CI:
@@ -139,7 +156,7 @@ If your tsconfig sets `noPropertyAccessFromIndexSignature`, write `` gql["billin
 | `schema`                           | A path, a glob or a list of them, where `!` leaves files out: `.graphql`, `.graphqls` and `.gql` files, or one introspection `.json` file |
 | `documents`, `include`, `exclude`  | Globs that choose the project                                                                                                             |
 | `.ts`, `.js` or `.toml` configs    | No. A TypeScript or JavaScript config would run code in your editor                                                                       |
-| Schema URLs, environment variables | No. A build must not depend on the network, so save the schema to a file                                                                  |
+| Schema URLs, environment variables | No. A build must not depend on the network, so [save the schema to a file](#pull)                                                         |
 
 Paths can't leave the repository (the nearest directory with a `.git`). This checks the path as written and doesn't follow symlinks.
 

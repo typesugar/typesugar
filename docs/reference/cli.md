@@ -480,12 +480,32 @@ typesugar approve-macros
 typesugar approve-macros --yes
 ```
 
+### schema pull
+
+Save a server's schema to a file, which a compile-time schema provider then reads.
+Experimental ([PEP-067](https://github.com/typesugar/typesugar/blob/main/peps/PEP-067-schema-providers.md)).
+
+```bash
+typesugar schema pull <provider> [options]
+```
+
+The provider is a package in your project: `graphql` runs the command that
+`@typesugar/graphql` ships. See the [GraphQL guide](../guides/graphql.md#pull) for its options.
+This is the only command that contacts a schema server. Builds and the editor read the saved file.
+
+**Example:**
+
+```bash
+typesugar schema pull graphql --url https://api.example.com/graphql --out schemas/api.graphql
+```
+
 ## Exit Codes
 
 | Command          | Exit code                                                                     |
 | ---------------- | ----------------------------------------------------------------------------- |
 | `build`, `check` | 0 on success; 1 on any diagnostic or macro error                              |
 | `run`            | 1 on macro errors (the file is not run); otherwise the script's own exit code |
+| `schema pull`    | 0 if the file is written or up to date; 1 otherwise, leaving it as it was     |
 | `doctor`         | 0 if every check passes or only warns; 1 if any check fails                   |
 | any command      | 1 on an unknown command, unapproved macro packages, or a crash                |
 
