@@ -8,12 +8,17 @@
 import "typesugar/required";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import * as path from "node:path";
-import * as esbuild from "esbuild";
 import typesugar from "unplugin-typesugar/esbuild";
 
+// `typesugar run` bundles what this file imports, and esbuild can't run from
+// inside a bundle. In a build script run by Node, import it as usual.
+const esbuild: typeof import("esbuild") = createRequire(import.meta.url)("esbuild");
+
 async function main(): Promise<void> {
-  const app = path.resolve("examples/env-check");
+  // `typesugar run` starts a script in the script's own directory.
+  const app = path.resolve("env-check");
   const result = await esbuild.build({
     absWorkingDir: app,
     entryPoints: ["index.ts"],
