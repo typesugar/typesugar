@@ -64,6 +64,7 @@ import {
   expandLabeledBlock,
   isWrappedLabelValue,
   labelValueReturnedBy,
+  startsWithComment,
   unwrapLabelValue,
   reportUnfilledLabelValues,
   valueSlotAt,
@@ -612,7 +613,7 @@ class MacroTransformer {
     if (isWrappedLabelValue(node)) {
       const visited = this.visitDispatch(node);
       if (Array.isArray(visited)) return visited;
-      return unwrapLabelValue(this.ctx.factory, visited, node) ?? visited;
+      return unwrapLabelValue(this.ctx, visited, node) ?? visited;
     }
 
     return this.visitDispatch(node);
@@ -1221,7 +1222,11 @@ class MacroTransformer {
             if (ts.isBlock(out)) {
               const ret = labelValueReturnedBy(out);
               if (ret) {
-                out = this.ctx.factory.createReturnStatement(ret);
+                out = this.ctx.factory.createReturnStatement(
+                  startsWithComment(ret, this.ctx.sourceFile)
+                    ? this.ctx.factory.createParenthesizedExpression(ret)
+                    : ret
+                );
                 modified = true;
               }
             }

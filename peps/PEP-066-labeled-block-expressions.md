@@ -307,10 +307,13 @@ The design:
 
 #### Wave 2 as built (2026-12-23)
 
-- **Finding blocks:** the recovered parse is right only up to the first block, so each block
-  found is masked by a name of the same length and its statement parsed again until it is
-  clean. Where a block stands is then read from the clean parse. This is what makes several
-  blocks in one call, array or declaration work, and it replaces the per-pattern code.
+- **Finding blocks:** the recovered parse is right only up to the first block. So every label
+  on a `{` is taken for a block and masked by a name of the same length, and those whose name
+  is then not where a value is (an object key, a parameter, a label) are dropped, until the
+  rest hold in a clean parse. A search one block at a time then confirms nothing was missed.
+  Where a block stands is read from the clean parse, which is what makes several blocks in one
+  call, array or declaration work. It replaces the per-pattern code, and costs a few parses a
+  file, not one per block.
 - **Positions:** the table in §3, plus element-access arguments, JSX expressions, `throw`,
   `typeof`, `void`, `yield` operands, `for…of`/`if`/`while`/`switch` heads, a declaration that is
   an unbraced `if` or loop body or directly in a `case`, and a block followed by an operator
@@ -326,7 +329,8 @@ The design:
 - **Enclosing function:** no labeled-block macro asks for it today; the diagnostic suppression
   rules did, and skip the wrapper now.
 - **Next-line rule:** in code without semicolons, a `(`, `[`, template, `/` or `<` on the line
-  after a block starts a new statement; `+` and `-` continue the expression, as in JavaScript.
+  after a block starts a new statement, except inside brackets; `+` and `-` continue the
+  expression, as in JavaScript.
 
 ### 7. Docs
 
