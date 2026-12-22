@@ -27,7 +27,8 @@ export function readTsConfig(
     ts.sys,
     path.dirname(absolutePath),
     undefined,
-    // As tsc: `types` are looked up from the project, not the current directory.
+    // As tsc: `types` are looked up from the project, not the current directory,
+    // and TypeScript 6 takes the project's directory for a missing `rootDir` (TS5011).
     absolutePath
   );
 

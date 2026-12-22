@@ -7,10 +7,12 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import Ajv from "ajv";
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import * as fs from "fs";
+import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
+import * as ts from "typescript";
 import { fileURLToPath } from "url";
 import type { JsonDiagnostic, JsonDocument } from "../src/json-output.js";
 
@@ -19,6 +21,7 @@ const repoRoot = path.resolve(pkgRoot, "..", "..");
 const cliPath = path.join(pkgRoot, "dist", "cli.js");
 const hasBuild = fs.existsSync(cliPath);
 const TIMEOUT = 240_000;
+const require = createRequire(import.meta.url);
 
 const validate = new Ajv({ allErrors: true }).compile(
   JSON.parse(fs.readFileSync(path.join(pkgRoot, "schema", "diagnostics.schema.json"), "utf-8"))
@@ -204,6 +207,35 @@ describe.skipIf(!hasBuild)("check and build --json", { timeout: TIMEOUT }, () =>
     expect(status).toBe(1);
     expect(document.ok).toBe(false);
     expect(document.diagnostics[0].code).toBe("TS5033");
+  });
+
+  it("treats a missing rootDir as the installed tsc does (TS5011 from TypeScript 6)", async () => {
+    const dir = makeProject(
+      { "src/a.ts": `export const n = 1;\n` },
+      { rootDir: undefined, types: [] }
+    );
+    const emitted = () => {
+      const files = fs.readdirSync(path.join(dir, "out"), { recursive: true }).map(String);
+      fs.rmSync(path.join(dir, "out"), { recursive: true });
+      return files.sort();
+    };
+    const { document, status } = await cliJson(dir, "build");
+    const ours = emitted();
+    const missing = Number(ts.versionMajorMinor.split(".")[0]) >= 6;
+    expect(document.diagnostics.map((d) => d.code)).toEqual(missing ? ["TS5011"] : []);
+    expect(status).toBe(missing ? 1 : 0);
+
+    const tsc = spawnSync(process.execPath, [require.resolve("typescript/lib/tsc.js")], {
+      cwd: dir,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(tsc.stdout.includes("TS5011")).toBe(missing);
+    expect(tsc.status === 0).toBe(status === 0);
+    expect(ours).toEqual(emitted());
+
+    // Without output there is nothing to lay out, as with `tsc --noEmit`.
+    expect((await cliJson(dir, "check")).document.diagnostics).toEqual([]);
   });
 
   it("reads --project=<path> from another directory, and --help is not a passed check", async () => {

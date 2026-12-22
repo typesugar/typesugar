@@ -20,3 +20,8 @@ the instance to import when a package has one (`eqDate` for a `Date` field). A J
 `build` with `noEmitOnError` reports an output it can't write (TS5033) and exits 1; it
 reported success. `--project=<path>` works like `--project <path>`, and `types` in a
 tsconfig are found from its directory when a command runs in another one.
+
+With TypeScript 6, `typesugar build` now matches `tsc` for a project that sets `outDir`, has
+all its files in a subdirectory such as `src`, and sets no `rootDir`: it reports TS5011, exits
+1, and writes to `dist/src`. It used to pass and write to `dist`. To keep that output, add
+`"rootDir": "./src"` to `compilerOptions`. TypeScript 5.9 is unaffected.

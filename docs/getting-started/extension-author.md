@@ -33,11 +33,13 @@ npm install --save-dev @typesugar/transformer @typesugar/testing
     "strict": true,
     "declaration": true,
     "outDir": "./dist",
+    "rootDir": "./src",
     "plugins": [
       { "name": "@typesugar/transformer/language-service" },
       { "transform": "@typesugar/transformer", "type": "program" }
     ]
-  }
+  },
+  "include": ["src/**/*"]
 }
 ```
 

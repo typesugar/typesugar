@@ -48,6 +48,7 @@ function makeProject(
         skipLibCheck: true,
         types: [],
         outDir: "out",
+        rootDir: "src",
         ...extraOptions,
       },
       include: ["src"],
