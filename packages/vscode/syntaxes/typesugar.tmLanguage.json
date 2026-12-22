@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "scopeName": "source.ts.typesugar",
-  "injectionSelector": "L:source.ts, L:source.tsx",
+  "injectionSelector": "L:source.ts -comment -(string -meta.template.expression), L:source.tsx -comment -(string -meta.template.expression)",
   "patterns": [
     {
       "$comment": "Labeled block comprehensions: let:/seq: { ... }, par:/all: { ... }, yield: { ... }, pure: { ... }"
@@ -36,7 +36,7 @@
     },
     {
       "name": "meta.comprehension.yield.typesugar",
-      "begin": "(?<=\\})\\s*\\b(yield|pure)\\s*(:)\\s*(\\{)",
+      "begin": "(?<=^|;|\\{|\\})\\s*\\b(yield|pure)\\s*(:)\\s*(\\{)",
       "beginCaptures": {
         "1": { "name": "keyword.control.comprehension.yield.typesugar" },
         "2": { "name": "punctuation.separator.comprehension.typesugar" },
@@ -48,12 +48,14 @@
       },
       "patterns": [{ "include": "source.ts" }]
     },
-    { "$comment": "Monadic bind operator: name << expr" },
     {
-      "match": "\\b(\\w+)\\s*(<<)(?!=)",
+      "$comment": "yield: (expr) and match: switch (value)",
+      "match": "(?<=^|;|\\{|\\})\\s*\\b(?:(yield|pure)\\s*(:)(?=\\s*\\()|(match)\\s*(:)(?=\\s*switch\\b))",
       "captures": {
-        "1": { "name": "variable.other.bind.typesugar" },
-        "2": { "name": "keyword.operator.bind.typesugar" }
+        "1": { "name": "keyword.control.comprehension.yield.typesugar" },
+        "2": { "name": "punctuation.separator.comprehension.typesugar" },
+        "3": { "name": "keyword.control.match.typesugar" },
+        "4": { "name": "punctuation.separator.match.typesugar" }
       }
     },
     { "$comment": "Discard bind: _ << expr" },
@@ -61,6 +63,14 @@
       "match": "\\b(_)\\s*(<<)(?!=)",
       "captures": {
         "1": { "name": "variable.language.discard.typesugar" },
+        "2": { "name": "keyword.operator.bind.typesugar" }
+      }
+    },
+    { "$comment": "Monadic bind operator: name << expr" },
+    {
+      "match": "\\b([A-Za-z_$][\\w$]*)\\s*(<<)(?!=)",
+      "captures": {
+        "1": { "name": "variable.other.bind.typesugar" },
         "2": { "name": "keyword.operator.bind.typesugar" }
       }
     },
@@ -73,31 +83,22 @@
     },
     { "$comment": "Expression macros — common built-ins" },
     {
-      "match": "\\b(ops|pipe|compose|summon|extend|typeInfo|fieldNames|validator|Do|forYield|asyncDo)\\s*(?=\\(|<)",
+      "match": "\\b(pipe|compose|summon|extend|typeInfo|fieldNames|validator)\\s*(?=\\(|<)",
       "captures": {
         "1": { "name": "entity.name.function.macro.typesugar" }
       }
     },
     { "$comment": "Decorator macros (impl is preferred, instance is deprecated alias)" },
     {
-      "match": "(@)(derive|operators|reflect|typeclass|impl|instance|deriving|inline)\\b",
+      "match": "(@)(derive|reflect|typeclass|impl|instance)\\b",
       "captures": {
         "1": { "name": "punctuation.decorator.typesugar" },
         "2": { "name": "entity.name.function.decorator.macro.typesugar" }
       }
     },
-    { "$comment": "JSDoc macro tags — preferred syntax (no preprocessor needed)" },
-    {
-      "name": "meta.jsdoc.macro.typesugar",
-      "match": "(@)(typeclass|impl|instance|deriving|op)\\b",
-      "captures": {
-        "1": { "name": "punctuation.definition.block.tag.jsdoc.typesugar" },
-        "2": { "name": "entity.name.function.decorator.macro.jsdoc.typesugar" }
-      }
-    },
     { "$comment": "Tagged template macros — the tag name before a backtick" },
     {
-      "match": "\\b(sql|regex|html|fmt|json|raw|units)(?=\\s*`)",
+      "match": "\\b(sql|regex|html|fmt|json|raw)(?=\\s*`)",
       "captures": {
         "1": { "name": "entity.name.tag.macro.typesugar" }
       }
@@ -121,7 +122,7 @@
           "patterns": [{ "include": "#comprehension-body" }, { "include": "source.ts" }]
         },
         {
-          "match": "\\b(\\w+)\\s*(<<)\\s*(.+?)\\s*(\\|\\||\\?\\?)\\s*",
+          "match": "\\b([A-Za-z_$][\\w$]*)\\s*(<<)\\s*(.+?)\\s*(\\|\\||\\?\\?)\\s*",
           "captures": {
             "1": { "name": "variable.other.bind.typesugar" },
             "2": { "name": "keyword.operator.bind.typesugar" },
@@ -136,7 +137,7 @@
           }
         },
         {
-          "match": "\\b(\\w+)\\s*(<<)(?!=)",
+          "match": "\\b([A-Za-z_$][\\w$]*)\\s*(<<)(?!=)",
           "captures": {
             "1": { "name": "variable.other.bind.typesugar" },
             "2": { "name": "keyword.operator.bind.typesugar" }

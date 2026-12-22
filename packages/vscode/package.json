@@ -53,6 +53,14 @@
           "source.ts",
           "source.tsx"
         ]
+      },
+      {
+        "scopeName": "source.ts.typesugar.jsdoc",
+        "path": "./syntaxes/typesugar-jsdoc.tmLanguage.json",
+        "injectTo": [
+          "source.ts",
+          "source.tsx"
+        ]
       }
     ],
     "commands": [

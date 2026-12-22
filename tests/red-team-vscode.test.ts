@@ -221,7 +221,7 @@ describe("VSCode Extension Configuration Edge Cases", () => {
     });
 
     it("has valid injection selector", () => {
-      expect(grammar.injectionSelector).toMatch(/^L:source\.(ts|tsx)(,\s*L:source\.(ts|tsx))*$/);
+      expect(grammar.injectionSelector).toMatch(/^L:source\.ts\b.*, L:source\.tsx\b/);
     });
 
     it("has valid regex patterns (no catastrophic backtracking)", () => {
