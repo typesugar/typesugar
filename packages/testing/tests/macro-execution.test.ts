@@ -915,8 +915,8 @@ describe("assert() — the diagram", () => {
         "  assert(xs.includes(xs[0] + 2))",
         "         |  |        | |   |",
         "         |  |        | 1   3",
-        "         |  false    [1,2]",
-        "         [1,2]",
+        "         [1,2]       [1,2]",
+        "            false",
         "",
       ].join("\n")
     );
