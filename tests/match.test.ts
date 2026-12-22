@@ -1963,11 +1963,14 @@ describe("PEP-019 Wave 3: discriminant switch optimization", () => {
       expect(text).toContain('"Paid"');
       expect(text).toContain('"Awaiting"');
       expect(text).toContain('"Failed"');
-      // Should have at most ONE typeof/null guard (not repeated per arm)
-      const typeofCount = (text.match(/typeof/g) || []).length;
-      expect(typeofCount).toBeLessThanOrEqual(1);
-      const ifCount = (text.match(/\bif\b/g) || []).length;
-      expect(ifCount).toBeLessThanOrEqual(1);
+      // ONE guard, not one per arm. The scrutinee's type is unknown here, and a
+      // function can carry the tag too, so the guard asks for either `typeof`.
+      const count = (re: RegExp) => (text.match(re) ?? []).length;
+      expect(
+        count(/if \((\w+) != null && \(typeof \1 === "object" \|\| typeof \1 === "function"\)\)/g)
+      ).toBe(1);
+      expect(count(/typeof/g)).toBe(2);
+      expect(count(/\bif\b/g)).toBe(1);
     });
 
     it("should emit switch with _tag discriminant", () => {
