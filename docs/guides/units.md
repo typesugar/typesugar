@@ -73,7 +73,7 @@ const mass = units`5.5 kg`; // expands to kilograms(5.5)
 const energy = units`1000 J`; // expands to joules(1000)
 ```
 
-The macro rewrites each literal to a call to the matching typed constructor (`kilometersPerHour(100)` returns `Unit<Velocity>`), and adds the import for you. In your source, though, TypeScript type-checks the call against the runtime fallback signature, `units(strings): Unit<any>`: the dimension depends on the literal's text, which a `TemplateStringsArray` cannot express. So ``units`100 km/h` `` is statically `Unit<any>` and gets no dimension checking in the editor. It is assignable to any `Unit<D>` annotation, such as ``const d: Unit<Velocity> = units`100 km/h` ``. For a precisely typed value in source, call the constructor (`kilometersPerHour(100)`) directly. Substitutions (`${...}`) in the template are an error.
+The macro rewrites each literal to a call to the matching typed constructor (`kilometersPerHour(100)` returns `Unit<Velocity>`), and adds the import for you. In your source, though, TypeScript type-checks the call against the runtime fallback signature, `units(strings): Unit<any>`: the dimension depends on the literal's text, which a `TemplateStringsArray` cannot express. So ``units`100 km/h` `` is statically `Unit<any>` and gets no dimension checking in the editor. It is assignable to any `Unit<D>` annotation, such as ``const d: Unit<Velocity> = units`100 km/h` ``. For a precisely typed value in source, call the constructor (`kilometersPerHour(100)`) directly. Substitutions (`${...}`) in the template are an error. A literal with no unit, such as ``units`42` ``, is `dimensionless(42)`.
 
 ## Unit Values and Display
 
@@ -160,18 +160,19 @@ that prints without the offset, but `.in()` and `.to()` treat it as a temperatur
 
 ### Derived Units
 
-| Dimension    | Functions and symbols                                                                                  |
-| ------------ | ------------------------------------------------------------------------------------------------------ |
-| Velocity     | `metersPerSecond(n)` m/s, `kilometersPerHour(n)` km/h, `milesPerHour(n)` mph                           |
-| Acceleration | `metersPerSecondSquared(n)` m/s²                                                                       |
-| Force        | `newtons(n)` N                                                                                         |
-| Energy       | `joules(n)` J, `kilojoules(n)` kJ, `calories(n)` cal, `kilocalories(n)` kcal (thermochemical, 4.184 J) |
-| Power        | `watts(n)` W, `kilowatts(n)` kW                                                                        |
-| Pressure     | `pascals(n)` Pa, `kilopascals(n)` kPa, `atmospheres(n)` atm                                            |
-| Temperature  | `kelvin(n)` K, `celsius(n)` °C, `fahrenheit(n)` °F                                                     |
-| Frequency    | `hertz(n)` Hz, `kilohertz(n)` kHz, `megahertz(n)` MHz, `gigahertz(n)` GHz                              |
-| Voltage      | `volts(n)` V, `millivolts(n)` mV, `kilovolts(n)` kV                                                    |
-| Resistance   | `ohms(n)` Ω, `kilohms(n)` kΩ, `megohms(n)` MΩ                                                          |
+| Dimension     | Functions and symbols                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------ |
+| Dimensionless | `dimensionless(n)`, for a ratio or `1 / t`: `dimensionless(1).div(seconds(2))`                         |
+| Velocity      | `metersPerSecond(n)` m/s, `kilometersPerHour(n)` km/h, `milesPerHour(n)` mph                           |
+| Acceleration  | `metersPerSecondSquared(n)` m/s²                                                                       |
+| Force         | `newtons(n)` N                                                                                         |
+| Energy        | `joules(n)` J, `kilojoules(n)` kJ, `calories(n)` cal, `kilocalories(n)` kcal (thermochemical, 4.184 J) |
+| Power         | `watts(n)` W, `kilowatts(n)` kW                                                                        |
+| Pressure      | `pascals(n)` Pa, `kilopascals(n)` kPa, `atmospheres(n)` atm                                            |
+| Temperature   | `kelvin(n)` K, `celsius(n)` °C, `fahrenheit(n)` °F                                                     |
+| Frequency     | `hertz(n)` Hz, `kilohertz(n)` kHz, `megahertz(n)` MHz, `gigahertz(n)` GHz                              |
+| Voltage       | `volts(n)` V, `millivolts(n)` mV, `kilovolts(n)` kV                                                    |
+| Resistance    | `ohms(n)` Ω, `kilohms(n)` kΩ, `megohms(n)` MΩ                                                          |
 
 ## API Reference
 

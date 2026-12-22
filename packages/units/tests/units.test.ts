@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   Unit,
+  dimensionless,
   meters,
   kilometers,
   centimeters,
@@ -58,6 +59,7 @@ import * as unitsModule from "../src/index.js";
  * atmosphere. [constructor, SI size, symbol, SI value of zero]
  */
 const DEFINITIONS: [(v: number) => Unit<any>, number, string, number?][] = [
+  [dimensionless, 1, ""],
   [meters, 1, "m"],
   [kilometers, 1000, "km"],
   [centimeters, 0.01, "cm"],
@@ -110,7 +112,7 @@ describe("Unit Constructors", () => {
       expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1e-15 * Math.abs(expected) * 2);
     for (const n of [0, 1, 250]) near(unit(n).value, zero + n * size);
     expect(unit(1).symbol).toBe(symbol);
-    expect(unit(12.5).toString()).toBe(`12.5 ${symbol}`);
+    expect(unit(12.5).toString()).toBe(`12.5 ${symbol}`.trim());
   });
 
   it("covers every constructor the package exports", () => {

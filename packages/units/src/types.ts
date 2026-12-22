@@ -516,6 +516,9 @@ function scaleOf(unit: (v: number) => Unit<any>): { factor: number; offset: numb
 // Unit Constructors
 // ============================================================================
 
+// A plain number, such as a ratio
+export const dimensionless = (v: number): Unit<Dimensionless> => new Unit(v);
+
 // Length
 export const meters = (v: number): Unit<Length> => new Unit(v, "m");
 export const kilometers = (v: number): Unit<Length> => new Unit(v * 1000, "km", 1000);

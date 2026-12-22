@@ -7,6 +7,7 @@
  */
 import {
   Unit,
+  dimensionless,
   meters,
   seconds,
   kilograms,
@@ -85,6 +86,7 @@ export const ok6: Unit<Dimensionless> = meters(4).div(meters(2));
 export const ok7: Unit<Length> = meters(10).div(seconds(2)).mul(seconds(2));
 export const ok8 = L5.div(meters(1)).add(meters(1).mul(meters(1)).mul(meters(1)).mul(meters(1)));
 
+export const ok12: Unit<Velocity> = meters(1).mul(dimensionless(1).div(seconds(1)));
 export const ok10: boolean = meters(1) < kilometers(1);
 export const ok11: number = meters(1500).in(kilometers);
 

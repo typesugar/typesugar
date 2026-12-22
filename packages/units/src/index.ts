@@ -36,6 +36,7 @@ export * from "./types.js";
 
 import {
   Unit,
+  dimensionless,
   DimExp,
   Dimensions,
   meters,
@@ -174,7 +175,7 @@ export function units(
 
   if (!unitStr) {
     // Return dimensionless
-    return new Unit(value);
+    return dimensionless(value);
   }
 
   // Own-key lookup only: `UNIT_CONSTRUCTORS[unitStr]` would also resolve
