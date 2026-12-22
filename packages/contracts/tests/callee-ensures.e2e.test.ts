@@ -196,6 +196,9 @@ const KEPT: Record<string, Case> = {
   "call, apply and bind": {
     f: `(n: number): number { const g = abs.bind(null); const v = g(n); const w = abs.call(null, n); const u = abs.apply(null, [n]); assert: { v >= 0; } return v + w + u; }`,
   },
+  "a call through a namespace import": {
+    f: `(n: number): number { const v = lib.abs(n); assert: { v >= 0; } return v; }`,
+  },
   "a replaced call": {
     before: `function g(n: number): number { ${NON_NEGATIVE} return Math.abs(n); }\ng.call = (() => -1) as any;`,
     f: `(n: number): number { const v = g.call(null, n); assert: { v >= 0; } return v; }`,

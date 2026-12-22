@@ -99,7 +99,8 @@ function publish(config: Parameters<typeof contracts.setContractConfig>[0]) {
 /** The tags on the declaration of `name`. */
 const tagsOf = (dts: string, name: string): string[] => {
   const before = dts.slice(0, dts.search(new RegExp(`(function|static) ${name}\\b`)));
-  const [, block = ""] = /\/\*\*((?:(?!\*\/)[^])*)\*\/\s*(?:export )?(?:declare )?$/.exec(before) ?? [];
+  const [, block = ""] =
+    /\/\*\*((?:(?!\*\/)[^])*)\*\/\s*(?:export )?(?:declare )?$/.exec(before) ?? [];
   return block.match(/@contract.*$/gm) ?? [];
 };
 
@@ -256,11 +257,7 @@ ${tagged("Ensures result >= lo", "Status checked")} static g(n: number, lo: numb
     F,
     "kept",
   ],
-  "a renamed parameter": [
-    `${tagged("Ensures result >= least", "Status checked")}${N}`,
-    F,
-    "kept",
-  ],
+  "a renamed parameter": [`${tagged("Ensures result >= least", "Status checked")}${N}`, F, "kept"],
   "a parameter with the name of the result": [
     `${tagged("Ensures result >= lo", "Status checked")}export declare function g(result: number, lo: number): number;`,
     F,

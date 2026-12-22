@@ -447,11 +447,9 @@ export class Terms {
     if (!arg) return undefined;
     switch (node.operator) {
       case ts.SyntaxKind.ExclamationToken:
-        return this.term(
-          { kind: "unary", op: "!", arg: arg.expr },
-          this.checker.getBooleanType(),
-          [arg]
-        );
+        return this.term({ kind: "unary", op: "!", arg: arg.expr }, this.checker.getBooleanType(), [
+          arg,
+        ]);
       case ts.SyntaxKind.MinusToken:
       case ts.SyntaxKind.PlusToken: {
         if (arg.kind !== "number") return undefined;

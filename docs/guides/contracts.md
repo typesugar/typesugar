@@ -478,8 +478,8 @@ A condition of `f` is used when all of these hold. Otherwise the caller's check 
   function may hold another one, and a subclass may override an instance method. A call through a namespace import
   (`ns.f(a)`) is not used either.
 - **The condition is about the result and the parameters alone**, and they are numbers, strings or booleans. It
-  may use literals, operators and the [built-ins a condition may call](#conditions-must-be-pure). One that reads a
-  property, a constant of its module or a parameter that `f` assigns is not used.
+  may use literals, operators and the [built-ins a condition may call](#conditions-must-be-pure). One about an
+  object, a constant of its module or a parameter that `f` assigns is not used.
 - **Each argument it mentions is a literal, a `const` or a parameter never assigned**, declared with the
   parameter's type. In `clamp(level, 0, box.max)`, `result >= lo` is used and `result <= hi` is not.
 - **The check of `f` ran or was proven.** One that `mode` or `strip` dropped is not used, so a check in the caller
@@ -647,8 +647,8 @@ A function that is given, or gives, what its type excludes:
 A function other than the one whose promise was used:
 
 - **A function replaced while the program runs**: a module mock (`vi.mock`), or a static method overwritten from a
-  third file, or through another name (`const K = Range; K.clamp = f`). The prover looks for assignments in the
-  function's file and the caller's, by the name each of them uses.
+  third file or by `Object.assign` through another name for the class. The prover looks for assignments only in the
+  function's file and the caller's.
 - **A file that is not the one TypeScript read**: a bundler alias, or a `.d.ts` from another version of the package or
   written by hand.
 - **A file the build leaves alone**: one in the plugin's `exclude`, whose `ensures:` is then never checked. Put
