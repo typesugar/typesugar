@@ -47,6 +47,12 @@ describe("Complex", () => {
       expect(Math.abs(z.re - Math.SQRT2)).toBeLessThan(EPSILON);
       expect(Math.abs(z.im - Math.SQRT2)).toBeLessThan(EPSILON);
     });
+
+    it("a negative polar radius points the other way", () => {
+      const z = fromPolar(-2, 0);
+      expect(z.re).toBe(-2);
+      expect(z.im).toBeCloseTo(0);
+    });
   });
 
   describe("constants", () => {
@@ -81,6 +87,10 @@ describe("Complex", () => {
       expect(magnitude(complex(1, 0))).toBe(1);
       expect(magnitude(complex(0, 1))).toBe(1);
     });
+
+    it("is NaN when a part is NaN", () => {
+      expect(magnitude(complex(NaN, 1))).toBeNaN();
+    });
   });
 
   describe("phase", () => {
@@ -102,6 +112,11 @@ describe("Complex", () => {
   });
 
   describe("predicates", () => {
+    it("equals takes a tolerance", () => {
+      expect(equals(complex(1, 2), complex(1.05, 2.05))).toBe(false);
+      expect(equals(complex(1, 2), complex(1.05, 2.05), 0.1)).toBe(true);
+    });
+
     it("isReal", () => {
       expect(isReal(complex(5, 0))).toBe(true);
       expect(isReal(complex(5, 0.0001), 0.001)).toBe(true);
