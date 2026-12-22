@@ -907,7 +907,7 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
     const sf = program.getSourceFile(fileName)!;
     const diags = program
       .getSemanticDiagnostics(sf)
-      .filter((d) => [2304, 7006, 2695].includes(d.code));
+      .filter((d) => [2304, 2448, 2454, 7006, 2695].includes(d.code));
     return { program, sf, checker: program.getTypeChecker(), diags };
   }
 
@@ -956,6 +956,32 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
       { text: "result", suppressed: true },
       { text: "missing", suppressed: false },
       { text: "result", suppressed: false },
+    ]);
+  });
+
+  it("suppresses a use of result before the body declares its own, and of no other name", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `export function f(n: number): number {`,
+        `  ensures: { result > least; }`,
+        `  const least = 0;`,
+        `  const result = n + 1;`,
+        `  return result;`,
+        `}`,
+      ].join("\n"),
+      "contract-own-result"
+    );
+    const flagged = diags.map((d) => [
+      d.code,
+      sf.text.slice(d.start!, d.start! + d.length!),
+      rule.shouldSuppress(d, checker, sf, { program }),
+    ]);
+    expect(flagged).toEqual([
+      [2448, "result", true],
+      [2454, "result", true],
+      [2448, "least", false],
+      [2454, "least", false],
     ]);
   });
 

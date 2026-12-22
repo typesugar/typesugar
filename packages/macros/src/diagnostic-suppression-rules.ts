@@ -2340,6 +2340,8 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
  *   block and expression forms (`ensures: { result >= 0; }`). Only that name,
  *   only in such a block: any other unknown name, or `result` elsewhere in
  *   the function, is a real error.
+ * - TS2448 and TS2454 (used before its declaration, or before it is assigned)
+ *   for the same `result`, where the body declares a variable of that name.
  * - TS7006 "Parameter implicitly has an 'any' type" for the arrow form's
  *   parameter written without a type (`ensures: (result) => { ... }`): the
  *   macro binds it to the return value.
@@ -2353,7 +2355,7 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
 export function createContractBlockRule(): DiagnosticSuppressionRule {
   return {
     name: "ContractBlock",
-    errorCodes: [2304, 7006, TS_UNUSED_COMMA_LEFT],
+    errorCodes: [2304, 2448, 2454, 7006, TS_UNUSED_COMMA_LEFT],
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;

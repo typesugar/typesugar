@@ -404,13 +404,18 @@ The same goes for every comparison known only to be false. Declare the parameter
 
 How long a fact lasts depends on what it is about:
 
-| About                                                         | Lasts until                                                                                |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| a `const`, or a parameter never assigned, of a primitive type | the end of its scope                                                                       |
-| a `let`, `var` or assigned parameter                          | it is assigned. If a nested function assigns it, it has no facts                           |
-| a property or an element (`box.n`, `xs[i]`)                   | anything runs that could change an object: a call, `new`, `await`, a write to any property |
-| the `length` of a string or a `Vec`                           | the string or `Vec` does                                                                   |
-| a variable from outside the function that is not a `const`    | it has no facts                                                                            |
+| About                                                         | Lasts until                                                      |
+| ------------------------------------------------------------- | ---------------------------------------------------------------- |
+| a `const`, or a parameter never assigned, of a primitive type | the end of its scope                                             |
+| a `let`, `var` or assigned parameter                          | it is assigned. If a nested function assigns it, it has no facts |
+| a property or an element (`box.n`, `xs[i]`)                   | anything runs that could change an object (see below)            |
+| the `length` of a string or a `Vec`                           | the string or `Vec` does                                         |
+| a variable from outside the function that is not a `const`    | it has no facts                                                  |
+
+Any object may be changed by a call, `new`, `await`, a write to a property, iterating anything but a string, or a `using`
+variable when its block, loop or `switch` ends. The only calls that change nothing are the built-in functions a condition may
+call, on a primitive or a global object and with primitive arguments: `s.trim()`, `Math.max(a, b)`. `m.get(key)` and
+`xs.includes(1)` may run a subclass's own method.
 
 After an `if`, what holds on both paths is kept. Into a loop, a `switch` or a `try`, and out of it, go only the
 facts that nothing inside can end. The prover finds no loop invariants.

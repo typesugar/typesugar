@@ -13,5 +13,5 @@ The contracts prover uses what the function body establishes, and `assert:` bloc
 - **Breaking:** `assert` is a contract label in every file that imports `@typesugar/contracts/syntax`.
 - **Breaking:** a `requires:` or `ensures:` block inside another statement is a compile error. It was never checked there.
 - A condition without braces (`requires: x > 0;`) is checked when it is the function's only contract. It was silently ignored.
-- A condition with a message, such as `(n > 0, "n must be positive")`, is no longer reported as TS2695.
+- A condition with a message, such as `(n > 0, "n must be positive")`, is no longer reported as TS2695, nor `result` in an `ensures:` block as TS2448 when the body declares its own `result`.
 - `comptime(...)` is evaluated once per call, also when a proof needs its value.
