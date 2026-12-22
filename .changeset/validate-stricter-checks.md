@@ -11,7 +11,7 @@ Values now rejected:
 - A function without the properties its type declares, such as `tag` in `{ (): void; tag: string }`.
 - An array with holes, unless its element type includes `undefined`.
 - An array, `Map`, `Date` or `Error` where the type is a record such as `Record<string, unknown>`.
-- An array where every property of the object type is optional, such as `[]` for `{ size?: number }`.
+- An array where every property of the object type is optional and the array has none of them, such as `[]` for `{ size?: number }`.
 - With `exactOptionalPropertyTypes`, `undefined` in an optional key whose type doesn't include it.
 
 Types that are now a compile-time error, because their check let wrong values through:

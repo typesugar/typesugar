@@ -98,7 +98,7 @@ if (isValid(result)) {
 }
 ```
 
-In a union whose members have a tag, a required property with different literal values in each, the errors come from the member the tag selects: `{ kind: "paid", amount: { cents: "1" } }` is reported at `$.amount.cents`. For any other union, or an unknown tag, one error names the whole union.
+In a union whose members have a tag, a required property with different literal values in each, the errors come from the member the tag selects: `{ kind: "paid", amount: { cents: "1" } }` is reported at `$.amount.cents`. A type combined only with `null` or `undefined` reports its own errors. For any other union, or an unknown tag, one error names the whole union.
 
 (`isValid` and `List` come from `@typesugar/fp`. `Validated` values are plain
 data — there is no `.fold` method.)
@@ -383,7 +383,7 @@ Some values pass because TypeScript's types allow them:
 
 - **Object types need an object**: TypeScript lets `"abc"` be a `{ length: number }` and `5` be a `{}`; the check rejects both.
 - **Index patterns** can have one `string` or `number` placeholder. Any other pattern is a compile-time error.
-- **Built-in objects other than arrays**, such as a `Date`, pass for an object type whose properties are all optional, although TypeScript rejects them.
+- **Unrelated objects**, such as a `Date` or `{ other: 1 }`, pass for an object type whose properties are all optional, although TypeScript rejects them. Arrays are rejected, unless one of the properties has a symbol key.
 - **Subtypes of `Map` and `Set`**, such as `Map<string, number> & { tag: string }`, are checked as objects with methods. Their contents are not checked.
 - **An unresolved base inside a mapped type** (`Partial<User>`, where `User` extends a missing import) is not noticed: the keys it would add are not checked.
 - **Records** reject objects with their own `Symbol.toStringTag`, such as a module namespace (`import * as ns`). A mapped type over an error with an index signature (`Readonly<AppError>`) counts as a record, so it rejects errors.

@@ -49,7 +49,7 @@ interface Gen {
   /** Hoisted functions for the types in `shared`. */
   readonly helpers: ts.Statement[];
   /**
-   * Structural types reached more than once from the checked type: recursive
+   * Structural types and tagged unions reached more than once from the checked type: recursive
    * ones, which can't be inlined, and repeated ones, whose inlined copies
    * would multiply at every level of nesting.
    */
@@ -787,7 +787,12 @@ function findShared(g: Gen, root: ts.Type): void {
     // Stop at once: a type that branches as it expands has 2^MAX_DEPTH parts.
     if (g.tooDeep) return Infinity;
     const kind = classify(g, type);
-    if (kind.k === "union") return kind.members.reduce((n, m) => n + visit(m, depth), 0);
+    if (kind.k === "union") {
+      // Only a tagged union has a chain of member checks worth hoisting.
+      if (seen.has(type) && findTag(g, nonNullish(kind.members))) g.shared.add(type);
+      seen.add(type);
+      return kind.members.reduce((n, m) => n + visit(m, depth), 0);
+    }
     if (!isStructural(kind)) return 1;
     if (seen.has(type)) {
       if (!small.has(type)) g.shared.add(type);
@@ -875,7 +880,7 @@ function isWeak(g: Gen, type: ts.Type): boolean {
     all.length > 0 &&
     all.every((p) => p.flags & ts.SymbolFlags.Optional) &&
     // A symbol key can't be looked for by name.
-    checkableProperties(g, type).length === all.length &&
+    !all.some((p) => (p.escapedName as string).startsWith("__@")) &&
     g.ctx.typeChecker.getIndexInfosOfType(type).length === 0
   );
 }
@@ -885,6 +890,8 @@ function notUnrelatedArray(g: Gen, type: ts.Type, x: ts.Expression): ts.Expressi
   const f = g.ctx.factory;
   const k = f.createUniqueName("k");
   const names = checkableProperties(g, type).map((p) => f.createStringLiteral(p.name));
+  // Only `#private` properties.
+  if (names.length === 0) return not(f, isArrayExpr(g, x));
   const shares = f.createCallExpression(
     f.createPropertyAccessExpression(f.createArrayLiteralExpression(names), "some"),
     undefined,
@@ -1188,10 +1195,54 @@ function predCheck(
   return [f.createIfStatement(not(f, p), f.createBlock([errorPush(f, pathExpr, message)], true))];
 }
 
+/** A call to the function that holds the checks of a type in `g.shared`. */
+function hoistedChecks(
+  g: Gen,
+  type: ts.Type,
+  x: ts.Expression,
+  pathExpr: ts.Expression,
+  body: (v: ts.Identifier, path: ts.Identifier) => ts.Statement[]
+): ts.Statement[] {
+  const f = g.ctx.factory;
+  let name = g.checkHelpers.get(type);
+  if (!name) {
+    name = f.createUniqueName("__check_" + sanitize(typeStr(g, type)));
+    // Registered before the body is built, which may refer to it.
+    g.checkHelpers.set(type, name);
+    const v = f.createUniqueName("v");
+    const path = f.createUniqueName("path");
+    g.helpers.push(
+      f.createFunctionDeclaration(
+        undefined,
+        undefined,
+        name,
+        undefined,
+        [
+          helperParam(f, v, f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)),
+          helperParam(f, path, f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword)),
+          helperParam(f, f.createIdentifier("errors"), errorsType(f)),
+        ],
+        f.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
+        f.createBlock(body(v, path), true)
+      )
+    );
+  }
+  return [
+    f.createExpressionStatement(
+      f.createCallExpression(name, undefined, [x, pathExpr, f.createIdentifier("errors")])
+    ),
+  ];
+}
+
 /** A property whose value tells the members of a union apart. */
 interface UnionTag {
   readonly name: string;
   readonly members: readonly { type: ts.Type; values: readonly ts.Expression[] }[];
+}
+
+function nonNullish(members: readonly ts.Type[]): ts.Type[] {
+  const nullish = ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null;
+  return members.filter((m) => !(m.flags & nullish));
 }
 
 /** The first property that is required in every member, with literal values no two members share. */
@@ -1229,7 +1280,11 @@ function literalValues(g: Gen, prop: ts.Symbol): ts.Expression[] | undefined {
 
 /** Equal for two literals exactly when their values are. */
 function literalKey(value: ts.Expression): string {
-  if (ts.isPrefixUnaryExpression(value)) return `-${literalKey(value.operand)}`;
+  if (ts.isPrefixUnaryExpression(value)) {
+    const key = literalKey(value.operand);
+    // `-0 === 0`
+    return key === literalKey(ts.factory.createNumericLiteral(0)) ? key : `-${key}`;
+  }
   return `${value.kind}:${ts.isLiteralExpression(value) ? value.text : ""}`;
 }
 
@@ -1267,10 +1322,8 @@ function checks(
   // `T | undefined` / `T | null` with a single structural `T`, or a union told
   // apart by a tag: report the detailed errors of the member that applies.
   if (kind.k === "union") {
-    const nullish = kind.members.filter(
-      (m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null)
-    );
-    const rest = kind.members.filter((m) => !nullish.includes(m));
+    const rest = nonNullish(kind.members);
+    const nullish = kind.members.filter((m) => !rest.includes(m));
     if (rest.length === 1 && nullish.length === 0) {
       return checks(g, rest[0], x, pathExpr, label);
     }
@@ -1279,7 +1332,13 @@ function checks(
       details = checks(g, rest[0], x, pathExpr, label);
     } else {
       const tag = findTag(g, rest);
-      if (tag) details = taggedChecks(g, type, tag, x, pathExpr, label);
+      if (tag) {
+        const tagged = (v: ts.Expression, path: ts.Expression) =>
+          taggedChecks(g, type, tag, v, path, label);
+        details = g.shared.has(type)
+          ? hoistedChecks(g, type, x, pathExpr, tagged)
+          : tagged(x, pathExpr);
+      }
     }
     if (!details) return predCheck(g, type, x, pathExpr, label, optional);
     if (nullish.length === 0) return details;
@@ -1293,34 +1352,9 @@ function checks(
   g.depth++;
   try {
     if (!g.shared.has(type)) return structuralChecks(g, type, kind, x, pathExpr, label);
-    let name = g.checkHelpers.get(type);
-    if (!name) {
-      name = f.createUniqueName("__check_" + sanitize(typeStr(g, type)));
-      // Registered before the body is built, which may refer to it.
-      g.checkHelpers.set(type, name);
-      const v = f.createUniqueName("v");
-      const path = f.createUniqueName("path");
-      g.helpers.push(
-        f.createFunctionDeclaration(
-          undefined,
-          undefined,
-          name,
-          undefined,
-          [
-            helperParam(f, v, f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)),
-            helperParam(f, path, f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword)),
-            helperParam(f, f.createIdentifier("errors"), errorsType(f)),
-          ],
-          f.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-          f.createBlock(structuralChecks(g, type, kind, v, path, label), true)
-        )
-      );
-    }
-    return [
-      f.createExpressionStatement(
-        f.createCallExpression(name, undefined, [x, pathExpr, f.createIdentifier("errors")])
-      ),
-    ];
+    return hoistedChecks(g, type, x, pathExpr, (v, path) =>
+      structuralChecks(g, type, kind, v, path, label)
+    );
   } finally {
     g.depth--;
   }

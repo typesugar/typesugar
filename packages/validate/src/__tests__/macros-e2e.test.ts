@@ -110,6 +110,7 @@ const DECLARATIONS = `
   export interface Order { from: Address; to: Address; via: Address[] }
   export interface Tagged { (a: number): string; tag: string }
   export interface Settings extends Record<string, unknown> { x?: string }
+  export class Hidden { #x?: number }
   export interface AppError extends Error { [k: string]: unknown }
   export interface Command extends Function { tag: string }
   export interface TypeOf<T> extends Function { new (...args: any[]): T }
@@ -244,6 +245,7 @@ const TYPES: [type: string, accepts: unknown[], rejects: unknown[]][] = [
   ["{ a?: number } & { b?: string }", [{}, { b: "a" }], [[], { b: 1 }]],
   ["Partial<Address>", [{}, address], [[]]],
   ["{ 0?: string }", [{}, ["a"]], [[], [1]]],
+  ["Hidden", [{}], [[], [1]]],
   ["{ length?: number }", [{}, []], [{ length: "a" }]],
   ["{ length: number }", [[], { length: 1 }], [{}]],
   ["{}", [{}, []], [null]],
@@ -310,7 +312,14 @@ const cases = {
     export const optionalTag = validate<{ k?: "a"; n: number } | { k: "b"; s: string }>();
     export const mixed = validate<{ k: "a"; n: number } | string>();
     const enum Num { One = 1 }
+    enum Zero { Z = 0 }
+    enum MinusZero { Z = -0 }
+    export const zeros = validate<{ k: Zero.Z; n: number } | { k: MinusZero.Z; s: string }>();
     export const sameValue = validate<{ k: Num.One; n: number } | { k: 1; s: string }>();
+  `,
+  syntaxTree: `
+    type Node = ${Array.from({ length: 30 }, (_, i) => `{ k: "t${i}"; l: Node; r: Node; a${i}: Node[] }`).join(" | ")} | { k: "leaf" };
+    export const v = validate<Node>();
   `,
   endless: `
     interface Grow<T> { a?: Grow<T[]>; b?: Grow<[T]> }
@@ -690,8 +699,21 @@ describe("errors in a union", () => {
       { k: "b", s: "a" },
     ])
       expect(isInvalid(m.overlap(v))).toBe(false);
+    expect(isInvalid(m.zeros({ k: 0, s: "a" }))).toBe(false);
     expect(isInvalid(m.sameValue({ k: 1, s: "a" }))).toBe(false);
   });
+});
+
+it("a recursive tagged union is checked by one function", () => {
+  const { code } = expand("syntaxTree");
+  // Repeating the union at each of its 91 uses gives several hundred thousand characters.
+  expect(code.length).toBeLessThan(60_000);
+  const { v } = run(code);
+  const leaf = { k: "leaf" };
+  expect(isInvalid(v({ k: "t1", l: leaf, r: leaf, a1: [leaf] }))).toBe(false);
+  expect(
+    v({ k: "t1", l: leaf, r: { k: "t2", l: leaf, r: 1, a2: [] }, a1: [] }).error.head.path
+  ).toBe("$.r.r");
 });
 
 describe("immediate form: a value argument checks it on the spot", () => {
@@ -731,6 +753,7 @@ describe("generated code", () => {
       "shadowedGlobals",
       "repeated",
       "taggedUnion",
+      "syntaxTree",
     ] as const;
     expect(typecheckOutput(Object.fromEntries(names.map((n) => [n, expand(n).code])))).toEqual([]);
   });
