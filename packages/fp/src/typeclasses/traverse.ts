@@ -128,26 +128,6 @@ export function flatTraverseK<F>(
       });
 }
 
-/**
- * Traverse with an effectful function that returns a nested structure,
- * then flatten the inner layer.
- *
- * @deprecated Use `flatTraverseK` with an explicit MonoidK parameter instead.
- * This version throws an error to prevent silent incorrect behavior.
- */
-export function flatTraverse<F>(
-  F: Traverse<F>
-): <G>(
-  G: Applicative<G>
-) => <A, B>(fa: Kind<F, A>, f: (a: A) => Kind<G, Kind<F, B>>) => Kind<G, Kind<F, B>> {
-  return (_G) => (_fa, _f) => {
-    throw new Error(
-      "flatTraverse requires a MonoidK instance to properly flatten nested structures. " +
-        "Use flatTraverseK(F, MK)(G)(fa, f) instead, passing the MonoidK explicitly."
-    );
-  };
-}
-
 // ============================================================================
 // Instance Creator
 // ============================================================================

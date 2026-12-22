@@ -129,49 +129,13 @@ export function filterA<F>(
   };
 }
 
-/**
- * Repeat zero or more times (Kleene star).
- *
- * WARNING: This function requires lazy evaluation semantics to terminate.
- * In TypeScript's strict evaluation, calling this will infinite-loop for
- * most Alternative instances. Only use with explicitly lazy types.
- *
- * @deprecated Unsafe in strict evaluation — will infinite-loop for most types.
- */
-export function many<F>(F: Alternative<F>): <A>(fa: Kind<F, A>) => Kind<F, A[]> {
-  return (_fa) => {
-    throw new Error(
-      "many() requires lazy evaluation and will infinite-loop in TypeScript's strict evaluation. " +
-        "Use an explicit loop or recursion with a termination condition instead."
-    );
-  };
-}
-
-/**
- * Repeat one or more times (Kleene plus).
- *
- * WARNING: This function requires lazy evaluation semantics to terminate.
- * In TypeScript's strict evaluation, calling this will infinite-loop for
- * most Alternative instances. Only use with explicitly lazy types.
- *
- * @deprecated Unsafe in strict evaluation — will infinite-loop for most types.
- */
-export function some<F>(F: Alternative<F>): <A>(fa: Kind<F, A>) => Kind<F, A[]> {
-  return (_fa) => {
-    throw new Error(
-      "some() requires lazy evaluation and will infinite-loop in TypeScript's strict evaluation. " +
-        "Use an explicit loop or recursion with a termination condition instead."
-    );
-  };
-}
-
 // ============================================================================
-// Safe Bounded Alternatives to many/some
+// Bounded Repetition
 // ============================================================================
 
 /**
- * Repeat up to `maxTimes` times, collecting results.
- * This is a safe, bounded alternative to `many` that won't infinite-loop.
+ * Repeat up to `maxTimes` times, collecting results. The bound is needed because
+ * evaluation is strict: with none, repeating a value that succeeds never ends.
  *
  * Requires flatMap support (the Alternative must also be a Monad).
  *
@@ -206,7 +170,6 @@ export function manyBounded<F>(
 
 /**
  * Repeat at least once and up to `maxTimes` times, collecting results.
- * This is a safe, bounded alternative to `some` that won't infinite-loop.
  *
  * Requires flatMap support (the Alternative must also be a Monad).
  *

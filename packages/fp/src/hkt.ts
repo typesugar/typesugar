@@ -172,7 +172,3 @@ export interface ResourceF extends TypeFunction {
   readonly __kind__: unknown;
   readonly _: Resource<this["__kind__"]>;
 }
-
-// ============================================================================
-// Legacy Compatibility (deprecated)
-// ============================================================================

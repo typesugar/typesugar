@@ -13,7 +13,7 @@ import type { Foldable } from "../typeclasses/foldable.js";
 import type { Monoid } from "../typeclasses/semigroup.js";
 import type { Eq } from "../typeclasses/eq.js";
 import type { Kind } from "../hkt.js";
-import type { Law, LawSet } from "./types.js";
+import type { LawSet } from "./types.js";
 
 // ============================================================================
 // Foldable Laws

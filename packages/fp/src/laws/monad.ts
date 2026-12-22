@@ -12,9 +12,8 @@
  */
 
 import type { FlatMap, Monad } from "../typeclasses/monad.js";
-import type { Applicative } from "../typeclasses/applicative.js";
 import type { Kind } from "../hkt.js";
-import type { Law, LawSet } from "./types.js";
+import type { LawSet } from "./types.js";
 import { applyLaws, applicativeLaws } from "./applicative.js";
 import type { EqFA } from "./types.js";
 

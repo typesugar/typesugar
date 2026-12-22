@@ -14,12 +14,9 @@
 import { type Traverse, sequence } from "../typeclasses/traverse.js";
 import type { Applicative } from "../typeclasses/applicative.js";
 import type { Kind } from "../hkt.js";
-import type { Law, LawSet } from "./types.js";
+import type { LawSet } from "./types.js";
 import { functorLaws } from "./functor.js";
 import type { EqFA } from "./types.js";
-import { foldableLaws } from "./foldable.js";
-import type { Monoid } from "../typeclasses/semigroup.js";
-import type { Eq } from "../typeclasses/eq.js";
 
 // ============================================================================
 // Identity Applicative (for testing)
