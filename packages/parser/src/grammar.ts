@@ -563,23 +563,28 @@ export function buildParser<T = string>(
       return r;
     });
 
-  // References look their rule up here when they run, so rules can be mutually recursive.
-  const parsers = new Map<string, Parser<unknown>>();
-  for (const [name, rule] of rules) {
-    parsers.set(name, track(buildRule(rule, rules, parsers)));
-  }
-  const startParser = parsers.get(start)!;
+  const build = (wrap: (p: Parser<unknown>) => Parser<unknown>): Parser<unknown> => {
+    // References look their rule up here when they run, so rules can be mutually recursive.
+    const parsers = new Map<string, Parser<unknown>>();
+    for (const [name, rule] of rules) {
+      parsers.set(name, wrap(buildRule(rule, rules, parsers)));
+    }
+    return parsers.get(start)!;
+  };
+  // Tracking costs a stack frame per rule, which `parse` needn't pay in nesting depth.
+  const plain = build((p) => p);
+  const tracked = build(track);
 
   return {
     rules,
     startRule: start,
     parse(input: string, pos = 0): ParseResult<T> {
-      return startParser.parse(input, pos) as ParseResult<T>;
+      return plain.parse(input, pos) as ParseResult<T>;
     },
     parseAll(input: string): T {
       furthestPos = 0;
       furthestExpected = "unknown";
-      const result = startParser.parse(input, 0);
+      const result = tracked.parse(input, 0);
       if (!result.ok) {
         throw new ParseError(input, furthestPos, furthestExpected);
       }

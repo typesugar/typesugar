@@ -269,13 +269,23 @@ describe("sepBy", () => {
 });
 
 describe("sepBy and sepBy1 when separator and item can match nothing", () => {
-  const item = optional(char("a"));
+  // Throws rather than running until memory is gone.
+  let calls = 0;
+  const item: Parser<string | null> = optional(char("a"));
+  const counted: Parser<string | null> = {
+    ...item,
+    parse(input, pos) {
+      if (++calls > 100) throw new Error("does not stop");
+      return item.parse(input, pos);
+    },
+  };
   const sep = optional(char(","));
   for (const [name, list] of [
-    ["sepBy", sepBy(item, sep)],
-    ["sepBy1", sepBy1(item, sep)],
+    ["sepBy", sepBy(counted, sep)],
+    ["sepBy1", sepBy1(counted, sep)],
   ] as const) {
     it(`${name} stops`, () => {
+      calls = 0;
       expect(list.parse("a,b")).toEqual({ ok: true, value: ["a", null], pos: 2 });
     });
   }

@@ -4,7 +4,7 @@
 import "typesugar/required";
 import { grammar, ParseError } from "@typesugar/parser";
 
-// 👀 Check JS Output: the grammar becomes a parser, with no grammar left to read at runtime
+// 👀 Check JS Output: the grammar becomes a parser, and nothing interprets the grammar at runtime
 const range = grammar`
   range   = op? version
   op      = "^" | "~" | ">=" | "<="

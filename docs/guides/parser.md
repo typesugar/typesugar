@@ -181,8 +181,8 @@ Parse failures include position and what was expected:
 Parse error at line 1, col 6: expected '0'..'9'
 ```
 
-- When a grammar's start rule fails, the error is at the furthest position where any rule failed, with
-  the last thing expected there.
+- When a grammar's start rule fails, the error is at the furthest position where any rule failed. It names
+  one thing that was expected there, not all of them.
 - When the start rule matches only the beginning of the input, `parseAll` reports `end of input` where
   the match stopped. For `sum = digit ("+" digit)*`, `1+x` is reported at column 2, not at the `x`.
 - Combinators report where the failing parser stopped. `alt` gives the further of its two positions and

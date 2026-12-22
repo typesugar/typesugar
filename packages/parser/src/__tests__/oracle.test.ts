@@ -2,7 +2,8 @@
  * Random grammars, written out as grammar text and read back, then run through
  * the runtime parser, the macro's parser and `generateParserCode`. Each result
  * must equal that of the small PEG interpreter below, which follows the
- * definition of PEG and shares no code with the package.
+ * definition of PEG and shares no code with the package. It has no errors:
+ * those are only compared between the three engines.
  */
 import { describe, expect, it } from "vitest";
 import * as ts from "typescript";
