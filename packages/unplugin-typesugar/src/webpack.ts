@@ -4,7 +4,7 @@
  * @example
  * ```ts
  * // webpack.config.js
- * const typesugar = require("unplugin-typesugar/webpack");
+ * const typesugar = require("unplugin-typesugar/webpack").default;
  *
  * module.exports = {
  *   plugins: [typesugar()],
