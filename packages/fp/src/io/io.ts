@@ -382,7 +382,8 @@ export const IO = {
   /**
    * Traverse in parallel (for independent IOs). Fails with the first error; the
    * other programs still run to the end. Cancelling cancels them all and waits
-   * for their finalizers. So does `f` throwing, but its error is raised at once.
+   * for their finalizers. `f` throwing cancels them too, but its error is raised
+   * at once, so a resource they share can close before their finalizers run.
    */
   parTraverse<A, B>(arr: A[], f: (a: A) => IO<B>): IO<B[]> {
     return parallel(arr, f);

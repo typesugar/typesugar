@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 import * as syntax from "./index.js";
+import { runInNewContext } from "node:vm";
 import { memoize } from "./pipe.js";
 import { List } from "../data/list.js";
 import { IO } from "../io/io.js";
@@ -84,13 +85,24 @@ describe("memoize keys (#23)", () => {
     const make = () => ({
       a: [1, { b: "x" }],
       at: new Date(5),
-      bytes: new Uint8Array([1, 2]),
+      bytes: [new Uint8Array([1, 2]), Buffer.from("ab")],
+      otherRealm: runInNewContext("({ a: [1] })") as unknown,
       url: new URL("https://a.b/"),
       record: Object.assign(Object.create(null) as object, record),
     });
     let calls = 0;
     const f = memoize((_: unknown) => ++calls);
     expect([f(make()), f(make()), calls]).toEqual([1, 1, 1]);
+  });
+
+  it("works in an engine with no URL or Buffer", () => {
+    vi.stubGlobal("URL", undefined);
+    vi.stubGlobal("Buffer", undefined);
+    try {
+      expect(memoize((m: Map<number, number>) => m.size)(new Map([[1, 1]]))).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("accepts a deeply nested argument, such as a long List", () => {

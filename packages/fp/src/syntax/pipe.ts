@@ -506,16 +506,25 @@ function leafKey(value: unknown): string {
 
 const typedArray: unknown = Object.getPrototypeOf(Uint8Array.prototype);
 
+/** `Object.prototype`, of this realm or another (an iframe, `node:vm`). */
+const isObjectPrototype = (proto: object | null): boolean =>
+  proto !== null &&
+  Object.getPrototypeOf(proto) === null &&
+  Object.prototype.hasOwnProperty.call(proto, "hasOwnProperty");
+
 /** What, besides its enumerable fields, tells an object from others. */
 function objectTag(value: object): string {
-  const proto: unknown = Object.getPrototypeOf(value);
-  if (proto === Object.prototype) return "";
+  const proto = Object.getPrototypeOf(value) as object | null;
   if (proto === null) return "null-prototype";
-  if (proto === Array.prototype) return `array(${(value as unknown[]).length})`;
+  if (isObjectPrototype(proto)) return "";
+  const parent = Object.getPrototypeOf(proto) as object | null;
+  if (Array.isArray(value) && isObjectPrototype(parent)) return `array(${value.length})`;
   if (proto === Date.prototype) return `date(${(value as Date).getTime()})`;
-  if (proto === URL.prototype) return `url(${leafKey((value as URL).href)})`;
-  if (Object.getPrototypeOf(proto) === typedArray)
-    return `typed#${idIn(objectIds, proto as object)}`;
+  // Not every engine has URL and Buffer.
+  if (proto === globalThis.URL?.prototype) return `url(${leafKey((value as URL).href)})`;
+  if (parent === typedArray || proto === globalThis.Buffer?.prototype) {
+    return `typed#${idIn(objectIds, proto)}`;
+  }
   return `object#${idIn(objectIds, value)}`;
 }
 
