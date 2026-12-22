@@ -23,13 +23,6 @@ import type * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import {
-  installSourceMethods,
-  isToolingProject,
-  sourceAnswers,
-  sourceHostOf,
-  type SourceMethodsContext,
-} from "./language-service-source.js";
-import {
   TransformationPipeline,
   type TransformResult,
   type TransformDiagnostic,
@@ -50,6 +43,13 @@ import {
 import { ensureTypeRewriteProviders } from "@typesugar/transformer-core";
 import { hashContent } from "./cache.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
+import {
+  installSourceMethods,
+  isToolingProject,
+  sourceAnswers,
+  sourceHostOf,
+  type SourceMethodsContext,
+} from "./language-service-source.js";
 import {
   mapTextSpanToOriginal,
   mapSourceSpanToOriginal,
