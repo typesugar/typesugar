@@ -1,5 +1,15 @@
 # @typesugar/contracts
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [aec0c18]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/core@0.4.0
+  - @typesugar/type-system@0.2.1
+
 ## 0.3.0
 
 ### Minor Changes

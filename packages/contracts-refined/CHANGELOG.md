@@ -1,5 +1,11 @@
 # @typesugar/contracts-refined
 
+## 0.2.1
+
+### Patch Changes
+
+- @typesugar/contracts@0.3.1
+
 ## 0.2.0
 
 ### Minor Changes

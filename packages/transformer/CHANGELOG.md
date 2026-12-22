@@ -1,5 +1,36 @@
 # @typesugar/transformer
 
+## 0.4.0
+
+### Minor Changes
+
+- 9d33acf: `typesugar check`, `build` and `watch` accept `--check=expanded` (PEP-060 item 3 W1, opt-in): type-check the expanded
+  program instead of the source as written, with no diagnostic suppression rule, and report each error where it was
+  written. An error only in macro-generated code is reported at the macro call, with the expanded code as related
+  information; an error a macro's own error caused is not repeated; `@ts-expect-error` and `@ts-ignore` apply as written;
+  `--verbose` lists every error not reported, with the reason. `--strict` and `--strict=incremental` are now aliases of
+  it, and `build --emit-expanded <dir>` writes the expanded text of every source file. The default check is unchanged.
+  `--strict` errors in generated code used to be reported in the expanded code; they are now at the macro call.
+
+  `build` on a project whose tsconfig sets `noEmit` now expands and checks the project as `check` does; it used to run no
+  macros and report only the source's own errors. With `noEmitOnError`, `build --check=expanded` writes nothing while it
+  reports an error and writes the JS once it reports none.
+
+- bb98960: `import "typesugar/required";` makes a file fail to bundle or load if the transformer didn't process it. The transformer removes the import; the module has types and no JavaScript, so a bundler or Node that meets it can't resolve it and names the file (at run time, if the bundler leaves `typesugar` external). `@typesugar/core/required` is the same guard for a project without the umbrella package.
+
+  The builds, the bundler plugins, the Node loader and the editor warn (TS9705) about a file that uses typesugar, has no guard, and loads no other guarded source file of the project. Set `requiredGuard: "off"` in `typesugar.config.ts` to turn the warning off. A ts-patched `tsc` prints the warning without changing its exit code. `typesugar init` and the project templates write the guard.
+
+### Patch Changes
+
+- Updated dependencies [9d33acf]
+- Updated dependencies [aec0c18]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/transformer-core@0.4.0
+  - @typesugar/core@0.4.0
+  - @typesugar/macros@0.4.0
+  - @typesugar/lsp-common@0.2.1
+
 ## 0.3.0
 
 ### Minor Changes

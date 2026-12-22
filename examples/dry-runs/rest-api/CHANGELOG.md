@@ -1,5 +1,29 @@
 # typesugar-example-dry-run-rest-api
 
+## 0.0.4
+
+### Patch Changes
+
+- Updated dependencies [9d33acf]
+- Updated dependencies [aec0c18]
+- Updated dependencies [1a0ade0]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/transformer@0.4.0
+  - @typesugar/transformer-core@0.4.0
+  - @typesugar/core@0.4.0
+  - @typesugar/macros@0.4.0
+  - @typesugar/derive@0.3.0
+  - typesugar@0.4.0
+  - @typesugar/std@0.4.0
+  - unplugin-typesugar@0.4.0
+  - @typesugar/fp@0.4.0
+  - @typesugar/validate@0.3.1
+  - @typesugar/contracts@0.3.1
+  - @typesugar/sql@0.2.1
+  - @typesugar/reflect@0.2.1
+  - @typesugar/typeclass@0.3.1
+
 ## 0.0.3
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @typesugar/sql
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [aec0c18]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/core@0.4.0
+  - @typesugar/macros@0.4.0
+
 ## 0.2.0
 
 ### Minor Changes
