@@ -1,7 +1,7 @@
 # TypeScript 7.1 and typesugar: test results
 
 Evidence for [PEP-071](../../PEP-071-typescript-7.md). Tested 22 and 23 December 2026 on `main` at `c0b096dc`, with TypeScript 7.1.2, 6.0.3
-and 5.9.3, Node 26.13.0, macOS on Apple silicon. The engine ran on 5.9.3, the version in this repository, unless a line says 6.0.3.
+and 5.9.3, Node 22.23.2, macOS on Apple silicon. Node 26.13.0 was used where a line names it. The engine ran on 5.9.3, the version in this repository, unless a line says 6.0.3.
 
 Words used here: **program A** is the program macros query, over the source; **program B** is the program over the text the macros
 produced (the expanded text). The **check corpus** is `packages/transformer/tests/fixtures/check-corpus/cases`: 21 errors, marked in
@@ -60,10 +60,10 @@ They are throwaway scripts in [`repros/`](repros/). Build the repository, then r
 them. remeda's own behaviour check passes on it too: all 18 scenarios match remeda's runtime `pipe`, with 16 of the 18 calls compiled.
 
 **`.d.ts` files.** 542 of 545 files are identical to today's: the ten packages, the 60-file copy, the `.tsx` project, and remeda's stage 2 with its sources (where 7.1, like 6.0, needs `rootDir` to be set). The other three are in `fp`, and differ as plain
-`tsc` 7.1 differs from 6.0: the order of members that come from a spread, and `typeof constant` as the type of an alias. Errors found while writing them match too, for example all 432 in `std` with `isolatedDeclarations` on.
+`tsc` 7.1 differs from 6.0: the order of members that come from a spread, and `typeof constant` as the type of an alias. Errors found while writing them match too: with `isolatedDeclarations` on, all 432 in `std` and all 29 in `effect`. `fp`'s differ (321 and 313) as plain `tsc` 7.1 and 6.0 differ on its source.
 
 This needs a text that keeps `@opaque` types. The text that is checked today has `Option<A>` as `A | null`, and `.d.ts` files written from it lose all of `Option`'s methods. Today's build writes them from a second text, and so does the prototype, in
-a snapshot of its own (0.04 to 0.14 s of elapsed time). [PEP-060](../../PEP-060-architecture-for-1.0.md) item 3 W2 stops changing the checked text, so the second one can then go.
+a snapshot of its own (0.01 to 0.19 s of elapsed time). [PEP-060](../../PEP-060-architecture-for-1.0.md) item 3 W2 stops changing the checked text, so the second one can then go.
 
 **Source maps.** The map 7.1 writes leads to the expanded text. Joined with typesugar's own map, by the function today's build uses, it leads to the source. On `rest-api`, 918 of 932 names map to the same
 position as today (446 to the same name, 435 to other text, such as the macro call that made it, and 37 to nothing). The other 14 are constructor parameters declared `public` or `readonly`, which 7.1's own maps leave out. On remeda, all 557 match.
@@ -86,7 +86,7 @@ without a word. Giving six projects 7.1's library files changed none of their er
 | Check                  | 0.44 (0.39-0.47)                           | 0.16 (0.12-0.22) |
 | Both                   | 0.93 (0.85-1.15)                           | 0.69 (0.55-0.78) |
 
-The 7.1 column leaves out the eight rules. `typesugar watch` with the expanded check costs more than either today, because it expands every file again after each edit. Only the edited file is sent. `update` needs `openProjects` again: without it, 7.1 returns the old program and says nothing.
+The 7.1 column leaves out the eight rules. Only the edited file is sent. `update` needs `openProjects` again: without it, 7.1 returns the old program and says nothing. `typesugar watch` with the expanded check wasn't measured: its code expands every file again after each edit, so it should cost more than either column.
 
 **Cost.** CPU seconds, node plus the `tsc` process: median (range) of 3 or 4 interleaved runs, except that the first column of the last four rows was measured after the other two. The machine was shared, at a load average of 112 to 198.
 
@@ -207,7 +207,11 @@ CPU for those 1,000 sites (about 5,250 checker questions), node plus the `tsc` p
 
 **Macro packages from other people need help.** Such a package calls `require("typescript")` and gets the project's 7.1.2, whose main entry holds only the version, so each macro fails ("Cannot read properties of undefined"). An ES
 module that imports a name from it doesn't load. `macro-ts.cjs` adds a resolve hook, Node's way to change which file an import loads. It gives macro packages the engine's TypeScript, and both kinds then work, unchanged, in the CLI, Vite and the
-tsserver plugin. The table's results are with it. Other packages in the same process still get the project's 7.1.2. Node before 22.15 has no hook that covers both kinds: there (simulated on 22.23), only the CommonJS package worked.
+tsserver plugin. The table's results are with it. Other packages in the same process still get the project's 7.1.2.
+
+- **Older Node.** Node before 22.15 has no single hook for both kinds. There the prototype uses two, `Module._resolveFilename` and `Module.register`. Tried on 22.23 with the newer hook removed, in the CLI and Vite, both kinds work.
+- **A gap.** A library that a macro package loads, and that loads `typescript` itself, still gets 7.1's empty entry.
+- **Not checked.** The prototype recognises a macro package by the `typesugar.macros` field in its `package.json`. It doesn't ask whether the user approved it.
 
 **An editor on TypeScript 6.** The tsserver plugin works with an editor on 6.0.3 in a project whose own `typescript` is 7.1.2, installed by npm or pnpm: no errors in a correct file, and a planted error in its place. It needs `macro-ts.cjs` as
 well. A TypeScript server from outside the project loads the plugin only with `--allowLocalPluginLoads`. typesugar's VS Code extension brings the plugin itself; that wasn't run.
@@ -335,6 +339,6 @@ Rapier wasn't written or compared.
 - Windows and Linux.
 - Projects over about 20,000 lines, project references, `incremental` and `composite`.
 - Published packages, yarn 1, and yarn's Plug'n'Play mode.
-- The resolve hook in ESLint and webpack, and on a real Node 22.12.
+- The resolve hook in ESLint and webpack, and on a real Node 22.12, which typesugar supports.
 - The WebAssembly build on Windows, Linux or mobile browsers; GC types, `v128` values, tables and components in the `.wasm` reader.
 - A `.wasm` file that Vite writes as a separate file (it put the small test file inside the JavaScript), and bundled output in a browser.

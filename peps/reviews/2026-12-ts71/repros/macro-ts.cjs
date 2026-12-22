@@ -12,4 +12,7 @@ const isMacroPackage = (file) => { // the nearest package.json that has a name
   known.set(dir, r); return r; };
 // "typescript/sync" and the other 7.1 entries stay the project's.
 if (Module.registerHooks) Module.registerHooks({ resolve: (s, c, next) => s === "typescript" && c.parentURL?.startsWith("file:") && isMacroPackage(fileURLToPath(c.parentURL)) ? { url, format: "commonjs", shortCircuit: true } : next(s, c) });
-else { const find = Module._resolveFilename; Module._resolveFilename = function (s, parent, ...rest) { return s === "typescript" && parent?.filename && isMacroPackage(parent.filename) ? engine : find.call(this, s, parent, ...rest); }; } // Node before 22.15
+else { // Node before 22.15: one hook for require(), and one on Node's loader thread for import
+  const find = Module._resolveFilename; Module._resolveFilename = function (s, parent, ...rest) { return s === "typescript" && parent?.filename && isMacroPackage(parent.filename) ? engine : find.call(this, s, parent, ...rest); };
+  const code = `import fs from "node:fs"; import path from "node:path"; import { fileURLToPath } from "node:url"; const known = new Map(); const isMacroPackage = ${isMacroPackage}; export const resolve = (s, c, next) => s === "typescript" && c.parentURL?.startsWith("file:") && isMacroPackage(fileURLToPath(c.parentURL)) ? { url: ${JSON.stringify(url)}, format: "commonjs", shortCircuit: true } : next(s, c);`;
+  Module.register("data:text/javascript," + encodeURIComponent(code)); }
