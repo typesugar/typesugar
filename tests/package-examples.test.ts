@@ -108,6 +108,12 @@ function runExample(rel: string): { status: number | null; output: string } {
   return { status: r.status, output: (r.stdout ?? "") + (r.stderr ?? "") };
 }
 
+/** The error lines, then the end of the output: warnings can push the errors out of it. */
+function failureText(output: string): string {
+  const errors = output.split("\n").filter((line) => /: error(?: TS\d+)?: /.test(line));
+  return [...errors.slice(0, 50), "", output.slice(-3000)].join("\n");
+}
+
 describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
   const all = examples();
 
@@ -125,7 +131,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         `${rel} (known broken: ${reason}; remove it from KNOWN_BROKEN once it runs)`,
         () => {
           const { status, output } = runExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );
@@ -134,7 +140,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         rel,
         () => {
           const { status, output } = runExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );
@@ -150,7 +156,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         `${name} (known: ${reason}; remove it from KNOWN_TYPE_ERRORS once it checks)`,
         () => {
           const { status, output } = checkExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );
@@ -159,7 +165,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         name,
         () => {
           const { status, output } = checkExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );
