@@ -292,7 +292,7 @@
           tag: "Wave 1",
           wave: "Wave 1 (S)",
           today: "None. Any expression is accepted, including assignments and calls with effects.",
-          prop: "Rejects assignments, <code>++</code>/<code>--</code>, <code>delete</code>, <code>new</code>, <code>await</code>, and calls unless the callee resolves by declaration to <code>@pure</code>, a listed built-in, or <code>old</code>/<code>forall</code>/<code>exists</code>. Also runs on <code>@refinement</code> predicates.",
+          prop: "Rejects assignments, <code>++</code>/<code>--</code>, <code>delete</code>, <code>new</code>, <code>await</code>, and calls unless the callee resolves by declaration to <code>@pure</code>, a listed built-in, or <code>old</code>/<code>forall</code>/<code>exists</code>. Also runs on <code>@refinement</code> predicates the prover can parse.",
           inputs: "Each condition's AST; the checker to resolve callees.",
           outputs: "Diagnostics; only pure conditions go on.",
           decisions: "D2 (decided): errors; unannotated getters warn.",
@@ -314,9 +314,9 @@
           inputs: "Parameter type annotations.",
           outputs: "Facts at function entry.",
           decisions:
-            "D5 (decided): casts to refined types and <code>any</code> flowing into them are errors; use <code>.refine</code> or <code>unsafeRefine</code>.",
+            "D5 (decided): casts to refined types, <code>any</code> flowing into them and an unrelated <code>widen</code> are errors; use <code>.refine</code> or <code>unsafeRefine</code>.",
           checks:
-            "Holds only if values came from checked constructors; casts and JavaScript callers break it.",
+            "Holds only if values came from checked constructors. Facts about mutable refined arrays also carry <code>object-state</code>. Remaining holes are listed in the PEP.",
         },
         {
           id: "body",
@@ -327,15 +327,15 @@
           fill: "--w3",
           title: "Body facts",
           tag: "Wave 3",
-          wave: "Wave 3 (M)",
+          wave: "Wave 3 (L)",
           today:
             "None. An <code>if</code> guard, an early return or a check that already ran is not a fact.",
-          prop: "Facts from branches, early exits, ternaries, emitted or proven <code>requires</code>, <code>const</code> literals and <code>assert:</code> blocks. Postconditions proved at every <code>return</code> with <code>result === e</code>.",
+          prop: "Facts from branches, early exits, ternaries, emitted or proven <code>requires</code>, <code>const</code> literals and <code>assert:</code> blocks. Postconditions proved at every exit, with the returned expression substituted for <code>result</code>.",
           inputs: "The function body, walked top-down once.",
           outputs: "A fact set per program point, tagged <code>body</code>.",
           decisions: "D1 (label name).",
           checks:
-            "Stability: <code>let</code> facts end at assignment; property paths end at any call, <code>await</code>, <code>yield</code> or property write; no flow into nested functions.",
+            "Facts name symbols. <code>let</code> facts end at assignment; property facts end at any effect, and everything not on a short list is an effect. Loops, <code>switch</code> and <code>try</code> keep only what nothing inside them can end.",
         },
         {
           id: "callee",
@@ -350,11 +350,11 @@
           today: "None. A caller cannot use what a called function promises.",
           prop: "At <code>const y = f(a, b)</code> with stable arguments, <code>f</code>'s summary (ensures about <code>result</code> and stable primitive parameters) is a fact about <code>y</code>. Functions and static methods only.",
           inputs:
-            "The callee's declaration, resolved through the checker; its summary cached per program by declaration; or <code>@ensures</code> tags in a <code>.d.ts</code>.",
+            "The callee's declaration, resolved from its name (not from its type) through the checker; its summary cached per program by declaration; or <code>@contractEnsures</code> tags in a <code>.d.ts</code>.",
           outputs: "Facts tagged <code>callee-ensures</code>.",
           decisions: "D3 (decided): a stripped callee check gives no fact.",
           checks:
-            "Only when the callee's check is emitted or proven in its build (<code>@ensuresStatus</code>).",
+            "Only when the callee's check is emitted or proven in its build (<code>@contractStatus</code>).",
         },
         {
           id: "quant",
@@ -372,7 +372,8 @@
             "Conditions using <code>forall</code> / <code>exists</code>; element-type refinements.",
           outputs: "Element facts; quantifier goals.",
           decisions: "D6: wave order.",
-          checks: "Ends where a fact about <code>xs</code> ends (Wave 3 rules).",
+          checks:
+            "Ends where a property fact about <code>xs</code> ends (Wave 3 rules), and carries <code>object-state</code>.",
         },
         {
           id: "prover",
@@ -402,9 +403,9 @@
           fill: "--w2",
           title: "Check removed",
           tag: "assumptions recorded (Wave 2)",
-          wave: "Wave 2 (S)",
+          wave: "Wave 2 (L)",
           today: "The check disappears with no record of what the proof trusted.",
-          prop: "Each removal records its fact sources: <code>refined-parameter</code>, <code>body</code>, <code>callee-ensures</code>, <code>custom-rule:…</code>, <code>plugin:…</code>.",
+          prop: "Each removal records its fact sources: <code>refined-parameter</code>, <code>object-state</code>, <code>body</code>, <code>callee-ensures</code>, <code>custom-rule:…</code>, <code>plugin:…</code>.",
           inputs: "Proof certificate.",
           outputs: "Report rows; nothing in the emitted JavaScript.",
           decisions: "D4 and D5 (decided).",
@@ -453,12 +454,12 @@
           w: 240,
           h: 54,
           fill: "--w4",
-          title: ".d.ts with @ensures",
+          title: ".d.ts with contract tags",
           tag: "downstream packages",
           wave: "Wave 4 (M)",
           today:
             "The <code>ensures</code> block lives in the body, so the <code>.d.ts</code> loses it.",
-          prop: "<code>@ensures &lt;predicate&gt;</code> and <code>@ensuresStatus checked|proven|stripped</code> merged into the declaration's JSDoc.",
+          prop: "<code>@contractEnsures &lt;predicate&gt;</code>, <code>@contractStatus checked|proven|stripped</code> and, from Wave 6, <code>@contractRequires</code> merged into the declaration's JSDoc.",
           inputs: "The callee summary and the build's <code>mode</code>.",
           outputs: "Facts for consumers in other packages.",
           decisions:
@@ -475,9 +476,9 @@
           fill: "--w2",
           title: "Contracts report",
           tag: "CI and reviewers",
-          wave: "Wave 2 (S)",
+          wave: "Wave 2 (L)",
           today: "None.",
-          prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus casts to refined types. Guide section "What a removed check trusts".',
+          prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus <code>unsafeRefine</code> sites and <code>refinement()</code> definitions. Guide section "What a removed check trusts".',
           inputs: "Recorded assumptions.",
           outputs: "A list a reviewer or CI job can read.",
           decisions: "D4 and D5 (decided).",
@@ -491,18 +492,19 @@
           h: 54,
           fill: "--w6",
           title: "Call-site requires",
-          tag: "Wave 6: error when violated",
+          tag: "errors; counts in the report",
           wave: "Wave 6 (S)",
           today:
             "A <code>requires</code> runs only inside the callee. <code>clamp(x, 100, 0)</code> compiles and throws at run time.",
           prop: "Each call substitutes its arguments into the callee's <code>requires</code> summary. If the caller's facts prove the condition false, the call is a compile error. Proven or unknown: nothing changes, and the callee's check still runs.",
           inputs:
-            "The callee's <code>requires</code> summary (same restrictions as Wave 4; <code>@requires</code> in <code>.d.ts</code>); the caller's facts (literals, <code>const</code>, refined types, Wave 3 body facts).",
+            "The callee's <code>requires</code> summary (same restrictions as Wave 4; <code>@contractRequires</code> in <code>.d.ts</code>); the caller's facts (literals, <code>const</code>, refined types, Wave 3 body facts).",
           outputs:
             "Compile errors; call-site counts in the report; an optional warning for unproven calls.",
           decisions:
             "None open. Skipping the callee's check at proven call sites is a follow-up PEP.",
-          checks: "Only adds errors, never removes a check. An error names the facts it used.",
+          checks:
+            "Only adds errors, never removes a check. An error names the facts it used; contradictory facts report nothing.",
         },
       ];
       const E = [
@@ -514,6 +516,8 @@
         ["param", "prover"],
         ["body", "prover"],
         ["callee", "prover"],
+        ["param", "callsite"],
+        ["body", "callsite"],
         ["callee", "callsite"],
         ["quant", "prover"],
         ["prover", "removed", "proven"],
