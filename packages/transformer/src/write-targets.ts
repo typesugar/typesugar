@@ -1,5 +1,6 @@
 /**
- * Write targets for TypeScript's own JavaScript emit (PEP-060 item 3 W2).
+ * Write targets, and other places whose syntax TypeScript's own JavaScript emit
+ * looks at (PEP-060 item 3 W2).
  *
  * `q.value++` is `q++` with a node around `q` that says what was erased
  * (core's erased-expression.ts), and a user can write `(q as any)++`.
@@ -8,6 +9,11 @@
  * `exports.q = …` for `export { q }`, and below ES2022 `this.#q` becomes
  * `__classPrivateFieldGet(…)++`, which doesn't parse. So every target loses
  * the assertions and erasures around it, which mean nothing at run time.
+ *
+ * Below the target that has the syntax, it also looks for an optional chain
+ * under `delete` and in a call's parentheses (`(q?.b.m)?.()`), and for a
+ * literal in a class member's computed name. Those lose the erasures around
+ * them, and keep their parentheses.
  */
 
 import * as ts from "typescript";
@@ -38,6 +44,18 @@ export function bareWriteTargets(): ts.TransformerFactory<ts.SourceFile> {
           n,
           bare(n.operand) as ts.LeftHandSideExpression
         );
+      }
+      if (ts.isDeleteExpression(n)) {
+        return factory.updateDeleteExpression(n, unerased(n.expression) as ts.UnaryExpression);
+      }
+      if (ts.isComputedPropertyName(n)) {
+        return factory.updateComputedPropertyName(n, unerased(n.expression));
+      }
+      if (ts.isCallExpression(n)) {
+        const callee = unerased(n.expression) as ts.LeftHandSideExpression;
+        return ts.isCallChain(n)
+          ? factory.updateCallChain(n, callee, n.questionDotToken, n.typeArguments, n.arguments)
+          : factory.updateCallExpression(n, callee, n.typeArguments, n.arguments);
       }
       // `for await` is made into an assignment below ES2018, `for…of` below ES2015.
       if (ts.isForOfStatement(n) && ts.isExpression(n.initializer)) {
@@ -73,6 +91,13 @@ export function bareWriteTargets(): ts.TransformerFactory<ts.SourceFile> {
         );
       }
       return inner;
+    };
+    /** `e` without the erasures around it; its parentheses stay. */
+    const unerased = (e: ts.Expression): ts.Expression => {
+      if (ts.isPartiallyEmittedExpression(e)) return unerased(e.expression);
+      return ts.isParenthesizedExpression(e)
+        ? factory.updateParenthesizedExpression(e, unerased(e.expression))
+        : e;
     };
     return visit(sourceFile) as ts.SourceFile;
   };
@@ -130,7 +155,20 @@ function isAsserted(e: ts.Expression): boolean {
   );
 }
 
-/** The writes with an assertion around their target, and every node around those. */
+/** Is `e`, where TypeScript looks at the syntax, inside an erasure? */
+function isHidden(e: ts.Expression): boolean {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return ts.isPartiallyEmittedExpression(e);
+}
+
+function syntaxOf(n: ts.Node): ts.Expression | undefined {
+  if (ts.isDeleteExpression(n) || ts.isComputedPropertyName(n)) return n.expression;
+  // `(q?.b.m)?.()` and `(q?.b.m)()` call it with `q?.b` as `this`.
+  if (ts.isCallExpression(n) && ts.isParenthesizedExpression(n.expression)) return n.expression;
+  return undefined;
+}
+
+/** The writes with an assertion around their target, the other places, and every node around those. */
 function pathsToAssertedTargets(sourceFile: ts.SourceFile): Set<ts.Node> {
   const path = new Set<ts.Node>();
   // Iterative, with the nodes around the current one: a generated tree has no
@@ -146,7 +184,8 @@ function pathsToAssertedTargets(sourceFile: ts.SourceFile): Set<ts.Node> {
     around.push(n);
     stack.push("leave");
     const target = writeTargetOf(n);
-    if (target && isAsserted(target)) {
+    const syntax = syntaxOf(n);
+    if ((target && isAsserted(target)) || (syntax && isHidden(syntax))) {
       for (let i = around.length - 1; i >= 0 && !path.has(around[i]); i--) path.add(around[i]);
     }
     ts.forEachChild(n, (c) => void stack.push(c));

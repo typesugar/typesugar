@@ -140,6 +140,21 @@ export function bad(h: typeof holder, b?: Box<{ k: number }>) {
 }
 export let nested = Box(Box(1));
 nested.value.value = 3;`,
+  "writes after a guard": `${BOX}interface St { n: { b: Box<number | null> } }
+export function guarded(st: St, o: { b: Box<number | null> }, xs: Box<number | null>[]) {
+  if (o.b.value !== null) o.b.value += 1;
+  if (o.b.value) o.b.value++;
+  if (st.n.b.value !== null) st.n.b.value = st.n.b.value + 1;
+  if (xs[0].value !== null) xs[0].value -= 1;
+  o.b.value = null;
+  return [TS18047]o.b.value + 1;
+}
+interface Link { next: Link | null }
+export function walk(st: { cur: Box<Link | null> }) {
+  let n = 0;
+  while (st.cur.value) { n++; st.cur.value = st.cur.value.next; }
+  return n;
+}`,
   "writes it doesn't": `import { shared } from "./shared.js";
 ${BOX}interface R { readonly b: Box<number>; m: Box<number> }
 const c = Box(1);
@@ -172,20 +187,29 @@ export const [TS2322]t: string = Box(1).value;`,
   const e = b[[TS9228]"value"];
   return [value, e, b.value + b.value];
 }`,
+  "nothing expanded": `import { holder } from "./box.js";
+export const { [TS9228]value } = holder.b;`,
+  "nothing expanded nor imported from typesugar": `import { holder } from "./box.js";
+export const { [TS9228]value } = holder.b;`,
 };
+
+/** The cases without `import "typesugar"`. */
+const PLAIN = new Set(["nothing expanded nor imported from typesugar"]);
 
 const fileOf = (name: string) => `${name.replace(/\W+/g, "-")}.ts`;
 const expected = new Set<string>();
 const sources: Record<string, string> = { ...HELPERS };
 for (const [name, marked] of Object.entries(CASES)) {
-  const lines = `import "typesugar";\n${marked}\n`.split("\n").map((line, i) => {
-    for (;;) {
-      const marker = /\[(TS\d+)\]/.exec(line);
-      if (!marker) return line;
-      expected.add(`${fileOf(name)}(${i + 1},${marker.index + 1}) ${marker[1]}`);
-      line = line.replace(marker[0], "");
-    }
-  });
+  const lines = `${PLAIN.has(name) ? "" : 'import "typesugar";'}\n${marked}\n`
+    .split("\n")
+    .map((line, i) => {
+      for (;;) {
+        const marker = /\[(TS\d+)\]/.exec(line);
+        if (!marker) return line;
+        expected.add(`${fileOf(name)}(${i + 1},${marker.index + 1}) ${marker[1]}`);
+        line = line.replace(marker[0], "");
+      }
+    });
   sources[fileOf(name)] = lines.join("\n");
 }
 const sorted = (errors: Iterable<string>) => [...new Set(errors)].sort();

@@ -2692,7 +2692,9 @@ export function transformCode(
   );
   const result = pipeline.transform(fileName);
 
-  if (options?.strictOutput && result.changed) {
+  // Unchanged code is checked too: a member an erasure missed (TS9228) can be
+  // the only one in the file.
+  if (options?.strictOutput) {
     const outputDiags = typecheckOutput(
       result,
       code,

@@ -1765,8 +1765,14 @@ export function isValueReferencePosition(node: ts.Identifier): boolean {
   return true;
 }
 
-function buildConstantExpression(factory: ts.NodeFactory, value: string): ts.Expression {
+/** The literal a constant erases to (`ConstructorRewrite.value`); undefined for anything else. */
+function buildConstantExpression(
+  factory: ts.NodeFactory,
+  value: string | undefined
+): ts.Expression | undefined {
   switch (value) {
+    case undefined:
+      return undefined;
     case "null":
       return factory.createNull();
     case "undefined":
@@ -1775,17 +1781,14 @@ function buildConstantExpression(factory: ts.NodeFactory, value: string): ts.Exp
       return factory.createTrue();
     case "false":
       return factory.createFalse();
-    default: {
-      const num = Number(value);
-      if (!isNaN(num)) {
-        return factory.createNumericLiteral(num);
-      }
-      if (value.startsWith('"') || value.startsWith("'")) {
-        return factory.createStringLiteral(value.slice(1, -1));
-      }
-      return factory.createIdentifier(value);
-    }
   }
+  if (value.startsWith('"')) return factory.createStringLiteral(JSON.parse(value) as string);
+  const magnitude = value.startsWith("-") ? value.slice(1) : value;
+  if (magnitude === "" || !Number.isFinite(Number(magnitude))) return undefined;
+  const number = factory.createNumericLiteral(magnitude);
+  return value === magnitude
+    ? number
+    : factory.createPrefixUnaryExpression(ts.SyntaxKind.MinusToken, number);
 }
 
 /** Check if a path is absolute (Unix `/...` or Windows `C:/...` / `C:\...`). Browser-safe. */
@@ -2231,10 +2234,11 @@ export function keptConstructorsOf(
   }
   const f = ctx.factory;
   const module = companionModuleSpecifier(ctx, entry);
-  const nameOf = (name: string): { as: string; imports: KeptImport[] } =>
-    module
-      ? { as: `__${name}_checked`, imports: [{ name, as: `__${name}_checked`, module }] }
-      : { as: name, imports: [] };
+  const nameOf = (name: string): { as: string; imports: KeptImport[] } => {
+    if (!module) return { as: name, imports: [] };
+    const as = checkedAlias(ctx.sourceFile, name, module);
+    return { as, imports: [{ name, as, module }] };
+  };
   const all = [...entry.constructors];
   const identity = all.find(([, c]) => c.kind === "identity")?.[0];
   return {
@@ -2250,8 +2254,7 @@ export function keptConstructorsOf(
     constant: (value) => {
       const found = all.find(
         ([, c]) =>
-          c.kind === "constant" &&
-          isSameConstant(buildConstantExpression(f, c.value ?? "undefined"), value)
+          c.kind === "constant" && isSameConstant(buildConstantExpression(f, c.value), value)
       );
       if (!found) return value;
       const { as, imports } = nameOf(found[0]);
@@ -2260,7 +2263,28 @@ export function keptConstructorsOf(
   };
 }
 
-function isSameConstant(a: ts.Expression, b: ts.Expression): boolean {
+/** Per file: the name each export is imported under in the checked text only. */
+const checkedAliases = new WeakMap<ts.SourceFile, Map<string, string>>();
+
+/** `__Some_checked`, or the next one that is neither in the file nor another module's `Some`. */
+function checkedAlias(file: ts.SourceFile, name: string, module: string): string {
+  let aliases = checkedAliases.get(file);
+  if (!aliases) checkedAliases.set(file, (aliases = new Map()));
+  const key = JSON.stringify([module, name]);
+  let alias = aliases.get(key);
+  if (alias === undefined) {
+    const taken = new Set(aliases.values());
+    alias = `__${name}_checked`;
+    for (let i = 2; taken.has(alias) || file.text.includes(alias); i++) {
+      alias = `__${name}_checked${i}`;
+    }
+    aliases.set(key, alias);
+  }
+  return alias;
+}
+
+function isSameConstant(a: ts.Expression | undefined, b: ts.Expression): boolean {
+  if (!a) return false;
   const text = (e: ts.Expression): string | undefined =>
     ts.isIdentifier(e) || ts.isLiteralExpression(e) ? e.text : undefined;
   return a.kind === b.kind && text(a) === text(b);
@@ -2313,10 +2337,13 @@ export function tryEraseOpaqueConstructorCall(
     }
 
     if (ctor.kind === "constant") {
+      // The arguments may do something: the call stays, to fail as written.
+      const value =
+        node.arguments.length === 0 ? buildConstantExpression(ctx.factory, ctor.value) : undefined;
+      if (!value) return undefined;
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }
-      const value = buildConstantExpression(ctx.factory, ctor.value ?? "undefined");
       return preserveSourceMap(eraseTo(ctx.factory, value, keptCall(ctx, visit, node)), node);
     }
 
@@ -2375,11 +2402,13 @@ export function tryEraseOpaqueConstantRef(
     return undefined;
   }
 
+  const erased = buildConstantExpression(ctx.factory, ctor.value);
+  if (!erased) return undefined;
+
   if (verbose) {
     console.log(`[typesugar] Constant constructor ref erasure: ${name} → ${ctor.value}`);
   }
 
-  const erased = buildConstantExpression(ctx.factory, ctor.value ?? "undefined");
   return preserveSourceMap(
     eraseTo(ctx.factory, erased, () => node),
     node

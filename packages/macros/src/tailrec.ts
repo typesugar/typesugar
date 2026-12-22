@@ -67,7 +67,7 @@
  */
 
 import * as ts from "typescript";
-import { cloneNodeDeep, defineAttributeMacro, globalRegistry, TS9220 } from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry, TS9220 } from "@typesugar/core";
 import { MacroContext, AttributeTarget } from "@typesugar/core";
 
 /** Report a user-facing `@tailrec` failure as TS9220 ("@tailrec: {reason}"). */
@@ -712,7 +712,9 @@ function transformTailRecursion(
       ? factory.createConditionalExpression(
           factory.createStrictEquality(carried, factory.createVoidZero()),
           factory.createToken(ts.SyntaxKind.QuestionToken),
-          cloneNodeDeep(slot.initializer),
+          // The source's own node, not a copy: what is still to be expanded in
+          // it (`Box(0).value`) is found by asking the checker.
+          slot.initializer,
           factory.createToken(ts.SyntaxKind.ColonToken),
           factory.createIdentifier(slot.carried.text)
         )

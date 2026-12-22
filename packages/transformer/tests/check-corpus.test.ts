@@ -597,6 +597,56 @@ export const o: Option<number> = half(4);
     expect(r.generated.map((d) => `TS${d.code}@${d.line}:${d.column}`)).toEqual(["TS2339@9:34"]);
   });
 
+  // The checked text's copies import `Some` and `None` under names of their
+  // own: none the file has, and one for each module that exports a `Some`.
+  it("two copies, for types of two modules that both export Some", () => {
+    const twoDir = makeProject(
+      {
+        "src/main.ts": `import { type Option } from "@typesugar/fp";
+import { type Maybe } from "maybe";
+import { type Result, err, ok } from "class-result";
+
+const __Some_checked = 1, __None_checked = 2;
+const half = (n: number): Result<number, string> => (n % 2 ? err("odd") : ok(n / 2));
+const name = (n: number): Result<string, string> => (n % 2 ? err("odd") : ok("even"));
+export const o: Option<number> = half(4);
+export const m: Maybe<string> = name(4);
+export const wrong: Maybe<number> = name(4);
+export const sum = __Some_checked + __None_checked;
+`,
+        "package.json": fs.readFileSync(path.join(dir, "package.json"), "utf-8"),
+        ".typesugarrc.json": fs.readFileSync(path.join(dir, ".typesugarrc.json"), "utf-8"),
+      },
+      {
+        "class-result": {
+          ...readModule(dir, "class-result"),
+          "macros.cjs": `${MACROS_CJS}
+require("@typesugar/macros").registerResultAlgebra({
+  name: "Maybe",
+  targetTypes: [{ module: "maybe", name: "Maybe" }],
+  rewriteOk: (ctx, value) => value,
+  rewriteErr: (ctx) => ctx.factory.createIdentifier("undefined"),
+  preservesError: false,
+});
+`,
+        },
+        maybe: {
+          "package.json": JSON.stringify({ name: "maybe", type: "module", types: "index.d.ts" }),
+          "index.d.ts": `/** @opaque A | undefined */
+export interface Maybe<A> { readonly value: A | undefined }
+export declare function Some<A>(a: A): Maybe<A>;
+export declare const None: Maybe<never>;
+`,
+        },
+      }
+    );
+    const expanded = cli(twoDir, "expand", "src/main.ts").output;
+    expect(expanded).toMatch(/\(n % 2 \? null : n \/ 2\)/);
+    expect(expanded).toMatch(/\(n % 2 \? undefined : "even"\)/);
+    const r = cli(twoDir, "check", "--check=expanded");
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS2322@10:14"]);
+  });
+
   it("today's check reports the TS2322 that F21 describes (the reason the case above fails)", () => {
     const r = cli(dir, "check");
     expect(r.expandedFiles).toContain("src/main.ts");

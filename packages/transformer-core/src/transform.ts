@@ -330,7 +330,9 @@ export function transformCode(
       expansions,
     };
 
-    if (options.strictOutput && changed) {
+    // Unchanged code too: a member an erasure missed (TS9228) can be the only
+    // one in the file.
+    if (options.strictOutput) {
       const outputDiags = typecheckOutputCode(
         coreResult.checked ?? { code: transformedCode },
         fileName,
