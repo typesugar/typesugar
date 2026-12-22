@@ -610,8 +610,13 @@ match: switch (opt) {
     skip();
     break;
 }
-// switch (true) { case opt != null: { const v = opt as unknown as number; use(v); break; } case opt == null: skip(); break; }
+// switch (true) { case opt != null: { const v = opt as unknown as number; use(v); break; } default: skip(); break; }
 ```
+
+The cases cover `Option`, so the last one is written `default:`: TypeScript then sees the
+switch as exhaustive too, as it does for a discriminant switch. That happens only where
+TypeScript can narrow the value for the last case's reads: after a case like `Ok(Ok(v))`,
+whose test doesn't narrow, a last case that binds names keeps its test.
 
 fp's `Option` is `@opaque`: to the type checker it is an interface, which `opt != null`
 doesn't narrow, so `Some(v)` asserts `v` to the payload type that the instance's `extract`
@@ -748,7 +753,7 @@ export function Point(x: number, y: number): Point {
   return { x, y };
 }
 /**
- * @impl Destructure<typeof Point, Point, [number, number]>
+ * @impl import("@typesugar/std").Destructure<typeof Point, Point, [number, number]>
  * @destructure always -> x, y
  */
 export const destructurePoint = { extract: (v: Point): [number, number] => [v.x, v.y] };
@@ -757,7 +762,7 @@ export function Circle(r: number): { kind: "circle"; r: number } {
   return { kind: "circle", r };
 }
 /**
- * @impl Destructure<typeof Circle, Shape, number>
+ * @impl import("@typesugar/std").Destructure<typeof Circle, Shape, number>
  * @destructure kind = "circle" -> r
  */
 export const destructureCircle = { extract: (v: Shape): number | undefined => ... };
@@ -812,7 +817,14 @@ Write the instance by hand instead.
 
 ### Writing them by hand
 
+The `@impl` tag names `Destructure` as a type in scope where the instance is declared:
+import it (`import type` is enough), or write `import("@typesugar/std").Destructure`, as
+the derive does. A tag whose typeclass isn't in scope is reported, and the value is not
+an instance.
+
 ```typescript
+import type { Destructure } from "@typesugar/std";
+
 export interface Point {
   readonly x: number;
   readonly y: number;
@@ -860,6 +872,7 @@ The descriptor must agree with `extract`: the macro trusts it.
 For a type from another package, name the extractor yourself:
 
 ```typescript
+import type { Destructure } from "@typesugar/std";
 import type { Geometry, Point, Position } from "geojson";
 
 export function GeoPoint(coordinates: Position): Point {

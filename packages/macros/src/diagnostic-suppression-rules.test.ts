@@ -69,6 +69,7 @@ describe("ExtensionMethodCall diagnostic suppression rule — typeclass instance
 
   it("suppresses TS2339 for `.equals` on a @derive(Eq)-decorated class", () => {
     const code = [
+      `import type { Eq } from "typesugar";`,
       `@derive(Eq)`,
       `class Point { constructor(public x: number) {} }`,
       `declare const p1: Point, p2: Point;`,
@@ -325,6 +326,8 @@ describe("ExtensionMethodCall diagnostic suppression rule — typeclass method s
     globalResolutionScope.activateMethodSyntax(fileName, { name: "Eq" });
 
     const code = [
+      `/** @typeclass */`,
+      `interface Eq<A> { equals(a: A, b: A): boolean }`,
       `/** @impl Eq<number> */`,
       `const eqNum = { equals: (a: number, b: number) => a === b };`,
       `declare const n: number;`,

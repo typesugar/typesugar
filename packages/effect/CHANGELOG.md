@@ -1,5 +1,50 @@
 # @typesugar/effect
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [aec0c18]
+- Updated dependencies [1a0ade0]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/core@0.4.0
+  - @typesugar/std@0.4.0
+  - @typesugar/graph@0.2.1
+  - @typesugar/testing@0.2.1
+  - @typesugar/type-system@0.2.1
+
+## 0.3.0
+
+### Minor Changes
+
+- 7ecb469: `flatMapEffect` and `parCombineEffect` are typed as std's `FlatMap<_EffectTag>` and `ParCombine<_EffectTag>`, so their `@impl FlatMap<Effect>`/`@impl ParCombine<Effect>` tags name std's do-notation typeclasses in the published `.d.ts` as well as in source (PEP-060 item 13). Before, the bundler put this package's own HKT `FlatMap` next to them, `let:`/`par:` over Effect found no instance by identity, and it worked only through std's specifier-keyed fallback table. That internal HKT interface is renamed `MonadFlatMap`; `_EffectTag` is exported.
+- 12e2681: `@service` and `@layer` are found by declaration identity, not by name. `resolveLayer<R>()` and `layerMake<R>()` read what each `@layer` const provides and requires from its decorator, and match services through the type checker, so a renamed import names the same service, two unrelated `Database` interfaces in different modules are two services, and the output no longer depends on which file is transformed first. `resolveLayer` uses the `@layer` consts declared in the file or imported into it (by name, renamed, or as a member of a namespace import), by the name they are reachable under here; the `@service`/`@layer` decorators are recognised through the checker, so a project's own re-export or `export *` barrel of `@typesugar/effect` works. `@layer(Service)` with `Service` imported through `import type` builds the layer on the service's tag value (`ServiceTag`, imported from the service's module if needed), or reports an error when none is reachable. `@layer(Service)` now builds the layer on `Service.Tag` (the namespace `@service` generates) instead of `ServiceTag`, and on the service itself when it is a `Context.Tag` class or tag value.
+
+  **Breaking:** several layers in scope for one service that `resolveLayer<R>()` needs is now an EFFECT003 error listing them (previously a layer in the same file, then program file order, was picked silently); import only one, or wire them with `layerMake<R>(...)`. EFFECT003 is also reported for two `layerMake` arguments providing one service. Removes `serviceRegistry`, `registerService`, `getService`, `ServiceInfo`, `layerRegistry`, `registerLayer`, `getLayer`, `getLayersForService` and `extractServiceNames`. `getProgramLayers(program)` and `getLayerDeclaration(program, declaration)` (from `@typesugar/effect/macros`) derive a program's layers from their declarations.
+
+- e91b2d9: **Breaking:** every package now requires Node `>=22.12` (was `>=20`). Loading `typesugar.config.*` already needed `process.getBuiltinModule` (Node 20.16+), and CI only tests Node 22. Decided in PEP-060 D10.
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [4226c9b]
+- Updated dependencies [b722c99]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [56218cb]
+- Updated dependencies [fbd2c2e]
+- Updated dependencies [914eeb4]
+- Updated dependencies [7b0d998]
+- Updated dependencies [12e2681]
+- Updated dependencies [11bee67]
+  - @typesugar/core@0.3.0
+  - @typesugar/std@0.3.0
+  - @typesugar/testing@0.2.0
+  - @typesugar/graph@0.2.0
+  - @typesugar/type-system@0.2.0
+
 ## 0.2.0
 
 ### Minor Changes

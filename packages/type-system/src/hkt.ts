@@ -16,10 +16,10 @@
  *
  * 2. **Intermediate** (`Kind<F, A>`):
  *    Valid TypeScript, fast to type-check (just an intersection)
- *    This is what the preprocessor emits
+ *    This is what the HKT rewriter emits for `F<A>`
  *
  * 3. **Final** (`Option<A>`):
- *    Concrete type, after preprocessor resolution for known type functions
+ *    Concrete type, computed by `Apply<F, A>` (nothing rewrites `Kind` to it)
  *
  * ## How it works
  *

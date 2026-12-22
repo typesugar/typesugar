@@ -135,7 +135,9 @@ src/macros.ts   →  the `./macros` entry: regexMacro/htmlMacro/fmtMacro/rawMacr
 
 If your library has a lazy `pipe(data, ...steps)`, its `./macros` entry can declare the steps
 with `defineLazyPipe` from `@typesugar/fusion/macros`, and typesugar compiles each `pipe` call
-in your users' code (and your own) into one loop with your `pipe`'s semantics. See
+in your users' code (and your own) into one loop with your `pipe`'s semantics. Each step must
+also be callable data-first, `map(data, f)`, with the behaviour of `map(f)(data)` (remeda's
+`purry`): the compiled code uses that form where it runs a step on a whole array. See
 [Compiling a library's `pipe`](./fusion.md#compiling-a-librarys-pipe).
 
 For a library that publishes only `dist/` today, this `exports` and `files` shape passes
@@ -252,8 +254,12 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    or `derived<TC<T>>()`) in the module that declares the type is found by consumers
    who import that module, or an index that re-exports it: their `===`, `summon`,
    `= implicit()` and method syntax use it. A `@derive` companion is declared as a member
-   of the type's namespace with an `/** @impl Eq<Point> */` tag (`Point.Eq`), so the
-   declarations must come from typesugar (the table above), not plain `tsc`. Re-export
+   of the type's namespace with an `/** @impl import("@typesugar/std").Eq<Point> */` tag
+   (`Point.Eq`), so the declarations must come from typesugar (the table above), not
+   plain `tsc`. A hand-written `@impl` tag names its typeclass by declaration, and
+   declaration emit drops an import that only the tag uses: write
+   `@impl import("<module>").TC<T>` in a library, or use the typeclass elsewhere in the
+   file so its import stays. Re-export
    the type by name as a value (`export { Point } from "./point.js"`), not with
    `export type`: the companion is part of the value `Point`, and `export type` leaves it
    out of the JavaScript. `typesugar check` and `build` accept the value form under

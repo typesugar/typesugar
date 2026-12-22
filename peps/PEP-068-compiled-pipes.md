@@ -161,8 +161,15 @@ order, into `const`s (callbacks are called through their `const`, so the
 nodes stay as written), then walks the steps as `pipe` does. Where `pipe`
 tests `Array.isArray`, so does the emitted code: types can be wrong (remeda's
 own tests pass generators typed as arrays), so the checker is not trusted to
-remove a branch. A branch that calls a step data-last emits the library's own
-call (`map(f)(v)`), so its behaviour is the library's by construction. A run
+remove a branch. A branch that runs a step whole emits the library's own
+call in its data-first form (`map(v, f)`), so its behaviour is the library's
+by construction: every step is dual (remeda's `purry`), and `map(v, f)` runs
+the implementation `map(f)(v)` does. The data-first form is the one
+TypeScript can type with `v` outside the `pipe` call. Each callback's `const`
+is declared with the type its step gives it in the source, so the compiled
+code type-checks where the source does and still checks each callback against
+its step; a call whose step can't give one (its overloads failed) is left as
+written, so its error isn't hidden. A run
 `pipe` fuses becomes one labelled `for...of` loop with per-step index
 counters, items-so-far arrays only for callbacks that can read them, remeda's
 `take` counting, and `undefined` for an empty reducing run.

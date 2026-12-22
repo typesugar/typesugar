@@ -26,10 +26,10 @@ import * as ts from "typescript";
  *
  * A reference without a `symbol` matches by `(module, name)` when both sides
  * name a module, else by name. Only references made where the checker has no
- * declaration lack one: a syntax marker imported in a host that can't resolve
- * the module (the playground), the built-in seeds, derivation strategies
- * (until PEP-060 item 13 wave 3), and an instance whose typeclass the scanner
- * could not resolve.
+ * declaration lack one: a syntax marker or typeclass imported in a host that
+ * can't resolve the module (the playground), the built-in seeds, derivation
+ * strategies' `(module, name)` keys, and a name the checker resolves to no
+ * type (which keeps its spelling and no module).
  */
 export interface TypeclassRef {
   readonly name: string;
@@ -139,6 +139,59 @@ export function followTypeclassSymbol(
 }
 
 /**
+ * The typeclass an import names when the host can't resolve the module (the
+ * playground's in-memory host has no packages): `import type { Eq } from
+ * "@typesugar/std"` names `("@typesugar/std", "Eq")`, by the import, not by
+ * the spelling at the use. `start` is the symbol a name resolved to in scope;
+ * undefined unless it is a named import binding (`import { Eq }`, not a
+ * default or namespace import) whose module didn't resolve, from a package
+ * specifier (a relative one names no package). The module is the package name, without a
+ * subpath (`@typesugar/std/typeclasses` is `@typesugar/std`), as
+ * {@link typeclassModuleOf} names a declaration's module; an import from the
+ * `typesugar` umbrella names std's typeclass ({@link typeclassPackageOfSpecifier}).
+ */
+export function unresolvedImportRef(
+  checker: ts.TypeChecker,
+  start: ts.Symbol | undefined
+): TypeclassRef | undefined {
+  if (!start || !(start.flags & ts.SymbolFlags.Alias)) return undefined;
+  const target = checker.getAliasedSymbol(start);
+  // An alias whose module resolved has a real target; an unresolved one ends
+  // at the checker's `unknown` symbol, which declares nothing.
+  if (target.declarations?.length) return undefined;
+  const decl = start.declarations?.[0];
+  if (!decl || !ts.isImportSpecifier(decl)) return undefined;
+  const spec = decl.parent.parent.parent.moduleSpecifier;
+  if (!ts.isStringLiteral(spec)) return undefined;
+  const module = typeclassPackageOfSpecifier(spec.text);
+  return module ? { name: (decl.propertyName ?? decl.name).text, module } : undefined;
+}
+
+/**
+ * The package that declares a typeclass imported from `specifier` when the
+ * host can't resolve it: the specifier's package, except that the `typesugar`
+ * umbrella and `@typesugar/derive` declare no typeclasses of their own. Every
+ * typeclass they export is an alias of `@typesugar/std`'s (`type Eq<A> =
+ * import("@typesugar/std").Eq<A>` beside the derive markers), which a
+ * resolving host follows to std's declaration; this gives the same answer
+ * without the declaration. `@typesugar/fp` is not mapped: it declares
+ * typeclasses of its own beside the ones it re-exports from std, and without
+ * its declarations nothing says which a name is.
+ */
+export function typeclassPackageOfSpecifier(specifier: string): string | undefined {
+  const module = packageNameOfSpecifier(specifier);
+  return module === "typesugar" || module === "@typesugar/derive" ? "@typesugar/std" : module;
+}
+
+/**
+ * The package a bare module specifier names (`@typesugar/std` for
+ * `@typesugar/std/typeclasses`); undefined for a relative or absolute one.
+ */
+export function packageNameOfSpecifier(specifier: string): string | undefined {
+  return /^((?:@[^/.][^/]*\/)?[^/.@][^/]*)(?:\/.*)?$/.exec(specifier)?.[1];
+}
+
+/**
  * The name a typeclass is keyed by in messages and generated names, for the
  * typeclass {@link followTypeclassSymbol} resolved from `start`: its
  * declaration's own name, except when a `.d.ts` bundler renamed the
@@ -242,12 +295,68 @@ const readThroughProgramHost = new WeakSet<ts.SourceFile>();
  * SourceFiles (a rebuilt program's changed files) are read again.
  */
 export function registerProgramHost(program: ts.Program, host: PackageJsonHost): void {
+  programHosts.set(program, host);
   const dirs = new Map<string, string | null>();
   for (const sf of program.getSourceFiles()) {
     if (readThroughProgramHost.has(sf)) continue;
     sourceFilePackageNames.set(sf, readPackageName(sf, host, dirs) ?? null);
     readThroughProgramHost.add(sf);
   }
+}
+
+/**
+ * The host each registered program was created with. Keyed by the program, so
+ * the entry lives exactly as long as the program (which holds its host
+ * anyway); never by a SourceFile, which can outlive its program.
+ */
+const programHosts = new WeakMap<ts.Program, PackageJsonHost>();
+
+/** What resolving a module specifier may use beyond reading files. */
+type ResolvingHost = PackageJsonHost &
+  Partial<Pick<ts.CompilerHost, "resolveModuleNames" | "directoryExists" | "realpath">>;
+
+/**
+ * The file `specifier`, imported from `from`, resolves to in `program`,
+ * resolved the way the program resolves its own imports: through the host it
+ * was created with ({@link registerProgramHost}), including that host's own
+ * `resolveModuleNames` (a virtual or in-memory host resolves files the disk
+ * doesn't have), with the program's compiler options and `from`'s module
+ * format. A program that wasn't registered resolves through `ts.sys`, when
+ * there is one (not in a browser). Undefined when the specifier doesn't
+ * resolve, or resolves to a file outside the program.
+ */
+export function resolveModuleInProgram(
+  program: ts.Program,
+  specifier: string,
+  from: ts.SourceFile
+): ts.SourceFile | undefined {
+  const sys = ts.sys as ts.System | undefined;
+  const host: ResolvingHost | undefined =
+    programHosts.get(program) ?? (typeof sys?.fileExists === "function" ? sys : undefined);
+  if (!host) return undefined;
+  const options = program.getCompilerOptions();
+  let resolved: string | undefined;
+  if (typeof host.resolveModuleNames === "function") {
+    resolved = host.resolveModuleNames(
+      [specifier],
+      from.fileName,
+      undefined,
+      undefined,
+      options,
+      from
+    )[0]?.resolvedFileName;
+  } else {
+    resolved = ts.resolveModuleName(
+      specifier,
+      from.fileName,
+      options,
+      host,
+      undefined,
+      undefined,
+      from.impliedNodeFormat
+    ).resolvedModule?.resolvedFileName;
+  }
+  return resolved ? program.getSourceFile(resolved) : undefined;
 }
 
 /**

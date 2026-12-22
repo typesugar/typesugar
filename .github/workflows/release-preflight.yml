@@ -1,7 +1,7 @@
 name: Release Preflight
 
-# Validates the release CREDENTIALS without publishing anything (PEP-058
-# Wave 3). Run this before merging the "Version Packages" PR.
+# Validates what it can of the release credentials without publishing
+# anything (PEP-058 Wave 3). Run this before merging the "Version Packages" PR.
 #
 # The credentials are the one part of a release that no amount of local testing
 # can check: they only exist inside a workflow. A bad token surfaces at the very
@@ -22,46 +22,31 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
       # --- npm ---------------------------------------------------------------
-      - name: npm — token is present
+      # npm publishes through trusted publishing (OIDC): there is no npm token
+      # to check. Each package on npmjs.com trusts typesugar/typesugar's
+      # release.yml in the `release` environment, so the trust itself can only
+      # be exercised by release.yml. This job checks the two things a
+      # workflow can: an OIDC token can be minted, and npm is new enough.
+      - name: npm — OIDC token can be minted
         run: |
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::NPM_TOKEN secret is empty or missing."
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL}" ]; then
+            echo "::error::No OIDC token available: release.yml needs 'id-token: write'."
             exit 1
           fi
-          echo "NPM_TOKEN is set (${#NODE_AUTH_TOKEN} chars)."
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          echo "OIDC token request URL is available."
 
-      - name: npm — token authenticates
-        run: |
-          # NOT `echo "$(npm whoami)"` — that swallows the failure: whoami
-          # exits non-zero, prints nothing, and `echo` still returns 0, so a
-          # dead token reads as a pass. Run it bare so `set -e` sees the exit
-          # code. (This check had exactly that hole on its first run.)
-          set -e
-          WHO=$(npm whoami)
-          if [ -z "$WHO" ]; then
-            echo "::error::npm whoami returned nothing — NPM_TOKEN is not authenticating."
-            exit 1
-          fi
-          echo "Authenticated to npm as: $WHO"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: npm — token can actually publish
+      - name: npm — version supports trusted publishing (11.x, >= 11.5.1)
         run: |
           set -e
-          # `npm access get status <pkg>` succeeds UNAUTHENTICATED for a public
-          # package, so it proves nothing. `npm access list packages` requires a
-          # real authenticated identity and reports what this token may write.
-          echo "Packages this token can write:"
-          npm access list packages | head -40
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm install -g "npm@>=11.5.1 <12" >/dev/null
+          V=$(npm --version)
+          echo "npm $V"
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a===11&&(b>5||(b===5&&c>=1))?0:1)' "$V" \
+            || { echo "::error::npm $V is not 11.x >= 11.5.1 (npm 12 rejects pnpm's --git-checks)"; exit 1; }
 
       # --- VS Code Marketplace ----------------------------------------------
       # NOTE: `release.yml` reads `secrets.VSCE_PAT`. A typo'd duplicate

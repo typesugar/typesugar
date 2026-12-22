@@ -76,3 +76,4 @@ docs/.vitepress/dist/
 packages/vscode/.vscode-test/
 .vitepress/cache
 .vercel
+.measure-check-models.*.json

@@ -441,10 +441,10 @@ export function* g(x: number) {
     const r = run(`type O = { _tag: "Some"; value: number } | { _tag: "None" };
 declare function Some(value: number): O;
 declare const None: O;
-/** @impl Destructure<typeof Some, O, number>
+/** @impl import("@typesugar/std").Destructure<typeof Some, O, number>
  * @destructure _tag = "Some" -> value */
 const destructureSome = { extract: (o: O) => (o._tag === "Some" ? o.value : undefined) };
-/** @impl Destructure<typeof None, O, []>
+/** @impl import("@typesugar/std").Destructure<typeof None, O, []>
  * @destructure _tag = "None" */
 const destructureNone = { extract: (o: O) => (o._tag === "None" ? [] : undefined) };
 export const f = (o: O | null) => match(o).case(Some(v)).then(v).case(None).then(0).else(-1);`);
@@ -578,10 +578,10 @@ export const g = (c: Circle | null) => match(c).case({ kind: "circle", radius })
 class Ok<T, E> { constructor(readonly value: T) {} }
 class Err<T, E> { constructor(readonly error: E) {} }
 type Result<T, E> = Ok<T, E> | Err<T, E>;
-/** @impl Destructure<typeof Ok, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Ok, Result<unknown, unknown>, unknown>
  *  @destructure has value -> value */
 const destructureOk = { extract: <T, E>(r: Result<T, E>): T | undefined => ("value" in r ? r.value : undefined) };
-/** @impl Destructure<typeof Err, Result<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Err, Result<unknown, unknown>, unknown>
  *  @destructure has error -> error */
 const destructureErr = { extract: <T, E>(r: Result<T, E>): E | undefined => ("error" in r ? r.error : undefined) };
 type RR = Result<Result<number, string>, string>;
@@ -639,10 +639,10 @@ export const g = (r: RR) =>
 type R<T, E> = { ok: true; value: T } | { ok: false; error: E };
 declare function Ok<T>(v: T): R<T, never>;
 declare function Err<E>(e: E): R<never, E>;
-/** @impl Destructure<typeof Ok, R<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Ok, R<unknown, unknown>, unknown>
  *  @destructure ok = true -> value */
 const dOk = { extract: (v: R<unknown, unknown>): unknown => v };
-/** @impl Destructure<typeof Err, R<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Err, R<unknown, unknown>, unknown>
  *  @destructure ok = false -> error */
 const dErr = { extract: (v: R<unknown, unknown>): unknown => v };
 export const f = (r: R<R<number, string>, boolean>) =>
@@ -1011,10 +1011,10 @@ export const f = (r: Result<Result<number, string> | null, string>) =>
 type R<T, E> = { ok: true; value: T } | { ok: false; error: E };
 declare function Ok<T>(v: T): R<T, never>;
 declare function Err<E>(e: E): R<never, E>;
-/** @impl Destructure<typeof Ok, R<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Ok, R<unknown, unknown>, unknown>
  *  @destructure ok = true -> value */
 const dOk = { extract: (v: R<unknown, unknown>): unknown => v };
-/** @impl Destructure<typeof Err, R<unknown, unknown>, unknown>
+/** @impl import("@typesugar/std").Destructure<typeof Err, R<unknown, unknown>, unknown>
  *  @destructure ok = false -> error */
 const dErr = { extract: (v: R<unknown, unknown>): unknown => v };
 export const f = (r: R<R<R<number, string>, string>, string>) =>

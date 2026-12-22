@@ -32,16 +32,18 @@ typesugar build [options]
 - `-v, --verbose` — Enable verbose logging
 - `--cache [dir]` — Enable disk cache for faster rebuilds (default: `.typesugar-cache/transforms`)
 - `--no-cache` — Disable disk cache
-- `--strict` — Also type-check all of the expanded output: the code the build emits, as a
-  program of its own. An error is reported at the line you wrote when the expansion
-  came from it; one in code a macro generated is reported at the nearest code of yours
-  around it (an `@impl` instance's missing member, at the instance), and only when a
-  macro generated the whole statement at its position in the expanded code
-  (`typesugar expand <file>` shows it); one the source already reports is not
-  repeated. Experimental, off by default. Without it, `build` type-checks the expansion
-  only of the constructs whose bound names the source can't check and of `@impl`
-  instances (see `check` below).
-- `--strict=incremental` — Like `--strict`, but only re-checks changed files
+- `--check=expanded` — Type-check the expanded program (the code the build emits) instead
+  of the source as written, and report each error where you wrote it. An error in code a
+  macro generated is reported at the macro call, with the expanded code it is in; an error
+  a macro's own error caused is not repeated. No diagnostic suppression rule is involved.
+  Opt-in; it becomes the default in a later release. Without it (`--check=source`, the
+  default), `build` type-checks the source with typesugar's suppression rules and the
+  expansion only of the constructs whose bound names the source can't check and of
+  `@impl` instances (see `check` below). See [The expanded check](#the-expanded-check).
+- `--strict`, `--strict=incremental` — Aliases of `--check=expanded`.
+- `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`,
+  at its path relative to the tsconfig, so plain `tsc` or a reviewer can read what was
+  checked.
 - `--show-suppressed-diagnostics` — Also print the diagnostics typesugar's
   suppression rules filtered out (audit mode)
 - `--emitDeclarationOnly` — Write only `.d.ts` files. Use it after a bundler (tsup,
@@ -74,8 +76,8 @@ typesugar build --verbose
 # Build with disk cache (faster incremental builds)
 typesugar build --cache
 
-# Build with strict mode (typecheck expanded output)
-typesugar build --strict
+# Type-check the expanded program, and keep the expansion for review
+typesugar build --check=expanded --emit-expanded expanded
 
 # Only the .d.ts files, into types/
 typesugar build --emitDeclarationOnly --declarationDir types
@@ -93,6 +95,7 @@ typesugar watch [options]
 
 - `-p, --project <path>` — Path to tsconfig.json
 - `-v, --verbose` — Enable verbose logging
+- `--check=expanded` — Check the expanded program on every rebuild (see `build`)
 - `--show-suppressed-diagnostics` — Show suppressed diagnostics (audit mode)
 
 **Examples:**
@@ -109,8 +112,8 @@ Each rebuild reports what `check` would, at the positions as written, and ends w
 `Found N errors. Watching for file changes.`, where N counts the errors it printed: macro errors
 included, diagnostics the suppression rules hid left out. That includes the type check of the
 expansion of the constructs whose bound names the source can't check (see `check` below), so
-`user.nme` in a comprehension is reported on every rebuild, as `check` reports it. `--strict` has
-no effect in watch.
+`user.nme` in a comprehension is reported on every rebuild, as `check` reports it. With
+`--check=expanded`, each rebuild reports what `check --check=expanded` would.
 
 ### check
 
@@ -125,9 +128,10 @@ typesugar check [options]
 
 - `-p, --project <path>` — Path to tsconfig.json
 - `-v, --verbose` — Enable verbose logging
-- `--strict` / `--strict=incremental` — Also type-check all of the expanded output (see
-  `build`). Experimental and off by default; an addition to plain `check`, not a
-  substitute for it.
+- `--check=expanded` — Type-check the expanded program instead of the source as written
+  (see `build` and [The expanded check](#the-expanded-check)); `--strict` and
+  `--strict=incremental` are aliases.
+- `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`.
 - `--show-suppressed-diagnostics` — Show suppressed diagnostics (audit mode)
 
 > **`check` vs `build`:** `check` type-checks and emits nothing; `build` emits to
@@ -156,9 +160,33 @@ typesugar check
 # Type-check with custom config
 typesugar check -p tsconfig.check.json
 
-# Also type-check the expanded output (experimental)
-typesugar check --strict
+# Type-check the expanded program instead of the source
+typesugar check --check=expanded
 ```
+
+#### The expanded check
+
+`--check=expanded` type-checks the program the macros produce, the one `build` emits, and
+reports its errors at the positions you wrote. The default check types the source as
+written and hides the errors valid typesugar code produces there with suppression rules;
+the expanded check needs no rules, so what it reports is what the emitted code gets wrong.
+
+- **Errors in your code** are reported at your token, through the expansion's source map
+  and the rewrites before it (HKT `F<A>`, comprehensions).
+- **Errors only in generated code** are reported at the macro call, with a related note
+  quoting the expanded code. A specialised copy of a function counts as generated: an error
+  in it is reported at the call it was made for. These are bugs in the macro; report them.
+- **An error a macro's own error caused** inside the same call is not repeated.
+- **`// @ts-expect-error` and `// @ts-ignore`** apply to the lines you wrote them above,
+  even where the expansion moved the code. An unused `@ts-expect-error` is reported there.
+- **Unused bindings**: a binding your code uses as written is not reported unused because
+  the expansion stopped using it. An import a JSDoc `@derive` tag activates counts as used.
+- **Code a macro discarded** (an argument it read at compile time, a decorator on an
+  interface) is checked as written.
+
+`--verbose` lists every error of the expanded program that was not reported, with the
+reason. `@opaque` types are checked as their underlying type for now, so a use of an
+opaque type's hidden methods is not yet an error.
 
 ### expand
 

@@ -1,5 +1,29 @@
 # @typesugar/collections
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [1a0ade0]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/std@0.4.0
+
+## 0.2.0
+
+### Minor Changes
+
+- e91b2d9: **Breaking:** every package now requires Node `>=22.12` (was `>=20`). Loading `typesugar.config.*` already needed `process.getBuiltinModule` (Node 20.16+), and CI only tests Node 22. Decided in PEP-060 D10.
+
+### Patch Changes
+
+- Updated dependencies [fd99d44]
+- Updated dependencies [4226c9b]
+- Updated dependencies [b722c99]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [11bee67]
+  - @typesugar/std@0.3.0
+
 ## 0.1.2
 
 ### Patch Changes

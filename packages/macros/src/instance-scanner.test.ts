@@ -83,6 +83,7 @@ function createTestModule(source: string, fileName = "test-module.ts"): TestModu
 describe("InstanceScanner", () => {
   it("detects @impl JSDoc tag", () => {
     const mod = createTestModule(`
+interface Ord<A> { compare(a: A, b: A): number; }
 /** @impl("Ord<number>") */
 export const ordNumber = {
   compare: (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0),
@@ -189,6 +190,9 @@ export const eqNumber = { eq: (a: number, b: number): boolean => a === b };
 
   it("finds multiple annotated exports", () => {
     const mod = createTestModule(`
+interface Show<A> { show(a: A): string; }
+interface Eq<A> { eq(a: A, b: A): boolean; }
+interface Ord<A> { compare(a: A, b: A): number; }
 /** @impl("Show<number>") */
 export const showNumber = { show: (a: number): string => String(a) };
 
@@ -209,6 +213,7 @@ export const ordString = { compare: (a: string, b: string): number => a.localeCo
 
   it("handles nested generics in @impl tag", () => {
     const mod = createTestModule(`
+interface Numeric<A> { add(a: A, b: A): A; }
 /** @impl("Numeric<Expression<number>>") */
 export const numericExprNumber = { add: (a: any, b: any) => a };
     `);
@@ -225,6 +230,7 @@ export const numericExprNumber = { add: (a: any, b: any) => a };
 
   it("handles @instance tag synonym", () => {
     const mod = createTestModule(`
+interface Hash<A> { hash(a: A): number; }
 /** @instance("Hash<string>") */
 export const hashString = { hash: (a: string): number => a.length };
     `);
@@ -260,6 +266,7 @@ const internal = 42;
     fs.writeFileSync(
       providerPath,
       `
+export interface Ord<A> { compare(a: A, b: A): number; }
 /** @impl("Ord<number>") */
 export const ordNumber = { compare: (a: number, b: number): number => a < b ? -1 : a > b ? 1 : 0 };
     `
@@ -308,7 +315,7 @@ export { ordNumber } from "./provider.js";
     });
   });
 
-  it("discovers all 28 @impl-tagged instances in primitives.ts", () => {
+  it("finds no instances in primitives.ts (its dictionaries name no typeclass in scope)", () => {
     // Integration test: scan the actual primitives.ts source file
     const primitivesPath = path.resolve(__dirname, "primitives.ts");
     const source = fs.readFileSync(primitivesPath, "utf-8");
@@ -342,42 +349,16 @@ export { ordNumber } from "./provider.js";
     const scanner = new InstanceScanner();
     const results = scanner.scanModule(typeChecker, moduleSymbol, primitivesPath);
 
-    // Verify all 28 tagged instances are found
-    expect(results.length).toBe(28);
-
-    // Verify all detectedVia are "impl-tag"
-    expect(results.every((r) => r.detectedVia === "impl-tag")).toBe(true);
-
-    // Spot check a few
-    const byName = new Map(results.map((r) => [r.exportName, r]));
-    expect(byName.get("ordNumber")).toMatchObject({
-      typeclassName: "Ord",
-      forTypeString: "number",
-    });
-    expect(byName.get("showString")).toMatchObject({
-      typeclassName: "Show",
-      forTypeString: "string",
-    });
-    expect(byName.get("eqBigint")).toMatchObject({ typeclassName: "Eq", forTypeString: "bigint" });
-    expect(byName.get("hashNull")).toMatchObject({ typeclassName: "Hash", forTypeString: "null" });
-    expect(byName.get("monoidBoolean")).toMatchObject({
-      typeclassName: "Monoid",
-      forTypeString: "boolean",
-    });
-
-    // Verify variants are NOT included
-    expect(byName.has("semigroupNumberProduct")).toBe(false);
-    expect(byName.has("monoidBooleanAny")).toBe(false);
-
-    // Verify namespace objects are NOT included
-    expect(byName.has("Show")).toBe(false);
-    expect(byName.has("Eq")).toBe(false);
+    // The dictionaries carry no @impl tags: the typeclasses they would name
+    // are declared in @typesugar/std, not here (PEP-060 item 13, wave 3).
+    expect(results).toEqual([]);
   });
 });
 
 describe("@do-methods metadata (PEP-052 Wave 3)", () => {
   it("parses key=value pairs and attaches doMeta to the scanned instance", () => {
     const mod = createTestModule(`
+interface FlatMap<F> { flatMap(fa: unknown, f: unknown): unknown; }
 /**
  * @impl FlatMap<Promise>
  * @do-methods bind=then map=then orElse=catch
@@ -399,6 +380,7 @@ export const flatMapPromise = { flatMap: (fa: any, f: any) => fa.then(f) };
 
   it("parses style=static receiver=... for static-call emission", () => {
     const mod = createTestModule(`
+interface FlatMap<F> { flatMap(fa: unknown, f: unknown): unknown; }
 /**
  * @impl FlatMap<Effect>
  * @do-methods bind=flatMap map=map orElse=catchAll style=static receiver=Effect
@@ -420,6 +402,7 @@ export const flatMapEffect = {};
 
   it("leaves doMeta undefined when the tag is absent (defaults applied by consumers)", () => {
     const mod = createTestModule(`
+interface FlatMap<F> { flatMap(fa: unknown, f: unknown): unknown; }
 /** @impl FlatMap<Array> */
 export const flatMapArray = {};
     `);
@@ -463,6 +446,7 @@ describe("resolveTypeString keyword resolution (PEP-052 Wave 5 review fix)", () 
   // cross-instance type MATCHING, not single-type resolution.
   it("does not conflate `symbol`, `unknown`, `object`, and `number` typed instances with each other", () => {
     const mod = createTestModule(`
+interface Ord<A> { compare(a: A, b: A): number; }
 /** @impl Ord<symbol> */
 export const ordSymbol = { compare: (a: symbol, b: symbol) => 0 };
 /** @impl Ord<unknown> */
@@ -527,7 +511,8 @@ export declare namespace Point {
 
   it("in a .d.ts: a namespace member's own @impl tag (the decorator form leaves no @derive)", () => {
     const mod = createTestModule(
-      `export declare class Money { amount: number }
+      `export interface Eq<A> { equals(a: A, b: A): boolean }
+export declare class Money { amount: number }
 export declare namespace Money {
   /** @impl Eq<Money> */
   const Eq: { equals: (a: Money, b: Money) => boolean };
@@ -694,7 +679,7 @@ export const eqB = derived<Eq<string>>();
 `;
     expect(scanWith(src, "getTypeFromTypeNode", "local")).toEqual([
       "the type of the instance 'eqA' (matched by name only): Error: start < 0",
-      "the type of the derived instance 'eqB' (matched by name only): Error: start < 0",
+      "the type of the derived instance 'eqB': Error: start < 0",
     ]);
   });
 
@@ -703,6 +688,7 @@ export const eqB = derived<Eq<string>>();
 import type { Eq } from "typesugar";
 /** @derive(Eq) */
 export interface P { x: number }
+interface Show<A> { show(a: A): string }
 /** @impl Show<P> */
 export const showP = { show: (p: P) => String(p.x) };
 `;
@@ -714,7 +700,7 @@ export const showP = { show: (p: P) => String(p.x) };
   });
 
   it("a keyword type an @impl tag names", () => {
-    const src = `/** @impl Show<number> */\nexport const showN = { show: (n: number) => String(n) };`;
+    const src = `interface Show<A> { show(a: A): string }\n/** @impl Show<number> */\nexport const showN = { show: (n: number) => String(n) };`;
     // Both the intrinsic getter and the synthetic-node fallback fail: one line.
     const mod = createTestModule(src);
     const failures: string[] = [];

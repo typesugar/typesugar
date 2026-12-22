@@ -38,7 +38,9 @@ import {
   tryDeriveViaGeneric,
   clearDerivationCaches,
   makePrimitiveChecker,
+  stdTypeclass,
   type GenericDerivation,
+  type TypeclassKey,
 } from "./auto-derive.js";
 import { type GenericMeta } from "./generic.js";
 
@@ -49,7 +51,23 @@ import { type GenericMeta } from "./generic.js";
 // ---------------------------------------------------------------------------
 
 const TEST_TC_PREFIX = "TestTC_";
+/** The module the test typeclasses are registered under (PEP-060 item 13). */
+const TEST_MODULE = "auto-derive-test";
+const tc = (name: string): TypeclassKey => ({ module: TEST_MODULE, name });
 let registeredNames: string[] = [];
+
+function makeStrategyObject(
+  name: string,
+  overrides: Partial<GenericDerivation> = {}
+): GenericDerivation {
+  return {
+    typeclassName: name,
+    fieldTypeclass: null,
+    hasFieldInstance: () => true,
+    deriveProduct: () => null,
+    ...overrides,
+  };
+}
 
 function makeStrategy(name: string, overrides: Partial<GenericDerivation> = {}): GenericDerivation {
   const strategy: GenericDerivation = {
@@ -60,7 +78,7 @@ function makeStrategy(name: string, overrides: Partial<GenericDerivation> = {}):
       `({ name: "${typeName}", fields: ${JSON.stringify(meta.fieldNames ?? [])} })`,
     ...overrides,
   };
-  registerGenericDerivation(name, strategy);
+  registerGenericDerivation(tc(name), strategy);
   registeredNames.push(name);
   return strategy;
 }
@@ -70,7 +88,7 @@ afterEach(() => {
   // that always returns null, then clear the meta + derivation caches so
   // nothing leaks into the next test.
   for (const n of registeredNames) {
-    registerGenericDerivation(n, {
+    registerGenericDerivation(tc(n), {
       typeclassName: n,
       fieldTypeclass: null,
       hasFieldInstance: () => false,
@@ -152,22 +170,22 @@ describe("registerGenericDerivation / getGenericDerivation / hasGenericDerivatio
   it("registers and retrieves a new derivation strategy", () => {
     const name = `${TEST_TC_PREFIX}RegNew`;
     const strategy = makeStrategy(name);
-    expect(getGenericDerivation(name)).toBe(strategy);
+    expect(getGenericDerivation(tc(name))).toBe(strategy);
   });
 
   it("hasGenericDerivation returns true after registration", () => {
     const name = `${TEST_TC_PREFIX}RegHas`;
-    expect(hasGenericDerivation(name)).toBe(false);
+    expect(hasGenericDerivation(tc(name))).toBe(false);
     makeStrategy(name);
-    expect(hasGenericDerivation(name)).toBe(true);
+    expect(hasGenericDerivation(tc(name))).toBe(true);
   });
 
   it("getGenericDerivation returns undefined for missing typeclass", () => {
-    expect(getGenericDerivation(`${TEST_TC_PREFIX}DefinitelyMissing_xyz`)).toBeUndefined();
+    expect(getGenericDerivation(tc(`${TEST_TC_PREFIX}DefinitelyMissing_xyz`))).toBeUndefined();
   });
 
   it("hasGenericDerivation returns false for missing typeclass", () => {
-    expect(hasGenericDerivation(`${TEST_TC_PREFIX}DefinitelyMissing_xyz`)).toBe(false);
+    expect(hasGenericDerivation(tc(`${TEST_TC_PREFIX}DefinitelyMissing_xyz`))).toBe(false);
   });
 
   it("overwriting an existing registration replaces the old strategy", () => {
@@ -175,28 +193,42 @@ describe("registerGenericDerivation / getGenericDerivation / hasGenericDerivatio
     const a = makeStrategy(name, {
       deriveProduct: () => `({ tag: "v1" })`,
     });
-    expect(getGenericDerivation(name)).toBe(a);
+    expect(getGenericDerivation(tc(name))).toBe(a);
 
     const b = makeStrategy(name, {
       deriveProduct: () => `({ tag: "v2" })`,
     });
-    expect(getGenericDerivation(name)).toBe(b);
-    expect(getGenericDerivation(name)).not.toBe(a);
+    expect(getGenericDerivation(tc(name))).toBe(b);
+    expect(getGenericDerivation(tc(name))).not.toBe(a);
   });
 
   it("exposes the built-in Show / Eq / Ord registrations (module-load side-effects)", () => {
     // These are registered when auto-derive.ts is loaded.
-    expect(hasGenericDerivation("Show")).toBe(true);
-    expect(hasGenericDerivation("Eq")).toBe(true);
-    expect(hasGenericDerivation("Ord")).toBe(true);
-    expect(hasGenericDerivation("Hash")).toBe(true);
-    expect(hasGenericDerivation("Clone")).toBe(true);
-    expect(hasGenericDerivation("Default")).toBe(true);
-    expect(hasGenericDerivation("Json")).toBe(true);
-    expect(hasGenericDerivation("TypeGuard")).toBe(true);
-    expect(hasGenericDerivation("Debug")).toBe(true);
-    expect(hasGenericDerivation("Semigroup")).toBe(true);
-    expect(hasGenericDerivation("Monoid")).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Show"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Eq"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Ord"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Hash"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Clone"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Default"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Json"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("TypeGuard"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Debug"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Semigroup"))).toBe(true);
+    expect(hasGenericDerivation(stdTypeclass("Monoid"))).toBe(true);
+  });
+
+  it("a strategy applies to its own module's typeclass, not a same-named one (PEP-060 item 13)", () => {
+    expect(hasGenericDerivation({ module: "some-other-package", name: "Eq" })).toBe(false);
+    expect(hasGenericDerivation({ name: "Eq" })).toBe(false);
+    const name = `${TEST_TC_PREFIX}Scoped`;
+    makeStrategy(name);
+    expect(hasGenericDerivation({ module: "some-other-package", name })).toBe(false);
+  });
+
+  it("rejects a registration by bare name", () => {
+    expect(() =>
+      registerGenericDerivation("Eq" as unknown as TypeclassKey, makeStrategyObject("Eq"))
+    ).toThrow(/module/);
   });
 });
 
@@ -210,8 +242,8 @@ describe("clearDerivationCaches", () => {
     const name = `${TEST_TC_PREFIX}ClearKeep`;
     makeStrategy(name);
     clearDerivationCaches();
-    expect(getGenericDerivation(name)).toBeDefined();
-    expect(hasGenericDerivation(name)).toBe(true);
+    expect(getGenericDerivation(tc(name))).toBeDefined();
+    expect(hasGenericDerivation(tc(name))).toBe(true);
   });
 
   it("clears the in-memory derivation cache (second call regenerates)", () => {
@@ -228,13 +260,13 @@ describe("clearDerivationCaches", () => {
     });
 
     withMacroContext(source, (ctx) => {
-      tryDeriveViaGeneric(ctx, name, typeName);
-      tryDeriveViaGeneric(ctx, name, typeName); // cache hit
+      tryDeriveViaGeneric(ctx, tc(name), typeName);
+      tryDeriveViaGeneric(ctx, tc(name), typeName); // cache hit
       expect(invocations).toBe(1);
 
       clearDerivationCaches();
 
-      tryDeriveViaGeneric(ctx, name, typeName); // regenerates
+      tryDeriveViaGeneric(ctx, tc(name), typeName); // regenerates
       expect(invocations).toBe(2);
     });
   });
@@ -266,7 +298,7 @@ describe("derivation disk cache", () => {
   it("a built-in strategy's output is written", () => {
     const typeName = `${TEST_TC_PREFIX}DiskBuiltin`;
     withStubCache(`export interface ${typeName} { x: number; }`, (ctx, writes) => {
-      expect(tryDeriveViaGeneric(ctx, "Eq", typeName).expression).not.toBeNull();
+      expect(tryDeriveViaGeneric(ctx, stdTypeclass("Eq"), typeName).expression).not.toBeNull();
       expect(writes.some((k) => k.startsWith("Eq:"))).toBe(true);
     });
   });
@@ -276,7 +308,7 @@ describe("derivation disk cache", () => {
     const typeName = `${TEST_TC_PREFIX}DiskCustomType`;
     makeStrategy(name);
     withStubCache(`export interface ${typeName} { x: number; }`, (ctx, writes) => {
-      expect(tryDeriveViaGeneric(ctx, name, typeName).expression).not.toBeNull();
+      expect(tryDeriveViaGeneric(ctx, tc(name), typeName).expression).not.toBeNull();
       expect(writes).toEqual([]);
     });
   });
@@ -289,7 +321,7 @@ describe("derivation disk cache", () => {
 describe("tryDeriveViaGeneric — error and trace paths", () => {
   it("returns null with derivation-strategy not-found trace for unknown typeclass", () => {
     withMacroContext("export {};", (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, `${TEST_TC_PREFIX}NoStrategy`, "AnyType");
+      const result = tryDeriveViaGeneric(ctx, tc(`${TEST_TC_PREFIX}NoStrategy`), "AnyType");
       expect(result.expression).toBeNull();
       expect(result.trace).toHaveLength(1);
       expect(result.trace[0].step).toBe("derivation-strategy");
@@ -302,7 +334,7 @@ describe("tryDeriveViaGeneric — error and trace paths", () => {
     const name = `${TEST_TC_PREFIX}MissingMeta`;
     makeStrategy(name);
     withMacroContext("export {};", (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, name, `${TEST_TC_PREFIX}NotDeclaredAnywhere`);
+      const result = tryDeriveViaGeneric(ctx, tc(name), `${TEST_TC_PREFIX}NotDeclaredAnywhere`);
       expect(result.expression).toBeNull();
       // Trace should include the strategy-found step followed by a generic-meta failure.
       const stepNames = result.trace.map((t) => t.step);
@@ -317,12 +349,12 @@ describe("tryDeriveViaGeneric — error and trace paths", () => {
     const name = `${TEST_TC_PREFIX}FieldReject`;
     const typeName = `${TEST_TC_PREFIX}FieldRejectType`;
     makeStrategy(name, {
-      fieldTypeclass: name,
+      fieldTypeclass: tc(name),
       hasFieldInstance: (ft) => ft === "number",
     });
     const source = `export interface ${typeName} { good: number; bad: WeirdType; } export interface WeirdType { w: number }`;
     withMacroContext(source, (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, name, typeName);
+      const result = tryDeriveViaGeneric(ctx, tc(name), typeName);
       expect(result.expression).toBeNull();
       const metaStep = result.trace.find((t) => t.step === "generic-meta");
       expect(metaStep).toBeDefined();
@@ -342,7 +374,7 @@ describe("tryDeriveViaGeneric — error and trace paths", () => {
     });
     const source = `export interface ${typeName} { x: number; }`;
     withMacroContext(source, (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, name, typeName);
+      const result = tryDeriveViaGeneric(ctx, tc(name), typeName);
       expect(result.expression).toBeNull();
       const codegenStep = result.trace.find((t) => t.step === "code-generation");
       expect(codegenStep).toBeDefined();
@@ -358,7 +390,7 @@ describe("tryDeriveViaGeneric — error and trace paths", () => {
     });
     const source = `export interface A_${typeName} { kind: "a"; v: number } export interface B_${typeName} { kind: "b"; v: number } export type ${typeName} = A_${typeName} | B_${typeName};`;
     withMacroContext(source, (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, name, typeName);
+      const result = tryDeriveViaGeneric(ctx, tc(name), typeName);
       expect(result.expression).toBeNull();
       const codegenStep = result.trace.find((t) => t.step === "code-generation");
       expect(codegenStep).toBeDefined();
@@ -381,7 +413,7 @@ describe("tryDeriveViaGeneric — success paths", () => {
     });
     const source = `export interface ${typeName} { x: number; y: number; }`;
     withMacroContext(source, (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, name, typeName);
+      const result = tryDeriveViaGeneric(ctx, tc(name), typeName);
       expect(result.expression).not.toBeNull();
       // The derivation strategy emits a parenthesised object literal,
       // ts.parseExpression preserves that.
@@ -405,7 +437,7 @@ describe("tryDeriveViaGeneric — success paths", () => {
     });
     const source = `export interface A_${typeName} { kind: "a"; v: number } export interface B_${typeName} { kind: "b"; v: number } export type ${typeName} = A_${typeName} | B_${typeName};`;
     withMacroContext(source, (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, name, typeName);
+      const result = tryDeriveViaGeneric(ctx, tc(name), typeName);
       expect(result.expression).not.toBeNull();
       const codegen = result.trace.find((t) => t.step === "code-generation");
       expect(codegen).toBeDefined();
@@ -425,11 +457,11 @@ describe("tryDeriveViaGeneric — success paths", () => {
     });
     const source = `export interface ${typeName} { a: number; }`;
     withMacroContext(source, (ctx) => {
-      const first = tryDeriveViaGeneric(ctx, name, typeName);
+      const first = tryDeriveViaGeneric(ctx, tc(name), typeName);
       expect(first.expression).not.toBeNull();
       expect(invocations).toBe(1);
 
-      const second = tryDeriveViaGeneric(ctx, name, typeName);
+      const second = tryDeriveViaGeneric(ctx, tc(name), typeName);
       expect(second.expression).not.toBeNull();
       expect(invocations).toBe(1); // not regenerated
 
@@ -452,7 +484,7 @@ describe("tryDeriveViaGeneric — success paths", () => {
     const source = `export interface ${typeName} { alpha: string; beta: boolean; }`;
 
     withMacroContext(source, (ctx) => {
-      tryDeriveViaGeneric(ctx, name, typeName);
+      tryDeriveViaGeneric(ctx, tc(name), typeName);
     });
 
     expect(captured.t).toBe(typeName);
@@ -479,7 +511,7 @@ describe("tryDeriveViaGeneric — TypeChecker mirror synthesis", () => {
     const source = `export interface AdIfacePoint { x: number; y: number; }`;
     withMacroContext(source, (ctx, sf) => {
       const iface = sf.statements.find(ts.isInterfaceDeclaration)!;
-      const result = tryDeriveViaGeneric(ctx, name, "AdIfacePoint", iface);
+      const result = tryDeriveViaGeneric(ctx, tc(name), "AdIfacePoint", iface);
       expect(result.expression).not.toBeNull();
     });
     expect(capturedMeta).not.toBeNull();
@@ -505,7 +537,7 @@ describe("tryDeriveViaGeneric — TypeChecker mirror synthesis", () => {
     `;
     withMacroContext(source, (ctx, sf) => {
       const cls = sf.statements.find(ts.isClassDeclaration)!;
-      tryDeriveViaGeneric(ctx, name, "AdClassPair", cls);
+      tryDeriveViaGeneric(ctx, tc(name), "AdClassPair", cls);
     });
     expect(capturedMeta!.kind).toBe("product");
     expect(capturedMeta!.fieldNames?.sort()).toEqual(["left", "right"]);
@@ -523,7 +555,7 @@ describe("tryDeriveViaGeneric — TypeChecker mirror synthesis", () => {
     const source = `export type AdAliasPoint = { a: string; b: boolean; };`;
     withMacroContext(source, (ctx, sf) => {
       const alias = sf.statements.find(ts.isTypeAliasDeclaration)!;
-      tryDeriveViaGeneric(ctx, name, "AdAliasPoint", alias);
+      tryDeriveViaGeneric(ctx, tc(name), "AdAliasPoint", alias);
     });
     expect(capturedMeta!.kind).toBe("product");
     expect(capturedMeta!.fieldNames).toEqual(["a", "b"]);
@@ -555,7 +587,7 @@ describe("tryDeriveViaGeneric — TypeChecker mirror synthesis", () => {
       const alias = sf.statements
         .filter(ts.isTypeAliasDeclaration)
         .find((a) => a.name.text === "AdShape")!;
-      result = tryDeriveViaGeneric(ctx, name, "AdShape", alias);
+      result = tryDeriveViaGeneric(ctx, tc(name), "AdShape", alias);
     });
     expect(result.expression).not.toBeNull();
     expect(capturedTypeName).toBe("AdShape");
@@ -596,7 +628,7 @@ describe("tryDeriveViaGeneric — TypeChecker mirror synthesis", () => {
       export const adScopeUse: AdScopeIface = { x: 0 };
     `;
     withMacroContext(source, (ctx) => {
-      const result = tryDeriveViaGeneric(ctx, name, "AdScopeIface");
+      const result = tryDeriveViaGeneric(ctx, tc(name), "AdScopeIface");
       expect(result.expression).not.toBeNull();
       const metaStep = result.trace.find((t) => t.step === "generic-meta");
       expect(metaStep?.result).toBe("found");
@@ -618,7 +650,7 @@ describe("tryDeriveViaGeneric — TypeChecker mirror synthesis", () => {
     const source = `export interface AdScopeIface2 { x: number; }`;
     withMacroContext(source, (ctx, sf) => {
       const iface = sf.statements.find(ts.isInterfaceDeclaration)!;
-      const result = tryDeriveViaGeneric(ctx, name, "AdScopeIface2", iface);
+      const result = tryDeriveViaGeneric(ctx, tc(name), "AdScopeIface2", iface);
       expect(result.expression).not.toBeNull();
     });
     expect(invoked).toBe(true);
@@ -632,7 +664,7 @@ describe("tryDeriveViaGeneric — TypeChecker mirror synthesis", () => {
     `;
     withMacroContext(source, (ctx, sf) => {
       const iface = sf.statements.find(ts.isInterfaceDeclaration)!;
-      const result = tryDeriveViaGeneric(ctx, name, "AdMethodsOnly", iface);
+      const result = tryDeriveViaGeneric(ctx, tc(name), "AdMethodsOnly", iface);
       expect(result.expression).toBeNull();
       const metaStep = result.trace.find((t) => t.step === "generic-meta");
       expect(metaStep).toBeDefined();
@@ -719,7 +751,7 @@ describe("built-in Clone derivation", () => {
         (s): s is ts.TypeAliasDeclaration | ts.InterfaceDeclaration =>
           (ts.isTypeAliasDeclaration(s) || ts.isInterfaceDeclaration(s)) && s.name.text === typeName
       );
-      const result = tryDeriveViaGeneric(ctx, "Clone", typeName, decl);
+      const result = tryDeriveViaGeneric(ctx, stdTypeclass("Clone"), typeName, decl);
       expect(result.expression).not.toBeNull();
       const text = ts.createPrinter().printNode(ts.EmitHint.Expression, result.expression!, sf);
       const js = ts.transpileModule(`${prelude}\nexport default ${text};`, {
@@ -895,7 +927,8 @@ describe("built-in Clone derivation", () => {
 
   it("an in-scope Clone<any> instance is used for any fields", () => {
     const { text } = deriveClone(
-      `/** @impl Clone<any> */
+      `import type { Clone } from "@typesugar/std";
+       /** @impl Clone<any> */
        const cloneAny = { clone: (x: any): any => structuredClone(x) };
        export interface Bag { data: any; n: number }`,
       "Bag"

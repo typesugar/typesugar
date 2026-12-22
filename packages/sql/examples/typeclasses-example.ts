@@ -452,12 +452,13 @@ console.log("\n=== Scala 3-Style Auto-Derivation ===");
  * ### How to add `derived` for a new typeclass:
  *
  * ```typescript
- * import { registerGenericDerivation, makePrimitiveChecker } from "typesugar/macros";
+ * import { registerGenericDerivation, makePrimitiveChecker } from "@typesugar/macros";
  *
  * // ≈ object MyTC { given derived[T](using Mirror.ProductOf[T], ...): MyTC[T] }
- * registerGenericDerivation("MyTC", {
+ * // Keyed by the typeclass's declaration: the package that declares MyTC, and its name.
+ * registerGenericDerivation({ module: "my-package", name: "MyTC" }, {
  *   typeclassName: "MyTC",
- *   fieldTypeclass: "MyFieldTC",  // required given for each element type
+ *   fieldTypeclass: { module: "my-package", name: "MyFieldTC" }, // required given for each element type
  *   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string"])),
  *   deriveProduct(ctx, typeName, meta) {
  *     return `{ ... }`;

@@ -308,8 +308,8 @@ Applying a type parameter to a type argument (`F<A>`) signals "F is a type const
 **Trigger:** Method call on a type where the method doesn't exist natively but is provided by a typeclass, in a file that has activated that typeclass's method syntax
 
 ```typescript
-import { derive } from "typesugar";
-import "@typesugar/fp/syntax/show"; // activate Show method syntax (PEP-052); enough on its own
+import { derive, Show } from "typesugar";
+import "@typesugar/std/syntax/show"; // activate Show method syntax (PEP-052); enough on its own
 
 @derive(Show)
 interface Point { x: number; y: number; }
@@ -325,8 +325,8 @@ This enables Scala 3-style implicit extension methods. When the transformer sees
 
 **Requirements:**
 
-- Method syntax for the typeclass is active in the file: import its `@syntax-methods` marker module (`@typesugar/std/syntax/eq`, `…/clone`, `…/json`, `@typesugar/fp/syntax/show`, …) or declare the typeclass in the same file. Without it the call is left alone and fails at runtime.
-- For a typeclass from a package other than `@typesugar/std`, the typeclass itself must also be imported (a type-only import is enough), as `Show` is above.
+- Method syntax for the typeclass is active in the file: import its `@syntax-methods` marker module (`@typesugar/std/syntax/eq`, `…/clone`, `…/json`, `…/show`, …) or declare the typeclass in the same file. Without it the call is left alone and fails at runtime.
+- For a typeclass from a package other than `@typesugar/std`, the typeclass itself must also be imported (a type-only import is enough).
 - The type has an instance in scope (`@derive`, an explicit `@impl`/`@instance`, or a `derived<TC<T>>()` const). Instances are never ambient.
 - The method is declared in the typeclass.
 

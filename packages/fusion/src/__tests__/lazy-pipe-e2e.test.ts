@@ -16,6 +16,7 @@ import { defineLazyPipe } from "../lazy-pipe.js";
 import * as fake from "./fixtures/fakeremeda/index.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { transformCode } from "../../../transformer/dist/pipeline.js";
+import { strictExpanded } from "./strict-expanded.js";
 
 const FILE = path.resolve(__dirname, "__lazy_pipe_input.ts");
 const HEADER = `import { pipe, map, filter, take, find, first, identity } from "./fixtures/fakeremeda/index";\nexport const log: string[] = [];\n`;
@@ -329,5 +330,103 @@ describe("defineLazyPipe: generated pipes behave like the runtime pipe", () => {
       expect(show(compiled[`r${c}`]), cases[c]).toBe(show(runtime[`r${c}`]));
     }
     expect(compiled.log).toEqual(runtime.log);
+  });
+});
+
+// PEP-060 item 3: the compiled code is what gets type-checked, so it must
+// type-check wherever the source does (remeda case study, W0: callbacks lost
+// their contextual types, unused labels, a `never` iterated, zero-parameter
+// callbacks called with an argument).
+describe("defineLazyPipe: the compiled code type-checks where the source does", () => {
+  const STRICT_FILE = path.resolve(__dirname, "__lazy_pipe_strict_input.ts");
+  const HEAD = `import { pipe, map, filter, take, find, first } from "./fixtures/fakeremeda/index";\n`;
+
+  it.each([
+    [
+      "untyped callbacks, fused with take",
+      `export const r = pipe([1, 2, 3], map((x) => x * 2), filter((x) => x > 2), take(1));`,
+    ],
+    [
+      "untyped callbacks, nothing stops early",
+      `export const r = pipe([1, 2, 3], map((x) => x + 1), filter((x) => x % 2 === 0));`,
+    ],
+    [
+      "index and data parameters",
+      `export const r = pipe([1, 2, 3], map((x, i, d) => x + i + d.length), take(2));`,
+    ],
+    [
+      "a lone step and a reducing step",
+      `export const r = [pipe([1, 2], filter((x) => x > 1)), pipe([1, 2], map((x) => x * 3), find((x) => x > 3))];`,
+    ],
+    [
+      "a callback with no parameters",
+      `export const r = pipe([1, 2, 3], map((x) => x * 10), filter(() => false), first());`,
+    ],
+    [
+      "a plain function step",
+      `export const r = pipe([1, 2, 3], map((x) => x), take(2), (xs) => xs.length);`,
+    ],
+    [
+      "a Set input",
+      `export const r = pipe(new Set([1, 2]) as unknown as number[], map((x) => x), take(1));`,
+    ],
+    [
+      "a generic callback reading the data, run whole",
+      `const third = <T>(x: T, _i: number, _d: readonly T[]): T => x;\nexport const r = pipe([1, 2], map(third));`,
+    ],
+    [
+      "a generic callback reading the data, fused",
+      `const third = <T>(x: T, _i: number, _d: readonly T[]): T => x;\nexport const r = pipe([1, 2], map(third), take(1));`,
+    ],
+    [
+      "a type predicate reading the data, run whole",
+      `const isNum = (x: number | string, _i: number, _d: readonly unknown[]): x is number => typeof x === "number";\nexport const r: number[] = pipe([1, "a"] as (number | string)[], filter(isNum));`,
+    ],
+    [
+      "a callback with a \`this\` parameter",
+      `export const r = pipe([1, 2, 3], map(function (this: void, x) { return x + 1; }), take(2));`,
+    ],
+  ])("%s", (_name, body) => {
+    const { code, source, expanded } = strictExpanded(STRICT_FILE, HEAD + body + "\n");
+    expect(source).toEqual([]);
+    expect(code).not.toMatch(/\bpipe\(/);
+    expect(expanded).toEqual([]);
+  });
+
+  it("a type declared inside a callback, named by the next step: the call is left as written", () => {
+    const { code, source, expanded } = strictExpanded(
+      STRICT_FILE,
+      HEAD +
+        `export const r = pipe([1, 2, 3], map((x) => { class Box { constructor(public v: number) {} } return new Box(x); }), filter((b) => b.v > 1), take(1));\n`
+    );
+    expect(source).toEqual([]);
+    expect(code).toMatch(/\bpipe\(/);
+    expect(expanded).toEqual([]);
+  });
+
+  // An error in a callback's call is not hidden by the compilation: a
+  // callback is declared with the type its step gives it, and a call whose
+  // step can't give one (its overloads failed) is left as written.
+  it.each([
+    [
+      "a data parameter annotated with the wrong type",
+      `export const r = pipe([1, 2, 3], map((x, _i, d: string) => x + d.length), take(2));`,
+    ],
+    [
+      "the same, run whole",
+      `export const r = pipe([1, 2, 3], map((x, _i, d: string) => x + d.length));`,
+    ],
+    [
+      "a step's type argument that doesn't fit",
+      `export const r = pipe([1, 2, 3], map((x) => x), take<string>(1));`,
+    ],
+    [
+      "a predicate that returns a string",
+      `export const r = pipe([1, 2, 3], map((x) => x), filter((x) => String(x)), take(2));`,
+    ],
+  ])("%s is still an error", (_name, body) => {
+    const { source, expanded } = strictExpanded(STRICT_FILE, HEAD + body + "\n");
+    expect(source).not.toEqual([]);
+    expect(expanded).not.toEqual([]);
   });
 });

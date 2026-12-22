@@ -53,8 +53,9 @@
  * Typeclass authors register a derivation strategy (≈ defining `derived`):
  *
  * ```typescript
- * registerGenericDerivation("Show", {
- *   fieldTypeclass: "Show",
+ * registerGenericDerivation({ module: "my-package", name: "Show" }, {
+ *   typeclassName: "Show",
+ *   fieldTypeclass: { module: "my-package", name: "Show" },
  *   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", ...])),
  *   deriveProduct(ctx, typeName, meta) {
  *     return `{ show: (a: ${typeName}) => ... }`;
@@ -62,7 +63,13 @@
  * });
  * ```
  *
- * Then `summon<Show<Point>>()` auto-derives if:
+ * The strategy applies to the typeclass that package declares under that name
+ * (PEP-060 item 13): `@derive(Show)` and `derived<Show<Point>>()` resolve
+ * `Show` through the checker, and pick the strategy registered for the
+ * declaration's package and name. A same-named typeclass of another module
+ * has its own strategy, or none.
+ *
+ * Then `derived<Show<Point>>()` derives if:
  * 1. No explicit instance exists
  * 2. The TypeChecker can inspect Point's structure (always true for visible types)
  * 3. All element types have the required field-level instances
@@ -72,7 +79,7 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { isSyntheticNode, appliedDeriveTagNames } from "@typesugar/core";
+import { isSyntheticNode, typeclassModuleOf } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
 import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
@@ -80,11 +87,13 @@ import type { ResolutionAttempt } from "@typesugar/core";
 // cycle (a lazy require() of it doesn't resolve when tests run the sources).
 import { resolveInstance, buildInstanceReference } from "./instance-resolver.js";
 import {
+  sameTypeclassRef,
   typeclassCacheKey,
   typeclassRefOf,
   type TypeclassArg,
   type TypeclassRef,
 } from "./typeclass-identity.js";
+import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
@@ -156,16 +165,31 @@ export interface DerivationResult {
  */
 export interface GenericDerivation {
   /**
-   * The typeclass this strategy derives (e.g., "Show", "Eq", "Read").
+   * The typeclass's name, for messages (e.g., "Show", "Eq", "Read"). Which
+   * typeclass the strategy derives is the key it is registered under
+   * ({@link registerGenericDerivation}), not this name.
    */
   readonly typeclassName: string;
 
   /**
-   * The typeclass required for each element type (≈ MirroredElemTypes).
-   * E.g., "Show" for Show derivation, "Get" for Read derivation.
-   * null if no per-element typeclass is needed.
+   * The typeclass required for each element type (≈ MirroredElemTypes), as
+   * `(module, name)`: e.g. std's `Show` for Show derivation, `Get` for Read
+   * derivation. Field instances are looked up by that declaration, never by
+   * the name alone. null if no per-element typeclass is needed.
    */
-  readonly fieldTypeclass: string | null;
+  readonly fieldTypeclass: TypeclassKey | null;
+
+  /**
+   * Typeclasses whose derive must expand first when a `@derive(...)` list
+   * names both (std's `Ord` after `Eq`, `Monoid` after `Semigroup`).
+   */
+  readonly dependsOn?: readonly TypeclassKey[];
+
+  /**
+   * Fields of function type can't be derived (`@derive(Eq)` on a type with a
+   * callback field): reported as TS9101 on the derive.
+   */
+  readonly rejectsFunctionFields?: boolean;
 
   /**
    * Check whether an element-level instance exists for a given type.
@@ -176,6 +200,20 @@ export interface GenericDerivation {
    * @returns true if an instance exists or can be derived
    */
   hasFieldInstance(fieldType: string): boolean;
+
+  /**
+   * Whether the strategy can build a field of this type, by running its own
+   * field generator without side effects. Consulted when
+   * {@link hasFieldInstance} rejects the field's type text (an alias of
+   * `number[]`, a type with an instance in scope). @internal
+   */
+  probeField?(ctx: MacroContext, fieldType: ts.Type): boolean;
+
+  /**
+   * The sum derivation compares each variant's fields inline, so the field
+   * check runs per variant (std's Eq). @internal
+   */
+  readonly probesSumFields?: boolean;
 
   /**
    * Generate code for deriving an instance for a product type.
@@ -199,6 +237,41 @@ export interface GenericDerivation {
   deriveSum?(ctx: MacroContext, typeName: string, meta: GenericMeta): string | null;
 }
 
+/**
+ * A typeclass named outside any program (PEP-060 item 13): the package that
+ * declares it (its package.json `name`) and its declared name. A registration
+ * applies to the declaration whose own `(module, name)` is this pair
+ * (`typeclassModuleOf` and `typeclassKeyName` in `@typesugar/core`).
+ */
+export interface TypeclassKey {
+  readonly module: string;
+  readonly name: string;
+}
+
+/** The package that declares the built-in derivable typeclasses. */
+const STD_MODULE = "@typesugar/std";
+
+/** std's typeclass `name`, as a {@link TypeclassKey}. */
+export function stdTypeclass(name: string): TypeclassKey {
+  return { module: STD_MODULE, name };
+}
+
+function strategyKey(module: string, name: string): string {
+  return `${module}\0${name}`;
+}
+
+/**
+ * The `(module, name)` a typeclass reference names: a declaration's own
+ * package (or file, outside a package) and key name; a reference without one
+ * by the module it carries. Undefined for a bare name, which names no
+ * typeclass (CLAUDE.md "Deciding what a type is: by identity").
+ */
+export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | undefined {
+  const symbol = (tc as TypeclassRef).symbol;
+  const module = symbol ? typeclassModuleOf(symbol) : tc.module;
+  return module ? { module, name: tc.name } : undefined;
+}
+
 // ============================================================================
 // Derivation Registry
 // ============================================================================
@@ -211,7 +284,10 @@ export interface GenericDerivation {
  * for both, because a strategy reads the state through its own copy's
  * closure: the table and the state only work as a pair (review of #124).
  *
- * - `strategies`: typeclass name -> GenericDerivation.
+ * - `strategies`: `(module, name)` of a typeclass -> GenericDerivation. A
+ *   registration names the declaration it applies to; lookups go from a
+ *   declaration the checker resolved to its `(module, name)`, never from a
+ *   name as written.
  * - `mirrorTypes`: the field and variant types behind each Generic mirror.
  * - `scopeDependence`: incremented whenever a derivation's code depends on the
  *   requesting file's SCOPE (an instance resolved from scope or an import
@@ -224,7 +300,7 @@ export interface GenericDerivation {
  * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
  *   index names.
  */
-const derivationStore = sharedAcrossBuilds("derivations@1", () => ({
+const derivationStore = sharedAcrossBuilds("derivations@2", () => ({
   strategies: new Map<string, GenericDerivation>(),
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
@@ -234,29 +310,42 @@ const derivationStore = sharedAcrossBuilds("derivations@1", () => ({
 const genericDerivations = derivationStore.strategies;
 
 /**
- * Register a Generic derivation strategy for a typeclass.
+ * Register a Generic derivation strategy for a typeclass, named by the
+ * package that declares it and its declared name.
  *
- * After registration, `summon<TC<A>>()` will auto-derive `TC<A>`
- * when `A` has Generic metadata and all fields have the required instances.
+ * After registration, `@derive(TC)` and `derived<TC<A>>()` derive `TC<A>` when
+ * `TC` resolves to that declaration, `A` has Generic metadata and all fields
+ * have the required instances.
  */
 export function registerGenericDerivation(
-  typeclassName: string,
+  typeclass: TypeclassKey,
   strategy: GenericDerivation
 ): void {
-  genericDerivations.set(typeclassName, strategy);
+  if (typeof typeclass !== "object" || !typeclass?.module || !typeclass.name) {
+    throw new TypeError(
+      `registerGenericDerivation: name the typeclass by the package that declares it, ` +
+        `as { module: "<package>", name: "<typeclass>" } (got ${JSON.stringify(typeclass)}). ` +
+        `A bare name would apply to every same-named typeclass (PEP-060 item 13).`
+    );
+  }
+  genericDerivations.set(strategyKey(typeclass.module, typeclass.name), strategy);
 }
 
 /**
- * Register one of this module's own strategies, unless a copy of this module
- * already did. The registry is shared by the CJS and ESM builds (F20); so is
- * the state the strategies read (`deriveState`), so either copy's strategy
- * works from either copy, and keeping the first one only keeps the table
- * stable while the second copy loads. `registerGenericDerivation` stays
- * last-writer for a package overriding a strategy on purpose.
+ * Register one of this module's own strategies for std's typeclass `name`,
+ * unless a copy of this module already did. (`typesugar` re-exports std's
+ * typeclasses as aliases, which identity follows to std's declarations, or,
+ * unresolved, to `@typesugar/std` by `typeclassPackageOfSpecifier`.) The registry is shared by the CJS and ESM
+ * builds (F20); so is the state the strategies read (`deriveState`), so either
+ * copy's strategy works from either copy, and keeping the first one only
+ * keeps the table stable while the second copy loads.
+ * `registerGenericDerivation` stays last-writer for a package overriding a
+ * strategy on purpose.
  */
-function registerBuiltinDerivation(typeclassName: string, strategy: GenericDerivation): void {
-  if (genericDerivations.has(typeclassName)) return;
-  genericDerivations.set(typeclassName, strategy);
+function registerBuiltinDerivation(name: string, strategy: GenericDerivation): void {
+  const key = strategyKey(STD_MODULE, name);
+  if (genericDerivations.has(key)) return;
+  genericDerivations.set(key, strategy);
   ownBuiltins.add(strategy);
 }
 
@@ -274,17 +363,21 @@ function registerBuiltinDerivation(typeclassName: string, strategy: GenericDeriv
 const ownBuiltins = new WeakSet<GenericDerivation>();
 
 /**
- * Get the Generic derivation strategy for a typeclass.
+ * The Generic derivation strategy for a typeclass: by its declaration's
+ * `(module, name)` ({@link typeclassKeyOf}), or by the `(module, name)` given.
  */
-export function getGenericDerivation(typeclassName: string): GenericDerivation | undefined {
-  return genericDerivations.get(typeclassName);
+export function getGenericDerivation(
+  typeclass: TypeclassRef | TypeclassKey
+): GenericDerivation | undefined {
+  const key = typeclassKeyOf(typeclass);
+  return key ? genericDerivations.get(strategyKey(key.module, key.name)) : undefined;
 }
 
 /**
- * Check whether a typeclass has a Generic derivation strategy.
+ * Whether a typeclass has a Generic derivation strategy ({@link getGenericDerivation}).
  */
-export function hasGenericDerivation(typeclassName: string): boolean {
-  return genericDerivations.has(typeclassName);
+export function hasGenericDerivation(typeclass: TypeclassRef | TypeclassKey): boolean {
+  return getGenericDerivation(typeclass) !== undefined;
 }
 
 // ============================================================================
@@ -315,7 +408,7 @@ export function hasGenericDerivation(typeclassName: string): boolean {
  * shape changes, so persisted derivations from an older version (e.g. an
  * `Ord` instance with only `compare`) are never served again.
  */
-const DERIVATION_OUTPUT_FORMAT = 5;
+const DERIVATION_OUTPUT_FORMAT = 6;
 
 interface DerivationCaches {
   /** Keyed by the type's symbol, or by the concrete type when one was given. */
@@ -452,7 +545,7 @@ export function tryDeriveViaGeneric(
   const outer = derivingTypeclass;
   derivingTypeclass = typeclassRefOf(typeclass);
   try {
-    return deriveViaGeneric(ctx, derivingTypeclass.name, typeName, node, concreteType, knownSymbol);
+    return deriveViaGeneric(ctx, derivingTypeclass, typeName, node, concreteType, knownSymbol);
   } finally {
     derivingTypeclass = outer;
   }
@@ -462,35 +555,43 @@ export function tryDeriveViaGeneric(
  * The typeclass {@link tryDeriveViaGeneric} is deriving, by identity when the
  * caller resolved it (`@derive`, `summon`, `derived`): a field lookup for the
  * same typeclass ({@link fieldInstanceRef}) finds only instances of that
- * declaration, not of a same-named typeclass of another module. Strategies
- * name the typeclasses they need by name until PEP-060 item 13 wave 3, so a
- * lookup of another typeclass (Ord's strategy needing Eq) is by name.
+ * declaration, not of a same-named typeclass of another module. A lookup of
+ * another typeclass (Ord's strategy needing Eq) is by the `(module, name)`
+ * the strategy names.
  */
 let derivingTypeclass: TypeclassRef | undefined;
 
 /** The reference a field lookup of `tc` uses: the derived typeclass's own when it is `tc`. */
-function fieldTypeclassRef(tc: string): TypeclassArg {
-  return derivingTypeclass && derivingTypeclass.name === tc ? derivingTypeclass : tc;
+function fieldTypeclassRef(tc: TypeclassKey): TypeclassRef {
+  const deriving = derivingTypeclass && typeclassKeyOf(derivingTypeclass);
+  if (deriving && deriving.module === tc.module && deriving.name === tc.name) {
+    return derivingTypeclass!;
+  }
+  return { name: tc.name, module: tc.module };
 }
 
 function deriveViaGeneric(
   ctx: MacroContext,
-  typeclassName: string,
+  typeclass: TypeclassRef,
   typeName: string,
   node: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration | undefined,
   concreteType: ts.Type | undefined,
   knownSymbol: ts.Symbol | undefined
 ): DerivationResult {
+  const typeclassName = typeclass.name;
   const trace: ResolutionAttempt[] = [];
 
-  // Step 1: Check for derivation strategy
-  const strategy = genericDerivations.get(typeclassName);
+  // Step 1: Check for derivation strategy, by the typeclass's declaration
+  const strategy = getGenericDerivation(typeclass);
   if (!strategy) {
+    const key = typeclassKeyOf(typeclass);
     trace.push({
       step: "derivation-strategy",
       target: typeclassName,
       result: "not-found",
-      reason: `no GenericDerivation registered for ${typeclassName}`,
+      reason: key
+        ? `no GenericDerivation registered for ${typeclassName} of ${key.module}`
+        : `${typeclassName} names no typeclass in scope (import it), so no derivation applies`,
     });
     return { expression: null, trace };
   }
@@ -562,7 +663,7 @@ function deriveViaGeneric(
   // L1 fast path: return in-memory cached derivation
   // The typeclass by identity: a same-named typeclass of another module
   // derives through its own instances.
-  const tcKey = derivingTypeclass ? typeclassCacheKey(derivingTypeclass) : typeclassName;
+  const tcKey = typeclassCacheKey(typeclass);
   const memKey =
     `${ctx.sourceFile.fileName}\0${tcKey}\0${declKey(typeSymbol, typeName)}` +
     (concreteType ? "\0concrete" : "");
@@ -643,9 +744,8 @@ function deriveViaGeneric(
     const tc = strategy.fieldTypeclass!;
     let hasInstance = strategy.hasFieldInstance(fieldType);
     let via = "";
-    const probe = FIELD_PROBES[strategy.typeclassName];
-    if (!hasInstance && fieldTsType && probe) {
-      hasInstance = probe(ctx, fieldTsType);
+    if (!hasInstance && fieldTsType && strategy.probeField) {
+      hasInstance = strategy.probeField(ctx, fieldTsType);
       // Name the instance the field goes through, when it is one from scope.
       const ref = hasInstance ? fieldInstanceRef(ctx, tc, fieldTsType, true) : undefined;
       if (ref) via = ` (instance ${ref})`;
@@ -654,7 +754,7 @@ function deriveViaGeneric(
       step: "field-check",
       target: `field \`${variant ? `${variant}.` : ""}${fieldName}\`: ${fieldType}`,
       result: hasInstance ? "found" : "rejected",
-      reason: hasInstance ? `${fieldType} has ${tc}${via}` : `${fieldType} lacks ${tc}`,
+      reason: hasInstance ? `${fieldType} has ${tc.name}${via}` : `${fieldType} lacks ${tc.name}`,
     });
     if (!hasInstance && !failedField) failedField = { name: fieldName, type: fieldType, variant };
     return hasInstance;
@@ -684,7 +784,7 @@ function deriveViaGeneric(
     meta.kind === "sum" &&
     meta.discriminant &&
     types?.variantTypes &&
-    SUM_FIELD_PROBES.has(strategy.typeclassName)
+    strategy.probesSumFields
   ) {
     let allFieldsOk = true;
     types.variantTypes.forEach((vt, vi) => {
@@ -955,21 +1055,14 @@ function extractMetaFromSymbol(
 // stores strings — the auto-derive.ts exception in CLAUDE.md)
 // ============================================================================
 
-/**
- * Per strategy that builds each field from its `ts.Type` (Eq, Semigroup,
- * Monoid): can it build a field of this type? Each probe runs the generator
- * itself, without side effects (no import injected), so the field check
- * accepts exactly what code generation can emit.
- */
-const FIELD_PROBES: Record<string, (ctx: MacroContext, t: ts.Type) => boolean> = {
-  Eq: (ctx, t) => eqExpr(ctx, t, "a", "b", true) !== null,
-  Semigroup: (ctx, t) => combineExpr(ctx, "Semigroup", t, "a", "b", true) !== null,
-  Monoid: (ctx, t) =>
-    combineExpr(ctx, "Monoid", t, "a", "b", true) !== null && emptyExpr(ctx, t, true) !== null,
-};
-
-/** Strategies whose sum derivation compares each variant's fields inline. */
-const SUM_FIELD_PROBES = new Set(["Eq"]);
+/** std's typeclasses the built-in strategies look up field instances of. */
+const STD_EQ = stdTypeclass("Eq");
+const STD_ORD = stdTypeclass("Ord");
+const STD_HASH = stdTypeclass("Hash");
+const STD_CLONE = stdTypeclass("Clone");
+const STD_SHOW = stdTypeclass("Show");
+const STD_SEMIGROUP = stdTypeclass("Semigroup");
+const STD_MONOID = stdTypeclass("Monoid");
 
 const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
@@ -1035,29 +1128,37 @@ function arrayElementType(ctx: MacroContext, t: ts.Type): ts.Type | undefined {
   return undefined;
 }
 
-/** Does `t`'s declaration carry `@derive(TC)` / `@deriving(TC)`? */
-function declaresDerive(t: ts.Type, tc: string): ts.Declaration | undefined {
+/**
+ * The declaration of `t` that carries a `@derive(...)`/`@deriving(...)` of
+ * the typeclass `tc`, and the name that derive spells it with (its companion
+ * is `Type.<that name>`). Each derive's name is resolved at the declaration
+ * and compared by identity ({@link sameTypeclassRef}), so `@derive(Equal)`
+ * with `import { Eq as Equal }` derives std's Eq, and a same-named typeclass
+ * of another module does not.
+ */
+function declaresDerive(
+  ctx: MacroContext,
+  t: ts.Type,
+  tc: TypeclassRef
+): { decl: ts.Declaration; member: string } | undefined {
   const sym = t.aliasSymbol ?? t.symbol;
   for (const d of sym?.declarations ?? []) {
-    for (const tag of ts.getJSDocTags(d)) {
-      const n = tag.tagName.text;
-      if (n !== "derive" && n !== "deriving") continue;
-      // The shared parser, and only a derive that applies (audit F23).
-      if (appliedDeriveTagNames(tag).includes(tc)) return d;
+    if (
+      !ts.isInterfaceDeclaration(d) &&
+      !ts.isClassDeclaration(d) &&
+      !ts.isTypeAliasDeclaration(d)
+    ) {
+      continue;
     }
-    if (ts.canHaveDecorators(d)) {
-      for (const dec of ts.getDecorators(d) ?? []) {
-        const e = dec.expression;
-        if (
-          ts.isCallExpression(e) &&
-          ts.isIdentifier(e.expression) &&
-          (e.expression.text === "derive" || e.expression.text === "deriving") &&
-          e.arguments.some((a) => ts.isIdentifier(a) && a.text === tc)
-        ) {
-          return d;
-        }
-      }
-    }
+    const derived = derivedTypeclassesOf(ctx.typeChecker, d, ctx.program, (name, e) =>
+      ctx.reportWarning(
+        ctx.sourceFile,
+        `derive: couldn't resolve the typeclass '${name}' of a @derive on ` +
+          `${sym?.name ?? "a field type"} with the type checker ` +
+          `(${e instanceof Error ? e.message : String(e)}); its companion is not used.`
+      )
+    ).find((x) => sameTypeclassRef(x.typeclass, tc));
+    if (derived) return { decl: d, member: derived.name };
   }
   return undefined;
 }
@@ -1089,7 +1190,7 @@ function valueImportOf(sf: ts.SourceFile, name: string): boolean {
  */
 function fieldInstanceRef(
   ctx: MacroContext,
-  tc: string,
+  tc: TypeclassKey,
   t: ts.Type,
   /** Only check availability: no import is injected, scope use not recorded. */
   probe = false,
@@ -1107,17 +1208,17 @@ function fieldInstanceRef(
   } catch (e) {
     ctx.reportWarning(
       ctx.sourceFile,
-      `derive: instance lookup for ${tc}<${ctx.typeChecker.typeToString(base)}> failed ` +
+      `derive: instance lookup for ${tc.name}<${ctx.typeChecker.typeToString(base)}> failed ` +
         `(${e instanceof Error ? e.message : String(e)}); trying the @derive companion instead.`
     );
   }
-  const decl = declaresDerive(base, tc);
+  const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
   const name = (base.aliasSymbol ?? base.symbol)?.name;
-  if (decl && name && IDENT_RE.test(name)) {
-    const sameFile = decl.getSourceFile().fileName === ctx.sourceFile.fileName;
+  if (derive && name && IDENT_RE.test(name)) {
+    const sameFile = derive.decl.getSourceFile().fileName === ctx.sourceFile.fileName;
     if (sameFile || valueImportOf(ctx.sourceFile, name)) {
       if (!probe) deriveState.scopeDependence++;
-      return `${name}.${tc}`;
+      return `${name}.${derive.member}`;
     }
   }
   return undefined;
@@ -1150,7 +1251,7 @@ function eqExpr(
   // An instance for the type as written, null included (`Eq<GeoJsonProperties>`
   // for `{ [k: string]: any } | null`), compares it whole.
   if (nullable && !arrayLikeElementTypes(ctx, base)) {
-    const exact = fieldInstanceRef(ctx, "Eq", t, probe, true);
+    const exact = fieldInstanceRef(ctx, STD_EQ, t, probe, true);
     if (exact) return `${exact}.equals(${x}, ${y})`;
   }
   let inner: string | null;
@@ -1180,7 +1281,7 @@ function eqExpr(
   } else if (isPrimitiveLike(base)) {
     inner = `${x} === ${y}`;
   } else {
-    const ref = fieldInstanceRef(ctx, "Eq", base, probe);
+    const ref = fieldInstanceRef(ctx, STD_EQ, base, probe);
     inner = ref ? `${ref}.equals(${x}, ${y})` : null;
   }
   if (inner === null) return null;
@@ -1275,7 +1376,7 @@ function variantFields(
 /** Combine expression for Semigroup/Monoid fields. */
 function combineExpr(
   ctx: MacroContext,
-  tc: string,
+  tc: TypeclassKey,
   t: ts.Type,
   x: string,
   y: string,
@@ -1316,7 +1417,7 @@ function emptyExpr(ctx: MacroContext, t: ts.Type, probe = false): string | null 
   if (base.flags & ts.TypeFlags.StringLike) return '""';
   if (base.flags & ts.TypeFlags.BooleanLike) return "true";
   if (arrayElementType(ctx, base)) return "[]";
-  const ref = fieldInstanceRef(ctx, "Monoid", base, probe);
+  const ref = fieldInstanceRef(ctx, STD_MONOID, base, probe);
   return ref ? `${ref}.empty()` : null;
 }
 
@@ -1366,7 +1467,7 @@ export function makePrimitiveChecker(
 // Show derivation via Generic
 registerBuiltinDerivation("Show", {
   typeclassName: "Show",
-  fieldTypeclass: "Show",
+  fieldTypeclass: STD_SHOW,
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
@@ -1398,7 +1499,10 @@ registerBuiltinDerivation("Show", {
 // Eq derivation via Generic
 registerBuiltinDerivation("Eq", {
   typeclassName: "Eq",
-  fieldTypeclass: "Eq",
+  fieldTypeclass: STD_EQ,
+  rejectsFunctionFields: true,
+  probeField: (ctx, t) => eqExpr(ctx, t, "a", "b", true) !== null,
+  probesSumFields: true,
 
   hasFieldInstance: makePrimitiveChecker(
     new Set(["number", "string", "boolean", "bigint", "symbol", "null", "undefined"])
@@ -1431,7 +1535,7 @@ registerBuiltinDerivation("Eq", {
       const vt = variantTypes[vi];
       // An Eq instance for the variant type in scope wins; otherwise compare
       // the variant's fields inline (no per-variant companion is generated).
-      const ref = fieldInstanceRef(ctx, "Eq", vt);
+      const ref = fieldInstanceRef(ctx, STD_EQ, vt);
       if (ref) {
         cases.push(`case ${JSON.stringify(v.tag)}: return ${ref}.equals(a as any, b as any);`);
         continue;
@@ -1462,7 +1566,9 @@ registerBuiltinDerivation("Eq", {
 // Ord derivation via Generic (lexicographic)
 registerBuiltinDerivation("Ord", {
   typeclassName: "Ord",
-  fieldTypeclass: "Ord",
+  fieldTypeclass: STD_ORD,
+  dependsOn: [STD_EQ],
+  rejectsFunctionFields: true,
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
@@ -1481,7 +1587,7 @@ registerBuiltinDerivation("Ord", {
     for (let vi = 0; vi < meta.variants.length; vi++) {
       const v = meta.variants[vi];
       const vt = variantTypes[vi];
-      const ref = fieldInstanceRef(ctx, "Ord", vt);
+      const ref = fieldInstanceRef(ctx, STD_ORD, vt);
       if (ref) {
         cases.push(`case ${JSON.stringify(v.tag)}: return ${ref}.compare(a as any, b as any)`);
         continue;
@@ -1508,7 +1614,8 @@ registerBuiltinDerivation("Ord", {
 // Hash derivation via Generic
 registerBuiltinDerivation("Hash", {
   typeclassName: "Hash",
-  fieldTypeclass: "Hash",
+  fieldTypeclass: STD_HASH,
+  rejectsFunctionFields: true,
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
@@ -1536,7 +1643,7 @@ registerBuiltinDerivation("Hash", {
       const v = meta.variants[vi];
       const vt = variantTypes[vi];
       const seed = vi * 2654435761;
-      const ref = fieldInstanceRef(ctx, "Hash", vt);
+      const ref = fieldInstanceRef(ctx, STD_HASH, vt);
       if (ref) {
         cases.push(`case ${JSON.stringify(v.tag)}: return (${seed} ^ ${ref}.hash(a as any)) >>> 0`);
         continue;
@@ -1711,7 +1818,7 @@ function isLibType(ctx: MacroContext, t: ts.Type): boolean {
  * before the pass.
  */
 function cloneInstanceCall(g: CloneGen, t: ts.Type, x: string, exact: boolean): string | undefined {
-  const ref = fieldInstanceRef(g.ctx, "Clone", t, false, exact);
+  const ref = fieldInstanceRef(g.ctx, STD_CLONE, t, false, exact);
   return ref ? `${ref}.clone(${x})` : undefined;
 }
 
@@ -2262,6 +2369,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
 registerBuiltinDerivation("Clone", {
   typeclassName: "Clone",
   fieldTypeclass: null,
+  rejectsFunctionFields: true,
 
   hasFieldInstance: () => true,
 
@@ -2396,7 +2504,8 @@ registerBuiltinDerivation("TypeGuard", {
 // Semigroup derivation via Generic
 registerBuiltinDerivation("Semigroup", {
   typeclassName: "Semigroup",
-  fieldTypeclass: "Semigroup",
+  fieldTypeclass: STD_SEMIGROUP,
+  probeField: (ctx, t) => combineExpr(ctx, STD_SEMIGROUP, t, "a", "b", true) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
   deriveProduct(ctx, typeName, meta) {
@@ -2408,7 +2517,7 @@ registerBuiltinDerivation("Semigroup", {
       const x = access("a", name);
       const y = access("b", name);
       const c = types
-        ? combineExpr(ctx, "Semigroup", types[i], x, y)
+        ? combineExpr(ctx, STD_SEMIGROUP, types[i], x, y)
         : combineExprFromText(meta.fieldTypes[i], x, y);
       if (c === null) return null;
       combines.push(`${objKey(name)}: ${c}`);
@@ -2420,7 +2529,10 @@ registerBuiltinDerivation("Semigroup", {
 // Monoid derivation via Generic
 registerBuiltinDerivation("Monoid", {
   typeclassName: "Monoid",
-  fieldTypeclass: "Monoid",
+  fieldTypeclass: STD_MONOID,
+  dependsOn: [STD_SEMIGROUP],
+  probeField: (ctx, t) =>
+    combineExpr(ctx, STD_MONOID, t, "a", "b", true) !== null && emptyExpr(ctx, t, true) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
   deriveProduct(ctx, typeName, meta) {
@@ -2434,7 +2546,7 @@ registerBuiltinDerivation("Monoid", {
       const y = access("b", name);
       const e = types ? emptyExpr(ctx, types[i]) : emptyExprFromText(meta.fieldTypes[i]);
       const c = types
-        ? combineExpr(ctx, "Monoid", types[i], x, y)
+        ? combineExpr(ctx, STD_MONOID, types[i], x, y)
         : combineExprFromText(meta.fieldTypes[i], x, y);
       if (e === null || c === null) return null;
       empties.push(`${objKey(name)}: ${e}`);

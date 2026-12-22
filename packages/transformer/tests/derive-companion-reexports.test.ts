@@ -66,7 +66,12 @@ function makeProject(compilerOptions: Record<string, unknown>): string {
   dirs.push(dir);
   fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
   const files: Record<string, string> = {
-    "package.json": JSON.stringify({ name: "vec-app", private: true, type: "module" }),
+    "package.json": JSON.stringify({
+      name: "vec-app",
+      private: true,
+      type: "module",
+      typesugar: { requiredGuard: "off" },
+    }),
     "tsconfig.json": JSON.stringify({
       compilerOptions: {
         target: "ES2022",

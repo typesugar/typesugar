@@ -24,6 +24,12 @@
  * - bigint (where applicable)
  * - Arrays (generic, requires element instance)
  *
+ * They are plain dictionaries, not `@impl` instances: this package declares
+ * none of these typeclasses, and an instance is matched by the typeclass its
+ * tag resolves to, never by the name it spells (PEP-060 item 13). `summon`
+ * and derivation find `@typesugar/std`'s instances (`eqNumber`, `showNumber`,
+ * ...), the package that declares the typeclasses.
+ *
  * @packageDocumentation
  */
 
@@ -31,32 +37,26 @@
 // Show Instances
 // ============================================================================
 
-/** @impl("Show<number>") */
 export const showNumber = {
   show: (a: number): string => String(a),
 };
 
-/** @impl("Show<string>") */
 export const showString = {
   show: (a: string): string => JSON.stringify(a),
 };
 
-/** @impl("Show<boolean>") */
 export const showBoolean = {
   show: (a: boolean): string => (a ? "true" : "false"),
 };
 
-/** @impl("Show<bigint>") */
 export const showBigint = {
   show: (a: bigint): string => `${a}n`,
 };
 
-/** @impl("Show<null>") */
 export const showNull = {
   show: (_a: null): string => "null",
 };
 
-/** @impl("Show<undefined>") */
 export const showUndefined = {
   show: (_a: undefined): string => "undefined",
 };
@@ -72,37 +72,31 @@ export function showArray<A>(elementShow: { show: (a: A) => string }) {
 // Eq Instances
 // ============================================================================
 
-/** @impl("Eq<number>") */
 export const eqNumber = {
   equals: (a: number, b: number): boolean => a === b,
   notEquals: (a: number, b: number): boolean => a !== b,
 };
 
-/** @impl("Eq<string>") */
 export const eqString = {
   equals: (a: string, b: string): boolean => a === b,
   notEquals: (a: string, b: string): boolean => a !== b,
 };
 
-/** @impl("Eq<boolean>") */
 export const eqBoolean = {
   equals: (a: boolean, b: boolean): boolean => a === b,
   notEquals: (a: boolean, b: boolean): boolean => a !== b,
 };
 
-/** @impl("Eq<bigint>") */
 export const eqBigint = {
   equals: (a: bigint, b: bigint): boolean => a === b,
   notEquals: (a: bigint, b: bigint): boolean => a !== b,
 };
 
-/** @impl("Eq<null>") */
 export const eqNull = {
   equals: (_a: null, _b: null): boolean => true,
   notEquals: (_a: null, _b: null): boolean => false,
 };
 
-/** @impl("Eq<undefined>") */
 export const eqUndefined = {
   equals: (_a: undefined, _b: undefined): boolean => true,
   notEquals: (_a: undefined, _b: undefined): boolean => false,
@@ -132,22 +126,18 @@ export function eqArray<A>(elementEq: { equals: (a: A, b: A) => boolean }) {
 // Ord Instances
 // ============================================================================
 
-/** @impl("Ord<number>") */
 export const ordNumber = {
   compare: (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0),
 };
 
-/** @impl("Ord<string>") */
 export const ordString = {
   compare: (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0),
 };
 
-/** @impl("Ord<boolean>") */
 export const ordBoolean = {
   compare: (a: boolean, b: boolean): number => (a === b ? 0 : a ? 1 : -1), // false < true
 };
 
-/** @impl("Ord<bigint>") */
 export const ordBigint = {
   compare: (a: bigint, b: bigint): number => (a < b ? -1 : a > b ? 1 : 0),
 };
@@ -172,7 +162,6 @@ export function ordArray<A>(elementOrd: { compare: (a: A, b: A) => number }) {
 
 // Simple hash functions (not cryptographic, just for hash tables)
 
-/** @impl("Hash<number>") */
 export const hashNumber = {
   hash: (a: number): number => {
     // Handle special cases
@@ -186,7 +175,6 @@ export const hashNumber = {
   },
 };
 
-/** @impl("Hash<string>") */
 export const hashString = {
   hash: (a: string): number => {
     // djb2 hash
@@ -198,12 +186,10 @@ export const hashString = {
   },
 };
 
-/** @impl("Hash<boolean>") */
 export const hashBoolean = {
   hash: (a: boolean): number => (a ? 1 : 0),
 };
 
-/** @impl("Hash<bigint>") */
 export const hashBigint = {
   hash: (a: bigint): number => {
     // Reduce to 32-bit range
@@ -212,12 +198,10 @@ export const hashBigint = {
   },
 };
 
-/** @impl("Hash<null>") */
 export const hashNull = {
   hash: (_a: null): number => 0,
 };
 
-/** @impl("Hash<undefined>") */
 export const hashUndefined = {
   hash: (_a: undefined): number => 1,
 };
@@ -238,7 +222,6 @@ export function hashArray<A>(elementHash: { hash: (a: A) => number }) {
 // Semigroup Instances (combine operation)
 // ============================================================================
 
-/** @impl("Semigroup<number>") */
 export const semigroupNumber = {
   combine: (a: number, b: number): number => a + b, // Addition
 };
@@ -247,12 +230,10 @@ export const semigroupNumberProduct = {
   combine: (a: number, b: number): number => a * b, // Multiplication
 };
 
-/** @impl("Semigroup<string>") */
 export const semigroupString = {
   combine: (a: string, b: string): string => a + b, // Concatenation
 };
 
-/** @impl("Semigroup<boolean>") */
 export const semigroupBoolean = {
   combine: (a: boolean, b: boolean): boolean => a && b, // Logical AND
 };
@@ -271,7 +252,6 @@ export function semigroupArray<A>() {
 // Monoid Instances (semigroup + identity)
 // ============================================================================
 
-/** @impl("Monoid<number>") */
 export const monoidNumber = {
   empty: (): number => 0,
   combine: (a: number, b: number): number => a + b,
@@ -282,13 +262,11 @@ export const monoidNumberProduct = {
   combine: (a: number, b: number): number => a * b,
 };
 
-/** @impl("Monoid<string>") */
 export const monoidString = {
   empty: (): string => "",
   combine: (a: string, b: string): string => a + b,
 };
 
-/** @impl("Monoid<boolean>") */
 export const monoidBoolean = {
   empty: (): boolean => true,
   combine: (a: boolean, b: boolean): boolean => a && b,

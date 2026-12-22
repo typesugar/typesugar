@@ -11,13 +11,13 @@ describe("@typeclass playground example", () => {
     const r = transformCode(code, { fileName: "typeclass-example.ts" });
 
     const errors = r.diagnostics.filter((d) => d.severity === "error");
-    expect(errors).toHaveLength(0);
+    expect(errors.map((e) => e.message)).toEqual([]);
 
-    // implicit() resolution: show(42) gets showNumber, show("hello") gets
-    // showString, and each completed call is then auto-specialized.
-    expect(r.code).toMatch(/__typesugar___show_number_\d+__\(42\)/);
-    expect(r.code).toMatch(/__typesugar___show_string_\d+__\("hello"\)/);
-    expect(r.code).not.toContain("show(42, showNumber)");
+    // implicit() resolution: pretty(42) gets prettyNumber, pretty("hello") gets
+    // prettyString, and each completed call is then auto-specialized.
+    expect(r.code).toMatch(/__typesugar___pretty_number_\d+__\(42\)/);
+    expect(r.code).toMatch(/__typesugar___pretty_string_\d+__\("hello"\)/);
+    expect(r.code).not.toContain("pretty(42, prettyNumber)");
 
     // Auto-derivation via implicit(): show(point) gets an auto-derived Show<Point>
     expect(r.code).toContain("a.x");

@@ -1,6 +1,7 @@
 //! Schema Validation
 //! comptime() + typeInfo() generate validators from types at compile time
 
+import "typesugar/required";
 import { comptime, staticAssert, typeInfo } from "typesugar";
 
 // Use typeInfo() to introspect types at compile time,

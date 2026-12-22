@@ -12,7 +12,7 @@
  * ```ts
  * export function Point(x: number, y: number): Point { return { x, y }; }
  * /**
- *  * @impl Destructure<typeof Point, Point, [number, number]>
+ *  * @impl import("@typesugar/std").Destructure<typeof Point, Point, [number, number]>
  *  * @destructure always -> x, y
  *  *\/
  * export const destructurePoint = { extract: (v: Point): [number, number] => [v.x, v.y] };
@@ -255,7 +255,7 @@ function constructorFunction(
  * The instance:
  *
  *     /**
- *      * @impl Destructure<typeof Circle, Shape, number>
+ *      * @impl import("@typesugar/std").Destructure<typeof Circle, Shape, number>
  *      * @destructure kind = "circle" -> r
  *      *\/
  *     export const destructureCircle = {
@@ -345,11 +345,16 @@ function instanceConst(
     )
   );
 
-  const implType = f.createTypeReferenceNode("Destructure", [
-    f.createTypeQueryNode(f.createIdentifier(e.name)),
-    input,
-    output,
-  ]);
+  // `import("@typesugar/std").Destructure<...>`: the tag names std's
+  // typeclass by its module, so it resolves in the emitted `.d.ts` too, where
+  // the file need not import `Destructure` (PEP-060 item 13: a tag's
+  // typeclass is the declaration its name resolves to, never its spelling).
+  const implType = f.createImportTypeNode(
+    f.createLiteralTypeNode(f.createStringLiteral("@typesugar/std")),
+    undefined,
+    f.createIdentifier("Destructure"),
+    [f.createTypeQueryNode(f.createIdentifier(e.name)), input, output]
+  );
   const implText = printer
     .printNode(ts.EmitHint.Unspecified, implType, ctx.sourceFile)
     .replace(/\*\//g, "*\\/");

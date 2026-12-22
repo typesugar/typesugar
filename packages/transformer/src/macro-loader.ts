@@ -15,6 +15,7 @@ import { createRequire } from "module";
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
+import { isRequiredGuardModule } from "@typesugar/transformer-core";
 import { globalRegistry, config, type MacroDefinition } from "@typesugar/core";
 
 const _require = createRequire(import.meta.url);
@@ -660,7 +661,9 @@ function moduleDeclarations(
     if (
       (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) &&
       stmt.moduleSpecifier &&
-      ts.isStringLiteral(stmt.moduleSpecifier)
+      ts.isStringLiteral(stmt.moduleSpecifier) &&
+      // The guard brings no macros into the file.
+      !isRequiredGuardModule(stmt.moduleSpecifier.text)
     ) {
       out.push({ specifier: stmt.moduleSpecifier.text, node: stmt });
     }

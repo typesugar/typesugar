@@ -62,7 +62,7 @@ export default function typesugarTsPatchTransformer(
   // expand under its own project's config (review 8).
   const projectConfig = typesugarConfig.capture();
   const macros = typesugarConfig.runWith(projectConfig, () =>
-    macroTransformerFactory(program, pluginConfig, extras)
+    macroTransformerFactory(program, { warnMissingGuard: true, ...pluginConfig }, extras)
   );
   // ts-patch runs this inside tsc's JavaScript emit: keep the imports the
   // expanded code references (keep-imports.ts).
@@ -84,7 +84,7 @@ export {
 } from "@typesugar/core";
 
 // The single shared macro-dispatch engine (PEP-056).
-export { MacroTransformer } from "@typesugar/transformer-core";
+export { MacroTransformer, isRequiredGuardModule } from "@typesugar/transformer-core";
 
 // Lazy macro loading utilities
 export {

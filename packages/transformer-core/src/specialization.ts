@@ -7,6 +7,7 @@
  */
 
 import * as ts from "typescript";
+import { tagMacroOutput } from "./origin-tags.js";
 
 import {
   getInstanceMethodsForDeclaration,
@@ -51,6 +52,7 @@ import {
   extractTypeArgumentsContent,
   typeToPortableTypeNode,
   followTypeclassSymbol,
+  resolveModuleInProgram,
   TS9602,
 } from "@typesugar/core";
 
@@ -1696,7 +1698,7 @@ function moduleExport(
 ): ts.Symbol | undefined {
   // The file's own import of that module, if it has one (it does for the
   // usual `import type { Ord } from "@typesugar/std"`); else module
-  // resolution, where there is a file system (not in the browser).
+  // resolution through the program's host.
   let moduleSymbol: ts.Symbol | undefined;
   for (const stmt of ctx.sourceFile.statements) {
     if (
@@ -1708,14 +1710,9 @@ function moduleExport(
       if (moduleSymbol) break;
     }
   }
-  if (!moduleSymbol && typeof ts.sys !== "undefined") {
-    const resolved = ts.resolveModuleName(
-      specifier,
-      ctx.sourceFile.fileName,
-      ctx.program.getCompilerOptions(),
-      ts.sys
-    ).resolvedModule;
-    const file = resolved && ctx.program.getSourceFile(resolved.resolvedFileName);
+  if (!moduleSymbol) {
+    // Through the program's own host, as the program resolves its imports.
+    const file = resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile);
     moduleSymbol = file && ctx.typeChecker.getSymbolAtLocation(file);
   }
   if (!moduleSymbol) return undefined;
@@ -2181,6 +2178,10 @@ export function tryAutoSpecialize(
     if (specialized) {
       const hoistedIdent = SpecializationCache.generateHoistedName(fnName, dictBrands, ctx.hygiene);
       const hoistedDecl = createHoistedSpecialization(ctx.factory, hoistedIdent, specialized);
+      // The copy is the call's output: an error in it is placed at the call,
+      // not on the original declaration its tokens map to (origin-tags.ts).
+      const callSite = realLocation(node);
+      if (callSite) tagMacroOutput(hoistedDecl, callSite, fnName);
 
       if (cacheKey === undefined) specCache.hoistUncached(hoistedIdent, hoistedDecl);
       else specCache.set(cacheKey, hoistedIdent, hoistedDecl);
@@ -2667,6 +2668,8 @@ export function tryReturnTypeDrivenSpecialize(
 
   const hoistedIdent = SpecializationCache.generateHoistedName(fnName, [algebra.name], ctx.hygiene);
   const hoistedDecl = createHoistedSpecialization(ctx.factory, hoistedIdent, specialized);
+  const callSite = realLocation(node);
+  if (callSite) tagMacroOutput(hoistedDecl, callSite, fnName);
 
   if (cacheKey === undefined) specCache.hoistUncached(hoistedIdent, hoistedDecl);
   else specCache.set(cacheKey, hoistedIdent, hoistedDecl);

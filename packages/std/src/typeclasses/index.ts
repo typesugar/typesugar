@@ -15,6 +15,8 @@
  * - Operator overloading via @op JSDoc tags
  */
 
+import "@typesugar/core/required";
+
 // ============================================================================
 // Eq — Haskell Eq, Rust PartialEq/Eq, Scala CanEqual
 // Types supporting equality comparison.
@@ -932,6 +934,71 @@ export function makeDebug<A>(debugFn: (a: A) => string): Debug<A> {
  */
 export function debugArray<A>(D: Debug<A>): Debug<A[]> {
   return { debug: (arr) => `[${arr.map((x) => D.debug(x)).join(", ")}]` };
+}
+
+// ============================================================================
+// Show — Haskell Show, Scala cats Show
+// A programmer-facing string for a value, often valid code that recreates it.
+// ============================================================================
+
+/**
+ * Show typeclass - a programmer-facing string representation.
+ *
+ * Unlike `toString()`, `show` is meant for programmers: strings are quoted
+ * and values are written as code that could recreate them where that is
+ * practical (`Some(1)`, `[1, 2]`). `@typesugar/fp` re-exports this typeclass
+ * and adds combinators and instances for its data types.
+ *
+ * @typeclass
+ */
+export interface Show<A> {
+  show(a: A): string;
+}
+
+export const showString: Show<string> = {
+  show: (s) => JSON.stringify(s),
+};
+
+export const showNumber: Show<number> = {
+  show: (n) => String(n),
+};
+
+export const showBoolean: Show<boolean> = {
+  show: (b) => String(b),
+};
+
+export const showBigInt: Show<bigint> = {
+  show: (n) => `${n}n`,
+};
+
+export const showUndefined: Show<undefined> = {
+  show: () => "undefined",
+};
+
+export const showNull: Show<null> = {
+  show: () => "null",
+};
+
+export const showDate: Show<Date> = {
+  show: (d) => `Date(${d.toISOString()})`,
+};
+
+export const showSymbol: Show<symbol> = {
+  show: (s) => s.toString(),
+};
+
+/**
+ * Create a Show instance from a function.
+ */
+export function makeShow<A>(show: (a: A) => string): Show<A> {
+  return { show };
+}
+
+/**
+ * Show for arrays.
+ */
+export function showArray<A>(S: Show<A>): Show<A[]> {
+  return { show: (arr) => `[${arr.map((a) => S.show(a)).join(", ")}]` };
 }
 
 // ============================================================================

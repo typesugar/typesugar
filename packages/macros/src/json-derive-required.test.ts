@@ -11,7 +11,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
-import { tryDeriveViaGeneric, clearDerivationCaches } from "./auto-derive.js";
+import { stdTypeclass, tryDeriveViaGeneric, clearDerivationCaches } from "./auto-derive.js";
 
 beforeEach(() => clearDerivationCaches());
 
@@ -42,7 +42,7 @@ function deriveJson(source: string, strict: boolean): JsonInstance {
           (s): s is ts.ClassDeclaration | ts.InterfaceDeclaration | ts.TypeAliasDeclaration =>
             ts.isClassDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)
         )!;
-        const result = tryDeriveViaGeneric(ctx, "Json", decl.name!.text, decl);
+        const result = tryDeriveViaGeneric(ctx, stdTypeclass("Json"), decl.name!.text, decl);
         expect(result.expression).not.toBeNull();
         text = ts.createPrinter().printNode(ts.EmitHint.Expression, result.expression!, sf);
         return (n) => n;

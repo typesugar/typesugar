@@ -1,6 +1,7 @@
 //! Do-Notation
 //! let:/yield: desugars to flatMap/then chains
 
+import "typesugar/required";
 import "@typesugar/std/syntax/do";
 
 // let:/yield: is monadic do-notation that works with any FlatMap type.
