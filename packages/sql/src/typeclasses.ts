@@ -304,7 +304,9 @@ const _getJson: Get<unknown> = makeGet(
       try {
         return JSON.parse(v);
       } catch {
-        return null;
+        // Not JSON text, so the driver has parsed the column already (pg does) and
+        // the value is this string.
+        return v;
       }
     }
     return v;
