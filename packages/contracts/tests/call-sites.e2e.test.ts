@@ -306,6 +306,10 @@ const QUIET: Record<string, Case> = {
     f: `(n: number): number { let m = 0; if (n > m) return (m = 200) > 0 && m > 100 ? percent(n) : 0; return 0; }`,
     args: [50],
   },
+  "what an argument was compared with, assigned before a comma": {
+    f: `(n: number): number { let m = 0; return n > m ? ((m = 200), m > 100 ? percent(n) : 0) : 0; }`,
+    args: [50],
+  },
   "what an argument was compared with, assigned between two conditions": {
     f: `(n: number, b: Box): boolean { return n > b.n && (b.n = 200) > 0 && b.n > 100 && percent(n) > 0; }`,
     args: [50, { n: 0 }],
@@ -468,10 +472,13 @@ const QUIET: Record<string, Case> = {
     args: [1],
   },
   "a declaration that another macro may rewrite": {
-    before: `/** @typeclass */ interface Low<A> { low(a: A): number }
-/** @impl Low<number> */ const lowNumber: Low<number> = { low: () => percent(-1) };`,
+    // The typeclass is in a file of its own: no call is judged where one is declared.
+    files: {
+      "low.ts": `/** @typeclass */ export interface Low<A> { low(a: A): number; least: number }`,
+    },
+    before: `import { type Low } from "./low.js";
+/** @impl Low<number> */ const lowNumber: Low<number> = { low: () => percent(-1), least: percent(-1) };`,
     f: `(): number { return 1; }`,
-    args: [],
   },
   "a line that opts out": {
     f: `(n: number): number { if (n > 0) return 1;\n  return percent(-1); // @ts-no-typesugar\n}`,
