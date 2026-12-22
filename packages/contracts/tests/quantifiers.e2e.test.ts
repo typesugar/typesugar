@@ -534,7 +534,8 @@ export function first(xs: number[], n: number): number { ensures: { result >= n;
 export function user(xs: number[]): number { const v = first(xs, 1); assert: { v >= 1; } assert: { forall(xs, (x) => x > 1); } return v; }
 `;
 
-files["untyped.ts"] = `${HEADER}
+files["untyped.ts"] = `import "@typesugar/contracts/syntax";
+import { exists, forall } from "@typesugar/contracts";
 declare const anything: any;
 export const some = exists(anything, (x) => x > 0);
 export function positive(xs: number[]): number[] { ensures: { forall(result, (r) => r > 0); } return xs.slice(); }
