@@ -12,9 +12,11 @@ import * as ts from "typescript";
 import {
   defineTaggedTemplateMacro,
   globalRegistry,
+  isSyntheticNode,
   type MacroContext,
   type TaggedTemplateMacroDef,
 } from "@typesugar/core";
+import { valuePositions } from "./html-positions.js";
 
 // ============================================================================
 // Regex Tagged Template
@@ -77,53 +79,88 @@ function rawTemplateTextFromSource(node: ts.NoSubstitutionTemplateLiteral): stri
 export const htmlMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
   name: "html",
   module: "@typesugar/strings",
-  description: "Create HTML, escaping values for text and quoted attributes",
+  description: "Create HTML, escaping each value for its position",
 
   expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
     const factory = ctx.factory;
     const template = node.template;
 
-    // Simple template - return as-is
     if (ts.isNoSubstitutionTemplateLiteral(template)) {
       return factory.createStringLiteral(template.text);
     }
 
-    // Template with interpolations - wrap each value in escapeHtml()
-    if (ts.isTemplateExpression(template)) {
-      // Build: `head` + escapeHtml(expr1) + `mid1` + escapeHtml(expr2) + ...
-      let result: ts.Expression = factory.createStringLiteral(template.head.text);
-      const escapeHtmlRef = ctx.ensureImport("__typesugar_escapeHtml", "@typesugar/strings");
+    if (!ts.isTemplateExpression(template)) return node;
 
-      for (const span of template.templateSpans) {
-        // __typesugar_escapeHtml is a runtime helper exported from
-        // @typesugar/strings (the `.` entry). ensureImport adds the import when
-        // the file lacks it (aliased if a local binding has that name).
-        const escapedValue = factory.createCallExpression(escapeHtmlRef, undefined, [
-          span.expression,
-        ]);
+    const spans = template.templateSpans;
+    const positions = valuePositions([template.head.text, ...spans.map((s) => s.literal.text)]);
+    let failed = false;
+    spans.forEach((span, i) => {
+      const position = positions[i];
+      if (position?.kind === "error") {
+        ctx.reportError(span.expression, `html can't make a value safe ${position.reason}`);
+      }
+      const typeProblem = unrenderableType(ctx, span.expression);
+      if (typeProblem) ctx.reportError(span.expression, typeProblem);
+      failed ||= !position || position.kind === "error" || typeProblem !== undefined;
+    });
+    // The tag stays, so the file throws if it runs in spite of the error.
+    if (failed) return node;
 
+    // Build: "head" + escape(value1) + "middle" + escape(value2) + ...
+    let result: ts.Expression = factory.createStringLiteral(template.head.text);
+    spans.forEach((span, i) => {
+      const helper =
+        positions[i].kind === "url" ? "__typesugar_escapeUrl" : "__typesugar_escapeHtml";
+      const escaped = factory.createCallExpression(
+        ctx.ensureImport(helper, "@typesugar/strings"),
+        undefined,
+        [span.expression]
+      );
+      result = factory.createBinaryExpression(
+        result,
+        factory.createToken(ts.SyntaxKind.PlusToken),
+        escaped
+      );
+      if (span.literal.text) {
         result = factory.createBinaryExpression(
           result,
           factory.createToken(ts.SyntaxKind.PlusToken),
-          escapedValue
+          factory.createStringLiteral(span.literal.text)
         );
-
-        // Add literal part
-        if (span.literal.text) {
-          result = factory.createBinaryExpression(
-            result,
-            factory.createToken(ts.SyntaxKind.PlusToken),
-            factory.createStringLiteral(span.literal.text)
-          );
-        }
       }
-
-      return result;
-    }
-
-    return node;
+    });
+    return result;
   },
 });
+
+/**
+ * Why `expr` has no sensible text form, by its type, or undefined. `any` passes:
+ * nothing is known about it. Generated nodes have no type to ask for.
+ */
+function unrenderableType(ctx: MacroContext, expr: ts.Expression): string | undefined {
+  if (isSyntheticNode(expr)) return undefined;
+  const type = ctx.typeChecker.getTypeAtLocation(expr);
+  if (isTextType(ctx.typeChecker, type)) return undefined;
+  return (
+    `html can't print a value of type '${ctx.typeChecker.typeToString(type)}': ` +
+    `pass a string, a number or a bigint, for example with ?? "" or String(...)`
+  );
+}
+
+function isTextType(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const TEXT =
+    ts.TypeFlags.StringLike |
+    ts.TypeFlags.NumberLike |
+    ts.TypeFlags.BigIntLike |
+    ts.TypeFlags.Any |
+    ts.TypeFlags.Never;
+  if (type.isUnion()) return type.types.every((t) => isTextType(checker, t));
+  // A branded string is an intersection with `string`.
+  if (type.isIntersection()) return type.types.some((t) => isTextType(checker, t));
+  if (type.flags & TEXT) return true;
+  const constraint = checker.getBaseConstraintOfType(type);
+  return constraint !== undefined && constraint !== type && isTextType(checker, constraint);
+}
 
 // ============================================================================
 // Printf-style Format Macro

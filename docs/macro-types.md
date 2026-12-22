@@ -128,7 +128,7 @@ const query = sql`SELECT * FROM users WHERE id = ${userId}`;
 // regex — compile-time validated regex
 const pattern = regex`^[a-z]+@[a-z]+\.[a-z]{2,}$`;
 
-// html — escapes values for text and plain-text quoted attributes
+// html — escapes each value for its position, or refuses it
 const page = html`<div>${userInput}</div>`;
 
 // units — type-safe physical units

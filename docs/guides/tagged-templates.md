@@ -102,8 +102,9 @@ const markup = html`<div class="user-content">${userInput}</div>`;
 // Escapes: <div class="user-content">&lt;script&gt;alert(&#039;xss&#039;)&lt;/script&gt;</div>
 ```
 
-Values are escaped for text and quoted attributes only. `html` doesn't protect a value in
-a URL, an event handler, a script, a style, an unquoted attribute or a tag; see
+`html` reads the markup when the file compiles. A value in text or in a quoted attribute that
+holds plain text is escaped, a URL's scheme is also checked, and a value anywhere else (a script,
+an event handler, an unquoted attribute, a tag) is a compile error. See
 [what it protects](./strings.md#what-it-protects).
 
 Every interpolation is escaped; there is no "trusted HTML" opt-out inside
@@ -189,7 +190,7 @@ const query = sql$`SELECT * FROM users WHERE id = ${42} AND name = ${"Alice"}`;
 
 - Use `sql` for all database queries
 - Use `regex` for patterns (compile-time validation)
-- Use `html` for user-generated content in text and plain-text quoted attributes, not in URLs, handlers or styles
+- Use `html` for user-generated content
 
 ### Don't
 
