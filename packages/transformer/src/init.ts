@@ -189,17 +189,19 @@ function findBundlerConfig(cwd: string, bundler: string): string | undefined {
     .find((file) => fs.existsSync(path.join(cwd, file)));
 }
 
-/** The config files in `cwd` that can load the plugin, tsup's and Vitest's too. */
+/** The config files in `cwd` a build can load the plugin from, tsup's too. */
 export function findBuildConfigs(cwd: string): string[] {
-  const extensions = ["ts", "mts", "cts", "js", "mjs", "cjs"];
   return [
     ...Object.keys(CONFIG_FILES).map((bundler) => findBundlerConfig(cwd, bundler)),
-    ...["tsup.config", "vitest.config"].map((name) =>
-      extensions
-        .map((extension) => `${name}.${extension}`)
-        .find((file) => fs.existsSync(path.join(cwd, file)))
-    ),
+    findConfig(cwd, "tsup.config"),
   ].filter((file) => file !== undefined);
+}
+
+/** The config file `name`, in any form TypeScript or JavaScript allows. */
+export function findConfig(cwd: string, name: string): string | undefined {
+  return ["ts", "mts", "cts", "js", "mjs", "cjs"]
+    .map((extension) => `${name}.${extension}`)
+    .find((file) => fs.existsSync(path.join(cwd, file)));
 }
 
 /** Does `file`, a build config or script in `cwd`, load the typesugar plugin? */
@@ -508,6 +510,7 @@ function importsTypesugarPlugin(sourceFile: ts.SourceFile): boolean {
     if (ts.isImportDeclaration(node)) {
       return !isTypeOnlyImport(node.importClause) && isPlugin(node.moduleSpecifier);
     }
+    if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly) return false;
     if (ts.isExternalModuleReference(node)) return isPlugin(node.expression);
     if (ts.isCallExpression(node) && isPlugin(node.arguments[0])) return true;
     return ts.forEachChild(node, visit) ?? false;

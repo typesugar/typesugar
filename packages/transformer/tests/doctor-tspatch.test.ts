@@ -196,6 +196,45 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     expect(checkUnplugin(tmpDir).status).toBe("pass");
   });
 
+  it("a Vitest config with the plugin doesn't stand for the build", () => {
+    write({
+      "package.json": {
+        scripts: { build: "tsc -p tsconfig.build.json" },
+        devDependencies: { "ts-patch": "^3.0.0", typescript: "^5.9.0", vite: "*", vitest: "*" },
+      },
+      "tsconfig.json": { compilerOptions: {} },
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, "vitest.config.ts"),
+      `import typesugar from "typesugar/vite";`
+    );
+    expect(checkPrepareScript(tmpDir).status).toBe("warn");
+    expect(checkUnplugin(tmpDir).status).toBe("pass");
+    fs.writeFileSync(path.join(tmpDir, "vite.config.ts"), "export default { plugins: [] };");
+    expect(checkUnplugin(tmpDir).status).toBe("warn");
+  });
+
+  it.each([
+    [["next.config.js", "vite.config.ts"], "plugins` in vite.config.ts (or run typesugar init)"],
+    [["tsup.config.ts"], "wrap the config in tsup.config.ts in withTypesugar()"],
+    [["vitest.config.ts"], "plugins` in vitest.config.ts"],
+  ])("says how to use the plugin in %s", (files, advice) => {
+    const tool = files[0].startsWith("tsup") ? "tsup" : "vite";
+    write({ "package.json": { devDependencies: { [tool]: "*" } } });
+    for (const file of files) fs.writeFileSync(path.join(tmpDir, file), "export default {};");
+    const { status, fix } = checkUnplugin(tmpDir);
+    expect(status).toBe("warn");
+    expect(fix).toContain(advice);
+  });
+
+  it("a script argument that is a directory named like a file is not read", () => {
+    write({
+      "package.json": { scripts: { build: "x src/chart.js" }, devDependencies: { vite: "*" } },
+    });
+    fs.mkdirSync(path.join(tmpDir, "src", "chart.js"), { recursive: true });
+    expect(checkUnplugin(tmpDir).message).toContain("doesn't use unplugin-typesugar");
+  });
+
   it("can't tell what an esbuild script it doesn't know does", () => {
     write({
       "package.json": { devDependencies: { esbuild: "*" } },

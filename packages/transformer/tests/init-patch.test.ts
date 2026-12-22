@@ -277,6 +277,7 @@ describe("patchBundlerConfig", () => {
 
   it.each([
     `import type { TypesugarPluginOptions } from "unplugin-typesugar";`,
+    `import type plugin = require("unplugin-typesugar/vite");`,
     `import { type TypesugarPluginOptions } from "unplugin-typesugar";`,
   ])("a type is not the plugin: %s", (first) => {
     fs.writeFileSync(

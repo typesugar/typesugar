@@ -14,7 +14,9 @@ import {
   KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES,
   LANGUAGE_SERVICE_PLUGIN_NAME,
   LEGACY_BROKEN_LANGUAGE_SERVICE_PLUGIN_NAME,
+  detectStack,
   findBuildConfigs,
+  findConfig,
   loadsTypesugarPlugin,
 } from "./init.js";
 
@@ -591,20 +593,25 @@ export function checkUnplugin(cwd: string): DiagnosticCheck {
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
     const name = "unplugin-typesugar (for bundlers)";
-    const hasConfig = ["vite", "webpack", "rollup"].some((bundler) => allDeps[bundler]);
-    if (!hasConfig && !allDeps["esbuild"]) {
-      return { name, status: "skip", message: "No bundler detected" };
-    }
+    const tsupConfig = findConfig(cwd, "tsup.config");
+    const hasConfig =
+      tsupConfig !== undefined || ["vite", "webpack", "rollup"].some((bundler) => allDeps[bundler]);
 
     // Declared or installed is no sign of use: a config has to load the plugin.
+    // Vitest's only runs tests, so it counts when nothing else can answer.
     const configs = findBuildConfigs(cwd);
+    const vitestConfig = findConfig(cwd, "vitest.config");
+    if (configs.length === 0 && vitestConfig) configs.push(vitestConfig);
     const scripts = Object.values<unknown>(pkg.scripts ?? {})
       .flatMap((script) => String(script).match(/[\w./-]+\.[cm]?[jt]s\b/g) ?? [])
-      .filter((file) => fs.existsSync(path.join(cwd, file)));
+      .filter((file) => fs.statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile());
     if ([...configs, ...scripts].some((file) => loadsTypesugarPlugin(cwd, file))) {
       return { name, status: "pass", message: "" };
     }
 
+    if (!hasConfig && !allDeps["esbuild"]) {
+      return { name, status: "skip", message: "No bundler detected" };
+    }
     if (!hasConfig) {
       return {
         name,
@@ -612,13 +619,19 @@ export function checkUnplugin(cwd: string): DiagnosticCheck {
         message: "Can't tell: esbuild has no config file, and no script in package.json loads it",
       };
     }
+    // `typesugar init` patches the detected bundler's own config, no other.
+    const { configFile } = detectStack(cwd);
+    let use = "run typesugar init";
+    if (configFile) use = `add it to \`plugins\` in ${configFile} (or run typesugar init)`;
+    else if (tsupConfig) use = `wrap the config in ${tsupConfig} in withTypesugar()`;
+    else if (vitestConfig) use = `add it to \`plugins\` in ${vitestConfig}`;
     return {
       name,
       status: "warn",
       message: "Bundler detected but it doesn't use unplugin-typesugar",
       fix: hasPackage(cwd, "unplugin-typesugar")
-        ? `Add it to \`plugins\` in ${configs[0] ?? "the bundler's config"} (or run typesugar init)`
-        : "npm install --save-dev unplugin-typesugar, then run typesugar init",
+        ? use[0].toUpperCase() + use.slice(1)
+        : `npm install --save-dev unplugin-typesugar, then ${use}`,
     };
   } catch {
     return {

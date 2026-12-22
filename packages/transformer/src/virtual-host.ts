@@ -175,7 +175,9 @@ function resolveModule(
   const resolve = (opts: ts.CompilerOptions) =>
     ts.resolveModuleName(name, containingFile, opts, host, undefined, redirectedReference, mode);
   const result = resolve(options);
-  if (result.resolvedModule) return result;
+  if (result.resolvedModule || options.moduleResolution === ts.ModuleResolutionKind.Bundler) {
+    return result;
+  }
   const asBundler = resolve({
     ...options,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
