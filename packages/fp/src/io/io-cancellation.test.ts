@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { IO, runIO, runIOCancelable, runIOSync } from "./io.js";
-import { Resource } from "./resource.js";
+import { Resource, ResourcePool } from "./resource.js";
 import { Semaphore } from "./ref.js";
 import { isLeft, isRight, type Either } from "../data/either.js";
 
@@ -222,6 +222,59 @@ describe("cancelling a bracket", () => {
     await wait(30);
     expect(await runIO(sem.available())).toBe(1);
   });
+
+  describe("ResourcePool.borrow, while it waits for a resource", () => {
+    /** A pool of one, already borrowed; `giveBack` returns the resource. */
+    async function emptyPool() {
+      const pool = new ResourcePool(IO.pure("db"), () => IO.unit, 1);
+      const held = gate();
+      const holder = start(pool.borrow().use(() => held.step));
+      await wait(1);
+      const giveBack = async () => {
+        held.open();
+        await holder.done;
+      };
+      return { pool, giveBack };
+    }
+
+    it("can be cancelled, and is not handed the next one", async () => {
+      const { pool, giveBack } = await emptyPool();
+      const log: string[] = [];
+      const waiting = start(
+        IO.guarantee(
+          pool.borrow().use(() => noting(log, "used")),
+          noting(log, "finalized")
+        )
+      );
+      waiting.cancel();
+      const result = await Promise.race([waiting.done, wait(1000).then(() => "still waiting")]);
+      expect(result).not.toBe("still waiting");
+      expect(log).toEqual(["finalized"]);
+      await giveBack();
+      expect(await runIO(pool.borrow().use((db) => IO.pure(db)))).toBe("db");
+    });
+
+    it("gives back a resource that arrived together with the cancel", async () => {
+      const step = gate();
+      const pool = new ResourcePool(IO.pure("db"), () => IO.unit, 1);
+      let cancelWaiting!: () => void;
+      const holder = start(
+        IO.guarantee(
+          pool.borrow().use(() => step.step),
+          // Runs in the same turn as the return, before the waiting program resumes.
+          IO.delay(() => cancelWaiting())
+        )
+      );
+      await wait(1);
+      const waiting = start(pool.borrow().use(() => IO.unit));
+      cancelWaiting = waiting.cancel;
+      step.open();
+      await holder.done;
+      expect(isLeft(await waiting.done)).toBe(true);
+      const next = start(pool.borrow().use((db) => IO.pure(db)));
+      expect(await Promise.race([next.done, wait(1000)])).toEqual({ right: "db" });
+    });
+  });
 });
 
 describe("a cancelled program cannot continue", () => {
@@ -264,6 +317,33 @@ describe("a cancelled program cannot continue", () => {
       expect(isLeft(await fiber.done)).toBe(true);
       expect(recovered).toBe(false);
     }
+  });
+
+  it("when the acquire fails, handlers further out do not see that either", async () => {
+    let handled = false;
+    const opening = gate();
+    const connect = IO.flatMap(opening.step, () => IO.raiseError<void>(new Error("refused")));
+    const fiber = start(
+      IO.handleError(
+        IO.bracket(
+          connect,
+          () => IO.unit,
+          () => IO.unit
+        ),
+        () => {
+          handled = true;
+          return IO.unit;
+        }
+      )
+    );
+    fiber.cancel();
+    opening.open();
+    const result = await fiber.done;
+    expect(handled).toBe(false);
+    expect(isLeft(result) && result.left).toMatchObject({
+      name: "IOCancelledError",
+      cause: { message: "refused" },
+    });
   });
 
   it("a race loser whose result had already arrived runs nothing more", async () => {
@@ -351,17 +431,84 @@ describe("both, parTraverse and parSequence", () => {
     expect(log).toEqual(["finished"]);
   });
 
-  it("parTraverse: a function that throws fails the whole and starts nothing", async () => {
-    const started: number[] = [];
-    const program = IO.parTraverse([1, 2, 3], (n) => {
-      if (n === 3) throw new Error("no program for 3");
-      return IO.flatMap(
-        IO.delay(() => started.push(n)),
-        () => IO.raiseError(new Error(`branch ${n} failed`))
+  for (const [name, run] of Object.entries({
+    ...parallel,
+    race: (io: () => IO<unknown>) => IO.race(io(), io()),
+  })) {
+    it(`${name}: a cancel from a branch that is starting reaches every branch`, async () => {
+      const log: string[] = [];
+      let cancel = () => {};
+      const branch = () =>
+        IO.guarantee(
+          IO.flatMap(
+            IO.delay(() => cancel()),
+            () => IO.tap(IO.sleep(5), () => IO.delay(() => log.push("ran on")))
+          ),
+          IO.delay(() => void log.push("finalized"))
+        );
+      const fiber = start(
+        IO.guarantee(
+          IO.flatMap(IO.sleep(0), () => run(branch)),
+          IO.delay(() => void log.push("outer finalized"))
+        )
+      );
+      cancel = fiber.cancel;
+      await fiber.done;
+      await wait(10);
+      expect(log).toEqual(["finalized", "finalized", "outer finalized"]);
+    });
+  }
+
+  it("the error of a branch's failed finalizer is the cancel's cause", async () => {
+    const failing = IO.guarantee(IO.sleep(60_000), IO.raiseError(new Error("rollback failed")));
+    const fiber = start(IO.both(IO.sleep(60_000), failing));
+    fiber.cancel();
+    const result = await fiber.done;
+    expect(isLeft(result) && result.left).toMatchObject({ cause: { message: "rollback failed" } });
+  });
+
+  it("resume on a later turn even when every branch is synchronous", async () => {
+    const log: string[] = [];
+    const done = runIO(
+      IO.map(IO.both(IO.unit, IO.unit), () => {
+        log.push("after both");
+      })
+    );
+    log.push("caller");
+    await done;
+    expect(log).toEqual(["caller", "after both"]);
+  });
+
+  it("parTraverse: a function that throws fails the whole and cancels what started", async () => {
+    const log: string[] = [];
+    const program = IO.parTraverse([1, 2], (n) => {
+      if (n === 2) throw new Error("no program for 2");
+      return IO.guarantee(
+        IO.tap(IO.sleep(5), () => IO.delay(() => log.push("ran on"))),
+        IO.delay(() => void log.push("finalized"))
       );
     });
-    await expect(runIO(program)).rejects.toThrow("no program for 3");
-    expect(started).toEqual([]);
+    await expect(runIO(program)).rejects.toThrow("no program for 2");
+    await wait(10);
+    expect(log).toEqual(["finalized"]);
+  });
+
+  it("parTraverse starts each program before it asks for the next", async () => {
+    const cache = new Set<string>();
+    const look = (key: string) =>
+      cache.has(key)
+        ? IO.pure("hit")
+        : IO.as(
+            IO.delay(() => cache.add(key)),
+            "miss"
+          );
+    expect(await runIO(IO.parTraverse(["a", "a"], look))).toEqual(["miss", "hit"]);
+  });
+
+  it("parTraverse skips the holes of a sparse array", async () => {
+    const sparse: number[] = [];
+    sparse[1] = 1;
+    expect(await runIO(IO.parTraverse(sparse, (n) => IO.pure(n)))).toEqual([undefined, 1]);
   });
 
   it("parTraverse passes only the element, keeps order, and accepts no elements", async () => {

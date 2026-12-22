@@ -7,7 +7,8 @@
  * Inspired by Scala's Cats Effect Ref
  */
 
-import { IO, cancelable } from "./io.js";
+import { IO } from "./io.js";
+import { cancelable } from "../internal/cancelable.js";
 import { Option, Some, None } from "../data/option.js";
 
 // ============================================================================

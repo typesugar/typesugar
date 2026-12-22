@@ -25,6 +25,7 @@
 
 import { Either, Left, Right, isLeft, isRight } from "../data/either.js";
 import { Option, Some, None, isSome } from "../data/option.js";
+import { cancelable } from "../internal/cancelable.js";
 
 // ============================================================================
 // IO ADT Definition
@@ -40,7 +41,6 @@ type IOTag =
   | "Async"
   | "HandleError"
   | "Attempt"
-  | "Mask"
   | "Delay"
   | "FromPromise";
 
@@ -54,7 +54,6 @@ export type IO<A> =
   | Async<A>
   | HandleError<A>
   | Attempt<A>
-  | Mask<A>
   | Delay<A>
   | FromPromise<A>;
 
@@ -72,6 +71,11 @@ interface Pure<A> {
 interface Suspend<A> {
   readonly _tag: "Suspend";
   readonly thunk: () => IO<A>;
+  /**
+   * Internal: hold back cancellation while the program runs (`"on"`), or undo
+   * one enclosing hold (`"off"`).
+   */
+  readonly mask?: "on" | "off";
 }
 
 /**
@@ -117,16 +121,6 @@ interface Attempt<A> {
    * error after their finalizer, so a cancelled fiber still cannot recover.
    */
   readonly seesCancel?: true;
-}
-
-/**
- * Mask - hold back cancellation while `fa` runs (`on`), or undo one enclosing
- * mask while it runs (`!on`).
- */
-interface Mask<A> {
-  readonly _tag: "Mask";
-  readonly fa: IO<A>;
-  readonly on: boolean;
 }
 
 /**
@@ -386,13 +380,12 @@ export const IO = {
   },
 
   /**
-   * Traverse in parallel (for independent IOs). `f` is called for every
-   * element before any program starts, so if it throws, none has run. Fails with
-   * the first error; the other programs still run to the end. Cancelling
-   * cancels them all.
+   * Traverse in parallel (for independent IOs). Fails with the first error; the
+   * other programs still run to the end. Cancelling cancels them all, and so
+   * does `f` throwing.
    */
   parTraverse<A, B>(arr: A[], f: (a: A) => IO<B>): IO<B[]> {
-    return IO.suspend(() => parallel(arr.map((a) => f(a))));
+    return parallel(arr, f);
   },
 
   /**
@@ -435,7 +428,7 @@ export const IO = {
    * Both - run in parallel, wait for both. Fails and cancels as `parTraverse` does.
    */
   both<A, B>(fa: IO<A>, fb: IO<B>): IO<[A, B]> {
-    return parallel<A | B>([fa, fb]) as unknown as IO<[A, B]>;
+    return parallel<IO<A | B>, A | B>([fa, fb], (io) => io) as unknown as IO<[A, B]>;
   },
 
   /**
@@ -499,7 +492,9 @@ export const IO = {
    *
    * Only `use` can be cancelled. A cancel that arrives during `acquire` waits
    * for it, then skips `use` and runs `release`; one that arrives during
-   * `release` waits for it.
+   * `release` waits for it. So an `acquire` that can wait for ever (a lock, a
+   * queue) can't be cancelled while it waits: use `Semaphore.withPermit` for a
+   * semaphore, or give the wait an `IO.timeout`.
    */
   bracket<R, A>(acquire: IO<R>, use: (r: R) => IO<A>, release: (r: R) => IO<void>): IO<A> {
     return uncancelable(
@@ -673,7 +668,7 @@ type Frame =
   | { readonly k: 1; readonly handler: (e: Error) => IO<unknown> } // HandleError
   | { readonly k: 2 } // Attempt (user-level: skips IOCancelledError)
   | { readonly k: 3 } // Attempt that also catches IOCancelledError (finalizers)
-  | { readonly k: 4; readonly depth: number }; // Mask: the depth to go back to
+  | { readonly k: 4; readonly depth: number }; // Suspend with a mask: the depth to go back to
 
 const ATTEMPT_FRAME: Frame = { k: 2 };
 const ATTEMPT_CANCEL_FRAME: Frame = { k: 3 };
@@ -701,18 +696,12 @@ function finalize<A>(result: Either<Error, A>, finalizer: IO<void>): IO<A> {
 
 /** Hold back cancellation while `fa` runs. */
 function uncancelable<A>(fa: IO<A>): IO<A> {
-  return { _tag: "Mask", fa, on: true };
+  return { _tag: "Suspend", thunk: () => fa, mask: "on" };
 }
 
-/**
- * Let cancellation through again while `fa` runs inside one `uncancelable`
- * region (an outer region still holds it back). For an acquire that may wait
- * indefinitely and takes the resource in its last synchronous step.
- *
- * @internal
- */
-export function cancelable<A>(fa: IO<A>): IO<A> {
-  return { _tag: "Mask", fa, on: false };
+/** The cancel error, with the error that was raised while the cancel was pending. */
+function cancelledBecause(cause: unknown): IOCancelledError {
+  return new IOCancelledError(cause === undefined ? undefined : { cause });
 }
 
 function toError(e: unknown): Error {
@@ -741,11 +730,18 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
   let pendingCancelWaits = false;
   let cancelled = false;
   let cancelRequested = false; // cancelled, but the error is not raised yet
+  let registering = false; // an async step is starting: its cancel function isn't known yet
   let maskDepth = 0; // enclosing uncancelable regions
 
   function finish(result: Either<Error, A>): void {
     finished = true;
     cb(result);
+  }
+
+  /** The error for a held-back cancel, raised in place of `error` if there is one. */
+  function takeCancel(error?: Error): Error {
+    cancelRequested = false;
+    return error instanceof IOCancelledError ? error : cancelledBecause(error);
   }
 
   // Resume with either a value or an error; `io` non-undefined means evaluate it.
@@ -757,9 +753,8 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
 
     while (true) {
       if (cancelRequested && maskDepth === 0) {
-        cancelRequested = false;
         current = undefined;
-        err = new IOCancelledError();
+        err = takeCancel(hasError ? err : undefined);
         hasError = true;
       }
 
@@ -779,6 +774,10 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             }
             break;
           case "Suspend":
+            if (c.mask !== undefined) {
+              stack.push({ k: 4, depth: maskDepth });
+              maskDepth = c.mask === "on" ? maskDepth + 1 : Math.max(0, maskDepth - 1);
+            }
             try {
               current = c.thunk();
             } catch (e) {
@@ -798,11 +797,6 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             stack.push(c.seesCancel ? ATTEMPT_CANCEL_FRAME : ATTEMPT_FRAME);
             current = c.fa;
             break;
-          case "Mask":
-            stack.push({ k: 4, depth: maskDepth });
-            maskDepth = c.on ? maskDepth + 1 : Math.max(0, maskDepth - 1);
-            current = c.fa;
-            break;
           case "Async":
           case "FromPromise": {
             const token = ++suspendToken;
@@ -811,7 +805,7 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             // Results delivered synchronously (during register) are picked up
             // after register returns, so the loop never re-enters itself.
             let syncResult: { v: unknown; e: Error | undefined } | undefined;
-            let registering = true;
+            registering = true;
             const resume = (v: unknown, e: Error | undefined): void => {
               if (token !== suspendToken || !suspended) return; // stale / duplicate
               suspended = false;
@@ -867,8 +861,10 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
         let frame: Frame | undefined;
         while ((frame = stack.pop()) !== undefined) {
           if (frame.k === 3) break;
-          if (frame.k === 4) maskDepth = frame.depth;
-          else if (frame.k !== 0 && !(err instanceof IOCancelledError)) break;
+          if (frame.k === 4) {
+            maskDepth = frame.depth;
+            if (cancelRequested && maskDepth === 0) err = takeCancel(err);
+          } else if (frame.k !== 0 && !(err instanceof IOCancelledError)) break;
         }
         if (frame === undefined) {
           finish(Left(err!) as Either<Error, A>);
@@ -915,7 +911,8 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
     suspended = false; // invalidates the pending callback
     pendingCancel = undefined;
     suspendToken++;
-    const raise = () => schedule(() => loop(undefined, undefined, new IOCancelledError()));
+    const raise = (cause?: unknown) =>
+      schedule(() => loop(undefined, undefined, cancelledBecause(cause)));
     if (cancel && pendingCancelWaits) return (cancel as Branch)(raise);
     try {
       (cancel as (() => void) | undefined)?.();
@@ -931,21 +928,24 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
     if (finished || cancelled) return;
     cancelled = true;
     cancelRequested = true;
-    if (suspended && maskDepth === 0) deliverCancel();
-    // Otherwise the loop raises it when it next runs outside a region.
+    if (suspended && !registering && maskDepth === 0) deliverCancel();
+    // Otherwise the loop raises it when it next can.
   };
 }
 
-/** Cancels a program started by `runBranch`; calls `ended` once it has stopped. */
-type Branch = (ended: () => void) => void;
+/**
+ * Cancels a program started by `runBranch`; calls `ended` once it has stopped,
+ * with the error of a finalizer that failed on the way.
+ */
+type Branch = (ended: (cause?: unknown) => void) => void;
 
 /** Start `io` as part of another program. `cb` is not called once it is cancelled. */
 function runBranch<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): Branch {
   let hasEnded = false;
-  let onEnd: (() => void) | undefined;
+  let onEnd: ((cause?: unknown) => void) | undefined;
   const cancel = runFiber(io, (result) => {
     hasEnded = true;
-    if (onEnd) onEnd();
+    if (onEnd) onEnd(isLeft(result) ? result.left!.cause : undefined);
     else cb(result);
   });
   return (ended) => {
@@ -955,6 +955,19 @@ function runBranch<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): Branch
   };
 }
 
+/** Cancel every branch; calls `ended` once the last has stopped. */
+function cancelAll(branches: Branch[], ended: (cause?: unknown) => void): void {
+  let running = branches.length;
+  let firstCause: unknown;
+  if (running === 0) return ended();
+  for (const cancel of branches) {
+    cancel((cause) => {
+      firstCause ??= cause;
+      if (--running === 0) ended(firstCause);
+    });
+  }
+}
+
 /**
  * An async step made of branches. Cancelling it cancels them all and waits for
  * their finalizers, so a resource the branches share outlives them.
@@ -962,27 +975,44 @@ function runBranch<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): Branch
 function asyncBranches<A>(register: (cb: (result: Either<Error, A>) => void) => Branch[]): IO<A> {
   const start = (cb: (result: Either<Error, A>) => void): Branch => {
     const branches = register(cb);
-    return (ended) => {
-      let running = branches.length;
-      for (const cancel of branches) cancel(() => void (--running === 0 && ended()));
-    };
+    return (ended) => cancelAll(branches, ended);
   };
   return { _tag: "Async", register: start as Async<A>["register"], cancelWaits: true };
 }
 
-/** Run every program at once; the results in order, or the first error. */
-function parallel<A>(ios: IO<A>[]): IO<A[]> {
-  if (ios.length === 0) return IO.pure([]);
+/**
+ * Start `f(a)` for every element; the results in order, or the first error.
+ * Always resumes on a later turn, so a loop over synchronous programs still
+ * lets other work run.
+ */
+function parallel<A, B>(arr: readonly A[], f: (a: A) => IO<B>): IO<B[]> {
   return asyncBranches((cb) => {
-    const results = new Array<A>(ios.length);
-    let running = ios.length;
-    return ios.map((io, i) =>
-      runBranch(io, (result) => {
-        if (isLeft(result)) return cb(Left(result.left!)); // `running` never reaches 0
-        results[i] = result.right;
-        if (--running === 0) cb(Right(results));
-      })
-    );
+    const results = new Array<B>(arr.length).fill(undefined as B);
+    const branches: Branch[] = [];
+    let running = 1; // this loop
+    const finished = () => {
+      if (--running === 0) schedule(() => cb(Right(results)));
+    };
+    for (let i = 0; i < arr.length; i++) {
+      if (!(i in arr)) continue;
+      let io: IO<B>;
+      try {
+        io = f(arr[i]);
+      } catch (e) {
+        cancelAll(branches, () => schedule(() => cb(Left(toError(e)))));
+        return branches;
+      }
+      running++;
+      branches.push(
+        runBranch(io, (result) => {
+          if (isLeft(result)) return schedule(() => cb(Left(result.left!)));
+          results[i] = result.right;
+          finished();
+        })
+      );
+    }
+    finished();
+    return branches;
   });
 }
 
@@ -1053,9 +1083,6 @@ export function runIOSync<A>(io: IO<A>): A {
           break;
         case "Attempt":
           stack.push(c.seesCancel ? ATTEMPT_CANCEL_FRAME : ATTEMPT_FRAME);
-          current = c.fa;
-          break;
-        case "Mask": // a synchronous run cannot be cancelled
           current = c.fa;
           break;
         case "Async":
