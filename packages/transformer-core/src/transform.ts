@@ -29,6 +29,7 @@ import {
   type RawSourceMap,
   opaqueTypesAsUnderlying,
   registerProgramHost,
+  runFileChecks,
 } from "@typesugar/core";
 
 /**
@@ -428,6 +429,7 @@ function createTransformerFactory(
       // typeclass definitions) so the operator path is import-scoped.
       scanImportsForScope(sourceFile, globalResolutionScope, program);
 
+      runFileChecks(ctx);
       const transformer = new MacroTransformer(ctx, verbose, expansionTracker);
 
       const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));

@@ -132,6 +132,11 @@ typesugar check [options]
   (see `build` and [The expanded check](#the-expanded-check)); `--strict` and
   `--strict=incremental` are aliases.
 - `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`.
+- `--contracts-report` — List the contract checks the prover removed, with what each removal
+  trusts, and the places that make refined values without a check (see
+  [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts)). `--verbose` also
+  lists the removals that trust nothing. `--contracts-report=json` prints one JSON document on
+  stdout, with every condition in it; diagnostics stay on stderr. The exit code is `check`'s.
 - `--show-suppressed-diagnostics` — Show suppressed diagnostics (audit mode)
 
 > **`check` vs `build`:** `check` type-checks and emits nothing; `build` emits to
@@ -162,6 +167,9 @@ typesugar check -p tsconfig.check.json
 
 # Type-check the expanded program instead of the source
 typesugar check --check=expanded
+
+# Which contract checks were proven away, and why
+typesugar check --contracts-report
 ```
 
 #### The expanded check

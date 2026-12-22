@@ -321,7 +321,7 @@ export class Derived extends Base {}
 describe("#7 / #34 compile-time proofs with refined types", () => {
   const SRC = `
 import "@typesugar/contracts/syntax";
-import type { Positive, Byte } from "@typesugar/type-system";
+import { unsafeRefine, type Positive, type Byte } from "@typesugar/type-system";
 export function proven(x: Positive): number {
   requires: { x > 0; }
   return x;
@@ -340,7 +340,7 @@ export function shadow(x: Positive): number {
 }
 export function reassigned(x: Positive): number {
   ensures: { x > 0; }
-  x = -5 as Positive;
+  x = unsafeRefine<Positive>(-5);
   return 0;
 }
 `;
@@ -445,7 +445,7 @@ export function f(x: number): number {
 describe("docs A#19: inline requires() is proven like the block form", () => {
   const SRC = `
 import { requires } from "@typesugar/contracts";
-import type { Positive } from "@typesugar/type-system";
+import { unsafeRefine, type Positive } from "@typesugar/type-system";
 interface Account { balance: number }
 export function deposit(account: Account, amount: Positive): number {
   requires(amount > 0);
@@ -457,7 +457,7 @@ export function unproven(amount: Positive): number {
   return amount;
 }
 export function late(amount: Positive): number {
-  amount = -1 as Positive;
+  amount = unsafeRefine<Positive>(-1);
   requires(amount > 0);
   return amount;
 }

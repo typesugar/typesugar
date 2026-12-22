@@ -117,7 +117,7 @@ A parameter also gives no facts when it can be `undefined` or `null`: when it is
 import { widen, widenTo, VecConstructors, isVec } from "@typesugar/contracts/refined";
 ```
 
-- `widen()`, `widenTo()`: identity casts to a wider refined type.
+- `widen()`, `widenTo()`: convert to a wider refined type at no cost. An error unless `@widens` says that it is wider.
 - `Vec` (the type) and its constructors as `VecConstructors`; `isVec`, `extractVecLength`, `generateVecPredicate`.
 
 These are re-exported from `@typesugar/type-system` (where `VecConstructors` is `Vec`). The deprecated `@typesugar/contracts-refined` package re-exports this subpath unchanged.

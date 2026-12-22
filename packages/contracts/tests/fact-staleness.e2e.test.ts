@@ -18,20 +18,21 @@ import { ContractProject } from "./helpers/contract-project.js";
 
 const HEADER = `import "@typesugar/contracts/syntax";
 import { requires, ensures } from "@typesugar/contracts";
+import { unsafeRefine } from "@typesugar/type-system";
 import type { Refined, Positive, Port, Finite, NonEmpty, NonEmptyArray, MinLength, Vec } from "@typesugar/type-system";
 `;
 
 const project = new ContractProject({
   // --- a predicate's free names mean what they mean in ITS file -------------
-  "lib.ts": `import type { Refined } from "@typesugar/type-system";
+  "lib.ts": `import { unsafeRefine, type Refined } from "@typesugar/type-system";
 const MAX = 100;
 const isValid = (n: number) => n > 0;
 /** @refinement $ <= MAX && $ >= 0 */
 export type Small = Refined<number, "Small">;
 /** @refinement isValid($) */
 export type Valid = Refined<number, "Valid">;
-export const small = (n: number): Small => n as Small;
-export const valid = (n: number): Valid => n as Valid;
+export const small = (n: number): Small => unsafeRefine<Small>(n);
+export const valid = (n: number): Valid => unsafeRefine<Valid>(n);
 `,
   "names.ts": `${HEADER}
 import type { Small, Valid } from "./lib.js";
@@ -108,8 +109,8 @@ export function deep(d: Deep): number { requires: { d.items.length > 0; } return
 `,
   // --- the parameter's name is something else at exit ------------------------
   "redeclared.ts": `${HEADER}
-export function varRedeclares(x: Positive): number { ensures: { x > 0; } var x: Positive = -5 as Positive; return x; }
-export function varInBlock(x: Positive): number { ensures: { x > 0; } if (x > 1) { var x: Positive = -5 as Positive; } return x; }
+export function varRedeclares(x: Positive): number { ensures: { x > 0; } var x: Positive = unsafeRefine<Positive>(-5); return x; }
+export function varInBlock(x: Positive): number { ensures: { x > 0; } if (x > 1) { var x: Positive = unsafeRefine<Positive>(-5); } return x; }
 export function reassigned(x: Positive, o: Positive[]): number { ensures: { x > 0; } for (x of o); return x; }
 export function destructured(x: Positive, o: { x: Positive }): number { ensures: { x > 0; } ({ x } = o); return x; }
 export function popInBody(xs: NonEmptyArray<number>): number { ensures: { xs.length > 0; } return xs.pop()!; }

@@ -311,8 +311,66 @@ refined (an array or object, unless its type is
 [`@frozen`](/guides/contracts-refined#values-that-can-change)) or that can be
 `undefined`. For postconditions it also ignores facts about parameters that are
 reassigned in the body, are not of a primitive type, or are shadowed by the
-result name, and about parameters that another parameter's default value assigns. Anything else falls back to a runtime check. A fuzz test in the
-package checks that no proven goal is falsified by values satisfying the facts.
+result name, and about parameters that another parameter's default value assigns. Anything else falls back to a runtime check.
+
+### What a removed check trusts
+
+A removed check is only as good as the facts that proved it. To see them, run:
+
+```bash
+typesugar check --contracts-report        # =json for CI
+```
+
+```
+🧊 Contracts: 2 checks removed by proof, 1 kept, 0 stripped by configuration
+
+Removed checks, and what each one trusts:
+  src/area.ts:6:5  area requires width > 0  [linear]
+      refined-parameter width: Positive, so width > 0 && Number.isFinite(width)
+```
+
+| Source               | Holds because                                                                                                  | Fails when                                                                                    |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, or JavaScript passed it                               |
+| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                             |
+| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given |
+
+A check on a constant (`1 < 2`) trusts nothing; the report counts those and lists them with `--verbose`.
+Every removal also trusts the prover itself. A fuzz test in the package looks for values that satisfy the
+facts and break a proven condition.
+
+**Refined values come from a check.** A refinement's `.refine` (throws), `.from`, `.safe` and `.is` test the
+value. The ways around them that TypeScript allows are compile errors, whether or not proving is on:
+
+```typescript
+import { Negative, Positive, unsafeRefine, widen } from "@typesugar/type-system";
+
+declare function take(x: Positive): void;
+
+take(5 as Positive); // ✗ error: a cast checks nothing
+take(JSON.parse(text).level); // ✗ error: `any` where a refined type is expected
+take(widen<Positive>(Negative.refine(-5))); // ✗ error: Negative does not widen to Positive
+
+take(Positive.refine(JSON.parse(text).level)); // ✓ checked
+take(unsafeRefine<Positive>(5)); // ✓ not checked, and in the report
+```
+
+The same goes for a type that holds a refined one: an array, tuple, promise or record of it, or an object with
+a property of it, one level deep. The report lists every `unsafeRefine`, every `Vec.from<T, N>(array)`
+(which takes the length on trust), and every refinement you define.
+
+These routes are not found, so a value that came through one can break a proven condition:
+
+- a cast to a type parameter with no refined bound (`x as T`), or a type guard of your own that returns
+  `true` for the wrong values;
+- a refinement whose test is weaker than its `@refinement`, a wrong `@widens`, or two refinements that share
+  one brand string;
+- a refined value more than one level deep in what is cast or is `any`, or inside a `Map` or `Set`;
+- a value that is missing where its type says it is there: `list[7]`, `x!`, a variable read before it is
+  assigned;
+- a function whose type returns `any` passed where one returning a refined type is expected;
+- `// @ts-ignore`, `// @ts-expect-error`, a file with `"use no typesugar"`, a wrong declaration file, and
+  JavaScript.
 
 ### Compile-Time Evaluation with `comptime()`
 
@@ -419,8 +477,10 @@ parameter gives `x >= 1 && x <= 65535`, and through `@widens Positive, Int` also
 type StrictlyPositive = Refined<number, "StrictlyPositive">;
 ```
 
-`widen<Target>(value)` from `@typesugar/type-system` is the matching zero-cost
-cast. Tools can ask the same question with `canWidenRefinement(program, from,
+`widen<Target>(value)` and `widenTo(value, Refinement)` from `@typesugar/type-system` are the
+matching conversions, with no runtime cost. They follow the same tags: widening to a type that no `@widens`
+reaches is an error, and so is one that can't be decided (a type parameter, a type with no tags, or
+`widen` passed as a value). Tools can ask the same question with `canWidenRefinement(program, from,
 to)` from `@typesugar/contracts/macros`.
 
 ## Linear Arithmetic Solver

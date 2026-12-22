@@ -14,7 +14,7 @@ import { ContractProject } from "./helpers/contract-project.js";
 const HEADER = `import "@typesugar/contracts/syntax";
 import { old, requires as req, ensures as ens, invariant } from "@typesugar/contracts";
 import { comptime } from "@typesugar/macros";
-import { pure, type Positive, type Port, Positive as Pos } from "@typesugar/type-system";
+import { pure, unsafeRefine, type Positive, type Port, Positive as Pos } from "@typesugar/type-system";
 import { tagged, untagged, isEven, hidden, Box, box, state } from "./lib.js";
 `;
 
@@ -161,18 +161,18 @@ export function f(b: Box): number { requires: { b.size > 0; } return b.n; }
 `,
   // contracts-3: a condition, a default or an earlier call changes the value.
   "impure-first.ts": `${HEADER}
-export function f(x: Positive): number { requires: { (x = -5 as Positive) < 0; x > 0; } return x; }
+export function f(x: Positive): number { requires: { (x = unsafeRefine<Positive>(-5)) < 0; x > 0; } return x; }
 `,
   "defaults.ts": `${HEADER}
-export function block(x: Positive, y = (x = -5 as Positive)): number { requires: { x > 0; } return x + y; }
-export function inline(x: Positive, y = (x = -5 as Positive)): number { req(x > 0); return x + y; }
-export function pattern(x: Positive, { y = (x = -5 as Positive) } = {}): number { requires: { x > 0; } return x + y; }
-export function closure(x: Positive, set = () => { x = -5 as Positive; }, y = set()): number { requires: { x > 0; } return x; }
-export function exit(x: Positive, y = (x = -5 as Positive)): number { ensures: { x > 0; } return x + y; }
+export function block(x: Positive, y = (x = unsafeRefine<Positive>(-5))): number { requires: { x > 0; } return x + y; }
+export function inline(x: Positive, y = (x = unsafeRefine<Positive>(-5))): number { req(x > 0); return x + y; }
+export function pattern(x: Positive, { y = (x = unsafeRefine<Positive>(-5)) } = {}): number { requires: { x > 0; } return x + y; }
+export function closure(x: Positive, set = () => { x = unsafeRefine<Positive>(-5); }, y = set()): number { requires: { x > 0; } return x; }
+export function exit(x: Positive, y = (x = unsafeRefine<Positive>(-5))): number { ensures: { x > 0; } return x + y; }
 `,
   "earlier-call.ts": `${HEADER}
 import { requires } from "./own-requires.js";
-export function own(x: Positive): number { requires(() => { x = -5 as Positive; }); req(x > 0); return x; }
+export function own(x: Positive): number { requires(() => { x = unsafeRefine<Positive>(-5); }); req(x > 0); return x; }
 export function real(x: Positive): number { req(x < 100); req(x > 0); return x; }
 `,
   "own-requires.ts": `export function requires(f: () => void): void { f(); }

@@ -47,7 +47,7 @@
  * For larger numbers, lengths are computed at runtime and encoded as `number`.
  */
 
-import { type Refined } from "./refined.js";
+import { unsafeRefine, type Refined } from "./refined.js";
 
 // ============================================================================
 // Type Arithmetic Utilities
@@ -257,7 +257,7 @@ function createVec<T, N extends number>(arr: readonly T[], expectedLength: N): V
 
   // TSP-6: freeze so `push`/`pop`/`splice`/index writes cannot break the
   // length invariant that the prover treats as a proven fact.
-  return Object.freeze(vec) as Vec<T, N>;
+  return unsafeRefine<Vec<T, N>>(Object.freeze(vec));
 }
 
 /**
@@ -277,7 +277,7 @@ function unsafeVec<T, N extends number>(arr: T[]): Vec<T, N> {
     enumerable: false,
     writable: false,
   });
-  return Object.freeze(vec) as Vec<T, N>;
+  return unsafeRefine<Vec<T, N>>(Object.freeze(vec));
 }
 
 // ============================================================================

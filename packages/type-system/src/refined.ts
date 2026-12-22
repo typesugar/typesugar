@@ -17,8 +17,8 @@
  *    `type Port = Refined<number, "Port", (n: number) => n >= 1 && n <= 65535>`
  *
  * 2. Create refined values:
- *    - `refine<Port>(8080)` — compile-time validated if literal, runtime checked otherwise
- *    - `unsafeRefine<Port>(n)` — bypass validation (escape hatch)
+ *    - `Port.refine(8080)`: checked at run time; throws if it is not a Port
+ *    - `unsafeRefine<Port>(n)`: not checked (the explicit escape hatch)
  *
  * 3. Use refined values:
  *    - Refined<number, "Port"> is assignable to number (widening)
@@ -52,9 +52,9 @@
  * listen(isPort.refine(8080)); // OK
  * ```
  *
- * The `refine` / `unsafeRefine` macro definitions live in the package's
- * `./macros` entry (loaded by the transformer at build time). This module is
- * runtime-only and does NOT import `typescript`.
+ * The `unsafeRefine` macro and the check on casts to refined types live in the
+ * package's `./macros` entry (loaded by the transformer at build time). This
+ * module is runtime-only and does NOT import `typescript`.
  */
 
 // ============================================================================
@@ -165,6 +165,27 @@ export function refinement<Base, Brand extends string>(
       };
     },
   };
+}
+
+/**
+ * Give `value` the refined type `T` without checking it.
+ *
+ * This is the one unchecked way to make a refined value; a cast (`x as
+ * Positive`) is an error. The contracts prover removes checks that the type
+ * implies, so use it only where you know that the value satisfies the type,
+ * and `typesugar check --contracts-report` lists every use. For a type marked
+ * `@frozen` (`Vec`), that includes freezing the value.
+ *
+ * Under the transformer it compiles to `value`.
+ * @pure
+ *
+ * @example
+ * ```typescript
+ * const port = unsafeRefine<Port>(server.address().port); // the OS chose it
+ * ```
+ */
+export function unsafeRefine<T extends Refined<unknown, string>>(value: BaseOf<T>): T {
+  return value as unknown as T;
 }
 
 /**

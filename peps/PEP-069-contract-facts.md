@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Accepted (D1–D6 decided 2026-12-20); Wave 1 implemented
+**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 and 2 implemented
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),

@@ -62,6 +62,8 @@ export interface AlgebraicRule {
 export interface AlgebraicProofResult extends ProofResult {
   /** Detailed proof step for certificates */
   step?: ProofStep;
+  /** The name of the rule used, if it came from `registerAlgebraicRule` */
+  customRule?: string;
 }
 
 // ============================================================================
@@ -240,6 +242,9 @@ const RULES: AlgebraicRule[] = [
   }),
 ];
 
+/** The rules added from outside: a proof that uses one trusts its author. */
+const CUSTOM_RULES = new WeakSet<AlgebraicRule>();
+
 /**
  * Try to prove a goal using algebraic rules.
  * Returns extended result with proof step information for certificates.
@@ -261,6 +266,7 @@ export function tryAlgebraicProof(goal: string, facts: TypeFact[]): AlgebraicPro
           usedFacts: result.usedFacts,
           subgoals: [],
         },
+        ...(CUSTOM_RULES.has(r) ? { customRule: r.name } : {}),
       };
     }
   }
@@ -272,6 +278,7 @@ export function tryAlgebraicProof(goal: string, facts: TypeFact[]): AlgebraicPro
  * soundness: a match deletes the runtime check for the goal.
  */
 export function registerAlgebraicRule(rule: AlgebraicRule): void {
+  CUSTOM_RULES.add(rule);
   RULES.push(rule);
 }
 

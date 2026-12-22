@@ -53,6 +53,11 @@ import {
 } from "./comprehension-gate.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import {
+  parseContractsReportFlag,
+  printContractsReport,
+  type ContractsReportFormat,
+} from "./contracts-report.js";
+import {
   TransformationPipeline,
   createPipeline,
   formatExpansions,
@@ -128,6 +133,8 @@ interface CliOptions {
   declarationDir?: string;
   /** approve-macros: skip the confirmation prompt (for CI use) */
   yes?: boolean;
+  /** check: print which contract checks were proven away, and what that trusts. */
+  contractsReport?: ContractsReportFormat;
   /** init: scaffold AI-assistant context (AGENTS.md). undefined = ask. */
   ai?: boolean;
   /** init: answer the persona question up front. */
@@ -239,6 +246,7 @@ function parseArgs(args: string[]): CliOptions {
   let declarationDir: string | undefined;
   let check: CliOptions["check"];
   let emitExpanded: string | undefined;
+  let contractsReport: ContractsReportFormat | undefined;
 
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
@@ -282,6 +290,12 @@ function parseArgs(args: string[]): CliOptions {
         console.error(`--emit-expanded needs a directory`);
         process.exit(1);
       }
+    } else if (parseContractsReportFlag(arg)) {
+      contractsReport = parseContractsReportFlag(arg);
+      if (command !== "check") {
+        console.error(`--contracts-report is an option of "typesugar check"`);
+        process.exit(1);
+      }
     } else if (arg === "--show-suppressed-diagnostics") {
       showSuppressedDiagnostics = true;
     } else if (arg === "--emitDeclarationOnly" || arg === "--emit-declaration-only") {
@@ -317,7 +331,8 @@ function parseArgs(args: string[]): CliOptions {
   return {
     command,
     project,
-    verbose,
+    // Only the report goes to stdout then.
+    verbose: verbose && contractsReport !== "json",
     file,
     diff,
     ast,
@@ -327,6 +342,7 @@ function parseArgs(args: string[]): CliOptions {
     // --strict is an alias of --check=expanded (PEP-060 item 3 W1).
     check: check ?? (strict ? "expanded" : "source"),
     emitExpanded,
+    contractsReport,
     showSuppressedDiagnostics,
     emitDeclarationOnly,
     declarationDir,
@@ -369,6 +385,8 @@ OPTIONS:
   --strict               Alias of --check=expanded (also --strict=incremental)
   --emit-expanded <dir>  Also write every source file's expanded text under <dir>
                          [build/check]
+  --contracts-report     List the contract checks the prover removed and what each
+                         removal trusts; =json for CI [check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
   --emitDeclarationOnly  Write only .d.ts files, from the expanded program [build]
   --declarationDir <dir> Directory for .d.ts files (overrides tsconfig) [build]
@@ -1145,6 +1163,15 @@ function build(options: CliOptions): void {
             ),
           }
         : {}),
+    });
+  }
+
+  if (options.contractsReport) {
+    printContractsReport(program, {
+      format: options.contractsReport,
+      verbose: options.verbose,
+      cwd: process.cwd(),
+      toWritten: toWrittenPositions,
     });
   }
 
