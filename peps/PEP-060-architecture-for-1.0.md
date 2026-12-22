@@ -571,7 +571,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 9 files differ, in redundant parentheses and comments only |
      | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                                    |
      | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                               |
-     - **Cost.** @@COST@@
+     - **Cost.** Within noise against the asserted-type build, on the docs examples (33 files, the
+       largest project here; five interleaved runs, median CPU seconds): `build` 9.1 against
+       8.8, `check` 7.0 against 7.0, `check --check=expanded` 7.8 against 7.8. Peak memory is
+       within 1%.
      - **Library `.d.ts` accessors.** The `.d.ts` provider derived no accessors, so a
        consumer's `m.value` on a library `@opaque` type was left as written and read
        `undefined` at run time. It now derives `value` as the source provider does.
@@ -607,7 +610,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      Every host that emits JavaScript with TypeScript first bares the targets, by syntax alone
      (`write-targets.ts`).
 
-     _Q1 (b)'s break for user code._ @@BREAK@@
+     _Q1 (b)'s break for user code._ No new error under `--check=expanded` in the example apps,
+     the docs examples, the neverthrow, dinero and remeda consumers, or the two Turf packages
+     that use typesugar. fp-domain loses a false one (`'d' is possibly 'null'`). Their
+     JavaScript is identical but for build times and random IDs.
 
      That is narrow evidence. Apart from fp's `Option`, none of these projects declares an
      `@opaque` type with accessors, so they exercise no narrowing through `.value`, no write
@@ -659,6 +665,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        `match: switch (a) { case { kind: "user" }: return a.name; … }` is TS2339 on `never`.
        Binding the property (`case { kind: "user", name }:`) is accepted. The expanded check
        accepts both. It goes with the source check (W6).
+     - `match: switch (this.s)` and `switch (s!)` don't narrow `this.s` or `s` inside an arm, as a
+       hand-written `switch (this.s.kind)` would: the expansion tests a copy of the value. An arm
+       that returns `Box({ w, s: this.s })` has the whole union for `s`, and reading a member of
+       one case from it is TS2339. A plain name (`switch (s)`) narrows.
+     - Where the source check saw a type the macro's signature gives, the expanded code can have a
+       narrower one: `match(k).case("a").then([]).else([k])` is a `("b" | "c")[]`, so assigning a
+       `K[]` to a variable initialised with it is TS2322. Annotate the variable.
      - An excess property in a constructor's argument (`return Box({ id, noet: 1 })`) is not reported,
        as plain TypeScript doesn't for a generic `Box`. W1 reported it.
      - A constructor whose parameter isn't its type parameter (`L<A>(a: readonly A[])`),
