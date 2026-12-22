@@ -10,16 +10,18 @@
  */
 import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
-import { BaseSequencer, type TestSpecification } from "vitest/node";
+import { BaseSequencer, type WorkspaceSpec } from "vitest/node";
 
-const times: Record<string, number> = JSON.parse(readFileSync(new URL("./test-times.json", import.meta.url), "utf8"));
+const times: Record<string, number> = JSON.parse(
+  readFileSync(new URL("./test-times.json", import.meta.url), "utf8")
+);
 
 /** Seconds to start a worker and import one file, on a CI runner. */
 const START_UP = 1.1;
 
 export default class TimedSequencer extends BaseSequencer {
   /** [path, seconds, spec] for each file, longest first. */
-  #ordered(specs: TestSpecification[]) {
+  #ordered(specs: WorkspaceSpec[]) {
     return specs
       .map((spec) => {
         const file = relative(this.ctx.config.root, spec.moduleId).split(sep).join("/");
@@ -28,10 +30,10 @@ export default class TimedSequencer extends BaseSequencer {
       .sort(([fa, a], [fb, b]) => b - a || (fa < fb ? -1 : 1));
   }
 
-  async shard(specs: TestSpecification[]) {
+  async shard(specs: WorkspaceSpec[]) {
     const { index, count } = this.ctx.config.shard!;
     const load = new Array<number>(count).fill(0);
-    const mine: TestSpecification[] = [];
+    const mine: WorkspaceSpec[] = [];
     for (const [, seconds, spec] of this.#ordered(specs)) {
       const emptiest = load.indexOf(Math.min(...load));
       load[emptiest] += seconds;
@@ -40,7 +42,7 @@ export default class TimedSequencer extends BaseSequencer {
     return mine;
   }
 
-  async sort(specs: TestSpecification[]) {
+  async sort(specs: WorkspaceSpec[]) {
     return this.#ordered(specs).map(([, , spec]) => spec);
   }
 }

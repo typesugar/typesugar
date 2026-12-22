@@ -40,7 +40,8 @@ const ALLOWLIST = new Set([
   "unplugin-typesugar", // bundler plugin (Vite/Rollup/Webpack/esbuild) — build-time
 ]);
 
-const TS_IMPORT_RE = /(?:from\s*["']typescript["']|require\(\s*["']typescript["']\s*\))/;
+const TS_IMPORT_RE =
+  /(?:from\s*["']typescript["']|import\s*["']typescript["']|(?:require|import)\(\s*["']typescript["']\s*\))/;
 
 /** The entry's code plus that of every sibling chunk it reaches through relative imports. */
 function bundledCode(entry, seen = new Set()) {
@@ -60,6 +61,7 @@ const unbuilt = [];
 for (const name of readdirSync(PKGS_DIR)) {
   if (ALLOWLIST.has(name)) continue;
   const pkgDir = join(PKGS_DIR, name);
+  if (!existsSync(join(pkgDir, "package.json"))) continue;
   const entries = [join(pkgDir, "dist/index.js"), join(pkgDir, "dist/index.cjs")].filter(
     existsSync
   );
