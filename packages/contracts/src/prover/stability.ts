@@ -68,10 +68,15 @@ export function namesAssignedIn(roots: Iterable<ts.Node>): ReadonlySet<string> |
   return anything ? undefined : names;
 }
 
-/** Is property `name` of `type` a plain field, not a getter? */
+/** Is property `name` of `type` a plain field, not a getter or an `accessor` field? */
 export function isField(type: ts.Type, name: string): boolean {
   const declarations = type.getProperty(name)?.declarations;
-  return declarations !== undefined && !declarations.some(ts.isGetAccessorDeclaration);
+  return (
+    declarations !== undefined &&
+    !declarations.some(
+      (d) => ts.isGetAccessorDeclaration(d) || ts.isAutoAccessorPropertyDeclaration(d)
+    )
+  );
 }
 
 /**
@@ -79,9 +84,10 @@ export function isField(type: ts.Type, name: string): boolean {
  * value fixes it; undefined if it can still change:
  *
  * - it holds an object (`r.start.setTime(0)` on a frozen `{ start: Date }`);
- * - it is a getter, or a standard class's property (`Map`'s `size`), which
- *   reads state that freezing does not touch. An array's or a string's own
- *   `length` is the exception.
+ * - it is a getter, an `accessor` field (which is stored privately), or a
+ *   standard class's property (`Map`'s `size`), which reads state that
+ *   freezing does not touch. An array's or a string's own `length` is the
+ *   exception.
  */
 export function fixedPropertyType(
   program: ts.Program,

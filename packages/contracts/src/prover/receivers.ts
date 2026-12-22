@@ -11,8 +11,9 @@
  * ```
  *
  * Such a parameter gives no facts. Every declared way to reach the method is
- * checked: the classes and interfaces its class extends or implements, its own
- * overloads, and the type an object literal is written for. Assigning the
+ * checked: the classes and interfaces its class extends or implements, their
+ * index signatures, its own overloads, and each type an object literal is
+ * written for. Assigning the
  * object to an unrelated interface later is not seen (the contracts guide
  * lists it as a trusted route). Types are compared through the checker.
  */
@@ -38,7 +39,7 @@ export function mayReceiveWiderValue(
 ): boolean {
   const fn = parameter.parent;
   if (!ts.isFunctionLike(fn) || !fn.name) return false;
-  const symbol = checker.getSymbolAtLocation(fn.name);
+  const symbol = symbolOf(checker, fn);
   if (!symbol) return ts.isMethodDeclaration(fn);
 
   const named = fn.parameters.filter((p) => !isThisParameter(p));
@@ -50,53 +51,119 @@ export function mayReceiveWiderValue(
     if (declaration === fn || !ts.isFunctionLike(declaration)) continue;
     if (isWider(checker.getSignatureFromDeclaration(declaration))) return true;
   }
-
   if (!ts.isMethodDeclaration(fn)) return false;
-  for (const base of declaredBases(checker, fn)) {
-    if (base.flags & ts.TypeFlags.Any) return true;
-    const member = checker.getPropertyOfType(base, symbol.name);
-    if (!member) continue;
-    const type = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(member, fn));
-    const signatures = type.getCallSignatures();
-    if (signatures.length === 0 || signatures.some(isWider)) return true;
+
+  /** May a call through something of `type` pass a wider value? */
+  const callsWider = (type: ts.Type): boolean =>
+    membersOf(checker.getNonNullableType(type)).some((member) => {
+      const signatures = member.getCallSignatures();
+      return signatures.length === 0 || signatures.some(isWider);
+    });
+  /** Through a key the checker doesn't know: `o[k](-5)`. What can't be called says nothing. */
+  const indexCallsWider = (type: ts.Type): boolean =>
+    checker
+      .getIndexInfosOfType(type)
+      .flatMap((info) => membersOf(info.type))
+      .some(
+        (member) =>
+          (member.flags & ts.TypeFlags.Any) !== 0 || member.getCallSignatures().some(isWider)
+      );
+  /** The member that the method stands for in `type`. By symbol, since a name may be one. */
+  const memberIn = (type: ts.Type): ts.Symbol | undefined =>
+    checker.getPropertiesOfType(type).find((p) => p.escapedName === symbol.escapedName);
+
+  const owner = fn.parent;
+  if (ts.isObjectLiteralExpression(owner)) {
+    const contextual = checker.getContextualType(owner);
+    if (!contextual) return false;
+    // Each type the literal may be used as must say what the method takes. One
+    // that doesn't have the method, or that was itself inferred from this
+    // literal (`register<T extends Sink>({ ... })`), leaves that unknown.
+    return membersOf(checker.getNonNullableType(contextual)).some((type) => {
+      if (indexCallsWider(type)) return true;
+      const member = memberIn(type);
+      if (!member) return checker.getIndexInfosOfType(type).length === 0;
+      return (
+        member.declarations?.includes(fn) === true ||
+        callsWider(checker.getTypeOfSymbolAtLocation(member, fn))
+      );
+    });
+  }
+  if (!ts.isClassLike(owner)) return true;
+  const isStatic = (ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Static) !== 0;
+  const { symbol: ownerSymbol } = checker.getTypeAtLocation(owner);
+  if (!ownerSymbol) return true;
+  const own = isStatic
+    ? checker.getTypeOfSymbolAtLocation(ownerSymbol, owner)
+    : checker.getDeclaredTypeOfSymbol(ownerSymbol);
+  if (indexCallsWider(own)) return true;
+  const declarations = ownerSymbol.declarations ?? [];
+  for (const base of declaredBases(checker, declarations, isStatic)) {
+    if (base.flags & ts.TypeFlags.Any || indexCallsWider(base)) return true;
+    const member = memberIn(base);
+    if (member && callsWider(checker.getTypeOfSymbolAtLocation(member, fn))) return true;
   }
   return false;
 }
+
+/** The member `fn` declares. A computed name (`[key]() {}`) has none of its own to ask for. */
+function symbolOf(
+  checker: ts.TypeChecker,
+  fn: ts.SignatureDeclaration & { name?: ts.PropertyName | ts.Identifier }
+): ts.Symbol | undefined {
+  if (!fn.name) return undefined;
+  if (!ts.isComputedPropertyName(fn.name)) return checker.getSymbolAtLocation(fn.name);
+  const owner = fn.parent;
+  if (!ts.isClassLike(owner) && !ts.isObjectLiteralExpression(owner)) return undefined;
+  const type = checker.getTypeAtLocation(owner);
+  const sides = ts.isClassLike(owner)
+    ? [
+        checker.getDeclaredTypeOfSymbol(type.symbol),
+        checker.getTypeOfSymbolAtLocation(type.symbol, owner),
+      ]
+    : [type];
+  return sides
+    .flatMap((side) => checker.getPropertiesOfType(side))
+    .find((p) => p.declarations?.includes(fn));
+}
+
+const membersOf = (type: ts.Type): readonly ts.Type[] => (type.isUnion() ? type.types : [type]);
 
 function isThisParameter(parameter: ts.ParameterDeclaration): boolean {
   return ts.isIdentifier(parameter.name) && parameter.name.text === "this";
 }
 
-/** The types whose members `method` overrides, implements or is checked against, transitively. */
+/**
+ * The types that a class with these declarations (an interface may be merged
+ * with it) extends or implements, transitively.
+ */
 function* declaredBases(
   checker: ts.TypeChecker,
-  method: ts.MethodDeclaration
+  declarations: readonly ts.Declaration[],
+  isStatic: boolean
 ): Generator<ts.Type, void> {
-  const owner = method.parent;
-  if (ts.isObjectLiteralExpression(owner)) {
-    const contextual = checker.getContextualType(owner);
-    if (contextual && !(contextual.flags & ts.TypeFlags.Any)) yield contextual;
-    return;
-  }
-  const isStatic = (ts.getCombinedModifierFlags(method) & ts.ModifierFlags.Static) !== 0;
+  const hasHeritage = (d: ts.Declaration): d is HasHeritage =>
+    ts.isClassLike(d) || ts.isInterfaceDeclaration(d);
   const seen = new Set<ts.Node>();
-  const queue: HasHeritage[] = [owner];
+  const queue: HasHeritage[] = declarations.filter(hasHeritage);
   while (queue.length > 0) {
     const declaration = queue.shift()!;
     if (seen.has(declaration)) continue;
     seen.add(declaration);
     for (const clause of declaration.heritageClauses ?? []) {
-      // Only `extends` says anything about a class's static side.
-      if (isStatic && clause.token === ts.SyntaxKind.ImplementsKeyword) continue;
+      // Only a class's `extends` says anything about its static side.
+      if (
+        isStatic &&
+        (clause.token === ts.SyntaxKind.ImplementsKeyword || !ts.isClassLike(declaration))
+      ) {
+        continue;
+      }
       for (const node of clause.types) {
         const type = checker.getTypeAtLocation(node);
         yield isStatic ? checker.getTypeAtLocation(node.expression) : type;
         const parts = type.isIntersection() ? type.types : [type];
-        for (const { symbol } of parts) {
-          for (const d of symbol?.declarations ?? []) {
-            if (ts.isClassLike(d) || ts.isInterfaceDeclaration(d)) queue.push(d);
-          }
-        }
+        for (const { symbol } of parts)
+          queue.push(...(symbol?.declarations ?? []).filter(hasHeritage));
       }
     }
   }
@@ -127,9 +194,5 @@ function acceptsWider(
   }
   if (!accepted || accepted.flags & ts.TypeFlags.Any) return true;
   const own = checker.getTypeAtLocation(parameter);
-  const isAllowed = (type: ts.Type): boolean =>
-    checker.isTypeAssignableTo(type, own) ||
-    // `undefined` becomes the parameter's default.
-    (parameter.initializer !== undefined && (type.flags & ts.TypeFlags.Undefined) !== 0);
-  return !(accepted.isUnion() ? accepted.types.every(isAllowed) : isAllowed(accepted));
+  return !checker.isTypeAssignableTo(accepted, own);
 }

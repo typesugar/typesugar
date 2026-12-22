@@ -115,16 +115,22 @@ If every constructor of your type freezes its values, say so with `@frozen`. Fre
 
 ### Parameters that give no facts
 
-- One that can be `undefined` or `null`: it is optional, or `strictNullChecks` is off.
-- One that can receive a value its type excludes. TypeScript lets a method take a narrower parameter than the method it overrides, so `scale(by: Positive)` in a subclass can be called with `-5` through a base class that declares `scale(by: number)`. The same goes for an interface the class implements, an overload, and the type of an object literal.
+- One that a caller may leave out: it is optional, or has a default. TypeScript accepts `f(x: Positive = one)` as a `() => number`, and `[-5].map` passes its element to one of those.
+- One that can be `undefined` or `null`, which is every parameter when `strictNullChecks` is off.
+- One that can receive a value its type excludes. TypeScript lets a method take a narrower parameter than the method it overrides, so `scale(by: Positive)` in a subclass can be called with `-5` through a base class that declares `scale(by: number)`. The same goes for an interface the class implements, an index signature, and an overload. A method in an object literal gives facts only if every type the literal is written for declares it with a parameter no wider: not in `Sink | string`, nor as the argument of a `register<T extends Sink>(sink: T)`.
 - Any parameter, when `strictFunctionTypes` is off: `(x: Positive) => void` then passes as `(x: number) => void`.
 
 ### Ways round a refined type
 
-TypeScript allows two more, with no cast and no error, that the prover does not see. A check removed on the strength of the type is then wrong:
+TypeScript allows these with no cast and no error, and the prover does not see them. A check removed on the strength of the type is then wrong. These are the ones we know of; there may be others:
 
 - **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, which still has type `Positive`. So does `const n: { p: number } = o; n.p = -5` for a property.
-- **A method reached through an unrelated interface.** Assigning an object with `scale(by: Positive)` to an interface that declares `scale(by: number)` is allowed unless its class says `implements`.
+- **A function in a method's place.** A method declared as `scale(by: number)` can be given a function that takes a `Positive`: `const s: Scaler = { scale: take }`, an event handler typed as React types them, or an object whose class doesn't say `implements Scaler`.
+- **A function called with any arguments**: through the type `Function`, or by `Reflect.apply(take, undefined, [-5])`.
+- **A property that the value's type didn't mention.** With `const mid: { a: number } = raw`, where `raw` also has `p: -5`, `mid` is accepted as an `{ a: number; p?: Positive }`.
+- **`Object.defineProperty(o, "p", { value: -5 })`** and `Object.assign(o, { p: -5 })`.
+- **A getter behind a type that calls it a field**, in a `@frozen` type: `{ readonly size: number }` holding a frozen `Map`, or a class with `get n()` that implements `{ readonly n: number }`. Freezing doesn't fix what the getter reads.
+- **A length read from a tuple that has grown**: after `t.push(3)`, `Vec.tuple(...t)`, `Vec.from([...t])`, and `Vec.from(t)` through a `readonly` alias.
 
 ## Runtime helpers: `@typesugar/contracts/refined`
 

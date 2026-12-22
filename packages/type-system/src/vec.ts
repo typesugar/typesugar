@@ -303,7 +303,13 @@ function unsafeVec<T, N extends number>(arr: T[]): Vec<T, N> {
 function vecFrom<const A extends readonly unknown[]>(
   arr: A & (A extends unknown[] ? unknown : never)
 ): Vec<A[number], number>;
-function vecFrom<A extends readonly unknown[] | []>(arr: A): Vec<A[number], A["length"]>;
+// The condition is always true for a type that is known here. For a type
+// parameter it isn't decided, so a generic call takes the overload after it:
+// `T["length"]` would later be read from whatever tuple `T` turns out to be.
+function vecFrom<A extends readonly unknown[] | []>(
+  arr: A & (A extends readonly unknown[] ? unknown : never)
+): Vec<A[number], A["length"]>;
+function vecFrom<A extends readonly unknown[]>(arr: A): Vec<A[number], number>;
 function vecFrom<T, N extends number>(arr: readonly T[], length: N): Vec<T, N>;
 /**
  * @deprecated Explicit `Vec.from<T, N>(arr)` is an UNCHECKED assertion that
