@@ -2835,28 +2835,55 @@ function comprehensionNamesInScopeAt(
   sourceFile: ts.SourceFile,
   act: ComprehensionActivation
 ): Set<string> | undefined {
-  const names = new Set<string>();
-  let inside = false;
+  const scopes = comprehensionScopesAt(node, sourceFile, act);
+  return scopes.length > 0 ? new Set(scopes.flatMap((s) => [...s.names])) : undefined;
+}
+
+/** The comprehension blocks and continuations around `node`, innermost first, and what each binds there. */
+function comprehensionScopesAt(
+  node: ts.Node,
+  sourceFile: ts.SourceFile,
+  act: ComprehensionActivation
+): Array<{ scope: ts.Node; names: Set<string> }> {
+  const scopes: Array<{ scope: ts.Node; names: Set<string> }> = [];
   let child: ts.Node = node;
   for (let n: ts.Node | undefined = node.parent; n; child = n, n = n.parent) {
+    const names = new Set<string>();
     const kind = comprehensionBlockKind(n, sourceFile, act);
     if (kind && ts.isBlock(n)) {
-      inside = true;
       if (kind === "seq") {
         for (const s of n.statements) {
           if (s === child) break;
           namesBoundByStep(s, names, act);
         }
       }
+      scopes.push({ scope: n, names });
       continue;
     }
     const main = comprehensionOfContinuation(n, sourceFile, act);
     if (main && ts.isBlock(main.statement)) {
-      inside = true;
       for (const s of main.statement.statements) namesBoundByStep(s, names, act);
+      scopes.push({ scope: n, names });
     }
   }
-  return inside ? names : undefined;
+  return scopes;
+}
+
+/**
+ * Does a comprehension around `id` bind its name, with no nearer declaration
+ * of that name? `decl` is what the checker finds, which knows nothing of what
+ * comprehensions bind: one outside the comprehension is not what `id` names.
+ */
+function isBoundByComprehension(
+  id: ts.Identifier,
+  decl: ts.Node | undefined,
+  sourceFile: ts.SourceFile,
+  act: ComprehensionActivation
+): boolean {
+  const binding = comprehensionScopesAt(id, sourceFile, act).find((s) => s.names.has(id.text));
+  if (!binding) return false;
+  for (let n = decl; n; n = n.parent) if (n === binding.scope) return false;
+  return true;
 }
 
 /** Codes for a label TypeScript rejects or flags: `let`/`yield` are reserved in strict code; unused label. */
@@ -2985,33 +3012,55 @@ function declarationNamedBy(id: ts.Identifier, checker: ts.TypeChecker): ts.Node
  * Only a `const` is followed (a reassigned variable may hold something else),
  * and an alias (`const again = all;`) only as far as a comprehension: any other
  * variable has a type of its own, narrowed where `expr` is.
+ *
+ * `problem` says why nothing can be told about `expr`: the checker's answer for
+ * it would be about something else.
  */
-export function comprehensionBindSource(expr: ts.Expression, program: ts.Program): ts.Expression {
+export function comprehensionBindSource(
+  expr: ts.Expression,
+  program: ts.Program
+): { source: ts.Expression; problem?: string } {
   const checker = program.getTypeChecker();
   const seen = new Set<ts.Node>();
   let source = expr;
   let next: ts.Expression | undefined = expr;
   while (next) {
     const id = withoutParentheses(next);
-    if (isSyntheticNode(id) || !ts.isIdentifier(id)) return source;
-    const here = comprehensionFileOf(id, program);
-    // A name an enclosing comprehension binds is not the variable the checker
-    // finds under that name.
-    if (comprehensionNamesInScopeAt(id, here.sourceFile, here.act)?.has(id.text)) return source;
+    if (isSyntheticNode(id) || !ts.isIdentifier(id)) break;
     const decl = declarationNamedBy(id, checker);
-    if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || decl.type) return source;
+    const here = comprehensionFileOf(id, program);
+    if (isBoundByComprehension(id, decl, here.sourceFile, here.act)) {
+      return {
+        source,
+        problem:
+          `The type of '${id.text}' is not known here, because an enclosing comprehension binds it. ` +
+          (decl
+            ? `Rename it, so that it doesn't share its name with an outer variable, and state its type: `
+            : `State its type: `) +
+          `\`<< (name as SomeType)\`.`,
+      };
+    }
+    if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || decl.type) break;
     seen.add(decl);
-    if (!(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) || !decl.initializer) return source;
+    if (!decl.initializer || !ts.isIdentifier(decl.initializer)) break;
     next = decl.initializer;
-    if (!ts.isIdentifier(next)) return source;
     const { sourceFile, act } = comprehensionFileOf(decl, program);
-    const comprehension = comprehensionReadBy(next, sourceFile, act);
+    const comprehension = comprehensionReadBy(decl.initializer, sourceFile, act);
+    if (!(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const)) {
+      if (!comprehension) break;
+      return {
+        source,
+        problem:
+          `The type of '${id.text}' is not known here: it holds a comprehension but can be reassigned. ` +
+          `Declare it with \`const\`, or give it a type.`,
+      };
+    }
     if (comprehension) {
       next = firstBindOf(comprehension.statement, act);
       if (next) source = next;
     }
   }
-  return source;
+  return { source };
 }
 
 /** The expression of the first `name << expr` in a comprehension's block. */
@@ -3057,8 +3106,8 @@ function isUntypedUntilExpanded(
   if (!ts.isIdentifier(expr)) return false;
   const { sourceFile, act } = comprehensionFileOf(expr, program);
   if (isComprehensionValueTag(expr, sourceFile, act)) return true;
-  if (comprehensionNamesInScopeAt(expr, sourceFile, act)?.has(expr.text)) return true;
   let decl = declarationNamedBy(expr, program.getTypeChecker());
+  if (isBoundByComprehension(expr, decl, sourceFile, act)) return true;
   while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
   if (!decl) return false;
   if (ts.isParameter(decl)) return isUntypedParameter(decl, program, seen);

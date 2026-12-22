@@ -400,7 +400,8 @@ function enclosingMatchChain(node: ts.Node): ts.CallExpression | undefined {
 /**
  * Where a fluent chain's value meets a declared type, outside the chain: the
  * `return` keyword of the `return` it is the value of, the name of the
- * variable, property or parameter it initializes, and each call argument
+ * variable, property or parameter it initializes, the left side of an
+ * assignment, the start of a comparison, a `satisfies`, and each call argument
  * containing it (TypeScript reports a wrong type there). Followed out
  * through the expressions around the chain (an arrow's expression body
  * included, as in `xs.map((x) => match(x)...)`), not out of a block. The
@@ -435,6 +436,17 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
       p.arguments?.includes(n as ts.Expression)
     ) {
       sinks.push([n.getStart(sf), n.end]);
+      continue;
+    }
+    if (ts.isBinaryExpression(p)) {
+      // An assignment's wrong type is reported on its left side, a comparison's
+      // on the whole expression: both start here.
+      const start = p.getStart(sf);
+      sinks.push([start, start + 1]);
+      continue;
+    }
+    if (ts.isSatisfiesExpression(p)) {
+      sinks.push([p.expression.end, p.type.getStart(sf)]);
       continue;
     }
     if (ts.isArrowFunction(p) && p.body === n) continue;
@@ -614,6 +626,30 @@ export function expandedCheckRegions(
     regions.set(file, [...(regions.get(file) ?? []), ...spans]);
   }
   return regions;
+}
+
+/**
+ * The suppression rules, for the diagnostics of the EXPANDED program in the
+ * regions the source check can't see. An extension call the source check hides
+ * is one the macros rewrite; one still in the expansion they did not rewrite
+ * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
+ * would throw when run, so it is reported.
+ */
+export function filterExpandedDiagnostics(
+  diagnostics: readonly ts.Diagnostic[],
+  program: ts.Program
+): readonly ts.Diagnostic[] {
+  const unexpanded: ts.Diagnostic[] = [];
+  const rest = filterDiagnostics(
+    diagnostics,
+    program.getTypeChecker(),
+    (fn) => program.getSourceFile(fn),
+    { program },
+    (d, rule) => {
+      if (rule === "ExtensionMethodCall") unexpanded.push(d);
+    }
+  );
+  return [...rest, ...unexpanded];
 }
 
 /** Is `d` (positioned in its file's source text) inside one of `regions`? */

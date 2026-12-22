@@ -826,6 +826,13 @@ export const shared = let: { a << one; } yield: ({ a });
 export const n: Promise<string> = shared.then(({ a }) => a + 1);
 export function g(): Promise<string> { return shared.then(({ a }) => a + 1); }
 export const member = (await shared.then(({ a }) => ({ a }))).nope;
+let s = "x";
+s = await shared.then(({ a }) => a + 1);
+export const same = "x" === (await shared.then(({ a }) => a + 1));
+export const sat = (await shared.then(({ a }) => a + 1)) satisfies string;
+/** @extension */
+export const twice = (n: number): number => n * 2;
+shared.then(({ a }) => a.twice());
 `,
       // No macros here: the file's own text is what is checked.
       "src/plain.ts": `import { shared } from "./bad.js";
@@ -845,7 +852,15 @@ export const inner = let: {
   xs << [[1, 2], [3]];
   n << (xs.length > 0 ? xs : []);
 } yield: n;
-console.log(JSON.stringify([pairs([1, 2]), inner, await xs]));
+// A local const with the name of a bound one is the local one.
+export const local = let: {
+  ys << [1, 2];
+  n << [ys].map((v) => {
+    const ys = let: { q << [v, v]; } yield: q;
+    return let: { y << ys; } yield: y;
+  });
+} yield: n;
+console.log(JSON.stringify([pairs([1, 2]), inner, local, await xs]));
 `,
     });
     reassigned = makeProject({
@@ -853,6 +868,15 @@ console.log(JSON.stringify([pairs([1, 2]), inner, await xs]));
 let q = let: { a << Promise.resolve(1); } yield: a;
 q = [7, 8];
 export const r = let: { x << q; } yield: x * 2;
+`,
+      // The checker finds the Promise under the name the outer block binds.
+      "src/bound.ts": `import "@typesugar/std/syntax/do";
+const xs = Promise.resolve(1);
+export const r = let: { xs << [[1, 2], [3]]; n << (let: { y << xs; } yield: y); } yield: n;
+export const typed = let: {
+  ys << [[1, 2], [3]];
+  n << (let: { y << (ys as number[]); } yield: y);
+} yield: n;
 `,
     });
     dirs.push(ok, bad, names, reassigned);
@@ -880,6 +904,10 @@ export const r = let: { x << q; } yield: x * 2;
       "bad:12 TS2322",
       "bad:13 TS2322",
       "bad:14 TS2339",
+      "bad:16 TS2322",
+      "bad:17 TS2367",
+      "bad:18 TS1360",
+      "bad:21 TS2339",
       "bad:6 TS2339",
       "bad:7 TS2339",
       "bad:8 TS7006",
@@ -892,13 +920,16 @@ export const r = let: { x << q; } yield: x * 2;
     const b = cli(names, "build");
     expect(b.status, b.output).toBe(0);
     const r = run(names, "names.js");
-    expect(r.output).toBe("[[11,12],[1,2,3],1]\n");
+    expect(r.output).toBe("[[11,12],[1,2,3],[[1,1],[2,2]],1]\n");
   });
 
   it("a reassigned variable is not taken to hold its first comprehension", () => {
     const r = cli(reassigned, "check");
     expect(r.status, r.output).not.toBe(0);
-    expect(r.output).toMatch(/Could not infer type constructor/);
+    expect(r.output).toMatch(/re\.ts\(4,\d+\): .*'q' is not known here.*`const`/);
+    // Nor is a name an enclosing comprehension binds the outer variable.
+    expect(r.output).toMatch(/bound\.ts\(3,\d+\): .*'xs' is not known here/);
+    expect(r.output).not.toMatch(/bound\.ts\([4-9]/);
   });
 });
 

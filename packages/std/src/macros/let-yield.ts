@@ -203,7 +203,11 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       return undefined;
     }
     // A bind of a stored comprehension is typed as that comprehension's own bind.
-    const bindSource = comprehensionBindSource(firstBind.effect, ctx.program);
+    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
+    if (problem) {
+      ctx.reportError(firstBind.effect, problem);
+      return undefined;
+    }
     let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
 
     if (!typeConstructorName) {

@@ -34,7 +34,7 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
-import { expandedCheckRegions, inBlindSpot } from "./strict-check.js";
+import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -1071,7 +1071,11 @@ function build(options: CliOptions): void {
         serve: opaqueTypesAsUnderlyingServed,
         files: expandedCheckFiles,
         checkDiscarded: false,
-        filterRaw: rulesFilter,
+        filterRaw: (ds, p) => {
+          if (getDiagnosticSuppressionRules().length === 0) return ds;
+          ensureTypeRewriteProviders();
+          return filterExpandedDiagnostics(ds, p);
+        },
         keepAtProgramPosition: (d) => inBlindSpot(d, blindSpots),
       });
       strictDiagnostics = result.diagnostics;
@@ -1334,9 +1338,7 @@ function watch(options: CliOptions): void {
               filterRaw: (ds: readonly ts.Diagnostic[], p: ts.Program) =>
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
-                  : filterDiagnostics(ds, p.getTypeChecker(), (fn) => p.getSourceFile(fn), {
-                      program: p,
-                    }),
+                  : filterExpandedDiagnostics(ds, p),
               keepAtProgramPosition: (d: ts.Diagnostic) => inBlindSpot(d, blindSpots),
             }
           : {

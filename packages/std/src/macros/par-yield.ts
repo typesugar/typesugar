@@ -184,7 +184,11 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // Infer the type constructor from the first bind step
     const firstBind = steps.find((s): s is BindStep => s.kind === "bind")!;
     // A bind of a stored comprehension is typed as that comprehension's own bind.
-    const bindSource = comprehensionBindSource(firstBind.effect, ctx.program);
+    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
+    if (problem) {
+      ctx.reportError(firstBind.effect, problem);
+      return undefined;
+    }
     let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
 
     if (!typeConstructorName) {
