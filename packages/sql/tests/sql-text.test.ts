@@ -27,7 +27,8 @@ describe("scanSql", () => {
     ["a # b", true],
     ["a # it's b", true],
     ["a # b\n", false],
-    ["data #>> '{a}'", false],
+    ["a #- b", true],
+    ["E'\\' -- ' a", false],
   ])("%j ends in a line comment: %s", (text, ends) => {
     expect(scanSql(text).endsInLineComment).toBe(ends);
   });
@@ -35,6 +36,7 @@ describe("scanSql", () => {
   it("finds RETURNING only in code", () => {
     expect(hasReturning("INSERT INTO t VALUES (1) returning id")).toBe(true);
     expect(hasReturning("INSERT INTO t VALUES ('returning customer')")).toBe(false);
+    expect(hasReturning("UPDATE t SET a = E'\\'(' RETURNING id")).toBe(true);
     expect(hasReturning('UPDATE t SET "returning" = 1 -- RETURNING')).toBe(false);
     expect(hasReturning("DELETE FROM t /* x /* y */ RETURNING */")).toBe(false);
     expect(hasReturning("DELETE FROM t WHERE a = $x$ RETURNING $x$")).toBe(false);

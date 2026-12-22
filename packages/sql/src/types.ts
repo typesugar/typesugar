@@ -37,7 +37,7 @@ import {
   isFragmentLike,
   quoteIdent,
   renderFragment,
-  separatorAfter,
+  SegmentBuilder,
 } from "./dialect.js";
 import { hasReturning } from "./sql-text.js";
 
@@ -125,13 +125,7 @@ export class Fragment {
   /** Concatenate without adding a space */
   appendNoSpace(other: Fragment): Fragment {
     assertFragment(other, "The fragment to append");
-    // Merge the last segment of `this` with the first segment of `other`
-    const newSegments = [
-      ...this.segments.slice(0, -1),
-      this.segments[this.segments.length - 1] + separatorAfter(this, "") + other.segments[0],
-      ...other.segments.slice(1),
-    ];
-    return new Fragment(newSegments, [...this.params, ...other.params]);
+    return built(new SegmentBuilder().fragment(this).fragment(other));
   }
 
   // --------------------------------------------------------------------------
@@ -166,13 +160,15 @@ export class Fragment {
 
   /** Join fragments with a separator */
   static intercalate(sep: Fragment, fragments: Fragment[]): Fragment {
+    assertFragment(sep, "The separator");
     for (const f of fragments) assertFragment(f, "Each fragment to join");
     if (fragments.length === 0) return Fragment.empty;
-    let result = fragments[0];
-    for (let i = 1; i < fragments.length; i++) {
-      result = result.appendNoSpace(sep).appendNoSpace(fragments[i]);
-    }
-    return result;
+    const out = new SegmentBuilder();
+    fragments.forEach((f, i) => {
+      if (i > 0) out.fragment(sep);
+      out.fragment(f);
+    });
+    return built(out);
   }
 
   /** Comma-separated list */
@@ -184,13 +180,7 @@ export class Fragment {
   static concat(a: Fragment, b: Fragment): Fragment {
     assertFragment(a, "The fragment to append to");
     assertFragment(b, "The fragment to append");
-    // Join with a space between the last segment of a and first segment of b
-    const newSegments = [
-      ...a.segments.slice(0, -1),
-      a.segments[a.segments.length - 1] + separatorAfter(a, " ") + b.segments[0],
-      ...b.segments.slice(1),
-    ];
-    return new Fragment(newSegments, [...a.params, ...b.params]);
+    return built(new SegmentBuilder().fragment(a).space().fragment(b));
   }
 
   // --------------------------------------------------------------------------
@@ -336,6 +326,10 @@ export type Identifier = string | FragmentLike;
 export function toFragment(f: FragmentLike, what: string): Fragment {
   assertFragment(f, what);
   return new Fragment([...f.segments], [...(f.params as SqlParam[])]);
+}
+
+function built(b: SegmentBuilder): Fragment {
+  return new Fragment(b.segments, b.params as SqlParam[]);
 }
 
 /** True for a fragment that renders to nothing but whitespace. */

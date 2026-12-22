@@ -1,8 +1,10 @@
 /**
  * Reading SQL text just well enough to tell code from literals and comments.
  *
- * Standard SQL quoting plus Postgres dollar quotes; MySQL's backslash escapes are
- * not read. So nothing here may be used to decide whether text is safe.
+ * Standard SQL quoting plus Postgres dollar quotes and `E'…'` strings. The text comes
+ * without its dialect, so some MySQL text is misread: a backslash escape in a plain
+ * string, quotes and parentheses after a `#`, and a block comment that
+ * contains another opening. So nothing here may be used to decide whether text is safe.
  *
  * @module
  */
@@ -20,6 +22,8 @@ export interface ScannedSql {
 }
 
 const SPECIAL = /['"`#\n$]|--|\/\*/g;
+/** The quoted part of a Postgres `E'…'` string. */
+const ESCAPE_STRING = /'[^'\\]*(?:(?:\\[^]|'')[^'\\]*)*'/y;
 const DOLLAR_TAG = /\$(?:[A-Za-z_]\w*)?\$/y;
 
 export function scanSql(text: string): ScannedSql {
@@ -39,8 +43,7 @@ export function scanSql(text: string): ScannedSql {
         afterHash = false;
         break;
       case "#":
-        // Not the Postgres operators #>, #>>, #- and ##.
-        if (!/[>#-]/.test(text.charAt(at + 1))) afterHash = true;
+        afterHash = true;
         break;
       case "--":
         hasLineComment = true;
@@ -72,6 +75,10 @@ export function scanSql(text: string): ScannedSql {
 /** The end of the literal or quoted name that opens at `at` (a doubled quote is part of it), or -1. */
 function quoteEnd(text: string, at: number): number {
   const quote = text[at];
+  if (quote === "'" && /(?:^|\W)e$/i.test(text.slice(Math.max(0, at - 2), at))) {
+    ESCAPE_STRING.lastIndex = at;
+    return ESCAPE_STRING.test(text) ? ESCAPE_STRING.lastIndex : -1;
+  }
   let end = text.indexOf(quote, at + 1);
   while (end >= 0 && text[end + 1] === quote) end = text.indexOf(quote, end + 2);
   return end < 0 ? -1 : end + 1;

@@ -198,9 +198,57 @@ function sqlTextOf(f: FragmentLike): string {
     .join("");
 }
 
-/** What to put after `left` before more SQL: a newline if `left` ends in a line comment. */
-export function separatorAfter(left: FragmentLike, separator: string): string {
-  return endsInLineComment(left) ? "\n" : separator;
+/**
+ * Joins SQL text, parameters and fragments into one fragment's segments. A newline
+ * goes in where a fragment ends in a line comment and more follows.
+ */
+export class SegmentBuilder {
+  readonly segments: string[] = [""];
+  readonly params: unknown[] = [];
+  private afterComment = false;
+
+  text(text: string): this {
+    if (text !== "") {
+      this.segments[this.segments.length - 1] += closeComment(this.afterComment, text);
+      this.afterComment = false;
+    }
+    return this;
+  }
+
+  /** A space, or the newline if one is due. */
+  space(): this {
+    return this.text(this.afterComment ? "\n" : " ");
+  }
+
+  param(value: unknown): this {
+    if (this.afterComment) this.text("\n");
+    this.params.push(value);
+    this.segments.push("");
+    return this;
+  }
+
+  fragment(f: FragmentLike): this {
+    assertWellFormed(f);
+    f.segments.forEach((segment, i) => {
+      this.text(segment);
+      if (i < f.params.length) this.param(f.params[i]);
+    });
+    if (endsInLineComment(f)) this.afterComment = true;
+    return this;
+  }
+}
+
+function closeComment(afterComment: boolean, text: string): string {
+  return afterComment && !text.startsWith("\n") ? "\n" + text : text;
+}
+
+function assertWellFormed({ segments, params }: FragmentLike): void {
+  if (segments.length !== params.length + 1) {
+    throw new Error(
+      `Malformed SQL fragment: ${segments.length} segments for ${params.length} params ` +
+        `(expected segments.length === params.length + 1)`
+    );
+  }
 }
 
 /**
@@ -230,18 +278,13 @@ interface Rendering {
 
 function emit(out: Rendering, text: string): void {
   if (text === "") return;
-  out.text += out.afterComment ? "\n" + text : text;
+  out.text += closeComment(out.afterComment, text);
   out.afterComment = false;
 }
 
 function renderInto(frag: FragmentLike, d: SqlDialect, out: Rendering): void {
   const { segments, params: ps } = frag;
-  if (segments.length !== ps.length + 1) {
-    throw new Error(
-      `Malformed SQL fragment: ${segments.length} segments for ${ps.length} params ` +
-        `(expected segments.length === params.length + 1)`
-    );
-  }
+  assertWellFormed(frag);
   for (let i = 0; i < segments.length; i++) {
     emit(out, segments[i]);
     if (i < ps.length) {

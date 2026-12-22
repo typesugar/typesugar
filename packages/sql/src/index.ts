@@ -207,7 +207,7 @@ export { Queryable as QueryableCompanion } from "./queryable.js";
 // ============================================================================
 
 import { Fragment, SqlParam } from "./types.js";
-import { endsInLineComment, isFragmentLike } from "./dialect.js";
+import { SegmentBuilder, isFragmentLike } from "./dialect.js";
 import { TypedFragment } from "./typed-fragment.js";
 import type { SqlRow as _SqlRow } from "./meta.js";
 
@@ -216,33 +216,14 @@ function buildSegments(
   segments: readonly string[],
   interpolations: readonly unknown[]
 ): { segments: string[]; params: SqlParam[] } {
-  const resultSegments: string[] = [segments[0] ?? ""];
-  const resultParams: SqlParam[] = [];
-  // The last fragment inlined ended in a line comment: a newline comes before anything else.
-  let afterComment = false;
-  const addText = (text: string): void => {
-    resultSegments[resultSegments.length - 1] += afterComment ? "\n" + text : text;
-    afterComment = false;
-  };
-
+  const out = new SegmentBuilder().text(segments[0] ?? "");
   for (let i = 1; i < segments.length; i++) {
     const interp = interpolations[i - 1];
-
-    if (isFragmentLike(interp)) {
-      const { segments: own, params } = interp;
-      if (own[0] !== "" || own.length > 1) addText(own[0]);
-      resultSegments.push(...own.slice(1));
-      resultParams.push(...(params as SqlParam[]));
-      if (endsInLineComment(interp)) afterComment = true;
-      if (segments[i] !== "") addText(segments[i]);
-    } else {
-      if (afterComment) addText("");
-      resultParams.push(interp as SqlParam);
-      resultSegments.push(segments[i]);
-    }
+    if (isFragmentLike(interp)) out.fragment(interp);
+    else out.param(interp);
+    out.text(segments[i]);
   }
-
-  return { segments: resultSegments, params: resultParams };
+  return { segments: out.segments, params: out.params as SqlParam[] };
 }
 
 /**
