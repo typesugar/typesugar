@@ -179,6 +179,7 @@ function extractColumnName(expr: string): string | null {
 
 export const sql$Macro = defineExpressionMacro({
   name: "sql$",
+  module: "@typesugar/sql",
   expand(
     ctx: MacroContext,
     callExpr: ts.CallExpression,
@@ -420,6 +421,7 @@ function createTypedFragmentCall(
  */
 export const schemaMacro = defineAttributeMacro({
   name: "schema",
+  module: "@typesugar/sql",
   validTargets: ["interface", "type", "class"],
   expand(
     ctx: MacroContext,
