@@ -290,4 +290,20 @@ describe("webpack", () => {
       expect.stringMatching(/warn\.ts:\d+:\d+: \[typesugar\]/),
     ]);
   });
+
+  it("the filesystem cache's version depends on the plugin options", () => {
+    const version = (options: TypesugarPluginOptions, cache: Record<string, unknown>) => {
+      const compiler = { options: { cache } };
+      plugin(options).webpack(compiler);
+      return compiler.options.cache.version;
+    };
+    const filesystem = () => ({ type: "filesystem", version: "mine" });
+    const none = version({}, filesystem());
+    expect(none).toMatch(/^mine\|typesugar:/);
+    expect(version({}, filesystem())).toBe(none);
+    expect(version({ cfgConfig: { debug: true } }, filesystem())).not.toBe(none);
+    const a = version({ include: /a\.ts$/ }, filesystem());
+    expect(version({ include: /b\.ts$/ }, filesystem())).not.toBe(a);
+    expect(version({}, { type: "memory" })).toBeUndefined();
+  });
 });

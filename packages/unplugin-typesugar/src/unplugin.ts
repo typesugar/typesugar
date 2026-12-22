@@ -15,6 +15,7 @@ import {
   isRequiredGuardModule,
   type TransformationPipeline,
 } from "@typesugar/transformer";
+import { computeCacheConfigKey } from "@typesugar/transformer/cache";
 import { assertSupportedTypeScript, config as typesugarConfig } from "@typesugar/core";
 
 export interface TypesugarPluginOptions {
@@ -97,6 +98,11 @@ const DEFAULT_INCLUDE = /\.[jt]sx?$/;
  * disk or in the Program, so transforming them rebuilt the Program each time.
  */
 const DECLARATION_FILE = /\.d\.[cm]?ts$/;
+
+/** The patterns as text (JSON would turn a RegExp into `{}`). */
+function patternKey(pattern: FilterPattern | undefined): string[] {
+  return [pattern ?? []].flat().map(String);
+}
 
 /** Whether any include pattern names node_modules (an explicit opt-in). */
 function includesNodeModules(include: FilterPattern | undefined): boolean {
@@ -417,6 +423,23 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   return {
     name: "typesugar",
     enforce: "pre",
+
+    webpack(compiler) {
+      // webpack's filesystem cache keeps transformed modules between runs and
+      // can't see what else decides a transform's result.
+      const cache = compiler.options.cache;
+      if (typeof cache !== "object" || cache?.type !== "filesystem") return;
+      const key = computeCacheConfigKey({
+        cfgConfig: options?.cfgConfig,
+        extra: {
+          tsconfig: options?.tsconfig,
+          include: patternKey(options?.include),
+          exclude: patternKey(options?.exclude),
+          env: Object.entries(process.env).filter(([name]) => name.startsWith("TYPESUGAR_")),
+        },
+      });
+      cache.version = `${cache.version ?? ""}|typesugar:${key}`;
+    },
 
     vite: {
       configResolved(config) {
