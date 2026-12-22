@@ -1,6 +1,5 @@
 /**
- * Exact, strict decimal-string parsing shared by FixedDecimal, BigDecimal and
- * Money (MU-9, MU-10, MU-19).
+ * Exact, strict decimal parsing shared by FixedDecimal, BigDecimal and Money (MU-9, MU-10, MU-19).
  *
  * Accepts `[+-]digits[.digits][e[+-]digits]` (also `.5` and `5.`), and nothing
  * else: no empty string, no hex/octal/binary prefixes (which `BigInt()` would
@@ -42,4 +41,24 @@ export function parseDecimalString(input: string, what: string): ParsedDecimal {
     throw new RangeError(`${what}: exponent out of range in "${input}"`);
   }
   return { unscaled, scale: fracPart.length - exp };
+}
+
+/**
+ * A decimal string typed for `Intl.NumberFormat.format`, which formats it
+ * exactly; a number loses digits above 2^53.
+ */
+export function formattable(decimal: string): number {
+  return decimal as unknown as number; // `lib` ES2022 declares only number and bigint
+}
+
+/**
+ * The decimal a number prints as, exactly: 0.29 is 29/100, not the nearest
+ * double. Scaling the double instead (`0.29 * 100` is 28.999999999999996)
+ * gives the wrong unit under FLOOR, CEIL and TRUNC, and at ties.
+ */
+export function decimalOfNumber(n: number, what: string): ParsedDecimal {
+  if (!Number.isFinite(n)) {
+    throw new RangeError(`${what}: cannot convert non-finite number`);
+  }
+  return parseDecimalString(String(n), what);
 }
