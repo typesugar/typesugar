@@ -190,6 +190,11 @@ describe("mock<T>() — executes (finding #9)", () => {
     expect(own.get()).toBe(7);
     expect(absent.get).toBeUndefined();
     expect(() => absent._reset()).not.toThrow();
+    const replacement = createMockFn<() => number>();
+    own.get = replacement;
+    own.get();
+    own._reset();
+    expect(replacement.calls).toEqual([]);
   });
 
   it("mocks optional methods and the methods of a class instance passed as defaults", () => {
@@ -935,6 +940,11 @@ describe("assert() — the diagram", () => {
         `const pick = (o: { kind: "a" | "b" }): { ok: boolean } | undefined => ({ ok: o.kind === "a" });`,
         `assert(us.find((u) => u.id === 1)!.name === "a");`,
         `assert(pick({ kind: "a" })!.ok);`,
+        `assert(pick(us.length > 0 ? { kind: "a" } : { kind: "b" })!.ok);`,
+        `const x: { b: string | null } = { b: "b" };`,
+        `const same = (v: boolean): boolean | undefined => v;`,
+        `assert(same(x.b !== null && x.b.length > 0)!);`,
+        `assert((x.b ? x.b.length : undefined)! > 0);`,
       ].join("\n")
     );
     expect(diagnostics).toEqual([]);

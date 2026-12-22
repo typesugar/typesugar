@@ -496,9 +496,13 @@ export function createMockObject<T>(
   }
 
   mockObj._reset = () => {
-    // Not through `mockObj`: a default or the test may have replaced a method.
     for (const name of methodNames) calls[name].length = 0;
     for (const reset of resets) reset();
+    // A default or the test may have replaced a method, perhaps with another mock.
+    for (const name of methodNames) {
+      const current = mockObj[name] as { mockReset?: unknown } | null | undefined;
+      if (typeof current?.mockReset === "function") current.mockReset();
+    }
   };
 
   return mockObj as unknown as MockOf<T>;
