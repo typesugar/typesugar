@@ -8,7 +8,7 @@ import { EXAMPLE_GROUPS, DEFAULT_CODE } from "./playground-examples";
 import type { ExamplePreset } from "./playground-examples";
 import { TSServerClient } from "./playground-server-client";
 import { PlaygroundLanguageAdapter } from "./playground-language-adapter";
-import { CompileClient } from "./playground-compile-client";
+import { CompileClient, describeProblems } from "./playground-compile-client";
 import { registerMonacoTypes } from "./playground-package-types";
 
 interface TransformResult {
@@ -87,7 +87,8 @@ const sidebarCollapsed = ref(false);
 
 const fileName = computed(() => `input${fileType.value}`);
 
-const errorCount = computed(() => lastResult.value?.diagnostics?.length ?? 0);
+const problemCount = computed(() => lastResult.value?.diagnostics.length ?? 0);
+const problems = computed(() => describeProblems(lastResult.value?.diagnostics ?? []));
 
 const statusText = computed(() => {
   if (isLoading.value) return "Loading...";
@@ -97,13 +98,15 @@ const statusText = computed(() => {
   const changed = lastResult.value.changed ? "transformed" : "unchanged";
   const preprocessed = lastResult.value.preprocessed ? " + preprocessed" : "";
   const time = transformTime.value > 0 ? ` (${transformTime.value}ms)` : "";
+  if (problems.value.level === "warning") return `⚠ ${problems.value.text}${time}`;
   return `✓ ${changed}${preprocessed}${time}`;
 });
 
 const statusClass = computed(() => {
   if (isLoading.value) return "loading";
   if (isTransforming.value) return "transforming";
-  if (transformError.value || errorCount.value > 0) return "error";
+  if (transformError.value) return "error";
+  if (problems.value.level === "warning") return "warning";
   return "success";
 });
 
@@ -395,7 +398,7 @@ async function doTransform() {
       };
       outputEditor.value?.setValue(serverResult.code);
 
-      if (diagnostics.length > 0) {
+      if (problems.value.level === "error") {
         transformError.value = diagnostics.map((d) => d.message).join("; ");
       }
 
@@ -1005,10 +1008,14 @@ onUnmounted(() => {
                     aria-controls="output-errors-panel"
                     id="output-errors-tab"
                   >
-                    Errors
-                    <span v-if="errorCount > 0" class="error-badge" aria-label="error count">{{
-                      errorCount
-                    }}</span>
+                    Problems
+                    <span
+                      v-if="problemCount > 0"
+                      class="error-badge"
+                      :class="problems.level"
+                      :aria-label="problems.text"
+                      >{{ problemCount }}</span
+                    >
                   </button>
                 </div>
                 <span class="panel-filename">{{ fileName.replace(/\.ts$/, ".js") }}</span>
@@ -1032,8 +1039,8 @@ onUnmounted(() => {
                 role="tabpanel"
                 aria-labelledby="output-errors-tab"
               >
-                <div v-if="errorCount === 0" class="no-errors" role="status">No errors</div>
-                <div v-else class="error-list" role="list" aria-label="Transformation errors">
+                <div v-if="problemCount === 0" class="no-errors" role="status">No problems</div>
+                <div v-else class="error-list" role="list" aria-label="Problems found">
                   <button
                     v-for="(diag, i) in lastResult?.diagnostics"
                     :key="i"
@@ -1251,6 +1258,9 @@ onUnmounted(() => {
 }
 .status.success {
   color: var(--vp-c-green-1);
+}
+.status.warning {
+  color: var(--vp-c-yellow-1);
 }
 .status.error {
   color: var(--vp-c-red-1);
@@ -1545,6 +1555,11 @@ onUnmounted(() => {
   padding: 1px 6px;
   border-radius: 10px;
   font-weight: 600;
+}
+
+.error-badge.warning {
+  background: var(--vp-c-yellow-soft);
+  color: var(--vp-c-yellow-1);
 }
 
 .editor-container {

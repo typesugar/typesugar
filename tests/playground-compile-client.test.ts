@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CompileClient,
+  describeProblems,
   type CompileRequest,
 } from "../docs/.vitepress/components/playground-compile-client.js";
 
@@ -102,5 +103,18 @@ describe("CompileClient", () => {
     const outcome = client.compile(request("a"));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await outcome).toEqual({ status: "failed" });
+  });
+});
+
+describe("describeProblems", () => {
+  const [error, warning] = [{ severity: "error" as const }, { severity: "warning" as const }];
+
+  it.each([
+    [[], "none", ""],
+    [[warning], "warning", "1 warning"],
+    [[error, error], "error", "2 errors"],
+    [[warning, error, warning], "error", "1 error, 2 warnings"],
+  ])("%j", (diagnostics, level, text) => {
+    expect(describeProblems(diagnostics)).toEqual({ level, text });
   });
 });

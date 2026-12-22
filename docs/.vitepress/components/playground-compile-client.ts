@@ -78,3 +78,17 @@ export class CompileClient<Result> {
     }
   }
 }
+
+/** How bad the reported problems are, and a count of them such as "1 error, 2 warnings". */
+export function describeProblems(diagnostics: readonly { severity: "error" | "warning" }[]): {
+  level: "none" | "warning" | "error";
+  text: string;
+} {
+  const errors = diagnostics.filter((d) => d.severity === "error").length;
+  const warnings = diagnostics.length - errors;
+  const count = (n: number, noun: string) => (n === 0 ? [] : [`${n} ${noun}${n === 1 ? "" : "s"}`]);
+  return {
+    level: errors > 0 ? "error" : warnings > 0 ? "warning" : "none",
+    text: [...count(errors, "error"), ...count(warnings, "warning")].join(", "),
+  };
+}

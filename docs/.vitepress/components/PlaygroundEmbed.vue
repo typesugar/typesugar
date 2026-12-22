@@ -2,7 +2,7 @@
 import { ref, onMounted, onUnmounted, watch, shallowRef, computed } from "vue";
 import type * as Monaco from "monaco-editor";
 import { compressToEncodedURIComponent } from "lz-string";
-import { CompileClient } from "./playground-compile-client";
+import { CompileClient, describeProblems } from "./playground-compile-client";
 
 interface TransformResult {
   original: string;
@@ -53,7 +53,7 @@ const showOutput = ref(!props.hideOutput);
 
 const fileName = computed(() => "input.ts");
 
-const errorCount = computed(() => lastResult.value?.diagnostics?.length ?? 0);
+const problems = computed(() => describeProblems(lastResult.value?.diagnostics ?? []));
 
 function registerTypesugarThemes(monacoInstance: typeof Monaco) {
   if ((registerTypesugarThemes as { done?: boolean }).done) return;
@@ -140,7 +140,7 @@ async function doTransform() {
     };
     outputEditor.value?.setValue(result.code);
 
-    if (diagnostics.length > 0) {
+    if (problems.value.level === "error") {
       transformError.value = diagnostics.map((d) => d.message).join("; ");
     }
   } catch (e) {
@@ -295,9 +295,9 @@ onUnmounted(() => {
         <span v-if="title" class="embed-title">{{ title }}</span>
         <span class="embed-file-type">.ts</span>
         <span v-if="readonly" class="embed-readonly-badge">Read-only</span>
-        <span v-if="errorCount > 0" class="embed-error-badge"
-          >{{ errorCount }} error{{ errorCount > 1 ? "s" : "" }}</span
-        >
+        <span v-if="problems.text" class="embed-problem-badge" :class="problems.level">{{
+          problems.text
+        }}</span>
       </div>
       <div class="embed-header-right">
         <button
@@ -399,12 +399,17 @@ onUnmounted(() => {
   letter-spacing: 0.5px;
 }
 
-.embed-error-badge {
+.embed-problem-badge {
   font-size: 10px;
   color: white;
   background: var(--vp-c-red-1);
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+.embed-problem-badge.warning {
+  color: var(--vp-c-yellow-1);
+  background: var(--vp-c-yellow-soft);
 }
 
 .embed-toggle-btn,
