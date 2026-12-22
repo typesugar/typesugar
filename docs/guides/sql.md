@@ -786,6 +786,40 @@ const program = findUser(id).chain((user) => updateLastLogin(user.id));
 const program = logAccess(userId).andThen(findUser(userId));
 ```
 
+### Do-Notation
+
+When each step uses the result of the one before, a [`let:` block](./do-notation.md) reads better
+than nested `flatMap` calls. The package exports the `FlatMap` instance it needs, so the file only
+has to turn the syntax on:
+
+```typescript
+import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { sql, ConnectionIO } from "@typesugar/sql";
+
+const balance = (id: number) =>
+  ConnectionIO.query(
+    sql`SELECT balance FROM accounts WHERE id = ${id}`.toQuery<{ balance: number }>()
+  );
+const add = (id: number, n: number) =>
+  ConnectionIO.execute(
+    sql`UPDATE accounts SET balance = balance + ${n} WHERE id = ${id}`.toUpdate()
+  );
+
+// Move up to `amount`, but no more than the account holds
+const transfer = (from: number, to: number, amount: number): ConnectionIO<number> =>
+  let: {
+    row << balance(from);
+    taken << add(from, -Math.min(amount, row!.balance));
+    given << add(to, Math.min(amount, row!.balance));
+  }
+  yield: {
+    taken + given;
+  }
+
+await transactor.transact(transfer(1, 2, 50));
+```
+
 ### Applicative Operations
 
 ```typescript

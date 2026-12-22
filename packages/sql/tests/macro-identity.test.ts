@@ -2,7 +2,7 @@
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { describe, it, expect } from "vitest";
-import type { Read, Write } from "../src/index.js";
+import { type Read, Transactor, ConnectionIO, type Write } from "../src/index.js";
 import { expand, expandAndRun } from "./expand-helper.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -132,5 +132,48 @@ describe("sql$ interpolation of a user class named Fragment", () => {
     const out = code.replace(/\s+/g, "");
     expect(out).toContain("a=__typed_sql_build<[Fragment],void>");
     expect(out).toContain("b=__typed_sql_build<[...unknown[]],void>");
+  });
+});
+
+describe("do-notation over ConnectionIO", () => {
+  it("let: chains programs with the package's own FlatMap instance", async () => {
+    const source = `
+      import "@typesugar/std/syntax/do";
+      import { sql, ConnectionIO } from "@typesugar/sql";
+      const balance = (id: number) =>
+        ConnectionIO.query(sql\`SELECT balance FROM accounts WHERE id = \${id}\`.toQuery<{ balance: number }>());
+      const add = (id: number, n: number) =>
+        ConnectionIO.execute(sql\`UPDATE accounts SET balance = balance + \${n} WHERE id = \${id}\`.toUpdate());
+      export const transfer = (from: number, to: number, amount: number) =>
+        let: {
+          row << balance(from);
+          taken << add(from, -Math.min(amount, row!.balance));
+          given << add(to, Math.min(amount, row!.balance));
+        }
+        yield: {
+          taken + given;
+        }
+    `;
+    const { exports } = await expandAndRun(source, { strict: true });
+    const log: unknown[] = [];
+    const xa = Transactor.fromConnection({
+      query: async (text, params) => (log.push(text, params), [{ balance: 70 }]),
+      execute: async (text, params) => (log.push(text, params), 1),
+      begin: async () => void log.push("BEGIN"),
+      commit: async () => void log.push("COMMIT"),
+      rollback: async () => void log.push("ROLLBACK"),
+    });
+    const transfer = exports.transfer as (a: number, b: number, n: number) => ConnectionIO<number>;
+    expect(await xa.transact(transfer(1, 2, 100))).toBe(2);
+    expect(log).toEqual([
+      "BEGIN",
+      "SELECT balance FROM accounts WHERE id = $1",
+      [1],
+      "UPDATE accounts SET balance = balance + $1 WHERE id = $2",
+      [-70, 1],
+      "UPDATE accounts SET balance = balance + $1 WHERE id = $2",
+      [70, 2],
+      "COMMIT",
+    ]);
   });
 });

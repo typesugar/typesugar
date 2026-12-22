@@ -9,25 +9,18 @@
  * - Testability (mock interpreters)
  * - Resource safety (connection handling)
  *
- * ## Zero-Cost Implementation
+ * ## Do-notation
  *
- * Unlike Doobie's runtime free monad, typesugar's ConnectionIO is specialized
- * at compile time (always-on specialization, no explicit call needed):
+ * With `import "@typesugar/std/syntax/do"`, a `let:` block chains programs with
+ * `flatMap` (see do-instances.ts):
  *
  * ```typescript
- * // Before (generic monadic composition):
- * const program: ConnectionIO<User> = for$ {
- *   user <- findUser(userId);
- *   _ <- auditLog("Fetched user", userId);
- *   return user;
- * }
- *
- * // After (specialized - direct async code):
- * const program = async (conn: DbConnection) => {
- *   const user = await conn.query("SELECT ...", [userId]);
- *   await conn.execute("INSERT INTO audit_log ...", ["Fetched user", userId]);
- *   return user;
- * };
+ * const program =
+ *   let: {
+ *     user << findUser(userId);
+ *     _ << auditLog("Fetched user", userId);
+ *   }
+ *   yield: { user }
  * ```
  *
  * ## Operations

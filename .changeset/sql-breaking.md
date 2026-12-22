@@ -17,6 +17,9 @@ What to change:
   out `undefined` values, and also takes `[name, value]` pairs for names that need
   `Fragment.ident`.
 - `Meta.nullable(m).unsafeGet(null)` returns `null` instead of throwing.
+- `let:` blocks work on `ConnectionIO`: the package exports the `FlatMap` instance they need. If you
+  export your own `FlatMap<ConnectionIO>` instance from another module, delete it: two of them are
+  reported as ambiguous.
 - `@schema`, `parZip` and `parSequence` are gone. `@schema` had no effect. The other two ran their
   programs one after the other: use `zip` and `sequence`.
 - `@derive(Read)` and the other derives reject a generic type unless its type parameters have

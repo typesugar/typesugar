@@ -186,6 +186,8 @@ export {
   unfold,
 } from "./connection-io.js";
 
+export { flatMapConnectionIO } from "./do-instances.js";
+
 // ============================================================================
 // Query Builder DSL (runtime)
 // ============================================================================
