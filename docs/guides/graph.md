@@ -48,6 +48,7 @@ const ug = graph`
 
 Each line defines edges from a source node to one or more targets. The DSL auto-creates nodes on first reference.
 Text in brackets is the edge's `label`, not a weight: set weights with `addEdge` (below).
+Names can contain spaces but not `--` or brackets, and comments go on their own line, starting with `#`.
 
 The tags parse text written in the source. For text read at run time, call `parseDigraph(text)`.
 
@@ -71,7 +72,8 @@ const g2 = addNode(g, "d");
 const g3 = addEdge(g2, "c", "d", "next", 5); // label "next", weight 5
 ```
 
-`removeNode(g, id)` also drops the node's edges, and `removeEdge(g, from, to)` drops every edge between the two.
+`removeNode(g, id)` also drops the node's edges, and `removeEdge(g, from, to)` drops every edge between the two
+(from the first to the second in a directed graph, in either direction in an undirected one).
 
 Query the structure with `neighbors()`, `inEdges()`, `outEdges()`, `degree()`, `inDegree()`, `outDegree()` and
 `adjacencyList()`.
@@ -92,6 +94,9 @@ Query the structure with `neighbors()`, `inEdges()`, `outEdges()`, `degree()`, `
 | DAG check                     | `isDAG(g)`                                | O(V + E)         |
 | Transitive closure            | `transitiveClosure(g)`                    | O(V \* (V + E))  |
 | Reverse graph                 | `reverseGraph(g)`                         | O(V + E)         |
+
+Edge weights must be 0 or more. `dijkstra` throws a `RangeError` when it reaches a negative or `NaN` weight, because
+Dijkstra's algorithm has no right answer for them.
 
 The exponential case for `detectCycles` is a densely connected graph. Call `hasCycles` when a yes or no is enough.
 
@@ -200,7 +205,8 @@ const order = stateMachine`
 FromState --event--> ToState
 ```
 
-Each transition line has exactly one target state; write one line per transition.
+Each transition line has exactly one target state; write one line per transition. `@terminal` may be repeated, and the
+states add up. `@initial` may appear once; without it, the machine starts in the first transition's state.
 
 Lines starting with `#` are comments. Blank lines are ignored.
 
@@ -214,6 +220,8 @@ const result = verify(order);
 //   valid: true,
 //   unreachableStates: [],
 //   deadEndStates: [],      // e.g. ["Rejected"] if Rejected were not @terminal
+//   trappedStates: [],
+//   undeclaredStates: [],
 //   nondeterministic: [],
 //   cycles: []
 // }
@@ -223,11 +231,13 @@ It checks for:
 
 - **Unreachable states** — states not reachable from the initial state
 - **Dead-end states** — states with no outgoing transitions that aren't declared terminal
+- **Trapped states** — states that loop and can never reach a terminal state (only when the machine declares one)
+- **Undeclared states** — `@initial` or `@terminal` names that no transition uses, usually typos
 - **Nondeterminism** — same state + same event leading to different targets
-- **Cycles** — cyclic paths through the state graph
+- **Cycles** — cyclic paths through the state graph, which don't make a machine invalid
 
-`reachableStates(machine)`, `deadEndStates(machine)` and `isNondeterministic(machine)` run one check each. The last
-returns the list of conflicting transitions, empty when there are none. `toGraph(machine)` gives the state graph, for
+`reachableStates(machine)`, `deadEndStates(machine)` and `nondeterministicTransitions(machine)` run one check each. The last
+lists each state and event that lead to several targets. `toGraph(machine)` gives the state graph, for
 the algorithms above.
 
 ### Compile-Time Verification
@@ -260,6 +270,8 @@ const nondet = stateMachine`
   A --go--> C
 `;
 ```
+
+A trapped state or an undeclared name is a compile error too.
 
 If `Rejected` were left out of the `order` machine's `@terminal` line, the transformer would emit:
 
