@@ -223,3 +223,178 @@ describe("cancelling a bracket", () => {
     expect(await runIO(sem.available())).toBe(1);
   });
 });
+
+describe("a cancelled program cannot continue", () => {
+  it("when a finalizer fails, handlers further out do not see the failure", async () => {
+    const log: string[] = [];
+    const failing = IO.guarantee(IO.sleep(60_000), IO.raiseError(new Error("close failed")));
+    const program = IO.flatMap(
+      IO.handleError(
+        IO.flatMap(IO.attempt(failing), () => IO.delay(() => void log.push("attempt recovered"))),
+        () => IO.delay(() => void log.push("handleError recovered"))
+      ),
+      () => IO.delay(() => void log.push("continued"))
+    );
+    const fiber = start(program);
+    fiber.cancel();
+    const result = await fiber.done;
+    expect(log).toEqual([]);
+    expect(isLeft(result) && result.left).toMatchObject({
+      name: "IOCancelledError",
+      cause: { message: "close failed" },
+    });
+  });
+
+  it("the same for a failing bracket release and onError action", async () => {
+    const boom = () => IO.raiseError<void>(new Error("clean-up failed"));
+    for (const inner of [
+      IO.bracket(IO.unit, () => IO.sleep(60_000), boom),
+      IO.onError(IO.sleep(60_000), boom),
+      IO.bracket(
+        IO.unit,
+        () => IO.sleep(60_000),
+        () => {
+          throw new Error("clean-up failed");
+        }
+      ),
+    ]) {
+      let recovered = false;
+      const fiber = start(IO.handleError(inner, () => IO.delay(() => void (recovered = true))));
+      fiber.cancel();
+      expect(isLeft(await fiber.done)).toBe(true);
+      expect(recovered).toBe(false);
+    }
+  });
+
+  it("a race loser whose result had already arrived runs nothing more", async () => {
+    const log: string[] = [];
+    let finishA!: () => void;
+    let finishB!: () => void;
+    const a = IO.async<string>((cb) => void (finishA = () => cb({ right: "a" })));
+    const b = IO.async<string>((cb) => void (finishB = () => cb({ right: "b" })));
+    const racing = runIO(
+      IO.race(
+        a,
+        IO.tap(b, () => IO.delay(() => log.push("loser ran")))
+      )
+    );
+    // Both results arrive in the same turn, before either program resumes.
+    finishA();
+    finishB();
+    expect(await racing).toEqual({ left: "a" });
+    await wait(1);
+    expect(log).toEqual([]);
+  });
+
+  it("a race loser that fails after the race is settled is ignored", async () => {
+    const late = IO.flatMap(
+      IO.fromPromise(() => wait(3).then(() => Promise.reject(new Error("late")))),
+      () => IO.unit
+    );
+    expect(await runIO(IO.race(IO.sleep(1), late))).toEqual({ left: undefined });
+    await wait(5); // vitest fails the run on an unhandled rejection
+  });
+});
+
+describe("both, parTraverse and parSequence", () => {
+  const parallel: Record<string, (io: () => IO<unknown>) => IO<unknown>> = {
+    both: (io) => IO.both(io(), io()),
+    parTraverse: (io) => IO.parTraverse([1, 2], io),
+    parSequence: (io) => IO.parSequence([io(), io()]),
+  };
+
+  for (const [name, run] of Object.entries(parallel)) {
+    it(`${name}: a timeout stops every branch and runs its finalizers`, async () => {
+      const log: string[] = [];
+      const branch = () =>
+        IO.guarantee(
+          IO.tap(IO.sleep(20), () => IO.delay(() => log.push("ran"))),
+          IO.delay(() => void log.push("finalized"))
+        );
+      expect(await runIO(IO.timeout(run(branch), 2))).toBe(null);
+      await wait(30);
+      expect(log).toEqual(["finalized", "finalized"]);
+    });
+  }
+
+  for (const [name, run] of Object.entries({
+    ...parallel,
+    race: (io: () => IO<unknown>) => IO.race(io(), io()),
+  })) {
+    it(`${name}: a resource the branches share is closed after their finalizers`, async () => {
+      const log: string[] = [];
+      const note = (what: string) => IO.delay(() => void log.push(what));
+      const branch = () =>
+        IO.bracket(
+          IO.unit,
+          () => IO.sleep(60_000),
+          () => IO.flatMap(IO.sleep(2), () => note("rolled back"))
+        );
+      const fiber = start(
+        IO.bracket(
+          IO.unit,
+          () => run(branch),
+          () => note("connection closed")
+        )
+      );
+      fiber.cancel();
+      await fiber.done;
+      expect(log).toEqual(["rolled back", "rolled back", "connection closed"]);
+    });
+  }
+
+  it("fail with the first error; the other branches still finish", async () => {
+    const log: string[] = [];
+    const slow = IO.tap(IO.sleep(5), () => IO.delay(() => log.push("finished")));
+    await expect(runIO(IO.both(IO.raiseError(new Error("first")), slow))).rejects.toThrow("first");
+    await wait(15);
+    expect(log).toEqual(["finished"]);
+  });
+
+  it("parTraverse: a function that throws fails the whole and starts nothing", async () => {
+    const started: number[] = [];
+    const program = IO.parTraverse([1, 2, 3], (n) => {
+      if (n === 3) throw new Error("no program for 3");
+      return IO.flatMap(
+        IO.delay(() => started.push(n)),
+        () => IO.raiseError(new Error(`branch ${n} failed`))
+      );
+    });
+    await expect(runIO(program)).rejects.toThrow("no program for 3");
+    expect(started).toEqual([]);
+  });
+
+  it("parTraverse passes only the element, keeps order, and accepts no elements", async () => {
+    const delays = [6, 1, 3];
+    const seen: unknown[][] = [];
+    const out = await runIO(
+      IO.parTraverse(delays, (...args: unknown[]) => {
+        seen.push(args);
+        return IO.as(IO.sleep(args[0] as number), args[0]);
+      })
+    );
+    expect(out).toEqual(delays);
+    expect(seen).toEqual([[6], [1], [3]]);
+    expect(await runIO(IO.parTraverse([], () => IO.unit))).toEqual([]);
+  });
+});
+
+describe("IO.timeoutTo", () => {
+  const nullAfter = (ms: number) => IO.as(IO.sleep(ms), null);
+
+  it("tells a null result from a timeout, which IO.timeout cannot", async () => {
+    expect(await runIO(IO.timeout(nullAfter(0), 1000))).toBe(null);
+    expect(await runIO(IO.timeout(nullAfter(1000), 1))).toBe(null);
+
+    const late = IO.pure("timed out" as const);
+    expect(await runIO(IO.timeoutTo(nullAfter(0), 1000, late))).toBe(null);
+    expect(await runIO(IO.timeoutTo(nullAfter(1000), 1, late))).toBe("timed out");
+  });
+
+  it("fails when the program fails, or when the fallback does", async () => {
+    const boom = (m: string) => IO.raiseError<number>(new Error(m));
+    await expect(runIO(IO.timeoutTo(boom("program"), 10, IO.pure(1)))).rejects.toThrow("program");
+    const slow = IO.as(IO.sleep(1000), 1);
+    await expect(runIO(IO.timeoutTo(slow, 1, boom("too slow")))).rejects.toThrow("too slow");
+  });
+});
