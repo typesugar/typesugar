@@ -175,14 +175,18 @@ const cases: Record<string, Case> = {
         enum Color { Red = "r", Green = "g" }
         /** @impl Members<typeof Color> */
         const colorMembers: Members<typeof Color> = { members: (e) => Object.keys(e).join() };
-        class User { static kind = "user"; constructor(public x: number) {} }
+        class User {
+          static kind = "user";
+          static own() { return this.members(); }
+          constructor(public x: number) {}
+        }
         /** @impl Members<typeof User> */
         const userMembers: Members<typeof User> = { members: (c) => c.kind };
         const members = (c: typeof User) => c.members();
         const getUser = () => User;
-        export const result = [Color.members(), members(User), getUser().members()];`,
+        export const result = [Color.members(), members(User), getUser().members(), User.own()];`,
     },
-    result: ["Red,Green", "user", "user"],
+    result: ["Red,Green", "user", "user", "user"],
   },
   "a type of the same shape as a derived local one": {
     files: {
@@ -194,6 +198,17 @@ const cases: Record<string, Case> = {
         /** @derive(Eq) */
         interface Point { x: number }
         export const result = mk(1).equals(mk(1));`,
+    },
+    result: true,
+  },
+  "a type derived below the call, of the same shape as one derived above it": {
+    files: {
+      "main.ts": `${EQ}/** @derive(Eq) */
+        interface A { x: number }
+        function mkB(x: number): B { return { x }; }
+        export const result = mkB(1).equals(mkB(1));
+        /** @derive(Eq) */
+        interface B { x: number }`,
     },
     result: true,
   },
@@ -217,6 +232,17 @@ const cases: Record<string, Case> = {
         export const result = [p.equals(mk(1)), p.equals(mk(2))];`,
     },
     result: [true, false],
+  },
+  "a default-exported interface behind a module that doesn't export it": {
+    files: {
+      "point.ts": `${EQ}/** @derive(Eq) */
+        export default interface Point { x: number }
+        export const mk = (x: number): Point => ({ x });`,
+      "lib.ts": `export { mk, type default as P } from "./point";`,
+      "main.ts": `${EQ}import { mk } from "./lib";
+        export const result = mk(1).equals(mk(1));`,
+    },
+    error: ["'Point'", "point.ts', which this file does not import"],
   },
   "super as the receiver": {
     files: {

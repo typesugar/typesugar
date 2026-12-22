@@ -418,16 +418,36 @@ function receiverViews(
   receiverType: ts.Type
 ): ReceiverView[] {
   const checker = ctx.typeChecker;
+  let named: ts.Symbol | undefined;
+  if (
+    (ts.isIdentifier(receiver) || ts.isPropertyAccessExpression(receiver)) &&
+    !isSyntheticNode(receiver)
+  ) {
+    named = checker.getSymbolAtLocation(receiver);
+    if (named && named.flags & ts.SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
+  }
+  if (named && hasInstanceSide(named)) {
+    return [{ type: checker.getDeclaredTypeOfSymbol(named), isStatic: true }];
+  }
+
   const own: ReceiverView = { type: receiverType, isStatic: false };
   const sym = receiverType.getSymbol();
-  if (!sym || !isTypeValue(checker, receiverType) || sym.flags & ts.SymbolFlags.Enum) return [own];
-
-  const instanceSide: ReceiverView = { type: checker.getDeclaredTypeOfSymbol(sym), isStatic: true };
-  let named = isSyntheticNode(receiver) ? undefined : checker.getSymbolAtLocation(receiver);
-  if (named && named.flags & ts.SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
-  if (named === sym) return [instanceSide];
   // Dropping the receiver must not drop work it does (`load().fromJson(json)`).
-  return isPlainReference(receiver) ? [own, instanceSide] : [own];
+  return sym &&
+    hasInstanceSide(sym) &&
+    isTypeValue(checker, receiverType) &&
+    isPlainReference(receiver)
+    ? [own, { type: checker.getDeclaredTypeOfSymbol(sym), isStatic: true }]
+    : [own];
+}
+
+/** Does `sym` declare a class, or an interface or type alias merged with a companion namespace? */
+function hasInstanceSide(sym: ts.Symbol): boolean {
+  const { Class, Interface, TypeAlias, ValueModule } = ts.SymbolFlags;
+  return (
+    (sym.flags & Class) !== 0 ||
+    ((sym.flags & (Interface | TypeAlias)) !== 0 && (sym.flags & ValueModule) !== 0)
+  );
 }
 
 /**
@@ -436,12 +456,11 @@ function receiverViews(
  */
 function isTypeValue(checker: ts.TypeChecker, type: ts.Type): boolean {
   const sym = type.getSymbol();
-  if (!sym) return false;
-  const { Class, Enum, Interface, TypeAlias, ValueModule } = ts.SymbolFlags;
-  const hasBothSides =
-    (sym.flags & (Class | Enum)) !== 0 ||
-    ((sym.flags & (Interface | TypeAlias)) !== 0 && (sym.flags & ValueModule) !== 0);
-  return hasBothSides && checker.getTypeOfSymbol(sym) === type;
+  return (
+    sym !== undefined &&
+    (hasInstanceSide(sym) || (sym.flags & ts.SymbolFlags.Enum) !== 0) &&
+    checker.getTypeOfSymbol(sym) === type
+  );
 }
 
 /** An expression that only names a value. */
@@ -521,8 +540,8 @@ interface DerivedCompanion {
  * The `@derive` companion a resolved instance is, or undefined for a declared
  * instance. The scanner records a companion's type declaration as its origin;
  * one synthesized earlier in this pass has no origin, and is looked up on the
- * receiver's own declaration: only in the module the instance is from, because
- * it can be another type's of the same shape.
+ * receiver's own declaration if the instance is for that very type, not for
+ * another of the same shape.
  */
 function companionOfInstance(
   ctx: MacroContextImpl,
@@ -533,8 +552,9 @@ function companionOfInstance(
   const { origin, exportName } = resolved;
   if (resolved.binding || !exportName.includes(".")) return undefined;
   if (!origin) {
-    const own = typeDerivesTypeclass(ctx, receiverType, typeclass);
-    return own?.decl.getSourceFile().fileName === resolved.sourceModule ? own : undefined;
+    return resolved.sameTypeIdentity
+      ? typeDerivesTypeclass(ctx, receiverType, typeclass)
+      : undefined;
   }
   if (
     !ts.isInterfaceDeclaration(origin) &&
@@ -660,12 +680,14 @@ function exportedNameOf(
 ): string | undefined {
   if (!container) return undefined;
   // `export default interface Point`: the companion is a namespace beside it,
-  // which can't be a default export, so it is exported by its own name.
+  // which can't be a default export. Its module exports it by its own name, and
+  // a module that re-exports the default doesn't export it.
   if (
     ts.isInterfaceDeclaration(declaration) &&
     ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Default
   ) {
-    return declaration.name.text;
+    const isItsModule = container.declarations?.some((d) => d === declaration.parent);
+    return isItsModule ? declaration.name.text : undefined;
   }
   const names = checker
     .getExportsOfModule(container)
