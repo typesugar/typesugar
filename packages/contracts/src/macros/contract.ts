@@ -33,6 +33,7 @@ import {
 import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
+import { constantCondition } from "../prover/constant.js";
 import { tryProve } from "../prover/index.js";
 import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
@@ -102,9 +103,13 @@ export const contractAttribute = defineAttributeMacro({
         .map((c) => checkConditionPurity(ctx.program, c.expression, report, subject))
         .every(Boolean);
     };
+    // The block form's implicit `result` must not hijack a parameter that is
+    // itself called `result`: then `result` keeps meaning the parameter.
+    const boundName = (e: (typeof parsed.ensures)[number]): string | undefined =>
+      e.implicitResult && paramNames.has("result") ? undefined : e.resultParam;
     const pure = [
       areAllPure(parsed.requires),
-      ...parsed.ensures.map((e) => areAllPure(e.conditions, e.resultParam)),
+      ...parsed.ensures.map((e) => areAllPure(e.conditions, boundName(e))),
     ].every(Boolean);
     const prove = config.proveAtCompileTime && pure;
 
@@ -129,18 +134,13 @@ export const contractAttribute = defineAttributeMacro({
     const resultVar = ctx.generateUniqueName("result");
 
     for (const ensuresBlock of parsed.ensures) {
-      // The block form's implicit `result` must not hijack a parameter that
-      // is itself called `result`: then `result` keeps meaning the parameter.
-      const bindName =
-        ensuresBlock.implicitResult && paramNames.has("result")
-          ? undefined
-          : ensuresBlock.resultParam;
+      const bindName = boundName(ensuresBlock);
       const exclude = new Set(unstableParams);
       if (bindName) exclude.add(bindName);
 
       const checks: ts.Statement[] = [];
       for (const condition of ensuresBlock.conditions) {
-        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression);
+        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression, bindName);
         const check = generateConditionCheck(
           ctx,
           { ...condition, expression: rewritten },
@@ -304,18 +304,16 @@ function generateConditionCheck(
   }
 
   // Try constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      record(STATICALLY_TRUE);
-      return undefined;
-    }
-    if (result.kind === "boolean" && result.value === false) {
-      ctx.reportError(
-        condition.expression,
-        `${type === "precondition" ? "Precondition" : "Postcondition"} is statically false: ${condition.sourceText}`
-      );
-    }
+  const constant = constantCondition(ctx, condition.expression, fn, opts.exclude);
+  if (constant === true) {
+    record(STATICALLY_TRUE);
+    return undefined;
+  }
+  if (constant === false) {
+    ctx.reportError(
+      condition.expression,
+      `${type === "precondition" ? "Precondition" : "Postcondition"} is statically false: ${condition.sourceText}`
+    );
   }
 
   record("kept");

@@ -204,6 +204,43 @@ export { f };
     ).toEqual([]);
   });
 
+  it("allows writing to the objects it creates and keeps in a const", () => {
+    expect(
+      errorsOf(`@pure function f(xs: readonly number[]) {
+  const seen: Record<number, boolean> = {};
+  const out: number[] = [];
+  const copy = xs.slice().sort();
+  const slots = new Array<number>(3).fill(0);
+  for (const x of xs) { seen[x] = true; out[out.length] = x; }
+  copy[0] = slots[1]++;
+  delete seen[1];
+  return out;
+}`)
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["an alias of a parameter", "const o = xs; o[0] = 1;", /writes to o\[0\]/],
+    ["an object inside one it created", "const o = { xs }; o.xs[0] = 1;", /writes to o\.xs\[0\]/],
+    [
+      "a let, which can hold another",
+      "let o: number[] = []; o = xs; o[0] = 1;",
+      /writes to o\[0\]/,
+    ],
+    ["what a sort returns", "const o = xs.sort(); o[0] = 1;", /writes to o\[0\]/],
+    ["a call's result", "const same = (a: number[]) => a; const o = same(xs); o[0] = 1;", /o\[0\]/],
+  ])("but not to %s", (_, body, message) => {
+    expect(errorsOf(`@pure function f(xs: number[]) { ${body} }`).join()).toMatch(message);
+  });
+
+  it("takes the tag on any const as a promise, but not on a let", () => {
+    const memo = "const memo = <A, B>(g: (a: A) => B) => g;";
+    expect(errorsOf(`${memo}\n/** @pure */ const f = memo((n: number) => n > 0);`)).toEqual([]);
+    expect(errorsOf(`${memo}\n/** @pure */ let f = memo((n: number) => n > 0);`).join()).toMatch(
+      /const variables/
+    );
+  });
+
   it("works on accessors, and leaves the tag", () => {
     const { code, errors } = expand(`import { pure } from "@typesugar/type-system";
 export class C {
@@ -219,10 +256,7 @@ export class C {
   });
 
   it("is still an error on anything that is not a function", () => {
-    expect(errorsOf("@pure class f {}").join()).toMatch(/functions, methods and accessors/);
-    expect(errorsOf("/** @pure */ const f = 1;").join()).toMatch(
-      /functions, methods and accessors/
-    );
+    expect(errorsOf("@pure class f {}").join()).toMatch(/functions, methods, accessors/);
   });
 });
 

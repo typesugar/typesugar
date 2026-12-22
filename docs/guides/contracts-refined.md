@@ -73,7 +73,7 @@ function half(n: PositiveEven): number {
 | Tag                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@refinement <predicate>`       | What every value satisfies, as one JavaScript expression. The free identifier `$` is the value; `${N}` is the alias's type parameter `N`, filled in when the argument is a literal (`@refinement $.length === ${N}` on `Vec<T, N>`).                                                                                                                                                                                                                            |
-| `@frozen`                       | Every constructor of the type freezes its values. Needed for a refinement of an array or object to give facts (see [Values that can change](#values-that-can-change)).                                                                                                                                                                                                                                                                                          |
+| `@frozen`                       | Every constructor of the type freezes its values. Needed for a refinement of an array or object to give facts, which must be about properties that hold primitives (see [Values that can change](#values-that-can-change)).                                                                                                                                                                                                                                     |
 | `@widens A, B`                  | The type is a subtype of the refined types `A` and `B`, named as they are in scope at the declaration (imports included). Their facts hold too, transitively. A name must resolve to a refined type (an alias with `@refinement` or `@widens`, or an alias of one).                                                                                                                                                                                             |
 | `@decidable <level> [strategy]` | `compile-time`, `decidable`, `runtime` or `undecidable`, and optionally `constant`, `type`, `algebra` or `linear`. A `compile-time` type makes the prover warn when a fact it states falls back to a runtime check (see [Decidability Warnings](/guides/contracts#decidability-warnings)). The decorator form `@decidable("compile-time", "constant")` on the alias (imported from `@typesugar/contracts`) says the same, and the macro turns it into this tag. |
 
@@ -107,9 +107,24 @@ function last(v: Vec<number, 3>): number {
 }
 ```
 
-If every constructor of your type freezes its values, say so with `@frozen`. Freezing an object fixes its own properties and not what they refer to, so only predicates about those give facts: `$.length > 0` does, `$.items.length > 0` does not (it is reported). A property that runs a getter gives none either.
+If every constructor of your type freezes its values, say so with `@frozen`. Freezing an object fixes its own properties and not what they refer to, so only a predicate about properties that hold a number, a string or another primitive gives facts. The others are reported and checked at runtime:
 
-A parameter also gives no facts when it can be `undefined` or `null`: when it is optional, or when `strictNullChecks` is off.
+- `$.items.length > 0` reads something inside a property.
+- `$.start < $.end` on two `Date`s: `r.start.setTime(0)` works on a frozen object.
+- `$.size > 0` on a `Map`: `size` is a getter, and `m.clear()` works on a frozen `Map`. The same goes for your own getters and any property of a standard class, except the `length` of an array or a string.
+
+### Parameters that give no facts
+
+- One that can be `undefined` or `null`: it is optional, or `strictNullChecks` is off.
+- One that can receive a value its type excludes. TypeScript lets a method take a narrower parameter than the method it overrides, so `scale(by: Positive)` in a subclass can be called with `-5` through a base class that declares `scale(by: number)`. The same goes for an interface the class implements, an overload, and the type of an object literal.
+- Any parameter, when `strictFunctionTypes` is off: `(x: Positive) => void` then passes as `(x: number) => void`.
+
+### Ways round a refined type
+
+TypeScript allows two more, with no cast and no error, that the prover does not see. A check removed on the strength of the type is then wrong:
+
+- **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, which still has type `Positive`. So does `const n: { p: number } = o; n.p = -5` for a property.
+- **A method reached through an unrelated interface.** Assigning an object with `scale(by: Positive)` to an interface that declares `scale(by: number)` is allowed unless its class says `implements`.
 
 ## Runtime helpers: `@typesugar/contracts/refined`
 
