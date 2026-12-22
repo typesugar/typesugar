@@ -24,10 +24,10 @@ const MAX_VALUE_LENGTH = 200;
  * Text of a recorded value: JSON where JSON can say it, `util.inspect`-like
  * where it can't (NaN, Map, Set, Error, class instances, cycles).
  */
-function formatValue(value: unknown): string {
+export function formatValue(value: unknown, maxLength = MAX_VALUE_LENGTH): string {
   let out = "";
   const ancestors: unknown[] = [];
-  const full = () => out.length > MAX_VALUE_LENGTH;
+  const full = () => out.length > maxLength;
 
   const list = (open: string, items: Iterable<unknown>, write: (item: unknown) => void) => {
     out += open;
@@ -43,7 +43,7 @@ function formatValue(value: unknown): string {
 
   const write = (v: unknown): void => {
     if (typeof v === "string") {
-      out += JSON.stringify(v.length > MAX_VALUE_LENGTH ? v.slice(0, MAX_VALUE_LENGTH + 1) : v);
+      out += JSON.stringify(v.length > maxLength ? v.slice(0, maxLength + 1) : v);
     } else if (typeof v === "function") {
       out += `[Function${v.name ? " " + v.name : ""}]`;
     } else if (typeof v === "bigint") {
@@ -115,7 +115,7 @@ function formatValue(value: unknown): string {
   }
   if (!full()) return out;
   const size = Array.isArray(value) || typeof value === "string" ? ` (length ${value.length})` : "";
-  return out.slice(0, MAX_VALUE_LENGTH) + "…" + size;
+  return out.slice(0, maxLength) + "…" + size;
 }
 
 function renderRow(values: Array<[number, string]>, pipes: number[]): string {
@@ -350,18 +350,75 @@ export function __assertTypeCheck(
 // ============================================================================
 
 /**
- * Deterministic LCG used by `@derive(Arbitrary)` generators.
+ * Seeded random numbers in [0, 1) (mulberry32). Its output mixes every bit of
+ * the seed, so the consecutive seeds `forAll` passes give unrelated values.
  *
  * @internal emitted by the `Arbitrary` derive
  */
 export function __seededRandom(seed: number): () => number {
-  let s = seed;
+  // The fraction counts too, so `Math.random()` works as a seed.
+  let state = (Math.floor(seed) ^ Math.floor((seed % 1) * 4294967296)) | 0;
   return () => {
-    s = (s * 1664525 + 1013904223) & 0xffffffff;
-    // s >>> 0 is in [0, 2^32 − 1]; dividing by 2^32 keeps the result in [0, 1).
-    return (s >>> 0) / 4294967296;
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+type Random = () => number;
+
+/** Integer in [0, n). */
+const below = (rng: Random, n: number) => Math.floor(rng() * n);
+
+const MAX_ITEMS = 5;
+
+/**
+ * Generators for the parts of a type. `more` is false where a recursive type
+ * has to end. A part made by a callback is typed `any`: the derive has checked
+ * it against the type, which the emitted code may not be able to name.
+ *
+ * @internal emitted by the `Arbitrary` derive
+ */
+export const __arbitrary = {
+  string: (rng: Random): string =>
+    String.fromCharCode(...Array.from({ length: below(rng, 20) + 1 }, () => below(rng, 26) + 97)),
+  number: (rng: Random): number => rng() * 200 - 100,
+  boolean: (rng: Random): boolean => rng() < 0.5,
+  bigint: (rng: Random): bigint => BigInt(below(rng, 201) - 100),
+  /** Whole milliseconds from 1970 to 2100. */
+  date: (rng: Random): Date => new Date(below(rng, 4102444800000)),
+  /** One of the first `limit` choices. */
+  oneOf: (rng: Random, choices: readonly (() => unknown)[], limit = choices.length): any =>
+    choices[below(rng, limit)](),
+  array: (rng: Random, item: () => unknown, more = true): any[] =>
+    more ? Array.from({ length: below(rng, MAX_ITEMS + 1) }, item) : [],
+  set: (_rng: Random, items: any[]): Set<any> => new Set(items),
+  map: (_rng: Random, entries: any[]): Map<any, any> => new Map(entries),
+  /** The first few of a tuple's optional elements. */
+  prefix: (rng: Random, items: readonly (() => unknown)[], more = true): any =>
+    more ? items.slice(0, below(rng, items.length + 1)).map((item) => item()) : [],
+  /** An optional property: `{}`, or the object that holds it. */
+  optional: (rng: Random, part: () => object, more = true): any =>
+    more && rng() < 0.5 ? part() : {},
+  /** Index signature members, none of them named in `except`. */
+  record: (
+    rng: Random,
+    key: "string" | "digit",
+    except: readonly string[],
+    value: () => unknown,
+    more = true
+  ): any =>
+    Object.fromEntries(
+      __arbitrary
+        .array(
+          rng,
+          () => [key === "string" ? __arbitrary.string(rng) : below(rng, 100), value()],
+          more
+        )
+        .filter(([name]) => !except.includes(String(name)))
+    ),
+};
 
 // ============================================================================
 // mock<T>() / @mock — mock objects
@@ -389,6 +446,12 @@ export function createMockObject<T>(
   defaults?: Partial<T>
 ): MockOf<T> {
   const defs = (defaults ?? {}) as Record<string, unknown>;
+  // Reads through the prototype, so a class instance's methods count, but not
+  // what every object inherits (`toString`).
+  const defaultFor = (name: string): unknown =>
+    defs[name] === (Object.prototype as unknown as Record<string, unknown>)[name]
+      ? undefined
+      : defs[name];
   const calls: Record<string, unknown[][]> = {};
   const mockObj: Record<string, unknown> = { _calls: calls };
   const resets: (() => void)[] = [];
@@ -418,7 +481,7 @@ export function createMockObject<T>(
     });
     // A function default is the mock's persistent implementation, exactly as if
     // `mockImplementation(fn)` had been called: `mockReset()` clears it.
-    const def = Object.prototype.hasOwnProperty.call(defs, name) ? defs[name] : undefined;
+    const def = defaultFor(name);
     if (typeof def === "function") inner.mockImplementation(def as (...args: any[]) => any);
     mockObj[name] = tracked;
     resets.push(() => tracked.mockReset());
