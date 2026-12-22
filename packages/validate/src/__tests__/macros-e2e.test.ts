@@ -108,6 +108,8 @@ const DECLARATIONS = `
   export interface Address { street: string; city: string; zip: string; country: string }
   export interface Order { from: Address; to: Address; via: Address[] }
   export interface Tagged { (a: number): string; tag: string }
+  export interface Command extends Function { tag: string }
+  export interface TypeOf<T> extends Function { new (...args: any[]): T }
   export class Point { static origin = 0; constructor(public x: number) {} }
   export type UserId = string & { readonly __brand: "UserId" };
   declare global { interface Date { addedByTheProgram(): Date } }
@@ -188,9 +190,16 @@ const TYPES: [type: string, accepts: unknown[], rejects: unknown[]][] = [
   ],
   ["Record<UserId, number>", [{ u1: 1 }], [{ u1: "x" }]],
 
-  ["Tagged", [tagged], [(a: number) => String(a), { tag: "t" }]],
-  ["(() => void) & { a: number }", [Object.assign(() => {}, { a: 1 })], [() => {}, { a: 1 }]],
-  ["typeof Point", [Point], [() => 1, {}]],
+  // Only `ab…z` falls under both patterns.
+  ["{ [k: `a${string}` & `${string}z`]: number }", [{ abz: 1, ab: "x", bz: "x" }], [{ abz: "x" }]],
+
+  ["Tagged", [tagged], [{ tag: "t" }]],
+  ["(() => void) & { a: number }", [Object.assign(() => {}, { a: 1 })], [{ a: 1 }]],
+  ["typeof Point", [Point], [{}]],
+  // Reading the `caller` that Function declares would throw.
+  ["Command", [tagged], [{ tag: "t" }]],
+  ["Function & { tag: string }", [tagged], [{ tag: "t" }]],
+  ["TypeOf<object>", [Point], [{}]],
   ["{ cb: Function }", [{ cb: () => 1 }, { cb: Point }], [{ cb: {} }, {}]],
 ];
 
@@ -202,7 +211,10 @@ const cases = {
   ).join("\n")}`,
   typeParameter: `export function f<T>() { return is<T>(); }`,
   tooManyArguments: `export const r = is<number>(1, 2);`,
-  uncheckedPattern: "export const g = is<{ [k: `${string}-${string}`]: number }>();",
+  uncheckedPattern: `
+    export const twoPlaceholders = is<{ [k: \`\${string}-\${string}\`]: number }>();
+    export const mapped = is<Record<Uppercase<string>, number>>();
+  `,
   validated: `
     interface U { name: string; age: number }
     export const v = validate<U>();
@@ -339,6 +351,7 @@ describe("compile-time diagnostics", () => {
   it("an index pattern that can't be checked is reported once", () => {
     expect(expand("uncheckedPattern").warnings).toEqual([
       expect.stringContaining("keys matching `${string}-${string}`"),
+      expect.stringContaining("keys matching Uppercase<string>"),
     ]);
   });
 });

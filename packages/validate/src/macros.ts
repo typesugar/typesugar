@@ -107,7 +107,7 @@ type Kind =
   | { k: "instance"; name: string }
   | { k: "function" }
   | { k: "nonprimitive" }
-  | { k: "object"; callable: boolean }
+  | { k: "object" }
   | { k: "unsupported"; why: string };
 
 const PRIMITIVE_LIKE =
@@ -130,22 +130,23 @@ function globalTypeName(g: Gen, type: ts.Type, names: ReadonlySet<string>): stri
     : undefined;
 }
 
+/** The types a class or interface extends. */
+function baseTypes(g: Gen, type: ts.Type): readonly ts.Type[] {
+  const isReference = (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference;
+  const declared = isReference ? (type as ts.TypeReference).target : type;
+  return declared.isClassOrInterface() ? g.ctx.typeChecker.getBaseTypes(declared) : [];
+}
+
 function isCallable(g: Gen, type: ts.Type): boolean {
   const checker = g.ctx.typeChecker;
   return (
     checker.getSignaturesOfType(type, ts.SignatureKind.Call).length > 0 ||
     checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length > 0 ||
     globalTypeName(g, type, FUNCTION_GLOBALS) !== undefined ||
-    (type.isIntersection() && type.types.some((t) => isCallable(g, t)))
+    (type.isIntersection() && type.types.some((t) => isCallable(g, t))) ||
+    // `interface F extends Function {}` has no signature of its own.
+    baseTypes(g, type).some((t) => isCallable(g, t))
   );
-}
-
-function objectKind(g: Gen, type: ts.Type): Kind {
-  if (!isCallable(g, type)) return { k: "object", callable: false };
-  const hasMembers =
-    globalTypeName(g, type, FUNCTION_GLOBALS) === undefined &&
-    (checkableProperties(g, type).length > 0 || indexChecks(g, type).length > 0);
-  return hasMembers ? { k: "object", callable: true } : { k: "function" };
 }
 
 function classify(g: Gen, type: ts.Type): Kind {
@@ -199,7 +200,8 @@ function classify(g: Gen, type: ts.Type): Kind {
     // phantom type with no runtime representation, so only the primitive
     // part can (and should) be checked.
     if (prims.length > 0) return { k: "intersection-prim", members: prims };
-    if (type.types.every((t) => t.flags & ts.TypeFlags.Object)) return objectKind(g, type);
+    if (type.types.every((t) => t.flags & ts.TypeFlags.Object))
+      return isCallable(g, type) ? { k: "function" } : { k: "object" };
     return { k: "unsupported", why: "intersection of non-object types" };
   }
   if (flags & ts.TypeFlags.NonPrimitive) return { k: "nonprimitive" };
@@ -217,7 +219,7 @@ function classify(g: Gen, type: ts.Type): Kind {
     }
     const instance = globalTypeName(g, type, INSTANCEOF_GLOBALS);
     if (instance) return { k: "instance", name: instance };
-    return objectKind(g, type);
+    return isCallable(g, type) ? { k: "function" } : { k: "object" };
   }
   return { k: "unsupported", why: `type kind not supported (flags ${flags})` };
 }
@@ -368,19 +370,11 @@ function memberLabel(name: string): string {
   return isPlainIdentifier(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
 }
 
-/**
- * Properties that have a string name we can read at runtime (skips symbol /
- * #private keys). A constructor's `prototype` is skipped too: its type is the
- * instance type, but the fields of an instance aren't on the prototype object.
- */
+/** Properties that have a string name we can read at runtime (skips symbol / #private keys). */
 function checkableProperties(g: Gen, type: ts.Type): ts.Symbol[] {
-  const checker = g.ctx.typeChecker;
-  const isConstructor = checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length > 0;
-  return checker.getPropertiesOfType(type).filter((p) => {
+  return g.ctx.typeChecker.getPropertiesOfType(type).filter((p) => {
     const esc = p.escapedName as string;
-    return (
-      !esc.startsWith("__@") && !esc.startsWith("__#") && !(isConstructor && esc === "prototype")
-    );
+    return !esc.startsWith("__@") && !esc.startsWith("__#");
   });
 }
 
@@ -396,39 +390,56 @@ function indexChecks(g: Gen, type: ts.Type): IndexCheck[] {
   const out: IndexCheck[] = [];
   for (const info of g.ctx.typeChecker.getIndexInfosOfType(type)) {
     // `Record<UserId, V>` with `UserId = string & Brand`: the brand has no
-    // runtime value, so the string part decides.
-    const key = info.keyType.isIntersection()
-      ? (info.keyType.types.find((t) => t.flags & PRIMITIVE_LIKE) ?? info.keyType)
-      : info.keyType;
-    if (key.flags & ts.TypeFlags.String) {
+    // runtime value, so the primitive parts decide.
+    const keys = info.keyType.isIntersection()
+      ? info.keyType.types.filter((t) => t.flags & PRIMITIVE_LIKE)
+      : [info.keyType];
+    if (keys.some((t) => t.flags & ts.TypeFlags.ESSymbolLike)) continue;
+    const narrowing = keys.filter((t) => !(t.flags & ts.TypeFlags.String));
+    const tests = narrowing.map((t) => keyTest(g, t)).filter((t) => t !== undefined);
+    if (tests.length < narrowing.length) {
+      uncheckedPattern(g, type, info.keyType);
+    } else if (tests.length === 0) {
       out.push({ type: info.type });
-    } else if (key.flags & ts.TypeFlags.Number) {
-      // `(+k).toString() === k`: the keys TypeScript treats as numeric.
+    } else {
       out.push({
         type: info.type,
         covers: (k) =>
-          strictEq(
+          and(
             f,
-            f.createCallExpression(
-              f.createPropertyAccessExpression(
-                f.createParenthesizedExpression(
-                  f.createPrefixUnaryExpression(ts.SyntaxKind.PlusToken, k)
-                ),
-                "toString"
-              ),
-              undefined,
-              []
-            ),
-            k
+            tests.map((test) => test(k))
           ),
       });
-    } else if (key.flags & ts.TypeFlags.TemplateLiteral) {
-      const covers = patternTest(g, key as ts.TemplateLiteralType);
-      if (covers) out.push({ type: info.type, covers });
-      else uncheckedPattern(g, type, key);
     }
   }
   return out;
+}
+
+type KeyTest = (k: ts.Expression) => ts.Expression;
+
+/** The test for the keys of type `key`; undefined when they can't be told apart. */
+function keyTest(g: Gen, key: ts.Type): KeyTest | undefined {
+  const f = g.ctx.factory;
+  if (key.flags & ts.TypeFlags.TemplateLiteral) {
+    return patternTest(g, key as ts.TemplateLiteralType);
+  }
+  if (!(key.flags & ts.TypeFlags.Number)) return undefined;
+  // `(+k).toString() === k`: the keys TypeScript treats as numeric.
+  return (k) =>
+    strictEq(
+      f,
+      f.createCallExpression(
+        f.createPropertyAccessExpression(
+          f.createParenthesizedExpression(
+            f.createPrefixUnaryExpression(ts.SyntaxKind.PlusToken, k)
+          ),
+          "toString"
+        ),
+        undefined,
+        []
+      ),
+      k
+    );
 }
 
 function uncheckedPattern(g: Gen, type: ts.Type, key: ts.Type): void {
@@ -441,10 +452,7 @@ function uncheckedPattern(g: Gen, type: ts.Type, key: ts.Type): void {
 }
 
 /** A test for `prefix${string}suffix` / `prefix${number}suffix`; undefined for other patterns. */
-function patternTest(
-  g: Gen,
-  pattern: ts.TemplateLiteralType
-): ((k: ts.Expression) => ts.Expression) | undefined {
+function patternTest(g: Gen, pattern: ts.TemplateLiteralType): KeyTest | undefined {
   const f = g.ctx.factory;
   if (pattern.types.length !== 1) return undefined;
   const [prefix, suffix] = pattern.texts;
@@ -684,31 +692,6 @@ function structuralPred(
   }
 }
 
-/** `typeof x === "object" && x !== null`, or `typeof x === "function"` for a callable type. */
-function containerExpr(
-  g: Gen,
-  kind: Extract<Kind, { k: "object" }>,
-  x: ts.Expression
-): ts.Expression {
-  const f = g.ctx.factory;
-  return kind.callable ? typeofIs(f, x, "function") : isObjectExpr(f, x);
-}
-
-/**
- * `x`, for reading members after `containerExpr` passed. TypeScript narrows a
- * function to `Function`, which it won't cast to a record directly.
- */
-function memberSource(
-  g: Gen,
-  kind: Extract<Kind, { k: "object" }>,
-  x: ts.Expression
-): ts.Expression {
-  const f = g.ctx.factory;
-  return kind.callable
-    ? f.createAsExpression(x, f.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword))
-    : x;
-}
-
 function structuralBody(
   g: Gen,
   type: ts.Type,
@@ -764,11 +747,10 @@ function structuralBody(
   }
 
   // Plain object.
-  const parts: ts.Expression[] = [containerExpr(g, kind, x)];
-  const source = memberSource(g, kind, x);
+  const parts: ts.Expression[] = [isObjectExpr(f, x)];
   for (const prop of checkableProperties(g, type)) {
     const propType = checker.getTypeOfSymbolAtLocation(prop, g.callExpr);
-    const acc = memberAccess(g, source, prop.name);
+    const acc = memberAccess(g, x, prop.name);
     const p = pred(g, propType, acc, label + memberLabel(prop.name));
     const extra = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
@@ -778,11 +760,11 @@ function structuralBody(
   const indexes = indexChecks(g, type);
   if (indexes.length > 0) {
     parts.push(
-      everyExpr(f, objectKeys(g, asRecord(g, source)), (k) =>
+      everyExpr(f, objectKeys(g, asRecord(g, x)), (k) =>
         and(
           f,
           indexes.map(({ type: valueType, covers }) => {
-            const member = f.createElementAccessExpression(asRecord(g, source), k);
+            const member = f.createElementAccessExpression(asRecord(g, x), k);
             const p = pred(g, valueType, member, label + "[key]");
             return covers ? or(f, [not(f, covers(k)), p]) : p;
           })
@@ -1070,10 +1052,9 @@ function structuralChecks(
 
   // Plain object: property checks only run once `x` is known to be a non-null object.
   const inner: ts.Statement[] = [];
-  const source = memberSource(g, kind, x);
   for (const prop of checkableProperties(g, type)) {
     const propType = g.ctx.typeChecker.getTypeOfSymbolAtLocation(prop, g.callExpr);
-    const acc = memberAccess(g, source, prop.name);
+    const acc = memberAccess(g, x, prop.name);
     const c = checks(
       g,
       propType,
@@ -1111,7 +1092,7 @@ function structuralChecks(
       )
     );
     const perKey = indexes.flatMap(({ type: valueType, covers }) => {
-      const member = f.createElementAccessExpression(asRecord(g, source), k);
+      const member = f.createElementAccessExpression(asRecord(g, x), k);
       const c = checks(g, valueType, member, keyPath, label + "[key]");
       return covers && c.length > 0 ? [f.createIfStatement(covers(k), f.createBlock(c, true))] : c;
     });
@@ -1120,7 +1101,7 @@ function structuralChecks(
         f.createForOfStatement(
           undefined,
           f.createVariableDeclarationList([f.createVariableDeclaration(k)], ts.NodeFlags.Const),
-          objectKeys(g, asRecord(g, source)),
+          objectKeys(g, asRecord(g, x)),
           f.createBlock(perKey, true)
         )
       );
@@ -1128,11 +1109,8 @@ function structuralChecks(
   }
   return [
     f.createIfStatement(
-      not(f, containerExpr(g, kind, x)),
-      f.createBlock(
-        [errorPush(f, pathExpr, kind.callable ? "expected function" : "expected object")],
-        true
-      ),
+      not(f, isObjectExpr(f, x)),
+      f.createBlock([errorPush(f, pathExpr, "expected object")], true),
       inner.length > 0 ? f.createBlock(inner, true) : undefined
     ),
   ];

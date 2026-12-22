@@ -280,7 +280,7 @@ const isUser = (value: unknown): value is User => {
 };
 ```
 
-(Parentheses trimmed.) A type that is recursive, or used in several places, becomes one function that each use calls, so the output doesn't repeat its checks.
+(Parentheses trimmed.) A recursive type, or a larger type used in several places, becomes one function that each use calls, so the output doesn't repeat its checks.
 
 A `Schema` instance passed to a generic function such as `processBody` above
 is specialized (the dictionary is eliminated and `parse` is inlined) only when
@@ -339,7 +339,7 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 | unions (incl. discriminated unions, `T \| null`)  | any member matches                                                                                                               |
 | objects / interfaces                              | non-null object, then every property (optional ones may be absent)                                                               |
 | index signatures                                  | every own enumerable key the signature covers: all keys, numeric keys, or keys matching a pattern such as `` `data-${string}` `` |
-| functions, methods, constructors                  | `typeof === "function"`, then any properties the type declares on the function                                                   |
+| functions, methods, constructors                  | `typeof === "function"`                                                                                                          |
 | arrays, tuples                                    | `Array.isArray`, tuple length, every element                                                                                     |
 | `Date`, `Map`, `Set`, `RegExp`, typed arrays, ... | `instanceof`                                                                                                                     |
 | recursive types                                   | one generated function per type; error paths point inside it                                                                     |
@@ -359,6 +359,7 @@ Some values pass because TypeScript's types allow them:
 
 - **Object types need an object**: TypeScript lets `"abc"` be a `{ length: number }` and `5` be a `{}`; the check rejects both.
 - **Index patterns** can have one `string` or `number` placeholder. Keys matching any other pattern are not checked, and the macro reports a warning.
+- **Properties of a function type** (`{ (): void; tag: string }`) are not checked.
 - **Cyclic values** of a recursive type overflow the stack. `JSON.parse` never produces one.
 - **Symbol-keyed and `#private` members are skipped**: they cannot be read off
   arbitrary input.
