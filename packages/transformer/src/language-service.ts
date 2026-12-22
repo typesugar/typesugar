@@ -34,6 +34,9 @@ import {
   getDiagnosticSuppressionRules,
   isDiagnosticSuppressionAuditEnabled,
   assertSupportedTypeScript,
+  UNUSED_EXPECT_ERROR,
+  directiveAbove,
+  lineCoveredBy,
   type PositionMapFn,
 } from "@typesugar/core";
 import {
@@ -841,6 +844,28 @@ function init(modules: { typescript: typeof ts }) {
       return mapped;
     }
 
+    /**
+     * Is `d` TypeScript's "unused directive" error (TS2578) about a
+     * `// @ts-expect-error` that accepted a macro's error? In an expanded file
+     * it is the directive above the same code as written.
+     */
+    function isAboutUsedDirective(d: ts.Diagnostic, fileName: string): boolean {
+      if (d.code !== UNUSED_EXPECT_ERROR || !d.file || d.start === undefined) return false;
+      const result = getTransformResult(fileName);
+      const expected = result?.expectedErrors;
+      if (!result || !expected) return false;
+      if (!result.changed) return expected.includes(d.start);
+      const covered = lineCoveredBy(d.file.text, d.start + (d.length ?? 0));
+      const at = covered === undefined ? null : result.mapper.toOriginal(covered);
+      if (at === null) return false;
+      const written = tsModule.createSourceFile(
+        fileName,
+        result.original,
+        tsModule.ScriptTarget.Latest
+      );
+      return expected.includes(directiveAbove(written, at)?.range.pos ?? -1);
+    }
+
     proxy.getSemanticDiagnostics = (fileName: string): ts.Diagnostic[] => {
       const normalizedFileName = path.normalize(fileName);
 
@@ -848,7 +873,9 @@ function init(modules: { typescript: typeof ts }) {
       getTransformResult(normalizedFileName);
 
       // Get TypeScript's own diagnostics (positions in transformed code)
-      const diagnostics = oldLS.getSemanticDiagnostics(fileName);
+      const diagnostics = oldLS
+        .getSemanticDiagnostics(fileName)
+        .filter((d) => !isAboutUsedDirective(d, normalizedFileName));
 
       // Apply diagnostic suppression filtering before position mapping — this runs all
       // registered rules (including MacroGenerated) to suppress diagnostics

@@ -19,7 +19,12 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { config, filterDiagnostics, getDiagnosticSuppressionRules } from "@typesugar/core";
+import {
+  config,
+  filterDiagnostics,
+  getDiagnosticSuppressionRules,
+  withoutUsedDirectives,
+} from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
@@ -306,7 +311,7 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   }
 
   const expanded = expandProgramSources(program, transformerFactory);
-  const diagnostics = [...sourceDiagnostics, ...macroDiagnostics];
+  const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
   const errorsBefore = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);
   if (errorsBefore.length > 0) {
     return {

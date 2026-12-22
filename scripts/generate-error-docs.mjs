@@ -65,6 +65,7 @@ const CATEGORY_LABELS = {
   hkt: "Higher-Kinded Types",
   extension: "Extension Methods",
   operator: "Operators",
+  contract: "Contracts",
   "opt-out": "Opt-Out",
   internal: "Internal",
 };

@@ -88,3 +88,17 @@ export interface TypeFact {
   /** How that refined type's predicate is decided, if it says */
   decidability?: Decidability;
 }
+
+/** What believing `fact` relies on. */
+export function trustOf(fact: TypeFact): readonly TrustedFact[] {
+  return (
+    fact.trusts ?? [
+      {
+        source: fact.source ?? "given",
+        variable: fact.variable,
+        type: fact.refinement,
+        predicate: fact.predicate,
+      },
+    ]
+  );
+}

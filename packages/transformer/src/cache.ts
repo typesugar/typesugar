@@ -425,6 +425,8 @@ export interface DiskCacheEntry {
   configKey?: string;
   /** Macro diagnostics reported when the entry was produced (replayed on a hit) */
   diagnostics?: unknown[];
+  /** `TransformResult.expectedErrors` of that expansion */
+  expectedErrors?: readonly number[];
   /** Timestamp when entry was created */
   timestamp: number;
 }
@@ -444,9 +446,10 @@ interface ManifestEntry {
 /**
  * Current disk cache format version. Bump on any change to the entry shape
  * or to what a cached `code` means. "2": entries carry a `configKey` and
- * diagnostics (review findings #3/#15).
+ * diagnostics (review findings #3/#15). "3": entries say which
+ * `// @ts-expect-error` comments accepted a macro's error.
  */
-const DISK_CACHE_VERSION = "2";
+const DISK_CACHE_VERSION = "3";
 
 let cachedTypesugarVersion: string | undefined;
 
@@ -641,7 +644,8 @@ export class DiskTransformCache {
     dependencyHashes: Record<string, string>,
     code: string,
     sourceMap: RawSourceMap | null,
-    diagnostics: unknown[] = []
+    diagnostics: unknown[] = [],
+    expectedErrors?: readonly number[]
   ): void {
     // Compute cache key from content + dependencies + configuration
     const cacheKey = this.computeCacheKey(fileName, contentHash, dependencyHashes);
@@ -655,6 +659,7 @@ export class DiskTransformCache {
       transformerVersion: DISK_CACHE_VERSION,
       configKey: this.configKey,
       diagnostics,
+      expectedErrors,
       timestamp: Date.now(),
     };
     const previousKey = this.manifest.get(fileName)?.cacheKey;

@@ -38,6 +38,7 @@ export enum DiagnosticCategory {
   HKT = "hkt",
   Extension = "extension",
   Operator = "operator",
+  Contract = "contract",
   OptOut = "opt-out",
   Internal = "internal",
 }
@@ -1592,7 +1593,70 @@ still compares references after the Eq import is added.`,
 };
 
 // ============================================================================
-// Error Catalog: Internal Errors (9900-9999)
+// Error Catalog: Contracts (9900-9949)
+// ============================================================================
+
+export const TS9901: DiagnosticDescriptor = {
+  code: 9901,
+  severity: "error",
+  category: DiagnosticCategory.Contract,
+  messageTemplate:
+    "This call breaks a precondition of {callee}: it requires {condition}, but {but}",
+  explanation: `The function called has a \`requires:\` block, and what is known at the call shows that one of
+its conditions is false. The call fails each time it runs: the function's check throws a
+PreconditionError, or, in a build that strips the checks, the function runs with arguments it was
+not written for.
+
+\`\`\`typescript
+export function clamp(value: number, lo: number, hi: number): number {
+  requires: {
+    lo <= hi;
+  }
+  return Math.min(Math.max(value, lo), hi);
+}
+
+clamp(level, 100, 0); // TS9901: it requires lo <= hi, but lo is 100 and hi is 0
+clamp(level, 0, 100); // fine
+\`\`\`
+
+Reported only with \`contracts.proveAtCompileTime\` on, for a call of a function or a static method,
+when the arguments are literals, \`comptime\` values, \`const\`s or parameters that nothing assigns.
+
+To fix it, pass arguments that satisfy the condition, or relax the condition if it is stricter than
+the function needs. The message lists each fact that it relies on besides the arguments. If one of
+them is wrong (a cast to a refined type, say), correct that.
+
+A test that makes the check fail on purpose accepts the error with a comment on the line above:
+
+\`\`\`typescript
+// @ts-expect-error clamp requires lo <= hi
+expect(() => clamp(5, 100, 0)).toThrow(PreconditionError);
+\`\`\`
+
+Check such a file with \`typesugar check\`. Plain \`tsc\` doesn't run the prover, so it calls the
+comment unused.`,
+  seeAlso: "https://typesugar.org/errors/TS9901",
+};
+
+export const TS9902: DiagnosticDescriptor = {
+  code: 9902,
+  severity: "warning",
+  category: DiagnosticCategory.Contract,
+  messageTemplate:
+    "Not proven that this call meets a precondition of {callee}: it requires {condition}",
+  explanation: `The function called has a \`requires:\` block, and what is known at the call neither proves nor
+disproves one of its conditions. The function checks it at run time, as always.
+
+Reported only with \`contracts.warnOnUnprovenCallSite: "warn"\`, which is off by default.
+
+To prove it, test the condition before the call (\`if (lo <= hi) clamp(value, lo, hi)\`), or give the
+argument a refined type. The arguments must be literals, \`comptime\` values, \`const\`s or parameters
+that nothing assigns; of any other, nothing is known.`,
+  seeAlso: "https://typesugar.org/errors/TS9902",
+};
+
+// ============================================================================
+// Error Catalog: Internal Errors (9950-9999)
 // ============================================================================
 
 export const TS9999: DiagnosticDescriptor = {
@@ -1709,7 +1773,11 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9803, TS9803],
   [9804, TS9804],
 
-  // Internal Errors (9900-9999)
+  // Contracts (9900-9949)
+  [9901, TS9901],
+  [9902, TS9902],
+
+  // Internal Errors (9950-9999)
   [9999, TS9999],
 ]);
 

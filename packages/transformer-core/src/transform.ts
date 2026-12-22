@@ -30,6 +30,8 @@ import {
   opaqueTypesAsUnderlying,
   registerProgramHost,
   runFileChecks,
+  UNUSED_EXPECT_ERROR,
+  usedDirectivesIn,
 } from "@typesugar/core";
 
 /**
@@ -581,7 +583,12 @@ function typecheckOutputCode(
     mapPositions: false,
   });
 
-  return allDiags.map((d) => {
+  // The printer can move a directive, so which of these a macro's error used
+  // is not known: none is reported for such a file.
+  const input = program.getSourceFile(fileName);
+  const usesDirectives = input !== undefined && usedDirectivesIn(input).size > 0;
+  const reported = allDiags.filter((d) => !(usesDirectives && d.code === UNUSED_EXPECT_ERROR));
+  return reported.map((d) => {
     const msgText = typeof d.messageText === "string" ? d.messageText : d.messageText.messageText;
     return {
       file: d.file?.fileName ?? fileName,

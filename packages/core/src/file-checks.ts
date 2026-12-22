@@ -11,6 +11,7 @@
  */
 
 import type { MacroContext } from "./types.js";
+import { forgetUsedDirectives } from "./expected-errors.js";
 import { sharedAcrossBuilds } from "./shared-state.js";
 
 export interface FileCheck {
@@ -32,6 +33,7 @@ export function registerFileCheck(check: FileCheck): void {
 
 /** Run every registered check on `ctx.sourceFile`. */
 export function runFileChecks(ctx: MacroContext): void {
+  forgetUsedDirectives(ctx.sourceFile);
   for (const { module, name, check } of checks().values()) {
     try {
       check(ctx);

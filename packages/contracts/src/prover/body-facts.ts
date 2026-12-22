@@ -32,27 +32,29 @@ import {
 import type { ContractLabelKind } from "../parser/contract-block.js";
 import type { ContractCondition } from "../parser/predicate.js";
 import { Effects, isUsing, type Changes } from "./effects.js";
-import { exprKey, freeRoots, showExpr, type Expr } from "./expr.js";
+import { exprKey, freeRoots, type Expr } from "./expr.js";
 import {
   extractElementRefinements,
   extractParameterRefinements,
   type ElementRefinement,
+  type ExtractTypeFactsOptions,
 } from "./extract.js";
-import { proveWithTrust, trustOf, type ProofResult } from "./index.js";
+import { proveWithTrust, type ProofResult } from "./index.js";
 import {
   callsBack,
   resolveCallee,
   usableSummary,
+  type CalleeParameter,
   type CalleeSummary,
   type SummarisedFunction,
 } from "./callee-summary.js";
-import type { TypeFact } from "./type-facts.js";
+import { trustOf, type TypeFact } from "./type-facts.js";
 import { Terms, type ForEach, type Place, type Term } from "./terms.js";
 import { kindOf, unwrap } from "./values.js";
-import { FunctionVariables } from "./variables.js";
+import { FunctionVariables, type Variables } from "./variables.js";
 
 /** Something known at a point, and what would end it. */
-interface Fact {
+export interface Fact {
   readonly fact: TypeFact;
   readonly variables: ReadonlySet<ts.Symbol>;
   readonly untilEffect: boolean;
@@ -68,7 +70,7 @@ interface ElementFacts {
 }
 
 /** The facts at a point, by predicate; undefined where no path gets there. */
-type State = ReadonlyMap<string, Fact> | undefined;
+export type State = ReadonlyMap<string, Fact> | undefined;
 
 /** A way out of the function that returns: `return e`, `return`, or the end. */
 interface Exit {
@@ -102,24 +104,28 @@ export interface BodyHooks {
 
 type ContractFunction = SummarisedFunction;
 
+/**
+ * The walk of one contract function's body. `call-sites.ts` extends it to a
+ * whole file: there `root` is the file, and there is no `fn`.
+ */
 export class BodyFacts {
-  private readonly checker: ts.TypeChecker;
-  private readonly effects: Effects;
+  protected readonly checker: ts.TypeChecker;
+  protected readonly effects: Effects;
   private readonly isAsync: boolean;
   /** Undefined when a macro may hide another way out. */
   private exits: Exit[] | undefined = [];
 
-  private constructor(
-    private readonly ctx: MacroContext,
-    private readonly body: ts.Block,
-    private readonly variables: FunctionVariables,
-    private readonly terms: Terms,
-    private readonly hooks: BodyHooks,
-    private readonly fn: ContractFunction
+  protected constructor(
+    protected readonly ctx: MacroContext,
+    private readonly root: ts.Block | ts.SourceFile,
+    protected readonly variables: Variables,
+    protected readonly terms: Terms,
+    protected readonly hooks: BodyHooks,
+    private readonly fn?: ContractFunction
   ) {
     this.checker = ctx.typeChecker;
-    this.effects = new Effects(ctx, body, variables, hooks.labelKind);
-    this.isAsync = (ts.getModifiers(body.parent as ContractFunction) ?? []).some(
+    this.effects = new Effects(ctx, root, variables, hooks.labelKind);
+    this.isAsync = ((fn && ts.getModifiers(fn)) ?? []).some(
       (m) => m.kind === ts.SyntaxKind.AsyncKeyword
     );
   }
@@ -147,7 +153,7 @@ export class BodyFacts {
     });
     const terms = new Terms(ctx, variables, parameters);
     const facts = new BodyFacts(ctx, body, variables, terms, hooks, written);
-    facts.entry = facts.entryFacts();
+    facts.entry = facts.entryFacts(written);
     return facts;
   }
 
@@ -157,7 +163,7 @@ export class BodyFacts {
 
   /** Prove a precondition from the types of the parameters. */
   provePrecondition(condition: ts.Expression): ProofResult | undefined {
-    const place: Place = { outside: this.body, holds: (predicate) => this.entry.has(predicate) };
+    const place: Place = { outside: this.root, holds: (predicate) => this.entry.has(predicate) };
     return this.prove(this.terms.condition(condition, true, place), this.entry);
   }
 
@@ -170,7 +176,7 @@ export class BodyFacts {
     const proofs: ProofResult[] = [];
     for (const { value, state, isLast } of this.exits) {
       const place: Place = {
-        outside: this.body,
+        outside: this.root,
         holds: (predicate) => state.has(predicate),
         ...(resultName === undefined ? {} : { result: { name: resultName, value } }),
       };
@@ -191,7 +197,7 @@ export class BodyFacts {
     );
   }
 
-  private prove(
+  protected prove(
     goal: ReadonlyArray<Term | undefined>,
     state: ReadonlyMap<string, Fact>
   ): ProofResult | undefined {
@@ -286,7 +292,7 @@ export class BodyFacts {
   }
 
   /** The facts connected to the goal through the variables they share. */
-  private relevant(goal: readonly Term[], state: ReadonlyMap<string, Fact>): TypeFact[] {
+  protected relevant(goal: readonly Term[], state: ReadonlyMap<string, Fact>): TypeFact[] {
     const about = new Set(goal.flatMap((term) => [...term.variables]));
     const chosen = new Set<Fact>();
     for (let before = -1; before < chosen.size; ) {
@@ -297,7 +303,12 @@ export class BodyFacts {
         for (const v of fact.variables) about.add(v);
       }
     }
-    const constants = [...about].flatMap((variable) => {
+    return [...[...chosen].map((c) => c.fact), ...this.constantsOf(about)];
+  }
+
+  /** `MAX === 100` for each of `variables` that is a constant. */
+  protected constantsOf(variables: Iterable<ts.Symbol>): TypeFact[] {
+    return [...variables].flatMap((variable) => {
       const value = this.terms.constant(variable);
       if (!value) return [];
       const name = this.terms.nameOf(variable);
@@ -309,7 +320,6 @@ export class BodyFacts {
       };
       return [bodyFact(name, is, `${variable.name} === ${exprKey(value)}`, false, [])];
     });
-    return [...[...chosen].map((c) => c.fact), ...constants];
   }
 
   // -------------------------------------------------------------------------
@@ -317,7 +327,7 @@ export class BodyFacts {
   // -------------------------------------------------------------------------
 
   /** `state` with what `condition` being `truth` says, less what evaluating it ends. */
-  private assume(
+  protected assume(
     state: State,
     condition: ts.Expression,
     truth: boolean,
@@ -335,7 +345,7 @@ export class BodyFacts {
   }
 
   /** A fact known already stays: it relies on less. */
-  private add(state: Map<string, Fact>, fact: Fact): void {
+  protected add(state: Map<string, Fact>, fact: Fact): void {
     if (!state.has(fact.fact.predicate)) state.set(fact.fact.predicate, fact);
   }
 
@@ -346,7 +356,7 @@ export class BodyFacts {
   }
 
   /** `term` as a fact from the code itself. `shown` is the condition as it is written. */
-  private factOf(term: Term, shown: string, trusts: readonly TrustedFact[]): Fact {
+  protected factOf(term: Term, shown: string, trusts: readonly TrustedFact[]): Fact {
     const [variable] = term.variables;
     const { forEach } = term;
     return {
@@ -375,7 +385,7 @@ export class BodyFacts {
     };
   }
 
-  private without(state: State, changes: Changes): State {
+  protected without(state: State, changes: Changes): State {
     if (!state || (!changes.effect && changes.variables.size === 0)) return state;
     return new Map(
       [...state].filter(
@@ -387,7 +397,7 @@ export class BodyFacts {
   }
 
   /** What holds on both of two paths that meet. */
-  private join(a: State, b: State): State {
+  protected join(a: State, b: State): State {
     if (!a || !b) return a ?? b;
     const out = new Map<string, Fact>();
     for (const [key, fact] of a) {
@@ -403,11 +413,15 @@ export class BodyFacts {
   // -------------------------------------------------------------------------
 
   /** What the parameters' types say when the function is entered. */
-  private entryFacts(): ReadonlyMap<string, Fact> {
+  protected entryFacts(
+    fn: ts.SignatureDeclaration,
+    options?: ExtractTypeFactsOptions
+  ): ReadonlyMap<string, Fact> {
     const facts = new Map<string, Fact>();
     for (const { parameter, name, facts: stated } of extractParameterRefinements(
       this.ctx,
-      this.fn
+      fn,
+      options
     )) {
       const symbol = this.checker.getSymbolAtLocation(parameter.name);
       // The facts are text about `name`: usable only where terms call it that.
@@ -418,7 +432,7 @@ export class BodyFacts {
         this.add(facts, { fact, variables: new Set([symbol]), untilEffect: false });
       }
     }
-    for (const refined of extractElementRefinements(this.ctx, this.fn)) {
+    for (const refined of extractElementRefinements(this.ctx, fn, options)) {
       const fact = this.elementsOf(refined);
       if (fact) this.add(facts, fact);
     }
@@ -462,7 +476,7 @@ export class BodyFacts {
     let state: State = this.entry;
     // A precondition runs outside the body, so a name the body declares
     // (`var n`) is another variable there.
-    const place: Place = { outside: this.body };
+    const place: Place = { outside: this.root };
     for (const { condition, trusts } of preconditions) {
       state = this.assume(state, condition, true, { trusts, place });
     }
@@ -470,13 +484,13 @@ export class BodyFacts {
       state = this.without(state, this.effects.of(condition));
     }
 
-    const end = this.statements(this.body.statements, state, true);
+    const end = this.statements(this.root.statements, state, true);
     // The binder knows about `while (true)`; it can only be right that the end
     // is out of reach.
-    if (end && fn.flags & ts.NodeFlags.HasImplicitReturn) {
+    if (end && fn && fn.flags & ts.NodeFlags.HasImplicitReturn) {
       this.exits?.push({ value: this.undefinedValue(), state: end, isLast: true });
     }
-    if (this.effects.of(this.body).mayReturn) this.exits = undefined;
+    if (this.effects.of(this.root).mayReturn) this.exits = undefined;
   }
 
   private undefinedValue(): Term {
@@ -496,7 +510,7 @@ export class BodyFacts {
    * The state after `statements`. `isLast`: does a `return` among them run
    * nothing more before the function's caller goes on?
    */
-  private statements(statements: readonly ts.Statement[], before: State, isLast: boolean): State {
+  protected statements(statements: readonly ts.Statement[], before: State, isLast: boolean): State {
     let state = before;
     // `using x` disposes of `x` when the block ends, however it ends.
     const disposes = statements.some(declaresUsing);
@@ -506,7 +520,7 @@ export class BodyFacts {
     return disposes ? this.without(state, EFFECT) : state;
   }
 
-  private statement(s: ts.Statement, state: State, isLast: boolean): State {
+  protected statement(s: ts.Statement, state: State, isLast: boolean): State {
     if (!state) return undefined; // no path gets here
     if (ts.isBlock(s)) return this.statements(s.statements, state, isLast);
     if (ts.isIfStatement(s)) {
@@ -581,19 +595,11 @@ export class BodyFacts {
     const summary =
       callee && usableSummary(program, callee, call, () => this.hooks.areEnsuresChecked());
     if (!summary || summary.isAwaited !== isAwaited) return [];
-    if (callsBack(program, summary.declaration, this.body.parent as ContractFunction)) return [];
+    if (this.fn && callsBack(program, summary.declaration, this.fn)) return [];
 
-    const names = new Map<string, Term | undefined>();
+    const names = this.argumentsOf(call, summary.parameters);
     const result = this.terms.read(name);
     names.set("result", result?.kind === summary.result ? result : undefined);
-    const spread = call.arguments.findIndex(ts.isSpreadElement);
-    summary.parameters.forEach((parameter, i) => {
-      if (!parameter) return;
-      const argument = spread === -1 || i < spread ? call.arguments[i] : undefined;
-      const term = argument && this.stable(argument);
-      // One that may be undefined is of another kind: the default may be used.
-      names.set(parameter.name, term?.kind === parameter.kind ? term : undefined);
-    });
 
     const facts = summary.conditions.flatMap(({ expression, written }) =>
       this.terms.condition(expression, true, { names }).flatMap((term) => {
@@ -601,7 +607,7 @@ export class BodyFacts {
         const trust: TrustedFact = {
           source: "callee-ensures",
           variable: name.text,
-          predicate: showExpr(term.expr),
+          predicate: this.terms.show(term.expr),
           callee: trusted(summary, written),
         };
         const [variable] = term.variables;
@@ -621,12 +627,29 @@ export class BodyFacts {
     return facts;
   }
 
+  /** What each parameter's name stands for in a condition, given the arguments of `call`. */
+  protected argumentsOf(
+    call: ts.CallExpression,
+    parameters: ReadonlyArray<CalleeParameter | undefined>
+  ): Map<string, Term | undefined> {
+    const names = new Map<string, Term | undefined>();
+    const spread = call.arguments.findIndex(ts.isSpreadElement);
+    parameters.forEach((parameter, i) => {
+      if (!parameter) return;
+      const argument = spread === -1 || i < spread ? call.arguments[i] : undefined;
+      const term = argument && this.stable(argument);
+      // One that may be undefined is of another kind: the default may be used.
+      names.set(parameter.name, term?.kind === parameter.kind ? term : undefined);
+    });
+    return names;
+  }
+
   /**
    * The value of an argument that is a literal, or a name that always has it.
    * Its kind is the declared one: a type narrowed on the way to the call may be
    * out of date.
    */
-  private stable(argument: ts.Expression): Term | undefined {
+  protected stable(argument: ts.Expression): Term | undefined {
     const node = unwrap(argument);
     const term = this.terms.read(node);
     const isNegative =
@@ -647,7 +670,7 @@ export class BodyFacts {
    * Walk each block of a statement whose blocks may run in another order, or
    * again. `base` is what of `before` nothing in the statement can end.
    */
-  private blocksOf(
+  protected blocksOf(
     s: ts.IterationStatement | ts.SwitchStatement | ts.TryStatement | ts.LabeledStatement,
     before: ReadonlyMap<string, Fact>,
     base: State,
@@ -743,7 +766,7 @@ export class BodyFacts {
  * enough: `number & { brand }` may have an instance, and TypeScript calls
  * `v * w` a number whatever the method that replaces it returns.
  */
-function operatorsMayDispatch(ctx: MacroContext): boolean {
+export function operatorsMayDispatch(ctx: MacroContext): boolean {
   const { fileName } = ctx.sourceFile;
   return (
     globalResolutionScope.getActivatedOperatorSyntax(fileName).size > 0 ||
@@ -764,7 +787,7 @@ function trusted(
   return { name, condition: { file: file.fileName, start: written!.getStart(file) } };
 }
 
-const declaresUsing = (s: ts.Statement): boolean =>
+export const declaresUsing = (s: ts.Statement): boolean =>
   ts.isVariableStatement(s) && isUsing(s.declarationList);
 
 /** Does a loop with `initializer` dispose of a resource when it is left? */

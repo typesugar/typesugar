@@ -17,7 +17,7 @@ import {
 } from "@typesugar/core";
 import { A_STRING, callsBuiltin, isLibSymbol, returnTypeOfBuiltin } from "./builtin-calls.js";
 import { membersOf } from "./current-types.js";
-import { exprKey, type BinaryOp, type Expr } from "./expr.js";
+import { exprKey, renamed, showExpr, type BinaryOp, type Expr } from "./expr.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
 import {
   elementTypeOf,
@@ -30,7 +30,7 @@ import { resolveRefinement } from "./refinement-index.js";
 import { fixedPropertyType, isField } from "./stability.js";
 import type { ValueType } from "./type-facts.js";
 import { kindOf, unwrap, type Kind } from "./values.js";
-import { variableOf, type FunctionVariables } from "./variables.js";
+import { variableOf, type Variables } from "./variables.js";
 
 /** An expression with what its value depends on. */
 export interface Term {
@@ -132,6 +132,8 @@ export const COMPARED: ReadonlySet<Kind> = new Set<Kind>(["number", "string", "b
 export class Terms {
   private readonly checker: ts.TypeChecker;
   private readonly names = new Map<ts.Symbol, string>();
+  /** The variable's own name, by the name it has in terms. */
+  private readonly written = new Map<string, string>();
   /** The path of each element read (`xs[i]`), and the name standing for it. */
   private readonly elements = new Map<string, string>();
   /** The element that each of those names stands for. */
@@ -144,7 +146,7 @@ export class Terms {
 
   constructor(
     private readonly ctx: MacroContext,
-    readonly variables: FunctionVariables,
+    readonly variables: Variables,
     parameters: Iterable<ts.Symbol>
   ) {
     this.checker = ctx.typeChecker;
@@ -158,8 +160,14 @@ export class Terms {
     if (name === undefined) {
       name = this.unused(variable.name);
       this.names.set(variable, name);
+      this.written.set(name, variable.name);
     }
     return name;
+  }
+
+  /** `expr` for a person to read, with the names that the user wrote. */
+  show(expr: Expr): string {
+    return showExpr(renamed(expr, this.written));
   }
 
   /** `name`, or one like it that nothing has yet. It has it from now on. */
@@ -534,24 +542,12 @@ export class Terms {
       LOGICAL[kind] ? withFacts(place, saidBy(left.expr, op === "&&")) : place
     );
     if (!right) return undefined;
+    if (EQUALITY[kind]) return this.equality(op, left, right);
     const alike = left.kind === right.kind;
     const expr: Expr = { kind: "binary", op, left: left.expr, right: right.expr };
     const boolean = this.checker.getBooleanType();
     if (RELATIONAL[kind]) {
       if (!alike || (left.kind !== "number" && left.kind !== "string")) return undefined;
-      return this.term(expr, boolean, [left, right]);
-    }
-    if (EQUALITY[kind]) {
-      const withNullish = left.kind === "nullish" || right.kind === "nullish";
-      if (!withNullish && !(alike && COMPARED.has(left.kind))) return undefined;
-      // `xs[7] === xs[9]` holds of two missing elements, and says of neither
-      // that it is a number.
-      if (left.mayBeMissing && right.mayBeMissing) return undefined;
-      const known = literalsEqual(left.expr, right.expr);
-      if (known !== undefined) {
-        const value = known === (op === "===" || op === "==");
-        return this.term({ kind: "bool", value }, boolean, []);
-      }
       return this.term(expr, boolean, [left, right]);
     }
     if (LOGICAL[kind]) {
@@ -569,6 +565,24 @@ export class Terms {
     if (!alike || !(left.kind === "number" || adds)) return undefined;
     const type = adds ? this.checker.getStringType() : this.checker.getNumberType();
     return this.term(expr, type, [left, right]);
+  }
+
+  /** `left === right`, or another of the four operators; undefined when no fact can say it. */
+  equality(op: BinaryOp, left: Term, right: Term): Term | undefined {
+    const withNullish = left.kind === "nullish" || right.kind === "nullish";
+    const alike = left.kind === right.kind;
+    if (!withNullish && !(alike && COMPARED.has(left.kind))) return undefined;
+    // `xs[7] === xs[9]` holds of two missing elements, and says of neither
+    // that it is a number.
+    if (left.mayBeMissing && right.mayBeMissing) return undefined;
+    const boolean = this.checker.getBooleanType();
+    const known = literalsEqual(left.expr, right.expr);
+    if (known !== undefined) {
+      const value = known === (op === "===" || op === "==");
+      return this.term({ kind: "bool", value }, boolean, []);
+    }
+    const expr: Expr = { kind: "binary", op, left: left.expr, right: right.expr };
+    return this.term(expr, boolean, [left, right]);
   }
 
   /** A built-in a condition may call, of primitives: the same arguments give the same result. */
@@ -782,6 +796,14 @@ export class Terms {
   /** `const MAX = 100`: a fact wherever `MAX` is, so it is looked up, not carried. */
   constant(variable: ts.Symbol): Expr | undefined {
     return this.constants.get(variable);
+  }
+
+  /** The value that `comptime(...)` has, when it is a literal. */
+  builtValue(call: ts.CallExpression): Term | undefined {
+    const value = this.constantValue(call);
+    if (!value) return undefined;
+    const literal = value.kind === "unary" ? value.arg : value;
+    return this.term(value, this.typeOfLiteral(literal), []);
   }
 
   private noteConstant(

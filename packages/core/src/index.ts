@@ -253,6 +253,16 @@ export { labeledStatementsIn } from "./labeled-statements.js";
 
 // Checks that read a whole file, registered by a package's ./macros entry
 export { registerFileCheck, runFileChecks, type FileCheck } from "./file-checks.js";
+export {
+  UNUSED_EXPECT_ERROR,
+  acceptsError,
+  commentDirectives,
+  directiveAbove,
+  lineCoveredBy,
+  usedDirectivesIn,
+  withoutUsedDirectives,
+  type CommentDirective,
+} from "./expected-errors.js";
 
 // Uses of a package's exports in a file, by identity
 export { ImportedUses } from "./imported-uses.js";
@@ -264,9 +274,14 @@ export { refinedBrandOf } from "./refined-brand.js";
 export {
   recordContractCondition,
   recordUncheckedRoute,
+  recordContractCall,
+  countContractCalls,
   contractsReportFor,
   type ContractsReport,
   type ContractConditionRecord,
+  type ContractCallRecord,
+  type CallSiteCounts,
+  type PublishedRequires,
   type UncheckedRouteRecord,
   type TrustedFact,
   type ReportSite,

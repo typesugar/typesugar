@@ -34,6 +34,8 @@ import {
   registerProgramHost,
   followCrossFileFacts,
   crossFileFactsUsedIn,
+  commentDirectives,
+  usedDirectivesIn,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -710,6 +712,11 @@ export interface TransformResult {
   dependencies?: Set<string>;
   /** Individual expansion records (populated when trackExpansions is enabled) */
   expansions?: ExpansionRecord[];
+  /**
+   * The positions in `original` of the `// @ts-expect-error` comments that
+   * accepted a macro's error: TypeScript calls them unused, and they are not.
+   */
+  expectedErrors?: readonly number[];
 }
 
 /**
@@ -1421,6 +1428,7 @@ export class TransformationPipeline {
           // must not silently drop a macro error (review finding #15).
           diagnostics: (diskCached.diagnostics ?? []) as TransformDiagnostic[],
           dependencies,
+          ...(diskCached.expectedErrors ? { expectedErrors: diskCached.expectedErrors } : {}),
         };
 
         // Transpile cached TS to JS if requested
@@ -1610,6 +1618,7 @@ export class TransformationPipeline {
         ? createPositionMapper(preMap, original, codeForTransform)
         : null;
     const diagnostics = rawMacroDiagnostics.map((d) => mapDiagnosticToOriginal(d, preMapper));
+    const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
@@ -1635,6 +1644,7 @@ export class TransformationPipeline {
       diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
       dependencies,
       expansions,
+      ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
     };
 
     // Transpile to JS if requested
@@ -1859,20 +1869,23 @@ export class TransformationPipeline {
     expanded: Map<string, ExpandedCheckFile>;
     written: Map<string, string>;
     effective: Map<string, string>;
+    usedDirectives: Map<string, readonly number[]>;
   } {
     const expanded = new Map<string, ExpandedCheckFile>();
     const written = new Map<string, string>();
     const effective = new Map<string, string>();
+    const usedDirectives = new Map<string, readonly number[]>();
     for (const fileName of this.fileNames) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
+      if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
       effective.set(normalized, hashContent(result.changed ? result.code : result.original));
       if (!result.changed) continue;
       const map = result.sourceMap ?? null;
       expanded.set(normalized, { text: result.code, map: () => map, mapsTo: "written" });
       written.set(normalized, result.original);
     }
-    return { expanded, written, effective };
+    return { expanded, written, effective, usedDirectives };
   }
 
   /**
@@ -1898,6 +1911,7 @@ export class TransformationPipeline {
         const text = input.written.get(k);
         return text === undefined ? undefined : { text, layers: [] };
       },
+      usedDirectives: (k) => input.usedDirectives.get(k),
       serve: opaqueTypesAsUnderlyingServed,
       files,
       reuse: this.strictCache.expandedProgram ?? program,
@@ -2422,7 +2436,8 @@ export class TransformationPipeline {
         depHashRecord,
         result.code,
         result.sourceMap,
-        result.diagnostics
+        result.diagnostics,
+        result.expectedErrors
       );
     }
   }
@@ -2630,6 +2645,22 @@ function mapDiagnosticToOriginal(
     out.suggestion = { ...d.suggestion, start: sug.start, length: sug.length };
   }
   return out;
+}
+
+/**
+ * The positions in `original` of the directives in `file` that accepted a
+ * macro's error. `file` may hold preprocessed text; a preprocessor adds and
+ * removes no directive, so the nth there is the nth as written.
+ */
+function usedDirectivesAsWritten(file: ts.SourceFile, original: string): number[] {
+  const used = usedDirectivesIn(file);
+  if (used.size === 0 || file.text === original) return [...used];
+  const written = commentDirectives(
+    ts.createSourceFile(file.fileName, original, ts.ScriptTarget.Latest, false)
+  );
+  return commentDirectives(file).flatMap((d, i) =>
+    used.has(d.range.pos) && written[i] ? [written[i].range.pos] : []
+  );
 }
 
 /**

@@ -35,6 +35,7 @@ import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { BodyFacts, type HeldCondition } from "../prover/body-facts.js";
+import { countCallsOf } from "./call-check.js";
 import { summaryTags } from "./summary-tags.js";
 import { constantCondition } from "../prover/constant.js";
 import { tryProve, type ProofResult } from "../prover/index.js";
@@ -136,6 +137,7 @@ export const contractAttribute = defineAttributeMacro({
       if (check) preChecks.push(check);
       if (held) preconditions.push(held);
     }
+    if (config.proveAtCompileTime) countCallsOf(ctx, fn);
 
     // --- Assertions, and what is known at each point of the body ---
     const checkAssertBlock = (

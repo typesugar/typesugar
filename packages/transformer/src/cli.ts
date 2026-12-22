@@ -86,6 +86,7 @@ import {
   PROFILING_ENABLED,
   type RawSourceMap,
   config as typesugarConfig,
+  withoutUsedDirectives,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 
@@ -943,7 +944,10 @@ function build(options: CliOptions): void {
       expandedSources.set(f, text);
     }
     profiler.end("cli.build.checkExpand");
-    tsDiagnostics = withoutMacroReferencedImports(tsDiagnostics, macroReferenced);
+    tsDiagnostics = withoutMacroReferencedImports(
+      withoutUsedDirectives(tsDiagnostics),
+      macroReferenced
+    );
   } else {
     profiler.start("cli.build.emit");
     const emitResult = program.emit(
@@ -964,7 +968,7 @@ function build(options: CliOptions): void {
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
     tsDiagnostics = withoutMacroReferencedImports(
-      filterTsDiagnostics(aRawDiagnostics),
+      withoutUsedDirectives(filterTsDiagnostics(aRawDiagnostics)),
       macroReferenced
     );
   }
@@ -1443,8 +1447,12 @@ function watch(options: CliOptions): void {
         );
         if (filtered.length === 0) return;
       }
-      // Reported after the emit, so the expansion's imports are known.
-      const kept = withoutMacroReferencedImports([diagnostic], macroReferenced);
+      // Reported after the emit, so the expansion's imports are known, and
+      // the directives that accepted a macro's error.
+      const kept = withoutMacroReferencedImports(
+        withoutUsedDirectives([diagnostic]),
+        macroReferenced
+      );
       if (kept.length === 0) return;
       for (const d of kept.slice(1)) {
         const extra = toWrittenPosition(d);
