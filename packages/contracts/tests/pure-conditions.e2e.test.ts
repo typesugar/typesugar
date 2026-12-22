@@ -1,0 +1,341 @@
+/**
+ * Contract conditions are pure (PEP-069 Wave 1), through the real transformer.
+ *
+ * One file per case, all in one program: `reject` and `accept` each compile a
+ * condition and look at the diagnostics; the staleness cases also run the
+ * output with a value that breaks the condition.
+ */
+
+import { describe, it, expect, afterAll, beforeAll } from "vitest";
+import * as ts from "typescript";
+import * as contracts from "@typesugar/contracts";
+import { ContractProject } from "./helpers/contract-project.js";
+
+const HEADER = `import "@typesugar/contracts/syntax";
+import { old, requires as req, ensures as ens, invariant } from "@typesugar/contracts";
+import { comptime } from "@typesugar/macros";
+import { pure, type Positive, type Port, Positive as Pos } from "@typesugar/type-system";
+import { tagged, untagged, isEven, hidden, Box, box, state } from "./lib.js";
+`;
+
+/** Everything a condition below may refer to. */
+const PARAMS =
+  "x: number, xs: number[], s: string, o: { n: number }, it: Iterator<number> & Iterable<number>, any: any";
+
+const LIB = `import { pure } from "@typesugar/type-system";
+import { pure as clean } from "@typesugar/type-system";
+import * as TS from "@typesugar/type-system";
+export const state = { n: 0 };
+@pure
+export function tagged(n: number): boolean { return n > 0; }
+export function untagged(n: number): boolean { state.n++; return n > 0; }
+/** Is n even? @pure */
+export function prose(n: number): boolean { return n % 2 === 0; }
+/**
+ * Is n even?
+ * @pure
+ */
+export const isEven = (n: number): boolean => n % 2 === 0;
+/** Not a @pure function. */
+export function hidden(n: number): boolean { state.n++; return n > 0; }
+export class Box {
+  constructor(public n: number) {}
+  @clean isFull(): boolean { return this.n > 0; }
+  @TS.pure() isOpen(): boolean { return this.n > 0; }
+  grow(): boolean { return ++this.n > 0; }
+  get size(): number { return this.n; }
+  /** @pure */
+  get level(): number { return this.n; }
+}
+export const box = new Box(1);
+`;
+
+const REJECTED: Record<string, [condition: string, message: RegExp]> = {
+  assignment: ["(x = 1) > 0", /assigns to x/],
+  "compound assignment": ["(o.n += 1) > 0", /assigns to o\.n/],
+  increment: ["x++ > 0", /assigns to x/],
+  decrement: ["--o.n > 0", /assigns to o\.n/],
+  delete: ["delete any.n", /deletes any\.n/],
+  new: ["new Set(xs).size === 1", /runs a constructor/],
+  "tagged template": ["any`a`", /template tag any/],
+  "dynamic import": ["!!import('./lib.js')", /calls import/],
+  "a mutating method": ["xs.pop() !== undefined", /calls xs\.pop/],
+  "a mutating method, optional call": ["xs?.push(1) > 0", /calls xs\?\.push/],
+  sort: ["xs.sort()[0] > 0", /calls xs\.sort/],
+  "an unmarked function": ["untagged(x)", /calls untagged, which is not declared @pure/],
+  "the word pure in prose": ["hidden(x)", /calls hidden/],
+  "an unmarked method": ["box.grow()", /calls box\.grow/],
+  "an unmarked local function": ["((n: number) => state.n++)(x) > 0", /assigns to state\.n/],
+  "a call through any": ["any.check()", /calls any\.check/],
+  "a method the checker cannot resolve": ["(x as any as { n: 1 }).isShort()", /calls .*isShort/],
+  random: ["Math.random() < 1", /calls Math\.random/],
+  "the clock": ["Date.now() > 0", /calls Date\.now/],
+  "a stateful regular expression": ["/a/g.test(s)", /calls \/a\/g\.test/],
+  "a sticky regular expression": ["/a/iy.test(s)", /calls \/a\/iy\.test/],
+  "a regular expression held elsewhere": ["any.re.test(s)", /calls any\.re\.test/],
+  "an impure inline callback": ["xs.every((n) => (state.n = n) > 0)", /assigns to state\.n/],
+  "an impure call in a callback": ["xs.some((n) => untagged(n))", /calls untagged/],
+  "an impure callback by name": ["xs.every(untagged)", /passes untagged/],
+  "an any callback": ["xs.every(any)", /passes any/],
+  "using up an iterator": ["Math.max(...it) > 0", /iterates it/],
+  "a loop over an iterator": [
+    "xs.every((n) => { for (const i of it) if (i === n) return false; return true; })",
+    /iterates it/,
+  ],
+  "an effect inside old()": ["old(xs.pop()) !== 1", /calls xs\.pop/],
+};
+
+const ACCEPTED: Record<string, string> = {
+  "arithmetic and logic": "x > 0 && !(x % 2 === 1 || o.n < -x) && typeof s === 'string'",
+  "a @pure function": "tagged(x)",
+  "a const arrow documented @pure": "isEven(x)",
+  "a @pure method, renamed and namespace decorators": "box.isFull() && box.isOpen()",
+  "a @pure getter": "box.level > 0",
+  "array readers":
+    "xs.includes(x) && xs.every((n) => n > 0) && xs.at(-1) === x && xs.slice(1).length > 0",
+  "string readers": "s.trim() === s && s.toLowerCase().startsWith('a') && s.charCodeAt(0) > 1",
+  "number and math":
+    "Number.isFinite(x) && Math.max(x, Math.abs(o.n)) > 0 && isFinite(x) && Number(s) > 0",
+  "Array.isArray and Object.keys": "Array.isArray(any) && Object.keys(o).length === 1",
+  "a stateless regular expression": "/^[a-z]+$/i.test(s)",
+  "a @pure callback by name": "xs.every(isEven) && xs.every(Number.isFinite)",
+  "spreading an array": "Math.max(...xs) > 0 && [...s].length > 0",
+  "a refinement's is()": "Pos.is(x)",
+  "comptime, whatever it does":
+    "x < comptime(() => { let n = 0; for (let i = 0; i < 4; i++) n += i; return n; })",
+  "a local loop variable is not needed": "xs.filter((n) => n > 0).length === xs.length",
+};
+
+const slug = (name: string) => name.replace(/[^a-z]+/gi, "-");
+const files: Record<string, string> = { "lib.ts": LIB };
+for (const [name, [condition]] of Object.entries(REJECTED)) {
+  files[`reject-${slug(name)}.ts`] = `${HEADER}
+export function f(${PARAMS}): number { ${name.includes("old()") ? "ensures" : "requires"}: { ${condition}; } return 0; }
+`;
+}
+for (const [name, condition] of Object.entries(ACCEPTED)) {
+  files[`accept-${slug(name)}.ts`] = `${HEADER}
+export function f(${PARAMS}): number { requires: { ${condition}; } return 0; }
+`;
+}
+
+const project = new ContractProject({
+  ...files,
+  "forms.ts": `${HEADER}
+export function post(x: number): number { ensures: (r) => { untagged(r); } return x; }
+export function inline(x: number): number { req(untagged(x)); return x; }
+export function inlinePost(x: number): number { ens(untagged(x)); return x; }
+@invariant((self) => untagged(self.n))
+export class C { n = 1; }
+`,
+  "getter.ts": `${HEADER}
+export function f(b: Box): number { requires: { b.size > 0; } return b.n; }
+`,
+  // contracts-3: a condition, a default or an earlier call changes the value.
+  "impure-first.ts": `${HEADER}
+export function f(x: Positive): number { requires: { (x = -5 as Positive) < 0; x > 0; } return x; }
+`,
+  "defaults.ts": `${HEADER}
+export function block(x: Positive, y = (x = -5 as Positive)): number { requires: { x > 0; } return x + y; }
+export function inline(x: Positive, y = (x = -5 as Positive)): number { req(x > 0); return x + y; }
+export function pattern(x: Positive, { y = (x = -5 as Positive) } = {}): number { requires: { x > 0; } return x + y; }
+export function closure(x: Positive, set = () => { x = -5 as Positive; }, y = set()): number { requires: { x > 0; } return x; }
+export function exit(x: Positive, y = (x = -5 as Positive)): number { ensures: { x > 0; } return x + y; }
+`,
+  "earlier-call.ts": `${HEADER}
+import { requires } from "./own-requires.js";
+export function own(x: Positive): number { requires(() => { x = -5 as Positive; }); req(x > 0); return x; }
+export function real(x: Positive): number { req(x < 100); req(x > 0); return x; }
+`,
+  "own-requires.ts": `export function requires(f: () => void): void { f(); }
+`,
+  "eval.ts": `${HEADER}
+export function f(x: Positive): number { ensures: { x > 0; } eval("x = -5"); return x; }
+`,
+  // contracts-6: old is what the file imports, not what is spelled "old".
+  "old.ts": `import "@typesugar/contracts/syntax";
+import { old as prev } from "@typesugar/contracts";
+import { pure } from "@typesugar/type-system";
+@pure
+function old(p: { age: number }): boolean { return p.age > 60; }
+export function renamed(c: { n: number }): void { ensures: { c.n === prev(c.n) + 1; } c.n++; }
+export function own(p: { age: number }): void { ensures: { old(p); } p.age = 61; }
+`,
+  "refinements.ts": `import "@typesugar/contracts/syntax";
+import type { Refined, Url } from "@typesugar/type-system";
+/** @refinement $ > Math.random() */
+export type Lucky = Refined<number, "Lucky">;
+/** @refinement [$].pop() === $ */
+export type Popped = Refined<number, "Popped">;
+export function lucky(x: Lucky): number { requires: { x > Math.random(); } return x; }
+export function popped(x: Popped): number { requires: { x > 0; } return x; }
+export function url(u: Url): string { requires: { URL.canParse(u); } return u; }
+`,
+  // A frozen object's getter can return something new each time.
+  "frozen-getter.ts": `import "@typesugar/contracts/syntax";
+import type { Refined } from "@typesugar/type-system";
+export class Clock {
+  /** @pure */
+  get now(): number { return -1; }
+  readonly start: number = 1;
+}
+/**
+ * @refinement $.now > 0
+ * @frozen
+ */
+export type Ticking = Refined<Clock, "Ticking">;
+/**
+ * @refinement $.start > 0
+ * @frozen
+ */
+export type Started = Refined<Clock, "Started">;
+export function ticking(c: Ticking): number { requires: { c.now > 0; } return c.now; }
+export function started(c: Started): number { requires: { c.start > 0; } return c.start; }
+`,
+});
+
+beforeAll(() => {
+  contracts.setContractConfig({ mode: "full", proveAtCompileTime: true });
+});
+afterAll(() => {
+  contracts.setContractConfig({ mode: "full", proveAtCompileTime: false });
+  project.dispose();
+});
+
+const { PreconditionError, PostconditionError } = contracts;
+
+describe("an impure condition is an error", () => {
+  it.each(Object.entries(REJECTED))("%s", (name, [, message]) => {
+    const { errors } = project.transform(`reject-${slug(name)}.ts`);
+    expect(errors.filter((e) => message.test(e) && /must be pure/.test(e))).toHaveLength(1);
+  });
+
+  it("in ensures:, requires(), ensures() and @invariant too, stripped or not", () => {
+    for (const mode of ["full", "none"] as const) {
+      contracts.setContractConfig({ mode, proveAtCompileTime: true });
+      try {
+        const { errors } = project.transform("forms.ts");
+        expect(errors.filter((e) => /calls untagged/.test(e))).toHaveLength(4);
+      } finally {
+        contracts.setContractConfig({ mode: "full", proveAtCompileTime: true });
+      }
+    }
+  });
+});
+
+describe("a pure condition is accepted, with no diagnostics", () => {
+  it.each(Object.keys(ACCEPTED))("%s", (name) => {
+    const { errors, warnings } = project.transform(`accept-${slug(name)}.ts`);
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe("a getter", () => {
+  it("not marked @pure is a warning", () => {
+    const { errors, warnings } = project.transform("getter.ts");
+    expect(errors).toEqual([]);
+    expect(warnings.filter((w) => /reads b\.size, a getter/.test(w))).toHaveLength(1);
+  });
+
+  it("gives no facts about a @frozen value", () => {
+    const m = project.load("frozen-getter.ts");
+    expect(() => m.ticking(new m.Clock())).toThrow(PreconditionError);
+    expect(m.started({ start: 0 })).toBe(0); // proven from the tag's promise
+  });
+});
+
+describe("facts hold where a condition is checked", () => {
+  it("an impure condition in the function proves nothing after it", () => {
+    expect(project.transform("impure-first.ts").errors).toHaveLength(1);
+    expect(() => project.load("impure-first.ts").f(5)).toThrow(PreconditionError);
+  });
+
+  it("a later parameter's default may assign the parameter", () => {
+    const m = project.load("defaults.ts");
+    expect(project.transform("defaults.ts").errors).toEqual([]);
+    for (const name of ["block", "inline", "pattern", "closure"]) {
+      expect(() => m[name](5), name).toThrow(PreconditionError);
+    }
+    expect(() => m.exit(5)).toThrow(PostconditionError);
+  });
+
+  it("only this package's requires(), by identity, may come before one that is proven", () => {
+    const m = project.load("earlier-call.ts");
+    expect(() => m.own(5)).toThrow(PreconditionError);
+    expect(m.real(-1)).toBe(-1); // proven from Positive
+  });
+
+  it("eval may assign anything", () => {
+    expect(project.transform("eval.ts").code).toMatch(/new \w*PostconditionError/);
+  });
+});
+
+describe("old() is recognised by its import", () => {
+  it("under another name", () => {
+    expect(project.transform("old.ts").errors).toEqual([]);
+    expect(() => project.load("old.ts").renamed({ n: 1 })).not.toThrow();
+  });
+
+  it("and not a function of the file's own called old", () => {
+    // Taken for the macro, old(p) was p.age > 60 before the body ran.
+    expect(() => project.load("old.ts").own({ age: 1 })).not.toThrow();
+  });
+});
+
+describe("@refinement predicates", () => {
+  it("are pure too: an impure one is reported and gives no facts", () => {
+    const { warnings, code } = project.transform("refinements.ts");
+    expect(warnings.some((w) => /Lucky/.test(w) && /must be pure.*Math\.random/.test(w))).toBe(
+      true
+    );
+    expect(warnings.some((w) => /Popped/.test(w) && /must be pure.*pop/.test(w))).toBe(true);
+    const body = (name: string) => code.slice(code.indexOf(`function ${name}(`)).split("\n}")[0];
+    expect(body("lucky")).toContain("PreconditionError");
+    expect(body("popped")).toContain("PreconditionError");
+  });
+
+  it("Url's predicate is one a condition can state", () => {
+    const { code } = project.transform("refinements.ts");
+    expect(code.slice(code.indexOf("function url("))).not.toContain("PreconditionError");
+  });
+});
+
+describe("@pure leaves its mark in a .d.ts", () => {
+  it("as the JSDoc tag, merged into the function's own JSDoc", () => {
+    const out = project.transform("lib.ts");
+    expect(out.errors).toEqual([]);
+    const file = "expanded.ts";
+    const host = ts.createCompilerHost(project.options);
+    const read = host.getSourceFile.bind(host);
+    let dts = "";
+    host.getSourceFile = (name, target) =>
+      name === file ? ts.createSourceFile(name, out.code, target, true) : read(name, target);
+    host.writeFile = (name, text) => {
+      if (name.endsWith("expanded.d.ts")) dts = text;
+    };
+    ts.createProgram([file], { ...project.options, declaration: true, noResolve: true }, host).emit(
+      undefined,
+      undefined,
+      undefined,
+      true
+    );
+    const parsed = ts.createSourceFile("expanded.d.ts", dts, ts.ScriptTarget.Latest, true);
+    const pure: string[] = [];
+    const visit = (node: ts.Node): void => {
+      const name = ts.getNameOfDeclaration(node as ts.Declaration);
+      if (
+        name &&
+        !ts.isVariableDeclaration(node) &&
+        ts.getJSDocTags(node).some((t) => t.tagName.text === "pure")
+      ) {
+        pure.push(name.getText());
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(parsed);
+    expect(pure).toEqual(expect.arrayContaining(["tagged", "isFull", "isOpen"]));
+    expect(pure).not.toContain("untagged");
+    expect(pure).not.toContain("grow");
+  });
+});

@@ -99,13 +99,15 @@ A condition in `requires:`, `ensures:`, `assert:` (Wave 3), `@invariant` and inl
 - an assignment, `++`/`--`, `delete`, `new`, `await`, `yield`, or a tagged template;
 - a call, unless the callee resolves (through the checker, by declaration) to:
   - a function or method declared `@pure` (`@typesugar/type-system`; contracts already depends on it);
-  - a built-in on a short list resolved by declaration in the TypeScript lib files: `Number.isFinite`,
-    `Number.isInteger`, `Number.isNaN`, `Math.abs`/`min`/`max`/`floor`/`ceil`/`trunc`/`sign`,
-    `Array.isArray`, `Object.is`, the non-mutating `Array.prototype` and `String.prototype` readers
-    (`includes`, `indexOf`, `every`, `some`, `startsWith`, `endsWith`, `at`, `slice`, `charCodeAt`), and
+  - a built-in on a list resolved by declaration in the TypeScript lib files: `Math` except `random`,
+    `Number.isFinite` and its siblings, `Array.isArray`, `Object.is`/`keys`/`values`/`entries`,
+    `URL.canParse`, the conversions (`Number(x)`, `String(x)`), the non-mutating `Array.prototype`,
+    `String.prototype`, `Map` and `Set` readers (`includes`, `every`, `slice`, `trim`, `has`, ...), and
     regular-expression `test` on a literal without the `g` or `y` flag;
   - `old`, `forall`, `exists` from `@typesugar/contracts`.
-- a callback argument (`xs.every(cb)`) whose body is itself impure by these rules.
+- a callback argument (`xs.every(cb)`) that is impure by these rules: its body when written inline,
+  its declaration when passed by name;
+- looping over or spreading a value that may be used up by it (an iterator).
 
 Property reads stay allowed. A getter can run code, so a read whose property resolves to a `get`
 accessor not marked `@pure` is a warning; everything else above is an error (D2).

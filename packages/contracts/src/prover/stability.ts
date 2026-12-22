@@ -37,3 +37,49 @@ export function isRedeclared(checker: ts.TypeChecker, param: ts.ParameterDeclara
   const declarations = checker.getSymbolAtLocation(param.name)?.declarations;
   return declarations === undefined || declarations.length !== 1;
 }
+
+/**
+ * The variables `roots` may assign, by name (nested functions included; a name
+ * they declare for themselves counts too, which can only lose a fact).
+ * Undefined when anything may be assigned: a direct `eval`, or a use of
+ * `arguments`, whose elements are the parameters themselves in sloppy mode.
+ */
+export function namesAssignedIn(roots: Iterable<ts.Node>): ReadonlySet<string> | undefined {
+  const names = new Set<string>();
+  let anything = false;
+  const target = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) names.add(node.text);
+    // `o.p = v` and the `p:` of a destructuring target assign no variable.
+    else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return;
+    else if (ts.isPropertyAssignment(node)) target(node.initializer);
+    else ts.forEachChild(node, target);
+  };
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    ) {
+      target(node.left);
+    } else if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken ||
+        node.operator === ts.SyntaxKind.MinusMinusToken)
+    ) {
+      target(node.operand);
+    } else if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+      if (!ts.isVariableDeclarationList(node.initializer)) target(node.initializer);
+    } else if (ts.isIdentifier(node) && (node.text === "eval" || node.text === "arguments")) {
+      anything = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const root of roots) visit(root);
+  return anything ? undefined : names;
+}
+
+/** Is property `name` of `type` a plain field, not a getter? */
+export function isField(type: ts.Type, name: string): boolean {
+  const declarations = type.getProperty(name)?.declarations;
+  return declarations !== undefined && !declarations.some(ts.isGetAccessorDeclaration);
+}

@@ -385,6 +385,11 @@ or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`,
 `async` exports are value wrappers that tag a value with the `Pure<T>`, `IO<T>` and
 `Async<T>` types.
 
+The macro replaces `@pure` with the JSDoc tag `/** @pure */`, which a published `.d.ts` keeps. You can
+write the tag yourself, on a `const` arrow function or a getter too. A
+[contract condition](/guides/contracts#conditions-must-be-pure) may call only functions marked either
+way.
+
 ## API Reference
 
 ### HKT

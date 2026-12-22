@@ -72,6 +72,45 @@ must run at function exit and `old()` must be snapshotted at entry. The inline
 runs where it is written, not at function exit — so use a block for any
 postcondition.
 
+### Conditions must be pure
+
+A check disappears when it is proven or when `mode` strips it, and any side effect in its condition
+would disappear with it. So a condition that can have one is a compile error, in every form:
+`requires:`, `ensures:`, inline `requires()`/`ensures()` and `@invariant`.
+
+```typescript
+requires: {
+  next() > 0; // ✗ error: next is not declared @pure
+  (count += 1) < 10; // ✗ error: assigns to count
+  isSorted(xs); // ✓ if isSorted is @pure
+}
+```
+
+A condition may read, compute and compare. These are errors anywhere in it, functions passed to a
+call included: assignment, `++`/`--`, `delete`, `new`, `await`, `yield`, tagged templates, looping over
+or spreading an iterator, and a call to anything but:
+
+- a function or method marked `@pure`: the decorator from
+  [`@typesugar/type-system`](/guides/type-system#effect-system-annotations), or the JSDoc tag;
+- a built-in that only computes a result: `Math` (not `random`), `Number.isFinite` and its siblings,
+  `Array.isArray`, `Object.keys`, the readers of arrays, strings, `Map` and `Set` (`includes`,
+  `every`, `slice`, `startsWith`, `has`, ...), and `.test` on a regular expression literal without
+  the `g` or `y` flag;
+- `old(...)` and `comptime(...)`.
+
+```typescript
+/** @pure */
+function isSorted(xs: readonly number[]): boolean {
+  return xs.every((x, i) => i === 0 || xs[i - 1] <= x);
+}
+```
+
+`@pure` is your promise. The macro reports calls to functions marked `@effect(...)` and nothing else.
+
+Reading a property that runs a getter is a warning, unless the getter has a `@pure` JSDoc tag.
+Operators and template literals can call an object's `valueOf` or `toString`; those are not checked.
+An extension method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
+
 ## Preconditions (requires)
 
 `requires:` blocks validate inputs before execution:
@@ -270,7 +309,7 @@ refined (an array or object, unless its type is
 [`@frozen`](/guides/contracts-refined#values-that-can-change)) or that can be
 `undefined`. For postconditions it also ignores facts about parameters that are
 reassigned in the body, are not of a primitive type, or are shadowed by the
-result name. Anything else falls back to a runtime check. A fuzz test in the
+result name, and about parameters that another parameter's default value assigns. Anything else falls back to a runtime check. A fuzz test in the
 package checks that no proven goal is falsified by values satisfying the facts.
 
 ### Compile-Time Evaluation with `comptime()`
@@ -608,7 +647,6 @@ Zero runtime overhead.
 ### Don't
 
 - Use contracts for user input validation (use proper validation)
-- Put side effects in contract conditions
 - Rely on contracts for security (they can be disabled)
 
 ## Comparison

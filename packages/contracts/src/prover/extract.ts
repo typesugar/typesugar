@@ -24,7 +24,13 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import type { TypeFact } from "./type-facts.js";
-import { canBeNullish, isImmutablePrimitive, isRedeclared } from "./stability.js";
+import {
+  canBeNullish,
+  isField,
+  isImmutablePrimitive,
+  isRedeclared,
+  namesAssignedIn,
+} from "./stability.js";
 import {
   resolveRefinement,
   refinementFacts,
@@ -62,13 +68,17 @@ export function extractParameterRefinements(
   options: ExtractTypeFactsOptions = {}
 ): ParameterRefinement[] {
   const out: ParameterRefinement[] = [];
+  // A later parameter's default can assign this one before the body starts:
+  // `(x: Positive, y = (x = -5 as Positive))`.
+  const assigned = namesAssignedIn(fn.parameters);
+  if (!assigned) return out;
 
   for (const param of fn.parameters) {
     // Destructuring patterns and rest parameters have no single name the
     // predicate could talk about.
     if (!ts.isIdentifier(param.name) || param.dotDotDotToken) continue;
     const paramName = param.name.text;
-    if (options.exclude?.has(paramName)) continue;
+    if (options.exclude?.has(paramName) || assigned.has(paramName)) continue;
     // The checker can throw on macro-synthesized nodes (CLAUDE.md); a
     // synthesized parameter simply contributes no facts.
     if (isSyntheticNode(param)) continue;
@@ -95,7 +105,7 @@ export function extractParameterRefinements(
         // The function as written: `fn` may be rebuilt by another macro, but
         // its parameters keep their place in the original.
         scope: scopeOf(param),
-        ownPropertiesOnly: !immutable,
+        isFixedProperty: immutable ? undefined : (name) => isField(type, name),
       }),
     });
   }

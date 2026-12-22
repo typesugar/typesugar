@@ -25,7 +25,12 @@
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, globalRegistry, MacroContext } from "@typesugar/core";
+import {
+  declaredExportOf,
+  defineExpressionMacro,
+  globalRegistry,
+  MacroContext,
+} from "@typesugar/core";
 
 /**
  * Collected old() captures for the current function being processed.
@@ -52,11 +57,7 @@ export function extractOldCaptures(
   const captures: OldCapture[] = [];
 
   function visit(node: ts.Node): ts.Node {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "old"
-    ) {
+    if (ts.isCallExpression(node) && isOld(ctx, node.expression)) {
       if (node.arguments.length !== 1) {
         ctx.reportError(node, "old() expects exactly one argument");
         return node;
@@ -80,6 +81,12 @@ export function extractOldCaptures(
 
   const rewritten = ts.visitNode(expression, visit) as ts.Expression;
   return { rewritten, captures };
+}
+
+/** Is `callee` this package's `old`, under whatever name the file imports it? */
+function isOld(ctx: MacroContext, callee: ts.Expression): boolean {
+  const target = declaredExportOf(ctx.typeChecker, ts.getOriginalNode(callee) as ts.Expression);
+  return target?.module === oldMacro.module && target?.name === oldMacro.name;
 }
 
 /**

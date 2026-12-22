@@ -25,6 +25,7 @@ import {
   MacroContext,
   AttributeTarget,
   isSyntheticNode,
+  withJsDocTag,
 } from "@typesugar/core";
 import { checkEffectAnnotations, type EffectAnnotation, type EffectKind } from "./effects.js";
 
@@ -1370,7 +1371,7 @@ export const pureAttribute = defineAttributeMacro({
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     _args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
@@ -1384,8 +1385,33 @@ export const pureAttribute = defineAttributeMacro({
       walkForEffectViolations(ctx, caller, target.body);
     }
 
-    // Return the function unchanged (decorator is consumed)
-    return target;
+    // The decorator goes; the tag stays, so that a consumer of the published
+    // `.d.ts` still sees it (contracts accept only pure calls in a condition).
+    const modifiers = (target.modifiers ?? []).filter((m) => m !== decorator);
+    const { factory } = ctx;
+    const updated = ts.isFunctionDeclaration(target)
+      ? factory.updateFunctionDeclaration(
+          target,
+          modifiers as ts.Modifier[],
+          target.asteriskToken,
+          target.name,
+          target.typeParameters,
+          target.parameters,
+          target.type,
+          target.body
+        )
+      : factory.updateMethodDeclaration(
+          target,
+          modifiers,
+          target.asteriskToken,
+          target.name,
+          target.questionToken,
+          target.typeParameters,
+          target.parameters,
+          target.type,
+          target.body
+        );
+    return withJsDocTag(updated, target, "@pure");
   },
 });
 

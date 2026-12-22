@@ -231,6 +231,9 @@ JSDoc tags matched by bare name, for a stated reason:
   still be readable in a published `.d.ts`, where declaration emit drops unused imports.
   They are read only from the declaration of a type that carries `Refined`'s brand, and
   only at a real tag position (`isJSDocTagAtLineStart`).
+- `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
+  the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
+  decorator form is resolved to `@typesugar/type-system`'s export.
 
 ## Calling the type checker on macro-generated nodes
 

@@ -79,6 +79,8 @@ function half(n: PositiveEven): number {
 
 A predicate may name only `$`, `${N}` and standard globals (`Number`, `Math`, `Infinity`, ...). Any other name could mean something else where the type is used: with `@refinement $ <= MAX`, the prover would compare your `MAX` with the caller's. Such a predicate is reported and gives no facts, so write the value out (`$ <= 100`), or leave `@refinement` off and let the check run. A standard global that the caller's file shadows gives no fact there either.
 
+A predicate must also be [pure](/guides/contracts#conditions-must-be-pure), like a contract condition. `$ > Math.random()` is reported and gives no facts.
+
 The predicate is parsed and substituted on its syntax tree, never as text: only a free `$` is the value. A `$` inside a string, regular expression or template literal (`$.startsWith("$")`, `/^\$\d+$/.test($)`), a property named `$` (`$.$`), or a parameter `$` of a nested function (`$.every(($) => $ > 0)`) keeps its meaning. `${N}` is read only where `$` is directly followed by `{` in code; inside a template literal `${...}` is the template's own substitution, so write `` `${${N}}` `` to put the argument there. A predicate that is not a single expression, or a `${X}` naming no type parameter, is reported and gives no facts.
 
 Facts belong to the declaration, not to the brand string: two packages that each declare a `Positive` keep their own facts, and `Refined<number, "Positive">` written inline (with no alias declaration) gives none. A malformed tag, or a `@widens` name that resolves to no refined type (`@widens Lowercase` with nothing imported binds TypeScript's intrinsic `Lowercase<S>`, which is not one), is reported as a warning on the first parameter that uses the type, when the prover runs.
@@ -105,7 +107,7 @@ function last(v: Vec<number, 3>): number {
 }
 ```
 
-If every constructor of your type freezes its values, say so with `@frozen`. Freezing an object fixes its own properties and not what they refer to, so only predicates about those give facts: `$.length > 0` does, `$.items.length > 0` does not (it is reported).
+If every constructor of your type freezes its values, say so with `@frozen`. Freezing an object fixes its own properties and not what they refer to, so only predicates about those give facts: `$.length > 0` does, `$.items.length > 0` does not (it is reported). A property that runs a getter gives none either.
 
 A parameter also gives no facts when it can be `undefined` or `null`: when it is optional, or when `strictNullChecks` is off.
 

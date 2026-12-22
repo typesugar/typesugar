@@ -45,6 +45,7 @@
 
 import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
+import { predicateImpurity } from "../parser/purity.js";
 import type { Decidability, ProofStrategy, TypeFact } from "./type-facts.js";
 import {
   STANDARD_GLOBALS,
@@ -53,7 +54,7 @@ import {
   forEachFreeReference,
   isReference,
   namesDeclaredIn,
-  readsOnlyOwnProperties,
+  ownPropertiesRead,
 } from "./predicate-scope.js";
 
 const VALID_DECIDABILITY: readonly Decidability[] = [
@@ -402,6 +403,12 @@ function parsePredicateTemplate(
         `parameter as \${N}, and standard globals the file does not redeclare: ${text}`,
     };
   }
+  const impurity = predicateImpurity(expression);
+  if (impurity) {
+    return {
+      problem: `@refinement must be pure, but this one ${impurity}, so it gives no facts: ${text}`,
+    };
+  }
   return { template: { sourceFile, expression, placeholders, globals: [...globals] } };
 }
 
@@ -630,7 +637,7 @@ function deriveRefinement(
     );
     if (parsed.problem) problems.push(parsed.problem);
     template = parsed.template;
-    if (frozen && template && !readsOnlyOwnProperties(template.expression)) {
+    if (frozen && template && !ownPropertiesRead(template.expression)) {
       problems.push(
         "@frozen: the predicate reads more than the value's own properties, which freezing it " +
           `does not fix, so it gives no facts: ${predicate}`
@@ -820,8 +827,11 @@ export interface RefinementFactOptions {
    * caller answers for that.
    */
   readonly scope?: ts.Node;
-  /** Keep only facts about the value's own properties (a frozen object). */
-  readonly ownPropertiesOnly?: boolean;
+  /**
+   * For a frozen object: keep only facts about its own properties, each of
+   * which must pass this test (a getter can return something new each time).
+   */
+  readonly isFixedProperty?: (name: string) => boolean;
 }
 
 /**
@@ -835,9 +845,14 @@ export function refinementFacts(
   variable: string,
   options: RefinementFactOptions = {}
 ): TypeFact[] {
-  const { scope, ownPropertiesOnly = false } = options;
+  const { scope, isFixedProperty } = options;
+  const isFixed = (template: PredicateTemplate): boolean => {
+    if (!isFixedProperty) return true;
+    const read = ownPropertiesRead(template.expression);
+    return read !== undefined && [...read].every(isFixedProperty);
+  };
   const usable = (template: PredicateTemplate): boolean =>
-    (!ownPropertiesOnly || readsOnlyOwnProperties(template.expression)) &&
+    isFixed(template) &&
     (scope === undefined ||
       template.globals.every((name) => denotesGlobal(program.getTypeChecker(), name, scope)));
   const facts: TypeFact[] = [];

@@ -35,6 +35,7 @@ import * as ts from "typescript";
 import { defineExpressionMacro, globalRegistry, MacroContext } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
 import { normalizeExpression } from "../parser/predicate.js";
+import { checkConditionPurity, reportTo } from "../parser/purity.js";
 
 export const ensuresMacro = defineExpressionMacro({
   name: "ensures",
@@ -51,6 +52,10 @@ export const ensuresMacro = defineExpressionMacro({
       ctx.reportError(callExpr, "ensures() expects 1-2 arguments: ensures(condition, message?)");
       return callExpr;
     }
+
+    // Checked before stripping: a condition with effects changes what the
+    // program does when it is stripped.
+    checkConditionPurity(ctx.program, args[0], reportTo(ctx));
 
     // If stripping is enabled, remove the call entirely
     if (!shouldEmitCheck("postcondition")) {
