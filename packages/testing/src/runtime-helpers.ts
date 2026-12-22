@@ -395,9 +395,17 @@ export const __arbitrary = {
     more ? Array.from({ length: below(rng, MAX_ITEMS + 1) }, item) : [],
   set: (_rng: Random, items: any[]): Set<any> => new Set(items),
   map: (_rng: Random, entries: any[]): Map<any, any> => new Map(entries),
-  /** The first few of a tuple's optional elements. */
-  prefix: (rng: Random, items: readonly (() => unknown)[], more = true): any =>
-    more ? items.slice(0, below(rng, items.length + 1)).map((item) => item()) : [],
+  /** The first few of a tuple's optional elements, and after all of them the rest. */
+  prefix: (
+    rng: Random,
+    items: readonly (() => unknown)[],
+    rest: () => unknown[],
+    more = true
+  ): any[] => {
+    const count = more ? below(rng, items.length + 1) : 0;
+    const taken = items.slice(0, count).map((item) => item());
+    return more && count === items.length ? [...taken, ...rest()] : taken;
+  },
   /** An optional property: `{}`, or the object that holds it. */
   optional: (rng: Random, part: () => object, more = true): any =>
     more && rng() < 0.5 ? part() : {},

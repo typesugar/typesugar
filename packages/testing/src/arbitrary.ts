@@ -20,8 +20,8 @@ import { constStatement, dataToExpression, propertyName, runtimeRef } from "./co
 /** Recursive objects and containers inside each other before recursion ends. */
 const MAX_DEPTH = 4;
 
-/** Instantiations of one generic type inside each other: more means it grows as it recurses. */
-const MAX_INSTANTIATIONS = 10;
+/** Types inside each other. A generic type that grows as it recurses has no end. */
+const MAX_NESTING = 200;
 
 /** Different types in one generator. */
 const MAX_NODES = 5000;
@@ -37,6 +37,8 @@ type Shape =
       kind: "object";
       fields: { name: string; value: Node; optional: boolean }[];
       index?: { key: "string" | "digit"; value: Node };
+      /** Optional members never generated; an index signature's keys must avoid them. */
+      absent: string[];
     };
 
 interface Node {
@@ -96,8 +98,7 @@ class TypeReader {
   private readonly byType = new Map<ts.Type, Node>();
   /** Nodes of optional parts, whose type is read without its `undefined`. */
   private readonly presentByType = new Map<ts.Type, Node>();
-  /** Declarations of the generic types being read, outermost first. */
-  private readonly open: unknown[] = [];
+  private nesting = 0;
 
   constructor(
     private readonly ctx: MacroContext,
@@ -131,9 +132,15 @@ class TypeReader {
       recursive: false,
       deep: false,
     };
+    if (this.nesting >= MAX_NESTING) {
+      const start = path.length > 60 ? `${path.slice(0, 60)}…` : path;
+      throw this.unsupported(type, start, `is nested more than ${MAX_NESTING} types deep`);
+    }
     cache.set(type, node);
     this.nodes.push(node);
+    this.nesting++;
     node.shape = shape();
+    this.nesting--;
     return node;
   }
 
@@ -192,16 +199,7 @@ class TypeReader {
       const [item] = this.checker.getTypeArguments(type as ts.TypeReference);
       return { kind: "array", item: this.read(item, `${path}[]`) };
     }
-    const generic = type.aliasSymbol ?? (type as ts.TypeReference).target;
-    if (generic && this.open.filter((g) => g === generic).length >= MAX_INSTANTIATIONS) {
-      throw this.unsupported(type, path, "is a generic type that grows as it recurses");
-    }
-    this.open.push(generic);
-    try {
-      return this.readLibraryType(type, path) ?? this.readFields(type, path);
-    } finally {
-      this.open.pop();
-    }
+    return this.readLibraryType(type, path) ?? this.readFields(type, path);
   }
 
   private readTuple(type: ts.TupleTypeReference, path: string): Shape {
@@ -255,7 +253,7 @@ class TypeReader {
     if (parts.some((p) => !(p.flags & ts.TypeFlags.Object))) {
       throw this.unsupported(type, path, "is not a plain object type");
     }
-    const shape: Shape = { kind: "object", fields: [] };
+    const shape: Shape = { kind: "object", fields: [], absent: [] };
 
     // Generated string keys are letters, so they never fall under a number
     // signature, but they could match a template one.
@@ -277,14 +275,20 @@ class TypeReader {
       const propType = this.checker.getTypeOfSymbol(prop);
       const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
       const isFunction = this.checker.getNonNullableType(propType).getCallSignatures().length > 0;
-      if (optional && isFunction) continue;
+      if (optional && isFunction) {
+        shape.absent.push(prop.name);
+        continue;
+      }
       const key = String(prop.escapedName);
       if (key.startsWith("__@")) throw this.unsupported(type, path, "has a symbol-keyed member");
       if (key.startsWith("__#") || prop.declarations?.some(isPrivate)) {
         throw this.unsupported(type, path, "has a private member");
       }
       // `x?: never` and `x?: undefined`: only absent.
-      if (optional && propType.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Never)) continue;
+      if (optional && propType.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Never)) {
+        shape.absent.push(prop.name);
+        continue;
+      }
       const value = optional ? this.readPresent(propType, at) : this.read(propType, at);
       shape.fields.push({ name: prop.name, value, optional });
     }
@@ -495,13 +499,23 @@ class Emitter {
       case "tuple": {
         const elements = shape.before.map((n) => this.value(n, inside));
         if (shape.optional.length > 0) {
-          // A rest element can only follow all the optional ones, so it stays empty.
           const endless = shape.optional.findIndex((n) => n.height === Infinity);
           const optional = f.createArrayLiteralExpression(
             (endless < 0 ? shape.optional : shape.optional.slice(0, endless)).map(thunk)
           );
           elements.push(
-            f.createSpreadElement(helperCall(ctx, "prefix", optional, ...this.more(node, used)))
+            f.createSpreadElement(
+              helperCall(
+                ctx,
+                "prefix",
+                optional,
+                // A rest element can only follow all the optional ones.
+                shape.rest && endless < 0
+                  ? this.arrow(arrayOf(shape.rest, thunk(shape.rest)))
+                  : this.arrow(emptyArray()),
+                ...this.more(node, used)
+              )
+            )
           );
         } else if (shape.rest) {
           elements.push(f.createSpreadElement(arrayOf(shape.rest, thunk(shape.rest))));
@@ -516,7 +530,8 @@ class Emitter {
         const members: ts.ObjectLiteralElementLike[] = [];
         const { index } = shape;
         if (index && index.value.height < Infinity) {
-          const optionalNames = shape.fields.filter((x) => x.optional).map((x) => x.name);
+          const optional = shape.fields.filter((x) => x.optional).map((x) => x.name);
+          const optionalNames = [...optional, ...shape.absent];
           members.push(
             f.createSpreadAssignment(
               helperCall(

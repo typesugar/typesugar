@@ -457,6 +457,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
          open: Record<string, string> & { id: number };
          named: { [key: string]: string | number | undefined; a?: number };
          byNumber: { [i: number]: Date };
+         mixed: [a: 1, b?: 2, ...c: 3[]];
        }`
     );
     for (const v of values) {
@@ -474,6 +475,8 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
       expect(Object.keys(v.byNumber).every((k) => /^\d+$/.test(k))).toBe(true);
     }
     expect(seen(values.map((v) => v.tail.length))).toEqual(new Set([1, 2, 3]));
+    expect(seen(values.map((v) => v.mixed.length)).size).toBeGreaterThan(3);
+    expect(values.every((v) => /^1(,2(,3)*)?$/.test(v.mixed.join()))).toBe(true);
     expect(seen(values.map((v) => "maybe" in v))).toEqual(new Set([true, false]));
     expect(values.some((v) => Object.keys(v.byNumber).length > 0)).toBe(true);
   });
@@ -500,10 +503,14 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
     ["interface X { n: never }", /'X\.n': 'never' has no generator/],
     ["interface X { p: `a${string}` }", /'X\.p'.*has no generator/],
     ["class X { private n = 1 }", /'X\.n'|'X'.*private member/],
-    ["interface X { o: { [k: `a${string}`]: number } }", /'X\\.o'.*index signature/],
+    ["interface X { o: { [k: `a${string}`]: number } }", /'X\.o'.*index signature/],
     [
-      "interface X { g: Grow<string> }\\ninterface Grow<T> { v: T; next?: Grow<T[]> }",
-      /grows as it recurses/,
+      "interface X { g: Grow<string> }\ninterface Grow<T> { v: T; next?: Grow<T[]> }",
+      /nested more than 200 types deep/,
+    ],
+    [
+      "interface X { r: Rows<1> }\ntype Rows<T> = Rows<T[]>[]",
+      /'X\.r.*nested more than 200 types deep/,
     ],
     ["interface X { next: X }", /every value contains another/],
     ["interface X { y: Y }\ninterface Y { y: Y }", /every value contains another/],

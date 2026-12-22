@@ -9,5 +9,5 @@
 - A seed gives different values than before, and consecutive seeds give unrelated ones. The first field of a type used to cover about 4% of its range in a default run. Snapshots of generated values need updating.
 - The `forAll` failure message can print any input, including `bigint`, `Map` and `NaN`.
 - `mock<T>()` and `@mock` include optional methods, so code that checks `if (service.onError)` now finds one. Pass `{ onError: undefined }` to leave it out. In `MockOf<T>` an optional method is a mock function: stub it with `mockImplementation`, because assigning a plain function no longer compiles.
-- Methods a class instance inherits now count as defaults: `mock<Repo>(new Repo())` runs the class's methods, with the mock as `this`. A method that reads a `#private` field throws.
+- Methods a class instance inherits now count as defaults: `mock<Repo>(new Repo())` runs the class's methods, with the mock as `this`. The mock has the instance's own fields only: a method that reads a `#private` field throws, and one that reads a getter gets `undefined`.
 - `@typesugar/testing/macros` no longer exports `powerAssertMacro` and `comptimeAssertMacro`. Use `assertMacro` and `staticAssertMacro`.
