@@ -6,6 +6,7 @@
  * so the MacroTransformer methods become thin delegation wrappers.
  */
 
+import { recordKeptForm } from "./kept-forms.js";
 import * as ts from "typescript";
 
 import {
@@ -2364,6 +2365,11 @@ export function tryEraseOpaqueConstructorCall(
       if (expanded) typedFromExpansion.add(out);
       // Before the transformer tags it: the argument is still there to check.
       tagMacroOutput(out, node, ctorName, undefined, true);
+      // Erase-late: the checked text keeps the call (kept-forms.ts).
+      recordKeptForm(
+        out,
+        ctx.factory.updateCallExpression(node, node.expression, node.typeArguments, [visited])
+      );
       return preserveSourceMap(out, node);
     }
 
@@ -2550,12 +2556,12 @@ export function tryEraseOpaqueConstantRef(
   // one, so A types the reference as an error: it is asserted to the
   // variant's own type, the declaration its import names.
   const types = erasureTypesOf(ctx, node, `'${name}'`);
-  if (types)
-    return preserveSourceMap(asserted(ctx, erased, types.declared, types.underlying), node);
-  return preserveSourceMap(
-    asserted(ctx, erased, variantTypeNode(ctx, node, resolved.symbol)),
-    node
-  );
+  const out = types
+    ? asserted(ctx, erased, types.declared, types.underlying)
+    : asserted(ctx, erased, variantTypeNode(ctx, node, resolved.symbol));
+  // Erase-late: the checked text keeps the reference (kept-forms.ts).
+  recordKeptForm(out, node);
+  return preserveSourceMap(out, node);
 }
 
 /**

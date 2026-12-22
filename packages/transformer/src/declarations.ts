@@ -25,7 +25,11 @@ import type { RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
-import { ensureTypeRewriteProviders, type OriginSpan } from "@typesugar/transformer-core";
+import {
+  ensureTypeRewriteProviders,
+  withKeptForms,
+  type OriginSpan,
+} from "@typesugar/transformer-core";
 
 /** Does the parsed config ask for declarations at all? */
 export function wantsDeclarations(options: ts.CompilerOptions): boolean {
@@ -104,15 +108,18 @@ export function captureExpandedSource(
   origins?: Map<string, () => readonly OriginSpan[]>
 ): ts.TransformerFactory<ts.SourceFile> {
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
-  return () => (sourceFile) => {
+  return (context) => (sourceFile) => {
     const original = program.getSourceFile(sourceFile.fileName);
     if (sourceFile !== original) {
       // The source's types of declarations with an inlined call are written
       // as annotations on the printed copy (declaration-annotations.ts); the
-      // tree returned to the emit is unchanged.
-      const printed = original
+      // tree returned to the emit is unchanged. Erased constructors are
+      // printed as the calls they replaced (kept-forms.ts): only the JS the
+      // emit makes from the returned tree has them erased.
+      const annotated = original
         ? annotateInlinedCallTypes(program, original, sourceFile)
         : sourceFile;
+      const printed = withKeptForms(annotated, context);
       const text = printer.printFile(printed);
       const resolved = path.resolve(sourceFile.fileName);
       expanded.set(resolved, text);

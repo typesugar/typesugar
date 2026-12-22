@@ -92,6 +92,7 @@ export {
   type WrittenText,
 } from "./expanded-check.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
+export { withKeptForms, keptFormOf, eraseLateEnabled } from "./kept-forms.js";
 
 // Browser-compatible transform function
 export { transformCode, type TransformCodeOptions, type TransformCodeResult } from "./transform.js";
