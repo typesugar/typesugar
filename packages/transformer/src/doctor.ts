@@ -330,9 +330,16 @@ function fixForUnfindableEditorPlugin(cwd: string, plugin: string): string | und
   }
   const fromInstallDir = path.relative(installDir, fs.realpathSync(cwd));
   const inProject = !path.isAbsolute(fromInstallDir) && fromInstallDir.split(path.sep)[0] !== "..";
-  return inProject
-    ? `Install ${name} as a devDependency in ${installDir}`
-    : `Give the editor the plugin's location, ${cwd}: https://typesugar.org/getting-started/editor-setup#other-editors`;
+  if (inProject) return `Install ${name} as a devDependency in ${installDir}`;
+
+  const location = `the plugin's location, ${cwd}: https://typesugar.org/getting-started/editor-setup#other-editors`;
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, "node_modules", name, "package.json"))) {
+      return `Give the editor ${location}`;
+    }
+    if (dir === path.dirname(dir)) break;
+  }
+  return `Install ${name} as a devDependency in ${cwd}, then give the editor ${location}`;
 }
 
 export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
