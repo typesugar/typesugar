@@ -14,13 +14,16 @@
  * Drives the real pipeline over a project held in memory, then transpiles and EXECUTES every output against the installed `effect`.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterAll } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
+import * as fs from "fs";
+import * as os from "os";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import { Effect } from "effect";
 import "../src/macros.js";
+import { serviceTagKey } from "../src/macros/service.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 
@@ -218,9 +221,11 @@ describe("@service / @layer are resolved by declaration identity", () => {
 
   it("transform order does not change any output", () => {
     for (const rel of Object.keys(FILES)) {
-      const first = outputsOf(0)[rel].code;
+      // A service's key names its module, so it differs by the copy's directory alone.
+      const codeOf = (i: number) => outputsOf(i)[rel].code.replaceAll(`/copy${i}/`, "/copy/");
+      const first = codeOf(0);
       expect(first, rel).not.toContain(repoRoot);
-      for (let i = 1; i < ORDERS.length; i++) expect(outputsOf(i)[rel].code, rel).toBe(first);
+      for (let i = 1; i < ORDERS.length; i++) expect(codeOf(i), rel).toBe(first);
     }
   });
 
@@ -232,6 +237,25 @@ describe("@service / @layer are resolved by declaration identity", () => {
     expect(outputs["src/a/db.ts"].code).toMatch(
       /const databaseLive = Layer\.succeed\(Database\.Tag,/
     );
+  });
+
+  it("a program that uses both same-named services gets each one's own implementation", () => {
+    const outputs = transformInOrder(ORDERS[0][1], {
+      ...FILES,
+      "src/app.ts": `import { Effect } from "effect";
+import { layerMake } from "@typesugar/effect";
+import { databaseLive as liveA, Database as DbA } from "./a/db.js";
+import { databaseLive as liveB, Database as DbB } from "./b/db.js";
+export const live = layerMake<DbA | DbB>(liveA, liveB);
+export const prog = Effect.gen(function* () {
+  const a = yield* DbA.Tag;
+  const b = yield* DbB.Tag;
+  return [yield* a.query("x"), yield* b.query("x")];
+});
+`,
+    });
+    const app = run(outputs, "src/app.ts");
+    expect(Effect.runSync(Effect.provide(app.prog, app.live))).toEqual(["a:x", "b:x"]);
   });
 
   it("does not use a layer the consumer does not import", () => {
@@ -254,6 +278,60 @@ export const keep = userRepoLive;
       expect(errors).toMatch(/databaseLive \(.*[\\/]a[\\/]db\.ts\)/);
       expect(errors).not.toMatch(/[\\/]b[\\/]db\.ts/);
     }
+  });
+});
+
+describe("serviceTagKey", () => {
+  const keyIn = (cwd: string, file: string, files: string[] = [file]) =>
+    serviceTagKey(file, "Database", {
+      getCurrentDirectory: () => cwd,
+      getSourceFiles: () => files.map((f) => ts.createSourceFile(f, "", ts.ScriptTarget.Latest)),
+      isSourceFileFromExternalLibrary: () => false,
+    });
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  });
+  /** A directory on disk with a package.json of this name in each listed subdirectory. */
+  function withPackages(names: Record<string, string | undefined>): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "effect-service-key-"));
+    dirs.push(dir);
+    for (const [rel, name] of Object.entries(names)) {
+      fs.mkdirSync(path.join(dir, rel), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel, "package.json"), JSON.stringify({ name }));
+    }
+    return dir;
+  }
+
+  it("is the package, the module's path in it and the name, wherever the build runs", () => {
+    const dir = withPackages({ ".": "my-app", "src/esm": undefined });
+    expect(keyIn("/elsewhere", `${dir}/src/db/index.ts`)).toBe("my-app/src/db/index/Database");
+    // A package.json without a name is not a package of its own.
+    expect(keyIn(dir, `${dir}/src/esm/db.mts`)).toBe("my-app/src/esm/db/Database");
+  });
+
+  it("is the same in a checkout nested in another checkout of the package", () => {
+    const dir = withPackages({ ".": "my-app", "worktrees/f1": "my-app" });
+    expect(keyIn(dir, `${dir}/worktrees/f1/src/db.ts`)).toBe("my-app/src/db/Database");
+  });
+
+  it("starts at the directory the program's files share when no package has a name", () => {
+    const files = [
+      "/no-package/app/a/db.ts",
+      "/no-package/app/b/db.ts",
+      "/no-package/types/global.d.ts",
+    ];
+    expect(files.slice(0, 2).map((f) => keyIn("/elsewhere", f, files))).toEqual([
+      "a/db/Database",
+      "b/db/Database",
+    ]);
+    expect(keyIn("/no-package/app", "a/db.ts", ["a/db.ts", "b/db.ts"])).toBe("a/db/Database");
+    expect(keyIn("/", "input.ts")).toBe("input/Database");
+    expect(keyIn("/", "/a/db.ts", ["/a/db.ts", "/b/db.ts"])).toBe("a/db/Database");
+    expect(keyIn("C:/", "C:/a/db.ts", ["C:/a/db.ts", "D:/b/db.ts"])).toBe("a/db/Database");
+    expect(keyIn("C:\\p", "C:\\p\\a\\db.ts", ["C:\\p\\a\\db.ts", "C:\\p\\main.ts"])).toBe(
+      "a/db/Database"
+    );
   });
 });
 
