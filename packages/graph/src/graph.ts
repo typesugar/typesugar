@@ -61,14 +61,18 @@ export function outEdges(graph: Graph, nodeId: string): GraphEdge[] {
   return graph.edges.filter((e) => e.from === nodeId || e.to === nodeId);
 }
 
-/** Total degree (in + out for directed, edge count for undirected). */
+/**
+ * Number of edge ends at `nodeId`: in-degree plus out-degree for a directed
+ * graph. A self-loop has both ends at its node, so it counts twice.
+ */
 export function degree(graph: Graph, nodeId: string): number {
   if (graph.directed) {
     return inDegree(graph, nodeId) + outDegree(graph, nodeId);
   }
   let count = 0;
   for (const e of graph.edges) {
-    if (e.from === nodeId || e.to === nodeId) count++;
+    if (e.from === nodeId) count++;
+    if (e.to === nodeId) count++;
   }
   return count;
 }
@@ -145,10 +149,16 @@ export function removeNode(graph: Graph, id: string): Graph {
   };
 }
 
-/** Return a new graph without edges from `from` to `to`. */
+/**
+ * Return a new graph without edges from `from` to `to`. In an undirected graph
+ * the order of the two nodes doesn't matter.
+ */
 export function removeEdge(graph: Graph, from: string, to: string): Graph {
   return {
     ...graph,
-    edges: graph.edges.filter((e) => !(e.from === from && e.to === to)),
+    edges: graph.edges.filter(
+      (e) =>
+        !(e.from === from && e.to === to) && (graph.directed || !(e.from === to && e.to === from))
+    ),
   };
 }

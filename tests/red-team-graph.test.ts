@@ -46,7 +46,7 @@ import {
   toGraph,
   reachableStates,
   deadEndStates,
-  isNondeterministic,
+  nondeterministicTransitions,
 } from "../packages/graph/src/index.js";
 
 describe("Graph Edge Cases", () => {
@@ -206,17 +206,13 @@ describe("Graph Edge Cases", () => {
   // Attack 4: Negative Edge Weights
   // ==========================================================================
   describe("negative edge weights", () => {
-    it("Dijkstra does NOT handle negative weights correctly (known limitation)", () => {
+    it("Dijkstra rejects a negative weight", () => {
       let g = createDigraph(["A", "B", "C"], []);
       g = addEdge(g, "A", "B", undefined, 5);
       g = addEdge(g, "A", "C", undefined, 2);
       g = addEdge(g, "C", "B", undefined, -10);
 
-      const result = dijkstra(g, "A", "B");
-      // Dijkstra may return suboptimal path with negative weights
-      // A -> C -> B should be 2 + (-10) = -8, but Dijkstra might return A -> B = 5
-      // This documents the limitation rather than asserting correctness
-      expect(result).not.toBeNull();
+      expect(() => dijkstra(g, "A", "B")).toThrow(RangeError);
     });
 
     it("zero weight edges work correctly", () => {
@@ -544,7 +540,7 @@ describe("Graph Edge Cases", () => {
         ],
         { initial: "idle" }
       );
-      const nondet = isNondeterministic(sm);
+      const nondet = nondeterministicTransitions(sm);
       expect(nondet).toHaveLength(1);
       expect(nondet[0].state).toBe("idle");
       expect(nondet[0].event).toBe("go");

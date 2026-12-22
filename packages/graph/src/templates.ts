@@ -99,11 +99,7 @@ export function __typesugar_createStateMachine<
   S extends string = string,
   E extends string = string,
 >(
-  def: StateMachineDefinition & {
-    readonly __verified?: true;
-    readonly __stateCount?: number;
-    readonly __eventCount?: number;
-  }
+  def: StateMachineDefinition
 ): StateMachineDefinition & {
   create: <S2 extends string = S, E2 extends string = E>() => StateMachineInstance<S2, E2>;
 } {
@@ -129,13 +125,3 @@ function interpolate(strings: TemplateStringsArray, values: unknown[]): string {
  * it. Not part of the public API.
  */
 export const __typesugar_stateMachineRuntime = stateMachine;
-
-/**
- * Called by code that an earlier version of the `stateMachine` macro emitted.
- */
-export function __typesugar_createStateMachineInstance<
-  S extends string = string,
-  E extends string = string,
->(def: StateMachineDefinition) {
-  return createInstance<S, E>(def);
-}

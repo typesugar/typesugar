@@ -25,7 +25,7 @@ import ts from "typescript";
  *
  * When used with the typesugar transformer, this macro:
  * 1. Parses the state machine DSL at compile time
- * 2. Verifies the state machine structure (unreachable states, dead ends, nondeterminism)
+ * 2. Verifies the state machine structure (see `VerificationResult`)
  * 3. Reports compile-time errors for any issues
  * 4. Generates optimized code with precise state/event types
  */
@@ -84,6 +84,23 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
 
     // Report compile-time errors for structural issues
     if (!verification.valid) {
+      if (verification.undeclaredStates.length > 0) {
+        ctx.reportError(
+          node,
+          `Unknown states: ${verification.undeclaredStates.join(", ")}. ` +
+            `@initial or @terminal names them, but no transition does.`
+        );
+      }
+
+      if (verification.trappedStates.length > 0) {
+        ctx.reportError(
+          node,
+          `Trapped states detected: ${verification.trappedStates.join(", ")}. ` +
+            `No path leads from these states to a terminal state. ` +
+            `Add a transition out of the loop, or mark one of them @terminal.`
+        );
+      }
+
       if (verification.unreachableStates.length > 0) {
         ctx.reportError(
           node,
@@ -166,15 +183,6 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
             factory.createStringLiteral(definition.initial)
           ),
           factory.createPropertyAssignment("terminal", terminalArray),
-          factory.createPropertyAssignment("__verified", factory.createTrue()),
-          factory.createPropertyAssignment(
-            "__stateCount",
-            factory.createNumericLiteral(states.length)
-          ),
-          factory.createPropertyAssignment(
-            "__eventCount",
-            factory.createNumericLiteral(events.length)
-          ),
         ]),
       ]
     );
