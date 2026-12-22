@@ -14,7 +14,7 @@
 These are now errors: a rest that can't be matched (`[...a, ...b]`, `[a, ...Array(b)]`, `{ a, ...{ b } }`), an unsupported
 pattern in `.or()` or `.as()`, and a literal, regex or extractor in `.as()`, which was ignored.
 
-Four other fixes:
+Other fixes:
 
 - The last arm can bind a name that the matched expression or an earlier arm uses. `match(find(x)).case(None).then("none").case(Some(x)).then(x)`
   threw a `ReferenceError`. So did a variable named like the generated code's own (`_ext`, or `_o` in a match on `o`).
@@ -24,3 +24,8 @@ Four other fixes:
 - A union with no property that names each variant (`{ type: "down" | "up" } | { type: "click" }`, or two variants with the
   same tag) needs no `.else()` when the arms cover every member, and TS9226 names the tags that no arm covers. This holds
   for `match: switch` too.
+- A variant that is a function (`(() => void) & { kind: "a" }`) reaches its arm. It went to `.else()` or threw `MatchError`.
+- An arm that binds a field of type `T | undefined` matches when the field was never set. It threw, or the value took the
+  last arm.
+- A tag or field name that isn't an identifier (`"x-k"`) works in an object pattern.
+- `{ kind: null }` no longer counts as covering `null` itself.

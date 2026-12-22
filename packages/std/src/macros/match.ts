@@ -86,8 +86,9 @@ export interface ObjectPropertyPattern {
   isRest: boolean;
   /**
    * The scrutinee's type guarantees the field is there (a required field of
-   * the one variant a discriminant switch's `case` selects), so the test
-   * omits `"key" in x`. Set only by the discriminant switch.
+   * every variant the pattern's tag selects), so the test omits `"key" in x`.
+   * A field of type `T | undefined` may be unset and still counts as covered,
+   * so its arm must not test for it.
    */
   present?: boolean;
 }
@@ -1374,11 +1375,11 @@ export function findMissingCases(
       ) {
         return { kind: "not-enumerable" };
       }
-      const tag = tagOf(members);
+      const all = type.isUnion() ? type.types : [type];
+      // A `void` value may be anything, so no list of cases covers it.
+      const tag = all.some((t) => t.flags & ts.TypeFlags.Void) ? undefined : tagOf(members);
       if (tag) {
-        const nullish = (type.isUnion() ? type.types : [type]).flatMap(
-          (t) => nullishKeyOfType(t) ?? []
-        );
+        const nullish = all.flatMap((t) => nullishKeyOfType(t) ?? []);
         const tags = [...tag.values, ...nullish];
         return variantCoverage(ctx, scrutinee, patterns, tag.field, tags, true);
       }
@@ -1403,7 +1404,9 @@ function testedTag(
   members: readonly ts.Type[],
   patterns: readonly PatternInfo[]
 ): { field: string; values: Set<string> } | undefined {
-  if (members.length === 0 || !members.every(isObjectLike)) return undefined;
+  if (members.length === 0 || !members.every((m) => alwaysPlainObject(checker, m))) {
+    return undefined;
+  }
   const uses = new Map<string, number>();
   for (const p of patterns) {
     if (p.kind !== "object") continue;
@@ -1424,6 +1427,23 @@ function testedTag(
     if (known.length === values.length) return { field, values: new Set(known) };
   }
   return undefined;
+}
+
+/** Can `member`'s field `field` be the literal `tag`? By the literal types the checker gives. */
+function tagCanBe(checker: ts.TypeChecker, member: ts.Type, field: string, tag: string): boolean {
+  const prop = checker.getPropertyOfType(member, field);
+  if (!prop) return false;
+  const t = checker.getTypeOfSymbol(prop);
+  return (t.isUnion() ? t.types : [t]).some((v) => getLiteralValueFromType(v) === tag);
+}
+
+/** What `p` still tests of a value whose `field` is `tag`; undefined when it can't match one. */
+function withoutTagTest(p: PatternInfo, field: string, tag: string): PatternInfo | undefined {
+  if (p.kind !== "object") return p;
+  const own = p.properties.find((prop) => !prop.isRest && prop.key === field);
+  if (!own || patternCoversAll(own.pattern)) return p;
+  if (getPatternLiteralKey(own.pattern) !== tag) return undefined;
+  return { ...p, properties: p.properties.filter((prop) => prop !== own) };
 }
 
 /** Which of `tags`, the values of the discriminant `field` and the nullish members, no pattern covers. */
@@ -1454,22 +1474,36 @@ function variantCoverage(
   const covered = new Set<string>();
   for (const p of patterns) {
     const key = coveredVariantKey(p, field, required, optionalBound);
+    // `{ kind: null }` matches a null tag, not a null value.
+    if (p.kind === "object" && (key === "null" || key === "undefined")) continue;
     if (key !== undefined) covered.add(key);
   }
-  const missing = tags.filter((m) => !covered.has(m));
+  let missing = tags.filter((m) => !covered.has(m));
   if (missing.length === 0) return { kind: "complete" };
-  // Patterns that test below the discriminant (`{ kind: "slot", value:
-  // Some(v) }` + `{ kind: "slot", value: None }`) cover a variant
-  // together; judge them member by member, recursively (F19).
-  if (nestedObjects && coveredByExtractorTests(ctx, scrutinee, patterns, true)) {
-    return { kind: "complete" };
+  const tagged = (tag: string) =>
+    (members ?? []).filter((m) => tagCanBe(ctx.typeChecker, m, field, tag));
+  if (nestedObjects) {
+    if (coveredByExtractorTests(ctx, scrutinee, patterns, true)) return { kind: "complete" };
+    // Patterns that test below the discriminant (`{ kind: "slot", value:
+    // Some(v) }` + `{ kind: "slot", value: None }`) cover a tag together:
+    // judge them, without the tag's test, on the members that can have it.
+    missing = missing.filter((tag) => {
+      const own = patterns.flatMap((p) => withoutTagTest(p, field, tag) ?? []);
+      const variants = tagged(tag);
+      return !(
+        variants.length > 0 &&
+        variants.every((m) => coveredByExtractorTests(ctx, scrutinee, own, true, m))
+      );
+    });
+    if (missing.length === 0) return { kind: "complete" };
   }
   const notes = missing
     .filter((m) => optionalBound.has(m))
     .map((m) => {
       const names = [...optionalBound.get(m)!].map((n) => `"${n}"`).join(", ");
+      const optional = tagged(m).length > 1 ? "" : "optional ";
       return (
-        `the ${m} arm matches only when optional field${optionalBound.get(m)!.size > 1 ? "s" : ""} ` +
+        `the ${m} arm matches only when ${optional}field${optionalBound.get(m)!.size > 1 ? "s" : ""} ` +
         `${names} ${optionalBound.get(m)!.size > 1 ? "are" : "is"} present`
       );
     });
@@ -1615,10 +1649,12 @@ function coveredByExtractorTests(
   ctx: MacroContext,
   scrutinee: ts.Expression,
   patterns: readonly PatternInfo[],
-  objects: boolean
+  objects: boolean,
+  /** One member of the scrutinee's type, to judge that alone. */
+  member?: ts.Type
 ): boolean {
   try {
-    return patternsCoverType(ctx, getScrutineeType(ctx, scrutinee), patterns, objects);
+    return patternsCoverType(ctx, member ?? getScrutineeType(ctx, scrutinee), patterns, objects);
   } catch (e) {
     ctx.reportWarning(
       scrutinee,
@@ -2401,7 +2437,7 @@ function analyzeDiscriminantPattern(arms: CaseArm[]): DiscriminantMatch | undefi
  *
  * ```
  * const _s = scrutinee;
- * if (typeof _s === "object" && _s !== null) {   // only when _s may be non-object
+ * if (_s != null) {   // only when _s may be null; also tests typeof when it may be a primitive
  *   switch (_s.kind) {
  *     case "circle": {
  *       { if (<residual test>) { <bindings>; if (guard) return r1; } }   // arm 1
@@ -2431,8 +2467,15 @@ function generateDiscriminantSwitchIIFE(
   const scrutineeRef = () => f.createIdentifier(scrutineeName.text);
 
   const analysis = getScrutineeAnalysis(ctx, scrutinee);
+  const checker = ctx.typeChecker;
+  const type = getScrutineeType(ctx, scrutinee);
+  const objectUnlessNull =
+    type !== undefined &&
+    typesShowNull(checker) &&
+    isGuaranteedObjectType(checker, checker.getNonNullableType(type));
   const needsNullGuard = !(
-    analysis?.kind === "discriminated-union" && analysis.nullishMembers === undefined
+    (analysis?.kind === "discriminated-union" && analysis.nullishMembers === undefined) ||
+    (objectUnlessNull && isGuaranteedObject(ctx, scrutinee))
   );
   // The variant each tag selects, from the type the switch reads the value
   // at: its required fields need no `"field" in _s` test in that case.
@@ -2508,7 +2551,7 @@ function generateDiscriminantSwitchIIFE(
     members.every((m) => variantTagsReturn(ctx.typeChecker, m, dm.discriminantKey, returningTags));
 
   const switchStmt = f.createSwitchStatement(
-    f.createPropertyAccessExpression(scrutineeRef(), dm.discriminantKey),
+    readField(f, scrutineeRef(), dm.discriminantKey),
     f.createCaseBlock(caseClauses)
   );
 
@@ -2530,20 +2573,11 @@ function generateDiscriminantSwitchIIFE(
   ];
 
   if (needsNullGuard) {
-    const isObject = f.createBinaryExpression(
-      f.createBinaryExpression(
-        f.createTypeOfExpression(scrutineeRef()),
-        ts.SyntaxKind.EqualsEqualsEqualsToken,
-        f.createStringLiteral("object")
-      ),
-      ts.SyntaxKind.AmpersandAmpersandToken,
-      f.createBinaryExpression(
-        scrutineeRef(),
-        ts.SyntaxKind.ExclamationEqualsEqualsToken,
-        f.createNull()
-      )
-    );
-    stmts.push(f.createIfStatement(isObject, f.createBlock([switchStmt], true)));
+    const [notNull, isObject] = objectTests(f, scrutineeRef());
+    const test = objectUnlessNull
+      ? notNull
+      : f.createBinaryExpression(notNull, ts.SyntaxKind.AmpersandAmpersandToken, isObject);
+    stmts.push(f.createIfStatement(test, f.createBlock([switchStmt], true)));
   } else {
     stmts.push(switchStmt);
   }
@@ -3034,7 +3068,7 @@ function collectBindings(
       const restProp = pattern.properties.find((p) => p.isRest);
 
       for (const prop of nonRestProps) {
-        const propAccess = f.createPropertyAccessExpression(accessor, prop.key);
+        const propAccess = readField(f, accessor, prop.key);
 
         if (prop.pattern.kind === "variable") {
           stmts.push(
@@ -3154,6 +3188,58 @@ function collectBindings(
 }
 
 /**
+ * `v != null` and `(typeof v === "object" || typeof v === "function")`: can
+ * `v` have the fields of an object pattern? A function with them
+ * (`Object.assign(() => 1, { kind: "a" })`, a Redux action creator) has the
+ * type they test, so it matches, and coverage can trust the types.
+ */
+function objectTests(f: ts.NodeFactory, v: ts.Expression): [ts.Expression, ts.Expression] {
+  const typeIs = (t: string) =>
+    f.createBinaryExpression(
+      f.createTypeOfExpression(v),
+      ts.SyntaxKind.EqualsEqualsEqualsToken,
+      f.createStringLiteral(t)
+    );
+  return [
+    f.createBinaryExpression(v, ts.SyntaxKind.ExclamationEqualsToken, f.createNull()),
+    f.createParenthesizedExpression(
+      f.createBinaryExpression(typeIs("object"), ts.SyntaxKind.BarBarToken, typeIs("function"))
+    ),
+  ];
+}
+
+/** `v.key`, or `v["key"]` when the key is not an identifier. */
+function readField(f: ts.NodeFactory, v: ts.Expression, key: string): ts.Expression {
+  return isIdentifierName(key)
+    ? f.createPropertyAccessExpression(v, key)
+    : f.createElementAccessExpression(v, f.createStringLiteral(key));
+}
+
+/**
+ * `p`, an arm's object pattern, with the fields its tag guarantees marked as
+ * present, and the tag first: its test narrows the value for the others.
+ */
+function withTaggedFields(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  p: PatternInfo
+): PatternInfo {
+  const { members } = scrutineeReading(ctx, scrutinee);
+  if (p.kind !== "object" || !members) return p;
+  for (const tag of p.properties) {
+    const key = tag.isRest ? undefined : getPatternLiteralKey(tag.pattern);
+    if (key === undefined) continue;
+    const present = fieldsTheTagGuarantees(ctx.typeChecker, members, tag.key, key);
+    if (!present) continue;
+    const others = p.properties
+      .filter((prop) => prop !== tag)
+      .map((prop) => (!prop.isRest && present.has(prop.key) ? { ...prop, present: true } : prop));
+    return { ...p, properties: [tag, ...others] };
+  }
+  return p;
+}
+
+/**
  * Build the structural condition expression for a pattern.
  * Returns undefined for patterns that always match (wildcard, variable).
  */
@@ -3215,29 +3301,7 @@ export function buildCondition(
       const nonRestProps = pattern.properties.filter((p) => !p.isRest);
 
       if (!skipObjectGuard) {
-        // accessor != null && (typeof accessor === "object" || typeof accessor === "function")
-        // A function with the pattern's properties (`Object.assign(() => 1,
-        // { kind: "a" })`, a Redux action creator) has the type the
-        // pattern's fields test, so it matches, as in `match: switch` and the
-        // decision tree; coverage can then trust the types (review of #121).
-        const typeIs = (t: string) =>
-          f.createBinaryExpression(
-            f.createTypeOfExpression(accessor),
-            ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createStringLiteral(t)
-          );
-        parts.push(
-          f.createBinaryExpression(accessor, ts.SyntaxKind.ExclamationEqualsToken, f.createNull())
-        );
-        parts.push(
-          f.createParenthesizedExpression(
-            f.createBinaryExpression(
-              typeIs("object"),
-              ts.SyntaxKind.BarBarToken,
-              typeIs("function")
-            )
-          )
-        );
+        parts.push(...objectTests(f, accessor));
       }
 
       for (const prop of nonRestProps) {
@@ -3252,15 +3316,9 @@ export function buildCondition(
         }
 
         if (prop.pattern.kind === "literal") {
-          parts.push(
-            literalCheck(f, f.createPropertyAccessExpression(accessor, prop.key), prop.pattern.node)
-          );
+          parts.push(literalCheck(f, readField(f, accessor, prop.key), prop.pattern.node));
         } else if (prop.pattern.kind !== "wildcard" && prop.pattern.kind !== "variable") {
-          const nested = buildCondition(
-            f,
-            prop.pattern,
-            f.createPropertyAccessExpression(accessor, prop.key)
-          );
+          const nested = buildCondition(f, prop.pattern, readField(f, accessor, prop.key));
           if (nested) parts.push(nested);
         }
       }
@@ -3726,6 +3784,7 @@ function generateOrArmStatements(
   ctx: MacroContext,
   f: ts.NodeFactory,
   arm: CaseArm,
+  scrutinee: ts.Expression,
   scrutineeRef: ts.Expression,
   skipObjectGuard = false,
   scrutineeType?: ts.Type
@@ -3736,7 +3795,7 @@ function generateOrArmStatements(
   let hasUnconditional = false;
 
   for (const pat of allPatterns) {
-    const analyzed = analyzePattern(pat);
+    const analyzed = withTaggedFields(ctx, scrutinee, analyzePattern(pat));
     if (patternCoversAll(analyzed)) {
       hasUnconditional = true;
       break;
@@ -4230,12 +4289,20 @@ function generateIIFE(
     // OR patterns: build || chain of conditions
     if (arm.alternatives.length > 0) {
       statements.push(
-        ...generateOrArmStatements(ctx, f, arm, scrutineeRef, skipObjectGuard, scrutineeType)
+        ...generateOrArmStatements(
+          ctx,
+          f,
+          arm,
+          scrutinee,
+          scrutineeRef,
+          skipObjectGuard,
+          scrutineeType
+        )
       );
       continue;
     }
 
-    const pattern = analyzePattern(arm.pattern);
+    const pattern = withTaggedFields(ctx, scrutinee, analyzePattern(arm.pattern));
 
     // Regex patterns: special block with temp variable
     if (pattern.kind === "regex") {
@@ -4666,7 +4733,7 @@ function tryGenerateDecisionTree(
     pattern:
       arm.guard || arm.alternatives.length > 0 || arm.asPattern
         ? undefined
-        : analyzePattern(arm.pattern),
+        : withTaggedFields(ctx, scrutinee, analyzePattern(arm.pattern)),
     result: arm.result,
     arm,
   }));
@@ -4741,7 +4808,7 @@ function tryGenerateDecisionTree(
     }
     if (arm.alternatives.length > 0) {
       statements.push(
-        ...generateOrArmStatements(ctx, f, arm, ref(), skipObjectGuard, scrutineeType)
+        ...generateOrArmStatements(ctx, f, arm, scrutinee, ref(), skipObjectGuard, scrutineeType)
       );
     } else if (p.kind === "regex") {
       statements.push(...generateRegexArmStatements(ctx, f, p, arm, ref()));

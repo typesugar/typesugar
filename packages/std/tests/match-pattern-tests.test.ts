@@ -520,7 +520,7 @@ export const sharedTag = (e: Same) =>
       `"fall" (discriminant: "kind")`,
       `"below", "fall" (discriminant: "kind")`,
       `"b" (discriminant: "kind"); the "b" arm matches only when optional field "note" is present`,
-      expect.stringContaining(`"key" (discriminant: "type")`),
+      `"key" (discriminant: "type"); the "key" arm matches only when field "up" is present`,
     ]);
     const labelled = transformAndRun(`${RULE}
 export const f = (r: Rule): string => {
@@ -532,6 +532,80 @@ export const f = (r: Rule): string => {
 };
 `);
     expect(missingOf(labelled.errors)).toEqual([`"fall" (discriminant: "kind")`]);
+  });
+
+  it("names only the tags the arms leave out, when arms cover one together", () => {
+    const r = transformAndRun(`${RULE}
+type W = { k: "a" | "b"; on: boolean } | { k: "c" };
+export const all = (w: W) => match(w)
+  .case({ k: "a", on: true }).then(1).case({ k: "a", on: false }).then(2).case({ k: "b" }).then(3).case({ k: "c" }).then(4);
+export const noC = (w: W) => match(w)
+  .case({ k: "a", on: true }).then(1).case({ k: "a", on: false }).then(2).case({ k: "b" }).then(3);
+type Same = { type: "key"; up: number } | { type: "key"; down: number } | { type: "click" };
+export const noClick = (e: Same) =>
+  match(e).case({ type: "key", up }).then(up).case({ type: "key", down }).then(down);
+`);
+    expect(missingOf(r.errors)).toEqual([
+      `"c" (discriminant: "k")`,
+      `"click" (discriminant: "type")`,
+    ]);
+    const all = r.exports.all as Fn;
+    expect([true, false].map((on) => all({ k: "a", on }))).toEqual([1, 2]);
+    expect([all({ k: "b", on: true }), all({ k: "c" })]).toEqual([3, 4]);
+  });
+
+  it("takes the arm of a value that is a function, or whose field was never set", () => {
+    const m = run(`${RULE}
+type F = ((() => void) & { kind: "a" | "b" }) | { kind: "c" };
+export const fn = (v: F) => match(v).case({ kind: "a" }).then("a").case({ kind: "b" }).then("b").case({ kind: "c" }).then("c");
+export const fnElse = (v: F | null) => match(v).case({ kind: "a" }).then("a").case({ kind: "b" }).then("b").else("else");
+type U = { kind: "a" | "b"; note: string | undefined } | { kind: "c" } | null;
+export const unset = (v: U) => match(v)
+  .case({ note, kind: "a" }).then("a" + note).case({ kind: "b", note }).then("b" + note)
+  .case({ kind: "c" }).then("c").case(null).then("n");
+type P = { kind: "a"; note: string | undefined } | { kind: "b"; note: string } | { kind: "c" } | { kind: "d" };
+export const last = (v: P) => match(v)
+  .case({ kind: "a", note }).then("a" + note).case({ kind: "b", note }).then("b" + note)
+  .case({ kind: "c" }).or({ kind: "d" }).then("cd");
+type H = { "x-k": "a"; "v-1": number } | { "x-k": "b" };
+export const quoted = (h: H) => match(h).case({ "x-k": "a", "v-1": v }).then(v).case({ "x-k": "b" }).then(0);
+`);
+    const fn = (kind: string) => Object.assign(() => {}, { kind });
+    expect(["a", "b"].map((k) => m.fn(fn(k)))).toEqual(["a", "b"]);
+    expect([m.fnElse(fn("a")), m.fnElse({ kind: "c" }), m.fnElse(null)]).toEqual([
+      "a",
+      "else",
+      "else",
+    ]);
+    expect([m.unset({ kind: "a" }), m.unset({ kind: "b", note: "x" })]).toEqual([
+      "aundefined",
+      "bx",
+    ]);
+    expect([m.unset({ kind: "c" }), m.unset(null)]).toEqual(["c", "n"]);
+    expect([m.last({ kind: "a" }), m.last({ kind: "d" })]).toEqual(["aundefined", "cd"]);
+    expect([m.quoted({ "x-k": "a", "v-1": 7 }), m.quoted({ "x-k": "b" })]).toEqual([7, 0]);
+  });
+
+  it("asks for a fallback where a value may be anything", () => {
+    const r = transformAndRun(`${RULE}
+export const voidMember = (r: Rule | void) => match(r)
+  .case({ kind: "above" }).or({ kind: "below" }).or({ kind: "rise" }).or({ kind: "fall" }).then(1)
+  .case(undefined).then(0);
+export const generic = <T extends object>(r: (T & { kind: "a" | "b" }) | { kind: "c" }) =>
+  match(r).case({ kind: "a" }).then(1).case({ kind: "b" }).then(2).case({ kind: "c" }).then(3);
+export const text = (r: (string & { length: 1 | 2 }) | { length: 3; z: 1 }) =>
+  match(r).case({ length: 1 }).then(1).case({ length: 2 }).then(2).case({ length: 3 }).then(3);
+export const nullTag = (r: Rule | null) => match(r)
+  .case({ kind: "above" }).or({ kind: "below" }).or({ kind: "rise" }).or({ kind: "fall" }).then(1)
+  .case({ kind: null }).then(0);
+`);
+    const notEnumerable = "the scrutinee type is not enumerable";
+    expect(missingOf(r.errors)).toEqual([
+      notEnumerable,
+      notEnumerable,
+      notEnumerable,
+      `null (discriminant: "kind")`,
+    ]);
   });
 });
 
