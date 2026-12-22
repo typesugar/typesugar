@@ -55,8 +55,15 @@
 import type { TypedQuery, TypedUpdate } from "./typed-fragment.js";
 import { Read, SqlRow } from "./meta.js";
 import { Queryable } from "./queryable.js";
-import { Query, Update, type SqlParam } from "./types.js";
-import { type DialectLike, assertSafeIdentifier, renderFragment } from "./dialect.js";
+import {
+  type Identifier,
+  Query,
+  Update,
+  type SqlParam,
+  identifierFragment,
+  withReturning,
+} from "./types.js";
+import { type DialectLike, type FragmentLike, renderFragment } from "./dialect.js";
 
 /**
  * A query accepted by `ConnectionIO.query`/`queryMany`: a typed query
@@ -136,7 +143,7 @@ export type ConnectionOp<A> =
   | {
       readonly _tag: "ExecuteWithKeys";
       readonly update: AnyUpdate;
-      readonly columns: string[];
+      readonly columns: readonly Identifier[];
     }
   | { readonly _tag: "Raw"; readonly sql: string; readonly params: unknown[] }
   | { readonly _tag: "Delay"; readonly thunk: () => A }
@@ -363,13 +370,14 @@ export class ConnectionIO<A> {
   }
 
   /**
-   * Execute an update returning generated keys.
+   * Execute an update returning generated keys. A column is a plain identifier
+   * or a `Fragment.ident(...)`.
    */
   static executeWithKeys<K extends string>(
     update: AnyUpdate,
-    columns: K[]
+    columns: readonly (K | FragmentLike)[]
   ): ConnectionIO<Record<K, unknown>[]> {
-    for (const c of columns) assertSafeIdentifier(c, "RETURNING column");
+    for (const c of columns) identifierFragment(c, "RETURNING column");
     return new ConnectionIO({
       _tag: "ExecuteWithKeys",
       update,
@@ -592,13 +600,11 @@ export class Transactor {
       }
 
       case "ExecuteWithKeys": {
-        const { sql, params } = renderStatement(op.update, this.dialect);
-        // Append RETURNING clause if not present (case-insensitive check).
-        const returningClause = op.columns
-          .map((c) => assertSafeIdentifier(c, "RETURNING column"))
-          .join(", ");
-        const fullSql = /\bRETURNING\b/i.test(sql) ? sql : `${sql} RETURNING ${returningClause}`;
-        return await conn.query(fullSql, params);
+        const { text, params } = renderFragment(
+          withReturning(op.update.fragment, op.columns),
+          this.dialect
+        );
+        return await conn.query(text, params);
       }
 
       case "Raw":

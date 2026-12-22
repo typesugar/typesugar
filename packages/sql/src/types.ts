@@ -29,8 +29,10 @@
 
 import {
   type DialectLike,
+  type FragmentLike,
   FRAGMENT_BRAND,
   assertSafeIdentifier,
+  isFragmentLike,
   quoteIdent,
   renderFragment,
 } from "./dialect.js";
@@ -195,17 +197,13 @@ export class Fragment {
    *
    * Expands an array into a comma-separated parameter list.
    */
-  static inList(column: string, values: SqlParam[]): Fragment {
+  static inList(column: Identifier, values: SqlParam[]): Fragment {
+    const name = identifierFragment(column, "column name");
     if (values.length === 0) {
       return Fragment.raw("FALSE"); // empty IN is always false
     }
-    const segments = [assertSafeIdentifier(column, "column name") + " IN ("];
-    const params: SqlParam[] = [];
-    for (let i = 0; i < values.length; i++) {
-      segments.push(i < values.length - 1 ? ", " : ")");
-      params.push(values[i]);
-    }
-    return new Fragment(segments, params);
+    const list = Fragment.commas(values.map((v) => Fragment.param(v)));
+    return name.append(Fragment.raw("IN")).append(list.parens());
   }
 
   /**
@@ -276,6 +274,36 @@ export class Fragment {
     const { text, params } = this.query;
     return `Fragment(${text}, [${params.map((p) => JSON.stringify(p)).join(", ")}])`;
   }
+}
+
+// ============================================================================
+// Names
+// ============================================================================
+
+/**
+ * A column or table name. A string must be a plain identifier and is used
+ * unquoted; pass `Fragment.ident("Order Items")` for a name that needs quoting.
+ */
+export type Identifier = string | FragmentLike;
+
+/** The SQL for a name, or a TypeError/Error if it is neither a plain identifier nor a fragment. */
+export function identifierFragment(name: Identifier, what: string): Fragment {
+  return isFragmentLike(name)
+    ? new Fragment([...name.segments], [...(name.params as SqlParam[])])
+    : Fragment.raw(assertSafeIdentifier(name as string, what));
+}
+
+/** `statement` with `RETURNING <columns>` appended, unless it already has a RETURNING clause. */
+export function withReturning(
+  statement: FragmentLike,
+  columns: readonly Identifier[]
+): FragmentLike {
+  const names = columns.map((c) => identifierFragment(c, "RETURNING column"));
+  // On the rendered SQL, so that a RETURNING inside a nested fragment counts.
+  if (/\bRETURNING\b/i.test(renderFragment(statement).text)) return statement;
+  return new Fragment([...statement.segments], [...(statement.params as SqlParam[])]).append(
+    Fragment.raw("RETURNING").append(Fragment.commas(names))
+  );
 }
 
 // ============================================================================

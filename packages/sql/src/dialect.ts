@@ -23,8 +23,8 @@
  *   `executeWithKeys` columns) do NOT quote (quoting would change Postgres
  *   case-folding of existing unquoted names). They VALIDATE instead, via
  *   {@link assertSafeIdentifier}: a plain identifier (optionally dotted) passes
- *   through unchanged; anything else throws. Use `Fragment.ident()` when you
- *   really need an unusual name.
+ *   through unchanged; anything else throws, a quoted name included. For an
+ *   unusual name they take a `Fragment.ident()` in place of the string.
  *
  * @module
  */
@@ -95,15 +95,19 @@ export function quoteIdent(name: string, dialect?: DialectLike): string {
 }
 
 const SAFE_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$/;
-const SAFE_QUOTED_IDENT = /^("(?:[^"]|"")+"|`(?:[^`]|``)+`)(\.("(?:[^"]|"")+"|`(?:[^`]|``)+`))*$/;
 
-/** True if `name` is a plain identifier (letters/digits/_/$, optionally dotted) or an already-quoted one. */
+/**
+ * True if `name` is a plain identifier (letters/digits/_/$, optionally dotted).
+ * A quoted name is not: whether `"a\""` is one name or a string that ends early
+ * depends on the server (MySQL reads `\"` as an escape), so no check made here
+ * would hold for every dialect.
+ */
 export function isSafeIdentifier(name: string): boolean {
-  return typeof name === "string" && (SAFE_IDENT.test(name) || SAFE_QUOTED_IDENT.test(name));
+  return typeof name === "string" && SAFE_IDENT.test(name);
 }
 
 /**
- * Throw unless `name` is a plain or already-quoted identifier. Used by every
+ * Throw unless `name` is a plain identifier. Used by every
  * API that splices a caller-supplied column/table name into SQL text, so a
  * request-controlled key like `"name = 'x' --"` can't inject SQL.
  */
@@ -111,7 +115,7 @@ export function assertSafeIdentifier(name: string, what = "identifier"): string 
   if (!isSafeIdentifier(name)) {
     throw new Error(
       `Unsafe SQL ${what}: ${JSON.stringify(name)}. Identifiers are not parameterised; ` +
-        `use a plain name (letters, digits, _, optionally dotted) or quote it with Fragment.ident().`
+        `use a plain name (letters, digits, _, optionally dotted) or pass Fragment.ident(name), which quotes it.`
     );
   }
   return name;

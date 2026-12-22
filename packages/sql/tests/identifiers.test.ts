@@ -1,0 +1,96 @@
+/**
+ * What can reach SQL text without being bound: names, and fragments. Names must
+ * be plain or quoted for the dialect that renders them; a fragment must be a
+ * real one, not an object of the same shape.
+ */
+import { describe, it, expect } from "vitest";
+import {
+  Fragment,
+  TypedFragment,
+  ConnectionIO,
+  Transactor,
+  Query,
+  Write,
+  andTyped,
+  commasTyped,
+  inListTyped,
+  intercalateTyped,
+  isSafeIdentifier,
+  orTyped,
+  renderFragment,
+  select,
+  setTyped,
+  sql,
+  sql$,
+  whereAndTyped,
+  type DbConnection,
+} from "../src/index.js";
+
+type Name = string | Fragment;
+const update = () => sql`INSERT INTO t DEFAULT VALUES`.toUpdate();
+const typedUpdate = () => sql$`INSERT INTO t DEFAULT VALUES`.toUpdate();
+
+/** The SQL a program sends for a dialect. */
+async function sent(program: ConnectionIO<unknown>, dialect: "postgres" | "mysql" | "sqlite") {
+  const log: string[] = [];
+  const record = async (text: string) => void log.push(text);
+  const conn: DbConnection = {
+    query: async (text) => (await record(text), []),
+    execute: async (text) => (await record(text), 0),
+    begin: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+  };
+  await Transactor.fromConnection(conn, { dialect }).run(program);
+  return log;
+}
+const program = (f: Fragment | TypedFragment<unknown[], unknown>) =>
+  ConnectionIO.query(f.toQuery() as Query<unknown>);
+
+/** Every API that takes a name, as the program that uses it. */
+const nameApis: [string, (name: Name) => ConnectionIO<unknown>][] = [
+  ["Fragment.inList", (n) => program(Fragment.inList(n, [1]))],
+  ["inListTyped", (n) => program(inListTyped(n, [1]))],
+  ["select", (n) => program(select<Record<string, unknown>>(n).from("t").toFragment())],
+  ["from", (n) => program(select<{ id: number }>("id").from(n).toFragment())],
+  [
+    "join",
+    (n) => program(select<{ id: number }>("id").from("t").join(n, sql`TRUE`).toFragment()),
+  ],
+  [
+    "leftJoin",
+    (n) => program(select<{ id: number }>("id").from("t").leftJoin(n, sql`TRUE`).toFragment()),
+  ],
+  ["orderBy", (n) => program(select<{ id: number }>("id").from("t").orderBy(n).toFragment())],
+  ["executeWithKeys", (n) => ConnectionIO.executeWithKeys(update(), [n])],
+  ["executeWithKeys (typed)", (n) => ConnectionIO.executeWithKeys(typedUpdate(), [n])],
+  ["withGeneratedKeys", (n) => ConnectionIO.queryMany(typedUpdate().withGeneratedKeys(n))],
+];
+
+/** APIs whose names are object keys or Write columns, so always strings. */
+const stringNameApis: [string, (name: string) => unknown][] = [
+  ["Fragment.set", (n) => Fragment.set({ [n]: 1 })],
+  ["setTyped", (n) => setTyped(Write.make<{ a: number }>([n], [(v) => v.a], ["a"]), { a: 1 })],
+];
+
+describe("already-quoted names", () => {
+  // MySQL reads "..." as a string in which \ escapes the quote, so this closes
+  // earlier than a check for doubled quotes thinks.
+  const names = [String.raw`"x\"" OR 1=1 -- "`, '"x"', "`x`", '"a"."b"'];
+
+  it.each([...nameApis, ...stringNameApis])("%s rejects them", (_api, use) => {
+    for (const name of names) expect(() => use(name)).toThrow(/Unsafe SQL .*Fragment\.ident/);
+  });
+
+  it("isSafeIdentifier rejects them", () => {
+    expect(names.map(isSafeIdentifier)).toEqual([false, false, false, false]);
+    expect(["a", "a.b", "_x$1"].map(isSafeIdentifier)).toEqual([true, true, true]);
+  });
+});
+
+describe("Fragment.ident", () => {
+  it.each(nameApis)("%s accepts one", async (_api, use) => {
+    const [text] = await sent(use(Fragment.ident("Order Items")), "postgres");
+    expect(text).toContain('"Order Items"');
+  });
+});

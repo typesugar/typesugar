@@ -36,11 +36,20 @@
  * @module
  */
 
-import { Fragment, SqlParam, type QueryCardinality, type RowDecoder } from "./types.js";
+import {
+  Fragment,
+  type Identifier,
+  type QueryCardinality,
+  type RowDecoder,
+  type SqlParam,
+  identifierFragment,
+  withReturning,
+} from "./types.js";
 import { ConnectionIO } from "./connection-io.js";
 import {
   type DialectLike,
   FRAGMENT_BRAND,
+  type FragmentLike,
   assertSafeIdentifier,
   renderFragment,
 } from "./dialect.js";
@@ -305,20 +314,17 @@ export class TypedUpdate<P extends readonly unknown[]> {
   /**
    * A query that runs this statement with `RETURNING <columns>` appended
    * (unless it already has a RETURNING clause), so the generated keys come
-   * back as rows. Columns are validated as identifiers.
+   * back as rows. A column is a plain identifier or a `Fragment.ident(...)`.
    */
-  withGeneratedKeys<K extends string>(...columns: K[]): TypedQuery<P, Record<K, unknown>> {
+  withGeneratedKeys<K extends string>(
+    ...columns: (K | FragmentLike)[]
+  ): TypedQuery<P, Record<K, unknown>> {
     if (columns.length === 0) {
       throw new TypeError("withGeneratedKeys: name at least one column");
     }
-    const cols = columns.map((c) => assertSafeIdentifier(c, "RETURNING column")).join(", ");
-    // Same check ConnectionIO.executeWithKeys makes, on the rendered SQL (so a
-    // RETURNING inside a nested fragment counts).
-    const hasReturning = /\bRETURNING\b/i.test(renderFragment(this.fragment).text);
-    const base = this.fragment.toFragment();
-    const frag = hasReturning ? base : base.append(Fragment.raw(`RETURNING ${cols}`));
+    const frag = withReturning(this.fragment, columns);
     return new TypedQuery(
-      new TypedFragment<P, Record<K, unknown>>([...frag.segments], [...frag.params])
+      new TypedFragment<P, Record<K, unknown>>(frag.segments, frag.params as SqlParam[])
     );
   }
 }
@@ -425,19 +431,16 @@ export function commasTyped<Fs extends readonly TypedFragment<readonly unknown[]
  * // SQL: "id IN (?, ?, ?)"
  * ```
  */
-export function inListTyped<T>(column: string, values: readonly T[]): TypedFragment<T[], Unit> {
-  assertSafeIdentifier(column, "column name");
+export function inListTyped<T>(column: Identifier, values: readonly T[]): TypedFragment<T[], Unit> {
+  const name = identifierFragment(column, "column name");
   if (values.length === 0) {
     // Empty IN is always false
     return new TypedFragment(["1 = 0"], []);
   }
 
-  // Real segments, one per param (segments.length === params.length + 1).
-  const segments = [`${column} IN (`];
-  for (let i = 0; i < values.length; i++) {
-    segments.push(i < values.length - 1 ? ", " : ")");
-  }
-  return new TypedFragment(segments, values as unknown as readonly SqlParam[]);
+  const list = new Fragment(tupleSegments(values.length), values as unknown as SqlParam[]);
+  const frag = name.append(Fragment.raw("IN")).append(list);
+  return new TypedFragment(frag.segments, frag.params);
 }
 
 /** `(p1, p2, …)` placeholder-list segments for `n` params. */
