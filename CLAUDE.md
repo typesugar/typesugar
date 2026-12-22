@@ -195,8 +195,8 @@ Lookups keyed by a bare name that remain, each for a stated reason:
 - `modulesExporting(name)` (`@typesugar/core` `import-fixes.ts`): which typesugar
   package to suggest for a name the file uses and nothing declares (TS2304, TS9060).
   There is no declaration to resolve. It only words a suggested import, which
-  `typesugar fix` applies unasked only when the file already uses typesugar and the
-  project gives the name no other meaning.
+  `typesugar fix` applies unasked only when the export index has the name, the file
+  already uses typesugar, and no other module the project uses exports the name.
 
 ## Calling the type checker on macro-generated nodes
 

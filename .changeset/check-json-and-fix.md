@@ -13,6 +13,10 @@ the rest of the program as it is, checks again and takes back any that add an er
 `typesugar explain TS9001` prints an error's explanation offline, and the
 editor offers the same fixes.
 
+`check` and `build` warn when a `tsconfig.json` lists only `references`, because nothing is
+checked; the exit code stays 0. An unknown `--check` value is an error; it was ignored. A
+file's TS9224 warnings come before its errors.
+
 TS9106 on a JSDoc `@derive` is reported at the type instead of the top of the file, and names
 the instance to import when a package has one (`eqDate` for a `Date` field). A JSDoc
 `@derive` of a name that isn't imported is now a TS9060 warning instead of TS9999.
