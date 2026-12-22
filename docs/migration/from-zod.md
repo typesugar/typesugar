@@ -102,12 +102,12 @@ if (isUser(data)) {
 }
 ```
 
-`validator<T>()` from `@typesugar/reflect` is a different shape: it returns a result
+`validator<T>()` from `typesugar` is a different shape: it returns a result
 object, `{ success: true, value } | { success: false, errors }`, so don't use it
 directly in an `if` (the object is always truthy, so invalid data would pass):
 
 ```typescript
-import { validator } from "@typesugar/reflect";
+import { validator } from "typesugar";
 
 const r = validator<User>()(data);
 if (r.success) {
@@ -158,7 +158,7 @@ const isUser = is<User>(); // derived from type
 const keys = UserSchema.keyof();
 
 // typesugar
-import { fieldNames } from "@typesugar/reflect";
+import { fieldNames } from "typesugar";
 const keys = fieldNames<User>(); // ["name", "age"]
 ```
 
@@ -214,7 +214,7 @@ isResult({ status: "nope" }); // false
 const user = UserSchema.parse(JSON.parse(jsonString));
 
 // typesugar
-import { derive, Json } from "@typesugar/derive";
+import { derive, Json } from "typesugar";
 import "@typesugar/std/syntax/json"; // activates User.fromJson / user.toJson()
 
 @derive(Json)
