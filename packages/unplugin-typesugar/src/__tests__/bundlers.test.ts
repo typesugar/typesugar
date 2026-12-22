@@ -148,6 +148,17 @@ describe("esbuild", () => {
     }
   });
 
+  it("a file that meets a broken config names the config files to watch", () => {
+    const { dir, file } = project({ "src/index.ts": NAMES, "tsconfig.json": "{" });
+    const hooks = unpluginFactory({ tsconfig: path.join(dir, "tsconfig.json") }, {
+      framework: "esbuild",
+    } as never) as Record<string, any>;
+    const ctx = { addWatchFile: vi.fn(), error: vi.fn() };
+    expect(hooks.transform.call(ctx, NAMES, file("src/index.ts"))).toBeNull();
+    expect(ctx.addWatchFile).toHaveBeenCalledWith(file("tsconfig.json"));
+    expect(ctx.error).toHaveBeenCalledWith(expect.stringContaining("failed to initialise"));
+  });
+
   it("reports each macro error with its position", async () => {
     const { dir } = project({ "src/index.ts": TWO_ERRORS });
     const { ctx } = await context(dir);
@@ -216,7 +227,7 @@ describe("Rollup", () => {
     };
     const { dir } = project({
       "tsconfig.json": JSON.stringify({ ...TSCONFIG, compilerOptions }),
-      "src/index.ts": `export { version } from "./user.ts";\n`,
+      "src/index.ts": NAMES,
       "src/user.ts": user("id: number"),
     });
     const seen: string[] = [];
@@ -228,8 +239,11 @@ describe("Rollup", () => {
       },
     });
     for (const edit of [(c: string) => c, (c: string) => `${c}\n// edited`]) {
-      const { output } = await (await bundle(dir, {}, [later(edit)])).generate({ format: "es" });
-      expect(await run(output[0].code)).toMatchObject({ version: 1 });
+      const built = await bundle(dir, {}, [later(edit)]);
+      const { output } = await built.generate({ format: "es", sourcemap: true });
+      expect(await run(output[0].code)).toMatchObject({ names: ["id"], version: 1 });
+      const source = output[0].map.sources.findIndex((s: string) => s.endsWith("index.ts"));
+      expect(output[0].map.sourcesContent[source]).toBe(NAMES);
     }
     expect(seen.filter((code) => code === user("id: number"))).toHaveLength(2);
   });

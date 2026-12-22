@@ -8,6 +8,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
+import remapping, { type SourceMapInput } from "@ampproject/remapping";
 import { createUnplugin, type UnpluginFactory, type UnpluginOptions } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
 import {
@@ -185,7 +186,7 @@ function toJavaScript(code: string, file: string, options: ts.CompilerOptions) {
   });
   return {
     code: result.outputText.replace(/\n\/\/# sourceMappingURL=.*$/, ""),
-    map: result.sourceMapText ?? null,
+    map: result.sourceMapText!,
   };
 }
 
@@ -312,6 +313,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   const verbose = options?.verbose ?? false;
   const framework: string = meta?.framework ?? "unknown";
   const emitJs = needsEmitJs(framework);
+  const isWebpack = framework === "webpack" || framework === "rspack";
   /** Project root: Vite's `config.root` when known, else process.cwd(). */
   let root = process.cwd();
   /** include/exclude predicate, rebuilt if the root changes. */
@@ -484,7 +486,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
             },
           },
         };
-        return { ...inputOptions, plugins: [inputOptions.plugins, removeTypes] };
+        return { ...inputOptions, plugins: [inputOptions.plugins, removeTypes].flat() };
       },
     },
 
@@ -529,8 +531,8 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         );
         const error = setupError instanceof Error ? setupError : new Error(String(setupError));
         const native = this?.getNativeBuildContext?.();
-        const isWebpack = native?.framework === "webpack" || native?.framework === "rspack";
-        if (isWebpack && native.compiler.watchMode) {
+        const inWebpack = native?.framework === "webpack" || native?.framework === "rspack";
+        if (inWebpack && native.compiler.watchMode) {
           // A throw here ends webpack's watch. An error in the compilation
           // fails this build, and the next edit starts another.
           for (const configFile of configTexts.keys()) this.addWatchFile(configFile);
@@ -557,7 +559,14 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       const view = ensurePipeline() && viewFor(file, code);
       if (!view) {
         const msg = `[typesugar] failed to initialise: ${setupError instanceof Error ? setupError.message : String(setupError)}`;
-        this?.error?.(msg);
+        if (framework === "esbuild") {
+          // esbuild watches the files a transform names, and not those of one
+          // that throws.
+          for (const configFile of configTexts.keys()) this.addWatchFile(configFile);
+          this.error(msg);
+          return null;
+        }
+        if (!isWebpack) this?.error?.(msg);
         throw new Error(msg);
       }
 
@@ -582,7 +591,6 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         d.message.startsWith("[typesugar]") ? d.message : `[typesugar] ${d.message}`;
       const located = (d: { start: number; message: string }) =>
         `${file}:${at(d).line}:${at(d).column + 1}: ${text(d)}`;
-      const isWebpack = framework === "webpack" || framework === "rspack";
 
       for (const d of result.diagnostics) {
         if (d.severity === "error") continue;
@@ -620,6 +628,12 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         console.log(`[typesugar] Transformed ${file} (${result.code.length} chars)`);
       }
 
+      const compilerOptions = view.pipeline.getCompilerOptions();
+      if (emitJs && compilerOptions.rewriteRelativeImportExtensions) {
+        const js = toJavaScript(result.code, file, compilerOptions);
+        const maps = result.sourceMap ? [js.map, result.sourceMap] : [js.map];
+        return { code: js.code, map: remapping(maps as SourceMapInput[], () => null).toString() };
+      }
       return {
         code: result.js ?? result.code,
         map: result.jsSourceMap ?? result.sourceMap,
