@@ -25,7 +25,7 @@ TypeScript and maps positions back to your source.
   of yours around it (an `@impl` instance's missing member, at the instance)
 - **Completions, hover, go-to-definition, references, rename, signature help** through macro
   expansions
-- **Quick fixes** that typesugar diagnostics suggest
+- TypeScript's **quick fixes** in files with macros
 - **Inlay hints** after expression-macro calls showing the expansion
   (`fieldNames<User>()  = ["id", "name"]`). VS Code only asks for inlay hints when at least one
   `typescript.inlayHints.*` setting is on.
@@ -40,8 +40,23 @@ TypeScript and maps positions back to your source.
 Both are in the command palette and the editor context menu for TypeScript files. They ask the
 plugin through custom tsserver requests, so they show the current buffer, saved or not.
 
-TextMate grammars highlight `let:`/`yield:` blocks, the `<<` bind operator, `comptime`, and unit
-literals such as `42_km`.
+TextMate grammars highlight `let:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
+calls such as `comptime(...)`, macro JSDoc tags such as `@impl`, and unit literals such as
+`` units`42 km` ``.
+
+To try it, open this file in a project with typesugar installed and run Expand Macro on
+`fieldNames`:
+
+```typescript
+import { fieldNames } from "@typesugar/macros";
+
+interface User {
+  id: number;
+  name: string;
+}
+
+export const columns = fieldNames<User>(); // ["id", "name"]
+```
 
 ## Installation
 
@@ -65,7 +80,11 @@ other editors), the project's installed copy is used and the bundled one stands 
 | `typesugar.comptimeInEditor` | Evaluate `comptime(...)` in the editor. Trusted workspaces only: comptime code runs with the editor's privileges | `false` |
 
 The setting reaches the plugin through the TypeScript extension's `configurePlugin` API. A
-repository can't switch it on from its own `tsconfig.json`.
+repository can't switch it on from its own `tsconfig.json`, but its `.vscode/settings.json` can in a
+folder you trust.
+
+VS Code's `js/ts.experimental.useTsgo` setting must stay off: it replaces the TypeScript server
+with TypeScript's native one, which loads no plugins, so typesugar stops working.
 
 ## Workspace Trust
 
@@ -81,7 +100,7 @@ VS Code's own TypeScript support does in Restricted Mode, and for other editors.
 pnpm install
 pnpm run build          # tsup → dist/extension.js
 pnpm run build:watch
-pnpm run package        # VSIX with the bundled ts-plugin + transformer
+pnpm run package        # VSIX; build @typesugar/transformer and @typesugar/ts-plugin first
 ```
 
 ### Unit tests (vitest, mocked VS Code API)
@@ -91,8 +110,10 @@ pnpm --filter typesugar-vscode test:unit
 ```
 
 Test files: `test/extension-activation.test.ts` (commands, tsserver requests, plugin
-configuration), `test/vsix-smoke.test.ts` (package contents). The plugin side of the custom
-requests is tested in `packages/transformer/tests/language-service-editor.test.ts`.
+configuration, messages), `test/manifest.test.ts` (what `package.json` contributes),
+`test/grammar.test.ts` (highlighting) and `test/vsix.test.ts` (the packaged extension in a
+TypeScript server; needs the same builds as `package`). The plugin side of the custom requests is
+tested in `packages/transformer/tests/language-service-editor.test.ts`.
 
 ### Integration tests (@vscode/test-cli)
 
