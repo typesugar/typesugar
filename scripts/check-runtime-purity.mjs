@@ -28,6 +28,7 @@ const PKGS_DIR = join(ROOT, "packages");
 const ALLOWLIST = new Set([
   "core", // MacroContext, registry, hygiene — the macro authoring API
   "macros", // the central macro provider
+  "schema-provider", // imported only by provider packages' ./macros entries (PEP-067)
   "transformer", // the transformer itself
   "transformer-core", // shared transformer helpers
   "lsp-common",
