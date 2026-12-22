@@ -29,7 +29,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
-import type { RawSourceMap } from "@typesugar/core";
+import type { ExpandedCheckFile } from "@typesugar/transformer-core";
 import {
   expandedCheckRegions,
   inBlindSpot,
@@ -133,8 +133,7 @@ function serializeB(
   raw: readonly ts.Diagnostic[],
   params: {
     program: ts.Program;
-    expanded: ReadonlyMap<string, string>;
-    maps: ReadonlyMap<string, () => RawSourceMap | null>;
+    expanded: ReadonlyMap<string, ExpandedCheckFile>;
     projectDir: string;
     toWritten: (d: ts.Diagnostic) => ts.Diagnostic | undefined;
     regions: ReadonlyMap<string, ReadonlyArray<[number, number]>>;
@@ -166,8 +165,7 @@ export function collectDiagnosticSets(params: {
   options: ts.CompilerOptions;
   host: ts.CompilerHost;
   program: ts.Program;
-  expanded: ReadonlyMap<string, string>;
-  maps: ReadonlyMap<string, () => RawSourceMap | null>;
+  expanded: ReadonlyMap<string, ExpandedCheckFile>;
   aRaw: readonly ts.Diagnostic[];
   aAfterRules: readonly ts.Diagnostic[];
   aSuppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>;

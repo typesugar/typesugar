@@ -5,7 +5,9 @@
  * The expanded program (B) is checked against the types as declared, where
  * `b.value` is valid, so TypeScript doesn't report one that wasn't erased. At
  * run time the value has no such member: the read gives `undefined` or the
- * call throws. Each is reported here as TS9227.
+ * call throws. Each is reported here as TS9227. The reads that were erased are
+ * in B's text as well, as written; the expansion says which those are
+ * (`erasedReads`).
  *
  * Found by declaration identity: the receiver's type is resolved through B's
  * checker to its declaration, and that declaration to the one of the program
@@ -16,7 +18,9 @@
 import * as ts from "typescript";
 import {
   TS9227,
+  type ErasedReads,
   type TypeRewriteEntry,
+  findErasedReads,
   forEachTypeWithin,
   getTypeRewriteDeclarations,
   underlyingTypeOf,
@@ -38,13 +42,15 @@ interface ErasedType {
 /**
  * The diagnostics for `B`'s files that `inScope` accepts. `reported` are the
  * errors B already has: a member read the checker rejects isn't reported
- * twice.
+ * twice. `erasedReads` gives, for one of B's files, the member reads in its
+ * text that the JavaScript doesn't have.
  */
 export function survivingMemberDiagnostics(
   A: ts.Program,
   B: ts.Program,
   inScope: (fileName: string) => boolean,
-  reported: readonly ts.Diagnostic[]
+  reported: readonly ts.Diagnostic[],
+  erasedReads?: (fileName: string) => ErasedReads | undefined
 ): ts.Diagnostic[] {
   ensureTypeRewriteProviders();
   const erased = erasedTypesOf(A);
@@ -63,9 +69,18 @@ export function survivingMemberDiagnostics(
       (d) => d.file === sf && d.start !== undefined && d.category === ts.DiagnosticCategory.Error
     );
 
+    const reads = erasedReads?.(sf.fileName);
+    const { nodes: gone, unknown } = findErasedReads(sf, reads ?? {});
+    if (unknown.size > 0) {
+      // Say what was skipped (CLAUDE.md).
+      console.error(
+        `🧊 Warning: ${[...unknown].map((n) => `'${n}'`).join(", ")} in ${sf.fileName} was not checked for a missed erasure — the expanded text doesn't match the expansion`
+      );
+    }
+
     /** Report `name`, read at `at` from a value of `type`, if it was erased from it. */
     const check = (at: ts.Node, name: string, type: () => ts.Type): void => {
-      if (!erased.names.has(name)) return;
+      if (!erased.names.has(name) || gone.has(at) || unknown.has(name)) return;
       let found: ErasedType | undefined;
       try {
         forEachTypeWithin(checker, type(), (t) => {

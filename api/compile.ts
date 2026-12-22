@@ -242,6 +242,9 @@ interface CacheEntry {
   code: string;
   diagnostics: TransformDiagnostic[];
   changed: boolean;
+  sourceMap?: unknown; // RawSourceMap — sent to client for position mapping
+  /** What to type-check instead of `code`, when it differs (`CheckedText`). */
+  checked?: { code: string; sourceMap: unknown };
 }
 
 class LRUCache {
@@ -456,12 +459,8 @@ function typecheckOutput(
 // Compile: transform + optional strictOutput typecheck
 // ---------------------------------------------------------------------------
 
-interface CompileResult {
-  code: string;
-  diagnostics: TransformDiagnostic[];
-  changed: boolean;
+interface CompileResult extends CacheEntry {
   cached: boolean;
-  sourceMap?: unknown; // RawSourceMap — sent to client for position mapping
 }
 
 function compile(code: string, fileName: string, strict: boolean): CompileResult {
@@ -486,7 +485,7 @@ function compile(code: string, fileName: string, strict: boolean): CompileResult
 
   // Only run the expensive strictOutput typecheck when requested
   if (strict && result.changed) {
-    const strictDiags = typecheckOutput(result.code, code, resolvedFileName);
+    const strictDiags = typecheckOutput((result.checked ?? result).code, code, resolvedFileName);
     if (strictDiags.length > 0) {
       result.diagnostics = [...result.diagnostics, ...strictDiags];
     }
@@ -496,10 +495,15 @@ function compile(code: string, fileName: string, strict: boolean): CompileResult
     code: result.code,
     diagnostics: result.diagnostics,
     changed: result.changed,
+    sourceMap: result.sourceMap ?? undefined,
+    checked: result.checked && {
+      code: result.checked.code,
+      sourceMap: result.checked.sourceMap,
+    },
   };
   cache.set(cacheKey, entry);
 
-  return { ...entry, cached: false, sourceMap: result.sourceMap ?? undefined };
+  return { ...entry, cached: false };
 }
 
 /**

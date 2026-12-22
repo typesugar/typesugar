@@ -128,13 +128,16 @@ export function createFullProcessor(): Linter.Processor {
             return [text];
           }
 
+          // The text that is type-checked: calls and member reads the
+          // JavaScript doesn't have are there as written.
+          const { code, mapper } = result.checked ?? result;
           fileStates.set(filename, {
             originalSource: source,
-            transformedSource: result.code,
-            toOriginal: (offset) => result.mapper.toOriginal(offset),
+            transformedSource: code,
+            toOriginal: (offset) => mapper.toOriginal(offset),
           });
 
-          return [result.code];
+          return [code];
         } catch (e) {
           console.warn(`[typesugar-eslint] Transform failed for ${filename}:`, e);
         }

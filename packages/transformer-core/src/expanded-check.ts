@@ -38,7 +38,12 @@
  */
 
 import * as ts from "typescript";
-import { appliedDeriveTagNames, isSyntheticNode, type RawSourceMap } from "@typesugar/core";
+import {
+  appliedDeriveTagNames,
+  type ErasedReads,
+  isSyntheticNode,
+  type RawSourceMap,
+} from "@typesugar/core";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 import { survivingMemberDiagnostics } from "./surviving-members.js";
@@ -51,6 +56,8 @@ export interface ExpandedCheckFile {
   readonly map: () => RawSourceMap | null;
   /** The printed span of each macro output root (origin-tags.ts), made on demand. */
   readonly origins?: () => readonly OriginSpan[];
+  /** Which of its member reads the JavaScript doesn't have (core's erased-expression.ts). */
+  readonly erasedReads?: () => ErasedReads | undefined;
   /**
    * `"written"`: `map` goes straight to the text as written (the unplugin
    * pipeline's composed map), not to A's text; the policies that read A at
@@ -255,7 +262,7 @@ export function checkExpandedProgram(
   const base = params.host;
   const lookup = (fileName: string) => params.expanded.get(key(fileName))?.text;
   // B is served the expanded text unmodified: `@opaque` types as declared
-  // (PEP-060 item 3 Q1 (b); the expansion asserts where it erases them).
+  // (PEP-060 item 3 Q1 (b)), with what the JavaScript erases as it was written.
   const readFile = (fileName: string): string | undefined =>
     lookup(fileName) ?? base.readFile(fileName);
   const reuse = params.reuse ?? A;
@@ -344,7 +351,8 @@ export function checkExpandedProgram(
   // Accessors and methods of erased types still in the expanded code, which
   // B's declared types accept. Not filtered: no suppression rule is for them.
   const unbroken = (fileName: string) => inScope(fileName) && !syntaxBroken.has(key(fileName));
-  raw.push(...survivingMemberDiagnostics(A, B, unbroken, raw));
+  const erasedReads = (fileName: string) => params.expanded.get(key(fileName))?.erasedReads?.();
+  raw.push(...survivingMemberDiagnostics(A, B, unbroken, raw, erasedReads));
 
   if (!mapPositions) {
     // B's own diagnostics in the expanded text (strictOutput), nothing of A's.
@@ -695,6 +703,27 @@ function collapseDuplicates(
   return out;
 }
 
+/**
+ * Policy 2 for one expanded file whose map goes to the text as written: where
+ * in that text a diagnostic on the expanded one belongs. For the editor, whose
+ * language service checks the expanded text itself, so that it and
+ * `checkExpandedProgram` put an error in the same place. `expandedText` is
+ * parsed here: the editor's own file may be another TypeScript's.
+ */
+export function placementInSource(
+  fileName: string,
+  expandedText: string,
+  map: RawSourceMap | null,
+  written: string
+): (start: number, length: number) => ts.TextSpan {
+  const file = ts.createSourceFile(fileName, expandedText, ts.ScriptTarget.Latest, false);
+  const fm = map && buildFileMap(map, expandedText, written);
+  return (start, length) => {
+    const placed = placeInSource({ file, start, length }, fm, [], written);
+    return { start: placed.start, length: placed.length };
+  };
+}
+
 interface Placed {
   start: number;
   length: number;
@@ -709,7 +738,7 @@ interface Placed {
  * B diagnostic `d` in an expanded file belongs.
  */
 function placeInSource(
-  d: ts.Diagnostic,
+  d: Pick<ts.Diagnostic, "file" | "start" | "length">,
   fm: FileMap | null,
   origins: readonly OriginSpan[],
   targetText: string,
@@ -1209,8 +1238,7 @@ function discardedSpans(
     if (!fm) continue;
     const origins = entry.origins?.() ?? [];
     const spanOf = (o: { start: number; end: number }): string => `${o.start}:${o.end}`;
-    const invocationStarts = new Set(origins.filter((o) => !o.keepsArgument).map(spanOf));
-    const keepsArgument = new Set(origins.filter((o) => o.keepsArgument).map(spanOf));
+    const invocationStarts = new Set(origins.map(spanOf));
     const labeledStarts = new Set(origins.map((o) => o.start));
     const covered = (s: number, e: number) => {
       const i = lowerBound(fm.covered, s);
@@ -1228,7 +1256,6 @@ function discardedSpans(
       if (invocationStarts.has(span)) {
         return ts.isBinaryExpression(n) || ts.isPrefixUnaryExpression(n);
       }
-      if (keepsArgument.size > 0 && keepsArgument.has(span)) return true;
       return n.forEachChild((c) => (holdsOperator(c) ? true : undefined)) ?? false;
     };
     const spans: DiscardedSpan[] = [];

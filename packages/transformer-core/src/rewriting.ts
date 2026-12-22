@@ -6,7 +6,6 @@
  * so the MacroTransformer methods become thin delegation wrappers.
  */
 
-import { recordKeptForm } from "./kept-forms.js";
 import * as ts from "typescript";
 
 import {
@@ -37,7 +36,6 @@ import {
 
 import {
   cloneNodeDeep,
-  cloneTypeNode,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -60,40 +58,14 @@ import {
   extractTypeArgumentsContent,
   cloneWithoutComments,
   rewrittenArgumentCount,
-  erasureTypesAt,
-  declaredTypeNodeAt,
-  isTypeNodeNameableAt,
-  portableTypeNode,
-  PORTABLE_NODE_BUILDER_FLAGS,
-  assertErased,
-  assertAs,
-  erasedValueOf,
-  skipErasureAssertions,
-  type ErasureSite,
-  type ErasureTypes,
+  eraseTo,
+  skipErasures,
+  type KeptImport,
   TypeclassRefSet,
   type TypeclassRef,
-  isStandardType,
 } from "@typesugar/core";
 
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
-import {
-  dependsOnContext,
-  isMistyped,
-  isTypedAsWritten,
-  mayDependOnContext,
-  takesParameterTypes,
-  typeNodeOfExpanded,
-} from "./expanded-type-node.js";
-import { generatedScopesOf } from "./generated-scope.js";
-import {
-  argumentOfResult,
-  NOTHING,
-  wantedArgument,
-  wantedThroughMacros,
-  type Wanted,
-} from "./literal-context.js";
-import { tagMacroOutput } from "./origin-tags.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
@@ -1847,65 +1819,6 @@ function companionModuleSpecifier(
   return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, entry.sourceModule);
 }
 
-// ---------------------------------------------------------------------------
-// Explicit conversions at erasure points (PEP-060 item 3 Q1 (b))
-// ---------------------------------------------------------------------------
-//
-// The expanded program is checked against @opaque/@adt types as declared, so
-// each erasure asserts its boundary (core's erasure-assertion.ts):
-// `Some(x)` → `(x satisfies number | null) as unknown as Option<number>`.
-// The types are read from A's checker at the node the erasure replaces, so
-// B types the site as A did. Where a type can't be written at the site, no
-// assertion is made and B reports the error (visible, the safe direction).
-
-export function erasureSite(ctx: MacroContextImpl): ErasureSite {
-  return {
-    program: ctx.program,
-    checker: ctx.typeChecker,
-    sourceFile: ctx.sourceFile,
-    factory: ctx.factory,
-  };
-}
-
-/** {@link erasureTypesAt} for `node` (A's type there), or undefined with a visible warning on failure. */
-function erasureTypesOf(
-  ctx: MacroContextImpl,
-  node: ts.Expression,
-  what: string
-): ErasureTypes | undefined {
-  if (!isProgramNode(node)) return undefined;
-  try {
-    return erasureTypesAt(erasureSite(ctx), ctx.typeChecker.getTypeAtLocation(node), node);
-  } catch (error) {
-    warnUnasserted(ctx, node, what, error);
-    return undefined;
-  }
-}
-
-export function warnUnasserted(
-  ctx: MacroContextImpl,
-  node: ts.Node,
-  what: string,
-  error: unknown
-): void {
-  ctx.reportWarning(
-    node,
-    `typesugar could not write the type of ${what} (${
-      error instanceof Error ? error.message : String(error)
-    }); the expanded code converts it without an explicit assertion, so its check may report an error here.`
-  );
-}
-
-/** `erased` asserted to `declared`, when there is one. */
-function asserted(
-  ctx: MacroContextImpl,
-  erased: ts.Expression,
-  declared: ts.TypeNode | undefined,
-  underlying?: ts.TypeNode
-): ts.Expression {
-  return declared ? assertErased(ctx.factory, erased, declared, underlying) : erased;
-}
-
 /**
  * Rewrite a method call on an @opaque type.
  *
@@ -1961,39 +1874,30 @@ export function tryRewriteOpaqueMethodCall(
 
   const inlinePattern = entry.methodInlines?.get(methodName);
   if (inlinePattern) {
-    // An erased receiver (`Some(x).map(f)`) is decided on as the value it
-    // erased to, so a literal still folds and an identifier is still read twice.
-    const visitedReceiver = erasedValueOf(ts.visitNode(receiver, visit) as ts.Expression);
+    const visitedReceiver = ts.visitNode(receiver, visit) as ts.Expression;
     const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
-    // Q1 (b): where the inlined code reads the receiver past its null test,
-    // it reads the payload (`f(x as unknown as number)`), and the result is
-    // asserted to the call's type (`Option<B>`), as A typed them.
-    let receiverTypes: ErasureTypes | undefined;
-    try {
-      receiverTypes = erasureTypesAt(erasureSite(ctx), receiverType, receiver);
-    } catch (error) {
-      warnUnasserted(ctx, receiver, `the receiver of '.${methodName}()'`, error);
-    }
-    const payload = receiverTypes?.payload;
-    const payloadOf = (e: ts.Expression): ts.Expression =>
-      payload ? assertAs(ctx.factory, e, payload) : e;
     const result = buildOpaqueInlineExpression(
       ctx.factory,
       (prefix) => ctx.generateUniqueName(prefix),
       inlinePattern,
-      visitedReceiver,
+      // An erased receiver (`Some(x).map(f)`) is decided on as the value it
+      // erased to, so a literal still folds and an identifier is still read twice.
+      skipErasures(visitedReceiver),
       visitedArgs,
       verbose,
       typeName,
-      methodName,
-      payloadOf
+      methodName
     );
     if (result) {
-      const callTypes = erasureTypesOf(ctx, node, `the result of '.${methodName}()'`);
-      return preserveSourceMap(
-        asserted(ctx, result, callTypes?.declared, callTypes?.underlying),
-        node
-      );
+      const callee = node.expression;
+      const written = (): ts.Expression =>
+        ctx.factory.updateCallExpression(
+          node,
+          ctx.factory.updatePropertyAccessExpression(callee, visitedReceiver, callee.name),
+          visitTypeArguments(node, visit),
+          visitedArgs
+        );
+      return preserveSourceMap(eraseTo(ctx.factory, result, written, { isRead: true }), node);
     }
   }
 
@@ -2055,7 +1959,7 @@ function isSimpleExpression(node: ts.Expression): boolean {
  * as in the original method call.
  */
 function isTriviallyEvaluable(node: ts.Expression): boolean {
-  node = skipErasureAssertions(node);
+  node = skipErasures(node);
   return (
     isSimpleExpression(node) ||
     ts.isNoSubstitutionTemplateLiteral(node) ||
@@ -2086,8 +1990,7 @@ function buildOpaqueInlineExpression(
   args: ts.Expression[],
   verbose: boolean,
   typeName: string,
-  methodName: string,
-  payloadOf: (receiver: ts.Expression) => ts.Expression = (e) => e
+  methodName: string
 ): ts.Expression | undefined {
   const argsTrivial = args.every(isTriviallyEvaluable);
 
@@ -2104,7 +2007,7 @@ function buildOpaqueInlineExpression(
         `[typesugar] Opaque inline (constant-folded non-null): ${typeName}.${methodName}()`
       );
     }
-    return constantFoldNonNull(factory, pattern, payloadOf(receiver), args);
+    return constantFoldNonNull(factory, pattern, receiver, args);
   }
 
   if (verbose) {
@@ -2112,7 +2015,7 @@ function buildOpaqueInlineExpression(
   }
 
   if (argsTrivial && isSimpleExpression(receiver)) {
-    return buildInlineTernary(factory, pattern, receiver, args, payloadOf);
+    return buildInlineTernary(factory, pattern, receiver, args);
   }
 
   // Bind the receiver (unless it's a literal) and every non-trivial argument.
@@ -2138,7 +2041,7 @@ function buildOpaqueInlineExpression(
     isNullLiteral(receiver) || isKnownNonNullLiteral(receiver) ? receiver : bind(receiver, "opt");
   const argRefs = args.map((a, i) => (isTriviallyEvaluable(a) ? a : bind(a, `optArg${i}`)));
 
-  const body = buildInlineTernary(factory, pattern, receiverRef, argRefs, payloadOf);
+  const body = buildInlineTernary(factory, pattern, receiverRef, argRefs);
   if (!body) return undefined;
 
   const arrow = factory.createArrowFunction(
@@ -2228,11 +2131,8 @@ function buildInlineTernary(
   factory: ts.NodeFactory,
   pattern: MethodInlinePattern,
   receiver: ts.Expression,
-  args: ts.Expression[],
-  payloadOf: (receiver: ts.Expression) => ts.Expression = (e) => e
+  args: ts.Expression[]
 ): ts.Expression | undefined {
-  /** The receiver where it is read past the null test. */
-  const value = (): ts.Expression => payloadOf(receiver);
   const nullExpr = factory.createNull();
   const notNull = factory.createBinaryExpression(
     receiver,
@@ -2247,7 +2147,7 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        factory.createCallExpression(fn, undefined, [value()]),
+        factory.createCallExpression(fn, undefined, [receiver]),
         undefined,
         nullExpr
       );
@@ -2260,10 +2160,10 @@ function buildInlineTernary(
         factory.createBinaryExpression(
           notNull,
           ts.SyntaxKind.AmpersandAmpersandToken,
-          factory.createCallExpression(pred, undefined, [value()])
+          factory.createCallExpression(pred, undefined, [receiver])
         ),
         undefined,
-        value(),
+        receiver,
         undefined,
         nullExpr
       );
@@ -2275,7 +2175,7 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        value(),
+        receiver,
         undefined,
         factory.createCallExpression(defaultFn, undefined, [])
       );
@@ -2287,7 +2187,7 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        value(),
+        receiver,
         undefined,
         defaultVal
       );
@@ -2300,12 +2200,70 @@ function buildInlineTernary(
       return factory.createConditionalExpression(
         notNull,
         undefined,
-        factory.createCallExpression(onSome, undefined, [value()]),
+        factory.createCallExpression(onSome, undefined, [receiver]),
         undefined,
         factory.createCallExpression(onNone, undefined, [])
       );
     }
   }
+}
+
+/**
+ * `Some` and `None` for the `@opaque` type `type`, for code generated outside
+ * the source that uses them: how to write each in the checked text, around a
+ * value that has the representation already. A constructor the type doesn't
+ * have is undefined.
+ */
+export function keptConstructorsOf(
+  ctx: MacroContextImpl,
+  type: ts.Type
+):
+  | {
+      /** `Some(value)`, for a value that is what `Some` erases to. */
+      identity?: (value: ts.Expression) => ts.Expression;
+      /** `None` for `null`, by what it erases to. */
+      constant: (value: ts.Expression) => ts.Expression;
+    }
+  | undefined {
+  const entry = resolveTypeRewriteEntry(ctx, type)?.entry;
+  if (!entry?.constructors || (entry.transparent && isInDefiningModule(ctx, entry))) {
+    return undefined;
+  }
+  const f = ctx.factory;
+  const module = companionModuleSpecifier(ctx, entry);
+  const nameOf = (name: string): { as: string; imports: KeptImport[] } =>
+    module
+      ? { as: `__${name}_checked`, imports: [{ name, as: `__${name}_checked`, module }] }
+      : { as: name, imports: [] };
+  const all = [...entry.constructors];
+  const identity = all.find(([, c]) => c.kind === "identity")?.[0];
+  return {
+    identity:
+      identity === undefined
+        ? undefined
+        : (value) => {
+            const { as, imports } = nameOf(identity);
+            const kept = (v: ts.Expression): ts.Expression =>
+              f.createCallExpression(f.createIdentifier(as), undefined, [v]);
+            return eraseTo(f, value, kept, { imports });
+          },
+    constant: (value) => {
+      const found = all.find(
+        ([, c]) =>
+          c.kind === "constant" &&
+          isSameConstant(buildConstantExpression(f, c.value ?? "undefined"), value)
+      );
+      if (!found) return value;
+      const { as, imports } = nameOf(found[0]);
+      return eraseTo(f, value, () => f.createIdentifier(as), { imports });
+    },
+  };
+}
+
+function isSameConstant(a: ts.Expression, b: ts.Expression): boolean {
+  const text = (e: ts.Expression): string | undefined =>
+    ts.isIdentifier(e) || ts.isLiteralExpression(e) ? e.text : undefined;
+  return a.kind === b.kind && text(a) === text(b);
 }
 
 /**
@@ -2347,46 +2305,19 @@ export function tryEraseOpaqueConstructorCall(
         console.log(`[typesugar] Constructor erasure: ${ctorName}(arg) → arg`);
       }
 
-      const arg = node.arguments[0];
-      const visited = ts.visitNode(arg, visit) as ts.Expression;
-      // Q1 (b): `(x satisfies number | null) as unknown as Option<number>`.
-      const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
-      const declared = types?.declared ?? constructedTypeOf(ctx, node);
-      const expanded = declared && constructedFromExpansion(ctx, node, visited, declared);
-      const erased = preserveSourceMap(visited, node);
-      const out = expanded
-        ? assertErased(ctx.factory, erased, expanded.declared, expanded.context)
-        : asserted(
-            ctx,
-            erased,
-            types?.declared,
-            types?.underlying ?? (types && parameterTypeOf(ctx, node))
-          );
-      if (expanded) typedFromExpansion.add(out);
-      // Before the transformer tags it: the argument is still there to check.
-      tagMacroOutput(out, node, ctorName, undefined, true);
-      // Erase-late: the checked text keeps the call (kept-forms.ts).
-      recordKeptForm(
-        out,
-        ctx.factory.updateCallExpression(node, node.expression, node.typeArguments, [visited])
-      );
-      return preserveSourceMap(out, node);
+      const visited = ts.visitNode(node.arguments[0], visit) as ts.Expression;
+      const typeArguments = visitTypeArguments(node, visit);
+      const written = (value: ts.Expression): ts.Expression =>
+        ctx.factory.updateCallExpression(node, node.expression, typeArguments, [value]);
+      return preserveSourceMap(eraseTo(ctx.factory, visited, written), node);
     }
 
     if (ctor.kind === "constant") {
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }
-      const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
-      return preserveSourceMap(
-        asserted(
-          ctx,
-          buildConstantExpression(ctx.factory, ctor.value ?? "undefined"),
-          types?.declared,
-          types?.underlying
-        ),
-        node
-      );
+      const value = buildConstantExpression(ctx.factory, ctor.value ?? "undefined");
+      return preserveSourceMap(eraseTo(ctx.factory, value, keptCall(ctx, visit, node)), node);
     }
 
     // A "custom" rewrite whose expression is the constructor's own name (what
@@ -2397,133 +2328,31 @@ export function tryEraseOpaqueConstructorCall(
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }
-      const types = erasureTypesOf(ctx, node, `'${ctorName}(...)'`);
-      return preserveSourceMap(
-        asserted(ctx, ctx.factory.createIdentifier(ctor.value), types?.declared),
-        node
-      );
+      const value = ctx.factory.createIdentifier(ctor.value);
+      return preserveSourceMap(eraseTo(ctx.factory, value, keptCall(ctx, visit, node)), node);
     }
   }
 
   return undefined;
 }
 
-/**
- * `Parameters<typeof Conf>[0]`, what the constructor takes, for a tag type the
- * site can't write (its module doesn't export it). Not for a generic
- * constructor, whose `Parameters` has `unknown` for its type parameters.
- */
-function parameterTypeOf(ctx: MacroContextImpl, node: ts.CallExpression): ts.TypeNode | undefined {
-  if (!ts.isIdentifier(node.expression) || !isProgramNode(node)) return undefined;
-  const signatures = ctx.typeChecker.getTypeAtLocation(node.expression).getCallSignatures();
-  if (signatures.length !== 1 || signatures[0].typeParameters?.length) return undefined;
-  if (!isStandardType(ctx.program, ctx.typeChecker, "Parameters", node)) return undefined;
-  const f = ctx.factory;
-  return f.createIndexedAccessTypeNode(
-    f.createTypeReferenceNode("Parameters", [
-      f.createTypeQueryNode(f.createIdentifier(node.expression.text)),
-    ]),
-    f.createLiteralTypeNode(f.createNumericLiteral(0))
-  );
-}
-
-/**
- * `Option<any>` for `Some(label(s))`, whose argument has a type in the source
- * that can't be written here: `any` is where {@link constructedFromExpansion}
- * puts the argument's type after expansion.
- */
-function constructedTypeOf(
-  ctx: MacroContextImpl,
-  node: ts.CallExpression
-): ts.TypeNode | undefined {
-  const { program, typeChecker: checker, factory: f } = ctx;
-  if (!isProgramNode(node) || isTypedAsWritten(ctx, node.arguments[0])) return undefined;
-  const index = argumentOfResult(checker, node)?.index;
-  const written = checker.typeToTypeNode(
-    checker.getTypeAtLocation(node),
-    node,
-    PORTABLE_NODE_BUILDER_FLAGS
-  );
-  if (index === undefined || !written) return undefined;
-  if (!ts.isTypeReferenceNode(written) && !ts.isImportTypeNode(written)) return undefined;
-  const args = written.typeArguments?.map((a, i) =>
-    i === index ? f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword) : a
-  );
-  if (!args || index >= args.length) return undefined;
-  const type = portableTypeNode(program, checker, ctx.sourceFile, withArguments(f, written, args));
-  return type && isTypeNodeNameableAt(checker, type, node) ? type : undefined;
-}
-
-function withArguments(
-  f: ts.NodeFactory,
-  type: ts.TypeReferenceNode | ts.ImportTypeNode,
-  args: readonly ts.TypeNode[]
-): ts.TypeNode {
-  return ts.isTypeReferenceNode(type)
-    ? f.createTypeReferenceNode(type.typeName, args)
-    : f.createImportTypeNode(type.argument, type.attributes, type.qualifier, args, type.isTypeOf);
-}
-
-/**
- * The constructor calls asserted to a type written from their expanded
- * argument, because the source's checker doesn't know it. Live, same-pass
- * state, read by the accessor erasure around them (`Box(n).value`).
- */
-const typedFromExpansion = new WeakSet<ts.Expression>();
-
-/** Was `e` asserted to a type the source's checker doesn't have? */
-export function isTypedFromExpansion(e: ts.Expression): boolean {
-  return typedFromExpansion.has(e);
-}
-
-/**
- * `Option<typeof n>` for `Some(n)`, where a macro binds `n` (see
- * expanded-type-node.ts). Only for a constructor whose type argument is its
- * parameter's type (`Some<A>(value: A): Option<A>`). Undefined when the
- * source's own type is right. `context` is what to check the argument against,
- * where it has a callback whose parameters have no types of their own.
- */
-function constructedFromExpansion(
-  ctx: MacroContextImpl,
+/** The type arguments of `node`, which can hold a type macro. */
+function visitTypeArguments(
   node: ts.CallExpression,
-  visited: ts.Expression,
-  declared: ts.TypeNode
-): { declared: ts.TypeNode; context?: ts.TypeNode } | undefined {
-  if (node.typeArguments || !isProgramNode(node)) return undefined;
-  if (!ts.isTypeReferenceNode(declared) && !ts.isImportTypeNode(declared)) return undefined;
-  if (!declared.typeArguments) return undefined;
-  try {
-    const [argument] = node.arguments;
-    // Inside a macro the source's checker widens a literal that the code
-    // around the macro wants as it is.
-    const beyond: Wanted =
-      generatedScopesOf(ctx).current !== undefined && mayDependOnContext(ctx, argument)
-        ? wantedThroughMacros(ctx, node)
-        : NOTHING;
-    if (isTypedAsWritten(ctx, argument) && !dependsOnContext(ctx, argument, beyond)) {
-      return undefined;
-    }
-    const index = argumentOfResult(ctx.typeChecker, node)?.index;
-    if (index === undefined || index >= declared.typeArguments.length) {
-      // `Dict<K, V>(m: Map<K, V>)`: no argument to take from the expansion.
-      if (!isMistyped(ctx, argument)) return undefined;
-      const any = declared.typeArguments.map(() =>
-        ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
-      );
-      return { declared: withArguments(ctx.factory, declared, any) };
-    }
-    const wanted = wantedArgument(ctx, node, beyond);
-    const value = typeNodeOfExpanded(ctx, visited, argument, node, wanted);
-    const args = declared.typeArguments.map((a, i) => (i === index ? value : a));
-    return {
-      declared: withArguments(ctx.factory, declared, args),
-      // `(x) => …` in it takes the type of `x` from what it is checked against.
-      context: takesParameterTypes(argument) ? cloneTypeNode(value) : undefined,
-    };
-  } catch (error) {
-    warnUnasserted(ctx, node, "an erased constructor's argument", error);
-    return undefined;
-  }
+  visit: VisitFn
+): ts.NodeArray<ts.TypeNode> | undefined {
+  return node.typeArguments && ts.visitNodes(node.typeArguments, visit, ts.isTypeNode);
+}
+
+/** `node`, whose arguments the JavaScript doesn't have, with them expanded for the checked text. */
+function keptCall(
+  ctx: MacroContextImpl,
+  visit: VisitFn,
+  node: ts.CallExpression
+): () => ts.Expression {
+  const args = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
+  const typeArguments = visitTypeArguments(node, visit);
+  return () => ctx.factory.updateCallExpression(node, node.expression, typeArguments, args);
 }
 
 /**
@@ -2551,46 +2380,8 @@ export function tryEraseOpaqueConstantRef(
   }
 
   const erased = buildConstantExpression(ctx.factory, ctor.value ?? "undefined");
-  // Q1 (b): `(null satisfies never | null) as unknown as Option<never>`. An
-  // `@adt` null variant (`Nil`) has no value in A until its macro generates
-  // one, so A types the reference as an error: it is asserted to the
-  // variant's own type, the declaration its import names.
-  const types = erasureTypesOf(ctx, node, `'${name}'`);
-  const out = types
-    ? asserted(ctx, erased, types.declared, types.underlying)
-    : asserted(ctx, erased, variantTypeNode(ctx, node, resolved.symbol));
-  // Erase-late: the checked text keeps the reference (kept-forms.ts).
-  recordKeptForm(out, node);
-  return preserveSourceMap(out, node);
-}
-
-/**
- * The declared type of an `@adt` variant a constant names (`Nil` for
- * `@adt { Nil: null }`), when `symbol` is a type declaration and A has no
- * value for the reference.
- */
-function variantTypeNode(
-  ctx: MacroContextImpl,
-  node: ts.Identifier,
-  symbol: ts.Symbol
-): ts.TypeNode | undefined {
-  if (
-    !isProgramNode(node) ||
-    !(symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias))
-  )
-    return undefined;
-  try {
-    const checker = ctx.typeChecker;
-    const declared = checker.getDeclaredTypeOfSymbol(symbol);
-    const parameters = (symbol.declarations ?? []).find(
-      (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration =>
-        ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d)
-    )?.typeParameters;
-    // A generic variant (`Nil<A>`) can't be instantiated here: no assertion.
-    if (parameters && parameters.length > 0) return undefined;
-    return declaredTypeNodeAt(erasureSite(ctx), declared, node);
-  } catch (error) {
-    warnUnasserted(ctx, node, `'${node.text}'`, error);
-    return undefined;
-  }
+  return preserveSourceMap(
+    eraseTo(ctx.factory, erased, () => node),
+    node
+  );
 }

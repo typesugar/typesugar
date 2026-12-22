@@ -8,6 +8,7 @@
 import ts from "typescript";
 import type { MacroContext } from "./types.js";
 import { evaluateConfigCondition } from "./config-condition.js";
+import { copyErasure } from "./erasure-table.js";
 
 // =============================================================================
 // hasExportModifier — Check for `export` keyword on a node
@@ -262,6 +263,7 @@ export function cloneNodeDeep<T extends ts.Node>(node: T): T {
   ts.setSyntheticTrailingComments(clone, undefined);
   // factory.update* (used by visitEachChild) links clones back to their
   // originals; sever that so the printer never consults the foreign file.
+  copyErasure(node, clone);
   ts.setOriginalNode(clone, undefined);
   return clone;
 }

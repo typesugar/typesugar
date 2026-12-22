@@ -50,7 +50,7 @@ import {
   stripCommentsDeep,
   cloneNodeDeep,
   isSyntheticNode,
-  skipErasureAssertions,
+  skipErasures,
   getProgramTypeRewrites,
   getTypeRewritesWithin,
 } from "@typesugar/core";
@@ -1218,10 +1218,10 @@ export function methodDependsOnReceiver(methodNode: ts.Node): boolean {
 
 type ArgClass = "literal" | "pure" | "stable" | "effectful";
 
-/** The value `expr` is, for deciding on it: no parentheses, no `@opaque` erasure assertion. */
-const unwrapParens = skipErasureAssertions;
+/** The value `expr` is, for deciding on it: no parentheses, nothing erased around it. */
+const unwrapParens = skipErasures;
 
-/** `expr` without its parentheses, for copying it (an erasure assertion stays). */
+/** `expr` without its parentheses, for copying it (what was erased around it stays). */
 function withoutParens(expr: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   return expr;
@@ -1301,6 +1301,8 @@ function collectIdentifierTexts(node: ts.Node, out: Set<string>): void {
 }
 
 function needsParens(arg: ts.Expression): boolean {
+  // Prints as what is inside it.
+  while (ts.isPartiallyEmittedExpression(arg)) arg = arg.expression;
   return !(
     ts.isIdentifier(arg) ||
     ts.isPropertyAccessExpression(arg) ||

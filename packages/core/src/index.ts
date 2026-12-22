@@ -329,31 +329,28 @@ export {
   type RelativeImportStyle,
 } from "./portable-type-node.js";
 
-// The type nodes generated code writes (declaration annotations, the
-// conversions an @opaque erasure asserts: PEP-060 item 3 W2)
-export { isStandardType, typeNodeOfExpression } from "./expression-type-node.js";
+// Can a name in a type node be written at a place in a file?
 export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
+
+// The representation an @opaque type declares, as a type node
+export { underlyingTypeOf } from "./underlying-type.js";
+
+// Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
+// text the type check and the declarations are made from (PEP-060 item 3 W2)
 export {
-  erasureTypesAt,
-  declaredTypeNodeAt,
-  underlyingTypeOf,
-  assertErased,
-  assertAs,
-  assertNarrowed,
+  eraseTo,
+  eraseTagName,
+  isErased,
   erasedValueOf,
-  assertedType,
-  cloneTypeNode,
-  hasNarrowableQuery,
-  markNarrowableQuery,
-  checkedAgainst,
-  isErasureAssertion,
-  readsThroughErasure,
+  skipErasures,
   parenthesizedErasure,
   exponentBase,
-  skipErasureAssertions,
-  type ErasureSite,
-  type ErasureTypes,
-} from "./erasure-assertion.js";
+  withKeptForms,
+  findErasedReads,
+  type CheckedTree,
+  type ErasedReads,
+  type KeptImport,
+} from "./erased-expression.js";
 
 // Performance profiling (moved from @typesugar/transformer in PEP-056 Wave 3 --
 // shared by both the CLI/legacy pipeline and transformer-core, not just one)

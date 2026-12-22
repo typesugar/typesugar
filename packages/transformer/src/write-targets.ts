@@ -1,14 +1,13 @@
 /**
  * Write targets for TypeScript's own JavaScript emit (PEP-060 item 3 W2).
  *
- * `q.value++` expands to `(q as unknown as number)++`. TypeScript's later
- * transforms look for an identifier or a private field there and miss one
- * inside an assertion: the CommonJS transform leaves out `exports.q = …` for
- * `export { q }`, and below ES2022 `this.#q` becomes
- * `__classPrivateFieldGet(…)++`, which doesn't parse. Any TypeScript code with
- * such an assertion has both faults, so this goes by the syntax alone: every
- * target loses the assertions around it, which mean nothing at run time. The
- * printed expansion keeps them; its type check needs them.
+ * `q.value++` is `q++` with a node around `q` that says what was erased
+ * (core's erased-expression.ts), and a user can write `(q as any)++`.
+ * TypeScript's later transforms look for an identifier or a private field
+ * there and miss one inside such a node: the CommonJS transform leaves out
+ * `exports.q = …` for `export { q }`, and below ES2022 `this.#q` becomes
+ * `__classPrivateFieldGet(…)++`, which doesn't parse. So every target loses
+ * the assertions and erasures around it, which mean nothing at run time.
  */
 
 import * as ts from "typescript";
@@ -97,7 +96,8 @@ function withoutAssertions(e: ts.Expression): ts.Expression {
       ts.isAsExpression(inner) ||
       ts.isSatisfiesExpression(inner) ||
       ts.isNonNullExpression(inner) ||
-      ts.isTypeAssertionExpression(inner)
+      ts.isTypeAssertionExpression(inner) ||
+      ts.isPartiallyEmittedExpression(inner)
     ) {
       asserted = true;
     } else if (!ts.isParenthesizedExpression(inner)) {

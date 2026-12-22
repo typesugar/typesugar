@@ -14,7 +14,7 @@
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, globalRegistry, skipErasureAssertions } from "@typesugar/core";
+import { defineExpressionMacro, globalRegistry, skipErasures } from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
 
 // ============================================================================
@@ -26,7 +26,7 @@ import { MacroContext } from "@typesugar/core";
  * repeat, so it can stay inline in the expansion.
  */
 function isTrivialArg(e: ts.Expression): boolean {
-  e = skipErasureAssertions(e);
+  e = skipErasures(e);
   if (
     ts.isIdentifier(e) ||
     e.kind === ts.SyntaxKind.ThisKeyword ||
