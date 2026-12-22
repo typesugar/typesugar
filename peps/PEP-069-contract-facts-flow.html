@@ -292,7 +292,7 @@
           tag: "Wave 1",
           wave: "Wave 1 (S)",
           today: "None. Any expression is accepted, including assignments and calls with effects.",
-          prop: "Rejects assignments, <code>++</code>/<code>--</code>, <code>delete</code>, <code>new</code>, <code>await</code>, and calls unless the callee resolves by declaration to <code>@pure</code>, a listed built-in, or <code>old</code>/<code>forall</code>/<code>exists</code>. Also runs on <code>@refinement</code> predicates the prover can parse.",
+          prop: "Rejects assignments, <code>++</code>/<code>--</code>, <code>delete</code>, <code>new</code>, <code>await</code>, <code>yield</code>, tagged templates, and calls unless the callee resolves by declaration to <code>@pure</code>, a listed built-in, or <code>old</code>/<code>forall</code>/<code>exists</code>/<code>range</code>. Also runs on <code>@refinement</code> predicates the prover can parse.",
           inputs: "Each condition's AST; the checker to resolve callees.",
           outputs: "Diagnostics; only pure conditions go on.",
           decisions: "D2 (decided): errors; unannotated getters warn.",
@@ -354,7 +354,7 @@
           outputs: "Facts tagged <code>callee-ensures</code>.",
           decisions: "D3 (decided): a stripped callee check gives no fact.",
           checks:
-            "Only when the callee's check is emitted or proven in its build (<code>@contractStatus</code>).",
+            "Only when the callee's check is emitted or proven in its build (<code>@contractStatus</code>, which also names the assumptions its proof used).",
         },
         {
           id: "quant",
