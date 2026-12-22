@@ -10,7 +10,7 @@ import { judgeRandomCalls } from "./helpers/random-programs.js";
 describe("what is said of a call is so whenever it runs", () => {
   it.each([
     { seed: 0x5eed, functions: 300, arrays: false },
-    { seed: 0xca11, functions: 200, arrays: true },
+    { seed: 0xca11, functions: 300, arrays: true },
   ])(
     "for random functions on every input: %o",
     async (options) => {

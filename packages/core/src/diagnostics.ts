@@ -1633,6 +1633,8 @@ A test that makes the check fail on purpose accepts the error with a comment on 
 expect(() => clamp(5, 100, 0)).toThrow(PreconditionError);
 \`\`\`
 
+Where the call is on a line of its own, the comment goes above that line.
+
 Check such a file with \`typesugar check\`. Plain \`tsc\` doesn't run the prover, so it calls the
 comment unused.`,
   seeAlso: "https://typesugar.org/errors/TS9901",

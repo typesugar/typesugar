@@ -393,6 +393,7 @@ export function exprKey(e: Expr): string {
 
 /** `e` for a person to read: {@link exprKey} with spaces, and no parentheses around the whole. */
 export function showExpr(e: Expr): string {
+  if (e.kind === "unary" && e.op === "-") return `-${exprKey(e.arg)}`;
   if (e.kind !== "binary") return exprKey(e);
   const side = (s: Expr): string => (s.kind === "binary" ? `(${showExpr(s)})` : exprKey(s));
   return `${side(e.left)} ${e.op} ${side(e.right)}`;

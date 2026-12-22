@@ -58,14 +58,14 @@ const MOST_CHOICES = 6;
 
 /**
  * The smallest part of `facts` for which `holds` is still true, leaving them
- * out one at a time.
+ * out one at a time: of two that say the same, the second.
  */
 export function neededFor(
   facts: readonly TypeFact[],
   holds: (facts: readonly TypeFact[]) => boolean
 ): readonly TypeFact[] {
   let needed = facts;
-  for (const fact of facts) {
+  for (const fact of [...facts].reverse()) {
     const rest = needed.filter((f) => f !== fact);
     if (holds(rest)) needed = rest;
   }
@@ -174,13 +174,19 @@ function literalValue(expr: Expr): Value | undefined {
   return { value: -expr.arg.value };
 }
 
-/** What `expr` is, if what is known settles it. */
+/**
+ * What `expr` is, if what is known settles it. Its parts come first: `n - 2 === 0`
+ * says that `n - 2` is 0, which `n === 3` must be able to refute.
+ */
 function valueOf(expr: Expr, known: Known): Value | undefined {
-  const literal = literalValue(expr);
-  if (literal) return literal;
+  const value = literalValue(expr) ?? valueOfParts(expr, known);
+  if (value) return value;
   const key = exprKey(expr);
   if (known.values.has(key)) return { value: known.values.get(key) };
-  if (known.truths.has(key) && isBoolean(expr)) return { value: known.truths.get(key) };
+  return known.truths.has(key) && isBoolean(expr) ? { value: known.truths.get(key) } : undefined;
+}
+
+function valueOfParts(expr: Expr, known: Known): Value | undefined {
   switch (expr.kind) {
     case "id":
       if (expr.name === "NaN") return { value: NaN };

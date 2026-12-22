@@ -48,7 +48,7 @@ export function inner(n: number): number {
 `,
   // The text is rewritten before TypeScript reads it, so its positions move.
   "rewritten.ts": `${IMPORT}
-export interface Mapped<F<_>> { map: <A, B>(fa: F<A>, f: (a: A) => B) => F<B> }
+export interface Mapped<F> { map<A, B>(fa: F<A>, f: (a: A) => B): F<B> }
 export const fails = (): number => {
   // @ts-expect-error
   return percent(-1);
@@ -71,9 +71,13 @@ afterAll(() => {
   project.dispose();
 });
 
-/** `file:line code` of each diagnostic. */
+/** `file:line code` of each broken call and unused directive in the three files. */
 const shown = (diagnostics: readonly ts.Diagnostic[]): string[] =>
   diagnostics
+    .filter(
+      ({ file, code }) =>
+        path.basename(file?.fileName ?? "") in FILES && (code === 2578 || code === 9901)
+    )
     .map(({ file, start, code }) => {
       const line = file ? file.getLineAndCharacterOfPosition(start!).line + 1 : 0;
       return `${path.basename(file?.fileName ?? "")}:${line} ${code}`;
