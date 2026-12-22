@@ -8,6 +8,7 @@
  * Run: typesugar run examples/showcase.ts
  */
 
+import "typesugar/required";
 import { assert } from "@typesugar/testing";
 import { summon, extend, implicit } from "@typesugar/typeclass";
 import type { Eq } from "@typesugar/std";
@@ -65,9 +66,9 @@ const invoices: Money[] = [{ cents: 1250, currency: "AUD" }];
 const totals = csvColumn("total", invoices);
 assert(totals === "total\n12.50 AUD");
 
-// An argument replaces the instance the compiler would pass.
-const wholeCents: CsvCell<Money> = { toCell: (m) => String(m.cents) };
-const inCents = csvColumn("cents", invoices, wholeCents);
+// An argument replaces the instance the compiler would pass. It is written inline
+// because a second const of type CsvCell<Money> would make the calls above ambiguous.
+const inCents = csvColumn("cents", invoices, { toCell: (m) => String(m.cents) });
 assert(inCents === "cents\n1250");
 
 // Each implicit parameter gets the instance for its own type.
