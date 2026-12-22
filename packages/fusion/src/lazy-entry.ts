@@ -49,10 +49,12 @@ export function generate<T>(f: () => T): LazyPipeline<T> {
 
 function* rangeIterable(start: number, end: number, step: number): Generator<number> {
   if (step === 0) throw new RangeError("range() step must not be zero");
-  if (step > 0) {
-    for (let i = start; i < end; i += step) yield i;
-  } else {
-    for (let i = start; i > end; i += step) yield i;
+  // Each item is computed from the start: adding the step again and again adds
+  // up its rounding errors (`range(0, 1, 0.1)` would give an 11th item).
+  let value = start;
+  for (let i = 1; step > 0 ? value < end : value > end; i++) {
+    yield value;
+    value = start + i * step;
   }
 }
 
