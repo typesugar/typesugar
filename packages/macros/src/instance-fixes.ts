@@ -598,9 +598,10 @@ function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
         const target =
           module?.declarations?.find(ts.isSourceFile) ??
           resolveModuleInProgram(program, specifier.text, next);
-        if (/^[./]/.test(specifier.text) && (target ? describesJavaScript(target) : !module)) {
-          unknown = true;
-        }
+        const unread = target
+          ? describesJavaScript(target)
+          : !module && mayBeScript(specifier.text);
+        if (unread && /^[./]/.test(specifier.text)) unknown = true;
         if (!target || target.isDeclarationFile || seen.has(target)) continue;
         seen.add(target);
         pending.push(target);
@@ -609,6 +610,11 @@ function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
     known.set(file, (cyclic = unknown || seen.has(file)));
   }
   return cyclic;
+}
+
+/** Can `text`, a relative specifier that leads to nothing, name a script? `./a.css` can't. */
+function mayBeScript(text: string): boolean {
+  return /\/[^/.]*$|\.[cm]?jsx?$|^\.\.?$/.test(text);
 }
 
 /** Is `file` the `.d.ts` of a JavaScript file next to it, whose imports nobody has read? */

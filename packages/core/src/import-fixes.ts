@@ -180,9 +180,9 @@ function usesTypesugar(sourceFile: ts.SourceFile): boolean {
   );
 }
 
-/** Does a source file of the project import something as `name` that isn't typesugar's `name`? */
+/** Does a file of the project import something as `name` that isn't typesugar's `name`? */
 function namesSomethingElse(program: ts.Program, name: string): boolean {
-  return projectFiles(program).some((sf) =>
+  return ownFiles(program).some((sf) =>
     sf.statements.some((s) => {
       if (ts.isImportEqualsDeclaration(s)) return s.name.text === name;
       if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier)) return false;
