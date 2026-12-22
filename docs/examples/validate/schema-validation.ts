@@ -1,54 +1,44 @@
-//! Schema Validation
-//! comptime() + typeInfo() generate validators from types at compile time
+//! Check a webhook
+//! One TypeScript type gives you the guard, the validator and the error report
 
 import "typesugar/required";
-import { comptime, staticAssert, typeInfo } from "typesugar";
+import { type List, isValid } from "@typesugar/fp";
+import { type ValidationError, is, validate } from "@typesugar/validate";
 
-// Use typeInfo() to introspect types at compile time,
-// then build validators from the generated metadata.
+type Event =
+  | { type: "payment.succeeded"; amount: number; currency: "aud" | "usd" }
+  | { type: "payment.failed"; reason: string };
 
-interface User {
-  id: number;
-  name: string;
-  email: string;
-  active: boolean;
+interface Webhook {
+  id: string;
+  sentAt: string;
+  events: Event[];
+  retry?: { attempt: number };
 }
 
-// 👀 Check JS Output — typeInfo<User>() becomes a literal object
-const userSchema = typeInfo<User>();
-console.log("Schema:", userSchema.name, "—", userSchema.fields?.length, "fields");
+// 👀 Check JS Output — plain typeof and === checks: no schema object, no library
+const check = validate<Webhook>();
+const isFailure = is<Extract<Event, { type: "payment.failed" }>>();
 
-// Build a validator from the compile-time schema
-function makeValidator(schema: { fields?: Array<{ name: string; type: string }> }) {
-  return (obj: unknown): boolean => {
-    if (typeof obj !== "object" || obj === null) return false;
-    for (const f of schema.fields ?? []) {
-      if (f.type === "number" && typeof (obj as any)[f.name] !== "number") return false;
-      if (f.type === "string" && typeof (obj as any)[f.name] !== "string") return false;
-      if (f.type === "boolean" && typeof (obj as any)[f.name] !== "boolean") return false;
+function receive(body: string): void {
+  const result = check(JSON.parse(body));
+  if (isValid(result)) {
+    const reasons = result.value.events.filter(isFailure).map((e) => e.reason);
+    console.log(`${result.value.id}: ${reasons.length} failed (${reasons.join(", ")})`);
+  } else {
+    // Every problem is reported, with the path to it
+    for (let e: List<ValidationError> = result.error; e !== null; e = e.tail) {
+      console.log(`rejected ${e.head.path}: ${e.head.message}`);
     }
-    return true;
-  };
+  }
 }
 
-const isUser = makeValidator(userSchema);
+receive(`{ "id": "wh_1", "sentAt": "2026-12-22", "events": [
+  { "type": "payment.succeeded", "amount": 1200, "currency": "aud" },
+  { "type": "payment.failed", "reason": "card expired" }
+] }`);
+receive(`{ "id": 7, "events": [
+  { "type": "payment.succeeded", "amount": "1200", "currency": "aud" }
+], "retry": {} }`);
 
-// `as const`: the loop below hands each record to a function, which won't change it
-const testData = comptime(() => [
-  { id: 1, name: "Alice", email: "alice@co.com", active: true },
-  { id: 2, name: "Bob", email: "bob@co.com", active: false },
-  { id: 3, name: "Bad", extra: true },  // invalid — missing fields
-] as const);
-staticAssert(testData.length === 3);
-
-// Validate each record against the generated type guard
-for (const item of testData) {
-  console.log(`${JSON.stringify(item)}: valid=${isUser(item)}`);
-}
-
-// Show the field types from compile-time reflection
-for (const f of userSchema.fields ?? []) {
-  console.log(`  ${f.name}: ${f.type}`);
-}
-
-// Try: add an "age" field to User and watch the validator update automatically
+// Try: add "eur" to the currency union — the check changes with the type
