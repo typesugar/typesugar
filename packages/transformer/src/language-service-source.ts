@@ -4,14 +4,14 @@
  * TypeScript holds the expanded code, so the positions and edits these return
  * are wrong for the file in the editor; applying such an edit damages it.
  * Each method is therefore answered from the source (`SOURCE_METHODS`,
- * Organize Imports, file renames), mapped, or passed on because it neither
+ * `onOneSourceFile`, file renames), mapped, or passed on because it neither
  * takes nor returns a position (`PASSED_THROUGH`). A method that is none of
  * these, such as one a newer TypeScript adds, answers nothing for an expanded
  * file.
  */
 import * as path from "path";
 import type * as ts from "typescript";
-import { mapTextSpanToOriginal, type PositionMapper } from "@typesugar/lsp-common";
+import type { PositionMapper } from "@typesugar/lsp-common";
 
 /** Methods that read only the syntax of one file: the source has the answer. */
 const SOURCE_METHODS = [
@@ -23,7 +23,6 @@ const SOURCE_METHODS = [
   "getNavigationBarItems",
   "getNavigationTree",
   "getOutliningSpans",
-  "getTodoComments",
   "getBraceMatchingAtPosition",
   "getIndentationAtPosition",
   "getFormattingEditsForRange",
@@ -53,10 +52,16 @@ const PASSED_THROUGH = [
   "getAutoImportProvider",
   "getNonBoundSourceFile",
   "getSourceMapper",
-  "updateIsDefinitionOfReferencedSymbols",
   // Compiles the expanded code, as a build does.
   "getEmitOutput",
 ];
+
+/** A file's transform: its source, and the code TypeScript sees. */
+interface ExpandedFile {
+  original: string;
+  code: string;
+  mapper: PositionMapper;
+}
 
 export interface SourceMethodsContext {
   tsModule: typeof ts;
@@ -65,7 +70,9 @@ export interface SourceMethodsContext {
   /** The project's host, its `getScriptSnapshot` and `getScriptVersion` reading the source. */
   sourceHost: ts.LanguageServiceHost;
   /** The file's transform, or null for a file TypeScript sees as written. */
-  expandedResult(fileName: string): { original: string; mapper: PositionMapper } | null;
+  expandedResult(fileName: string): ExpandedFile | null;
+  /** Did a macro in the file report something, or its transform throw? */
+  macrosFailed(fileName: string): boolean;
   /** Does TypeScript see any file of the project in expanded form? */
   hasExpandedFile(): boolean;
   /** Map a span that must be the user's own text; null when a macro generated it. */
@@ -78,6 +85,7 @@ type Method = (...args: never[]) => unknown;
 
 export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMethodsContext): void {
   const { tsModule, expanded, sourceHost, expandedResult, toSourceSpan } = ctx;
+  const { declarationSpan } = sourceAnswers(ctx);
   const target = proxy as unknown as Record<string, Method>;
   const own = expanded as unknown as Record<string, Method>;
 
@@ -99,7 +107,7 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
       target[name] = (...args) => own[name](...args);
     } else {
       target[name] = (...args) =>
-        typeof args[0] === "string" && expandedResult(args[0]) ? undefined : own[name](...args);
+        namedFiles(args[0]).some((file) => expandedResult(file)) ? undefined : own[name](...args);
     }
   }
 
@@ -111,20 +119,11 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
   // tsserver then checks the whole file instead of the visible region.
   if (target.getRegionSemanticDiagnostics) target.getRegionSemanticDiagnostics = () => undefined;
 
-  /**
-   * Computed on the source alone. An import may be there only for what a macro
-   * expands to (an instance, an `@extension` import, a name in a JSDoc
-   * `@derive`), which reads as unused, so none is removed: they are sorted and
-   * combined.
-   */
-  proxy.organizeImports = (args, formatOptions, preferences) => {
-    if (!expandedResult(args.fileName)) {
-      return expanded.organizeImports(args, formatOptions, preferences);
-    }
-    if (args.mode === tsModule.OrganizeImportsMode.RemoveUnused) return [];
+  /** Ask a service that sees `fileName` as written and no other file. */
+  function onOneSourceFile<T>(fileName: string, ask: (service: ts.LanguageService) => T): T {
     const service = tsModule.createLanguageService({
       ...sourceHost,
-      getScriptFileNames: () => [args.fileName],
+      getScriptFileNames: () => [fileName],
       getCompilationSettings: () => ({
         ...sourceHost.getCompilationSettings(),
         noLib: true,
@@ -133,17 +132,40 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
       }),
     });
     try {
-      const mode = tsModule.OrganizeImportsMode.SortAndCombine;
-      return service.organizeImports({ ...args, mode }, formatOptions, preferences);
+      return ask(service);
     } finally {
       service.dispose();
     }
+  }
+
+  // Reads one file's syntax, but TypeScript refuses it without a program.
+  proxy.getTodoComments = (fileName, descriptors) =>
+    expandedResult(fileName)
+      ? onOneSourceFile(fileName, (service) => service.getTodoComments(fileName, descriptors))
+      : expanded.getTodoComments(fileName, descriptors);
+
+  /**
+   * Computed on the source alone. An import may be there only for what a macro
+   * expands to (an instance, an `@extension` import, a name in a JSDoc
+   * `@derive`), which reads as unused, so none is removed: they are sorted and
+   * combined. The same goes for a file whose macros failed, which TypeScript
+   * sees as written.
+   */
+  proxy.organizeImports = (args, formatOptions, preferences) => {
+    if (!expandedResult(args.fileName) && !ctx.macrosFailed(args.fileName)) {
+      return expanded.organizeImports(args, formatOptions, preferences);
+    }
+    if (args.mode === tsModule.OrganizeImportsMode.RemoveUnused) return [];
+    const mode = tsModule.OrganizeImportsMode.SortAndCombine;
+    return onOneSourceFile(args.fileName, (service) =>
+      service.organizeImports({ ...args, mode }, formatOptions, preferences)
+    );
   };
 
   /**
    * Computed on a program of the sources, built for this request: the expanded
-   * code has lost the imports that only a macro used, and those need the new
-   * path too.
+   * code has lost the imports of macros, and one that comes from the user's own
+   * module (a re-export) needs the new path too.
    */
   proxy.getEditsForFileRename = (...args) => {
     if (!ctx.hasExpandedFile()) return expanded.getEditsForFileRename(...args);
@@ -219,15 +241,9 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
     expanded.getFileReferences(fileName).flatMap((reference) => {
       const textSpan = toSourceSpan(reference.fileName, reference.textSpan);
       const contextSpan =
-        reference.contextSpan && toSourceSpan(reference.fileName, reference.contextSpan);
+        reference.contextSpan && declarationSpan(reference.fileName, reference.contextSpan);
       return textSpan ? [{ ...reference, textSpan, contextSpan: contextSpan ?? undefined }] : [];
     });
-
-  /** The span of a declaration, which may have generated code inside it. */
-  function declarationSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
-    const result = expandedResult(fileName);
-    return result ? mapTextSpanToOriginal(span, result.mapper) : span;
-  }
 
   /** Null for a declaration that a macro generated. */
   function sourceItem(item: ts.CallHierarchyItem): ts.CallHierarchyItem | null {
@@ -277,9 +293,244 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
     });
   };
 
-  proxy.getCompletionEntrySymbol = (fileName, position, name, source) => {
+  proxy.getCompletionEntrySymbol = (fileName, position, name, source, ...rest: []) => {
     const at = toExpandedPosition(fileName, position);
-    return at === null ? undefined : expanded.getCompletionEntrySymbol(fileName, at, name, source);
+    return at === null
+      ? undefined
+      : expanded.getCompletionEntrySymbol(fileName, at, name, source, ...rest);
+  };
+
+  /**
+   * tsserver collects the references of several projects, then asks each which
+   * of them are definitions. TypeScript looks each one up in the expanded code
+   * and writes the answer into it, so it gets copies placed there.
+   */
+  const { updateIsDefinitionOfReferencedSymbols: update } = own as unknown as DefinitionMarker;
+  if (typeof update === "function") {
+    (proxy as unknown as DefinitionMarker).updateIsDefinitionOfReferencedSymbols = (
+      symbols,
+      known
+    ) => {
+      const sourceOf = new Map<ts.DocumentSpan, ts.ReferencedSymbolEntry>();
+      const copies = symbols.map((symbol) => ({
+        ...symbol,
+        references: symbol.references.flatMap((reference) => {
+          const textSpan = ctx.toExpandedSpan(reference.fileName, reference.textSpan);
+          if (!textSpan) return [];
+          const copy = { ...reference, textSpan };
+          sourceOf.set(copy, reference);
+          return [copy];
+        }),
+      }));
+      const updated = update(copies, {
+        has: (span) => known.has(sourceOf.get(span) ?? span),
+        add: (span) => known.add(sourceOf.get(span) ?? span),
+      });
+      if (updated) {
+        for (const [copy, reference] of sourceOf) {
+          reference.isDefinition = (copy as ts.ReferencedSymbolEntry).isDefinition;
+        }
+      }
+      return updated;
+    };
+  }
+}
+
+/** Internal in TypeScript; tsserver calls it. */
+interface DefinitionMarker {
+  updateIsDefinitionOfReferencedSymbols(
+    symbols: readonly ts.ReferencedSymbol[],
+    known: { has(span: ts.DocumentSpan): boolean; add(span: ts.DocumentSpan): unknown }
+  ): boolean;
+}
+
+/** The files a method's first argument names: itself, or the ones an object of arguments holds. */
+function namedFiles(argument: unknown): string[] {
+  if (typeof argument === "string") return [argument];
+  if (typeof argument !== "object" || argument === null) return [];
+  const { fileName, targetFile, file } = argument as Record<string, unknown>;
+  return [fileName, targetFile, file].filter((name) => typeof name === "string");
+}
+
+const parsedSources = new WeakMap<ExpandedFile, ts.SourceFile>();
+
+/** The source of an expanded file, parsed once per transform. */
+function sourceFileOf(tsModule: typeof ts, fileName: string, result: ExpandedFile): ts.SourceFile {
+  let sourceFile = parsedSources.get(result);
+  if (!sourceFile) {
+    const { Latest } = tsModule.ScriptTarget;
+    sourceFile = tsModule.createSourceFile(fileName, result.original, Latest);
+    parsedSources.set(result, sourceFile);
+  }
+  return sourceFile;
+}
+
+interface Documented {
+  documentation?: ts.SymbolDisplayPart[];
+  tags?: ts.JSDocTagInfo[];
+}
+
+/** For the methods `language-service.ts` overrides: parts of TypeScript's answers, on the source. */
+export function sourceAnswers(ctx: SourceMethodsContext) {
+  const { tsModule, expanded, expandedResult, toSourceSpan } = ctx;
+
+  /**
+   * The source of a declaration or statement that TypeScript found in the
+   * expanded code, or null for one that a macro generated. The last tokens of
+   * a node often have no mapping (a closing brace is the printer's), so its end
+   * is that of the node in the source.
+   */
+  function declarationSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
+    const result = expandedResult(fileName);
+    if (!result) return span;
+    const { original, code, mapper } = result;
+    const inSource = (p: number): number | null => {
+      const o = /\s/.test(code[p]) ? null : mapper.toOriginal(p);
+      return o !== null && original[o] === code[p] ? o : null;
+    };
+    const spanEnd = span.start + span.length;
+    let start: number | null = null;
+    for (let p = span.start; start === null && p < spanEnd; p++) start = inSource(p);
+    let last: number | null = null;
+    for (let p = spanEnd - 1; last === null && p >= span.start; p--) last = inSource(p);
+    if (start === null || last === null || last < start) return null;
+
+    const sourceFile = sourceFileOf(tsModule, fileName, result);
+    const [from, atLeast] = [start, last + 1];
+    const startingHere: ts.Node[] = [];
+    const visit = (node: ts.Node): void => {
+      if (node.pos > from || node.end < atLeast) return;
+      if (node.getStart(sourceFile) === from) startingHere.push(node);
+      tsModule.forEachChild(node, visit);
+    };
+    tsModule.forEachChild(sourceFile, visit);
+    const found = startingHere.at(-1); // the innermost one
+    if (!found) return { start, length: atLeast - start };
+    // A span that starts with the comments before the node keeps them.
+    const first =
+      code[span.start] === "/" ? found.pos + original.slice(found.pos).search(/\S/) : from;
+    return { start: first, length: found.end - first };
+  }
+
+  /** The targets of `{@link}`. One in generated code becomes plain text. */
+  function links(parts: ts.SymbolDisplayPart[]): ts.SymbolDisplayPart[] {
+    return parts.map((part) => {
+      const { target, ...rest } = part as ts.JSDocLinkDisplayPart;
+      if (!target) return part;
+      const textSpan = declarationSpan(target.fileName, target.textSpan);
+      return textSpan
+        ? { ...rest, target: { ...target, textSpan } }
+        : {
+            ...rest,
+            kind: tsModule.SymbolDisplayPartKind[tsModule.SymbolDisplayPartKind.linkText],
+          };
+    });
+  }
+
+  function documentation<T extends Documented>(answer: T): T {
+    return {
+      ...answer,
+      ...(answer.documentation && { documentation: links(answer.documentation) }),
+      ...(answer.tags && {
+        tags: answer.tags.map((tag) => (tag.text ? { ...tag, text: links(tag.text) } : tag)),
+      }),
+    };
+  }
+
+  /** tsserver reads line numbers from each entry's `file`, so it gets one with the source. */
+  function relatedInformation(diagnostic: ts.Diagnostic): ts.Diagnostic {
+    if (!diagnostic.relatedInformation) return diagnostic;
+    return {
+      ...diagnostic,
+      relatedInformation: diagnostic.relatedInformation.flatMap((related) => {
+        const { file, start, length = 0 } = related;
+        const result = file && expandedResult(file.fileName);
+        if (!result || start === undefined) return [related];
+        const span = declarationSpan(file.fileName, { start, length });
+        return span
+          ? [{ ...related, ...span, file: sourceFileOf(tsModule, file.fileName, result) }]
+          : [];
+      }),
+    };
+  }
+
+  /** The names a file's source imports: expansion removes the import of a macro. */
+  function importedNames(fileName: string): Set<string> {
+    const names = new Set<string>();
+    const result = expandedResult(fileName);
+    if (!result) return names;
+    for (const statement of sourceFileOf(tsModule, fileName, result).statements) {
+      const clause = tsModule.isImportDeclaration(statement) && statement.importClause;
+      if (!clause) continue;
+      if (clause.name) names.add(clause.name.text);
+      const bindings = clause.namedBindings;
+      if (!bindings) continue;
+      if (tsModule.isNamespaceImport(bindings)) names.add(bindings.name.text);
+      else for (const element of bindings.elements) names.add(element.name.text);
+    }
+    return names;
+  }
+
+  /** Is a completion that would add an import for a name the source imports already? */
+  const isImported = (
+    fileName: string,
+    name: string,
+    data: ts.CompletionEntryData | undefined
+  ): boolean => data !== undefined && importedNames(fileName).has(name);
+
+  /** One such completion per name, without its import: accepting it only inserts the name. */
+  function completionEntries(
+    fileName: string,
+    entries: readonly ts.CompletionEntry[]
+  ): ts.CompletionEntry[] {
+    const imported = importedNames(fileName);
+    const offered = new Set<string>();
+    return entries.flatMap((entry) => {
+      if (!entry.data || !imported.has(entry.name)) return [entry];
+      if (offered.has(entry.name)) return [];
+      offered.add(entry.name);
+      const { source: _source, sourceDisplay: _display, hasAction: _action, ...rest } = entry;
+      // Sorted as TypeScript sorts a name in scope.
+      return [{ ...rest, sortText: "11" }];
+    });
+  }
+
+  /** An action can name the lines it applies to, as line and character. */
+  function refactors(
+    fileName: string,
+    infos: readonly ts.ApplicableRefactorInfo[]
+  ): ts.ApplicableRefactorInfo[] {
+    const result = expandedResult(fileName);
+    const code = result && expanded.getProgram()?.getSourceFile(fileName);
+    if (!code) return [...infos];
+    const source = sourceFileOf(tsModule, fileName, result);
+    const toSourceLines = (range: NonNullable<ts.RefactorActionInfo["range"]>) => {
+      const [start, end] = [range.start, range.end].map(({ line, offset }) =>
+        code.getPositionOfLineAndCharacter(line, offset)
+      );
+      const span = toSourceSpan(fileName, { start, length: end - start });
+      if (!span) return undefined;
+      const [from, to] = [span.start, span.start + span.length].map((position) => {
+        const { line, character } = source.getLineAndCharacterOfPosition(position);
+        return { line, offset: character };
+      });
+      return { start: from, end: to };
+    };
+    return infos.map((info) => ({
+      ...info,
+      actions: info.actions.map((action) =>
+        action.range ? { ...action, range: toSourceLines(action.range) } : action
+      ),
+    }));
+  }
+
+  return {
+    declarationSpan,
+    documentation,
+    relatedInformation,
+    isImported,
+    completionEntries,
+    refactors,
   };
 }
 

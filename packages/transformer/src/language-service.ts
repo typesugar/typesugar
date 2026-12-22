@@ -22,7 +22,13 @@
 import type * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
-import { installSourceMethods, isToolingProject, sourceHostOf } from "./language-service-source.js";
+import {
+  installSourceMethods,
+  isToolingProject,
+  sourceAnswers,
+  sourceHostOf,
+  type SourceMethodsContext,
+} from "./language-service-source.js";
 import {
   TransformationPipeline,
   type TransformResult,
@@ -740,7 +746,7 @@ function init(modules: { typescript: typeof ts }) {
     const oldLS = info.languageService;
 
     // Every method; the overrides below replace those they map.
-    installSourceMethods(proxy, {
+    const sourceContext: SourceMethodsContext = {
       tsModule,
       expanded: oldLS,
       sourceHost: sourceHostOf(originalHost, {
@@ -748,10 +754,15 @@ function init(modules: { typescript: typeof ts }) {
         getScriptVersion: boundGetScriptVersion,
       }),
       expandedResult,
+      macrosFailed: (fileName) =>
+        getPipeline().shouldTransform(path.normalize(fileName)) &&
+        getTransformResult(fileName)?.diagnostics.length !== 0,
       hasExpandedFile: () => info.project.getFileNames().some((f) => expandedResult(f) !== null),
       toSourceSpan,
       toExpandedSpan: toTransformedRange,
-    });
+    };
+    installSourceMethods(proxy, sourceContext);
+    const inSource = sourceAnswers(sourceContext);
 
     // ---------------------------------------------------------------------------
     // Override: Diagnostic methods (map positions back to original)
@@ -840,7 +851,7 @@ function init(modules: { typescript: typeof ts }) {
         const k = key(mappedDiag);
         if (seen.has(k)) continue;
         seen.add(k);
-        mapped.push(mappedDiag as T);
+        mapped.push(inSource.relatedInformation(mappedDiag) as T);
       }
 
       return mapped;
@@ -1174,7 +1185,8 @@ function init(modules: { typescript: typeof ts }) {
     proxy.getCompletionsAtPosition = (
       fileName: string,
       position: number,
-      options: ts.GetCompletionsAtPositionOptions | undefined
+      options: ts.GetCompletionsAtPositionOptions | undefined,
+      ...rest: []
     ): ts.WithMetadata<ts.CompletionInfo> | undefined => {
       const mapper = getMapper(fileName);
       const transformedPosition = mapper.toTransformed(position);
@@ -1184,16 +1196,22 @@ function init(modules: { typescript: typeof ts }) {
         return undefined;
       }
 
-      const result = oldLS.getCompletionsAtPosition(fileName, transformedPosition, options);
+      const result = oldLS.getCompletionsAtPosition(
+        fileName,
+        transformedPosition,
+        options,
+        ...rest
+      );
 
       // Accepting an entry replaces its span, so one that isn't the user's own
       // text can't be offered.
-      const mappedEntries =
-        result?.entries.flatMap((entry) => {
+      const mappedEntries = inSource
+        .completionEntries(fileName, result?.entries ?? [])
+        .flatMap((entry) => {
           if (!entry.replacementSpan) return [entry];
           const replacementSpan = toSourceSpan(fileName, entry.replacementSpan);
           return replacementSpan ? [{ ...entry, replacementSpan }] : [];
-        }) ?? [];
+        });
       const optionalReplacementSpan =
         result?.optionalReplacementSpan && toSourceSpan(fileName, result.optionalReplacementSpan);
 
@@ -1252,9 +1270,11 @@ function init(modules: { typescript: typeof ts }) {
       } as ts.WithMetadata<ts.CompletionInfo>;
     };
 
+    // `...rest: []`: tsserver passes arguments the public signature doesn't have.
     proxy.getQuickInfoAtPosition = (
       fileName: string,
-      position: number
+      position: number,
+      ...rest: []
     ): ts.QuickInfo | undefined => {
       const mapper = getMapper(fileName);
       const transformedPosition = mapper.toTransformed(position);
@@ -1264,7 +1284,7 @@ function init(modules: { typescript: typeof ts }) {
         return undefined;
       }
 
-      const result = oldLS.getQuickInfoAtPosition(fileName, transformedPosition);
+      const result = oldLS.getQuickInfoAtPosition(fileName, transformedPosition, ...rest);
 
       if (!result) return result;
 
@@ -1273,14 +1293,15 @@ function init(modules: { typescript: typeof ts }) {
       if (!mappedSpan) return undefined;
 
       return {
-        ...result,
+        ...inSource.documentation(result),
         textSpan: mappedSpan,
       };
     };
 
     proxy.getDefinitionAtPosition = (
       fileName: string,
-      position: number
+      position: number,
+      ...rest: []
     ): readonly ts.DefinitionInfo[] | undefined => {
       const mapper = getMapper(fileName);
       const transformedPosition = mapper.toTransformed(position);
@@ -1290,7 +1311,7 @@ function init(modules: { typescript: typeof ts }) {
         return undefined;
       }
 
-      const definitions = oldLS.getDefinitionAtPosition(fileName, transformedPosition);
+      const definitions = oldLS.getDefinitionAtPosition(fileName, transformedPosition, ...rest);
 
       if (!definitions) return definitions;
 
@@ -1305,8 +1326,7 @@ function init(modules: { typescript: typeof ts }) {
 
         let mappedContextSpan = def.contextSpan;
         if (def.contextSpan) {
-          mappedContextSpan =
-            mapTextSpanToOriginal(def.contextSpan, targetMapper) ?? def.contextSpan;
+          mappedContextSpan = inSource.declarationSpan(def.fileName, def.contextSpan) ?? undefined;
         }
 
         return {
@@ -1347,8 +1367,7 @@ function init(modules: { typescript: typeof ts }) {
 
         let mappedContextSpan = def.contextSpan;
         if (def.contextSpan) {
-          mappedContextSpan =
-            mapTextSpanToOriginal(def.contextSpan, targetMapper) ?? def.contextSpan;
+          mappedContextSpan = inSource.declarationSpan(def.fileName, def.contextSpan) ?? undefined;
         }
 
         return {
@@ -1410,8 +1429,7 @@ function init(modules: { typescript: typeof ts }) {
 
         let mappedContextSpan = def.contextSpan;
         if (def.contextSpan) {
-          mappedContextSpan =
-            mapTextSpanToOriginal(def.contextSpan, targetMapper) ?? def.contextSpan;
+          mappedContextSpan = inSource.declarationSpan(def.fileName, def.contextSpan) ?? undefined;
         }
 
         return {
@@ -1440,7 +1458,7 @@ function init(modules: { typescript: typeof ts }) {
           return [];
         }
         const contextSpan = impl.contextSpan
-          ? (mapTextSpanToOriginal(impl.contextSpan, targetMapper) ?? undefined)
+          ? (inSource.declarationSpan(impl.fileName, impl.contextSpan) ?? undefined)
           : undefined;
         return [{ ...impl, textSpan, contextSpan }];
       });
@@ -1463,7 +1481,6 @@ function init(modules: { typescript: typeof ts }) {
 
       const mapped: ts.ReferenceEntry[] = [];
       for (const ref of references) {
-        const targetMapper = getMapper(ref.fileName);
         // A reference must be the user's own text: one in generated code
         // (attributed to the macro call by the source map) is dropped.
         const mappedSpan = toSourceSpan(ref.fileName, ref.textSpan);
@@ -1476,7 +1493,7 @@ function init(modules: { typescript: typeof ts }) {
         };
 
         if (ref.contextSpan) {
-          result.contextSpan = mapTextSpanToOriginal(ref.contextSpan, targetMapper) ?? undefined;
+          result.contextSpan = inSource.declarationSpan(ref.fileName, ref.contextSpan) ?? undefined;
         }
 
         mapped.push(result);
@@ -1500,24 +1517,12 @@ function init(modules: { typescript: typeof ts }) {
 
       if (!symbols) return symbols;
 
-      return symbols.map((symbol) => {
+      return symbols.flatMap((symbol) => {
         const defMapper = getMapper(symbol.definition.fileName);
         const mappedDefSpan = mapTextSpanToOriginal(symbol.definition.textSpan, defMapper);
 
-        const mappedDef: ts.ReferencedSymbolDefinitionInfo = {
-          ...symbol.definition,
-          textSpan: mappedDefSpan ?? symbol.definition.textSpan,
-        };
-
-        if (symbol.definition.contextSpan) {
-          mappedDef.contextSpan =
-            mapTextSpanToOriginal(symbol.definition.contextSpan, defMapper) ??
-            symbol.definition.contextSpan;
-        }
-
         const mappedReferences: ts.ReferencedSymbolEntry[] = [];
         for (const ref of symbol.references) {
-          const refMapper = getMapper(ref.fileName);
           const mappedRefSpan = toSourceSpan(ref.fileName, ref.textSpan);
 
           if (!mappedRefSpan) continue;
@@ -1528,16 +1533,34 @@ function init(modules: { typescript: typeof ts }) {
           };
 
           if (ref.contextSpan) {
-            mappedRef.contextSpan = mapTextSpanToOriginal(ref.contextSpan, refMapper) ?? undefined;
+            mappedRef.contextSpan =
+              inSource.declarationSpan(ref.fileName, ref.contextSpan) ?? undefined;
           }
 
           mappedReferences.push(mappedRef);
         }
 
-        return {
-          definition: mappedDef,
-          references: mappedReferences,
-        };
+        // One that a macro generated is shown at the first reference to it.
+        const definedAt = mappedDefSpan
+          ? { fileName: symbol.definition.fileName, textSpan: mappedDefSpan }
+          : mappedReferences[0];
+        if (!definedAt) return [];
+        const contextSpan =
+          mappedDefSpan && symbol.definition.contextSpan
+            ? inSource.declarationSpan(symbol.definition.fileName, symbol.definition.contextSpan)
+            : null;
+
+        return [
+          {
+            definition: {
+              ...symbol.definition,
+              fileName: definedAt.fileName,
+              textSpan: definedAt.textSpan,
+              contextSpan: contextSpan ?? undefined,
+            },
+            references: mappedReferences,
+          },
+        ];
       });
     };
 
@@ -1561,7 +1584,11 @@ function init(modules: { typescript: typeof ts }) {
 
       return {
         ...result,
-        applicableSpan: mappedApplicableSpan ?? result.applicableSpan,
+        items: result.items.map((item) => ({
+          ...inSource.documentation(item),
+          parameters: item.parameters.map(inSource.documentation),
+        })),
+        applicableSpan: mappedApplicableSpan ?? { start: position, length: 0 },
       };
     };
 
@@ -1635,7 +1662,6 @@ function init(modules: { typescript: typeof ts }) {
       const mapped: ts.RenameLocation[] = [];
       let generatedLocations = 0;
       for (const loc of locations) {
-        const targetMapper = getMapper(loc.fileName);
         // Rename edits the user's text: a location in macro-generated code
         // (e.g. a @derive companion naming the type, which the source map
         // attributes to the @derive tag) is dropped, not mapped onto the tag.
@@ -1652,7 +1678,7 @@ function init(modules: { typescript: typeof ts }) {
         };
 
         if (loc.contextSpan) {
-          result.contextSpan = mapTextSpanToOriginal(loc.contextSpan, targetMapper) ?? undefined;
+          result.contextSpan = inSource.declarationSpan(loc.fileName, loc.contextSpan) ?? undefined;
         }
 
         mapped.push(result);
@@ -1684,8 +1710,6 @@ function init(modules: { typescript: typeof ts }) {
       if (!highlights) return highlights;
 
       return highlights.map((docHighlight) => {
-        const targetMapper = getMapper(docHighlight.fileName);
-
         const mappedSpans: ts.HighlightSpan[] = [];
         for (const span of docHighlight.highlightSpans) {
           const mappedTextSpan = toSourceSpan(docHighlight.fileName, span.textSpan);
@@ -1697,7 +1721,8 @@ function init(modules: { typescript: typeof ts }) {
           };
 
           if (span.contextSpan) {
-            result.contextSpan = mapTextSpanToOriginal(span.contextSpan, targetMapper) ?? undefined;
+            result.contextSpan =
+              inSource.declarationSpan(docHighlight.fileName, span.contextSpan) ?? undefined;
           }
 
           mappedSpans.push(result);
@@ -1806,7 +1831,8 @@ function init(modules: { typescript: typeof ts }) {
       positionOrRange: number | ts.TextRange,
       preferences: ts.UserPreferences | undefined,
       triggerReason?: ts.RefactorTriggerReason,
-      kind?: string
+      kind?: string,
+      ...rest: []
     ): ts.ApplicableRefactorInfo[] => {
       const normalizedFileName = path.normalize(fileName);
 
@@ -1817,12 +1843,16 @@ function init(modules: { typescript: typeof ts }) {
       const transformed = toTransformedPositionOrRange(normalizedFileName, positionOrRange);
       if (transformed !== null) {
         try {
-          original = oldLS.getApplicableRefactors(
+          original = inSource.refactors(
             fileName,
-            transformed,
-            preferences,
-            triggerReason,
-            kind
+            oldLS.getApplicableRefactors(
+              fileName,
+              transformed,
+              preferences,
+              triggerReason,
+              kind,
+              ...rest
+            )
           );
         } catch (error) {
           log(`getApplicableRefactors failed in ${path.basename(fileName)}: ${error}`);
@@ -1854,7 +1884,8 @@ function init(modules: { typescript: typeof ts }) {
       positionOrRange: number | ts.TextRange,
       refactorName: string,
       actionName: string,
-      preferences: ts.UserPreferences | undefined
+      preferences: ts.UserPreferences | undefined,
+      ...rest: []
     ): ts.RefactorEditInfo | undefined => {
       const normalizedFileName = path.normalize(fileName);
 
@@ -1867,7 +1898,8 @@ function init(modules: { typescript: typeof ts }) {
           transformed,
           refactorName,
           actionName,
-          preferences
+          preferences,
+          ...rest
         );
         if (!result) return result;
         // Map the edits back to original-source coordinates; a refactor that
@@ -1930,12 +1962,14 @@ function init(modules: { typescript: typeof ts }) {
         preferences,
         data
       );
+      if (!details) return undefined;
       // The edits that come with the entry, such as its import.
-      const codeActions = details?.codeActions?.flatMap((action) => {
+      const actions = inSource.isImported(fileName, entryName, data) ? [] : details.codeActions;
+      const codeActions = actions?.flatMap((action) => {
         const changes = toSourceEdits(action.changes, `Completion ${entryName}`);
         return changes ? [{ ...action, changes }] : [];
       });
-      return details && { ...details, codeActions };
+      return { ...inSource.documentation(details), codeActions };
     };
 
     // ---------------------------------------------------------------------------

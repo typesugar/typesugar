@@ -1,36 +1,50 @@
 /**
  * TypeScript sees the expanded code, so a LanguageService method that passes
  * on TypeScript's answer returns positions and edits for a text the user
- * doesn't have. These tests go through every method, then check the answers on
+ * doesn't have. These tests go through every method and check its answers on
  * an expanded file against plain TypeScript's on the source.
  */
 import { describe, it, expect, vi } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
 import init from "../src/language-service.js";
+import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
-const DIR = path.resolve(__dirname, "../../../__virtual_editor_methods__");
+/** A project's own macro, imported from one of its files. */
+globalRegistry.register(
+  defineExpressionMacro({
+    name: "triple",
+    expand: (ctx, _call, [n]) => ctx.factory.createNumericLiteral(3 * Number(n.getText())),
+  })
+);
+
+// In this package, so that `@typesugar/macros` resolves; the project is outside
+// it, because the plugin leaves this package alone.
+const DIR = path.resolve(__dirname, "../__virtual_editor_methods__");
+const PROJECT = path.resolve(__dirname, "../../../__virtual_editor_methods__");
 const MAIN = path.join(DIR, "main.ts");
 const PIPE = path.join(DIR, "pipe.ts");
-const MODEL = path.join(DIR, "model.ts");
+const PRELUDE = path.join(DIR, "prelude.ts");
 const NEW_PIPE = path.join(DIR, "tube.ts");
-const NEW_MODEL = path.join(DIR, "shape.ts");
+const NEW_PRELUDE = path.join(DIR, "macros.ts");
 
 const FORMAT: ts.FormatCodeSettings = ts.getDefaultFormatCodeSettings("\n");
 
-/** Expansion removes two imports and lengthens the interface, so every later position moves. */
-const SOURCE = `import { pipe } from "./pipe";
+/** Expansion removes the macros' imports and lengthens the interface, so every later position moves. */
+const SOURCE = `import { unused } from "./pipe";
+import { pipe } from "./pipe";
+import { triple } from "./prelude";
 import { fieldNames } from "@typesugar/macros";
-import { unused } from "./pipe";
-import type { Model } from "./model";
 
 /** A user. */
 export interface User { id: number; name: string }
 
-export const names = [fieldNames<User>(), fieldNames<Model>()];
+export const names = fieldNames<User>();
+export const nine = triple(3);
 
 // TODO: shorten
+/** Greets a {@link User}, for {@link outer}. */
 export function   greet(u: User): string {
       return pipe(u.name);
 }
@@ -43,7 +57,7 @@ function sources(main = SOURCE): Map<string, string> {
   return new Map([
     [MAIN, main],
     [PIPE, "export const pipe = (s: string) => s;\nexport const unused = 1;\n"],
-    [MODEL, "export interface Model { a: 1 }\n"],
+    [PRELUDE, "export declare function triple(n: number): number;\n"],
   ]);
 }
 
@@ -72,7 +86,7 @@ function createHost(files: Map<string, string>): ts.LanguageServiceHost {
 
 function createPlugin(
   files: Map<string, string>,
-  projectName = path.join(DIR, "tsconfig.json"),
+  projectName = path.join(PROJECT, "tsconfig.json"),
   service?: ts.LanguageService
 ) {
   const host = createHost(files);
@@ -109,69 +123,187 @@ const textOf = (span: ts.TextSpan) => SOURCE.slice(span.start, span.start + span
 type AnyMethod = (...args: unknown[]) => unknown;
 const methodsOf = (service: ts.LanguageService) => service as unknown as Record<string, AnyMethod>;
 
-describe("every LanguageService method, on an expanded file", () => {
-  /** TypeScript's own answer is right for these: it has no position in it. */
-  const PASSED_ON = [
-    "applyCodeActionCommand",
-    "cleanupSemanticCache",
-    "clearSourceMapperCache",
-    "getAutoImportProvider",
-    "getCompilerOptionsDiagnostics",
-    "getCurrentProgram",
-    "getEmitOutput",
-    "getNonBoundSourceFile",
-    "getProgram",
-    "getSourceMapper",
-    "getSupportedCodeFixes",
-    "updateIsDefinitionOfReferencedSymbols",
-  ];
-  /** These take a position, checked below, and their answer has none. */
-  const POSITION_IN = [
-    "getApplicableRefactors",
-    "getCompletionEntrySymbol",
-    "getMoveToRefactoringFileSuggestions",
-  ];
-  const position = SOURCE.indexOf("greet(u");
+/** TypeScript's own answer is right for these: it has no position in it. */
+const NO_POSITION = [
+  "applyCodeActionCommand",
+  "cleanupSemanticCache",
+  "clearSourceMapperCache",
+  "dispose",
+  "getAutoImportProvider",
+  "getCompilerOptionsDiagnostics",
+  "getCurrentProgram",
+  "getEmitOutput",
+  "getNonBoundSourceFile",
+  "getProgram",
+  "getSourceMapper",
+  "getSupportedCodeFixes",
+];
 
-  // One fake service whose every method records its call and returns the same object.
-  const answer = {};
-  const calls = new Map<string, unknown[]>();
-  const real = ts.createLanguageService(createHost(sources()));
-  const fake = Object.fromEntries(
-    Object.keys(real).map((name) => [
-      name,
-      (...args: unknown[]) => {
-        calls.set(name, args);
-        return answer;
-      },
-    ])
-  ) as unknown as ts.LanguageService;
-  const { proxy } = createPlugin(sources(), undefined, fake);
-
-  const call = (name: string): unknown => {
-    try {
-      return methodsOf(proxy)[name](MAIN, position, "", FORMAT, undefined, {});
-    } catch {
-      return "threw"; // It read a real answer's fields, so it doesn't pass the answer on.
+/** Every span in an answer, as text. TypeScript has no counterpart for typesugar's own diagnostics. */
+function spansIn(answer: unknown): string[] {
+  const spans = new Set<string>();
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (typeof value !== "object" || value === null || seen.has(value)) return;
+    seen.add(value);
+    const { start, length, text, source } = value as Record<string, unknown>;
+    if (source === "typesugar") return;
+    if (typeof text === "string" && "statements" in value) return; // a SourceFile
+    if (typeof start === "number" && typeof length === "number") {
+      spans.add(`${start}+${length} ${JSON.stringify(textOf({ start, length }))}`);
     }
+    Object.values(value).forEach(visit);
+  };
+  visit(answer);
+  return [...spans].sort();
+}
+
+describe("every LanguageService method", () => {
+  const { proxy } = createPlugin(sources());
+  const plain = ts.createLanguageService(createHost(sources()));
+  const methods = Object.keys(plain);
+  const at = (text: string) => SOURCE.indexOf(text);
+  const range = (text: string) => ({ pos: at(text), end: at(text) + text.length });
+  const whole = { start: 0, length: SOURCE.length };
+  const greet = at("greet(u");
+  const outer = at("outer() {");
+  const statement = range('export function outer() { return greet({ id: 1, name: "x" }); }');
+
+  /** A call of each method that takes or returns a position, on the expanded file. */
+  const CALLS: Record<string, unknown[]> = {
+    commentSelection: [MAIN, statement],
+    findReferences: [MAIN, greet],
+    findRenameLocations: [MAIN, greet, false, false, {}],
+    getApplicableRefactors: [MAIN, statement, {}, "invoked"],
+    getBraceMatchingAtPosition: [MAIN, at("{ return greet")],
+    getBreakpointStatementAtPosition: [MAIN, at("return pipe")],
+    getCodeFixesAtPosition: [MAIN, at("unused"), at("unused") + 6, [6133], FORMAT, {}],
+    getCombinedCodeFix: [{ type: "file", fileName: MAIN }, "unusedIdentifier_delete", FORMAT, {}],
+    getCompletionEntryDetails: [MAIN, at("greet({") + 5, "greet", FORMAT, undefined, {}, undefined],
+    getCompletionEntrySymbol: [MAIN, at("greet({") + 5, "greet", undefined, {}],
+    getCompletionsAtPosition: [MAIN, at("greet({") + 5, {}, FORMAT],
+    getDefinitionAndBoundSpan: [MAIN, at("greet({")],
+    getDefinitionAtPosition: [MAIN, at("greet({")],
+    getDocCommentTemplateAtPosition: [MAIN, at("export function outer"), undefined, FORMAT],
+    getDocumentHighlights: [MAIN, greet, [MAIN]],
+    getEditsForFileRename: [PIPE, NEW_PIPE, FORMAT, {}],
+    getEditsForRefactor: [MAIN, FORMAT, range("u.name"), "Extract Symbol", "constant_scope_0", {}],
+    getEncodedSemanticClassifications: [MAIN, whole, "2020"],
+    getEncodedSyntacticClassifications: [MAIN, whole],
+    getFileReferences: [PIPE],
+    getFormattingEditsAfterKeystroke: [MAIN, at("u.name);") + 8, ";", FORMAT],
+    getFormattingEditsForDocument: [MAIN, FORMAT],
+    getFormattingEditsForRange: [
+      MAIN,
+      at("export function   "),
+      at("export function outer"),
+      FORMAT,
+    ],
+    getImplementationAtPosition: [MAIN, at("greet({")],
+    getIndentationAtPosition: [MAIN, at("return pipe"), FORMAT],
+    getJsxClosingTagAtPosition: [MAIN, greet],
+    getLinkedEditingRangeAtPosition: [MAIN, greet],
+    getMoveToRefactoringFileSuggestions: [MAIN, statement, {}],
+    getNameOrDottedNameSpan: [MAIN, at("u.name"), at("u.name")],
+    getNavigateToItems: ["outer", undefined, MAIN],
+    getNavigationBarItems: [MAIN],
+    getNavigationTree: [MAIN],
+    getOutliningSpans: [MAIN],
+    getPasteEdits: [{ targetFile: MAIN, pastedText: ["x"], pasteLocations: [statement] }, FORMAT],
+    getQuickInfoAtPosition: [MAIN, at("greet({")],
+    getReferencesAtPosition: [MAIN, greet],
+    getRegionSemanticDiagnostics: [MAIN, [statement]],
+    getRenameInfo: [MAIN, greet, {}],
+    getSemanticClassifications: [MAIN, whole, "2020"],
+    getSemanticDiagnostics: [MAIN],
+    getSignatureHelpItems: [MAIN, at("greet({") + 6, undefined],
+    getSmartSelectionRange: [MAIN, at("greet({")],
+    getSpanOfEnclosingComment: [MAIN, at("shorten"), false],
+    getSuggestionDiagnostics: [MAIN],
+    getSyntacticClassifications: [MAIN, whole],
+    getSyntacticDiagnostics: [MAIN],
+    getTodoComments: [MAIN, [{ text: "TODO", priority: 0 }]],
+    getTypeDefinitionAtPosition: [MAIN, at("u.name")],
+    isValidBraceCompletionAtPosition: [MAIN, greet, 40],
+    mapCode: [MAIN, ["export function outer() {}"], undefined, FORMAT, {}],
+    organizeImports: [{ type: "file", fileName: MAIN }, FORMAT, {}],
+    prepareCallHierarchy: [MAIN, greet],
+    preparePasteEditsForFile: [MAIN, [statement]],
+    provideCallHierarchyIncomingCalls: [MAIN, greet],
+    provideCallHierarchyOutgoingCalls: [MAIN, outer],
+    provideInlayHints: [MAIN, whole, { includeInlayParameterNameHints: "all" }],
+    toLineColumnOffset: [MAIN, outer],
+    toggleLineComment: [MAIN, statement],
+    toggleMultilineComment: [MAIN, statement],
+    uncommentSelection: [MAIN, statement],
+    // Takes the references another method returned; it has a test of its own.
+    updateIsDefinitionOfReferencedSymbols: [[], new Set()],
   };
 
-  it.each(Object.keys(real).filter((name) => !POSITION_IN.includes(name)))("%s", (name) => {
-    expect(call(name) === answer).toBe(PASSED_ON.includes(name));
-  });
+  /** Off for an expanded file; editors then do without. */
+  const OFF = ["getPasteEdits", "getRegionSemanticDiagnostics", "getSemanticClassifications"];
 
-  it.each(POSITION_IN)("%s asks about the position in the expanded code", (name) => {
-    methodsOf(proxy)[name](MAIN, position, "", FORMAT, undefined, {});
-    const asked = calls.get(name)![1];
-    expect(asked).toEqual(expect.any(Number));
-    expect(asked).not.toBe(position);
-  });
+  it.each(Object.keys(CALLS).filter((name) => methods.includes(name)))(
+    "%s returns only spans that plain TypeScript returns for the source",
+    (name) => {
+      const spans = spansIn(methodsOf(proxy)[name](...CALLS[name]));
+      if (OFF.includes(name)) return expect(spans).toEqual([]);
+      const expected = spansIn(methodsOf(plain)[name](...CALLS[name]));
+      expect(spans.filter((span) => !expected.includes(span))).toEqual([]);
+      expect(spans.length > 0).toBe(expected.length > 0);
+    }
+  );
 
-  it("a method this version of TypeScript doesn't have yet answers nothing", () => {
-    const newer = { ...fake, getSomethingNew: () => answer } as unknown as ts.LanguageService;
+  it("one this file doesn't know, as in a newer TypeScript, answers nothing for the file", () => {
+    const known = [...NO_POSITION, ...Object.keys(CALLS)];
+    const answer = {};
+    const newer = Object.assign(Object.create(null), plain, { getSomethingNew: () => answer });
     const plugin = createPlugin(sources(), undefined, newer);
-    expect(methodsOf(plugin.proxy).getSomethingNew(MAIN, 0)).toBeUndefined();
+    for (const name of Object.keys(newer).filter((key) => !known.includes(key))) {
+      const method = methodsOf(plugin.proxy)[name];
+      expect(method(MAIN, 0), name).toBeUndefined();
+      expect(method({ targetFile: MAIN }, 0), name).toBeUndefined();
+    }
     expect(methodsOf(plugin.proxy).getSomethingNew(PIPE, 0)).toBe(answer);
+  });
+
+  describe("gets every argument, on a file no macro expands", () => {
+    const calls = new Map<string, unknown[]>();
+    const record =
+      (name: string) =>
+      (...args: unknown[]) => {
+        calls.set(name, args);
+        return {};
+      };
+    const recorder = Object.fromEntries(methods.map((name) => [name, record(name)]));
+    const files = sources(`export {};\n`);
+    const plugin = createPlugin(files, undefined, recorder as unknown as ts.LanguageService);
+
+    /** The declared parameters; `Function.length` stops at the first default. */
+    const parameterCount = (method: AnyMethod): number => {
+      const file = ts.createSourceFile("method.ts", `(${method})`, ts.ScriptTarget.Latest);
+      const { expression } = file.statements[0] as ts.ExpressionStatement;
+      const fn = (expression as ts.ParenthesizedExpression).expression as ts.FunctionExpression;
+      return fn.parameters.length;
+    };
+
+    const firstArgument: Record<string, unknown> = {
+      organizeImports: { fileName: PIPE },
+      getPasteEdits: { targetFile: PIPE },
+    };
+    // Never asked: an expanded file has no regions, and the other gets copies.
+    const REPLACED = ["getRegionSemanticDiagnostics", "updateIsDefinitionOfReferencedSymbols"];
+
+    it.each(methods.filter((name) => !REPLACED.includes(name)))("%s", (name) => {
+      const count = parameterCount(methodsOf(plain)[name]);
+      const args = [firstArgument[name] ?? PIPE, 1, 2, 3, 4, 5, 6, 7].slice(0, count);
+      try {
+        methodsOf(plugin.proxy)[name](...args);
+      } catch {
+        // `{}` isn't an answer the method can map; the call was made by then.
+      }
+      expect(calls.get(name)).toEqual(args);
+    });
   });
 });
 
@@ -183,7 +315,7 @@ describe("answers on an expanded file", () => {
   it("the fixture is expanded, and its positions move", () => {
     const text = expanded.getProgram()!.getSourceFile(MAIN)!.text;
     expect(text).toContain(`["id", "name"]`);
-    expect(text).not.toContain("./model");
+    expect(text).not.toContain("./prelude");
     expect(text.indexOf("greet(u")).not.toBe(at("greet(u"));
   });
 
@@ -221,13 +353,31 @@ describe("answers on an expanded file", () => {
       const [{ textChanges }] = organize();
       const [imports, rest] = apply(SOURCE, textChanges).split(/\n(?=\n)/, 2);
       expect(imports).toBe(`import { fieldNames } from "@typesugar/macros";
-import type { Model } from "./model";
-import { pipe, unused } from "./pipe";`);
+import { pipe, unused } from "./pipe";
+import { triple } from "./prelude";`);
       expect(rest).toBe("\n/** A user. */\nexport interface User { id: number; name: string }");
     });
 
     it("Remove Unused Imports does nothing: a macro may need what looks unused", () => {
       expect(organize(ts.OrganizeImportsMode.RemoveUnused)).toEqual([]);
+    });
+
+    it("removes none when a macro failed, so the file isn't expanded", () => {
+      const main = `import { fieldNames } from "@typesugar/macros";
+import { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Handler { run: () => void }
+`;
+      const plugin = createPlugin(sources(main));
+      expect(plugin.proxy.getSemanticDiagnostics(MAIN).map((d) => d.code)).toContain(9101);
+      const args = { type: "file", fileName: MAIN } as const;
+      const edits = plugin.proxy.organizeImports(args, FORMAT, {});
+      expect(
+        apply(
+          main,
+          edits.flatMap((edit) => edit.textChanges)
+        )
+      ).toContain("{ Eq }");
     });
 
     it("is TypeScript's own in a file no macro expands", () => {
@@ -242,7 +392,7 @@ import { pipe, unused } from "./pipe";`);
 
   it.each([
     ["a module the expanded code imports", PIPE, NEW_PIPE, "./pipe", "./tube"],
-    ["a module only a macro's argument needs", MODEL, NEW_MODEL, "./model", "./shape"],
+    ["a module that only macros come from", PRELUDE, NEW_PRELUDE, "./prelude", "./macros"],
   ])("renaming %s updates every import of it", (_, from, to, before, after) => {
     const edits = proxy.getEditsForFileRename(from, to, FORMAT, {});
     expect(edits.map((edit) => edit.fileName)).toEqual([MAIN]);
@@ -252,7 +402,7 @@ import { pipe, unused } from "./pipe";`);
   it("call hierarchy finds the source's calls", () => {
     const item = proxy.prepareCallHierarchy(MAIN, at("greet(u")) as ts.CallHierarchyItem;
     expect(textOf(item.selectionSpan)).toBe("greet");
-    expect(textOf(item.span)).toMatch(/^export function {3}greet[^]*\n\}$/);
+    expect(textOf(item.span)).toMatch(/export function {3}greet[^]*\n\}$/);
 
     const incoming = proxy.provideCallHierarchyIncomingCalls(MAIN, at("greet(u"));
     expect(incoming.map((c) => [textOf(c.from.selectionSpan), c.fromSpans.map(textOf)])).toEqual([
@@ -271,7 +421,46 @@ import { pipe, unused } from "./pipe";`);
 
   it("workspace symbols point at the source's declarations", () => {
     const [outer] = proxy.getNavigateToItems("outer", undefined, MAIN);
-    expect(outer.textSpan.start).toBe(at("export function outer"));
+    expect(textOf(outer.textSpan)).toMatch(/^export function outer.*\}$/);
+  });
+
+  it("the definitions among the references of several projects are marked", () => {
+    const update = (service: ts.LanguageService) => {
+      const symbols = service.findReferences(MAIN, at("greet(u"))!;
+      const references = symbols.flatMap((symbol) => symbol.references);
+      const keyOf = ({ fileName, textSpan }: ts.DocumentSpan) => `${fileName}:${textSpan.start}`;
+      const known = new Set(references.filter((r) => r.isDefinition).map(keyOf));
+      for (const reference of references) reference.isDefinition = undefined;
+      methodsOf(service).updateIsDefinitionOfReferencedSymbols(symbols, {
+        has: (span: ts.DocumentSpan) => known.has(keyOf(span)),
+        add: (span: ts.DocumentSpan) => known.add(keyOf(span)),
+      });
+      return references.map((r) => [r.textSpan.start, r.isDefinition]);
+    };
+    expect(update(proxy)).toEqual([
+      [at("greet(u"), true],
+      [at("greet({"), false],
+    ]);
+    expect(update(plain)).toEqual(update(proxy));
+  });
+
+  it("an error's related information points at the source", () => {
+    const main = `${SOURCE}greet();\n`;
+    const [error] = createPlugin(sources(main)).proxy.getSemanticDiagnostics(MAIN);
+    const [{ file, start, length }] = error.relatedInformation!;
+    expect(file!.text).toBe(main);
+    expect(main.slice(start, start! + length!)).toBe("u: User");
+  });
+
+  it("a refactor's lines are the source's", () => {
+    const pos = at("export function outer");
+    const range = { pos, end: SOURCE.indexOf("\nouter();") };
+    const ranges = (service: ts.LanguageService) =>
+      service
+        .getApplicableRefactors(MAIN, range, { allowTextChangesInNewFiles: true }, "invoked")
+        .flatMap((refactor) => refactor.actions.flatMap((action) => action.range ?? []));
+    expect(ranges(plain).length).toBeGreaterThan(0);
+    expect(ranges(proxy)).toEqual(ranges(plain));
   });
 
   it("semantic highlighting colours the source's names", () => {
@@ -326,6 +515,26 @@ import { pipe, unused } from "./pipe";`);
     );
   });
 
+  it("completing a macro the source imports doesn't import it again", () => {
+    const main = `${SOURCE}export const more = tripl;\n`;
+    const plugin = createPlugin(sources(main));
+    const preferences = { includeCompletionsForModuleExports: true };
+    const position = main.indexOf("tripl;") + 5;
+    const list = plugin.proxy.getCompletionsAtPosition(MAIN, position, preferences)!;
+    const entries = list.entries.filter((entry) => entry.name === "triple");
+    expect(entries.map(({ source, hasAction }) => ({ source, hasAction }))).toEqual([{}]);
+    const details = plugin.proxy.getCompletionEntryDetails(
+      MAIN,
+      position,
+      "triple",
+      FORMAT,
+      undefined,
+      preferences,
+      entries[0].data
+    );
+    expect(details?.codeActions).toEqual([]);
+  });
+
   it("does not check or paste by regions of the expanded code", () => {
     const { getRegionSemanticDiagnostics } = methodsOf(proxy);
     expect(getRegionSemanticDiagnostics?.(MAIN, [{ pos: 0, end: 10 }])).toBeUndefined();
@@ -353,7 +562,7 @@ describe("which projects the plugin leaves alone", () => {
   });
 
   it.each(["core", "macros", "transformer"])("but not a user's packages/%s", (name) => {
-    expect(expands(path.join(DIR, "packages", name, "tsconfig.json"))).toBe(true);
+    expect(expands(path.join(PROJECT, "packages", name, "tsconfig.json"))).toBe(true);
   });
 
   it("nor typesugar's packages that use macros", () => {
