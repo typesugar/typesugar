@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-067 schema providers flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-067: from a schema file to a typed query</h1>
+      <p>
+        What happens when a file that uses <code>gql</code> is compiled, and who reads the result.
+        Click a box to compare a codegen setup with this PEP.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Files you write</span>
+        <span style="background: var(--w1)">Step 1, PR #115</span>
+        <span style="background: var(--w2)">Step 2, PR #157: framework</span>
+        <span style="background: var(--w3)">Step 2, PR #157: GraphQL</span>
+        <span style="background: var(--w4)">Step 4: not started</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 860 600"
+        role="img"
+        aria-label="Flow from the schema, config and query files through the provider to emitted code, the editor and CI"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "pull",
+          x: 20,
+          y: 20,
+          w: 190,
+          h: 54,
+          fill: "--w4",
+          title: "typesugar schema pull",
+          tag: "step 4",
+          wave: "Step 4 (S), not started",
+          today: "The codegen tool downloads the schema, often at build time.",
+          prop: "A command you run writes the remote schema to a file you commit. Builds and the editor read only that file.",
+          inputs: "An endpoint URL.",
+          outputs: "A schema file.",
+          decisions: "Network access never happens in a build.",
+          checks: "None yet.",
+        },
+        {
+          id: "schema",
+          x: 20,
+          y: 120,
+          w: 190,
+          h: 54,
+          fill: "--today",
+          title: "Schema file",
+          tag: ".graphql or introspection .json",
+          wave: "Input",
+          today: "The codegen tool reads it.",
+          prop: "The macro reads it.",
+          inputs: "Written by hand, or saved from a server.",
+          outputs: "Read by the provider.",
+          decisions: "Local files inside the repository only.",
+          checks: "A schema that does not parse is an error with its file, line and column.",
+        },
+        {
+          id: "config",
+          x: 235,
+          y: 120,
+          w: 190,
+          h: 54,
+          fill: "--today",
+          title: "graphql-config file",
+          tag: ".graphqlrc.yml",
+          wave: "Input",
+          today: "Editor extensions and graphql-codegen read it.",
+          prop: "The same file names the schema, and its <code>documents</code> globs pick a project for each source file.",
+          inputs: "YAML or JSON.",
+          outputs: "Project name and schema paths.",
+          decisions:
+            "Decision 2: path picks the project. TypeScript and JavaScript configs are errors, since loading one runs code in the editor.",
+          checks: "A file in no project, or in two, is an error.",
+        },
+        {
+          id: "query",
+          x: 450,
+          y: 120,
+          w: 190,
+          h: 54,
+          fill: "--today",
+          title: "Source file with gql`...`",
+          tag: "your code",
+          wave: "Input",
+          today: "You write the query, then run the codegen command.",
+          prop: "You write the query. Nothing to run.",
+          inputs: "A query, and fragments from this or other files.",
+          outputs: "A call site for the macro.",
+          decisions:
+            "<code>gql</code> is recognised by its import, so Apollo's own <code>gql</code> is never touched.",
+          checks: "One operation per template.",
+        },
+        {
+          id: "scalars",
+          x: 690,
+          y: 530,
+          w: 150,
+          h: 54,
+          fill: "--today",
+          title: "Scalars interface",
+          tag: "your code",
+          wave: "Input",
+          today: "Type names as strings in the codegen config.",
+          prop: "A TypeScript interface you extend: <code>DateTime: string</code>.",
+          inputs: "Scalar names.",
+          outputs: "Read by the type checker, not by the macro.",
+          decisions: "Decision 3: mapped in TypeScript, so a typo is a type error.",
+          checks: "An unmapped scalar is <code>unknown</code>, with one warning that lists them.",
+        },
+        {
+          id: "site",
+          x: 235,
+          y: 220,
+          w: 405,
+          h: 54,
+          fill: "--w2",
+          title: "Find the project, confine and record its files",
+          tag: "SchemaSite",
+          wave: "Step 2: @typesugar/schema-provider",
+          today: "Not needed: codegen runs outside the compiler.",
+          prop: "Finds the config, resolves the schema paths, and records every file it looked at as a dependency of the call site.",
+          inputs: "The call site and the config.",
+          outputs: "Absolute schema paths and their content hashes.",
+          decisions:
+            "Paths may reach the repository root, so packages in a monorepo can share a schema.",
+          checks: "A path outside the repository is an error.",
+        },
+        {
+          id: "load",
+          x: 20,
+          y: 320,
+          w: 300,
+          h: 54,
+          fill: "--w2",
+          title: "Load the schema",
+          tag: "once per process and content",
+          wave: "Step 2: @typesugar/schema-provider",
+          today: "Once per run of the tool: 4.0 to 4.5 s for one query.",
+          prop: "Parsed on the first use, then kept until the file's contents change. The hash is reused while the file's size and times are unchanged.",
+          inputs: "Schema files.",
+          outputs: "A graphql-js schema.",
+          decisions: "Synchronous, because macro expansion is.",
+          checks: "A broken schema is remembered too, so it is not parsed again for each query.",
+        },
+        {
+          id: "expand",
+          x: 360,
+          y: 320,
+          w: 300,
+          h: 54,
+          fill: "--w3",
+          title: "Check the query and build its types",
+          tag: "gql",
+          wave: "Step 2: @typesugar/graphql",
+          today: "The tool checks queries when it runs.",
+          prop: "graphql-js validates the query with its fragments. The result and variable types are built as syntax nodes.",
+          inputs: "The schema and the query.",
+          outputs: "A typed document, or errors.",
+          decisions: "Decision 1: the result is a <code>TypedDocumentNode</code>.",
+          checks:
+            "Types are compared exactly in the tests, and against Apollo Client 4 and urql 5.",
+        },
+        {
+          id: "errors",
+          x: 690,
+          y: 320,
+          w: 150,
+          h: 54,
+          fill: "--w3",
+          title: "Errors",
+          tag: "at the field",
+          wave: "Step 2: @typesugar/graphql",
+          today: "In the tool's output, when it runs.",
+          prop: "On the field in the template, in the editor and the build, with graphql-js's suggestions.",
+          inputs: "Positions in the GraphQL text.",
+          outputs: "Diagnostics in your file.",
+          decisions: "None.",
+          checks: "Positions hold with escapes and CRLF line ends.",
+        },
+        {
+          id: "emit",
+          x: 360,
+          y: 420,
+          w: 300,
+          h: 54,
+          fill: "--w3",
+          title: "Parsed document + exact types",
+          tag: "replaces the template",
+          wave: "Step 2: @typesugar/graphql",
+          today: "A generated file you import from.",
+          prop: "The template becomes the parsed document <code>as TypedDocumentNode&lt;Result, Variables&gt;</code>. No generated files.",
+          inputs: "The checked query.",
+          outputs: "Plain JavaScript and types.",
+          decisions: "Import type nodes, so nothing is imported at runtime.",
+          checks: "Nothing parses GraphQL at runtime.",
+        },
+        {
+          id: "client",
+          x: 235,
+          y: 530,
+          w: 190,
+          h: 54,
+          fill: "--today",
+          title: "Apollo Client, urql",
+          tag: "your app",
+          wave: "Consumer",
+          today: "Infer types from the generated document.",
+          prop: "The same: they read the types from the document.",
+          inputs: "A typed document.",
+          outputs: "<code>data</code> and <code>variables</code> typed in your components.",
+          decisions: "None.",
+          checks: "<code>useQuery</code> types are tested with both.",
+        },
+        {
+          id: "ci",
+          x: 450,
+          y: 530,
+          w: 190,
+          h: 54,
+          fill: "--today",
+          title: "Type check",
+          tag: "--check=expanded",
+          wave: "Consumer",
+          today: "<code>tsc</code> sees the generated types.",
+          prop: "<code>typesugar check --check=expanded</code> sees the exact types. The default check reads the source as written, where the data is <code>any</code>.",
+          inputs: "The expanded program.",
+          outputs: "Type errors where a result is misused.",
+          decisions: "None.",
+          checks: "Errors in the query itself appear in every mode.",
+        },
+        {
+          id: "watch",
+          x: 20,
+          y: 420,
+          w: 300,
+          h: 54,
+          fill: "--w1",
+          title: "Notice a changed file",
+          tag: "cache, bundler, watch, editor",
+          wave: "Step 1 (S), PR #115",
+          today: "Run the tool again, or keep its watcher running.",
+          prop: "Saving the schema or config expands the queries that read it again.",
+          inputs: "The recorded files.",
+          outputs: "A new expansion.",
+          decisions: "A read file counts once it is saved.",
+          checks:
+            "Tested in the transform cache, the bundler plugin, <code>typesugar watch</code> and a real tsserver.",
+        },
+      ];
+      const E = [
+        ["pull", "schema"],
+        ["config", "site"],
+        ["query", "site"],
+        ["schema", "load"],
+        ["site", "load"],
+        ["site", "expand"],
+        ["load", "expand"],
+        ["expand", "errors"],
+        ["scalars", "ci"],
+        ["expand", "emit"],
+        ["load", "watch"],
+        ["watch", "site", "re-expand", true],
+        ["emit", "client"],
+        ["emit", "ci"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const sideways = A.y === B.y;
+          const up = B.y < A.y;
+          const left = B.x < A.x;
+          const s = sideways
+            ? [left ? A.x : A.x + A.w, A.y + A.h / 2]
+            : up
+              ? [A.x + A.w - 20, A.y]
+              : bottomOf(A);
+          const t = sideways
+            ? [left ? B.x + B.w + 8 : B.x, B.y + B.h / 2]
+            : up
+              ? [B.x + 40, B.y + B.h]
+              : topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = up
+            ? `M${A.x + A.w},${A.y + A.h / 2} H${A.x + A.w + 20} V${B.y + B.h + 4}`
+            : sideways
+              ? `M${s[0]},${s[1]} L${t[0] - 4},${t[1]}`
+              : `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] + (up ? 4 : -4)}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const panel = document.getElementById("panel");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${n.title}</h2><div class="wave">${n.wave}</div>
+    <div class="cols"><div><h3>With codegen</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+    <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+    <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("expand");
+    </script>
+  </body>
+</html>

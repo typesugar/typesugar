@@ -1,9 +1,9 @@
 # PEP-067: Schema Providers — Compile-Time Types from Schemas
 
-**Status:** Draft (2026-12-06), exploration. Not a 1.0 item. Wave 1 (files a
-macro reads are dependencies) is in draft
-[PR #115](https://github.com/typesugar/typesugar/pull/115); the rest is not
-started.
+**Status:** Draft (2026-12-06), exploration. Not a 1.0 item. Steps 1 and 2 are
+in draft PRs [#115](https://github.com/typesugar/typesugar/pull/115) and
+[#157](https://github.com/typesugar/typesugar/pull/157); the rest is not started.
+**Flow diagram:** [PEP-067-schema-providers-flow.html](PEP-067-schema-providers-flow.html)
 **Date:** 2026-12-06
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-043](PEP-043-sql-schema-verification.md) (SQL schema
@@ -90,13 +90,15 @@ from `@typesugar/schema-provider` (Decision 4):
 
 ```typescript
 defineSchemaProvider({
-  name: "graphql",
+  name: "gql",
+  module: "@typesugar/graphql",
+  description: "A GraphQL document, checked against the project's schema",
   // which files hold the schema, for the project a call site belongs to (Decision 2)
-  inputs: (project) => project.schemaFiles,
-  // sync; the framework calls it once per content hash and caches the result
+  inputs: (site) => findProject(site),
+  // sync; called once per process for the same contents
   load: (files) => buildSchema(files.map((f) => f.text).join("\n")),
-  // per call site: validate and emit AST, or report diagnostics at source positions
-  expand: (schema, site, ctx) => ...,
+  // per call site: validate and emit AST, or throw SchemaError with a source position
+  expand: (schema, site, inputs) => ...,
 });
 ```
 
@@ -108,7 +110,9 @@ The framework owns what every provider would otherwise repeat:
    call sites that read it when it changes.
 2. **Path confinement.** Schema paths come from config, so the framework
    applies the check `include.ts` applies to its arguments: no absolute paths,
-   nothing outside the project root.
+   nothing outside the repository (the nearest directory with a `.git`), or
+   outside the project when there is no repository. The repository, so that
+   packages of a monorepo can share a schema.
 3. **Caching by content hash**, in memory per process. A provider can also
    cache a faster-loading form on disk (GraphQL introspection JSON loads in 63 ms
    against 223 ms from SDL).
@@ -149,14 +153,14 @@ Apollo's own `gql` never triggers it.
    and language service re-expand a file when a file its macros read changes.
    Limits: the editor sees an edit once it is saved, and comptime directory
    listings and existence checks are not tracked.
-2. **Framework and GraphQL provider** (M). `@typesugar/schema-provider` with
+2. **Framework and GraphQL provider** (M, in draft PR #157). `@typesugar/schema-provider` with
    `defineSchemaProvider`, the hash cache, path confinement and position
    mapping; `@typesugar/graphql` with `gql`, graphql-config loading, path-based
    project selection and scalar mapping (Decisions 1–3). Success:
    - GitHub's schema loads once per process, call sites expand in under 1 ms
      warm, and a misspelled field is a `tsc` error at its position.
    - Apollo Client's and urql's `useQuery` infer result and variable types from
-     the emitted `TypedDocumentNode`, and the emitted import is type-only.
+     the emitted `TypedDocumentNode`, and nothing is imported at run time.
    - With two projects, each file's queries are checked against its own
      project's schema; a file matching no project, or two, is an error.
    - A mapped scalar has the mapped type; an unmapped one is `unknown` with one
@@ -164,6 +168,8 @@ Apollo's own `gql` never triggers it.
      the next check without re-expanding.
    - Editing the graphql-config file re-expands the files that use `gql`.
    - Saving the schema in a real tsserver session re-checks the queries.
+     (This found a bug in Wave 1, fixed in #115: tsserver kept the old expansion
+     when a request arrived before its file watcher.)
    - With 100 files using `gql` on GitHub's schema, a check after an edit that
      leaves the schema unchanged does not re-hash it (Risks).
 3. **`gql.<project>`** (S). Tagged-template macros dispatch only when the tag
@@ -186,16 +192,18 @@ Apollo's own `gql` never triggers it.
 
 ## Risks
 
-- **The editor may not re-check after a schema is saved.** Wave 1's test drives
-  the plugin's script snapshots directly. Whether tsserver asks for them again,
-  and so re-reports errors, when only a non-TypeScript file changed is untested.
-  Wave 2's success criteria test it in a real tsserver session.
-- **Big schemas slow every cache check.** Each check re-reads and hashes every
-  file a macro read. For GitHub's 14.5 MB OpenAPI file that is 5.5 ms (median
-  of 10 warm runs), so 100 files calling `api.get` add about 0.55 s to each
-  incremental check. Checking modification time and size first (2 µs) and
-  hashing only when they differ, or hashing each file once per pass, removes
-  most of it. Wave 2 does one of these.
+- **A query's exact types are missing from the default check.** `--check=source`
+  reads the source as written, where a query is `TypedDocumentNode<any, any>`.
+  A type error that depends on a result appears in the editor and under
+  `--check=expanded`; an error in the query appears in every mode. The guide
+  tells users to run the expanded check in CI.
+- **Big schemas slow every cache check.** Hashing GitHub's 14.5 MB OpenAPI file
+  takes 5.5 ms (median of 10 warm runs), once per file that reads it. Step 2
+  keeps each file's hash and reads the file again only when its size or times
+  change (2 µs).
+- **Large input types.** Input types that refer to many others would expand
+  without a useful bound. A recursive occurrence is `unknown`, and a query's
+  input types stop at 2,000 fields with a warning.
 - **Schema size in memory.** The spike's provider process peaked at 0.22 GB
   with GitHub's GraphQL schema loaded. Each process keeps every schema it has
   loaded: a tsserver project in the editor, and in the pipeline the CLI or
@@ -207,10 +215,10 @@ Apollo's own `gql` never triggers it.
 All four decided by Dean on 2026-12-07.
 
 1. **`gql` returns a `TypedDocumentNode` literal**, so Apollo and urql accept it
-   unchanged. The emitted code imports the type from
-   `@graphql-typed-document-node/core` through `ctx.ensureImport`. That helper
-   registers only plain imports, and the package ships typings only, so Wave 2
-   adds a type-only form.
+   unchanged. The emitted type is
+   `import("@typesugar/graphql").TypedDocumentNode<...>`. An import type is always
+   erased and can't clash with a name in the file, so no type-only form of
+   `ctx.ensureImport` is needed.
 2. **Several schemas: by file path, with a tag per schema as the override.** The
    GraphQL provider reads the project's existing
    [graphql-config](https://the-guild.dev/graphql/config) (`.graphqlrc`), which
@@ -238,9 +246,11 @@ All four decided by Dean on 2026-12-07.
    ```
 
    The supported subset:
-   - Data-file configs only: `.graphqlrc` and its YAML and JSON forms.
-     typesugar finds the file and passes its path to `loadConfigSync`; a `.ts`
-     or `.js` config is an error, since loading it would run code in the editor.
+   - Data-file configs only: `.graphqlrc` and its YAML and JSON forms. A `.ts` or
+     `.js` config is an error, since loading it would run code in the editor.
+     typesugar reads the file format itself instead of depending on the
+     `graphql-config` package, which brings 97 others, mostly to fetch URLs and
+     run code configs.
    - Local file schemas only, as a path or a glob, with every matched file a
      dependency. A URL schema is an error pointing at `typesugar schema pull`
      (step 4), since it would make network calls at compile time. A file added
@@ -289,9 +299,8 @@ All four decided by Dean on 2026-12-07.
 
 ## Open questions
 
-- GraphQL fragments defined in other files: resolution must read live same-pass
-  state, not a pre-transform scan (see "Resolving things a macro just generated"
-  in CLAUDE.md).
+- Publishing `@typesugar/schema-provider` and `@typesugar/graphql`: both are
+  `private` in #157.
 - Async inputs: YAML specs with remote `$ref`s need resolving into a snapshot
   first, or a sync loader.
 
