@@ -241,6 +241,15 @@ export const d = transformInto<S, D>(s, {
   );
 
   maps(
+    "compute wins over a source field of the same name",
+    `
+interface S { name: string } interface D { name: string }
+const s: S = { name: "from source" };
+export const d = transformInto<S, D>(s, { compute: { name: (v) => v.name.toUpperCase() } });`,
+    (out) => expect(out.d).toEqual({ name: "FROM SOURCE" })
+  );
+
+  maps(
     "compute accepts a method and a shorthand",
     `
 interface S { first: string } interface D { upper: string; label: string }
