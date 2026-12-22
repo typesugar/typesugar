@@ -7,7 +7,7 @@ name: Release
 # `workflow_run` fires when the CI workflow (ci.yml, `name: CI`) completes for
 # a push to main; the job below runs only if that run succeeded, and checks
 # out that run's head_sha (not whatever main is now). Note: a push that
-# ci.yml's paths-ignore skips entirely (root *.md, peps/**, LICENSE, .vscode/**)
+# ci.yml's paths-ignore skips entirely (LICENSE, .vscode/**)
 # does not trigger a release run — such commits never carry a changeset
 # (changesets live in .changeset/, which CI does not ignore).
 on:
