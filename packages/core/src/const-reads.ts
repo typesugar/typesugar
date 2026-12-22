@@ -379,7 +379,10 @@ export class ConstReads {
   }
 
   /** The leaks of the object literal that `member` puts the value in. */
-  private leaksOfHolder(member: ts.ObjectLiteralElementLike, depth: number): Leaks {
+  private leaksOfHolder(
+    member: ts.PropertyAssignment | ts.ShorthandPropertyAssignment | ts.SpreadAssignment,
+    depth: number
+  ): Leaks {
     const literal = member.parent;
     // Reading or converting the literal may run these.
     const mayRunCode = literal.properties.some(
