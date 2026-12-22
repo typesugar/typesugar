@@ -73,6 +73,11 @@ The extension's bundled plugin works with VS Code's bundled TypeScript and with 
 version. If your `tsconfig.json` also lists `@typesugar/transformer/language-service` (needed for
 other editors), the project's installed copy is used and the bundled one stands down.
 
+The bundled plugin can't load `typesugar.config.*` files yet, so it uses the default settings and
+reports macro packages you approved there as unapproved. If your project has such a file, list
+the plugin in `tsconfig.json` and select the workspace TypeScript, as
+[Editor Setup](https://typesugar.org/getting-started/editor-setup) describes.
+
 ## Settings
 
 | Setting                      | Description                                                                                                      | Default |
@@ -88,8 +93,8 @@ with TypeScript's native one, which loads no plugins, so typesugar stops working
 
 ## Workspace Trust
 
-The plugin runs the workspace's macro packages and its `typesugar.config` inside the TypeScript
-server, so the extension declares `"untrustedWorkspaces": { "supported": false }`: in Restricted
+The plugin runs the workspace's macro packages inside the TypeScript server (the project's own
+copy also runs its `typesugar.config`), so the extension declares `"untrustedWorkspaces": { "supported": false }`: in Restricted
 Mode it is disabled and its plugin is not registered, until you trust the folder. See
 [Security](https://typesugar.org/SECURITY#opening-an-untrusted-repository-in-your-editor) for what
 VS Code's own TypeScript support does in Restricted Mode, and for other editors.

@@ -67,6 +67,12 @@ the project's installed copy is used and the bundled one stands down; to use the
 select the workspace TypeScript ("TypeScript: Select TypeScript Version" → "Use Workspace
 Version", or `"typescript.tsdk": "node_modules/typescript/lib"` in `.vscode/settings.json`).
 
+::: warning Projects with a typesugar.config file
+The bundled plugin can't load `typesugar.config.*` files yet. It uses the default settings, and
+reports macro packages you approved there as unapproved. Use the project's copy instead: list the
+plugin in `tsconfig.json` and select the workspace TypeScript, as above.
+:::
+
 The extension adds:
 
 - **typesugar: Expand Macro at Cursor**: opens the expansion of the macro under the cursor in a
@@ -102,7 +108,8 @@ TypeScript's native one, which loads no plugins, so typesugar stops working.
 
 ### Workspace Trust
 
-The plugin runs the project's macro packages and its `typesugar.config` as you type, so the
+The plugin runs the project's macro packages as you type (the project's own copy also runs its
+`typesugar.config`), so the
 extension only runs in folders you trust. In
 [Restricted Mode](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust) the
 extension is disabled and its TypeScript server plugin is not registered; trust the folder to turn
