@@ -48,7 +48,7 @@ const ug = graph`
 
 Each line defines edges from a source node to one or more targets. The DSL auto-creates nodes on first reference.
 Text in brackets is the edge's `label`, not a weight: set weights with `addEdge` (below).
-Names can contain spaces but not `--` or brackets, and comments go on their own line, starting with `#`.
+Names can contain spaces but not brackets or another arrow (`--`, `<-`, `=>`). Comments go on their own line, starting with `#`, so a name can't have a `#` after a space.
 
 The tags parse text written in the source. For text read at run time, call `parseDigraph(text)`.
 
@@ -95,7 +95,7 @@ Query the structure with `neighbors()`, `inEdges()`, `outEdges()`, `degree()`, `
 | Transitive closure            | `transitiveClosure(g)`                    | O(V \* (V + E))  |
 | Reverse graph                 | `reverseGraph(g)`                         | O(V + E)         |
 
-Edge weights must be 0 or more. `dijkstra` throws a `RangeError` when it reaches a negative or `NaN` weight, because
+Edge weights must be 0 or more. `dijkstra` throws a `RangeError` if any edge has a negative or `NaN` weight, because
 Dijkstra's algorithm has no right answer for them.
 
 The exponential case for `detectCycles` is a densely connected graph. Call `hasCycles` when a yes or no is enough.
@@ -271,7 +271,7 @@ const nondet = stateMachine`
 `;
 ```
 
-A trapped state or an undeclared name is a compile error too.
+An undeclared name is a compile error too. A trapped state is a warning, because a service that runs until it fails has one on purpose; for the same reason it doesn't make `valid` false.
 
 If `Rejected` were left out of the `order` machine's `@terminal` line, the transformer would emit:
 

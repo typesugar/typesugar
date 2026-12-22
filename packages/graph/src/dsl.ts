@@ -12,8 +12,9 @@ import { defineStateMachine } from "./state-machine.js";
  *   `a -> b [label], c`
  *
  * Labels may not contain commas or brackets, arrows cannot be chained
- * (`a -> b -> c`), and names may not contain `--`, brackets or a comment after a
- * space. All are rejected with a `SyntaxError`.
+ * (`a -> b -> c`), and names may not contain another arrow (`--`, `<-`, `=>`),
+ * brackets, or a `#` at the start or after a space. All are rejected with a
+ * `SyntaxError`.
  *
  * Blank lines and lines starting with `#` are ignored.
  *
@@ -31,9 +32,9 @@ export function parseDigraph(source: string): Graph {
   const edges: [string, string, string?][] = [];
 
   const declare = (name: string, line: string): string => {
-    const problem = name.includes("--")
+    const problem = /--|<-|=>|^>|[-<]$/.test(name)
       ? 'Edges are written "a -> b", in undirected graphs too.'
-      : /\s#/.test(name)
+      : /(^|\s)#/.test(name)
         ? "Comments go on their own line."
         : /[[\]]/.test(name)
           ? 'Labels follow a target: "a -> b [label]".'
@@ -101,6 +102,7 @@ export function parseDigraph(source: string): Graph {
  *   `@terminal State1, State2`
  *
  * `@terminal` may be repeated, and the states add up. `@initial` may appear once.
+ * State names have no spaces or commas.
  *
  * Blank lines and lines starting with `#` are ignored.
  *
@@ -134,6 +136,13 @@ export function parseStateMachine(source: string): StateMachineDefinition {
       if (names.length === 0) {
         throw new SyntaxError(`Missing state name in: "${line}"`);
       }
+      const spaced = names.find((name) => /\s/.test(name));
+      if (spaced !== undefined) {
+        throw new SyntaxError(
+          `Invalid state name "${spaced}" in: "${line}". ` +
+            `State names have no spaces, and comments go on their own line.`
+        );
+      }
       if (directive[1] === "terminal") {
         terminal = [...new Set([...(terminal ?? []), ...names])];
         continue;
@@ -145,7 +154,7 @@ export function parseStateMachine(source: string): StateMachineDefinition {
       continue;
     }
 
-    const match = line.match(/^(\S+)\s+--(\S+)-->\s+(\S+)$/);
+    const match = line.match(/^([^\s,]+)\s+--(\S+)-->\s+([^\s,]+)$/);
     if (!match) {
       throw new SyntaxError(
         `Invalid state machine transition: "${rawLine}". Expected: "State --event--> State"`

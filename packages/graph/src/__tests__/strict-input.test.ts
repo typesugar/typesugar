@@ -8,10 +8,13 @@ import {
   detectCycles,
   digraph,
   dijkstra,
+  dijkstraWith,
   dijkstraWithG,
   graph,
   hasCycles,
   neighbors,
+  numberMonoid,
+  parseDigraph,
   parseStateMachine,
   removeEdge,
   transitiveClosure,
@@ -27,6 +30,12 @@ function weighted(edges: [string, string, number][]): Graph {
   );
 }
 
+const sums = {
+  monoid: numberMonoid,
+  ord: ordNumber,
+  getWeight: (e: { weight?: number }) => e.weight ?? 1,
+};
+
 describe("weights Dijkstra's algorithm can't use", () => {
   it("throws on a negative cycle before the target", () => {
     const g = weighted([
@@ -35,7 +44,17 @@ describe("weights Dijkstra's algorithm can't use", () => {
       ["b", "a", -5],
       ["b", "t", 10],
     ]);
-    expect(() => dijkstra(g, "s", "t")).toThrow(/never lower a path's cost/);
+    expect(() => dijkstra(g, "s", "t")).toThrow(/b -> a has weight -5/);
+    expect(() => dijkstraWith(g, "s", "t", sums)).toThrow(/never lower a path's cost/);
+  });
+
+  it("throws on a negative edge beyond the target", () => {
+    const g = weighted([
+      ["s", "t", 5],
+      ["s", "a", 6],
+      ["a", "t", -10],
+    ]);
+    expect(() => dijkstra(g, "s", "t")).toThrow(/a -> t has weight -10/);
   });
 
   it("throws on a negative edge that would give a wrong answer", () => {
@@ -46,7 +65,8 @@ describe("weights Dijkstra's algorithm can't use", () => {
       ["a", "c", 9],
       ["c", "t", 1],
     ]);
-    expect(() => dijkstra(g, "s", "t")).toThrow(/never lower a path's cost/);
+    expect(() => dijkstra(g, "s", "t")).toThrow(/b -> a has weight -10/);
+    expect(() => dijkstraWith(g, "s", "t", sums)).toThrow(/never lower a path's cost/);
   });
 
   it("throws on NaN, naming the edge", () => {
@@ -127,7 +147,7 @@ describe("verify", () => {
       C --y--> B
     `);
     expect(r.trappedStates).toEqual(["B", "C"]);
-    expect(r.valid).toBe(false);
+    expect(r.valid).toBe(true);
   });
 
   it("does not call a loop trapped when it can leave, or when nothing is terminal", () => {
@@ -140,6 +160,16 @@ describe("verify", () => {
   it("reports the way into a dead end as the dead end only", () => {
     const r = check("@initial A\n@terminal Done\nA --f--> Done\nA --go--> B\nB --x--> Stuck");
     expect([r.deadEndStates, r.trappedStates]).toEqual([["Stuck"], []]);
+  });
+
+  it("leaves a loop nothing reaches to unreachableStates", () => {
+    const r = check("@initial A\n@terminal Done\nA --f--> Done\nB --x--> C\nC --y--> B");
+    expect([r.unreachableStates, r.trappedStates]).toEqual([["B", "C"], []]);
+  });
+
+  it("does not call states trapped because a terminal name is mistyped", () => {
+    const r = check("@terminal Dne\nA --go--> B\nB --x--> A");
+    expect([r.undeclaredStates, r.trappedStates, r.valid]).toEqual([["Dne"], [], false]);
   });
 
   it("names a mistyped initial or terminal state", () => {
@@ -160,6 +190,20 @@ describe("DSL text that used to be misread", () => {
     expect(() => digraph`a -> ,`).toThrow(/Missing targets/);
   });
 
+  it.each(["a --> b", "a <-> b", "a ->> b", "a <- b", "a => b", "a ---> b"])(
+    "rejects the arrow in %s",
+    (text) => {
+      expect(() => parseDigraph(text)).toThrow(/Edges are written/);
+    }
+  );
+
+  it.each(["a -> b, # note", "a -> b [x], # note", "a -> # note"])(
+    "rejects the comment in %s",
+    (text) => {
+      expect(() => parseDigraph(text)).toThrow(/own line/);
+    }
+  );
+
   it("still accepts names with spaces, dashes and #, with a label or without", () => {
     expect(digraph`C# -> task-a, my node [x y]`.edges).toEqual([
       { from: "C#", to: "task-a" },
@@ -176,6 +220,10 @@ describe("DSL text that used to be misread", () => {
     ["a second @initial", "@initial A\n@initial B\nA --go--> B"],
     ["two initial states", "@initial A, B\nA --go--> B"],
     ["an empty directive", "@initial\nA --go--> B"],
+    ["a comment after @initial", "@initial A # start\nA --go--> B"],
+    ["a comment after @terminal", "@terminal B # end\nA --go--> B"],
+    ["an empty @terminal", "@terminal\nA --go--> B"],
+    ["two targets", "A --go--> B,C"],
     ["a word that only starts like a directive", "@initially A\nA --go--> B"],
   ])("rejects %s", (_name, text) => {
     expect(() => parseStateMachine(text)).toThrow(SyntaxError);

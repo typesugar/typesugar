@@ -82,6 +82,16 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
     // Verify the state machine structure
     const verification = verify(definition);
 
+    // An endless loop can be intended, so it is not an error.
+    if (verification.trappedStates.length > 0) {
+      ctx.reportWarning(
+        node,
+        `Trapped states detected: ${verification.trappedStates.join(", ")}. ` +
+          `No path leads from these states to a terminal state. ` +
+          `If they should finish, add a transition out of the loop.`
+      );
+    }
+
     // Report compile-time errors for structural issues
     if (!verification.valid) {
       if (verification.undeclaredStates.length > 0) {
@@ -89,15 +99,6 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
           node,
           `Unknown states: ${verification.undeclaredStates.join(", ")}. ` +
             `@initial or @terminal names them, but no transition does.`
-        );
-      }
-
-      if (verification.trappedStates.length > 0) {
-        ctx.reportError(
-          node,
-          `Trapped states detected: ${verification.trappedStates.join(", ")}. ` +
-            `No path leads from these states to a terminal state. ` +
-            `Add a transition out of the loop, or mark one of them @terminal.`
         );
       }
 

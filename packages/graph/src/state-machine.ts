@@ -41,6 +41,9 @@ export function defineStateMachine(
 /**
  * Verify a state machine definition for structural issues.
  *
+ * `trappedStates` doesn't affect `valid`: a service that runs forever and can
+ * only end by failing has them on purpose.
+ *
  * `cycles` is computed lazily, on first read: enumerating every elementary
  * cycle is exponential for densely connected machines (e.g. a "reset" event
  * from every state), and `valid` doesn't depend on it. The `stateMachine`
@@ -56,12 +59,14 @@ export function verify(sm: StateMachineDefinition): VerificationResult {
   // about the other states.
   const unreachable = states.has(sm.initial) ? sm.states.filter((s) => !reached.has(s)) : [];
   const deadEnds = deadEndStates(sm);
-  const trapped = trappedStates(sm, deadEnds).filter((s) => reached.has(s));
+  // A mistyped terminal name would make every state that leads to it look trapped.
+  const trapped =
+    undeclared.length > 0 ? [] : trappedStates(sm, deadEnds).filter((s) => reached.has(s));
   const nondet = nondeterministicTransitions(sm);
   let cycles: string[][] | undefined;
 
   return {
-    valid: [undeclared, unreachable, deadEnds, trapped, nondet].every((l) => l.length === 0),
+    valid: [undeclared, unreachable, deadEnds, nondet].every((l) => l.length === 0),
     undeclaredStates: undeclared,
     unreachableStates: unreachable,
     deadEndStates: deadEnds,

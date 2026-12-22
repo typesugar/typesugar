@@ -58,7 +58,9 @@ export function graph(strings: TemplateStringsArray, ...values: unknown[]): Grap
  *
  * **Compile-time features:**
  * - Parses and validates the state machine definition at compile time
- * - Reports unreachable states, dead ends, and nondeterminism as compile errors
+ * - Reports unreachable states, dead ends, undeclared names and nondeterminism
+ *   as compile errors, and states that loop without reaching a terminal state
+ *   as a warning
  * - Generates type-safe state and event union types
  *
  * Returns the definition augmented with a `create()` helper to instantiate it.

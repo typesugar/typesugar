@@ -238,7 +238,7 @@ export const numberMonoid: Monoid<number> = {
 /**
  * Dijkstra's algorithm for weighted shortest path (number weights).
  * Edges without explicit weight are treated as weight 1. Weights must be 0 or
- * more: throws a `RangeError` on reaching a negative or `NaN` weight.
+ * more: throws a `RangeError` if any edge has a negative or `NaN` weight.
  *
  * For custom weight types, use `dijkstraWith` with appropriate Monoid and Ord.
  */
@@ -247,13 +247,18 @@ export function dijkstra(
   from: string,
   to: string
 ): { path: string[]; weight: number } | null {
+  // The search stops at the target, so it can miss a bad edge beyond it.
+  for (const { from: source, to: target, weight = 1 } of graph.edges) {
+    if (!(weight >= 0)) {
+      throw new RangeError(
+        `Edge ${source} -> ${target} has weight ${weight}: dijkstra needs weights of 0 or more`
+      );
+    }
+  }
   return dijkstraWith(graph, from, to, {
     monoid: numberMonoid,
     ord: ordNumber,
-    getWeight: ({ from: source, to: target, weight = 1 }) => {
-      if (Number.isNaN(weight)) throw new RangeError(`Edge ${source} -> ${target} has weight NaN`);
-      return weight;
-    },
+    getWeight: ({ weight = 1 }) => weight,
   });
 }
 
