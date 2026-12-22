@@ -459,8 +459,11 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
   };
 
   /** Report `value` if it goes, unseen by TypeScript, where one of `wanted` is expected. */
-  const unseen = (value: ts.Expression, wanted: readonly ts.Type[]): void => {
-    const type = checker.getTypeAtLocation(value);
+  const unseen = (value: ts.Expression, wanted: readonly ts.Type[]): void =>
+    unseenType(value, checker.getTypeAtLocation(value), wanted);
+
+  /** The same for a value of `type` that comes with `value`: a property of what is spread. */
+  const unseenType = (value: ts.Expression, type: ts.Type, wanted: readonly ts.Type[]): void => {
     if (isAny(type) || wanted.some((w) => checker.isTypeAssignableTo(type, w))) return;
     for (const w of wanted) {
       const held = types.heldBy(w);
@@ -491,10 +494,18 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
         const held = types.mayHoldAny(type) && types.reachedByAny(type, wanted, written);
         if (held) reportAny(spread, wanted, held);
         for (const p of checker.getPropertiesOfType(type)) {
-          if (!(p.flags & ts.SymbolFlags.Optional)) written.add(p.name);
+          if (isAnyObject && !written.has(p.name)) {
+            const own = checker.getTypeOfSymbol(p);
+            unseenType(
+              spread,
+              isOptional(p) ? checker.getNonNullableType(own) : own,
+              types.propertyIn(wanted, p.name)
+            );
+          }
+          if (!isOptional(p)) written.add(p.name);
         }
-      } else if (name !== undefined) {
-        if (isAnyObject && value && !written.has(name)) {
+      } else if (name !== undefined && (value || !isAnyObject)) {
+        if (value && isAnyObject && !written.has(name)) {
           placed(value, types.propertyIn(wanted, name));
         }
         written.add(name);
@@ -537,8 +548,16 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     }
     // `rows.map((r) => ({ ...r, id: Positive.refine(r.id) }))` is any[], because
     // of `r`. What it holds is what the function returns.
-    const mapped = mappedTo(ctx.program, inner);
-    if (mapped && elements.length === 1) {
+    const [element, ...others] = elements;
+    const mapped =
+      element &&
+      others.length === 0 &&
+      mappedTo(
+        ctx.program,
+        inner,
+        (t) => !types.reachedByAny(t, element) && checker.isTypeAssignableTo(t, element)
+      );
+    if (mapped) {
       for (const value of mapped) placed(value, elements);
       return;
     }
@@ -714,6 +733,9 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
   visit(sourceFile);
 }
 
+const isOptional = (property: ts.Symbol): boolean =>
+  (property.flags & ts.SymbolFlags.Optional) !== 0;
+
 /** `=`, `??=`, `||=`, `&&=`: the right side's value is stored as it is. */
 function isPlainAssignment(kind: ts.SyntaxKind): boolean {
   return (
@@ -807,26 +829,74 @@ function isNewArray(program: ts.Program, node: ts.Expression): boolean {
   );
 }
 
+/** Array methods whose result holds only elements of the array. */
+const KEEPS_ELEMENTS = /^(filter|slice|sort|reverse|toSorted|toReversed)$/;
+
 /**
- * What the function in `xs.map((x) => …)` returns, where `xs` is an array and
- * the function is written there, with no return type of its own.
+ * What the array that `node` makes holds, as written in the functions that make
+ * it: `xs.map((x) => …)`, `xs.flatMap((x) => […])` or `Array.from(xs, (x) => …)`,
+ * then perhaps `.filter(…)` or `.sort(…)`. `xs` is an array, or an `any` with a
+ * method of that name (`JSON.parse(s).map(…)`). A function written elsewhere
+ * (`raws.map(toRow)`) leaves nothing to look at when `isElement` says that what
+ * it returns is right. Undefined for anything else.
  */
-function mappedTo(program: ts.Program, node: ts.Expression): readonly ts.Expression[] | undefined {
-  if (!ts.isCallExpression(node) || node.arguments.length !== 1) return undefined;
-  const f = unwrap(node.arguments[0]);
-  const called = program.getTypeChecker().getResolvedSignature(node)?.declaration;
+function mappedTo(
+  program: ts.Program,
+  node: ts.Expression,
+  isElement: (type: ts.Type) => boolean
+): readonly ts.Expression[] | undefined {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) {
+    return undefined;
+  }
+  const { expression: array, name } = node.expression;
+  const checker = program.getTypeChecker();
+  const called = checker.getResolvedSignature(node)?.declaration;
+  const owner =
+    called &&
+    ts.isInterfaceDeclaration(called.parent) &&
+    program.isSourceFileDefaultLibrary(called.getSourceFile())
+      ? called.parent.name.text
+      : undefined;
+  const madeBy = (f: ts.Expression | undefined): readonly ts.Expression[] | undefined => {
+    if (!f) return undefined;
+    const written = returnedBy(f);
+    if (written) return written;
+    const signatures = checker.getTypeAtLocation(f).getCallSignatures();
+    const isRight = signatures.length > 0 && signatures.every((g) => isElement(g.getReturnType()));
+    return isRight ? [] : undefined;
+  };
+  if (owner === "ArrayConstructor" && name.text === "from") return madeBy(node.arguments[1]);
+  const isArray = /^(Readonly)?Array$/.test(owner ?? "");
+  if (!isArray && !isAny(checker.getTypeAtLocation(array))) return undefined;
+  if (KEEPS_ELEMENTS.test(name.text)) return mappedTo(program, unwrap(array), isElement);
+  if (name.text === "map") return madeBy(node.arguments[0]);
+  if (name.text !== "flatMap") return undefined;
+  const lists = returnedBy(node.arguments[0])?.flatMap(armsOf);
+  return lists?.every(
+    (l): l is ts.ArrayLiteralExpression =>
+      ts.isArrayLiteralExpression(l) && !l.elements.some(ts.isSpreadElement)
+  )
+    ? lists.flatMap((l) => [...l.elements])
+    : undefined;
+}
+
+/** `a` and `b` in `c ? a : b`; anything else as it is. */
+function armsOf(node: ts.Expression): readonly ts.Expression[] {
+  const inner = unwrap(node);
+  return ts.isConditionalExpression(inner)
+    ? [...armsOf(inner.whenTrue), ...armsOf(inner.whenFalse)]
+    : [inner];
+}
+
+/** What a function written here, with no return type of its own, returns. */
+function returnedBy(node: ts.Expression | undefined): readonly ts.Expression[] | undefined {
+  const f = node && unwrap(node);
   if (
+    !f ||
     !(ts.isArrowFunction(f) || ts.isFunctionExpression(f)) ||
     f.type ||
     f.asteriskToken ||
-    f.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ||
-    !called ||
-    !ts.isMethodSignature(called) ||
-    !ts.isIdentifier(called.name) ||
-    called.name.text !== "map" ||
-    !ts.isInterfaceDeclaration(called.parent) ||
-    !/^(Readonly)?Array$/.test(called.parent.name.text) ||
-    !program.isSourceFileDefaultLibrary(called.getSourceFile())
+    f.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
   ) {
     return undefined;
   }

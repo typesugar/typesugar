@@ -104,8 +104,9 @@ call included:
   - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
     dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
     its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, `structuredClone`, the methods of an
-    iterator made in the condition (`m.values().every(...)`), and `.test` on a regular expression without
-    the `g` or `y` flag, written in place or held in a `const`;
+    iterator made in the condition (`m.values().every(...)`, but not `flatMap`, whose function may return
+    another iterator), and `.test` on a regular expression without the `g` or `y` flag, written in place
+    or held in a `const`;
   - `old(...)` and `comptime(...)`.
 
 ```typescript
@@ -426,8 +427,8 @@ call, on a primitive or a global object and with primitive arguments: `s.trim()`
 A test of a property's type lasts as long as any other fact about it. In `if (typeof o.n === "number" && o.n > 5)`,
 `o.n` is a number until something runs that could change `o`. After that it has the type it is declared with, even
 where TypeScript still says `number`. The prover knows `typeof`, comparison with `undefined` or `null`, a test of
-the value itself (`if (o.n)`), and a literal tag (`r.kind === "ok"`). It doesn't use `instanceof` or a type guard to
-narrow a property.
+the value itself (`if (o.n)`), and a literal tag (`r.kind === "ok"`). It doesn't use `instanceof`, a type guard or
+`switch (r.kind)` to narrow a property.
 
 After an `if`, what holds on both paths is kept. Into a loop, a `switch` or a `try`, and out of it, go only the
 facts that nothing inside can end. The prover finds no loop invariants.
@@ -503,6 +504,9 @@ const { level } = raw; // TypeScript narrows a variable of type any, but not raw
 if (Positive.is(level)) take(level); // ✓
 ```
 
+`flatMap` and `Array.from` work like `map`, and `.filter(...)` or `.sort(...)` may follow. Give the variable its type:
+without `: Row[]`, `rows` is an `any[]`, and passing it on is an error.
+
 The report lists every use of `unsafeRefine`, every `Vec.from<T, N>(array)` (which takes the length on trust), and
 every refinement you define, whatever name the file uses for them.
 
@@ -525,6 +529,10 @@ A value that was right and has changed:
   so can an `await`, a write through another name for the object, `xs.reverse()`, a getter that gives a new value
   each time, and, for a `let`, a function that assigns it. The same goes for a union told apart by its tag
   (`if (r.kind === "ok") { reset(r); take(r.value); }`).
+
+- **A copy made after the change.** The prover forgets what `typeof o.n === "number"` told it when a call changes `o`,
+  but `const a = o.n` after that call still has the type `number`, and the prover believes the type of a variable. Copy
+  first, then test the copy.
 
 - **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, and so
   does passing `positives` to a function that takes `number[]` and writes to it. A property is the same:
