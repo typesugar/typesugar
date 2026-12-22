@@ -149,11 +149,36 @@ function needsEmitJs(framework: string): boolean {
     case "webpack": // May use ts-loader (tsc) — skip transpile by default
     case "rspack": // Rspack uses swc but has better TS support
       return false;
-    case "rollup": // Rollup typically uses @rollup/plugin-typescript (tsc)
+    case "rollup": // Rollup parses JavaScript only
     default:
       // For unknown bundlers, emit JS to be safe
       return true;
   }
+}
+
+/** A TypeScript file as JavaScript, for a bundler that can't parse types. */
+function toJavaScript(code: string, file: string, options: ts.CompilerOptions) {
+  // Without the project's `plugins`: a ts-patched TypeScript runs each
+  // `{ "transform": ... }` entry in transpileModule too.
+  const { plugins: _plugins, ...compilerOptions } = options;
+  const result = ts.transpileModule(code, {
+    fileName: file,
+    compilerOptions: {
+      ...compilerOptions,
+      module: ts.ModuleKind.ESNext,
+      target: compilerOptions.target ?? ts.ScriptTarget.ESNext,
+      jsx: ts.JsxEmit.Preserve,
+      sourceMap: true,
+      inlineSourceMap: false,
+      declaration: false,
+      declarationMap: false,
+      isolatedModules: false,
+    },
+  });
+  return {
+    code: result.outputText.replace(/\n\/\/# sourceMappingURL=.*$/, ""),
+    map: result.sourceMapText ?? null,
+  };
 }
 
 /** Strip a bundler query/hash suffix (`/a.ts?v=123`, `/a.vue?vue&type=script`). */
@@ -490,7 +515,9 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
 
       // Only return if the code actually changed
       if (!result.changed) {
-        return null;
+        return framework === "rollup" && /\.[cm]?tsx?$/.test(file)
+          ? toJavaScript(code, file, view.pipeline.getCompilerOptions())
+          : null;
       }
 
       if (verbose) {

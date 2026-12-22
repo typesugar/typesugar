@@ -140,6 +140,42 @@ describe("esbuild", () => {
 const vitestRequire = createRequire(createRequire(import.meta.url).resolve("vitest/package.json"));
 const viteRequire = createRequire(vitestRequire.resolve("vite/package.json"));
 
+describe("Rollup", () => {
+  type Warning = { message: string };
+  type Rollup = {
+    rollup(options: Record<string, unknown>): Promise<{
+      generate(o: Record<string, unknown>): Promise<{ output: Array<{ code: string; map: any }> }>;
+    }>;
+  };
+  let rollup: Rollup["rollup"];
+  beforeAll(async () => {
+    ({ rollup } = (await import(
+      pathToFileURL(viteRequire.resolve("rollup")).href
+    )) as unknown as Rollup);
+  });
+
+  const bundle = (dir: string, options: TypesugarPluginOptions = {}) =>
+    rollup({
+      input: path.join(dir, "src/index.ts"),
+      plugins: [unplugin.rollup({ tsconfig: path.join(dir, "tsconfig.json"), ...options })],
+      onwarn: (_: Warning) => {},
+    });
+
+  it("bundles TypeScript files with and without macros, with a source map", async () => {
+    const { dir, file } = project({
+      "src/index.ts": `${NAMES}export { add } from "./add.ts";\n`,
+      "src/user.ts": user("id: number; name: string"),
+      "src/add.ts": `type N = number;\n\nexport function add(a: N, b: N): N {\n  return a + b;\n}\n`,
+    });
+    const { output } = await (await bundle(dir)).generate({ format: "es", sourcemap: true });
+    const { names, add } = await run(output[0].code);
+    expect(names).toEqual(["id", "name"]);
+    expect((add as (a: number, b: number) => number)(2, 3)).toBe(5);
+    const source = output[0].map.sources.findIndex((s: string) => s.endsWith("add.ts"));
+    expect(output[0].map.sourcesContent[source]).toBe(fs.readFileSync(file("src/add.ts"), "utf8"));
+  });
+});
+
 describe("Vite", () => {
   type Vite = {
     createServer(options: Record<string, unknown>): Promise<{
