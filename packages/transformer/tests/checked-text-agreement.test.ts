@@ -236,8 +236,12 @@ export interface Inherited extends HasValue<number> { half(): number }
 /** @opaque string */
 export interface Wrong { [TS9999]readonly value: number }
 export type Without<T> = { [K in keyof T as K extends "x" ? never : K]: T[K] };
-/** @opaque Without<{ x: 1; y: 2 }> */
+/** @opaque Nowhere */
 export interface Unread { [TS9999]readonly value: { y: 2 } }
+/** @opaque Without<{ x: 1; y: 2 }> */
+export interface Rest { readonly value: { y: 2 } }
+/** @opaque = 3 */
+export interface [TS9999]Untyped { readonly value: number }
 /** @opaque Without<{ x: 1; y: 2 }> */
 export interface Same { readonly value: Without<{ x: 1; y: 2 }> }
 // In the types' own module, so \`i.value\` and \`s.value\` aren't erased either.
@@ -259,7 +263,11 @@ export const [TS9999]Arrow = (n: number): Num => n as unknown as Num;
 /** @opaque-identity */
 [TS9999]export function Half(n: number): Num;
 export function Half(n: string): Num;
-export function Half(n: number | string): Num { return n as unknown as Num; }`,
+export function Half(n: number | string): Num { return n as unknown as Num; }
+export namespace Units {
+  /** @opaque-identity */
+  [TS9999]export function Inner(n: number): Num { return n as unknown as Num; }
+}`,
   "a constructor called wrongly": `${BOX}export const s = Box<string>([TS2345]1).value;
 export const [TS2322]t: string = Box(1).value;`,
   "reads that are not erased": `${BOX}export function f(b: Box<number>) {

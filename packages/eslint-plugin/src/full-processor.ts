@@ -77,9 +77,15 @@ function getPipeline(): TransformationPipeline | null {
 // Per-file state for postprocess
 // ---------------------------------------------------------------------------
 
+interface LintedFile extends MappingState {
+  readonly erased: string;
+  /** `.ts` or `.tsx`: `<T>(x: T) => x` opens an element in the latter. */
+  readonly extension: string;
+}
+
 // Removed by postprocess, so a long-lived ESLint process doesn't retain
 // every file it has linted.
-const fileStates = new Map<string, MappingState & { readonly erased: string }>();
+const fileStates = new Map<string, LintedFile>();
 
 /**
  * Says of the checked text what isn't so of the JavaScript, `state.erased`:
@@ -89,19 +95,19 @@ const fileStates = new Map<string, MappingState & { readonly erased: string }>()
  * - `no-self-assign` for the `(c = c).value = 5` in which TypeScript reports a
  *   `c` that can't be assigned. The user didn't write that assignment.
  */
-function isAboutCheckedTextOnly(
-  message: Linter.LintMessage,
-  state: MappingState & { readonly erased: string }
-): boolean {
+function isAboutCheckedTextOnly(message: Linter.LintMessage, state: LintedFile): boolean {
   if (message.ruleId !== "prefer-const" && message.ruleId !== "no-self-assign") return false;
-  const { transformedSource: checked, erased, originalSource: source } = state;
+  const { transformedSource: checked, erased, originalSource: source, extension } = state;
   if (checked === erased) return false;
   const at = new LineIndex(checked).toOffset(message.line, message.column);
   if (message.ruleId === "prefer-const") {
-    const variable = variableAt(checked, at);
+    const variable = variableAt(parsed(checked, extension), at);
     if (!variable) return false;
-    const inJavaScript = writesOf(erased, variable);
-    return inJavaScript !== undefined && inJavaScript > (writesOf(checked, variable) ?? 0);
+    const inJavaScript = writesOf(parsed(erased, extension), variable);
+    return (
+      inJavaScript !== undefined &&
+      inJavaScript > (writesOf(parsed(checked, extension), variable) ?? 0)
+    );
   }
   const original = state.toOriginal(at);
   const isAssigned = (text: string, offset: number): boolean =>
@@ -117,8 +123,8 @@ interface Variable {
 }
 
 /** The variable that the identifier at `offset` names. */
-function variableAt(code: string, offset: number): Variable | undefined {
-  const { checker, identifiers } = parsed(code);
+function variableAt(code: Parsed, offset: number): Variable | undefined {
+  const { checker, identifiers } = code;
   const at = identifiers.find((i) => i.getStart() === offset);
   const symbol = at && checker.getSymbolAtLocation(at);
   if (!symbol) return undefined;
@@ -131,8 +137,8 @@ function variableAt(code: string, offset: number): Variable | undefined {
  * How often the code assigns `variable`: `q = 1`, `q++`, `[q] = xs`. Undefined
  * when the code doesn't declare the same variables, so none is that one.
  */
-function writesOf(code: string, variable: Variable): number | undefined {
-  const { checker, identifiers } = parsed(code);
+function writesOf(code: Parsed, variable: Variable): number | undefined {
+  const { checker, identifiers } = code;
   const declared = declarationsOf(code, variable.name);
   if (declared.length !== variable.count) return undefined;
   return identifiers.filter(
@@ -144,8 +150,8 @@ function writesOf(code: string, variable: Variable): number | undefined {
 }
 
 /** The variables of this name that the code declares, in order. */
-function declarationsOf(code: string, name: string): ts.Symbol[] {
-  const { checker, identifiers } = parsed(code);
+function declarationsOf(code: Parsed, name: string): ts.Symbol[] {
+  const { checker, identifiers } = code;
   const out = new Set<ts.Symbol>();
   for (const i of identifiers) {
     const isName =
@@ -158,6 +164,7 @@ function declarationsOf(code: string, name: string): ts.Symbol[] {
 
 interface Parsed {
   readonly code: string;
+  readonly extension: string;
   /** For what each name declares: the file is alone in its program, so no type is known. */
   readonly checker: ts.TypeChecker;
   readonly identifiers: readonly ts.Identifier[];
@@ -166,10 +173,10 @@ interface Parsed {
 /** The last two texts asked about: a file's checked text and its JavaScript. */
 let lastParsed: readonly Parsed[] = [];
 
-function parsed(code: string): Parsed {
-  const known = lastParsed.find((p) => p.code === code);
+function parsed(code: string, extension: string): Parsed {
+  const known = lastParsed.find((p) => p.code === code && p.extension === extension);
   if (known) return known;
-  const name = "/lint.tsx";
+  const name = `/lint${extension}`;
   const file = ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true);
   const program = ts.createProgram(
     [name],
@@ -194,7 +201,7 @@ function parsed(code: string): Parsed {
     ts.forEachChild(n, (c) => void stack.push(c));
   }
   identifiers.sort((a, b) => a.pos - b.pos);
-  const result = { code, checker: program.getTypeChecker(), identifiers };
+  const result = { code, extension, checker: program.getTypeChecker(), identifiers };
   lastParsed = [result, ...lastParsed.slice(0, 1)];
   return result;
 }
@@ -285,6 +292,7 @@ export function createFullProcessor(): Linter.Processor {
             transformedSource: code,
             toOriginal: (offset) => mapper.toOriginal(offset),
             erased: result.code,
+            extension: path.extname(filename),
           });
 
           return [code];

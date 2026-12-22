@@ -702,7 +702,7 @@ const opt: Option<number> = fromNullable(nullable);
 const back: number | null = toNullable(opt);
 ```
 
-At runtime, all three variables hold the same value: `toNullable` returns its argument, and `fromNullable` maps only `undefined` to `null`. `typesugar check --check=expanded` (the default from 1.0) reports `const opt: Option<number> = nullable` as an error; today's default check still accepts it, through the TypeRewriteAssignment suppression rule, which is removed when the expanded check becomes the default.
+At runtime, all three variables hold the same value: `toNullable` returns its argument, and `fromNullable` maps only `undefined` to `null`. `typesugar check --check=expanded` (the default from 1.0) reports `const opt: Option<number> = nullable` as an error; today's default check still accepts it, through the TypeRewriteAssignment suppression rule, which is removed when the expanded check becomes the default. Inside `match`, `let:` and contracts the default check reads the expanded code, so it can report one there.
 
 ### Beyond Option
 

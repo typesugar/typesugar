@@ -307,7 +307,25 @@ exported). A library built by plain `tsc` isn't checked. There the mark is your 
 Declare `value` with the type in the tag: `readonly value: number` on `@opaque number`. If the
 underlying type has a `value` itself (`@opaque { value: number; unit: string }`), `m.value`
 reads that field. A `value` that can be neither, such as `value: number` on `@opaque string`, is an
-error where it is declared and at each read ([TS9228](../errors/TS9228.md)).
+error where it is declared. TypeScript decides what the type in the tag means, so it can be any
+type that is in scope at the interface, another `@opaque` type included.
+
+A description can follow the type: `/** @opaque number - the distance in metres */`.
+
+#### An `@opaque` value as a structural type
+
+TypeScript sees the interface, so it accepts an `@opaque` value wherever an object with those
+members is expected. The run-time value doesn't have them, and nothing reports it yet:
+
+```ts
+const total = (xs: { value: number }[]) => xs.reduce((sum, x) => sum + x.value, 0);
+total([Meters(5)]); // NaN: at run time, 5 has no `value`
+const copy = { ...Meters(5) }; // {}
+```
+
+The same goes for a constraint (`T extends { value: number }`) and for a method the constraint
+asks for. Pass an object that has the member (`total([{ value: Meters(5).value }])`), or write
+the function for the type itself (`(xs: Meters[]) => …`), where `x.value` is erased.
 
 ### Worked example: `@typesugar/fp` Option
 

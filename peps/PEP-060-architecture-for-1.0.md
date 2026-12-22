@@ -600,8 +600,20 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
          (`Option<never>` on `A | null`);
        - a read of `value` by the tag as declared, not by the instance: `Box<{ value: number }>`
          on `@opaque A` is still erased. Where the accessor's type is neither the tag's nor that
-         of the representation's own `value`, or typesugar can't tell, the declaration is an error
-         and each read is a TS9228. No read is left to give `undefined` unreported.
+         of the representation's own `value`, the declaration is an error. A read stays only
+         where the representation is known to have a `value`: where TypeScript has no type for
+         the tag, the read is erased and the declaration is an error.
+
+       _What a tag's type means is TypeScript's to say._ The tag is a comment, so the checker has
+       no node for its type. `representation-probe.ts` makes a second program from the first
+       one's SourceFiles, in which each `@opaque` interface has one more property, of the tag's
+       type, and asks its checker: does that type have a `value`, and is it, or that `value`,
+       assignable to the declared one? For an `@opaque` type over another, the property leads on
+       to the innermost representation. Only the answers are used: the second program is never
+       checked or emitted, and its types and text go nowhere else. It is made when a tag first
+       needs it, once per program, so an edit in the editor or in `watch` makes a new one. A tag
+       that is a primitive, a literal, an unconstrained parameter of the type, or a union of
+       those doesn't need it.
 
        `@typesugar/fp`'s `Some` and `None`, the only constructors of an `@opaque` type this
        repo ships, are still erased in a consumer, which reads the packed `.d.ts` (`Some` is
@@ -654,6 +666,29 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      of the module in A too, next to conversions that the same file writes by hand (W6's
      PHILOSOPHY rewrite).
 
+     _Before 1.0 (M): an `@opaque` value used as a structural type is not reported._ The checked
+     text has the declared type, whose interface has the member that the run-time value lacks, so
+     TypeScript accepts it and the code that receives it reads `undefined` or throws. The
+     JavaScript was as wrong before W2, but the expanded check reported it (TS2322, TS2344,
+     TS2698), and so did the default check inside `match` and `let:`. Seven shapes, with `Cents`
+     as `@opaque number`:
+
+     | Shape                | Example                                                     |
+     | -------------------- | ----------------------------------------------------------- |
+     | A generic function   | `<T extends { value: number }>(x: T) => x.value`, `f(c)`    |
+     | A class constraint   | `class Repo<Id extends { value: string }>`, `Repo<Slug, …>` |
+     | An array parameter   | `total(xs: { value: number }[])`, `total([c])`              |
+     | A `Comparable` bound | `max<T extends Comparable<T>>`, which calls `a.lt(b)`       |
+     | A `Mappable` bound   | a bound with `map`, given an `Option`                       |
+     | An object field      | `const o: { price: { value: number } } = { price: c }`      |
+     | An assignment        | `const v: { value: number } = c`                            |
+
+     A spread (`{ ...c }`) and a rest are the same. The check to add: where an `@opaque` type is
+     assigned, passed or given as a type argument to a type that isn't opaque and needs a member
+     the representation lacks, report TS9228. The unknown is false errors on wide targets
+     (`object`, types whose members are all optional). Until then the changeset, the TS9228 page
+     and the authoring guide say what to write instead.
+
      _Bug to fix before 1.0 (M): a method call after `?.` is not erased._ `o?.total.plus(m)`
      throws, and the expanded check reports it (TS9228). With `strictNullChecks` off it becomes
      `plus(o?.total, m)`, which runs `plus` on `undefined` when `o` is, with nothing reported.
@@ -671,7 +706,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - TS9228 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
        give it. It looks at members the code names: a `Box` passed where a structural
        `{ value: number }` is expected, spread, taken with a rest (`const { ...r } = b`), or read
-       through a computed key is not reported.
+       through a computed key is not reported (see "Before 1.0" below).
        A mapped view (`Partial<Box<number>>`) is reported even where the value is a real object,
        since the type doesn't say which it is.
      - A tag has no effect in a module that doesn't import `typesugar`, as with every macro. Its
@@ -719,9 +754,6 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        (TS9602 says so).
      - With `strictNullChecks` off, `b?.value` on a null `b` gives `null`, not `undefined`, as
        before W2.
-     - An `@adt` entry's underlying text is joined from its variant names when the index
-       builds the entry, and parsed back into a type node per entry (CLAUDE.md's exception
-       list). Carrying a type node on `TypeRewriteEntry` is the cleaner contract.
      - `typesugar-dts-transform` still rewrites a library's `.d.ts` to the underlying view
        (`export type Option<A> = A | null`). It is an opt-in tool for plain TypeScript
        consumers and no check path uses it. After it, a typesugar consumer's

@@ -19,12 +19,13 @@ import * as ts from "typescript";
 import {
   TS9228,
   type ErasedReads,
+  type HasMember,
   type TypeRewriteEntry,
+  askMember,
   findErasedReads,
   forEachTypeWithin,
   getTypeRewriteDeclarations,
-  representationHas,
-  underlyingTypeOf,
+  hasMember,
 } from "@typesugar/core";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 
@@ -68,6 +69,65 @@ export function survivingMemberDiagnostics(
   const typeOfDeclaration = matchDeclarations(A, erased.byDeclaration);
   const out: ts.Diagnostic[] = [];
 
+  /** The erased type that `t`, a type of B's, is a reference to. */
+  const erasedTypeOf = (t: ts.Type): ErasedType | undefined =>
+    [t.aliasSymbol, t.symbol]
+      .flatMap((s) => s?.declarations ?? [])
+      .map(typeOfDeclaration)
+      .find((e) => e !== undefined);
+
+  /**
+   * Has a value of `t` a member `name` at run time? What an erased type is
+   * represented by is A's to say; its type arguments here are B's.
+   */
+  const hasAtRunTime = (t: ts.Type, name: string, depth = 0): HasMember => {
+    if (depth > 20) return undefined;
+    const every = (parts: readonly HasMember[]): HasMember => {
+      if (parts.includes(false)) return false;
+      if (parts.includes(undefined)) return undefined;
+      return parts.includes("open") ? "open" : true;
+    };
+    if (t.isUnion()) return every(t.types.map((u) => hasAtRunTime(u, name, depth + 1)));
+    const type = erasedTypeOf(t);
+    if (!type || !ts.isInterfaceDeclaration(type.declaration)) return hasMember(checker, t, name);
+    const args =
+      (t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+        ? checker.getTypeArguments(t as ts.TypeReference)
+        : [];
+    const parts = askMember(A, type.declaration, type.entry.underlyingTypeText, name);
+    return (
+      parts &&
+      every(
+        parts.map((p) =>
+          typeof p === "number" ? args[p] && hasAtRunTime(args[p], name, depth + 1) : p
+        )
+      )
+    );
+  };
+
+  /**
+   * Is `name` missing from `t`, a value of `type`? A rewritten member outside
+   * the type's module always counts: its companion function was meant.
+   * Otherwise the representation may have one of its own (`length` of an
+   * `@opaque string`). Not reported when that can't be told.
+   */
+  const isMissing = (
+    type: ErasedType,
+    member: Member,
+    name: string,
+    t: ts.Type,
+    file: ts.SourceFile
+  ): boolean => {
+    if (type.kind === "@adt") return true;
+    // Its accessor reads the value itself, whatever the value has.
+    if (type.entry.accessors?.has(name)) return true;
+    if (member === "rewritten" && file.fileName !== type.declaration.getSourceFile().fileName) {
+      return true;
+    }
+    const has = hasAtRunTime(t, name);
+    return member === "rewritten" ? has !== true : has === false;
+  };
+
   for (const sf of B.getSourceFiles()) {
     if (sf.isDeclarationFile || B.isSourceFileFromExternalLibrary(sf) || !inScope(sf.fileName)) {
       continue;
@@ -101,13 +161,10 @@ export function survivingMemberDiagnostics(
               .find((owner) => owner?.members.has(name));
             return true;
           }
-          const declaration = [t.aliasSymbol, t.symbol]
-            .flatMap((s) => s?.declarations ?? [])
-            .find((d) => typeOfDeclaration(d) !== undefined);
-          const candidate = declaration && typeOfDeclaration(declaration);
+          const candidate = erasedTypeOf(t);
           if (!candidate) return false;
           const member = candidate.members.get(name);
-          if (member && isMissing(checker, candidate, declaration, member, name, t, sf)) {
+          if (member && isMissing(candidate, member, name, t, sf)) {
             found = candidate;
           }
           // An @adt alias' own variants are looked at as well.
@@ -357,47 +414,6 @@ function isUnchecked(file: ts.SourceFile): boolean {
   const directive = (file as unknown as { checkJsDirective?: { enabled: boolean } })
     .checkJsDirective;
   return directive?.enabled === false;
-}
-
-// ---------------------------------------------------------------------------
-// Does the representation have the member?
-// ---------------------------------------------------------------------------
-
-/**
- * Is `name` missing from a value of `type.entry` at run time? A rewritten
- * member outside the type's module always counts: its companion function was
- * meant. Otherwise the representation may have one of its own (`length` of an
- * `@opaque string`), read from the tag's type; a representation this can't
- * read (a conditional type) isn't reported.
- */
-function isMissing(
-  checker: ts.TypeChecker,
-  type: ErasedType,
-  /** B's declaration of it. */
-  declaration: ts.Node,
-  member: Member,
-  name: string,
-  receiver: ts.Type,
-  file: ts.SourceFile
-): boolean {
-  if (type.kind === "@adt") return true;
-  // Its accessor reads the value itself, whatever the value has.
-  if (type.entry.accessors?.has(name)) return true;
-  if (member === "rewritten" && file.fileName !== type.declaration.getSourceFile().fileName) {
-    return true;
-  }
-  const representation = underlyingTypeOf(type.entry);
-  if (!representation) return member === "rewritten";
-  const args =
-    receiver.aliasTypeArguments ??
-    ((receiver as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
-      ? checker.getTypeArguments(receiver as ts.TypeReference)
-      : []);
-  const has = representationHas(checker, representation, name, {
-    declaration,
-    argument: (i) => args[i] && { type: args[i] },
-  });
-  return member === "rewritten" ? has !== true : has === false;
 }
 
 // ---------------------------------------------------------------------------

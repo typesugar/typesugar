@@ -35,15 +35,17 @@ import {
   onlyValueOf,
   registerTypeRewriteProvider,
   scanImportsForScope,
+  typeInTag,
+  valueAccessorOf,
   type ConstructorRewrite,
   type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type TypeRewriteProvider,
 } from "@typesugar/core";
 import {
-  collectInterfaceAccessors,
   deriveAdtTypeRewrite,
   deriveOpaqueInterfaceRewrite,
+  opaqueTagType,
 } from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
 import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
@@ -106,12 +108,10 @@ const sourceOpaqueProvider: TypeRewriteProvider = {
   derive(declaration, program) {
     if (!ts.isInterfaceDeclaration(declaration)) return undefined;
     if (!macroWouldRun(declaration, "opaque", program)) return undefined;
-    return deriveOpaqueInterfaceRewrite(
-      declaration,
-      declaration.getSourceFile(),
-      program.getTypeChecker()
-    );
+    return deriveOpaqueInterfaceRewrite(declaration, declaration.getSourceFile(), program);
   },
+  representation: (declaration, program) =>
+    macroWouldRun(declaration, "opaque", program) ? opaqueTagType(declaration) : undefined,
 };
 
 const adtProvider: TypeRewriteProvider = {
@@ -136,7 +136,7 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
   mayDeclareIn: (sourceFile) => sourceFile.isDeclarationFile && sourceFile.text.includes("@opaque"),
   derive(declaration, program) {
     const dtsFile = declaration.getSourceFile();
-    const underlying = leadingTag(declaration, "opaque");
+    const underlying = dtsOpaqueTagType(declaration);
     if (!underlying) return undefined;
     // Where the consumer imports the companion functions from. A .d.ts no
     // project file reaches through a package specifier (one its package's
@@ -152,10 +152,17 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
       typeSymbol,
       dtsFile,
       sourceModule,
-      checker
+      program
     );
   },
+  representation: dtsOpaqueTagType,
 };
+
+/** The type the `@opaque` tag of a declaration in a `.d.ts` names. */
+function dtsOpaqueTagType(declaration: TypeRewriteDeclaration): string | undefined {
+  const comment = leadingTag(declaration, "opaque");
+  return comment && (typeInTag(comment)?.text ?? comment);
+}
 
 /**
  * The entry for an `@opaque` type in a `.d.ts`: methods are the exported
@@ -170,8 +177,9 @@ function deriveDtsOpaqueRewrite(
   typeSymbol: ts.Symbol,
   dtsFile: ts.SourceFile,
   sourceModule: string | undefined,
-  checker: ts.TypeChecker
+  program: ts.Program
 ): TypeRewriteEntry {
+  const checker = program.getTypeChecker();
   // "Is the type" by symbol identity: a type reference is resolved through
   // the checker to its declaration (`Option<never>` for a `type Option<A> =
   // A | null` collapses to `null`, so the reference, not the type, is what
@@ -224,15 +232,23 @@ function deriveDtsOpaqueRewrite(
     if (variable && isPascalCase(name)) {
       // Its value isn't in the .d.ts: erased only when its type allows one
       // (`None: Option<never>`). `Marathon: Km` stays a reference.
-      const value = variable.type && onlyValueOf(variable.type, declaration, underlying, checker);
+      const value = onlyValueOf(variable, declaration, underlying, program);
       if (value !== undefined) constructors.set(name, { kind: "constant", value });
     }
   }
 
   // `value`, where it reads the representation (`m.value` → `m`), as in the source.
-  const accessors = ts.isInterfaceDeclaration(declaration)
-    ? collectInterfaceAccessors(declaration, underlying, checker)
-    : new Map();
+  const value = ts.isInterfaceDeclaration(declaration)
+    ? valueAccessorOf(declaration, underlying, program)
+    : undefined;
+  if (value?.problem === "unknown") {
+    // The library's author would see an error; a consumer can only be told.
+    console.warn(
+      `[typesugar] can't tell what 'value' of the @opaque type '${declaration.name.text}' ` +
+        `(${dtsFile.fileName}) reads: TypeScript finds no type for its tag, '${underlying}'. ` +
+        `Reads of it give the representation.`
+    );
+  }
 
   return {
     typeName: declaration.name.text,
@@ -242,7 +258,8 @@ function deriveDtsOpaqueRewrite(
     declarationFile: dtsFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,
-    accessors: accessors.size > 0 ? accessors : undefined,
+    accessors:
+      value?.reads === "representation" ? new Map([["value", { kind: "identity" }]]) : undefined,
     // Consumers rewrite; the library's own compiled code is not ours to touch.
     transparent: false,
   };

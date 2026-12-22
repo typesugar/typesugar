@@ -332,22 +332,24 @@ export {
 // Can a name in a type node be written at a place in a file?
 export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
 
-// The representation an @opaque type declares, as a type node
-export { underlyingTypeOf } from "./underlying-type.js";
+// The type a JSDoc tag names, without its description
+export { typeInTag, type TagType } from "./tag-type.js";
 
 // What an @opaque type's declarations say about its representation: its
 // members, what `value` reads, which constructors return their argument
 export {
   OPAQUE_IDENTITY_TAG,
   onlyValueOf,
-  representationHas,
   returnsItsParameter,
   valueAccessorOf,
   withoutCasts,
-  type HasMember,
-  type RepresentationScope,
-  type ValueAccessor,
 } from "./representation.js";
+export {
+  askMember,
+  hasMember,
+  type HasMember,
+  type ValueAccessor,
+} from "./representation-probe.js";
 
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
 // text the type check and the declarations are made from (PEP-060 item 3 W2)

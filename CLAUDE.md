@@ -62,16 +62,25 @@ PEP for migration):
   tokens, not a regex; after parsing, `$` and the placeholders are
   substituted on the syntax tree. A predicate that is not a single
   expression is reported and gives no facts. Not a migration target.
-- `core/src/underlying-type.ts` — `parseTypeText` parses a type-rewrite
-  entry's `underlyingTypeText` with `ts.createSourceFile` (outside any
-  `MacroContext`), once per entry, for the TS9228 check to tell which of the
-  type's members the representation has too. Nothing is generated from it.
-  For `@opaque` the text is the tag's comment, user-written source the
-  checker hands over only as text (the refinement-index case). For `@adt`
-  the entry's text is joined from the variant names when the index builds
-  the entry (`adt.ts`), so the string contract is the entry's, not this
-  file's; making `TypeRewriteEntry` carry a type node instead is the bigger
-  refactor, like the `auto-derive.ts` caches.
+- `core/src/tag-type.ts` — `typeInTag` parses the comment of an `@opaque` tag
+  with `ts.createSourceFile` (outside any `MacroContext`) to find where its
+  type ends and a description begins. The tag is user-written source that the
+  checker hands over only as text (the refinement-index case). Nothing is
+  generated from the parsed node, and what the type means isn't read from it.
+- `core/src/representation-probe.ts` — asks the checker what an `@opaque`
+  tag's type means. A tag is comment text, so the checker has no node for it:
+  the text is added as a property of the interface, in a second `ts.Program`
+  that shares the first one's other SourceFiles, and the files with a tag are
+  parsed again with `ts.createSourceFile`. A checker only takes types from a
+  program's own source, so a `ts.factory` node can't be asked about instead.
+  Only answers leave the module (does `value` read the representation or a
+  member of it), never its types, nodes or text; it replaced code that worked
+  out types by hand and got ordinary ones wrong. Not a migration target.
+- `transformer-core/src/type-rewrite-providers.ts` — `leadingTag` parses the
+  JSDoc comment before a declaration of a `.d.ts` with `ts.createSourceFile`.
+  TypeScript may leave the JSDoc of a program's files unparsed
+  (`jsDocParsingMode`), so there is no tag node to receive. It reads the tag
+  and generates nothing.
 
 The original `builtinDerivations` + `convertToCompanionAssignment` legacy exception
 was removed in 2026-05 after they were confirmed to be dead code (orphaned by

@@ -412,7 +412,7 @@ export {
   opaqueAttribute,
   opaqueIdentityAttribute,
   deriveOpaqueInterfaceRewrite,
-  collectInterfaceAccessors,
+  opaqueTagType,
 } from "./opaque.js";
 
 // --- ADT macro (PEP-014) ---

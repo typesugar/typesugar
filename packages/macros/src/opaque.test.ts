@@ -113,7 +113,7 @@ function runOpaqueMacro(
       const dummyDecorator = ts.factory.createDecorator(ts.factory.createIdentifier("opaque"));
 
       opaqueAttribute.expand(ctx, dummyDecorator, targetInterface!, []);
-      result = deriveOpaqueInterfaceRewrite(targetInterface!, sourceFile, program.getTypeChecker());
+      result = deriveOpaqueInterfaceRewrite(targetInterface!, sourceFile, program);
 
       return (sf) => sf;
     };
@@ -757,7 +757,7 @@ export function map<A, B>(o: Opt<A>, f: (a: A) => B): Opt<B> { return null as an
   it("is silent when the declaration is indexed", () => {
     const messages = expandWithProvider(SOURCE, (d, program) =>
       ts.isInterfaceDeclaration(d)
-        ? deriveOpaqueInterfaceRewrite(d, d.getSourceFile(), program.getTypeChecker())
+        ? deriveOpaqueInterfaceRewrite(d, d.getSourceFile(), program)
         : undefined
     );
     expect(messages).toEqual([]);

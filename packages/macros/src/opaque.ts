@@ -36,27 +36,24 @@ import {
   isSyntheticNode,
   OPAQUE_IDENTITY_TAG,
   returnsItsParameter,
+  typeInTag,
   valueAccessorOf,
   withoutCasts,
 } from "@typesugar/core";
-import {
-  type TypeRewriteEntry,
-  type ConstructorRewrite,
-  type AccessorRewrite,
-} from "@typesugar/core";
+import { type TypeRewriteEntry, type ConstructorRewrite } from "@typesugar/core";
 
 /**
- * Extract the `@opaque` JSDoc tag comment from an interface declaration.
- *
- * @returns The underlying type text (e.g., "A | null"), or undefined if no tag found
+ * The type an interface's `@opaque` tag names (`A | null`), without the
+ * description after it; undefined without a tag, or with an empty one. A tag
+ * that doesn't start with a type is given as written (the macro reports it).
  */
-function extractOpaqueTag(node: ts.InterfaceDeclaration): string | undefined {
+export function opaqueTagType(node: ts.InterfaceDeclaration): string | undefined {
   const tags = ts.getJSDocTags(node);
   for (const tag of tags) {
     if (tag.tagName.text === "opaque" && isJSDocTagAtLineStart(tag)) {
       const comment =
         typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-      return comment?.trim() || undefined;
+      return (comment && typeInTag(comment)?.text) || comment?.trim() || undefined;
     }
   }
   return undefined;
@@ -254,23 +251,6 @@ function hasIdentityMark(fn: ts.FunctionDeclaration): boolean {
     .some((tag) => tag.tagName.text === OPAQUE_IDENTITY_TAG && isJSDocTagAtLineStart(tag));
 }
 
-/**
- * The accessors an `@opaque` interface has: a property named `value` that
- * reads the representation, its own or inherited (`m.value` erases to `m`).
- * See core's `valueAccessorOf`. Other properties get no rewrite. Shared by the
- * source provider and the published-`.d.ts` provider, which reads the same
- * interface.
- */
-export function collectInterfaceAccessors(
-  iface: ts.InterfaceDeclaration,
-  underlyingTypeText: string,
-  checker: ts.TypeChecker
-): Map<string, AccessorRewrite> {
-  return valueAccessorOf(iface, underlyingTypeText, checker)?.reads === "representation"
-    ? new Map([["value", { kind: "identity" }]])
-    : new Map();
-}
-
 // ============================================================================
 // @opaque — attribute macro
 // ============================================================================
@@ -306,8 +286,8 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
       ctx.reportError(target, "@opaque can only be applied to interface declarations");
       return target;
     }
-    const underlying = extractOpaqueTag(target);
-    if (underlying && !isSyntheticNode(target)) reportUnreadableValue(ctx, target, underlying);
+    const underlying = opaqueTagType(target);
+    if (underlying && !isSyntheticNode(target)) reportRepresentation(ctx, target, underlying);
     if (!underlying) {
       ctx.reportError(target, missingUnderlyingMessage(target.name.text));
     } else if (
@@ -332,17 +312,26 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
 });
 
 /**
- * A `value` whose declared type isn't what a read of it gives, or for which
- * that can't be worked out. Reported where it is declared, in every host.
+ * A tag without a type, and a `value` whose declared type isn't what a read of
+ * it gives, or for which that can't be told. Reported where it is declared, in
+ * every host.
  */
-function reportUnreadableValue(
+function reportRepresentation(
   ctx: MacroContext,
   target: ts.InterfaceDeclaration,
   underlying: string
 ): void {
-  const value = valueAccessorOf(target, underlying, ctx.typeChecker);
-  if (!value?.problem) return;
   const name = target.name.text;
+  if (!typeInTag(underlying)) {
+    ctx.reportError(
+      target.name,
+      `The @opaque tag of '${name}' doesn't start with a type: '${underlying.split("\n")[0]}'. ` +
+        `Write the type first, then any description: /** @opaque number - the distance in metres */`
+    );
+    return;
+  }
+  const value = valueAccessorOf(target, underlying, ctx.program);
+  if (!value?.problem) return;
   const at = target.members.find((m) => m.name && m.name.getText() === "value") ?? target.name;
   const [type] = underlying.split("\n");
   const declare = "Declare 'value' with the type in the @opaque tag.";
@@ -374,12 +363,13 @@ function missingUnderlyingMessage(typeName: string): string {
 export function deriveOpaqueInterfaceRewrite(
   target: ts.InterfaceDeclaration,
   sourceFile: ts.SourceFile,
-  checker: ts.TypeChecker
+  program: ts.Program
 ): TypeRewriteEntry | undefined {
+  const checker = program.getTypeChecker();
   const typeName = target.name.text;
 
   // 1. Parse @opaque tag from JSDoc
-  const underlyingTypeText = extractOpaqueTag(target);
+  const underlyingTypeText = opaqueTagType(target);
   if (!underlyingTypeText) return undefined;
 
   // The interface's own symbol: companions are recognised by identity.
@@ -411,8 +401,9 @@ export function deriveOpaqueInterfaceRewrite(
     ...constConstructors,
   ]);
 
-  // 6. Collect accessor rewrites from property signatures
-  const accessors = collectInterfaceAccessors(target, underlyingTypeText, checker);
+  // 6. A property named `value`, its own or inherited, that reads the
+  //    representation: `m.value` erases to `m`. Others get no rewrite.
+  const value = valueAccessorOf(target, underlyingTypeText, program);
 
   return {
     typeName,
@@ -423,7 +414,8 @@ export function deriveOpaqueInterfaceRewrite(
     declarationFile: sourceFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,
-    accessors: accessors.size > 0 ? accessors : undefined,
+    accessors:
+      value?.reads === "representation" ? new Map([["value", { kind: "identity" }]]) : undefined,
     transparent: true,
   };
 }
@@ -495,7 +487,7 @@ function identityMarkProblem(ctx: MacroContext, target: ts.Declaration): string 
   );
   return isExported
     ? undefined
-    : "has no effect here: a constructor is exported, under a PascalCase name.";
+    : "has no effect here: only a constructor that its module exports, under a PascalCase name, is erased (not one in a namespace).";
 }
 
 /** Is `type` an `@opaque` type, or a union with one? By its declaration's tag. */
