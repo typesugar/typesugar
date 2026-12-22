@@ -156,9 +156,6 @@ function checkShowcase(
   const issues: string[] = [];
   const warnings: string[] = [];
 
-  // The extension has no API to show; its README has a file to try it on.
-  if (packageName === "typesugar-vscode") return { issues, warnings };
-
   const showcasePath = path.join(pkgDir, "examples/showcase.ts");
 
   if (!fs.existsSync(showcasePath)) {
