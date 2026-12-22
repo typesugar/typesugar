@@ -2986,8 +2986,6 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
-      // No comprehension label in the text: skip the import scan.
-      if (!/\b(?:let|seq|par|all)\s*:/.test(sourceFile.text)) return false;
       const act = comprehensionActivation(context.program, sourceFile);
       if (act.seqLabels.size === 0 && act.parLabels.size === 0) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);

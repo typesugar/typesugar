@@ -273,7 +273,9 @@ The design:
   literal labels `let`/`seq`/`par`/`all` (Wave 1 replaces it), so a renamed label works
   only in statement position; the ESLint processor still recognises contract and `match`
   labels by text; go-to-definition from a label to its import is not built (needs a
-  language-service hook).
+  language-service hook); `typesugar watch` does not preprocess an expression-position
+  comprehension activated only by `@typesugar/effect/syntax/do` (`build` does), because its
+  activation check runs without a program.
 
 ### 7. Docs
 

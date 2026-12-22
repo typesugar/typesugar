@@ -35,7 +35,7 @@
 import * as ts from "typescript";
 import { globalRegistry } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
-import { packageNameOfFile } from "./package-identity.js";
+import { packageNameOfSourceFile } from "./typeclass-ref.js";
 
 /**
  * Where an import is in its file: the start (after trivia) and end of the
@@ -121,7 +121,7 @@ function labelAlongAliasChain(
       // `@typesugar/std/syntax/match` exports.
       const declFile = decl.getSourceFile();
       if (!isSyntaxModule(declFile)) continue;
-      const pkg = packageNameOfFile(declFile.fileName);
+      const pkg = packageNameOfSourceFile(declFile);
       if (!pkg) continue;
       const macro = registry.getLabelMacro(pkg, symbol.name);
       if (macro) return { macro, exportName: symbol.name };
@@ -154,14 +154,15 @@ function isSyntaxModule(moduleFile: ts.SourceFile): boolean {
 /** Labels a syntax module exports, cached per module file and registry version. */
 const syntaxModuleLabelCache = new WeakMap<
   ts.SourceFile,
-  { registry: MacroRegistry; version: number | undefined; labels: FoundLabel[] }
+  { registry: MacroRegistry; version: number | undefined; labels: FoundLabel[] | undefined }
 >();
 
 /**
  * The labels a side-effect import of `moduleSpecifier` brings in through the
  * checker: every export of a syntax module that resolves to a label. Empty
- * when the module resolves but is not a syntax module; undefined when it does
- * not resolve.
+ * when the module resolves but is not a syntax module. Undefined, so that the
+ * exact specifier decides, when it does not resolve or is a syntax module that
+ * exports no label (built before syntax modules exported their labels).
  */
 function syntaxModuleLabels(
   checker: ts.TypeChecker,
@@ -178,12 +179,13 @@ function syntaxModuleLabels(
   const cached = syntaxModuleLabelCache.get(moduleFile);
   if (cached && cached.registry === registry && cached.version === version) return cached.labels;
 
-  const labels: FoundLabel[] = [];
+  let labels: FoundLabel[] | undefined = [];
   if (isSyntaxModule(moduleFile)) {
     for (const exported of checker.getExportsOfModule(moduleSymbol)) {
       const found = labelAlongAliasChain(checker, exported, registry);
       if (found) labels.push(found);
     }
+    if (labels.length === 0) labels = undefined;
   }
   syntaxModuleLabelCache.set(moduleFile, { registry, version, labels });
   return labels;
@@ -223,10 +225,11 @@ export function computeFileLabelScope(
 
     if (!clause) {
       // `import "<syntax module>"`: every label it exports, under its own name.
-      const found = [
-        ...((checker && syntaxModuleLabels(checker, stmt.moduleSpecifier, registry)) ?? []),
-        ...labelsBySpecifier(specifier, registry),
-      ];
+      // Where the module resolves, its own exports decide (as for the
+      // operator and method markers); the specifier is only a fallback.
+      const found =
+        (checker && syntaxModuleLabels(checker, stmt.moduleSpecifier, registry)) ??
+        labelsBySpecifier(specifier, registry);
       for (const { macro, exportName } of found) {
         const list = sideEffect.get(exportName) ?? [];
         if (list.some((b) => b.macro === macro)) continue;
@@ -253,7 +256,9 @@ export function computeFileLabelScope(
         const symbol = checker.getSymbolAtLocation(element.name);
         if (symbol) found = labelAlongAliasChain(checker, symbol, registry);
       }
-      found ??= labelsBySpecifier(specifier, registry).find((l) => l.exportName === importedName);
+      if (!found && !(checker && syntaxModuleLabels(checker, stmt.moduleSpecifier, registry))) {
+        found = labelsBySpecifier(specifier, registry).find((l) => l.exportName === importedName);
+      }
       if (!found) continue;
       named.set(element.name.text, {
         label: element.name.text,

@@ -18,9 +18,11 @@ import "@typesugar/contracts/macros";
 
 import { transformCode } from "@typesugar/transformer";
 import {
+  computeFileLabelScope,
   defineLabeledBlockMacro,
   globalRegistry,
   globalResolutionScope,
+  registerProgramHost,
   type MacroContext,
 } from "@typesugar/core";
 
@@ -229,6 +231,68 @@ yield: { x }
     );
     expect(errors(result)).toEqual([]);
     expect([...globalResolutionScope.getLabelBindings(fileName).keys()]).toEqual([]);
+  });
+
+  /** The labels an import gives a file whose syntax module is a file in memory. */
+  const labelsWithModule = (importLine: string, module: { path: string; text: string }) => {
+    const main = "/v/app/main.ts";
+    const files: Record<string, string> = {
+      [main]: importLine,
+      [module.path]: module.text,
+      "/v/packages/std/package.json": `{"name":"@typesugar/std"}`,
+    };
+    const options: ts.CompilerOptions = {
+      noLib: true,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      types: [],
+      paths: { "@typesugar/std/syntax/do": [module.path] },
+    };
+    const host: ts.CompilerHost = {
+      ...ts.createCompilerHost(options),
+      getSourceFile: (name, lang) =>
+        files[name] === undefined ? undefined : ts.createSourceFile(name, files[name], lang, true),
+      fileExists: (name) => files[name] !== undefined,
+      readFile: (name) => files[name],
+      directoryExists: undefined,
+      realpath: undefined,
+      getCurrentDirectory: () => "/v/app",
+    };
+    const program = ts.createProgram([main], options, host);
+    registerProgramHost(program, host);
+    const scope = computeFileLabelScope(program.getSourceFile(main)!, program.getTypeChecker());
+    return [...scope.bindings.keys()].sort();
+  };
+
+  it("where the import resolves, the module's own exports decide, not its specifier", () => {
+    const stub = { path: "/v/app/stub.ts", text: "export const other = 1;\n" };
+    expect(labelsWithModule(`import "@typesugar/std/syntax/do";`, stub)).toEqual([]);
+    expect(labelsWithModule(`import { let as d } from "@typesugar/std/syntax/do";`, stub)).toEqual(
+      []
+    );
+  });
+
+  it("a syntax module built before labels were exported still gives its labels", () => {
+    const old = {
+      path: "/v/packages/std/src/syntax/do.ts",
+      text: "/** @syntax-labels letYield */\nexport const marker = true;\n",
+    };
+    expect(labelsWithModule(`import "@typesugar/std/syntax/do";`, old)).toEqual([
+      "all",
+      "let",
+      "par",
+      "seq",
+    ]);
+  });
+
+  it("reads a syntax module's package.json through the program's host", () => {
+    const real = {
+      path: "/v/packages/std/src/syntax/do.ts",
+      text: "/** @syntax-labels letYield */\nexport const marker = true;\nconst letLabel = 1;\nexport { letLabel as let };\n",
+    };
+    expect(
+      labelsWithModule(`import { let as d } from "../packages/std/src/syntax/do";`, real)
+    ).toEqual(["d"]);
   });
 
   it("the label table holds no AST nodes (it outlives the program)", () => {
