@@ -1054,9 +1054,9 @@ function build(options: CliOptions): void {
     // regions reported.
     let strictDiagnostics: ts.Diagnostic[] = [];
     const blindSpots = expandedCheckRegions(suppressed, program);
-    const expandedCheckFiles = new Set(
-      [...expandedSources.keys()].filter((f) => blindSpots.has(f))
-    );
+    // Changed by the macros or not: a file that only uses a value another
+    // file's comprehension makes has a blind spot too.
+    const expandedCheckFiles = new Set(blindSpots.keys());
     if (expandedCheckFiles.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
@@ -1310,9 +1310,8 @@ function watch(options: CliOptions): void {
         origins: () => origins.get(f)?.() ?? [],
       });
     }
-    const files = blindSpots
-      ? new Set([...input.keys()].filter((f) => blindSpots.has(f)))
-      : undefined;
+    // Changed by the macros or not, as in `build`.
+    const files = blindSpots ? new Set(blindSpots.keys()) : undefined;
     if (files && files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.

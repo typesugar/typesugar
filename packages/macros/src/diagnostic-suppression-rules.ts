@@ -2981,25 +2981,37 @@ function declarationNamedBy(id: ts.Identifier, checker: ts.TypeChecker): ts.Node
  *
  *     const all = par: { a << one; b << two; } yield: a + b;
  *     const more = let: { got << all; } yield: got;   // got << all: `one`
+ *
+ * Only a `const` is followed (a reassigned variable may hold something else),
+ * and an alias (`const again = all;`) only as far as a comprehension: any other
+ * variable has a type of its own, narrowed where `expr` is.
  */
 export function comprehensionBindSource(expr: ts.Expression, program: ts.Program): ts.Expression {
   const checker = program.getTypeChecker();
   const seen = new Set<ts.Node>();
   let source = expr;
-  for (;;) {
-    const id = withoutParentheses(source);
+  let next: ts.Expression | undefined = expr;
+  while (next) {
+    const id = withoutParentheses(next);
     if (isSyntheticNode(id) || !ts.isIdentifier(id)) return source;
+    const here = comprehensionFileOf(id, program);
+    // A name an enclosing comprehension binds is not the variable the checker
+    // finds under that name.
+    if (comprehensionNamesInScopeAt(id, here.sourceFile, here.act)?.has(id.text)) return source;
     const decl = declarationNamedBy(id, checker);
     if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || decl.type) return source;
     seen.add(decl);
-    if (!decl.initializer || !ts.isIdentifier(decl.initializer)) return source;
+    if (!(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) || !decl.initializer) return source;
+    next = decl.initializer;
+    if (!ts.isIdentifier(next)) return source;
     const { sourceFile, act } = comprehensionFileOf(decl, program);
-    const comprehension = comprehensionReadBy(decl.initializer, sourceFile, act);
-    // `const again = all;`: another name for the same value.
-    const next = comprehension ? firstBindOf(comprehension.statement, act) : decl.initializer;
-    if (!next) return source;
-    source = next;
+    const comprehension = comprehensionReadBy(next, sourceFile, act);
+    if (comprehension) {
+      next = firstBindOf(comprehension.statement, act);
+      if (next) source = next;
+    }
   }
+  return source;
 }
 
 /** The expression of the first `name << expr` in a comprehension's block. */

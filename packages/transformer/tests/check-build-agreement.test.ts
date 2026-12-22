@@ -767,6 +767,8 @@ describe.skipIf(!hasBuild)("stored comprehensions in typesugar check / build", (
   // was left unexpanded ("Could not infer type constructor", then TS1214).
   let ok: string;
   let bad: string;
+  let names: string;
+  let reassigned: string;
   beforeAll(() => {
     ok = makeProject({
       "src/lib.ts": `import "@typesugar/std/syntax/do";
@@ -820,9 +822,40 @@ export async function f() {
   free.go((p) => p);
   return (z) => z;
 }
+export const shared = let: { a << one; } yield: ({ a });
+export const n: Promise<string> = shared.then(({ a }) => a + 1);
+export function g(): Promise<string> { return shared.then(({ a }) => a + 1); }
+export const member = (await shared.then(({ a }) => ({ a }))).nope;
+`,
+      // No macros here: the file's own text is what is checked.
+      "src/plain.ts": `import { shared } from "./bad.js";
+export const wrong = shared.then(({ zzz }) => zzz);
 `,
     });
-    dirs.push(ok, bad);
+    // Where the instance does NOT come from a comprehension the name once held.
+    names = makeProject({
+      "src/names.ts": `import "@typesugar/std/syntax/do";
+export function pairs(v: number[] | Promise<number>) {
+  const c = v;
+  if (!Array.isArray(c)) return undefined;
+  return let: { x << c; y << [10]; } yield: x + y;
+}
+const xs = let: { p << Promise.resolve(1); } yield: p;
+export const inner = let: {
+  xs << [[1, 2], [3]];
+  n << (xs.length > 0 ? xs : []);
+} yield: n;
+console.log(JSON.stringify([pairs([1, 2]), inner, await xs]));
+`,
+    });
+    reassigned = makeProject({
+      "src/re.ts": `import "@typesugar/std/syntax/do";
+let q = let: { a << Promise.resolve(1); } yield: a;
+q = [7, 8];
+export const r = let: { x << q; } yield: x * 2;
+`,
+    });
+    dirs.push(ok, bad, names, reassigned);
   });
 
   it("check passes", () => {
@@ -842,13 +875,30 @@ export async function f() {
   it("a wrong name in the callback, and any other implicit any, is reported", () => {
     const r = cli(bad, "check");
     expect(r.status, r.output).not.toBe(0);
-    const errors = [...r.output.matchAll(/bad\.ts\((\d+),\d+\): error (TS\d+)/g)];
-    expect(errors.map((e) => `${e[1]} ${e[2]}`).sort(), r.output).toEqual([
-      "6 TS2339",
-      "7 TS2339",
-      "8 TS7006",
-      "9 TS7006",
+    const errors = [...r.output.matchAll(/(\w+)\.ts\((\d+),\d+\): error (TS\d+)/g)];
+    expect(errors.map((e) => `${e[1]}:${e[2]} ${e[3]}`).sort(), r.output).toEqual([
+      "bad:12 TS2322",
+      "bad:13 TS2322",
+      "bad:14 TS2339",
+      "bad:6 TS2339",
+      "bad:7 TS2339",
+      "bad:8 TS7006",
+      "bad:9 TS7006",
+      "plain:2 TS2339",
     ]);
+  });
+
+  it("a narrowed alias and a bound name keep their own type's instance", () => {
+    const b = cli(names, "build");
+    expect(b.status, b.output).toBe(0);
+    const r = run(names, "names.js");
+    expect(r.output).toBe("[[11,12],[1,2,3],1]\n");
+  });
+
+  it("a reassigned variable is not taken to hold its first comprehension", () => {
+    const r = cli(reassigned, "check");
+    expect(r.status, r.output).not.toBe(0);
+    expect(r.output).toMatch(/Could not infer type constructor/);
   });
 });
 

@@ -446,14 +446,27 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
 
-/** The innermost call around `node`, out to the end of its chain (`p.then(f).catch(g)`). */
-function enclosingCallChain(node: ts.Node): ts.CallExpression | undefined {
-  let call: ts.CallExpression | undefined;
-  for (let n: ts.Node | undefined = node; n; n = n.parent) {
-    if (ts.isCallExpression(n)) call = n;
-    else if (call && !ts.isPropertyAccessExpression(n)) break;
+/**
+ * The innermost call around `node`, out to the end of the chain it starts:
+ * `(await p.then(f)).items` for an `f` in it.
+ */
+function enclosingCallChain(node: ts.Node): ts.Expression | undefined {
+  let n: ts.Node | undefined = node;
+  while (n && !ts.isCallExpression(n)) n = n.parent;
+  if (!n) return undefined;
+  let chain: ts.Expression = n;
+  for (let p: ts.Node = chain.parent; ; p = p.parent) {
+    const continues =
+      ts.isParenthesizedExpression(p) ||
+      ts.isAwaitExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ((ts.isPropertyAccessExpression(p) ||
+        ts.isElementAccessExpression(p) ||
+        ts.isCallExpression(p)) &&
+        p.expression === chain);
+    if (!continues) return chain;
+    chain = p as ts.Expression;
   }
-  return call;
 }
 
 /** Continuation labels: the statement after a comprehension's block that belongs to it. */
@@ -514,10 +527,14 @@ export function blindSpotRegions(
       // A callback's parameter whose type comes from a comprehension's value:
       // the call the callback is passed to, with the chain it is part of. The
       // chain may be outside any comprehension.
-      const call = enclosingCallChain(deepestNodeAt(sf, d.start));
-      if (call) {
+      // Its value was `any` as written, so the places that value meets a
+      // declared type are checked there too (chainSinks).
+      const chain = enclosingCallChain(deepestNodeAt(sf, d.start));
+      if (chain) {
         const key = path.resolve(sf.fileName);
-        regions.set(key, [...(regions.get(key) ?? []), [call.getStart(sf), call.end]]);
+        const list = regions.get(key) ?? [];
+        list.push([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
+        regions.set(key, list);
       }
     }
     let labeled: ts.LabeledStatement | undefined;
