@@ -22,8 +22,10 @@ import type {
   DiagnosticSuppressionRule,
   MacroContext,
   TypeRewriteEntry,
+  TypeclassRef,
 } from "@typesugar/core";
 import {
+  TypeclassRefSet,
   getTypeRewriteForType,
   isDiagnosticSuppressionAuditEnabled,
   isSyntheticNode,
@@ -36,10 +38,16 @@ import {
   appliedDeriveTagNames,
   deriveTagNames,
   isJSDocTagAtLineStart,
+  packageNameOfFile,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
-import { getOperatorCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
+import {
+  getOperatorCandidates,
+  getTypeclassesDeclaringMethod,
+  type MethodCandidate,
+} from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
+import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { resolveInstance } from "./instance-resolver.js";
 import {
   chooseExtensionMatch,
@@ -51,7 +59,6 @@ import {
   type ExtensionImportEnv,
   type ExtensionImportUses,
 } from "./extension-imports.js";
-import { deriveNamesOf } from "./instance-scanner.js";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
   chainBinary,
@@ -352,14 +359,14 @@ function resolvePrimitiveTypeclassMethod(
   const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
 
   for (const candidate of candidates) {
-    const tcName = candidate.typeclass;
-    if (!isMethodSyntaxActive(sourceFile, tcName, program)) continue;
+    const tc = candidate.typeclass;
+    if (!isMethodSyntaxActive(sourceFile, tc, program)) continue;
     try {
       // A literal receiver (`(7).equals(7)`) is retried with its base type,
-      // widened by the checker, as the rewrite does.
-      let r = resolveInstance(ctx, tcName, receiverType);
+      // widened by the checker, as the rewrite does. The typeclass by identity.
+      let r = resolveInstance(ctx, tc, receiverType);
       const widened = checker.getBaseTypeOfLiteralType(receiverType);
-      if (!r && widened !== receiverType) r = resolveInstance(ctx, tcName, widened);
+      if (!r && widened !== receiverType) r = resolveInstance(ctx, tc, widened);
       if (r?.kind === "resolved") return true;
     } catch (e) {
       if (isDiagnosticSuppressionAuditEnabled()) {
@@ -381,37 +388,46 @@ function resolvePrimitiveTypeclassMethod(
 function typeclassesForMethod(
   methodName: string,
   program: ts.Program | undefined
-): Array<{ typeclass: string; method: string }> | undefined {
-  if (!program) return getTypeclassesForMethod(methodName);
+): MethodCandidate[] | undefined {
+  // Without a program, std's typeclasses, by (module, name).
+  if (!program) {
+    return getTypeclassesForMethod(methodName)?.map((e) => ({
+      typeclass: { module: "@typesugar/std", name: e.typeclass },
+      method: e.method,
+    }));
+  }
   const found = getTypeclassesDeclaringMethod(program, methodName);
   return found.length > 0 ? found : undefined;
 }
 
 /**
- * Whether `tcName`'s method syntax is active in `sourceFile`, as the rewrite
+ * Whether `tc`'s method syntax is active in `sourceFile`, as the rewrite
  * decides it (method-sugar.ts): an activation import, or the typeclass
- * defined in the file. The transformer leaves the method call as written
- * otherwise, so its TS2339 is real.
+ * defined in the file, by identity. The transformer leaves the method call as
+ * written otherwise, so its TS2339 is real.
  */
 function isMethodSyntaxActive(
   sourceFile: ts.SourceFile,
-  tcName: string,
+  tc: TypeclassRef,
   program: ts.Program | undefined
 ): boolean {
   // `typesugar check` filters diagnostics BEFORE it runs the transform, so
   // the global scope may not have this file yet: with the program, the
   // activation is computed the way the transform pass computes it.
-  if (program && activatedMethodTypeclasses(program, sourceFile).has(tcName)) return true;
+  if (program && activatedMethodTypeclasses(program, sourceFile).has(tc)) return true;
   return (
-    globalResolutionScope.isMethodSyntaxActivated(sourceFile.fileName, tcName) ||
-    globalResolutionScope.getDefinedTypeclasses(sourceFile.fileName).has(tcName)
+    globalResolutionScope.isMethodSyntaxActivated(sourceFile.fileName, tc) ||
+    globalResolutionScope.getDefinedTypeclasses(sourceFile.fileName).has(tc)
   );
 }
 
 /** Per-program method-syntax activation, computed the way the transform pass does. */
-const methodActivationCache = new WeakMap<ts.Program, Map<string, Set<string>>>();
+const methodActivationCache = new WeakMap<ts.Program, Map<string, TypeclassRefSet>>();
 
-function activatedMethodTypeclasses(program: ts.Program, sourceFile: ts.SourceFile): Set<string> {
+function activatedMethodTypeclasses(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+): TypeclassRefSet {
   let perFile = methodActivationCache.get(program);
   if (!perFile) {
     perFile = new Map();
@@ -422,7 +438,7 @@ function activatedMethodTypeclasses(program: ts.Program, sourceFile: ts.SourceFi
   // A private tracker, as activatedOperatorTypeclasses uses.
   const tracker = new ResolutionScopeTracker();
   scanImportsForScope(sourceFile, tracker, program);
-  const result = new Set([
+  const result = new TypeclassRefSet([
     ...tracker.getActivatedMethodSyntax(sourceFile.fileName),
     ...tracker.getDefinedTypeclasses(sourceFile.fileName),
   ]);
@@ -446,27 +462,46 @@ function resolveTypeclassInstanceMethod(
   methodName: string,
   _typeName: string,
   receiverType: ts.Type,
-  _checker: ts.TypeChecker,
+  checker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   program: ts.Program | undefined
 ): boolean {
   const candidates = typeclassesForMethod(methodName, program);
   if (!candidates) return false;
-  const candidateNames = new Set(
+  const active = new TypeclassRefSet(
     candidates.map((c) => c.typeclass).filter((tc) => isMethodSyntaxActive(sourceFile, tc, program))
   );
-  if (candidateNames.size === 0) return false;
+  if (active.size === 0) return false;
 
   const symbol = receiverType.getSymbol() ?? receiverType.aliasSymbol;
   const declarations = symbol?.getDeclarations();
   if (!declarations) return false;
 
   for (const decl of declarations) {
-    for (const derived of deriveNamesFromDeclaration(decl)) {
-      if (candidateNames.has(derived)) return true;
+    for (const derived of derivedTypeclassesAt(checker, decl, program)) {
+      if (active.has(derived.typeclass)) return true;
     }
   }
   return false;
+}
+
+/**
+ * The typeclasses a declaration's `@derive(...)` derives, by identity
+ * ({@link derivedTypeclassesOf}); a checker failure is reported under the
+ * audit flag and that name left out.
+ */
+function derivedTypeclassesAt(
+  checker: ts.TypeChecker,
+  decl: ts.Node,
+  program: ts.Program | undefined
+): Array<{ name: string; typeclass: TypeclassRef }> {
+  return derivedTypeclassesOf(
+    checker,
+    decl,
+    program,
+    (_name, e) => reportCheckerFailure("DeriveAnnotation", e),
+    deriveNamesFromDeclaration(decl)
+  );
 }
 
 /**
@@ -702,7 +737,11 @@ function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): 
 function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
   const name = decl.name?.text;
   if (!name) return false;
-  if (deriveNamesOf(decl).some((tc) => hasGenericDerivation(tc) && !globalRegistry.getDerive(tc))) {
+  if (
+    derivedTypeclassesAt(checker, decl, undefined).some(
+      (d) => hasGenericDerivation(d.typeclass) && !globalRegistry.getDerive(d.name)
+    )
+  ) {
     return true;
   }
   return namesGeneratedBy(checker, decl).includes(name);
@@ -2037,15 +2076,8 @@ function isTypesugarMatchModule(spec: string): boolean {
   return spec === "@typesugar/std" || spec.startsWith("@typesugar/std/") || spec === "typesugar";
 }
 
-/** The package a declaration file belongs to (mirrors import-resolution.ts resolveModuleSpecifier). */
-function packageOfFile(fileName: string): string | undefined {
-  const normalized = fileName.replace(/\\/g, "/");
-  const nm = /\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(normalized);
-  if (nm) return nm[1];
-  const pk = /\/packages\/([a-z0-9-]+)\//.exec(normalized);
-  if (pk) return pk[1] === "typesugar" ? "typesugar" : `@typesugar/${pk[1]}`;
-  return undefined;
-}
+/** The package a declaration file belongs to (`packageNameOfFile`, as the transformer resolves macros). */
+const packageOfFile = packageNameOfFile;
 
 /**
  * Does `callee` refer to typesugar's `match` macro? Resolved through import
@@ -2969,13 +3001,13 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
 /** Per-program operator-syntax activation, computed the way the transform pass does. */
 const operatorActivationCache = new WeakMap<
   ts.Program,
-  Map<string, { activated: Set<string>; tracker: ResolutionScopeTracker }>
+  Map<string, { activated: TypeclassRefSet; tracker: ResolutionScopeTracker }>
 >();
 
 function operatorActivation(
   program: ts.Program,
   sourceFile: ts.SourceFile
-): { activated: Set<string>; tracker: ResolutionScopeTracker } {
+): { activated: TypeclassRefSet; tracker: ResolutionScopeTracker } {
   let perFile = operatorActivationCache.get(program);
   if (!perFile) {
     perFile = new Map();
@@ -2987,7 +3019,7 @@ function operatorActivation(
   // without depending on whether (or for which program) a transform ran.
   const tracker = new ResolutionScopeTracker();
   scanImportsForScope(sourceFile, tracker, program);
-  const activated = new Set([
+  const activated = new TypeclassRefSet([
     ...tracker.getActivatedOperatorSyntax(sourceFile.fileName),
     ...tracker.getDefinedTypeclasses(sourceFile.fileName),
   ]);
@@ -3004,7 +3036,7 @@ function operatorActivation(
 export function activatedOperatorTypeclasses(
   program: ts.Program,
   sourceFile: ts.SourceFile
-): Set<string> {
+): TypeclassRefSet {
   return operatorActivation(program, sourceFile).activated;
 }
 
@@ -3156,10 +3188,11 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         if ((leftType.flags & nullish) !== 0 || (rightType.flags & nullish) !== 0) return false;
         // Primitive by the type's flags, not its printed name (CLAUDE.md).
         if (isPrimitiveByFlags(leftType) || !(leftType.flags & ts.TypeFlags.Object)) return false;
-        const declared = new Set<string>();
+        // The derived typeclasses by declaration (PEP-060 item 13).
+        const declared = new TypeclassRefSet();
         const symbol = leftType.getSymbol() ?? leftType.aliasSymbol;
         for (const decl of symbol?.getDeclarations() ?? []) {
-          for (const tc of deriveNamesFromDeclaration(decl)) declared.add(tc);
+          for (const d of derivedTypeclassesAt(checker, decl, program)) declared.add(d.typeclass);
         }
         return candidates.some((c) => declared.has(c.typeclass));
       } catch (e) {
@@ -3462,7 +3495,7 @@ function anyOverloadAccepts(
 function overloadReturnTypeWithRewrittenArguments(
   ctx: MacroContext,
   value: ts.Expression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   let call = value;

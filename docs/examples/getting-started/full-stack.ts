@@ -1,6 +1,7 @@
 //! Full Stack — Everything Together
 //! comptime + @adt + match + @typeclass + @opaque + pipe
 
+import "typesugar/required";
 import { comptime, staticAssert, pipe } from "typesugar";
 import { match } from "@typesugar/std";
 import { Some, None } from "@typesugar/fp";

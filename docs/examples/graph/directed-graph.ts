@@ -1,6 +1,7 @@
 //! Directed Graphs
 //! Tagged template DSL with shortest-path algorithms
 
+import "typesugar/required";
 import { digraph, shortestPath, topoSort, hasCycles, dijkstra } from "@typesugar/graph";
 import { comptime } from "typesugar";
 

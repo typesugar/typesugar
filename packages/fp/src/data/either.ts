@@ -113,7 +113,7 @@ export function Right<E = never, A = unknown>(right: A): Either<E, A> {
 /**
  * `Left(e)` in a pattern: matches a Left and binds its value.
  *
- * @impl Destructure<typeof Left, Either<unknown, unknown>, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof Left, Either<unknown, unknown>, unknown>
  * @destructure has left -> left
  */
 export const destructureLeft = {
@@ -123,7 +123,7 @@ export const destructureLeft = {
 /**
  * `Right(a)` in a pattern: matches a Right and binds its value.
  *
- * @impl Destructure<typeof Right, Either<unknown, unknown>, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof Right, Either<unknown, unknown>, unknown>
  * @destructure has right -> right
  */
 export const destructureRight = {

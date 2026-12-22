@@ -1,5 +1,23 @@
 # typesugar-example-dry-run-parser-compiler
 
+## 0.0.4
+
+### Patch Changes
+
+- Updated dependencies [aec0c18]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - typesugar@0.4.0
+  - @typesugar/parser@0.2.1
+
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [e91b2d9]
+  - @typesugar/parser@0.2.0
+  - typesugar@0.3.0
+
 ## 0.0.2
 
 ### Patch Changes

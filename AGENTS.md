@@ -218,6 +218,7 @@ Examples live in `docs/examples/<module>/<name>.ts` and are auto-discovered at b
 //! Example Title
 //! Short description
 
+import "typesugar/required";
 import { ... } from "@typesugar/fp";
 
 console.log(...);

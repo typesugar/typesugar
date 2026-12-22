@@ -61,7 +61,11 @@ function diagnosticsOf(main: string): ts.Diagnostic[] {
       [mainPath, main],
     ])
   );
-  return [...proxy.getSyntacticDiagnostics(mainPath), ...proxy.getSemanticDiagnostics(mainPath)];
+  // TS9705 (no `import "typesugar/required"` in the fixture) is not under test.
+  return [
+    ...proxy.getSyntacticDiagnostics(mainPath),
+    ...proxy.getSemanticDiagnostics(mainPath),
+  ].filter((d) => d.code !== 9705);
 }
 
 describe("PEP-064 in the language service", () => {

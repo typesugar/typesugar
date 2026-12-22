@@ -35,7 +35,10 @@
  * - **Anything else** (fp's untagged `Some(v)`/`None`, `case null` next to
  *   object patterns, patterns without a shared discriminant):
  *   `switch (true) { case geom != null && geom.type === "Point": { ... } }` —
- *   an if/else chain that keeps switch semantics (break, fallthrough).
+ *   an if/else chain that keeps switch semantics (break, fallthrough). When
+ *   the cases cover the type, the last one is written `default:` where
+ *   TypeScript can type it there, so the output is exhaustive to TypeScript
+ *   too (`lastCaseCanBeDefault`).
  *
  * Below the discriminant, literals, extractors, type tests and regexes TEST
  * (PEP-065 D1-a), reading nested values with `?.`; object and array shapes
@@ -85,6 +88,7 @@ import {
   fieldMayBeMissing,
   literalCheck,
   nullishKeyOfType,
+  patternCoversAll,
   reportMissingCases,
   withBuiltinExtractorsFor,
   payloadAccess,
@@ -1605,15 +1609,82 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
     tests.set(clause, test);
   }
   if (failed) return [sw];
-  const newClauses = sw.caseBlock.clauses.map((clause) =>
+  const clauseList = sw.caseBlock.clauses;
+  const last = clauseList[clauseList.length - 1];
+  const lastAsDefault =
+    !defaultClause &&
+    last !== undefined &&
+    ts.isCaseClause(last) &&
+    lastCaseCanBeDefault(ctx, scrutinee, clauses, cases, coverage, last);
+  const newClauses = clauseList.map((clause) =>
     ts.isDefaultClause(clause)
       ? defaultClauseOf(clause)
-      : f.createCaseClause(tests.get(clause)!, body(clause, cases.get(clause)))
+      : lastAsDefault && clause === last
+        ? f.createDefaultClause(body(clause, cases.get(clause)))
+        : f.createCaseClause(tests.get(clause)!, body(clause, cases.get(clause)))
   );
   return withLeadingCommentsOnFirst(
     [...prelude, wrap(f.createSwitchStatement(f.createTrue(), f.createCaseBlock(newClauses)))],
     labeled
   );
+}
+
+/**
+ * May the `switch (true)` form's last case be written `default:`? When the
+ * cases provably cover the scrutinee's type, TypeScript must see that too:
+ * `switch (true)` with only `case` clauses is never exhaustive to it, so a
+ * function that returns from every arm reports TS2366 ("lacks ending return
+ * statement") on the output. With the covering last case as `default:`, the
+ * end is unreachable, as in the source. For a value inside the type nothing
+ * changes (every earlier case failed, so the last one's test holds); a value
+ * outside it (an `any` cast) takes the last arm, as the fluent form's
+ * untested covering arm does (match.ts `findCoveringArmIndex`).
+ *
+ * Only when:
+ * - the switch has no `default:` and the last case is unguarded;
+ * - the cases are proven to cover the type (not merely unanalysed);
+ * - the last case binds no names, or TypeScript narrows the scrutinee in the
+ *   `default:` far enough for its reads: as `findCoveringArmIndex` decides,
+ *   an extractor matched further (`Ok(Ok(v))`) or a nested object pattern
+ *   counts for nothing, because its test is an `&&` chain whose failure
+ *   doesn't narrow the scrutinee.
+ */
+function lastCaseCanBeDefault(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  clauses: readonly Clause[],
+  cases: ReadonlyMap<ts.CaseClause, PatternCase>,
+  coverage: MatchCoverage,
+  last: ts.CaseClause
+): boolean {
+  const lastClause = clauses.find((c) => c.kind !== "default" && c.clause === last);
+  if (!lastClause || lastClause.kind === "wildcard" || lastClause.kind === "default") return false;
+  if (lastClause.guard) return false;
+  if (coverage.kind !== "complete" || coverage.unanalysed) return false;
+  // A custom extractor's case reads the result its prelude computed
+  // (`const _ext = inst.extract(r)`); as the default it would read it for
+  // a value the extractor rejected, so it keeps its test. (Coverage doesn't
+  // count a custom extractor today, so this is a guard for when it does.)
+  if (cases.get(last)?.prelude) return false;
+  if (!cases.get(last)?.bindsNames) return true;
+  const patterns: PatternInfo[] = [];
+  for (const c of clauses) {
+    if (c.kind === "default" || c.kind === "wildcard" || c.guard) continue;
+    if (c.kind === "value") {
+      const p = analyzePattern(c.label);
+      if (p.kind === "literal") patterns.push(p);
+      continue;
+    }
+    const p = cases.get(c.clause)?.coverage;
+    if (!p) return false;
+    patterns.push(
+      p.kind === "extractor" && !p.bindings.every(patternCoversAll)
+        ? { kind: "unsupported", node: c.label }
+        : p
+    );
+  }
+  const narrowing = findMissingCases(ctx, scrutinee, patterns, false);
+  return narrowing.kind === "complete" && !narrowing.unanalysed;
 }
 
 export const matchSwitchMacro = defineLabeledBlockMacro({

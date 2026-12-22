@@ -1,6 +1,7 @@
 //! comptime
 //! Evaluate code at compile time — results are inlined as literals
 
+import "typesugar/required";
 import { comptime, staticAssert } from "typesugar";
 
 // comptime() evaluates its argument at BUILD TIME

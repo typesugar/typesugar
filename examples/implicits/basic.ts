@@ -8,6 +8,7 @@
  * See the expansion with: pnpm expand
  */
 
+import "typesugar/required";
 import { implicit, summonAll } from "typesugar";
 
 // ----------------------------------------------------------------------------

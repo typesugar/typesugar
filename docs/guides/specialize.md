@@ -107,7 +107,7 @@ method whose body calls a macro (say, a recursive `clone` that calls
 through the instance instead of inlined.
 
 An inlined body's type annotations follow the same rule, so the expansion
-type-checks (`typesugar check --strict`) and the `.d.ts` emitted from it has
+type-checks (`typesugar check --check=expanded`) and the `.d.ts` emitted from it has
 the types the source has. A type the call site doesn't import is written
 through an import type (`({ x: 1 }) as import("./ord.js").P`), and the
 method's own type parameter (`A` in `o as unknown as A`) as the call

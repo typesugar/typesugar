@@ -50,6 +50,7 @@
     "@typesugar/contracts": "workspace:*",
     "@typesugar/contracts-refined": "workspace:*",
     "@typesugar/core": "workspace:*",
+    "@typesugar/derive": "workspace:*",
     "@typesugar/effect": "workspace:*",
     "@typesugar/erased": "workspace:*",
     "@typesugar/fp": "workspace:*",

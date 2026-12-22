@@ -1437,6 +1437,34 @@ Solutions:
   seeAlso: "https://typesugar.org/errors/TS9704",
 };
 
+export const TS9705: DiagnosticDescriptor = {
+  code: 9705,
+  severity: "warning",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    'This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail',
+  explanation: `The transformer changed this file, so the file doesn't work without it. Its source is
+still valid TypeScript, though: a build or a script that skips the transformer compiles it,
+and it goes wrong at run time.
+
+Add the guard as the file's first import:
+
+  import "typesugar/required";
+
+The transformer removes the import. In a file that was not transformed it stays, and since
+the module has no JavaScript, the bundler fails on it, or Node does when it loads the file
+(as when a bundler leaves \`typesugar\` external).
+
+A file needs the guard only if it doesn't load another guarded source file of the project
+(directly or through other files), because that file already fails for it. An import used
+only for types doesn't count, and neither does an installed package.
+
+A package that can't depend on \`typesugar\` can write \`import "@typesugar/core/required";\`.
+
+To turn the warning off for a project, set \`requiredGuard: "off"\` in typesugar.config.ts.`,
+  seeAlso: "https://typesugar.org/errors/TS9705",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -1645,6 +1673,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9702, TS9702],
   [9703, TS9703],
   [9704, TS9704],
+  [9705, TS9705],
 
   // Operator System (9800-9899)
   [9800, TS9800],

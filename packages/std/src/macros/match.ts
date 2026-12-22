@@ -202,7 +202,8 @@ function typeConstructorProblem(pattern: ts.CallExpression): string | undefined 
   // object type or union, not a class (whose instance is written by hand).
   const giveInstance =
     `a Destructure instance (@derive(Destructure) on an interface or type alias, or ` +
-    `/** @impl Destructure<typeof ${name}, ...> */ written by hand for a class)`;
+    `/** @impl Destructure<typeof ${name}, ...> */ written by hand for a class, with ` +
+    `Destructure imported from "@typesugar/std")`;
   if (pattern.arguments.length > 1) {
     return (
       `${name}(...) has ${pattern.arguments.length} arguments, but ${noInstance}. ` +

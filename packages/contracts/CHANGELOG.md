@@ -1,5 +1,42 @@
 # @typesugar/contracts
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [aec0c18]
+- Updated dependencies [bb98960]
+- Updated dependencies [7d016b3]
+  - @typesugar/core@0.4.0
+  - @typesugar/type-system@0.2.1
+
+## 0.3.0
+
+### Minor Changes
+
+- 37c8744: New subpath `@typesugar/contracts/refined`, taking over from `@typesugar/contracts-refined` with the same export names: `widen`, `widenTo`, the `Vec` helpers (`VecConstructors`, `isVec`, `VEC_PREDICATE_PATTERN`, `extractVecLength`, `generateVecPredicate`, and the types `Vec`, `VecBrand`, `Add`, `Sub`, `Min`), `TSDecidability` and `TSProofStrategy` (re-exported from `@typesugar/type-system`), and the prover's `TypeFact`, `Decidability` and `ProofStrategy` types. The refined types showcase moved to `examples/refined-showcase.ts`.
+- e91b2d9: **Breaking:** every package now requires Node `>=22.12` (was `>=20`). Loading `typesugar.config.*` already needed `process.getBuiltinModule` (Node 20.16+), and CI only tests Node 22. Decided in PEP-060 D10.
+- 914eeb4: **Breaking:** refinement facts are read from the refined type's declaration, not from process-wide tables keyed by brand. The prover finds a parameter's refined type through the type checker (renamed imports and local aliases followed) and reads the JSDoc tags on its type alias: `@refinement <predicate>` (an expression whose free identifier `$` is the value and `${N}` a literal type argument, substituted on the syntax tree, so a `$` in a string, regular expression, template literal or nested binding keeps its meaning), `@widens A, B` (refined types it is a subtype of; their facts hold too, transitively; a name that is not a refined type is reported) and `@decidable <level> [strategy]` (or the `@decidable(...)` decorator on the alias, recognised through the checker, re-exports included; the macro replaces it with the JSDoc tag, so emitted `.d.ts` files keep it). Facts are cached per `ts.Program`, keyed by declaration, so transform order and loaded packages no longer matter, and two packages' same-named refined types keep their own facts.
+
+  Removed: `registerRefinementPredicate`, `getRefinementPredicate`, `registerDynamicPredicateGenerator`, `registerSubtypingRule`, `getSubtypingRule`, `canWiden`, `getWidenTargets`, `getAllSubtypingRules`, `registerDecidability`, `getDecidability`, `getPreferredStrategy`, `isCompileTimeDecidable`, `requiresRuntimeCheck`, `getAllDecidabilityInfo`, and the `SubtypingRule` and `DecidabilityInfo` types. Put the facts on the type alias instead. The runtime `decidable()` export is now the no-op stub of the `@decidable(level, strategy?)` attribute (it took a brand and registered it). `@decidable` applies only to type aliases.
+
+  Added to `@typesugar/contracts/macros`: `resolveRefinement`, `refinementFacts`, `canWidenRefinement`, `getRefinementDeclaration`. `TypeFact` gains optional `refinement` and `decidability`. The decidability fallback warning now means one thing: a parameter's declared refined type is `@decidable compile-time`, the failed condition is one of the facts that type states, and the prover could not prove it (it used to guess brands from words in the predicate and in practice never fired). It is reported once per parameter through the macro context as a build diagnostic (an error with `warnOnFallback: "error"`), not on the console, and a condition merely stronger than the type does not warn. `decidabilityWarnings.ignoreBrands` names are resolved as refined type names at the parameter (through its file's imports) and compared by declaration. `canWidenRefinement` treats non-literal type arguments as unknown: `Vec<number, N>` does not widen to `Vec<number, M>`. A refined type written inline as `Refined<number, "X">`, with no alias declaration, gives no facts.
+
+### Patch Changes
+
+- Updated dependencies [5be714d]
+- Updated dependencies [12e2681]
+- Updated dependencies [fd99d44]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [56218cb]
+- Updated dependencies [fbd2c2e]
+- Updated dependencies [914eeb4]
+- Updated dependencies [7b0d998]
+- Updated dependencies [12e2681]
+- Updated dependencies [11bee67]
+  - @typesugar/core@0.3.0
+  - @typesugar/type-system@0.2.0
+
 ## 0.2.0
 
 ### Minor Changes

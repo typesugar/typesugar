@@ -22,11 +22,19 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { getOrCreateWeak, isSyntheticNode } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  isSyntheticNode,
+  packageNameOfSourceFile,
+  resolveModuleInProgram,
+} from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
+  firstUnresolvedTagReport,
   followTypeclassSymbol,
+  instanceTypeclassRef,
   isSameTypeclass,
+  typeclassCacheKey,
   typeclassKeyName,
   typeclassRefOf,
   type TypeclassArg,
@@ -148,23 +156,16 @@ function getImportMap(
     const specifier = (stmt.moduleSpecifier as ts.StringLiteral).text;
 
     // Resolve via the checker (respects the program's module resolution — works
-    // for on-disk and virtual/in-memory hosts alike). Fall back to ts.sys-based
-    // resolution only if the symbol can't be resolved.
-    let resolvedPath: string | undefined;
+    // for on-disk and virtual/in-memory hosts alike). A module the checker has
+    // no symbol for (a script with no exports) is resolved through the
+    // program's own host, never the disk behind the program's back.
     const moduleSymbol = checker.getSymbolAtLocation(stmt.moduleSpecifier);
     const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
       ts.isSourceFile(d)
     );
-    resolvedPath = moduleFile?.fileName;
-    if (!resolvedPath) {
-      const resolved = ts.resolveModuleName(
-        specifier,
-        ctx.sourceFile.fileName,
-        ctx.program.getCompilerOptions(),
-        ts.sys
-      );
-      resolvedPath = resolved.resolvedModule?.resolvedFileName;
-    }
+    const resolvedPath =
+      moduleFile?.fileName ??
+      resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile)?.fileName;
     if (!resolvedPath) continue;
 
     const namedImports: NamedImportBinding[] = [];
@@ -637,7 +638,7 @@ const reportedScanFailures = new WeakMap<ts.SourceFile, Set<string>>();
  * other file. The scanner reports each failure once.
  */
 export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
-  return (node, error, what) => {
+  return (node, error, what, kind) => {
     const sf = isSyntheticNode(node) ? undefined : node.getSourceFile?.();
     // Once per (node, what) per file: one resolution asks again for every
     // candidate, and every resolution in the file builds its own callback.
@@ -647,10 +648,14 @@ export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
     if (seen.has(key)) return;
     seen.add(key);
     const here = sf === ctx.sourceFile && !isSyntheticNode(node);
+    // This file's own tag may already have been reported by the `@impl` macro.
+    if (kind === "unresolved" && here && !firstUnresolvedTagReport(ctx.program, node)) return;
     ctx.reportWarning(
       here ? node : ctx.sourceFile,
       `typesugar skipped ${what}${here || !sf ? "" : ` (in ${sf.fileName})`} while looking for ` +
-        `typeclass instances: the type checker failed (${error}).`
+        (kind === "unresolved"
+          ? `typeclass instances: ${error}.`
+          : `typeclass instances: the type checker failed (${error}).`)
     );
   };
 }
@@ -711,8 +716,7 @@ function resolveFromLocalScope(
             isSameTypeclass(inst, ref) &&
             !synthesized.some(
               (s) =>
-                s.exportName === inst.exportName &&
-                isSameTypeclass(s, { name: inst.typeclassName, symbol: inst.typeclass })
+                s.exportName === inst.exportName && isSameTypeclass(s, instanceTypeclassRef(inst))
             ) &&
             (!inst.origin ||
               companionAssignedBefore(useSite, inst.origin, typeChecker, scanWarnings(ctx)))
@@ -1253,40 +1257,6 @@ function resolveFromImports(
 // The typeclass's own package (implicit scope of the typeclass)
 // ============================================================================
 
-const packageNameCache = new Map<string, string | null>();
-
-/** The `name` of the nearest package.json at or above `dir`, if any. */
-function packageNameAt(dir: string): string | undefined {
-  const seen: string[] = [];
-  let d = dir;
-  for (;;) {
-    const cached = packageNameCache.get(d);
-    if (cached !== undefined) {
-      for (const s of seen) packageNameCache.set(s, cached);
-      return cached ?? undefined;
-    }
-    seen.push(d);
-    const pj = `${d}/package.json`;
-    if (ts.sys.fileExists(pj)) {
-      let name: string | null = null;
-      try {
-        const parsed = JSON.parse(ts.sys.readFile(pj) ?? "{}") as { name?: unknown };
-        if (typeof parsed.name === "string") name = parsed.name;
-      } catch {
-        name = null; // an unreadable package.json names no package
-      }
-      for (const s of seen) packageNameCache.set(s, name);
-      return name ?? undefined;
-    }
-    const parent = d.replace(/\/[^/]*$/, "");
-    if (!parent || parent === d) {
-      for (const s of seen) packageNameCache.set(s, null);
-      return undefined;
-    }
-    d = parent;
-  }
-}
-
 /**
  * Where a typeclass's own instances are, when the file reaches the typeclass
  * through another module: `import type { Ord } from "typesugar"` names
@@ -1315,34 +1285,25 @@ export function resolveFromTypeclassHome(
   if (!decl) return { result: undefined };
   const declFile = decl.getSourceFile();
   if (declFile === ctx.sourceFile) return { result: undefined };
-  const fileName = declFile.fileName.replace(/\\/g, "/");
-  const homePackage = packageNameAt(fileName.slice(0, fileName.lastIndexOf("/")));
+  const homePackage = packageNameOfSourceFile(declFile);
   if (!homePackage) return { result: undefined };
-  const resolved = ts.resolveModuleName(
-    homePackage,
-    ctx.sourceFile.fileName,
-    ctx.program.getCompilerOptions(),
-    ts.sys
-  ).resolvedModule?.resolvedFileName;
-  const entry = resolved ? ctx.program.getSourceFile(resolved) : undefined;
+  // Resolved from this file through the program's own host (so an emitted
+  // import of it resolves the same way, in a virtual host too).
+  const entry = resolveModuleInProgram(ctx.program, homePackage, ctx.sourceFile);
   if (!entry || entry === ctx.sourceFile) return { result: undefined, homePackage };
-  // Already searched: the file imports the package itself.
-  if (getImportMap(ctx).some((e) => e.resolvedPath === entry.fileName)) {
-    return { result: undefined, homePackage };
-  }
+  // The entry's top-level exports were already searched when the file
+  // imports the package itself (`import type { Pretty } from "ns-lib"`);
+  // its namespace re-exports never were.
+  const imported = getImportMap(ctx).some((e) => e.resolvedPath === entry.fileName);
   const checker = ctx.typeChecker;
   const moduleSymbol = checker.getSymbolAtLocation(entry);
   if (!moduleSymbol) return { result: undefined, homePackage };
   // The entry's exports, then (only if none matches) the instances it exports
-  // inside a namespace re-export: @typesugar/fp's root exports its instances
-  // as `TC.showNumber` (`export * as TC from "./typeclasses"`).
-  let scanned = scanner.scanModule(
-    checker,
-    moduleSymbol,
-    entry.fileName,
-    ctx.program,
-    scanWarnings(ctx)
-  );
+  // inside a namespace re-export: a package may export its instances only as
+  // `TC.prettyNumber` (`export * as TC from "./instances"`).
+  let scanned = imported
+    ? []
+    : scanner.scanModule(checker, moduleSymbol, entry.fileName, ctx.program, scanWarnings(ctx));
   if (
     !scanned.some(
       (i) => isSameTypeclass(i, ref) && isTypeMatch(checker, forType, i.forType, scanWarnings(ctx))
@@ -1422,28 +1383,6 @@ function filterMatches(
   }
 
   return results;
-}
-
-/**
- * Name-based scope membership: does a type *named* `typeName` have an instance of
- * `tcName` visible in `ctx.sourceFile`'s scope — either a local `@impl`/`@instance`
- * declaration or an export of an imported module?
- *
- * The `@derive` transitive-derivation planner walks type *names* (not resolved
- * `ts.Type`s, since a field type may not be resolvable in isolation) and must skip
- * types that already have an instance. This is the registry-free replacement for the
- * old `instanceRegistry.some(...)` membership check (PEP-052 Phase C): scope, not a
- * process-global registry, so it can't leak instances across files.
- */
-export function resolveInstanceInScopeByName(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  typeName: string,
-  scanner: InstanceScanner = defaultScanner
-): string | undefined {
-  const ref = typeclassRefOf(tc);
-  const tcName = ref.name;
-  return findInstanceInScopeByName(ctx, tcName, typeName, scanner)?.exportName;
 }
 
 /**
@@ -1580,7 +1519,7 @@ export function buildDottedReference(factory: ts.NodeFactory, name: string): ts.
 }
 
 /**
- * Like {@link resolveInstanceInScopeByName}, but also reports WHERE the instance
+ * Name-based lookup that also reports WHERE the instance
  * lives: `modulePath` is the resolved file path for an imported instance, or
  * undefined when it was found in the local file. Source-based specialization
  * uses this to walk from a companion path (`Point.Numeric`) back to the
@@ -1823,7 +1762,8 @@ const doNotationResolutionCache = new WeakMap<
 
 export function resolveDoNotationInstance(
   ctx: MacroContext,
-  tcName: string,
+  /** The typeclass (by identity: see {@link isSameTypeclass}), normally STD_FLATMAP or STD_PAR_COMBINE. */
+  typeclass: TypeclassArg,
   brand: string,
   scanner: InstanceScanner = defaultScanner,
   /**
@@ -1838,9 +1778,10 @@ export function resolveDoNotationInstance(
    */
   valueType?: ts.Type
 ): ResolvedDoNotationInstance | AmbiguousDoNotationInstance | undefined {
-  const result = resolveDoNotationInstanceCached(ctx, tcName, brand, scanner, valueType);
+  const tc = typeclassRefOf(typeclass);
+  const result = resolveDoNotationInstanceCached(ctx, tc, brand, scanner, valueType);
   if (result && "ambiguous" in result) {
-    reportAmbiguousScopeHits(ctx, at, tcName, brand, result.ambiguous);
+    reportAmbiguousScopeHits(ctx, at, tc.name, brand, result.ambiguous);
     return AMBIGUOUS_DO_NOTATION_INSTANCE;
   }
   return result;
@@ -1863,7 +1804,7 @@ export function isAmbiguousDoNotationInstance(
 
 function resolveDoNotationInstanceCached(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassRef,
   brand: string,
   scanner: InstanceScanner,
   valueType: ts.Type | undefined
@@ -1872,7 +1813,7 @@ function resolveDoNotationInstanceCached(
   // custom scanners (test isolation) so a fresh scanner never receives a
   // stale default-scanner result.
   if (scanner !== defaultScanner) {
-    return resolveDoNotationInstanceUncached(ctx, tcName, brand, scanner, valueType);
+    return resolveDoNotationInstanceUncached(ctx, tc, brand, scanner, valueType);
   }
   let cache = doNotationResolutionCache.get(ctx.program);
   if (!cache) {
@@ -1882,17 +1823,20 @@ function resolveDoNotationInstanceCached(
   // The type-based match depends on the bind's type too; a type's id is
   // unique within its program, which keys the cache already.
   const typeId = valueType ? (valueType as { id?: number }).id : undefined;
-  const cacheKey = `${ctx.sourceFile.fileName}::${tcName}:${brand}:${typeId ?? ""}`;
+  // The typeclass is keyed by its declaration when it has one (a per-program
+  // id, like the type's), else by (module, name).
+  const tcKey = tc.symbol ? typeclassCacheKey(tc) : `${tc.module ?? ""}:${tc.name}`;
+  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}:${typeId ?? ""}`;
   const cached = cache.get(cacheKey);
   if (cached !== undefined) return cached ?? undefined;
-  const result = resolveDoNotationInstanceUncached(ctx, tcName, brand, scanner, valueType);
+  const result = resolveDoNotationInstanceUncached(ctx, tc, brand, scanner, valueType);
   cache.set(cacheKey, result ?? null);
   return result;
 }
 
 function resolveDoNotationInstanceUncached(
   ctx: MacroContext,
-  tcName: string,
+  tc: TypeclassRef,
   brand: string,
   scanner: InstanceScanner,
   valueType: ts.Type | undefined
@@ -1902,9 +1846,9 @@ function resolveDoNotationInstanceUncached(
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
   const exactMatch = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName && baseTypeName(inst.forTypeString) === brand;
+    isSameTypeclass(inst, tc) && baseTypeName(inst.forTypeString) === brand;
   const conventionMatch = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName && brandMatchesForType(baseTypeName(inst.forTypeString), brand);
+    isSameTypeclass(inst, tc) && brandMatchesForType(baseTypeName(inst.forTypeString), brand);
   const byName =
     findScannedInScope(ctx, exactMatch, scanner) ??
     findScannedInScope(ctx, conventionMatch, scanner);
@@ -1915,7 +1859,7 @@ function resolveDoNotationInstanceUncached(
   // carries the brand's name, so the name conventions above keep precedence.
   const valueParts = !byName && valueType ? declarationsOf(ctx.typeChecker, valueType) : undefined;
   const typeMatch = (inst: ScannedInstance): boolean =>
-    inst.typeclassName === tcName &&
+    isSameTypeclass(inst, tc) &&
     valueParts !== undefined &&
     instanceCoversType(ctx.typeChecker, inst, valueParts);
   const hit = byName ?? (valueParts ? findScannedInScope(ctx, typeMatch, scanner) : undefined);
@@ -1968,27 +1912,6 @@ function instanceCoversType(
   if (!instParts) return false;
   for (const part of valueParts) if (!instParts.has(part)) return false;
   return true;
-}
-
-/**
- * Boolean form of {@link resolveInstanceInScopeByName} — does a type *named*
- * `typeName` have an instance of `tcName` visible in scope? Used by the `@derive`
- * transitive-derivation planner.
- */
-export function hasInstanceInScopeByName(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  typeName: string,
-  scanner: InstanceScanner = defaultScanner
-): boolean {
-  const ref = typeclassRefOf(tc);
-  const tcName = ref.name;
-  // Two in-scope instances count: the planner only needs to know that the
-  // type has one, so it doesn't derive another; a use of it reports the
-  // ambiguity.
-  const match = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
-  return findScannedInScope(ctx, match, scanner) !== undefined;
 }
 
 function pickResult(

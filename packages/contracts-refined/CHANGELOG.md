@@ -1,5 +1,26 @@
 # @typesugar/contracts-refined
 
+## 0.2.1
+
+### Patch Changes
+
+- @typesugar/contracts@0.3.1
+
+## 0.2.0
+
+### Minor Changes
+
+- e91b2d9: **Breaking:** every package now requires Node `>=22.12` (was `>=20`). Loading `typesugar.config.*` already needed `process.getBuiltinModule` (Node 20.16+), and CI only tests Node 22. Decided in PEP-060 D10.
+- 914eeb4: **Breaking:** the package no longer registers anything on import, and is no longer a macro package (`typesugar.macros` removed); the prover reads refined types' facts from their declarations. Removed: `registerRefinementPredicate`, `getRegisteredPredicates`, `hasRefinementPredicate`, the validation-rule API (`registerValidationRule`, `getValidationRule`, `hasValidationRule`, `validateRefined`, `registerValidationBridge`; use the refinement's own `Positive.is(x)` / `.safe(x)`), `callSatisfiesRefinement` (widening facts exist only at build time), and the re-exports of the removed `@typesugar/contracts` and `@typesugar/type-system` registry functions. `import "@typesugar/contracts-refined"` is no longer needed for proofs.
+
+### Patch Changes
+
+- 37c8744: **Deprecated:** import from `@typesugar/contracts/refined` instead. The package now only re-exports that module, with the same names. Removed: `propagateRefinement`, `getRefinementFromCall`, `hasRefinementFromCall` and `clearRefinementPropagation`, a run-time table that nothing read (the prover takes refinement facts from the refined types' declarations at build time).
+- Updated dependencies [37c8744]
+- Updated dependencies [e91b2d9]
+- Updated dependencies [914eeb4]
+  - @typesugar/contracts@0.3.0
+
 ## 0.1.2
 
 ### Patch Changes

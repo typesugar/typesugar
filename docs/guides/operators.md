@@ -214,7 +214,7 @@ with `null` and a comparison that never threw before the rewrite doesn't throw a
 When an operand is nullish, `===`, `!==`, `==` and `!=` give the native operator's
 result; `<`, `<=`, `>` and `>=` give `false` (TypeScript rejects those comparisons on a
 possibly-nullish operand anyway). The expansion keeps TypeScript's narrowing, so
-`if (c === p) return c.x;` still type-checks after it (`typesugar build --strict`):
+`if (c === p) return c.x;` still type-checks after it (`typesugar build --check=expanded`):
 
 ```typescript
 c === p; // c === p || (c != null && Point.Eq.equals(c, p))

@@ -1,6 +1,7 @@
 //! Service & Layer
 //! @service generates Context.Tag + namespace accessors from an interface
 
+import "typesugar/required";
 import { Effect, Context, Layer, pipe } from "effect";
 import { service } from "@typesugar/effect";
 import "@typesugar/std/syntax/do";

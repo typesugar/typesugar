@@ -238,6 +238,7 @@ The `erased()` macro resolves vtables automatically from the typeclass registry 
 ```typescript
 import { erased, show, equals } from "@typesugar/erased";
 import type { ShowCapability, EqCapability } from "@typesugar/erased";
+import type { Show, Eq } from "typesugar";
 
 /** @derive(Show, Eq) */
 interface Point {
@@ -253,9 +254,11 @@ equals(e, e); // true
 ```
 
 Give the value its type (`const p: Point`): an untyped object literal has no named type to
-look instances up for. The macro also accepts the typeclass names (`erased<[Show, Eq]>(p)`),
-but those need `Show`/`Eq` types in scope that take no type argument, so the capability
-names are the form that also type-checks under plain `tsc`.
+look instances up for. Each capability is resolved through the type checker: erased's
+`ShowCapability` (or a renamed import of it) and `@typesugar/std`'s `Show` both mean std's
+`Show`, and a name that resolves to neither (nothing imported, or a type of your own with the
+same name) is an error (`Unknown capability 'Show'`). The capability names are the form that
+also type-checks under plain `tsc`, since std's typeclasses take a type argument.
 
 Known issue: with `strict: true` (expanded-output type checking), the emitted `eraseWith(...)`
 call reports `Argument of type 'Erased<readonly Capability<string>[]>' is not assignable to

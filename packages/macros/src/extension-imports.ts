@@ -61,6 +61,7 @@ import {
 } from "@typesugar/core";
 import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
 import { isHktTypeclass, isTypeclassDeclared } from "./typeclass-index.js";
+import { instanceTypeclassRef } from "./typeclass-identity.js";
 
 /** What the decision needs from its caller. */
 export interface ExtensionImportEnv {
@@ -1148,18 +1149,25 @@ function importedInstances(
     const decl = sym?.valueDeclaration;
     if (!decl || !ts.isVariableDeclaration(decl)) return [];
     return instanceScanner
-      .scanValueDeclaration(checker, decl, (node, error, what) =>
-        env.warn(
-          node.getSourceFile?.() === env.sourceFile ? node : ident,
-          `typesugar skipped ${what} while checking the import '${ident.text}' as a typeclass ` +
-            `instance: the type checker failed (${error}).`
-        )
+      .scanValueDeclaration(
+        checker,
+        decl,
+        (node, error, what, kind) =>
+          env.warn(
+            node.getSourceFile?.() === env.sourceFile ? node : ident,
+            `typesugar skipped ${what} while checking the import '${ident.text}' as a typeclass ` +
+              (kind === "unresolved"
+                ? `instance: ${error}.`
+                : `instance: the type checker failed (${error}).`)
+          ),
+        env.program
       )
       .filter(
         (inst) =>
           inst.detectedVia !== "type-annotation" ||
           !env.program ||
-          isTypeclassDeclared(env.program, inst.typeclassName)
+          // The instance's typeclass by declaration (PEP-060 item 13).
+          isTypeclassDeclared(env.program, instanceTypeclassRef(inst))
       );
   } catch (error) {
     env.warn(
@@ -1209,7 +1217,8 @@ function instancesServeReceiver(
   const checker = env.checker;
   const receiver = widenLiteralType(checker, receiverType);
   return instances.some((inst) => {
-    if (env.program && isHktTypeclass(env.program, inst.typeclassName)) return true;
+    const tc = instanceTypeclassRef(inst);
+    if (env.program && isHktTypeclass(env.program, tc)) return true;
     const forType = inst.forType;
     if (forType === undefined) return false;
     if (isSameTypeByIdentity(checker, receiver, forType, 0)) return true;

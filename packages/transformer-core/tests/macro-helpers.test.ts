@@ -467,21 +467,38 @@ describe("sortDeriveArgsByDependency", () => {
     expect(result[1]).toBe(ident);
   });
 
-  it("reorders Ord before its Eq dependency using the builtin deps table", () => {
-    // Builtin dep: Ord expandAfter Eq → Eq should come first.
+  // What each argument means: std's typeclasses, as the derive resolves them.
+  const std = (a: ts.Identifier) => ({ name: a.text, module: "@typesugar/std" });
+
+  it("reorders Ord before its Eq dependency (std Ord's strategy depends on std Eq)", () => {
     const ord = ts.factory.createIdentifier("Ord");
     const eq = ts.factory.createIdentifier("Eq");
-    const result = sortDeriveArgsByDependency([ord, eq]);
+    const result = sortDeriveArgsByDependency([ord, eq], std);
     expect((result[0] as ts.Identifier).text).toBe("Eq");
     expect((result[1] as ts.Identifier).text).toBe("Ord");
   });
 
-  it("reorders Monoid after Semigroup using the builtin deps table", () => {
+  it("reorders Monoid after Semigroup (std Monoid's strategy depends on std Semigroup)", () => {
     const monoid = ts.factory.createIdentifier("Monoid");
     const semi = ts.factory.createIdentifier("Semigroup");
-    const result = sortDeriveArgsByDependency([monoid, semi]);
+    const result = sortDeriveArgsByDependency([monoid, semi], std);
     expect((result[0] as ts.Identifier).text).toBe("Semigroup");
     expect((result[1] as ts.Identifier).text).toBe("Monoid");
+  });
+
+  it("matches dependencies by typeclass, not by name (PEP-060 item 13)", () => {
+    // An `Ord` and an `Eq` of another module: std's dependency doesn't apply.
+    const ord = ts.factory.createIdentifier("Ord");
+    const eq = ts.factory.createIdentifier("Eq");
+    const other = (a: ts.Identifier) => ({ name: a.text, module: "other-package" });
+    const result = sortDeriveArgsByDependency([ord, eq], other);
+    expect((result[0] as ts.Identifier).text).toBe("Ord");
+    // Renamed: `Equal` is std's Eq, so Ord still goes after it.
+    const equal = ts.factory.createIdentifier("Equal");
+    const renamed = sortDeriveArgsByDependency([ord, equal], (a) =>
+      a === equal ? { name: "Eq", module: "@typesugar/std" } : std(a)
+    );
+    expect((renamed[0] as ts.Identifier).text).toBe("Equal");
   });
 
   it("leaves order intact when only one side of a dependency is present", () => {
