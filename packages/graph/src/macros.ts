@@ -194,63 +194,47 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
 
 /**
  * The text an interpolation adds to the template, when it is known at build
- * time: a literal, or a fixed name whose type is a single string or number
- * literal. Other expressions stay in the output even when their type is a
- * literal, because dropping a call would drop its effects.
+ * time: a literal, or a fixed name declared with a single string or number
+ * literal type. The type at the use won't do: it can be narrowed by an
+ * assignment that a function call has since undone.
  */
 function staticValue(ctx: MacroContext, expr: ts.Expression): string | undefined {
   if (ts.isStringLiteralLike(expr) || ts.isNumericLiteral(expr)) return expr.text;
   // A synthetic node is outside the checker's contract.
-  if (isSyntheticNode(expr) || !isFixedName(ctx.typeChecker, expr)) return undefined;
-  const type = ctx.typeChecker.getTypeAtLocation(expr);
-  return type.isStringLiteral() || type.isNumberLiteral() ? String(type.value) : undefined;
+  if (isSyntheticNode(expr)) return undefined;
+  const symbol = fixedSymbol(ctx.typeChecker, expr);
+  const type = symbol && ctx.typeChecker.getTypeOfSymbol(symbol);
+  return type && (type.isStringLiteral() || type.isNumberLiteral())
+    ? String(type.value)
+    : undefined;
 }
 
 /**
- * Whether `expr` names something that can't be reassigned: a `const`, an enum
- * member, or a readonly property reached through such names. For anything else
- * the checker's type is what the last visible assignment left, and a function
- * call in between can have changed the value.
+ * The symbol `expr` names, when reading it has no effects and can only give one
+ * object: a `const`, an enum, a class, a namespace, or a property reached
+ * through those. A property that can be assigned still qualifies, because its
+ * declared type limits what it can hold. Calls and getters don't.
  */
-function isFixedName(checker: ts.TypeChecker, expr: ts.Expression): boolean {
+function fixedSymbol(checker: ts.TypeChecker, expr: ts.Expression): ts.Symbol | undefined {
   const isProperty = ts.isPropertyAccessExpression(expr);
-  if (!isProperty && !ts.isIdentifier(expr)) return false;
-  if (isProperty && !isFixedName(checker, expr.expression)) return false;
+  if (!isProperty && !ts.isIdentifier(expr)) return undefined;
+  if (isProperty && !fixedSymbol(checker, expr.expression)) return undefined;
   const named = checker.getSymbolAtLocation(expr);
   const symbol =
     named && named.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(named) : named;
-  const declaration = symbol?.valueDeclaration;
-  if (!declaration) return false;
-  if (ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) {
-    const flags = ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped;
-    return flags === ts.NodeFlags.Const;
+  if (!symbol) return undefined;
+  if (symbol.flags & ts.SymbolFlags.Variable) {
+    const declaration = symbol.valueDeclaration;
+    const flags = declaration && ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped;
+    return flags === ts.NodeFlags.Const ? symbol : undefined;
   }
-  return (
-    ts.isEnumMember(declaration) ||
-    ts.isEnumDeclaration(declaration) ||
-    ts.isModuleDeclaration(declaration) ||
-    ts.isSourceFile(declaration) ||
-    (isProperty && isReadonlyProperty(declaration))
-  );
-}
-
-/** Whether a property is declared `readonly`, or in an object literal `as const`. */
-function isReadonlyProperty(declaration: ts.Declaration): boolean {
-  if (ts.isPropertySignature(declaration)) {
-    return (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly) !== 0;
-  }
-  if (!ts.isPropertyAssignment(declaration) && !ts.isShorthandPropertyAssignment(declaration)) {
-    return false;
-  }
-  let node: ts.Node = declaration.parent;
-  while (
-    ts.isObjectLiteralExpression(node) ||
-    ts.isPropertyAssignment(node) ||
-    ts.isParenthesizedExpression(node)
-  ) {
-    node = node.parent;
-  }
-  return ts.isAssertionExpression(node) && ts.isConstTypeReference(node.type);
+  const fixed =
+    ts.SymbolFlags.Enum |
+    ts.SymbolFlags.EnumMember |
+    ts.SymbolFlags.Class |
+    ts.SymbolFlags.ValueModule |
+    (isProperty ? ts.SymbolFlags.Property : 0);
+  return symbol.flags & fixed ? symbol : undefined;
 }
 
 /**

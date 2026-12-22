@@ -57,6 +57,8 @@ describe("stateMachine macro: valid machines", () => {
 const IDLE = "Idle";
 const NAMES = { done: "Done" } as const;
 enum Start { State = "Idle" }
+class Names { static readonly IDLE = "Idle"; }
+const FROZEN = Object.freeze({ done: "Done" });
 
 export const plain = stateMachine\`${SM_DSL}\`;
 export const next = plain.create().transition("start");
@@ -75,8 +77,8 @@ export const fromConst = stateMachine\`
 \`;
 export const fromEnum = stateMachine\`
   @initial \${Start.State}
-  @terminal Done
-  Idle --start--> Done
+  @terminal \${FROZEN.done}
+  \${Names.IDLE} --start--> Done
 \`;
 export const typed = stateMachine<"Idle" | "Running" | "Done", "start" | "stop">\`${SM_DSL}\`;
 export const narrowed = typed.create<"Idle", "start">().current;
@@ -192,6 +194,20 @@ export const mutated = stateMachine\`
   Running --stop--> Done
 \`;
 
+const view: { readonly state: "Idle" | "Running" } = box;
+box.state = "Idle";
+const viewed = () => {
+  if (view.state !== "Idle") throw new Error("setup");
+  mutate(box);
+  return stateMachine\`
+    @initial \${view.state}
+    @terminal Done
+    Idle --start--> Running
+    Running --stop--> Done
+  \`;
+};
+export const viewedInitial = viewed().initial;
+
 export let loads = 0;
 const load = (): { readonly name: "Idle" } => { loads++; return { name: "Idle" }; };
 export const loaded = stateMachine\`
@@ -229,7 +245,7 @@ export const loaded = stateMachine\`
   });
 
   it("warns when an interpolation hides the machine, and keeps the type arguments", () => {
-    expect(all.match(/not verified at build time/g)).toHaveLength(4);
+    expect(all.match(/not verified at build time/g)).toHaveLength(5);
     expect(all).not.toMatch(/Type 'string' is not assignable/);
     expect(out.dynamic.states).toEqual(["Idle", "Done"]);
     expect(out.dynamicState).toBe("Idle");
@@ -238,6 +254,7 @@ export const loaded = stateMachine\`
   it("reads a value that can change, or that a call returns, at run time", () => {
     expect(out.reassigned.initial).toBe("Running");
     expect(out.mutated.initial).toBe("Running");
+    expect(out.viewedInitial).toBe("Running");
     expect([out.loaded.initial, out.loads]).toEqual(["Idle", 1]);
   });
 });
