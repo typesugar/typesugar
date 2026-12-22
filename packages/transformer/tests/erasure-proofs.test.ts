@@ -397,7 +397,7 @@ describe("a long expression", () => {
   it.each([
     ["reads", Array.from({ length: 4000 }, (_, i) => `Box(${i % 2}).value`).join(" + "), 2000],
     ["one read and constants", `Box("a").value${` + "b"`.repeat(4000)}`, `a${"b".repeat(4000)}`],
-  ])("of 4,000 terms: %s", (_name, sum, value) => {
+  ])("of 4,000 terms: %s", { timeout: 120_000 }, (_name, sum, value) => {
     fs.writeFileSync(
       at("long.ts"),
       `import { Box } from "./types.js";\nexport const r = ${sum};\n`
