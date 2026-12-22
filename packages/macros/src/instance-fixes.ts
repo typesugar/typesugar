@@ -20,6 +20,7 @@ import {
   printFixNode,
   replaceNodeEdit,
   resolveModuleFileName,
+  resolveModuleInProgram,
   sameTypeclassRef,
   startWithAttachedComments,
   topLevelNames,
@@ -29,6 +30,7 @@ import {
   type TypeclassRef,
 } from "@typesugar/core";
 import { suggestedInstanceName } from "./derived-in-place.js";
+import { mayCaptureOtherTypes } from "./instance-capture.js";
 import { findShippedInstance } from "./instance-resolver.js";
 import { resolveTypeclassNameAt } from "./typeclass-identity.js";
 
@@ -114,10 +116,12 @@ export function missingInstancesFix(
 ): { help?: string; fix?: DiagnosticFix } {
   if (!tryDerive) return {};
   const byModule = new Map<string, Set<string>>();
+  let captures = false;
   const lines = new Set<string>();
   for (const type of types) {
     const shipped = type && findShippedInstance(ctx, typeclass, type);
     if (!shipped) continue;
+    captures ||= mayCaptureOtherTypes(ctx, typeclass, type, "file");
     const names = byModule.get(shipped.module);
     if (names) names.add(shipped.name);
     else byModule.set(shipped.module, new Set([shipped.name]));
@@ -148,7 +152,7 @@ export function missingInstancesFix(
       id: "import-instance",
       description: `Import ${what.join(" and ")}`,
       preferred: true,
-      safe: true,
+      safe: !captures,
       edits,
     },
   };
@@ -161,6 +165,7 @@ function addDeriveFix(
   tryDerive: TryDerive
 ): DiagnosticFix | undefined {
   const declarations = new Set<DerivableDeclaration>();
+  let captures = false;
   const pending = [...types];
   while (pending.length > 0) {
     const type = pending.pop();
@@ -168,6 +173,7 @@ function addDeriveFix(
     if (!decl) return undefined;
     if (declarations.has(decl)) continue;
     declarations.add(decl);
+    captures ||= mayCaptureOtherTypes(ctx, typeclass, type, "project");
     const missing = tryDerive(type, decl);
     if (missing?.length === 0) return undefined;
     pending.push(...(missing ?? []));
@@ -194,7 +200,7 @@ function addDeriveFix(
     id: "add-derive",
     description: `Add @derive(${typeclass.name}) to ${names}`,
     preferred: true,
-    safe: true,
+    safe: !captures,
     edits,
   };
 }
@@ -211,14 +217,20 @@ function isUsedElsewhere(
   except: readonly ts.Node[]
 ): boolean {
   const symbol = ctx.typeChecker.getSymbolAtLocation(specifier.name);
+  const symbolOf = (id: ts.Identifier): ts.Symbol | undefined => {
+    // `{ summon }` and `export { summon }` name a property and an export too.
+    if (ts.isShorthandPropertyAssignment(id.parent)) {
+      return ctx.typeChecker.getShorthandAssignmentValueSymbol(id.parent);
+    }
+    if (ts.isExportSpecifier(id.parent) && !id.parent.parent.parent.moduleSpecifier) {
+      return ctx.typeChecker.getExportSpecifierLocalTargetSymbol(id.parent);
+    }
+    return ctx.typeChecker.getSymbolAtLocation(id);
+  };
   let used = false;
   const visit = (n: ts.Node): void => {
     if (used || n === specifier || except.includes(n)) return;
-    if (
-      ts.isIdentifier(n) &&
-      n.text === specifier.name.text &&
-      ctx.typeChecker.getSymbolAtLocation(n) === symbol
-    ) {
+    if (ts.isIdentifier(n) && n.text === specifier.name.text && symbolOf(n) === symbol) {
       used = true;
       return;
     }
@@ -334,10 +346,16 @@ function settleInPlaceFixes(ctx: MacroContext, added: InPlaceFix): DiagnosticFix
   return added.fix;
 }
 
-/** `export const eqPoint = summon<Eq<Point>>()` → `... = derived<Eq<Point>>()`. */
+/**
+ * `export const eqPoint = summon<Eq<Point>>()` → `... = derived<Eq<Point>>()`.
+ * Safe when no other type is then given this instance, in this file or, for an
+ * exported one, in any other of the project.
+ */
 export function summonToDerivedFix(
   ctx: MacroContext,
-  call: ts.CallExpression
+  call: ts.CallExpression,
+  typeclass: TypeclassRef,
+  type: ts.Type | undefined
 ): DiagnosticFix | undefined {
   if (isSyntheticNode(call) || !ts.isIdentifier(call.expression)) return undefined;
   const specifier = importSpecifierOf(ctx, call.expression);
@@ -348,7 +366,7 @@ export function summonToDerivedFix(
     id: "summon-to-derived",
     description: "Declare the instance with derived<...>()",
     preferred: true,
-    safe: true,
+    safe: !mayCaptureOtherTypes(ctx, typeclass, type, isExported(call) ? "project" : "file"),
     edits: [],
   };
   return settleInPlaceFixes(ctx, {
@@ -360,6 +378,19 @@ export function summonToDerivedFix(
   });
 }
 
+/** Is the const `call` initializes exported? A separate `export` in the file may name it. */
+function isExported(call: ts.CallExpression): boolean {
+  let node: ts.Node = call;
+  while (node.parent && !ts.isSourceFile(node.parent)) node = node.parent;
+  return (
+    (ts.canHaveModifiers(node) &&
+      !!ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) ||
+    call
+      .getSourceFile()
+      .statements.some((s) => ts.isExportDeclaration(s) || ts.isExportAssignment(s))
+  );
+}
+
 /**
  * Declare the instance once in this file and use it: `const eqPoint =
  * derived<Eq<Point>>();`. `node` is the call the instance was derived at,
@@ -369,14 +400,16 @@ export function summonToDerivedFix(
  * The const goes directly after the imports, or after the last declaration
  * the derivation refers to. Safe only when nothing can run before it: every
  * statement above it only declares something, and no module this file imports
- * imports it back (a cycle could call its functions first). It is not
- * exported, which would change the module's API.
+ * imports it back (a cycle could call its functions first), and when no other
+ * type here would be given this instance. It is not exported, which would
+ * change the module's API.
  */
 export function declareInstanceFix(
   ctx: MacroContext,
   node: ts.Node,
   instance: ts.TypeNode,
-  typeclassName: string,
+  typeclass: TypeclassRef,
+  type: ts.Type | undefined,
   typeName: string,
   expression: ts.Expression
 ): DiagnosticFix | undefined {
@@ -388,7 +421,7 @@ export function declareInstanceFix(
   const used = statements.indexOf(statement as ts.Statement);
   if (used < 0 || !namesModuleTypes(ctx, instance)) return undefined;
 
-  const name = suggestedInstanceName(typeclassName, typeName);
+  const name = suggestedInstanceName(typeclass.name, typeName);
   if (mentions(sf, name)) return undefined;
 
   let at = 0;
@@ -407,6 +440,7 @@ export function declareInstanceFix(
     // An import further down is loaded first, but a CommonJS build binds it there.
     !statements.slice(at).some(ts.isImportDeclaration) &&
     !isInImportCycle(ctx.program, sf) &&
+    !mayCaptureOtherTypes(ctx, typeclass, type, "file") &&
     // Nothing written refers to a const that only `implicit()` finds.
     (isSummon || ctx.program.getCompilerOptions().noUnusedLocals !== true);
 
@@ -542,7 +576,11 @@ function isInertValue(ctx: MacroContext, value: ts.Expression): boolean {
 
 const importCycles = new WeakMap<ts.Program, Map<ts.SourceFile, boolean>>();
 
-/** Does a module `file` imports, directly or not, import `file`? Types-only imports don't count. */
+/**
+ * Does a module `file` loads, directly or not, load `file`? Types-only imports
+ * don't count, nor does `import()`, which runs later. A `require("./x")` that
+ * leads nowhere known may lead here.
+ */
 function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
   let known = importCycles.get(program);
   if (!known) importCycles.set(program, (known = new Map()));
@@ -550,20 +588,49 @@ function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
   if (cyclic === undefined) {
     const checker = program.getTypeChecker();
     const seen = new Set<ts.SourceFile>();
+    let unknown = false;
     const pending = [file];
-    for (let next = pending.pop(); next; next = pending.pop()) {
-      for (const stmt of next.statements) {
-        const specifier = loadedSpecifier(stmt);
+    for (let next = pending.pop(); next && !unknown; next = pending.pop()) {
+      for (const specifier of loadedSpecifiers(next)) {
+        // The checker only knows the modules of imports, not of a `require` call.
         const target =
-          specifier && checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
+          checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile) ??
+          resolveModuleInProgram(program, specifier.text, next);
+        if (!target && ts.isCallExpression(specifier.parent) && /^[./]/.test(specifier.text)) {
+          unknown = true;
+        }
         if (!target || target.isDeclarationFile || seen.has(target)) continue;
         seen.add(target);
         pending.push(target);
       }
     }
-    known.set(file, (cyclic = seen.has(file)));
+    known.set(file, (cyclic = unknown || seen.has(file)));
   }
   return cyclic;
+}
+
+/** The specifiers of the modules `sf` loads: its imports, re-exports and `require` calls. */
+function loadedSpecifiers(sf: ts.SourceFile): ts.StringLiteralLike[] {
+  const found: ts.StringLiteralLike[] = [];
+  const add = (e: ts.Expression | undefined): void => {
+    if (e && ts.isStringLiteralLike(e)) found.push(e);
+  };
+  for (const stmt of sf.statements) add(loadedSpecifier(stmt));
+  if (!/\brequire\b/.test(sf.text)) return found;
+  const visit = (n: ts.Node): void => {
+    if (ts.isExternalModuleReference(n)) {
+      if (!(n.parent as ts.ImportEqualsDeclaration).isTypeOnly) add(n.expression);
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      n.expression.text === "require"
+    ) {
+      add(n.arguments[0]);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return found;
 }
 
 function loadedSpecifier(stmt: ts.Statement): ts.Expression | undefined {

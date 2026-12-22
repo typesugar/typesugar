@@ -721,7 +721,15 @@ export function transformImplicitsCall(
           concreteTsType && instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);
         return (
           instance &&
-          declareInstanceFix(ctx, callExpr, instance, typeclassName, concreteType, derived)
+          declareInstanceFix(
+            ctx,
+            callExpr,
+            instance,
+            typeclass,
+            concreteTsType,
+            concreteType,
+            derived
+          )
         );
       });
       newArgs.push(derived);

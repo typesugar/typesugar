@@ -11,13 +11,14 @@
 
 import * as ts from "typescript";
 import {
-  addImportFix,
+  addImportFixes,
   jsDocTagEdit,
   printFixNode,
   topLevelNames,
   type DiagnosticFix,
   type FixEdit,
 } from "@typesugar/core";
+import { hasGenericDerivation, resolveTypeclassNameAt } from "@typesugar/macros";
 import { isMacroModuleSpecifier, JSDOC_MACRO_TAGS } from "@typesugar/transformer-core";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
@@ -25,6 +26,9 @@ const CANNOT_FIND_NAME = 2304;
 const CANNOT_FIND_NAME_DID_YOU_MEAN = 2552;
 /** "Decorators are not valid here." */
 const DECORATORS_NOT_VALID = 1206;
+
+/** "'X' only refers to a type, but is being used as a value here." */
+const TYPE_USED_AS_VALUE = 2693;
 
 /** The TypeScript error codes {@link tsErrorFixes} knows. */
 export const FIXABLE_TS_CODES: ReadonlySet<number> = new Set([
@@ -47,13 +51,44 @@ export function tsErrorFixes(
 ): DiagnosticFix[] {
   const node = nodeStartingAt(sourceFile, start);
   if (!node) return [];
-  const fix =
-    code === DECORATORS_NOT_VALID
-      ? decoratorToJSDocFix(sourceFile, node)
-      : code === CANNOT_FIND_NAME || code === CANNOT_FIND_NAME_DID_YOU_MEAN
-        ? missingImportFix(sourceFile, node, program)
-        : undefined;
-  return fix ? [fix] : [];
+  if (code === DECORATORS_NOT_VALID) return decoratorToJSDocFix(sourceFile, node) ?? [];
+  return code === CANNOT_FIND_NAME || code === CANNOT_FIND_NAME_DID_YOU_MEAN
+    ? missingImportFixes(sourceFile, node, program)
+    : [];
+}
+
+/**
+ * What typesugar can add to a TypeScript error that has no fix: `Point.Clone`
+ * on a type of the file, whose `@derive(Clone)` makes that value.
+ */
+export function tsErrorHelp(
+  code: number,
+  start: number,
+  sourceFile: ts.SourceFile,
+  program: ts.Program
+): string | undefined {
+  if (code !== TYPE_USED_AS_VALUE) return undefined;
+  const node = nodeStartingAt(sourceFile, start);
+  const access = node?.parent;
+  if (!node || !ts.isIdentifier(node) || !access || !ts.isPropertyAccessExpression(access)) {
+    return undefined;
+  }
+  const isDeclaredHere = sourceFile.statements.some(
+    (s) =>
+      (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) && s.name.text === node.text
+  );
+  const file = program.getSourceFile(sourceFile.fileName);
+  const member = access.name.text;
+  // By what the name means in the file, as `@derive` itself reads it.
+  const typeclass =
+    isDeclaredHere &&
+    file &&
+    resolveTypeclassNameAt(program.getTypeChecker(), member, file, program);
+  if (!typeclass || !hasGenericDerivation(typeclass)) return undefined;
+  return (
+    `\`${node.text}.${member}\` exists when \`${node.text}\` derives it: ` +
+    `write \`/** @derive(${member}) */\` before its declaration.`
+  );
 }
 
 /** The innermost node whose first token is at `pos`. */
@@ -68,15 +103,15 @@ function nodeStartingAt(sourceFile: ts.SourceFile, pos: number): ts.Node | undef
   return found;
 }
 
-function missingImportFix(
+function missingImportFixes(
   sourceFile: ts.SourceFile,
   node: ts.Node,
   program: ts.Program
-): DiagnosticFix | undefined {
-  if (!ts.isIdentifier(node)) return undefined;
+): DiagnosticFix[] {
+  if (!ts.isIdentifier(node)) return [];
   const name = node.text;
-  if (topLevelNames(sourceFile).has(name)) return undefined;
-  return addImportFix(program, sourceFile, [{ name, typeOnly: !usedAsValue(sourceFile, name) }]);
+  if (topLevelNames(sourceFile).has(name)) return [];
+  return addImportFixes(program, sourceFile, [{ name, typeOnly: !usedAsValue(sourceFile, name) }]);
 }
 
 /** Is `name` read as a value anywhere in the file? */
@@ -108,7 +143,7 @@ function isValueRead(node: ts.Identifier): boolean {
 }
 
 /** `@derive(Eq) interface P {}` → a JSDoc `@derive(Eq)` on `P`. */
-function decoratorToJSDocFix(sourceFile: ts.SourceFile, at: ts.Node): DiagnosticFix | undefined {
+function decoratorToJSDocFix(sourceFile: ts.SourceFile, at: ts.Node): DiagnosticFix[] | undefined {
   let node: ts.Node | undefined = at;
   while (node && !ts.isDecorator(node)) node = node.parent;
   const owner = node?.parent;
@@ -137,13 +172,8 @@ function decoratorToJSDocFix(sourceFile: ts.SourceFile, at: ts.Node): Diagnostic
     added.start === first.start
       ? [{ ...first, newText: added.newText }, ...others]
       : [added, first, ...others];
-  return {
-    id: "decorator-to-jsdoc",
-    description: `Write ${tags.join(" ")} as a JSDoc tag`,
-    preferred: true,
-    safe: true,
-    edits,
-  };
+  const description = `Write ${tags.join(" ")} as a JSDoc tag`;
+  return [{ id: "decorator-to-jsdoc", description, preferred: true, safe: true, edits }];
 }
 
 /** The macro a decorator's name is imported as from typesugar or a macro package. */

@@ -12,6 +12,7 @@
  */
 
 import { spawnSync } from "child_process";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -46,8 +47,30 @@ export function installOverlay(): void {
     Object.entries(JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, string>)
   );
   const read = ts.sys.readFile.bind(ts.sys);
-  ts.sys.readFile = (name, encoding) => texts.get(path.resolve(name)) ?? read(name, encoding);
+  const seen = new Map<string, string>();
+  ts.sys.readFile = (name, encoding) => {
+    const key = path.resolve(name);
+    const known = texts.get(key) ?? seen.get(key);
+    if (known !== undefined) return known;
+    const text = read(name, encoding);
+    if (text !== undefined && SOURCE_FILE.test(key) && !isInstalled(key)) seen.set(key, text);
+    return text;
+  };
+  // What the edits are positioned in, whatever happens to the files meanwhile.
+  process.on("exit", () => {
+    const hashes = Object.fromEntries([...seen].map(([name, text]) => [name, hashOf(text)]));
+    fs.writeFileSync(readsFile(file), JSON.stringify(hashes));
+  });
 }
+
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+
+const isInstalled = (file: string): boolean => file.split(path.sep).includes("node_modules");
+
+const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** Where the check leaves the hash of each source file it read. */
+const readsFile = (overlay: string): string => `${overlay}.reads`;
 
 // ============================================================================
 // Applying edits
@@ -123,7 +146,7 @@ export function mayEdit(file: string, root: string, listed: ReadonlySet<string>)
   } catch {
     return false;
   }
-  if ([file, real].some((f) => f.split(path.sep).includes("node_modules"))) return false;
+  if ([file, real].some(isInstalled)) return false;
   if (listed.has(file)) return true;
   const inside = (dir: string, f: string): boolean => {
     const rel = path.relative(dir, f);
@@ -222,8 +245,13 @@ function parseFixArgs(args: readonly string[]): FixOptions {
       const rounds = Number(value());
       if (!Number.isInteger(rounds) || rounds < 1) usageError("--max-rounds needs a whole number");
       options.maxRounds = rounds;
-    } else if (name === "--check") options.checkArgs.push(`--check=${value()}`);
-    else if (name === "--strict") options.checkArgs.push(args[i]);
+    } else if (name === "--check") {
+      const mode = value();
+      if (mode !== "expanded" && mode !== "source") {
+        usageError(`--check needs "expanded" or "source", got: ${mode}`);
+      }
+      options.checkArgs.push(`--check=${mode}`);
+    } else if (name === "--strict") options.checkArgs.push(args[i]);
     else if (name === "--help" || name === "-h") {
       console.log(HELP);
       process.exit(0);
@@ -269,7 +297,12 @@ function check(options: FixOptions, files: ReadonlyMap<string, EditedFile>, tmp:
   );
   if (child.error) throw child.error;
   try {
-    return JSON.parse(child.stdout) as JsonDocument;
+    const document = JSON.parse(child.stdout) as JsonDocument;
+    const reads = JSON.parse(fs.readFileSync(readsFile(overlay), "utf-8")) as Record<
+      string,
+      string
+    >;
+    return { document, reads: new Map(Object.entries(reads)) };
   } catch {
     throw new Error(`typesugar check did not finish:\n${child.stderr}`);
   }
@@ -287,13 +320,46 @@ function fixKey(d: JsonDiagnostic, fix: JsonFix, text: string | undefined): stri
   return JSON.stringify([d.code, d.file, d.message, line, fix.id, fix.edits.map((e) => e.newText)]);
 }
 
+/** Files that could not all be written, and the ones that are changed on disk now. */
+class WriteError extends Error {
+  constructor(
+    message: string,
+    readonly changed: readonly string[]
+  ) {
+    super(message);
+  }
+}
+
+function changedMeanwhile(root: string, file: string): Error {
+  return new Error(
+    `${projectRelative(root, file)} changed while typesugar fix was running; nothing was written.`
+  );
+}
+
+/** Where a position of the text before `edits` is in the text after them. */
+export function mapPosition(edits: readonly TextEdit[], at: number): number {
+  let shift = 0;
+  for (const e of edits) {
+    if (e.end <= at) shift += e.newText.length - (e.end - e.start);
+    // Inside what was replaced: where the replacement starts.
+    else if (e.start < at) shift += e.start - at;
+  }
+  return at + shift;
+}
+
 class Fixer {
   readonly files = new Map<string, EditedFile>();
   readonly applied: Applied[] = [];
   readonly rolledBack: RolledBackFix[] = [];
   private readonly done = new Set<string>();
-  /** The texts and the number of fixes before the last round. */
-  private last = { texts: new Map<string, string>(), applied: 0 };
+  /** The texts and the number of fixes before the last round, and its edits. */
+  private last = {
+    texts: new Map<string, string>(),
+    applied: 0,
+    edits: new Map<string, readonly TextEdit[]>(),
+  };
+  /** The hash of each file on disk the last check read. */
+  reads: ReadonlyMap<string, string> = new Map();
 
   constructor(
     private readonly root: string,
@@ -310,6 +376,9 @@ class Fixer {
     // Not UTF-8: writing it back would change more than the edits.
     if (!Buffer.from(decoded, "utf-8").equals(bytes)) return undefined;
     const before = decoded.startsWith("\uFEFF") ? decoded.slice(1) : decoded;
+    // The edits are for the text the check read.
+    const read = this.reads.get(file);
+    if (read !== undefined && read !== hashOf(before)) throw changedMeanwhile(this.root, file);
     const opened = { before, text: before, bytes };
     this.files.set(file, opened);
     return opened;
@@ -350,7 +419,7 @@ class Fixer {
         files: [...proposal.keys()],
       });
     }
-    this.last = { texts: this.texts(), applied: this.applied.length };
+    this.last = { texts: this.texts(), applied: this.applied.length, edits: accepted };
     for (const [file, text] of results) this.files.get(file)!.text = text;
     for (const { key } of taken) this.done.add(key);
     this.applied.push(...taken);
@@ -363,31 +432,25 @@ class Fixer {
 
   /**
    * Errors of `after` that `before`, the check of the texts before the last
-   * round, does not have. An error is the same when its message is, wherever
-   * the edits moved it. A line that already had an error may have another: a
-   * name that can now be found is checked further.
+   * round, does not have. An error is the same when its code is, at the place
+   * the edits moved it to. A file with more errors than it had has a new one
+   * even so: several can share a place.
    */
   addedErrors(before: JsonDocument, after: JsonDocument): JsonDiagnostic[] {
     const errors = (d: JsonDocument) => d.diagnostics.filter((e) => e.severity === "error");
-    const message = (d: JsonDiagnostic) => JSON.stringify([d.file, d.code, d.message]);
-    const line = (d: JsonDiagnostic, texts: ReadonlyMap<string, string>) => {
-      if (d.file === null || !d.start) return undefined;
-      const file = path.resolve(this.root, d.file);
-      const text = texts.get(file) ?? ts.sys.readFile(file);
-      return JSON.stringify([d.file, text?.split("\n")[d.start.line - 1]?.trim()]);
-    };
-    const known = new Map<string, number>();
-    for (const d of errors(before)) known.set(message(d), (known.get(message(d)) ?? 0) + 1);
-    const lines = new Set(errors(before).map((d) => line(d, this.last.texts)));
-    const texts = this.texts();
+    const key = (d: JsonDiagnostic, edits: readonly TextEdit[]) =>
+      JSON.stringify([d.file, d.code, d.start ? mapPosition(edits, d.start.offset) : d.message]);
+    const editsOf = (d: JsonDiagnostic) =>
+      (d.file !== null && this.last.edits.get(path.resolve(this.root, d.file))) || [];
+    const known = new Set(errors(before).map((d) => key(d, editsOf(d))));
+    const added = errors(after).filter((d) => !known.has(key(d, [])));
+    if (added.length > 0) return added;
+    const left = new Map<string | null, number>();
+    for (const d of errors(before)) left.set(d.file, (left.get(d.file) ?? 0) + 1);
     return errors(after).filter((d) => {
-      const left = known.get(message(d)) ?? 0;
-      if (left > 0) {
-        known.set(message(d), left - 1);
-        return false;
-      }
-      const at = line(d, texts);
-      return at === undefined || !lines.has(at);
+      const n = (left.get(d.file) ?? 0) - 1;
+      left.set(d.file, n);
+      return n < 0;
     });
   }
 
@@ -444,22 +507,46 @@ class Fixer {
     return [...this.files].filter(([, f]) => f.text !== f.before);
   }
 
-  /** Write every changed file, or none when one was edited meanwhile. */
+  /** Write every changed file, or none when one was edited meanwhile or can't be written. */
   write(): void {
     const changed = this.changed();
     for (const [file, { bytes }] of changed) {
-      if (!fs.readFileSync(file).equals(bytes)) {
-        throw new Error(
-          `${projectRelative(this.root, file)} changed while typesugar fix was running; nothing was written.`
-        );
+      if (!fs.readFileSync(file).equals(bytes)) throw changedMeanwhile(this.root, file);
+    }
+    for (const [file] of changed) {
+      try {
+        fs.accessSync(file, fs.constants.W_OK);
+      } catch (error) {
+        throw new Error(`Nothing was written: ${messageOf(error)}`);
       }
     }
-    for (const [file, { bytes, text }] of changed) {
+    for (const [i, [file, { bytes, text }]] of changed.entries()) {
       const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "\uFEFF" : "";
-      fs.writeFileSync(file, bom + text, "utf-8");
+      try {
+        fs.writeFileSync(file, bom + text, "utf-8");
+      } catch (error) {
+        const left = this.restore(changed.slice(0, i + 1));
+        const state = left.length > 0 ? "Some files stay changed" : "No file was changed";
+        throw new WriteError(`${state}: ${messageOf(error)}`, left);
+      }
     }
   }
+
+  /** Put files back as they were; returns those that could not be. */
+  private restore(files: ReadonlyArray<[string, EditedFile]>): string[] {
+    return files.flatMap(([file, { bytes }]) => {
+      try {
+        if (!fs.readFileSync(file).equals(bytes)) fs.writeFileSync(file, bytes);
+        return [];
+      } catch {
+        return [file];
+      }
+    });
+  }
 }
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 function describe(d: JsonDiagnostic): string {
   const at = d.start ? `(${d.start.line},${d.start.column})` : "";
@@ -475,7 +562,7 @@ export function runFix(args: readonly string[]): number {
     return fixProject(parseFixArgs(args));
   } catch (error) {
     // `--json` has a document whatever stops the run.
-    const message = error instanceof Error ? error.message : String(error);
+    const message = messageOf(error);
     console.error(message);
     if (!args.includes("--json") && !args.includes("--format=json")) return 1;
     const remaining = [messageOnly(message)];
@@ -490,7 +577,12 @@ export function runFix(args: readonly string[]): number {
       summary: { applied: 0, ...summarize(remaining, 0).summary },
       applied: [],
       rolledBack: [],
-      changedFiles: [],
+      changedFiles:
+        error instanceof WriteError
+          ? error.changed.map((f) =>
+              projectRelative(path.dirname(path.resolve(projectArgument(args))), f)
+            )
+          : [],
       remaining,
     });
     return 1;
@@ -505,7 +597,8 @@ function fixProject(options: FixOptions): number {
   const root = path.dirname(path.resolve(options.project));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-fix-"));
   try {
-    let document = check(options, new Map(), tmp);
+    const first = check(options, new Map(), tmp);
+    let document = first.document;
     let rounds = 0;
     let fixer: Fixer | undefined;
     let pending = false;
@@ -513,16 +606,20 @@ function fixProject(options: FixOptions): number {
     if (document.summary.files > 0) {
       const listed = new Set(readTsConfig(options.project).fileNames.map((f) => path.resolve(f)));
       fixer = new Fixer(root, listed, options.codes);
+      fixer.reads = first.reads;
       while (rounds < options.maxRounds) {
         const count = fixer.round([...document.diagnostics, ...(document.suppressed ?? [])]);
         pending = count > 0;
         if (!pending) break;
         rounds++;
-        const next = check(options, fixer.files, tmp);
+        const { document: next, reads } = check(options, fixer.files, tmp);
         const added = fixer.addedErrors(document, next);
         // The check of the texts before the round still holds.
         if (added.length > 0) fixer.rollBack(added);
-        else document = next;
+        else {
+          document = next;
+          fixer.reads = reads;
+        }
       }
     }
     const changed = fixer?.changed() ?? [];

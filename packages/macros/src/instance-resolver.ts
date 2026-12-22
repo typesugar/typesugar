@@ -230,6 +230,25 @@ function isTypeMatch(
   );
 }
 
+/**
+ * Would the resolver use an instance declared for `instanceType` for a value
+ * of another type, `type`? Two interfaces of one shape are one type to it.
+ */
+export function servesAnotherType(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  instanceType: ts.Type,
+  onFailure: ScannerCheckerFailure
+): boolean {
+  if (type === instanceType) return false;
+  // One declaration, and not an instantiation of it: the same type.
+  const generic = [type, instanceType].some(
+    (t) => t.aliasTypeArguments?.length || (t as ts.TypeReference).typeArguments?.length
+  );
+  if (!generic && isSameTypeIdentity(checker, type, instanceType)) return false;
+  return isTypeMatch(checker, type, instanceType, onFailure);
+}
+
 function sameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
   return checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a);
 }

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { applyEdits, editsConflict, mayEdit } from "../src/fix.js";
+import { applyEdits, editsConflict, mapPosition, mayEdit } from "../src/fix.js";
 import { unifiedDiff } from "../src/unified-diff.js";
 
 const edit = (start: number, end: number, newText = "x") => ({ start, end, newText });
@@ -34,6 +34,13 @@ describe("applyEdits", () => {
     expect(applyEdits("abcdef", [edit(4, 5, "E"), edit(1, 1, "1"), edit(1, 1, "2")])).toBe(
       "a12bcdEf"
     );
+  });
+});
+
+describe("mapPosition", () => {
+  it("moves a position past the edits before it, and leaves the ones after", () => {
+    const edits = [edit(2, 2, "abc"), edit(5, 8, "x"), edit(20, 20, "y")];
+    expect([0, 1, 4, 10, 25].map((at) => mapPosition(edits, at))).toEqual([0, 1, 7, 11, 27]);
   });
 });
 

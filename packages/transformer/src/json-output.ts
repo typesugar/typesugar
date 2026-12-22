@@ -23,7 +23,7 @@ import {
 import { createPositionMapper, filesToGuard } from "@typesugar/transformer-core";
 import type { ProgramComprehensionRewrite } from "./comprehension-gate.js";
 import { rewriteHKTTypeReferences } from "./hkt-rewriter.js";
-import { FIXABLE_TS_CODES, parseWritten, tsErrorFixes } from "./ts-error-fixes.js";
+import { FIXABLE_TS_CODES, parseWritten, tsErrorFixes, tsErrorHelp } from "./ts-error-fixes.js";
 
 /** Raised only for a change that can break a reader of the document. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -103,7 +103,7 @@ function severityOf(d: ts.Diagnostic): JsonDiagnostic["severity"] {
   return d.category === ts.DiagnosticCategory.Warning ? "warning" : "info";
 }
 
-const isTypesugar = (d: ts.Diagnostic): boolean =>
+export const isTypesugar = (d: ts.Diagnostic): boolean =>
   d.source === "typesugar" || diagnosticDataOf(d) !== undefined;
 
 /** A path relative to the project's directory, with `/`. */
@@ -173,7 +173,12 @@ export class DiagnosticSerializer {
       category: data?.category ?? descriptor?.category ?? null,
       message: data?.message ?? plainMessage(d),
       notes: data?.notes ?? [],
-      help: data?.help ?? null,
+      help:
+        data?.help ??
+        (!typesugar && written && at !== undefined && this.sources
+          ? tsErrorHelp(d.code, at, written, this.sources.program)
+          : undefined) ??
+        null,
       ...span,
       related: [
         ...(data?.labels ?? []).map((l) => ({

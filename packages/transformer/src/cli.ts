@@ -54,7 +54,8 @@ import {
   type ProgramComprehensionRewrite,
 } from "./comprehension-gate.js";
 import { readTsConfig } from "./tsconfig-utils.js";
-import { jsonRun, startJsonRun } from "./json-output.js";
+import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
+import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
 import { installOverlay, runFix } from "./fix.js";
 import { runExplain } from "./explain.js";
 import {
@@ -85,6 +86,7 @@ import {
   PROFILING_ENABLED,
   type RawSourceMap,
   config as typesugarConfig,
+  TS9224,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 
@@ -272,12 +274,10 @@ function parseArgs(args: string[]): CliOptions {
       strict = "incremental";
     } else if (arg === "--strict") {
       strict = true;
-    } else if (arg === "--check=expanded" || arg === "--check=source") {
-      check = arg === "--check=expanded" ? "expanded" : "source";
-    } else if (arg === "--check") {
-      const value = args[++i];
+    } else if (arg === "--check" || arg.startsWith("--check=")) {
+      const value = arg === "--check" ? args[++i] : arg.slice("--check=".length);
       if (value !== "expanded" && value !== "source") {
-        console.error(`--check needs "expanded" or "source", got: ${value ?? "(nothing)"}`);
+        console.error(`--check needs "expanded" or "source", got: ${value || "(nothing)"}`);
         process.exit(1);
       }
       check = value;
@@ -578,7 +578,7 @@ function reportExpandedCheckSummary(result: CheckExpandedProgramResult, elapsedM
   }
 }
 
-function reportDiagnostics(diagnostics: readonly ts.Diagnostic[]): number {
+function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.Program): number {
   let errorCount = 0;
   for (const diagnostic of diagnostics) {
     const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
@@ -590,6 +590,16 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[]): number {
       console.error(
         `${fileName}(${line + 1},${character + 1}): ${prefix} TS${diagnostic.code}: ${message}`
       );
+      const help =
+        program && !isTypesugar(diagnostic)
+          ? tsErrorHelp(
+              diagnostic.code,
+              diagnostic.start,
+              parseWritten(fileName, diagnostic.file.text),
+              program
+            )
+          : undefined;
+      if (help) console.error(`  = help: ${help}`);
     } else {
       console.error(message);
     }
@@ -599,6 +609,34 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[]): number {
     }
   }
   return errorCount;
+}
+
+/** A solution's tsconfig, with only references: `tsc -p` checks nothing either, and says nothing. */
+function nothingChecked(project: string, references: readonly string[]): ts.Diagnostic {
+  return {
+    category: ts.DiagnosticCategory.Warning,
+    code: 0,
+    source: "typesugar",
+    file: undefined,
+    start: undefined,
+    length: undefined,
+    messageText:
+      `Nothing was checked: ${project} lists no files, only references. ` +
+      `Run typesugar with --project for each: ${references.join(", ")}`,
+  };
+}
+
+/** A file's TS9224 first: label syntax that isn't activated causes TypeScript errors all over. */
+function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
+  const isCause = (d: ts.Diagnostic) => d.code === TS9224.code && isTypesugar(d);
+  const causes = diagnostics.filter(isCause);
+  const seen = new Set<string | undefined>();
+  return diagnostics.flatMap((d) => {
+    const file = d.file?.fileName;
+    const first = seen.has(file) ? [] : causes.filter((c) => c.file?.fileName === file);
+    seen.add(file);
+    return isCause(d) ? first : [...first, d];
+  });
 }
 
 /** The error `tsc` reports for an output it can't write (TS5033). */
@@ -1129,7 +1167,12 @@ function build(options: CliOptions): void {
       ...declarationDiagnostics,
     ]);
   }
-  let errorCount = reportDiagnostics(allDiagnostics);
+  if (config.fileNames.length === 0 && config.projectReferences?.length) {
+    const projects = config.projectReferences.map((r) => path.relative(configDir, r.path));
+    allDiagnostics = [nothingChecked(options.project, projects), ...allDiagnostics];
+  }
+  allDiagnostics = causesFirst(allDiagnostics);
+  let errorCount = reportDiagnostics(allDiagnostics, program);
   if (holdEmit && errorCount === 0) {
     const unwritten: ts.Diagnostic[] = [];
     for (const [file, text, bom, , ...rest] of heldWrites) {

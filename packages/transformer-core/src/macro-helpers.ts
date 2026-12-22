@@ -37,7 +37,7 @@ import {
   isInOptedOutScope,
   getSuggestionsForSymbol,
   formatSuggestionsMessage,
-  addImportFix,
+  addImportFixes,
   isSyntheticNode,
   topLevelNames,
   TS9060,
@@ -366,11 +366,13 @@ function reportInactiveJSDocDerive(
   // Import only names that are not already something else here.
   const taken = topLevelNames(ctx.sourceFile);
   if (missing.length === inactive.length && !missing.some((n) => taken.has(n.name))) {
-    const fix = addImportFix(ctx.program, ctx.sourceFile, missing);
+    const fixes = addImportFixes(ctx.program, ctx.sourceFile, missing);
     // Importing the name turns the derive on. Where the file derives nothing
     // of typesugar's yet, the tag may be another tool's.
-    if (fix && !importsTypeclass(ctx)) fix.safe = false;
-    notInScope.fix(fix);
+    const mayBeAnothers = !importsTypeclass(ctx);
+    for (const fix of fixes) {
+      notInScope.fix(mayBeAnothers ? { ...fix, safe: false } : fix);
+    }
   }
   notInScope.emit();
 }

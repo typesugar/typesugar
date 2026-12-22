@@ -260,9 +260,14 @@ function operatorActivationFix(
   );
 }
 
+const isAssignment = (kind: ts.SyntaxKind): boolean =>
+  kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+
 /**
  * Does the file use an operator of `typeclass` on an object where TypeScript
  * accepts it as it is: a string added to one, a comparison, a unary minus?
+ * An operand whose type says nothing (`any`, `unknown`, an unconstrained type
+ * parameter) may be such an object.
  */
 function hasNativeOperatorUse(ctx: MacroContextImpl, typeclass: TypeclassRef): boolean {
   const checker = ctx.typeChecker;
@@ -275,18 +280,27 @@ function hasNativeOperatorUse(ctx: MacroContextImpl, typeclass: TypeclassRef): b
     (checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(e)).flags &
       ts.TypeFlags.StringLike) !==
     0;
+  const isUnknown = (e: ts.Expression): boolean => {
+    let type: ts.Type | undefined = checker.getTypeAtLocation(e);
+    if (type.flags & ts.TypeFlags.TypeParameter) type = checker.getBaseConstraintOfType(type);
+    return !type || (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+  };
   let found = false;
   const visit = (n: ts.Node): void => {
     if (found || isSyntheticNode(n)) return;
     if (ts.isBinaryExpression(n)) {
-      const op = ts.tokenToString(n.operatorToken.kind) ?? "";
-      if (op === "+" && mapped(op, "binary")) {
+      // `a += b` adds as `a + b` does.
+      const token = ts.tokenToString(n.operatorToken.kind) ?? "";
+      const op = isAssignment(n.operatorToken.kind) ? token.slice(0, -1) : token;
+      if (op && mapped(op, "binary") && (isUnknown(n.left) || isUnknown(n.right))) {
+        found = true;
+      } else if (op === "+" && mapped(op, "binary")) {
         found = (isString(n.left) && isObject(n.right)) || (isObject(n.left) && isString(n.right));
       } else if (!ARITHMETIC.has(op) && mapped(op, "binary")) {
         found = isObject(n.left) && isObject(n.right);
       }
     } else if (ts.isPrefixUnaryExpression(n) && mapped(ts.tokenToString(n.operator)!, "unary")) {
-      found = isObject(n.operand);
+      found = isObject(n.operand) || isUnknown(n.operand);
     }
     ts.forEachChild(n, visit);
   };

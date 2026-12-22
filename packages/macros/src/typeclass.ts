@@ -2537,12 +2537,22 @@ export function summonInstanceExpression(
     const derived = derivationResult.expression;
     const isCall = ts.isCallExpression(errorNode);
     const isInitializer = isCall && topLevelConstInitialized(errorNode) !== undefined;
+    const instanceType = (): ts.Type | undefined =>
+      isSyntheticNode(innerType) ? undefined : ctx.typeChecker.getTypeFromTypeNode(innerType);
     warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, () =>
       isInitializer && isCall
-        ? summonToDerivedFix(ctx, errorNode)
+        ? summonToDerivedFix(ctx, errorNode, typeclass, instanceType())
         : isSyntheticNode(typeArg)
           ? undefined
-          : declareInstanceFix(ctx, errorNode, typeArg, tcName, typeName, derived)
+          : declareInstanceFix(
+              ctx,
+              errorNode,
+              typeArg,
+              typeclass,
+              instanceType(),
+              typeName,
+              derived
+            )
     );
     return derived;
   }
