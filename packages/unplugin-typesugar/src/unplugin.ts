@@ -8,8 +8,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import remapping, { type SourceMapInput } from "@ampproject/remapping";
-import { createUnplugin, type UnpluginFactory, type UnpluginOptions } from "unplugin";
+import { createUnplugin, type UnpluginFactory } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
 import {
   createPipeline,
@@ -18,6 +17,7 @@ import {
 } from "@typesugar/transformer";
 import { computeCacheConfigKey } from "@typesugar/transformer/cache";
 import { assertSupportedTypeScript, config as typesugarConfig } from "@typesugar/core";
+import remapping, { type SourceMapInput } from "@ampproject/remapping";
 
 export interface TypesugarPluginOptions {
   /** Path to tsconfig.json (default: auto-detected) */
@@ -88,6 +88,8 @@ function configFilesOf(configPath: string): string[] {
   ts.parseJsonSourceFileConfigFileContent(source, host, path.dirname(configPath));
   return [configPath, ...(source.extendedSourceFiles ?? [])];
 }
+
+type RollupPlugin = NonNullable<import("unplugin").UnpluginOptions["rollup"]> & { name: string };
 
 type FilterPattern = RegExp | string | Array<RegExp | string>;
 
@@ -472,7 +474,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       // Rollup parses only JavaScript. This runs after every other plugin's
       // transform, so a TypeScript plugin still gets the types to check.
       options(inputOptions) {
-        const removeTypes: NonNullable<UnpluginOptions["rollup"]> & { name: string } = {
+        const removeTypes: RollupPlugin = {
           name: "typesugar:remove-types",
           transform: {
             order: "post",
