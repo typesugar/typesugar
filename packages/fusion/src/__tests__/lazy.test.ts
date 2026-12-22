@@ -284,6 +284,10 @@ describe("LazyPipeline — aggregations", () => {
     expect(lazy([] as number[]).min()).toBe(null);
   });
 
+  it("max returns null for empty", () => {
+    expect(lazy([] as number[]).max()).toBe(null);
+  });
+
   it("max returns maximum", () => {
     expect(lazy([3, 1, 4, 1, 5]).max()).toBe(5);
   });
