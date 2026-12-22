@@ -36,9 +36,10 @@ match(result, { Ok: ({ value }) => `Got ${value}` });
 // error TS9226: Non-exhaustive match — missing variants: "Err" (discriminant: "kind")
 ```
 
-This is checked when the value, or its discriminant, is a union of literals. Over any other type
-(a `string`, a `number`, `any`, a nullable union) it isn't, and a value with no handler throws
-`Non-exhaustive match: no handler for '…'` at run time. Add a `_` handler there.
+The check covers every literal in the type of the value or of its discriminant, and `null` and
+`undefined` (handlers named `null` and `undefined`). It can't cover a type with no list of values: a
+`string`, a `number`, `any`, a type parameter, or a mix of objects and primitives. There, a value
+with no handler throws `Non-exhaustive match: no handler for '…'` at run time, so add a `_` handler.
 
 The inlined dispatch reads the discriminant once (`const _k = _m.kind`), calls a handler
 with no parameters without an argument, and type-checks under `strict: true`

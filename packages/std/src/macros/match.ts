@@ -4525,7 +4525,7 @@ function handlerKeyText(name: ts.PropertyName): string | undefined {
  * (deep review #6 — the old code guessed from the key text alone).
  */
 function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type): ts.Expression[] {
-  const parts = tagType.isUnion() ? tagType.types : [tagType];
+  const parts = unionMembers(tagType).flatMap((t) => (t.isIntersection() ? t.types : [t]));
   let wantString = false;
   let wantNumber = false;
   let wantBool = false;
@@ -4559,35 +4559,66 @@ function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type)
     );
   }
   if (wantBool) out.push(key === "true" ? f.createTrue() : f.createFalse());
+  // An optional tag (`kind?: "a"`) has the member undefined.
+  if (parts.some((t) => nullishKeyOfType(t) === key)) {
+    out.push(key === "null" ? f.createNull() : f.createVoidZero());
+  }
   return out;
 }
 
-/**
- * The members of `tagType`, a union of literal types (string, number or
- * boolean literals), that no handler key names, printed as TS9226 prints them.
- * Undefined when a member is not a literal (`string`, `number`, an object):
- * the handlers can't be shown to cover a wide tag, nor to miss part of it.
- * Members are compared as types, by the value each stands for.
- */
-function tagMembersWithoutHandler(
-  entries: ReadonlyArray<{ keys: string[] }>,
-  tagType: ts.Type
-): string[] | undefined {
-  const members = tagType.isUnion() ? tagType.types : [tagType];
-  const keys = new Set(entries.flatMap((e) => e.keys));
-  const missing = new Set<string>();
-  for (const t of members) {
-    let key: string | undefined;
-    if (t.isStringLiteral()) key = t.value;
-    else if (t.isNumberLiteral()) key = String(t.value);
-    else if (t.flags & ts.TypeFlags.BooleanLiteral) {
-      key = (t as { intrinsicName?: string }).intrinsicName;
-    }
-    if (key === undefined) return undefined;
-    if (!keys.has(key)) missing.add(getLiteralValueFromType(t) ?? key);
-  }
-  return [...missing];
+/** The text of a string literal, or of a constant whose type is one. */
+function stringLiteralValue(ctx: MacroContext, expr: ts.Expression): string | undefined {
+  if (ts.isStringLiteralLike(expr)) return expr.text;
+  if (isSyntheticNode(expr)) return undefined;
+  const type = ctx.getTypeOf(expr);
+  return type.isStringLiteral() ? type.value : undefined;
 }
+
+/**
+ * The handler key a value of the literal type `t` is looked up by, as the
+ * runtime spells it (`String(value)`). A branded literal (`"a" & Brand`) is its
+ * literal. Undefined for a type with no single value (`string`, an object).
+ */
+function handlerKeyOfType(t: ts.Type): string | undefined {
+  if (t.isIntersection()) return firstDefined(t.types, handlerKeyOfType);
+  if (t.isStringLiteral()) return t.value;
+  if (t.isNumberLiteral()) return String(t.value);
+  return getLiteralValueFromType(t) ?? nullishKeyOfType(t);
+}
+
+function firstDefined<A, B>(items: readonly A[], f: (a: A) => B | undefined): B | undefined {
+  for (const item of items) {
+    const found = f(item);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+const unionMembers = (t: ts.Type): readonly ts.Type[] => (t.isUnion() ? t.types : [t]);
+
+/**
+ * The members of `types` that no handler key names, printed as TS9226 prints
+ * them. `wide` when a member has no single value (`string`, `number`): keys
+ * can't be shown to cover it, and it is not reported.
+ */
+function membersWithoutHandler(
+  keys: ReadonlySet<string>,
+  types: readonly ts.Type[]
+): { missing: string[]; wide: boolean } {
+  const missing = new Set<string>();
+  let wide = false;
+  // null and undefined last, as someone would write them.
+  const isNullish = (t: ts.Type) => nullishKeyOfType(t) !== undefined;
+  for (const t of [...types.filter((t) => !isNullish(t)), ...types.filter(isNullish)]) {
+    const key = handlerKeyOfType(t);
+    if (key === undefined) wide = true;
+    else if (!keys.has(key)) missing.add(printedLiteral(t) ?? key);
+  }
+  return { missing: [...missing], wide };
+}
+
+const printedLiteral = (t: ts.Type): string | undefined =>
+  t.isIntersection() ? firstDefined(t.types, printedLiteral) : getLiteralValueFromType(t);
 
 /**
  * Expand the object-handler form: match(value, { kind1: handler, kind2: handler, _: fallback })
@@ -4642,11 +4673,13 @@ function expandObjectHandlerMatch(
     if (name === "_") {
       wildcardHandler = handler;
     } else {
-      // Handle OR patterns: "a|b" splits into ["a", "b"]
-      const keys = name.includes("|") ? name.split("|").filter(Boolean) : [name];
+      // "a|b" is the key "a|b" and an OR of "a" and "b". The whole key is
+      // dropped below unless the tag has that literal.
+      const keys = name.includes("|") ? [name, ...name.split("|").filter(Boolean)] : [name];
       entries.push({ keys, handler, node: prop });
     }
   }
+  const handlerKeys = new Set(entries.flatMap((e) => e.keys));
 
   // Decide how to dispatch from the value's type (CLAUDE.md rule 3: never ask
   // the checker about a synthetic node; warn when degrading after a failure).
@@ -4666,17 +4699,22 @@ function expandObjectHandlerMatch(
     return deferToRuntimeMatch(ctx, callExpr);
   }
 
-  const members = valueType.isUnion() ? valueType.types : [valueType];
+  // null and undefined are matched by the handlers of those names. The code
+  // for a nullable value is the runtime's; its missing handlers are reported.
+  const nullish = unionMembers(valueType).filter((t) => nullishKeyOfType(t) !== undefined);
+  const members = unionMembers(valueType).filter((t) => !nullish.includes(t));
   const PRIMITIVE = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike;
-  const isPrimitive = members.every((t) => (t.flags & PRIMITIVE) !== 0);
-  const isObject = members.every(
-    (t) => (t.flags & ts.TypeFlags.Object) !== 0 || t.isIntersection()
-  );
+  const isPrimitive = members.length > 0 && members.every((t) => (t.flags & PRIMITIVE) !== 0);
+  const isObject =
+    members.length > 0 &&
+    members.every((t) => (t.flags & ts.TypeFlags.Object) !== 0 || t.isIntersection());
 
   const paramName = f.createUniqueName("_m");
   let tagExpr: ts.Expression;
+  let tagTypes: readonly ts.Type[];
   let tagType: ts.Type;
   let discriminant: string | undefined;
+  let hiddenDiscriminant: string | undefined;
   // Object dispatch reads the discriminant ONCE into a const (`const _k =
   // _m.kind`) and compares that: TS narrows `_m` through the aliased
   // discriminant, and the non-exhaustive throw can name `_k` — reading
@@ -4687,19 +4725,31 @@ function expandObjectHandlerMatch(
   if (isPrimitive) {
     tagExpr = paramName;
     tagType = valueType;
+    tagTypes = members;
   } else if (isObject) {
     let discProp: ts.Symbol | undefined;
     try {
-      for (const name of explicitDiscriminant
-        ? [explicitDiscriminant]
-        : OBJECT_HANDLER_DISCRIMINANTS) {
-        const sym = ctx.typeChecker.getPropertyOfType(valueType, name);
-        if (sym) {
-          discProp = sym;
-          discriminant = name;
-          break;
-        }
-      }
+      const objectType = ctx.typeChecker.getNonNullableType(valueType);
+      const candidates = (
+        explicitDiscriminant ? [explicitDiscriminant] : OBJECT_HANDLER_DISCRIMINANTS
+      ).flatMap((name) => {
+        const symbol = ctx.typeChecker.getPropertyOfType(objectType, name);
+        return symbol ? [{ name, symbol }] : [];
+      });
+      // The runtime tries each property's value in turn and takes the first
+      // with a handler. By type: the first with a member some handler names.
+      // A `_` handles any value, so there the runtime stops at the first
+      // property, and so does this.
+      const named = candidates.find(({ symbol }) =>
+        unionMembers(ctx.typeChecker.getTypeOfSymbol(symbol)).some((t) => {
+          const key = handlerKeyOfType(t);
+          return key !== undefined && handlerKeys.has(key);
+        })
+      );
+      const chosen = (wildcardHandler ? undefined : named) ?? candidates[0];
+      if (named && named !== chosen) hiddenDiscriminant = named.name;
+      discProp = chosen?.symbol;
+      discriminant = chosen?.name;
     } catch (e) {
       ctx.reportWarning(
         value,
@@ -4726,10 +4776,19 @@ function expandObjectHandlerMatch(
     );
     tagExpr = tagName;
     tagType = ctx.typeChecker.getTypeOfSymbol(discProp);
+    tagTypes = unionMembers(tagType);
   } else {
-    // Mixed primitive/object or nullable unions: the runtime switches between
-    // literal and discriminant dispatch per value — let it.
+    // Mixed primitive/object unions: the runtime switches between literal and
+    // discriminant dispatch per value — let it.
     return deferToRuntimeMatch(ctx, callExpr);
+  }
+  if (hiddenDiscriminant !== undefined) {
+    ctx.reportWarning(
+      callExpr,
+      `match(value, handlers) matches on '${discriminant}', and \`_\` takes every value it has ` +
+        `no handler for. The handlers name values of '${hiddenDiscriminant}': pass it as the third ` +
+        `argument, match(value, handlers, "${hiddenDiscriminant}").`
+    );
   }
 
   // An inline handler that declares no parameters (`circle: () => "c"`) is
@@ -4744,9 +4803,8 @@ function expandObjectHandlerMatch(
     );
   };
 
-  const missing =
-    wildcardHandler === undefined ? tagMembersWithoutHandler(entries, tagType) : undefined;
-  if (missing !== undefined && missing.length > 0) {
+  const { missing, wide } = membersWithoutHandler(handlerKeys, [...tagTypes, ...nullish]);
+  if (wildcardHandler === undefined && missing.length > 0) {
     // As the other two forms: a member no handler names is a compile error.
     reportMissingCases(
       ctx,
@@ -4761,12 +4819,17 @@ function expandObjectHandlerMatch(
       "a `_` handler"
     );
   }
+  // A nullable value: the runtime tells null from an object per value.
+  if (nullish.length > 0) return deferToRuntimeMatch(ctx, callExpr);
+  const tagKeys = new Set(tagTypes.map(handlerKeyOfType));
+  for (const e of entries) e.keys = e.keys.filter((k) => !k.includes("|") || tagKeys.has(k));
+
   // Handlers for every member of the tag's literal union: the last handler
   // needs no test, and nothing after it (MatchError, the non-exhaustive
   // throw) can run, as with the fluent form's covering arm. A value outside
   // the static type takes the last handler. Members compared as types.
   const covering =
-    missing?.length === 0
+    wildcardHandler === undefined && missing.length === 0 && !wide
       ? entries.reduce<(typeof entries)[number] | undefined>(
           (last, e) =>
             e.keys.some((k) => literalsForHandlerKey(f, k, tagType).length > 0) ? e : last,
@@ -4824,6 +4887,7 @@ function expandObjectHandlerMatch(
       )
     );
     if (conditions.length === 0) {
+      if (hiddenDiscriminant !== undefined) continue;
       ctx.reportWarning(
         node,
         `match(value, handlers): handler key '${keys.join("|")}' can never match a value of type ` +
@@ -4899,8 +4963,10 @@ function expandMatch(
   // Object-handler form: match(value, { variant: handler })
   if (ts.isObjectLiteralExpression(handlersOrArms)) {
     let explicitDiscriminant: string | undefined;
-    if (args.length >= 3 && ts.isStringLiteral(args[2])) {
-      explicitDiscriminant = args[2].text;
+    if (args.length >= 3) {
+      explicitDiscriminant = stringLiteralValue(ctx, args[2]);
+      // A name only known at run time: the runtime reads it.
+      if (explicitDiscriminant === undefined) return deferToRuntimeMatch(ctx, callExpr);
     }
     return expandObjectHandlerMatch(ctx, callExpr, value, handlersOrArms, explicitDiscriminant);
   }
