@@ -18,13 +18,7 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import {
-  cloneNodeDeep,
-  extractTypeArgumentsContent,
-  getTypeRewriteForType,
-  globalRegistry,
-  isSyntheticNode,
-} from "@typesugar/core";
+import { cloneNodeDeep, extractTypeArgumentsContent, isSyntheticNode } from "@typesugar/core";
 import {
   type DictMethod,
   type DictMethodMap,
@@ -34,6 +28,7 @@ import {
   methodDependsOnReceiverExceptAsync,
 } from "./specialize.js";
 import { findInstanceInScopeByName } from "./instance-resolver.js";
+import { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 
 /**
  * The context extraction needs: a full MacroContext, since resolving a
@@ -62,7 +57,13 @@ const reportedInliningFailures = new WeakMap<ts.SourceFile, Set<string>>();
  * method's body and its calls aren't inlined: at the node when it is in the
  * file being transformed, else at that file, naming the other one.
  */
-export function inliningFailureReporter(ctx: MacroContext): InliningCheckerFailure {
+export function inliningFailureReporter(
+  ctx: MacroContext,
+  what: { skipped: string; instead: string } = {
+    skipped: "inline an instance method",
+    instead: "calls go through the instance",
+  }
+): InliningCheckerFailure {
   return (node, error) => {
     let seen = reportedInliningFailures.get(ctx.sourceFile);
     if (!seen) reportedInliningFailures.set(ctx.sourceFile, (seen = new Set()));
@@ -73,8 +74,8 @@ export function inliningFailureReporter(ctx: MacroContext): InliningCheckerFailu
     const here = sf === ctx.sourceFile;
     ctx.reportWarning(
       here ? node : ctx.sourceFile,
-      `typesugar did not inline an instance method${here || !sf ? "" : ` (in ${sf.fileName})`}: ` +
-        `the type checker failed reading its body (${error}); calls go through the instance.`
+      `typesugar did not ${what.skipped}${here || !sf ? "" : ` (in ${sf.fileName})`}: ` +
+        `the type checker failed reading its body (${error}); ${what.instead}.`
     );
   };
 }
@@ -570,159 +571,6 @@ function isModuleScopeDeclaration(decl: ts.Declaration): boolean {
   return true;
 }
 
-/**
- * A method body lifted out of its declaration is only safe to inline if every
- * identifier it references resolves to a global/ambient declaration, a binding
- * inside the method itself, or (for same-module extraction) a module-scope
- * binding of the call site's own file. Everything else would dangle after
- * inlining:
- * - cross-module: the instance module's local helpers or imports
- *   (flatMapIterable's `iterableMap`, effect instances' `Effect.map`)
- * - any module: factory-local bindings (`const functor = eitherFunctor<E>()`
- *   inside a factory body) — those exist only inside the factory, never at
- *   the call site's module scope.
- * Unsafe methods are dropped so the call falls back to dictionary passing.
- *
- * Also unsafe: bodies that depend on their receiver/activation (`this`,
- * `super`, `arguments`, `new.target`, own `await`/`yield`; async/generator
- * methods) — `this.state` means something else at the call site (tc#2).
- *
- * On success returns the symbols the body's outside references resolve to
- * here, keyed by name, so each call site can verify the same names resolve to
- * the same symbols there (tc#18). Returns undefined when unsafe.
- */
-/**
- * Is `node` a call (or tagged template) of a macro: a callee named like a
- * registered expression or tagged-template macro that is not a declaration of
- * the user's own (it is imported, declared only in a `.d.ts`, or unresolved)?
- * A false positive only costs an inlining: the method is then called through
- * its dictionary, which is always correct.
- */
-function callsMacro(
-  host: RewriteCheckHost,
-  node: ts.Node,
-  onCheckerFailure?: InliningCheckerFailure
-): boolean {
-  const checker = host.typeChecker;
-  const callee = ts.isCallExpression(node)
-    ? node.expression
-    : ts.isTaggedTemplateExpression(node)
-      ? node.tag
-      : undefined;
-  if (!callee || !ts.isIdentifier(callee)) return false;
-  const name = callee.text;
-  if (
-    globalRegistry.getCandidates(name, "expression").length === 0 &&
-    globalRegistry.getCandidates(name, "tagged-template").length === 0
-  ) {
-    return false;
-  }
-  // A synthetic callee is outside the checker's contract (CLAUDE.md): by name.
-  if (isSyntheticNode(callee)) return true;
-  if (host.isMacro) return host.isMacro(callee);
-  let symbol: ts.Symbol | undefined;
-  try {
-    symbol = checker.getSymbolAtLocation(callee);
-  } catch (error) {
-    onCheckerFailure?.(callee, error);
-    return true; // can't tell: treat it as the macro
-  }
-  if (!symbol || symbol.flags & ts.SymbolFlags.Alias) return true;
-  const decls = symbol.getDeclarations() ?? [];
-  return decls.length === 0 || decls.every((d) => d.getSourceFile().isDeclarationFile);
-}
-
-/** What {@link rewrittenSyntax} asks about a body: the checker, and the program its types are from. */
-export interface RewriteCheckHost extends Pick<MacroContext, "typeChecker" | "program"> {
-  /**
-   * Is this callee, named like a macro, one of the macros the file it is in
-   * imports? Absent: an imported callee counts as one.
-   */
-  isMacro?: (callee: ts.Identifier) => boolean;
-}
-
-/**
- * Is the member `access` names one the transformer supplies, so that the
- * receiver has none at run time? By the receiver's type at the read (never by
- * the member's name alone): a member of an `@opaque`/`@adt` type, which is
- * erased; a member the type doesn't have (an extension method, a typeclass
- * method written as one); or one only a `declare global` block gives it (the
- * stub that makes an extension method type-check).
- */
-function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpression): boolean {
-  const checker = host.typeChecker;
-  const receiver = checker.getNonNullableType(checker.getTypeAtLocation(access.expression));
-  if (receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return false;
-  const { program } = host;
-  const parts = receiver.isUnion() ? receiver.types : [receiver];
-  if (program && parts.some((t) => getTypeRewriteForType(program, t))) return true;
-  const called = ts.isCallExpression(access.parent) && access.parent.expression === access;
-  if (!called) return false;
-  const member = checker.getPropertyOfType(checker.getApparentType(receiver), access.name.text);
-  if (!member) return !checker.getSymbolAtLocation(access.name);
-  const decls = member.getDeclarations() ?? [];
-  return decls.length > 0 && decls.every(isInDeclareGlobal);
-}
-
-/** Is `node` inside a `declare global` block? */
-function isInDeclareGlobal(node: ts.Node): boolean {
-  for (let n: ts.Node | undefined = node; n; n = n.parent) {
-    if (ts.isModuleDeclaration(n) && n.flags & ts.NodeFlags.GlobalAugmentation) return true;
-  }
-  return false;
-}
-
-/**
- * The part of a function or method body that the transformer rewrites where
- * the body is written, as text for a message, or undefined when there is
- * none: a labeled block (`requires: { n > 0; }`), a macro call, or a member
- * the receiver doesn't have at run time ({@link isSuppliedMember}).
- *
- * A body is inlined or specialized by copying its source, and the copy is
- * never visited. So the label checked nothing, the macro call threw, and
- * `k.twice()` was "not a function". Such a body is called instead, which is
- * always correct.
- */
-export function rewrittenSyntax(
-  host: RewriteCheckHost,
-  body: ts.Node,
-  onCheckerFailure?: InliningCheckerFailure
-): string | undefined {
-  let found: string | undefined;
-  const visit = (n: ts.Node): void => {
-    if (found || ts.isTypeNode(n)) return;
-    found = rewrittenNode(host, n, onCheckerFailure);
-    if (!found) ts.forEachChild(n, visit);
-  };
-  visit(body);
-  return found;
-}
-
-/** {@link rewrittenSyntax} for `node` itself, not what is inside it. */
-function rewrittenNode(
-  host: RewriteCheckHost,
-  node: ts.Node,
-  onCheckerFailure?: InliningCheckerFailure
-): string | undefined {
-  // Any label: a loop's own label belongs to a body that isn't copied anyway.
-  if (ts.isLabeledStatement(node)) return `the block '${node.label.text}:'`;
-  if (callsMacro(host, node, onCheckerFailure)) {
-    const callee =
-      (node as ts.CallExpression).expression ?? (node as ts.TaggedTemplateExpression).tag;
-    return `the macro '${(callee as ts.Identifier).text}'`;
-  }
-  // A synthetic node is outside the checker's contract (CLAUDE.md).
-  if (ts.isPropertyAccessExpression(node) && !isSyntheticNode(node) && node.parent) {
-    try {
-      if (isSuppliedMember(host, node)) return `'.${node.name.text}'`;
-    } catch (error) {
-      onCheckerFailure?.(node, error);
-      return `'.${node.name.text}'`; // can't tell: call it
-    }
-  }
-  return undefined;
-}
-
 /** What {@link methodInlineSymbols} found: see `DictMethod.freeSymbols` / `typeSymbols`. */
 export interface MethodInlineSymbols {
   freeSymbols: Map<string, ts.Symbol>;
@@ -799,6 +647,27 @@ function collectTypeSymbols(
   visit(typeNode);
 }
 
+/**
+ * A method body lifted out of its declaration is only safe to inline if every
+ * identifier it references resolves to a global/ambient declaration, a binding
+ * inside the method itself, or (for same-module extraction) a module-scope
+ * binding of the call site's own file. Everything else would dangle after
+ * inlining:
+ * - cross-module: the instance module's local helpers or imports
+ *   (flatMapIterable's `iterableMap`, effect instances' `Effect.map`)
+ * - any module: factory-local bindings (`const functor = eitherFunctor<E>()`
+ *   inside a factory body) — those exist only inside the factory, never at
+ *   the call site's module scope.
+ * Unsafe methods are dropped so the call falls back to dictionary passing.
+ *
+ * Also unsafe: bodies that depend on their receiver/activation (`this`,
+ * `super`, `arguments`, `new.target`, own `await`/`yield`; async/generator
+ * methods) — `this.state` means something else at the call site (tc#2).
+ *
+ * On success returns the symbols the body's outside references resolve to
+ * here, keyed by name, so each call site can verify the same names resolve to
+ * the same symbols there (tc#18). Returns undefined when unsafe.
+ */
 function isSafeToInlineMethod(
   host: RewriteCheckHost,
   methodNode: ts.Node,
@@ -809,6 +678,7 @@ function isSafeToInlineMethod(
   // An `async` method is kept: only the statement inliner takes it (into an
   // `async` caller), and inlineMethod declines it on its own check.
   if (methodDependsOnReceiverExceptAsync(methodNode)) return undefined;
+  if (rewrittenSyntax(host, methodNode, onCheckerFailure)) return undefined;
 
   let safe = true;
   const freeSymbols = new Map<string, ts.Symbol>();
@@ -850,10 +720,6 @@ function isSafeToInlineMethod(
       // Types are erased at run time, but an inlined body's annotations are
       // still type-checked at the call site (`check --strict`).
       collectTypeSymbols(checker, node, methodNode, typeSymbols, onCheckerFailure);
-      return;
-    }
-    if (rewrittenNode(host, node, onCheckerFailure)) {
-      safe = false;
       return;
     }
     if (ts.isPropertyAccessExpression(node)) {

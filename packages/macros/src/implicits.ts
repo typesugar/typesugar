@@ -64,6 +64,7 @@ import {
   buildImportedReference,
 } from "./instance-resolver.js";
 import { tryDeriveViaGeneric } from "./auto-derive.js";
+import { isImplicitDefault, valueParameters } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import {
   formatResolutionTrace,
@@ -71,6 +72,8 @@ import {
   type ResolutionAttempt,
   type ResolutionTrace,
 } from "@typesugar/core";
+
+export { isImplicitDefault, valueParameters };
 
 // ============================================================================
 // Types
@@ -120,31 +123,10 @@ export function implicitFillInTarget(node: ts.Node): ts.Symbol | undefined {
 // ============================================================================
 
 /**
- * Check if an initializer expression is a call to `implicit()`.
- */
-export function isImplicitDefault(init: ts.Expression | undefined): boolean {
-  if (!init || !ts.isCallExpression(init)) return false;
-  const expr = init.expression;
-  return ts.isIdentifier(expr) && expr.text === "implicit";
-}
-
-/**
  * Check if a function-like declaration has any `= implicit()` parameters.
  */
 export function hasImplicitParams(decl: ts.SignatureDeclaration): boolean {
   return decl.parameters.some((p) => isImplicitDefault(p.initializer));
-}
-
-/**
- * The parameters a call's arguments line up with: the declared parameters
- * without a leading `this` parameter, which is a type annotation and takes no
- * argument (`function f(this: T, x: A)` is called as `f(x)`).
- */
-export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.ParameterDeclaration[] {
-  const first = decl.parameters[0];
-  return first && ts.isIdentifier(first.name) && first.name.escapedText === "this"
-    ? decl.parameters.slice(1)
-    : decl.parameters;
 }
 
 /**

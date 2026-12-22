@@ -72,12 +72,9 @@ import {
   extractMethodsFromObjectLiteral,
   type DictMethod,
 } from "./specialize.js";
-// Static: instance-extraction imports only specialize and instance-resolver.
-import {
-  inliningFailureReporter,
-  methodInlineSymbols,
-  rewrittenSyntax,
-} from "./instance-extraction.js";
+// Static: neither imports this module, directly or through others.
+import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
+import { rewrittenSyntax } from "./rewritten-syntax.js";
 import { derivedCallOf } from "./instance-scanner.js";
 import {
   warnDerivedInPlace,

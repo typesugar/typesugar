@@ -48,7 +48,8 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import { evaluateCfgCondition, evaluateConditionOrReport } from "./cfg.js";
-import { inliningFailureReporter, rewrittenSyntax } from "./instance-extraction.js";
+import { inliningFailureReporter } from "./instance-extraction.js";
+import { rewrittenSyntax } from "./rewritten-syntax.js";
 import {
   forEachMethodFreeReference,
   inlineMethodAsStatements,
@@ -160,7 +161,11 @@ export const forwardMacro = defineExpressionMacro({
     const adviceMethod = (a: AdviceSpec): DictMethod | undefined => {
       if (!a.around) return undefined;
       if (!adviceMethods.has(a)) {
-        const raw = rewrittenSyntax(ctx, a.around, inliningFailureReporter(ctx));
+        const onFailure = inliningFailureReporter(ctx, {
+          skipped: "copy an advice's 'around' into each method",
+          instead: "each method calls it",
+        });
+        const raw = rewrittenSyntax(ctx, a.around, onFailure);
         adviceMethods.set(a, raw ? undefined : adviceAsMethod(ctx, a.around));
       }
       return adviceMethods.get(a);

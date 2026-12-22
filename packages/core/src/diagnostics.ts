@@ -1364,7 +1364,8 @@ Reasons:
 - The body calls another = implicit() function without passing its instance,
   relying on it being propagated; the specialized copy couldn't pass it on.
 - The body uses syntax typesugar rewrites: a labeled block (requires:), a macro
-  call, an extension method, or a method of an @opaque or @adt type. It is
+  call, an extension method, a method of an @opaque or @adt type, or an
+  operator that has an instance (p === q with Eq's operators imported). It is
   rewritten in the function itself, not in a copy of it.
 - An instance method's body uses a name that isn't in scope at the call site
   (a helper private to the instance's module, one it imports and the call

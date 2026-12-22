@@ -157,16 +157,16 @@ export {
   hasImplAnnotation,
   hasTypeclassTypeAnnotation,
   extractBrandFromImpl,
-  rewrittenSyntax,
   type InstanceExtractionContext,
 } from "./instance-extraction.js";
+export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
+export { activatedOperatorTypeclasses } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
+export { isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
   summonAllMacro,
-  isImplicitDefault,
   hasImplicitParams,
   getImplicitParamIndices,
-  valueParameters,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -429,7 +429,6 @@ export {
   createExtensionImportRule,
   generatedValueNames,
   isDerivedValueSymbol,
-  activatedOperatorTypeclasses,
 } from "./diagnostic-suppression-rules.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---

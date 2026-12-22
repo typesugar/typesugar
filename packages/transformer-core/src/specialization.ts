@@ -32,7 +32,6 @@ import {
   getOpMapForTypeclass,
   isImplicitDefault,
   implicitFillInTarget,
-  valueParameters,
   dictionaryOperatorDispatch,
   activatedOperatorTypeclasses,
   type DictMethod,
@@ -1760,21 +1759,25 @@ function instanceIdentity(ctx: MacroContextImpl, arg: ts.Expression, fallback: s
   return `name:${fallback}`;
 }
 
+/** {@link whyNotCopied} by function, per program: asked at every call of the function. */
+const notCopiedReasons = new WeakMap<ts.Program, WeakMap<ts.Node, string | undefined>>();
+
 /**
- * What `fn`'s body or a parameter's default has that a specialized copy of it
- * can't (see `rewrittenSyntax` in @typesugar/macros), if anything. An
- * `= implicit()` default is not one: the call has filled that parameter in.
+ * Why a specialized copy of `fn`, a function of this file, would not do what
+ * `fn` does (see `rewrittenSyntax` in @typesugar/macros), as the clause of a
+ * message, or undefined when it would. An `= implicit()` default is no
+ * reason: the call has filled that parameter in.
  */
-function rewrittenInCopy(
+function whyNotCopied(
   ctx: MacroContextImpl,
   fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
 ): string | undefined {
-  const onFailure = (at: ts.Node, error: unknown): void =>
-    warnCheckerFailure(ctx, at, "specializing the function this is in", error);
-  // The function is declared in this file, so its macros are the ones this
-  // file imports (another library's `pipe` or `match` is copied as it is).
+  let reasons = notCopiedReasons.get(ctx.program);
+  if (!reasons) notCopiedReasons.set(ctx.program, (reasons = new WeakMap()));
+  if (reasons.has(fn)) return reasons.get(fn);
+
   const cache = new Map<string, MacroDefinition | null>();
-  const isMacro = (callee: ts.Identifier): boolean =>
+  const isMacro = (callee: ts.Node, name: string): boolean =>
     (["expression", "tagged-template"] as const).some(
       (kind) =>
         resolveMacroFromSymbol(
@@ -1782,86 +1785,27 @@ function rewrittenInCopy(
           ctx.sourceFile,
           cache,
           callee,
-          callee.text,
+          name,
           kind,
           undefined,
           ctx.program
         ) !== undefined
     );
-  const host = { typeChecker: ctx.typeChecker, program: ctx.program, isMacro };
-  for (const { initializer } of fn.parameters) {
-    if (!initializer || isImplicitDefault(initializer)) continue;
-    const found = rewrittenSyntax(host, initializer, onFailure);
-    if (found) return found;
-  }
-  return fn.body && rewrittenSyntax(host, fn.body, onFailure);
-}
-
-/**
- * The name of a call in `fn`'s body that leaves an `= implicit()` parameter
- * unfilled (`sortWith(items)` inside a function that itself takes
- * `ord: Ord<T> = implicit()`), if any. The hoisted specialization is a copy of
- * the ORIGINAL body, which is never run through implicit resolution, and it
- * drops the dictionary parameter such calls would receive by propagation, so
- * specializing would leave them calling `implicit()` at runtime.
- */
-function findUnfilledImplicitCall(
-  ctx: MacroContextImpl,
-  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
-): string | undefined {
-  let found: string | undefined;
-  const visit = (n: ts.Node): void => {
-    if (found) return;
-    if (ts.isCallExpression(n) && !isSyntheticNode(n)) {
-      try {
-        const decl = ctx.typeChecker.getResolvedSignature(n)?.getDeclaration() as
-          | ts.SignatureDeclaration
-          | undefined;
-        const params = decl?.parameters ? valueParameters(decl) : undefined;
-        if (params) {
-          for (let i = filledArgumentCount(ctx, n); i < params.length; i++) {
-            if (isImplicitDefault(params[i].initializer)) {
-              found = ts.isIdentifier(n.expression)
-                ? n.expression.text
-                : ts.isPropertyAccessExpression(n.expression)
-                  ? n.expression.name.text
-                  : "a call";
-              return;
-            }
-          }
-        }
-      } catch (error) {
-        warnCheckerFailure(ctx, n, "auto-specialization (implicit-call check)", error);
-      }
-    }
-    ts.forEachChild(n, visit);
+  const host = {
+    typeChecker: ctx.typeChecker,
+    program: ctx.program,
+    isMacro,
+    fillsDictionaries: true,
   };
-  if (fn.body) visit(fn.body);
-  return found;
-}
-
-/**
- * How many leading parameters `call`'s arguments are sure to fill. A spread
- * argument (`f(...args)`) fills as many as its tuple type's required
- * elements, not one: TypeScript only accepts a spread into non-rest
- * parameters when it is a tuple. A spread of anything else (an array into a
- * rest parameter) ends the count, so later parameters count as unfilled — the
- * cautious answer, which keeps dictionary passing.
- */
-function filledArgumentCount(ctx: MacroContextImpl, call: ts.CallExpression): number {
-  let count = 0;
-  for (const arg of call.arguments) {
-    if (!ts.isSpreadElement(arg)) {
-      count++;
-      continue;
-    }
-    const type = ctx.typeChecker.getTypeAtLocation(arg.expression);
-    if (!ctx.typeChecker.isTupleType(type)) return count;
-    const tuple = (type as ts.TypeReference).target as ts.TupleType;
-    count += tuple.minLength;
-    if (tuple.hasRestElement || tuple.minLength < tuple.fixedLength) return count;
+  const onFailure = (at: ts.Node, error: unknown): void =>
+    warnCheckerFailure(ctx, at, "specializing the function this is in", error);
+  const defaults = fn.parameters.map((p) => p.initializer).filter((d) => !isImplicitDefault(d));
+  let reason: string | undefined;
+  for (const part of [...defaults, fn.body]) {
+    reason ??= part && rewrittenSyntax(host, part, onFailure);
   }
-  return count;
+  reasons.set(fn, reason);
+  return reason;
 }
 
 /**
@@ -2135,30 +2079,11 @@ export function tryAutoSpecialize(
     return undefined;
   }
 
-  const rewritten = rewrittenInCopy(ctx, fnBody);
-  if (rewritten) {
+  const notCopied = whyNotCopied(ctx, fnBody);
+  if (notCopied) {
     if (!suppressWarnings) {
-      skippedSpecialization(
-        ctx,
-        node,
-        fnName,
-        `it uses ${rewritten}, which typesugar rewrites only in the function itself; ` +
-          `falling back to dictionary passing.`
-      );
-    }
-    return undefined;
-  }
-
-  const unfilledImplicitCall = findUnfilledImplicitCall(ctx, fnBody);
-  if (unfilledImplicitCall) {
-    if (!suppressWarnings) {
-      skippedSpecialization(
-        ctx,
-        node,
-        fnName,
-        `its body calls ${unfilledImplicitCall}() without its = implicit() argument, which the ` +
-          `specialized copy could not pass on; falling back to dictionary passing.`
-      );
+      const instead = "falling back to dictionary passing.";
+      skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
     }
     return undefined;
   }
@@ -2695,15 +2620,12 @@ export function tryReturnTypeDrivenSpecialize(
     return undefined;
   }
 
-  const rewritten = rewrittenInCopy(ctx, fnBody);
-  if (rewritten) {
-    skippedSpecialization(
-      ctx,
-      node,
-      fnName,
-      `it uses ${rewritten}, which typesugar rewrites only in the function itself; ` +
-        `the call keeps returning a ${source.name}.`
-    );
+  const notCopied = whyNotCopied(ctx, fnBody);
+  if (notCopied) {
+    if (specializeMarker(realLocation(node) ?? node) === undefined) {
+      const instead = `the call keeps returning a ${source.name}.`;
+      skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
+    }
     return undefined;
   }
 
