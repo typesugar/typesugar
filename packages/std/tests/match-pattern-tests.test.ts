@@ -586,6 +586,72 @@ export const quoted = (h: H) => match(h).case({ "x-k": "a", "v-1": v }).then(v).
     expect([m.quoted({ "x-k": "a", "v-1": 7 }), m.quoted({ "x-k": "b" })]).toEqual([7, 0]);
   });
 
+  it("takes that arm next to extractor arms, and when other variants are narrowed out", () => {
+    const m = run(`${FIXTURE}
+type W = { tag: "left"; left: Either<string, number> } | { tag: "right"; right: 1; note: string | undefined };
+export const tree = (v: W) => match(v)
+  .case({ tag: "right", note, right }).then("r" + right + note)
+  .case(Left(Left(s))).then("ll" + s).case(Left(Right(n))).then("lr" + n);
+type D = { k: "a" | "b"; note: string | undefined } | { k: "a" | "c"; other: 1 };
+export const inSwitch = (v: D) => "other" in v ? "x"
+  : match(v).case({ k: "a", note }).then("a" + note).case({ k: "b", note }).then("b" + note);
+export const inChain = (v: D | null) => v && "other" in v ? "x"
+  : match(v).case({ k: "a", note }).then("a" + note).case({ k: "b", note }).then("b" + note).case(null).then("n");
+type L = { k: "a"; note: string | undefined } | { k: "b" } | { k: "c" } | { k: "a"; other: 1 };
+export const lastArm = (v: L) => "other" in v ? "x"
+  : match(v).case({ k: "a", note }).then("a" + note).case({ k: "b" }).or({ k: "c" }).then("bc");
+`);
+    expect(m.tree({ tag: "right", right: 1 })).toBe("r1undefined");
+    expect(m.tree({ tag: "left", left: { tag: "right", right: 2 } })).toBe("lr2");
+    for (const f of ["inSwitch", "inChain", "lastArm"]) {
+      expect([m[f]({ k: "a" }), m[f]({ k: "a", other: 1 })]).toEqual(["aundefined", "x"]);
+    }
+    expect([m.inSwitch({ k: "b", note: "y" }), m.inChain(null), m.lastArm({ k: "c" })]).toEqual([
+      "by",
+      "n",
+      "bc",
+    ]);
+  });
+
+  it("keeps .else() and _ for a missing element, and binds the rest beside a quoted key", () => {
+    const m = run(`import { match } from "@typesugar/std";
+type L = { kind: "a" | "b" };
+export const orElse = (xs: L[]) => match(xs[0]).case({ kind: "a" }).then("a").case({ kind: "b" }).then("b").else("e");
+export const wildcard = (xs: L[]) => match(xs[0]).case({ kind: "a" }).then("a").case({ kind: "b" }).then("b").case(_).then("e");
+export const rest = (o: { "x-k": "a"; y: 1 } | { "x-k": "b"; y: 1 }) =>
+  match(o).case({ "x-k": "a", ...more }).then(more).case({ "x-k": "b" }).then(null);
+`);
+    expect([m.orElse([]), m.wildcard([]), m.orElse([{ kind: "b" }])]).toEqual(["e", "e", "b"]);
+    expect([m.rest({ "x-k": "a", y: 1 }), m.rest({ "x-k": "b", y: 1 })]).toEqual([{ y: 1 }, null]);
+  });
+
+  it("reaches a null or undefined arm where the type doesn't show one", () => {
+    const code = `import { match } from "@typesugar/std";
+type P = { k: "a"; n: number } | { k: "b" };
+type T = { k: "a" | "c"; n: number } | { k: "b" };
+const f = (x: number) => x;
+export const plain = (v: P | null) => match(v).case({ k: "a", n }).then(n).case({ k: "b" }).then("b").case(null).then("z");
+export const chain = (v: T | null) => match(v).case({ k: "a", n }).if(n > 1).then("big").case({ k: "a" }).or({ k: "c" }).then("ac")
+  .case({ k: "b" }).then("b").case(null).then("z");
+export const tags = (v: T | null) => match(v).case({ k: "a", n }).then(n).case({ k: "c" }).then("c").case({ k: "b" }).then("b").case(null).then("z");
+export const one = (v: { n: number } | null) => match(v).case({ n: 1 }).then("one").case(null).then("z").else("e");
+export const elem = (vs: P[]) => match(vs[0]).case({ k: "a", n }).then(n).case({ k: "b" }).then("b").case(undefined).then("z");
+export const elemTags = (vs: T[]) => match(vs[0]).case({ k: "a", n }).then(f(n)).case({ k: "c" }).then("c").case({ k: "b" }).then("b").case(undefined).then("z");
+`;
+    for (const strict of [true, false]) {
+      const r = transformAndRun(code, { strict });
+      expect(r.errors).toEqual([]);
+      const m = r.exports as Record<string, Fn>;
+      const [a, b, c] = [{ k: "a", n: 1 }, { k: "b" }, { k: "c", n: 1 }];
+      expect([a, b, null].map((v) => m.plain(v))).toEqual([1, "b", "z"]);
+      expect([a, b, c, null].map((v) => m.chain(v))).toEqual(["ac", "b", "ac", "z"]);
+      expect([a, b, c, null].map((v) => m.tags(v))).toEqual([1, "b", "c", "z"]);
+      expect([{ n: 1 }, { n: 2 }, null].map((v) => m.one(v))).toEqual(["one", "e", "z"]);
+      expect([[a], [b], []].map((v) => m.elem(v))).toEqual([1, "b", "z"]);
+      expect([[a], [b], [c], []].map((v) => m.elemTags(v))).toEqual([1, "b", "c", "z"]);
+    }
+  });
+
   it("asks for a fallback where a value may be anything", () => {
     const r = transformAndRun(`${RULE}
 export const voidMember = (r: Rule | void) => match(r)

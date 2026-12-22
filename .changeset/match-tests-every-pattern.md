@@ -27,5 +27,7 @@ Other fixes:
 - A variant that is a function (`(() => void) & { kind: "a" }`) reaches its arm. It went to `.else()` or threw `MatchError`.
 - An arm that binds a field of type `T | undefined` matches when the field was never set. It threw, or the value took the
   last arm.
+- A `null` or `undefined` arm is reached when the type doesn't show the null: without `strictNullChecks`, or for `xs[0]`.
+  The value threw, or took the last arm before it.
 - A tag or field name that isn't an identifier (`"x-k"`) works in an object pattern.
 - `{ kind: null }` no longer counts as covering `null` itself.
