@@ -13,11 +13,12 @@
  *
  * Identifiers are never parameterised (no SQL driver supports that), so:
  *
- * - `Fragment.ident(name, dialect?)` / `quoteIdent` QUOTE an identifier for the
- *   dialect: `"name"` (Postgres, SQLite — ANSI) or `` `name` `` (MySQL), with the
- *   quote character doubled inside the name. Dotted names quote each part.
- *   Quoting is applied when the fragment is built, so pass the dialect you will
- *   render with when it is not Postgres/ANSI.
+ * - `Fragment.ident(name)` / `quoteIdent` QUOTE an identifier for the dialect:
+ *   `"name"` (Postgres, SQLite — ANSI) or `` `name` `` (MySQL), with the quote
+ *   character doubled inside the name. Dotted names quote each part. A fragment
+ *   keeps the bare name and is quoted when it is rendered, so it always gets
+ *   the renderer's dialect (see {@link DialectText}). Quoting for the wrong one is
+ *   an injection: MySQL reads `"…"` as a string with backslash escapes.
  * - APIs that take a column/table name as a plain string (`Fragment.inList`,
  *   `Fragment.set`, `inListTyped`, `setTyped`, the `select()` builder,
  *   `executeWithKeys` columns) do NOT quote (quoting would change Postgres
@@ -124,11 +125,32 @@ export function assertSafeIdentifier(name: string, what = "identifier"): string 
 /**
  * Anything with the segments/params shape (`Fragment`, `TypedFragment`).
  * `segments.length === params.length + 1`; a param that is itself fragment-like
- * is inlined (its SQL spliced in, its params renumbered) when rendered.
+ * is inlined (its SQL spliced in, its params renumbered) when rendered, and a
+ * {@link DialectText} is written out for the dialect. So `params` can hold more
+ * than the bound values; those are what `render()` returns.
  */
 export interface FragmentLike {
   readonly segments: readonly string[];
   readonly params: readonly unknown[];
+}
+
+const DIALECT_TEXT = Symbol.for("@typesugar/sql/dialect-text");
+
+/**
+ * SQL text that depends on the dialect, such as a quoted identifier. It sits in
+ * a fragment's `params`, as a nested fragment does, so everything that combines
+ * fragments carries it along; the renderer writes it out and never binds it.
+ * Recognised by a symbol, which no parsed request body can carry.
+ */
+export class DialectText {
+  readonly [DIALECT_TEXT] = true;
+  constructor(readonly render: (dialect: SqlDialect) => string) {}
+}
+
+function isDialectText(v: unknown): v is DialectText {
+  return (
+    typeof v === "object" && v !== null && (v as Record<symbol, unknown>)[DIALECT_TEXT] === true
+  );
 }
 
 /** Brand set on Fragment / TypedFragment prototypes so the renderer can recognise them. */
@@ -172,6 +194,8 @@ function renderInto(frag: FragmentLike, d: SqlDialect, out: string[], params: un
       const p = ps[i];
       if (isFragmentLike(p)) {
         renderInto(p, d, out, params);
+      } else if (isDialectText(p)) {
+        out.push(p.render(d));
       } else {
         params.push(p);
         out.push(d.placeholder(params.length));

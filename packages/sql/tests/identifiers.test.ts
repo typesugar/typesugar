@@ -55,11 +55,23 @@ const nameApis: [string, (name: Name) => ConnectionIO<unknown>][] = [
   ["from", (n) => program(select<{ id: number }>("id").from(n).toFragment())],
   [
     "join",
-    (n) => program(select<{ id: number }>("id").from("t").join(n, sql`TRUE`).toFragment()),
+    (n) =>
+      program(
+        select<{ id: number }>("id")
+          .from("t")
+          .join(n, sql`TRUE`)
+          .toFragment()
+      ),
   ],
   [
     "leftJoin",
-    (n) => program(select<{ id: number }>("id").from("t").leftJoin(n, sql`TRUE`).toFragment()),
+    (n) =>
+      program(
+        select<{ id: number }>("id")
+          .from("t")
+          .leftJoin(n, sql`TRUE`)
+          .toFragment()
+      ),
   ],
   ["orderBy", (n) => program(select<{ id: number }>("id").from("t").orderBy(n).toFragment())],
   ["executeWithKeys", (n) => ConnectionIO.executeWithKeys(update(), [n])],
@@ -89,8 +101,55 @@ describe("already-quoted names", () => {
 });
 
 describe("Fragment.ident", () => {
+  const evil = 'x\\" OR `1`=1 -- ';
+
   it.each(nameApis)("%s accepts one", async (_api, use) => {
     const [text] = await sent(use(Fragment.ident("Order Items")), "postgres");
     expect(text).toContain('"Order Items"');
+  });
+
+  it.each(nameApis)("%s quotes it for the dialect of the Transactor", async (_api, use) => {
+    const [text] = await sent(use(Fragment.ident(evil)), "mysql");
+    expect(text).toContain('`x\\" OR ``1``=1 -- `');
+    const [sqlite] = await sent(use(Fragment.ident(evil)), "sqlite");
+    expect(sqlite).toContain('"x\\"" OR `1`=1 -- "');
+  });
+
+  it("is quoted by whatever renders the fragment it ended up in", () => {
+    const id = Fragment.ident("s.t");
+    const idTyped = new TypedFragment<[], void>(id.segments, id.params);
+    const carriers: (Fragment | TypedFragment<unknown[], unknown>)[] = [
+      sql`SELECT ${1} ${id}`,
+      sql$`SELECT ${1} ${id}`,
+      Fragment.raw("SELECT").append(id),
+      id.prepend(Fragment.raw("SELECT")),
+      id.parens(),
+      Fragment.and([sql`a = ${1}`, id]),
+      Fragment.or([id, id]),
+      Fragment.whereAnd([id]),
+      Fragment.commas([id, id]),
+      new Fragment(["", ""], [id as never]),
+      andTyped(idTyped, idTyped),
+      orTyped(idTyped, idTyped),
+      whereAndTyped(idTyped),
+      commasTyped(idTyped, idTyped),
+      idTyped.append(idTyped),
+    ];
+    for (const f of carriers) {
+      expect(f.render("mysql").text).toContain("`s`.`t`");
+      expect(f.render().text).toContain('"s"."t"');
+      expect(f.render().params).not.toContainEqual(expect.any(Object));
+    }
+  });
+
+  it("is never a bound parameter", () => {
+    expect(sql`SELECT * FROM ${Fragment.ident("t")} WHERE id = ${5}`.render("mysql")).toEqual({
+      text: "SELECT * FROM `t` WHERE id = ?",
+      params: [5],
+    });
+  });
+
+  it("rejects an empty name when it is made", () => {
+    expect(() => Fragment.ident("")).toThrow(/non-empty/);
   });
 });

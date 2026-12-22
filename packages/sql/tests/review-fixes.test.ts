@@ -575,7 +575,7 @@ describe("SQL-11: identifiers are validated or quoted", () => {
   it("Fragment.ident / quoteIdent quote per dialect", () => {
     expect(Fragment.ident('we"ird').text).toBe('"we""ird"');
     expect(quoteIdent("s.t")).toBe('"s"."t"');
-    expect(Fragment.ident("we`ird", "mysql").text).toBe("`we``ird`");
+    expect(Fragment.ident("we`ird").render("mysql").text).toBe("`we``ird`");
   });
 
   it("RETURNING detection is case-insensitive", async () => {

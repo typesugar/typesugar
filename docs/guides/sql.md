@@ -400,17 +400,24 @@ typedQuery.toSql("sqlite"); // "?" placeholders
 Transactor.fromPool(pool, { dialect: "mysql" }); // everything this transactor runs uses `?`
 ```
 
-Identifiers can't be parameterised. APIs that take a column/table name as a string
-(`Fragment.set`, `Fragment.inList`, `inListTyped`, `setTyped`, `select()`,
-`executeWithKeys` columns) accept only plain identifiers (letters, digits, `_`, `$`,
-optionally dotted like `public.users`) and pass them through unchanged — they are not
-quoted, so Postgres case-folding of your existing names is unchanged. Anything else throws.
-To use an unusual name, quote it explicitly:
+Identifiers can't be parameterised. APIs that take a column or table name (`Fragment.set`,
+`Fragment.inList`, `inListTyped`, `select()`, `executeWithKeys` and `withGeneratedKeys`
+columns) accept a plain identifier as a string: letters, digits, `_` and `$`, optionally
+dotted like `public.users`. It goes into the SQL unquoted, so Postgres folds its case as
+usual. Any other string throws, including one that already has quotes around it.
+
+For any other name, pass `Fragment.ident(name)`. It is quoted when the query is rendered, for
+the dialect it is rendered for:
 
 ```typescript
-Fragment.ident('order"s'); // "order""s"   (Postgres / SQLite)
-Fragment.ident("orders", "mysql"); // `orders`
-quoteIdent("public.users"); // "public"."users"
+const orders = Fragment.ident("order items");
+const query = select("*").from(orders);
+
+query.build().sql; // SELECT * FROM "order items"
+query.build("mysql").sql; // SELECT * FROM `order items`
+
+Fragment.ident('order"s').text; // "order""s"
+quoteIdent("public.users"); // "public"."users" (a string, not a fragment)
 ```
 
 ## SQL Typeclasses — Doobie-Style Type Mapping

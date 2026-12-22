@@ -29,6 +29,7 @@
 
 import {
   type DialectLike,
+  DialectText,
   type FragmentLike,
   FRAGMENT_BRAND,
   assertSafeIdentifier,
@@ -63,7 +64,9 @@ export class Fragment {
   /**
    * @param segments - Raw SQL text segments (one more than params)
    * @param params  - Bound parameter values, interleaved between segments. A
-   *                  Fragment/TypedFragment param is inlined when rendered.
+   *                  Fragment/TypedFragment param is inlined when rendered. Read
+   *                  the bound values from `values`: a fragment made with
+   *                  `Fragment.ident` keeps its name here.
    */
   constructor(
     readonly segments: readonly string[],
@@ -180,11 +183,13 @@ export class Fragment {
   }
 
   /**
-   * A quoted identifier (column/table name) for the given dialect — see
-   * dialect.ts for the quoting decision. `Fragment.ident("user")` → `"user"`.
+   * A quoted identifier (column/table name), quoted for the dialect that renders
+   * it: `Fragment.ident("user")` is `"user"`, or `` `user` `` for MySQL.
    */
-  static ident(name: string, dialect?: DialectLike): Fragment {
-    return new Fragment([quoteIdent(name, dialect)], []);
+  static ident(name: string): Fragment {
+    quoteIdent(name); // reject an empty name here, not when it is rendered
+    const quoted = new DialectText((dialect) => quoteIdent(name, dialect));
+    return new Fragment(["", ""], [quoted as never]);
   }
 
   /** A single parameter placeholder */
