@@ -33,11 +33,12 @@ function makeValidator(schema: { fields?: Array<{ name: string; type: string }> 
 
 const isUser = makeValidator(userSchema);
 
+// `as const`: the loop below hands each record to a function, which won't change it
 const testData = comptime(() => [
   { id: 1, name: "Alice", email: "alice@co.com", active: true },
   { id: 2, name: "Bob", email: "bob@co.com", active: false },
   { id: 3, name: "Bad", extra: true },  // invalid — missing fields
-]);
+] as const);
 staticAssert(testData.length === 3);
 
 // Validate each record against the generated type guard

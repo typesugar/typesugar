@@ -5,7 +5,7 @@
 
 **Some `staticAssert` conditions that used to compile now fail with TS9219, and some `comptime(expr)` calls with TS9209.** These are expressions whose value typesugar can't work out. It used to skip the parts it didn't understand and carry on, so an assertion could pass on a false condition.
 
-A `const` object or array now counts as known only while nothing in its file can change it. Reading members, looping over it, `map` and spreading it are fine. Passing it to a function, returning it, or putting it in a `Map` isn't, and the error names the line. If that line leaves the value alone, declare the constant `as const`.
+A `const` object or array now counts as known only while nothing in its file can change it. Reading members, looping over it, `map` and spreading it are fine. Passing it to a function, returning it, or putting it in a `Map` isn't, and the error names the line. If that line leaves the value alone, declare the constant `as const`, or write `comptime(() => [...] as const)` when `comptime` gives its value.
 
 These now give the value JavaScript gives:
 

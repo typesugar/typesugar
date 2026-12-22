@@ -56,6 +56,8 @@ const OBJECT_QUESTIONS = new Set(["getOwnPropertyNames", "hasOwn", "isFrozen", "
 /** The macros that evaluate their argument and leave no reference to it in the output. */
 const EVALUATING_MACROS = new Set(["comptime", "staticAssert"]);
 
+export const COMPTIME: ReadonlySet<string> = new Set(["comptime"]);
+
 /** Places where a constant may change. */
 type Leaks = ReadonlySet<ts.Node>;
 const NONE: Leaks = new Set();
@@ -94,11 +96,6 @@ function isCast(node: ts.Node): boolean {
 function withWrappers(node: ts.Node): ts.Node {
   while (isTypeOnlyWrapper(node.parent) && !isCast(node.parent)) node = node.parent;
   return node;
-}
-
-function isAsConst(node: ts.Node): boolean {
-  for (; isTypeOnlyWrapper(node); node = node.expression) if (isConstAssertion(node)) return true;
-  return false;
 }
 
 /** Whether `node` is written to: assigned, incremented, deleted, or a destructuring target. */
@@ -205,7 +202,7 @@ export class ConstReads {
     if (usesThisOrArguments(initializer))
       return "its members use 'this', so reading one may change it";
     // The author's word, even if a cast breaks it.
-    if (isAsConst(initializer)) return undefined;
+    if (this.isAsConst(initializer)) return undefined;
     const depth = depthOf(value);
     if (depth <= 1 && this.isReadonlyArray(this.typeOf(name))) return undefined;
 
@@ -220,6 +217,16 @@ export class ConstReads {
       return `line ${line + 1} may change it; 'as const' marks it as fixed`;
     }
     return undefined;
+  }
+
+  /** `x as const`, also inside `comptime(...)`: TypeScript doesn't allow it around a call. */
+  private isAsConst(node: ts.Expression): boolean {
+    for (; isTypeOnlyWrapper(node); node = node.expression) if (isConstAssertion(node)) return true;
+    if (!ts.isCallExpression(node) || node.arguments.length !== 1) return false;
+    if (!ts.isIdentifier(node.expression) || !this.isMacro(node.expression, COMPTIME)) return false;
+    const [value] = node.arguments;
+    if (!ts.isArrowFunction(value)) return this.isAsConst(value);
+    return !ts.isBlock(value.body) && this.isAsConst(value.body);
   }
 
   /** The leaks of what `name`, a declared name, holds. */

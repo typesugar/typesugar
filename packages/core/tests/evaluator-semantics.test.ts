@@ -677,6 +677,19 @@ it("a constant passed to a macro that evaluates it is still known", () => {
   expect(ctx.evaluate(returned(ctx, "h"))).toMatchObject({ kind: "error" });
 });
 
+it("as const inside comptime marks its value as fixed", () => {
+  const ctx = contextFor(
+    `import { comptime } from "typesugar"; const use = (x: unknown) => {};
+     const a = comptime(() => [{ n: 1 }] as const); for (const x of a) use(x);
+     const b = comptime([{ n: 1 }] as const); use(b);
+     const c = comptime(() => [{ n: 1 }]); for (const x of c) use(x);
+     function f() { return a.length; } function g() { return b.length; } function h() { return c.length; }`
+  );
+  expect(ctx.evaluate(returned(ctx, "f"))).toEqual({ kind: "number", value: 1 });
+  expect(ctx.evaluate(returned(ctx, "g"))).toMatchObject({ kind: "error" });
+  expect(ctx.evaluate(returned(ctx, "h"))).toMatchObject({ kind: "error" });
+});
+
 it("the expression being evaluated may use the constant in any way", () => {
   const ctx = contextFor(`const names = ["a"]; function f() { return names; }`);
   expect(ctx.evaluate(returned(ctx, "f"))).toMatchObject({ kind: "array" });

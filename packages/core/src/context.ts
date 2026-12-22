@@ -3,7 +3,7 @@
  */
 
 import * as ts from "typescript";
-import { ConstReads, isConst, isTypeOnlyWrapper } from "./const-reads.js";
+import { COMPTIME, ConstReads, isConst, isTypeOnlyWrapper } from "./const-reads.js";
 import { MacroContext, ComptimeValue, MacroDiagnostic } from "./types.js";
 import { HygieneContext, globalHygiene, FileBindingCache } from "./hygiene.js";
 import {
@@ -30,8 +30,6 @@ function skipTypeOnlyWrappers(node: ts.Node): ts.Node {
   while (isTypeOnlyWrapper(node)) node = node.expression;
   return node;
 }
-
-const COMPTIME: ReadonlySet<string> = new Set(["comptime"]);
 
 /** Deep enough for a helper function, and well inside the JavaScript stack. */
 const MAX_CALL_DEPTH = 200;
