@@ -467,20 +467,27 @@ function canBeReadAs(
 // ---------------------------------------------------------------------------
 
 /**
- * What reading `value` of an `@opaque` type gives:
+ * What reading `value` of an `@opaque` type gives. `reads`:
  *
- * - `"identity"`: the value itself (`m.value` is `m`);
+ * - `"representation"`: the value itself (`m.value` is `m`), and the read is erased;
  * - `"member"`: a member that the representation has (`value: number` on
- *   `@opaque { value: number; currency: string }`);
- * - `"mismatch"`: neither: its declared type can't be the representation's
- *   (`value: number` on `@opaque string`);
+ *   `@opaque { value: number; currency: string }`), and the read stays.
+ *
+ * A read stays only when the representation is known to have the member: left
+ * where there is none, it gives `undefined`. `problem` is what to report at
+ * the declaration:
+ *
+ * - `"mismatch"`: its declared type is neither the representation's nor the
+ *   member's (`value: number` on `@opaque string`);
  * - `"unknown"`: the tag's type can't be read, and may have such a member.
  *
- * The last two are left as written and always reported. Undefined when the
- * type has no such property. Decided on the declaration, so `Box<{ value:
- * number }>` on `@opaque A` is read like any other Box.
+ * Undefined when the type has no such property. Decided on the declaration, so
+ * `Box<{ value: number }>` on `@opaque A` is read like any other Box.
  */
-export type ValueAccessor = "identity" | "member" | "mismatch" | "unknown";
+export interface ValueAccessor {
+  readonly reads: "representation" | "member";
+  readonly problem?: "mismatch" | "unknown";
+}
 
 export function valueAccessorOf(
   opaque: ts.InterfaceDeclaration,
@@ -494,7 +501,7 @@ export function valueAccessorOf(
   if (!property || property.flags & ts.SymbolFlags.Method) return undefined;
   const declared = checker.getTypeOfSymbol(property);
   const tag = parseTypeText(underlyingTypeText);
-  if (!tag) return "unknown";
+  if (!tag) return { reads: "representation", problem: "unknown" };
 
   const scope = ownScope(opaque, checker);
   const representation = meaningOf(checker, tag, scope);
@@ -507,20 +514,21 @@ export function valueAccessorOf(
   const isWrittenAsTag = written !== undefined && isSameNode(checker, tag, written, opaque);
   switch (has) {
     case false:
-      return isTag ? "identity" : "mismatch";
+      return { reads: "representation", problem: isTag ? undefined : "mismatch" };
     case "open":
-      return isTag ? "identity" : "member";
+      return { reads: isTag ? "representation" : "member" };
     case undefined:
-      return isWrittenAsTag ? "identity" : "unknown";
+      return { reads: "representation", problem: isWrittenAsTag ? undefined : "unknown" };
   }
   const members = membersOf(checker, representation, "value");
   const isMember =
     members.length === 0 || members.some((member) => canBeReadAs(checker, member, declared));
-  if (!isMember) return isTag ? "identity" : "mismatch";
+  if (!isMember)
+    return isTag ? { reads: "representation" } : { reads: "member", problem: "mismatch" };
   // Either could be meant. Its own `value`, unless the type is written as the
   // tag is and that isn't the member's type too (`Tree`, with a `value: Tree`).
   const isMembersType = members.some((m) => "type" in m && m.type === declared);
-  return isTag && isWrittenAsTag && !isMembersType ? "identity" : "member";
+  return { reads: isTag && isWrittenAsTag && !isMembersType ? "representation" : "member" };
 }
 
 function ownScope(opaque: OpaqueDeclaration, checker: ts.TypeChecker): RepresentationScope {

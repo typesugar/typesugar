@@ -151,6 +151,24 @@ export interface Inherited extends HasValue<number> {}
 export function Inherited(n?: number): Inherited { return n as unknown as Inherited; }
 `;
 
+const ODD = `import "typesugar";
+export interface User { id: string }
+export interface Response<T> { data: T }
+/** @opaque Response<User> */
+export interface Page { readonly value: Response<User> }
+export function Page(r: Response<User>): Page { return r as unknown as Page; }
+export type Rest = { y: number };
+/** @opaque Omit<{ x: number; y: number }, "x"> */
+export interface Bare { readonly value: Rest }
+export function Bare(r: { x: number; y: number }): Bare { return r as unknown as Bare; }
+/** @opaque string */
+export interface Wrong { readonly value: number }
+export function Wrong(s: string): Wrong { return s as unknown as Wrong; }
+/** @opaque { value: string } */
+export interface Other { readonly value: number }
+export function Other(o: { value: string }): Other { return o as unknown as Other; }
+`;
+
 const VALUES = path.join(__dirname, "fixtures", "opaque-values");
 
 beforeAll(() => {
@@ -166,6 +184,7 @@ beforeAll(() => {
     fs.symlinkSync(path.join(repoRoot, "node_modules", name), at(`node_modules/${name}`), "dir");
   }
   fs.writeFileSync(at("types.ts"), TYPES);
+  fs.writeFileSync(at("odd.ts"), ODD);
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -205,7 +224,7 @@ function build(body: string, options: ts.CompilerOptions = {}): Built {
     at("main.ts"),
     `import { Box, Lazy, Num, Five, Sum, Four, Rounded, Pct, Clamp, Or5, Email, Tags, Money, Inherited } from "./types.js";\n${body}\n`
   );
-  return buildFiles(["main.ts", "types.ts"], options);
+  return buildFiles(["main.ts", "types.ts", "odd.ts"], options);
 }
 
 /** Builds `names`, of which the first is the one to run. */
@@ -388,6 +407,17 @@ export const r = [m.value, m.currency, c.value, c.currency];`,
       "of a value with a `value` of its own",
       `const b = Box({ value: 1 });\nexport const r = [b.value, b.value.value];`,
       [{ value: 1 }, 1],
+    ],
+  ]);
+});
+
+describe("a `value` that is reported where it is declared", () => {
+  itGives([
+    [
+      "is the value itself where the representation has none",
+      `import { Page, Bare, Wrong, Other } from "./odd.js";
+export const r = [Page({ data: { id: "a" } }).value.data.id, Bare({ y: 2, x: 1 }).value.y, Wrong("s").value, Other({ value: "own" }).value];`,
+      ["a", 2, "s", "own"],
     ],
   ]);
 });

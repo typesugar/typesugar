@@ -25,7 +25,6 @@ import {
   getTypeRewriteDeclarations,
   representationHas,
   underlyingTypeOf,
-  valueAccessorOf,
 } from "@typesugar/core";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 
@@ -45,11 +44,9 @@ interface ErasedType {
  *
  * - `rewritten`: a companion function or the value itself was meant;
  * - `unmapped`: declared, and rewritten to nothing. The representation may
- *   have one of its own;
- * - `unreadable`: a `value` that is certainly not the representation's, or for
- *   which that can't be worked out (core's `valueAccessorOf`). Always reported.
+ *   have one of its own.
  */
-type Member = "rewritten" | "unmapped" | "unreadable";
+type Member = "rewritten" | "unmapped";
 
 /**
  * The diagnostics for `B`'s files that `inScope` accepts. `reported` are the
@@ -244,8 +241,6 @@ function erasedTypesOf(A: ts.Program): {
     const members = new Map<string, Member>();
     if (ts.isInterfaceDeclaration(declaration)) {
       if (symbol) for (const name of memberNames(symbol)) members.set(name, "unmapped");
-      const value = valueAccessorOf(declaration, entry.underlyingTypeText, checker);
-      if (value === "mismatch" || value === "unknown") members.set("value", "unreadable");
       for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
       for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
       add(declarations, { entry, declaration, kind: "@opaque", members });
@@ -385,7 +380,7 @@ function isMissing(
   receiver: ts.Type,
   file: ts.SourceFile
 ): boolean {
-  if (type.kind === "@adt" || member === "unreadable") return true;
+  if (type.kind === "@adt") return true;
   // Its accessor reads the value itself, whatever the value has.
   if (type.entry.accessors?.has(name)) return true;
   if (member === "rewritten" && file.fileName !== type.declaration.getSourceFile().fileName) {

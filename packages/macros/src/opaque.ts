@@ -266,7 +266,7 @@ export function collectInterfaceAccessors(
   underlyingTypeText: string,
   checker: ts.TypeChecker
 ): Map<string, AccessorRewrite> {
-  return valueAccessorOf(iface, underlyingTypeText, checker) === "identity"
+  return valueAccessorOf(iface, underlyingTypeText, checker)?.reads === "representation"
     ? new Map([["value", { kind: "identity" }]])
     : new Map();
 }
@@ -332,8 +332,8 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
 });
 
 /**
- * A `value` that isn't erased and may not be there: reads of it give
- * `undefined`. Reported where it is declared, in every host.
+ * A `value` whose declared type isn't what a read of it gives, or for which
+ * that can't be worked out. Reported where it is declared, in every host.
  */
 function reportUnreadableValue(
   ctx: MacroContext,
@@ -341,15 +341,17 @@ function reportUnreadableValue(
   underlying: string
 ): void {
   const value = valueAccessorOf(target, underlying, ctx.typeChecker);
-  if (value !== "mismatch" && value !== "unknown") return;
+  if (!value?.problem) return;
   const name = target.name.text;
   const at = target.members.find((m) => m.name && m.name.getText() === "value") ?? target.name;
   const [type] = underlying.split("\n");
+  const declare = "Declare 'value' with the type in the @opaque tag.";
+  const reads = `Reads of it give the ${value.reads === "member" ? "representation's own 'value'" : "representation"}. ${declare}`;
   ctx.reportError(
     at,
-    value === "mismatch"
-      ? `'value' of @opaque type '${name}' can't be its representation, '${type}': the types have no value in common. Reads of it are left as written and give undefined. Declare 'value' with the type in the @opaque tag.`
-      : `Can't tell whether 'value' of @opaque type '${name}' reads the representation, '${type}', or a member of it, so reads of it are left as written. Declare 'value' with the type written as in the @opaque tag.`
+    value.problem === "mismatch"
+      ? `'value' of @opaque type '${name}' can't be its representation, '${type}': the types have no value in common. ${reads}`
+      : `Can't tell whether 'value' of @opaque type '${name}' reads the representation, '${type}', or a member of it. ${reads}`
   );
 }
 

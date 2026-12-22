@@ -468,7 +468,9 @@ export const Stamp = new Date() as unknown as M;
 
     expect(erased("{ value: number; currency: string }", "value: number")).toBe(false);
     expect(erased("{ value: string; unit: string }", "readonly value: string")).toBe(false);
-    expect(erased("string", "readonly value: number")).toBe(false);
+    // Neither, or not readable: the representation has no `value` to leave the read for.
+    expect(erased("string", "readonly value: number")).toBe(true);
+    expect(erased("Omit<{ x: A; y: 1 }, 'x'>", "value: { y: 1 }")).toBe(true);
     expect(erased("{ value: string } | { value: number }", "value: string | number")).toBe(false);
     expect(erased("Record<string, number>", "value: number")).toBe(false);
     expect(erased("{ [k: string]: number }", "value: number")).toBe(false);
