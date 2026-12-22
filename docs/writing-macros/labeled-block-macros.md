@@ -142,8 +142,8 @@ The transformer puts the expression where the block was. The macro needs no code
 - On failure, report an error and return `undefined`. Throw only for bugs.
 - With both `expand` and `expandExpression`, `expand` handles the block as a statement on its
   own and `expandExpression` handles it as a value.
-- Other positions (a call argument, an operand, an array element) do not parse. Assign the
-  block to a `const` first.
+- Other positions (a call argument, an array element) do not parse, and an operand
+  (`sum: { a; } + 1`) is error TS9229. Assign the block to a `const` first.
 - The rewrite happens before parsing, so `tsc` with ts-patch can't do it: use `typesugar build`
   or a bundler plugin.
 - `expandExpression` is for labels on a block, not `statement: "switch"`.

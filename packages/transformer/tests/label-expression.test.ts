@@ -320,6 +320,37 @@ describe("where the value ends", () => {
   });
 
   it.each([
+    ["called", "const r = c ? (() => sum: { 1; 2; })() : 3;"],
+    ["with a continuation", "const r = c ? (() => sum: { 1; 2; } scaled: { 1 }) : 3;"],
+    ["after &&", "const r = c ? c && (() => sum: { 1; 2; }) : 3;"],
+    ["in a template", "const r = c ? `${(() => sum: { 1; 2; })()}` : 3;"],
+    ["as a key", "const r = c ? [3][(() => sum: { 1; 2; })()] : 3;"],
+    ["in a case", "switch (3) { case (() => sum: { 1; 2; })(): c; }"],
+  ])("an arrow in brackets in a ternary or case is rewritten: %s", (_name, body) => {
+    expect(ok(`declare const c: boolean;\n${body}`)).toMatch(/=> (\(?)1 \+ 2/);
+  });
+
+  it("the `;` after a nested block still ends the outer statement", () => {
+    const code = ok(
+      "const f = () => let: { x << [1]; } yield: () => let: { y << [x]; } yield: y;\n(later)(f);",
+      DO
+    );
+    expect(code).toMatch(/;\s*\(?later\)?\(f\);\s*$/);
+  });
+
+  it("a block in the pattern another block is assigned to is TS9229", () => {
+    const r = run("const { a = () => sum: { 1; } } = sum: { 2; };");
+    expect(r.diagnostics.map((d) => d.code)).toContain(9229);
+  });
+
+  it("two blocks far apart in one large file, and one longer than the first parse", () => {
+    const long = Array.from({ length: 800 }, (_, i) => `${i};`).join(" ");
+    const code = ok(`const a = sum: { ${long} } scaled: { 2 }\nconst b = sum: { 1; 2; }`);
+    expect(code).toMatch(/\+ 799\) \* 2;/);
+    expect(code).toMatch(/const b = 1 \+ 2;/);
+  });
+
+  it.each([
     ["two blocks", "const a = sum: { 1; }, b = sum: { a; 2; };", "const a = 1; const b = a + 2;"],
     [
       "two after a plain one",
@@ -375,12 +406,13 @@ describe("where the value ends", () => {
     }
   );
 
-  it.each(["+ 1", "* 2", ".x", "as number", "? 1 : 2", "(1)"])(
-    "an operand (`sum: { … } %s`) is not rewritten, so nothing is dropped silently",
+  it.each(["+ 1", "\n  + 1", "in o", "* 2", ".x", "as number", "? 1 : 2", "(1)"])(
+    "an operand (`sum: { … } %s`) is TS9229, so nothing is dropped silently",
     (rest) => {
       const text = `const r = sum: { 1; } ${rest};`;
       const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
       expect(r.source).toBe(text);
+      expect(r.diagnostics.map((d) => [d.code, d.start])).toEqual([[9229, 10]]);
     }
   );
 
@@ -417,6 +449,10 @@ describe("generators", () => {
   it.each([
     ["a const", "function* g() { const r = let: { x << [1]; } yield: { x + 1 }\n yield r; }"],
     ["a method", "class C { *g() { const r = let: { x << [1]; } yield: { x + 1 }\n yield r; } }"],
+    [
+      "a value with an expression continuation",
+      "function* g() { const r = let: { x << [1]; } yield: x + 1; yield r; }",
+    ],
     ["a return", "function* g() { return let: { x << [1]; } yield: { x } }"],
     [
       "a later declarator",
@@ -425,7 +461,7 @@ describe("generators", () => {
   ])("TS9223 for the value form in %s, once and at the label", (_name, body) => {
     const r = run(body, `import "@typesugar/std/syntax/do";`);
     const at = r.diagnostics.filter((d) => d.code === 9223).map((d) => d.start);
-    expect(at).toEqual([r.source.indexOf("yield: {")]);
+    expect(at).toEqual([r.source.indexOf("yield:")]);
     expect(r.errors).toHaveLength(1);
   });
 
@@ -439,6 +475,7 @@ describe("generators", () => {
     ["a comment", "// }; yield: { x }"],
     ["a string", 'const s = "; yield: { x }";'],
     ["a template", "const s = `; yield: { ${1} }`;"],
+    ["a type's member", "type T = { a: {}\n yield: number };"],
     ["a property", "const o = { a: 1, yield: { x: 1 } };"],
     ["a nested arrow's value", "const f = () => let: { x << [1]; } yield: { x };"],
     [

@@ -45,7 +45,7 @@
 
 import * as ts from "typescript";
 import MagicString from "magic-string";
-import { labelValueTag, type RawSourceMap } from "@typesugar/core";
+import { labelValueTag, TS9229, type RawSourceMap } from "@typesugar/core";
 import { createPositionMapper } from "./position-mapper.js";
 
 /**
@@ -109,11 +109,21 @@ export function preprocessLabelExpressions(
   const add = (rw: Rewrite) => {
     if (!rewrites.has(rw.labelStart)) rewrites.set(rw.labelStart, rw);
   };
+  const reportUnsupported = (comp: ParsedLabeledBlock, why: string) =>
+    diagnostics.push({
+      code: TS9229.code,
+      start: comp.start,
+      length: comp.label.length,
+      message: `'${comp.label}:' cannot be used as a value here: ${why}. Assign it to a \`const\` first.`,
+      severity: "error",
+    });
   let tagCounter = 0;
   const nextTag = () => labelValueTag(tagCounter++);
   // `yield:` can't be a label in a generator; the other continuations can,
   // except `return`, which is a reserved word everywhere.
-  const continuations = new Set([...syntax.values()].flatMap((labels) => [...labels]));
+  const continuations = new Set(
+    [...syntax.values()].flatMap((labels) => (labels.has("yield") ? [...labels] : []))
+  );
   const usesYield = continuations.delete("yield");
   continuations.delete("return");
   const yieldHint =
@@ -232,6 +242,21 @@ export function preprocessLabelExpressions(
 
   visit(sourceFile);
 
+  for (const [at, rw] of rewrites) {
+    if (rw.comp.isOperand) {
+      // Moving the block out would silently drop the rest of the expression.
+      rewrites.delete(at);
+      reportUnsupported(rw.comp, "it is an operand of a larger expression");
+    } else if (
+      rw.kind === "hoist" &&
+      [...rewrites.keys()].some((other) => other >= rw.start && other < rw.labelStart)
+    ) {
+      // `const { a = () => sum: {…} } = sum: {…}`: the text to move is itself rewritten.
+      rewrites.delete(at);
+      reportUnsupported(rw.comp, "the pattern it is assigned to contains another labeled block");
+    }
+  }
+
   const sites = [...rewrites.values()].map(({ comp }) => ({
     label: comp.label,
     start: comp.start,
@@ -346,16 +371,15 @@ export function preprocessLabelExpressions(
   }
 }
 
-/** `yield: {`, a cheap test before looking for one in a generator. */
-const YIELD_LABEL = /\byield\s*:\s*\{/;
+/** `yield:`, a cheap test before looking for one in a generator. */
+const YIELD_LABEL = /\byield\s*:/;
 
 /** A `;` or `,` that comes next, after any whitespace and comments. */
 const NEXT_SEPARATOR = /^(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*([;,])/;
 
 /**
- * The `yield:` labels on a block in the braced body that opens at `openBrace`:
- * a `yield` that starts a statement (after `}` or `;`),
- * followed by `: {`. Tokens, not text, so a comment or string does not count,
+ * The `yield:` labels in the braced body that opens at `openBrace`: a `yield`
+ * after a block's `}` and before `:`, or after `;` and before `: {`. Tokens, not text, so a comment or string does not count,
  * and a property `{ a, yield: {} }` is not a statement. Scans to the body's
  * matching `}`, which the broken parse can place too early.
  */
@@ -375,13 +399,14 @@ function findYieldLabelsIn(
   const complete = scanBracedBlock(scanner, (kind, start) => {
     recent.push({ kind, start });
     if (recent.length > 4) recent.shift();
-    const [before, label, colon, brace] = recent;
+    const [before, label, colon, next] = recent;
     if (
-      brace?.kind === ts.SyntaxKind.OpenBraceToken &&
+      next &&
       colon.kind === ts.SyntaxKind.ColonToken &&
       label.kind === ts.SyntaxKind.YieldKeyword &&
       (before.kind === ts.SyntaxKind.CloseBraceToken ||
-        before.kind === ts.SyntaxKind.SemicolonToken)
+        (before.kind === ts.SyntaxKind.SemicolonToken &&
+          next.kind === ts.SyntaxKind.OpenBraceToken))
     ) {
       hits.push({ start: label.start, length: "yield".length });
     }
@@ -389,12 +414,19 @@ function findYieldLabelsIn(
   return complete === -1 ? [] : hits;
 }
 
-/** The innermost function around `position`. */
+/** The innermost function, class or object type around `position`. */
 function functionAround(sourceFile: ts.SourceFile, position: number): ts.Node | undefined {
   let found: ts.Node | undefined;
   const visit = (node: ts.Node): void => {
     if (position < node.pos || position >= node.end) return;
-    if (ts.isFunctionLike(node)) found = node;
+    if (
+      ts.isFunctionLike(node) ||
+      ts.isClassLike(node) ||
+      ts.isTypeLiteralNode(node) ||
+      ts.isInterfaceDeclaration(node)
+    ) {
+      found = node;
+    }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
@@ -413,8 +445,10 @@ interface ParsedLabeledBlock {
   end: number;
   /** The main label's name. */
   label: string;
-  /** Whether the text up to `end` already ends a statement (a block, or `;`). */
+  /** Whether the text up to `end` already ends a statement (it is a block). */
   endsStatement: boolean;
+  /** An operator after it takes it as an operand (`sum: { … } + 1`): not supported. */
+  isOperand: boolean;
 }
 
 type Rewrite =
@@ -463,17 +497,22 @@ function labeledBlockValue(
   const endAtComma = !ts.isReturnStatement(value.parent);
   const start = value.getStart(sf);
 
+  // The colons that conditionals and `case`s around it own. The recovered parse
+  // of a real block gives one the label's colon too, but where a bracket is
+  // still open there (`c ? (() => sum: {…})() : 3`), with an error at the colon.
   let conditional = false;
-  const conditionalColons = new Set<number>();
+  const owned = new Set<number>();
+  const openBracket = hasParseErrorAt(sf, colon.start);
   for (let n: ts.Node = value; n.parent; n = n.parent) {
     const { parent } = n;
-    if (ts.isCaseClause(parent) && parent.expression === n && n.end === value.end) {
-      return undefined; // the colon ends `case <expr>`
-    }
-    if (ts.isConditionalExpression(parent)) {
+    if (ts.isCaseClause(parent) && parent.expression === n) {
+      const at = tokenAt(text, n.end).start;
+      if (at === colon.start && !openBracket) return undefined;
+      owned.add(at);
+    } else if (ts.isConditionalExpression(parent)) {
       const at = parent.colonToken.getStart(sf);
-      conditionalColons.add(at);
-      if (at === colon.start) conditional = true;
+      owned.add(at);
+      if (at === colon.start && !openBracket) conditional = true;
     }
   }
   const comp = parseLabeledBlockAt(text, start, fileName, syntax, endAtComma);
@@ -481,7 +520,7 @@ function labeledBlockValue(
     // `c ? () => sum : { … }` is a plain conditional unless the block is
     // followed by the `:` the conditional still needs.
     const next = tokenAt(text, comp.end);
-    if (next.kind !== ts.SyntaxKind.ColonToken || conditionalColons.has(next.start)) {
+    if (next.kind !== ts.SyntaxKind.ColonToken || owned.has(next.start)) {
       return undefined;
     }
   }
@@ -499,6 +538,30 @@ function mayDeclareLabeledBlock(node: ts.Node, syntax: LabelExpressionSyntax): b
   if (ts.isVariableDeclaration(node) && isLabelName(node.initializer, syntax)) return true;
   if (ts.isArrowFunction(node) && isLabelName(node.body, syntax)) return true;
   return ts.forEachChild(node, (child) => mayDeclareLabeledBlock(child, syntax)) ?? false;
+}
+
+/** Whether the parser reported an error at `position`. */
+function hasParseErrorAt(sf: ts.SourceFile, position: number): boolean {
+  // Internal to TypeScript, and there from the parse on.
+  const { parseDiagnostics } = sf as unknown as {
+    parseDiagnostics?: readonly { start?: number }[];
+  };
+  return parseDiagnostics?.some((d) => d.start === position) ?? false;
+}
+
+/**
+ * How much text after a block (or variable statement) to parse with it at
+ * first. The whole rest of the file would do, but then a file with many
+ * blocks costs the square of its length.
+ */
+const FIRST_WINDOW = 2_000;
+
+/**
+ * Whether a parse of the first `size` characters of `text` shows what ends at
+ * `end` as a parse of all of it would: the token after it is well inside.
+ */
+function fitsWindow(text: string, size: number, end: number): boolean {
+  return size >= text.length || tokenAt(text, end).start + 200 < size;
 }
 
 /** The first labeled block used as a value in `sf` that starts in (`from`, `to`). */
@@ -553,10 +616,16 @@ function labeledInitializers(
 }> {
   const blocks = new Map<number, ParsedLabeledBlock>();
   let text = source.slice(start);
+  let size = FIRST_WINDOW;
   while (true) {
-    const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
+    const window = text.slice(0, size);
+    const sf = ts.createSourceFile(fileName, window, ts.ScriptTarget.Latest, true);
     const statement = sf.statements[0];
     if (!statement || !ts.isVariableStatement(statement)) return [];
+    if (!fitsWindow(text, size, statement.end)) {
+      size *= 2;
+      continue;
+    }
     const comp = firstLabeledBlockValue(text, sf, -1, statement.end, fileName, syntax);
     if (comp) {
       blocks.set(comp.start, comp);
@@ -585,8 +654,7 @@ function labeledInitializers(
  * `let: { … }` is a real LabeledStatement and the continuation
  * (`yield: { … }` or `yield: <expr>`) is its sibling. Returns its span, or
  * undefined when the text there is not a block of `syntax` (e.g. a genuine
- * variable named `par`), or is an operand (`sum: { … } + 1`), which isn't
- * supported and would silently lose the rest of the expression.
+ * variable named `par`).
  *
  * Blocks used as values inside it break that parse in turn (`yield: () =>
  * let: { … } yield: y`), so each is masked and the text parsed again.
@@ -603,8 +671,14 @@ function parseLabeledBlockAt(
   endAtComma = false
 ): ParsedLabeledBlock | undefined {
   let rest = text.slice(labelStart);
+  let size = FIRST_WINDOW;
   while (true) {
-    const sf = ts.createSourceFile(fileName, rest, ts.ScriptTarget.Latest, /*setParentNodes*/ true);
+    const sf = ts.createSourceFile(
+      fileName,
+      rest.slice(0, size),
+      ts.ScriptTarget.Latest,
+      /*setParentNodes*/ true
+    );
     const [main, next] = sf.statements;
     if (
       !main ||
@@ -619,10 +693,17 @@ function parseLabeledBlockAt(
     const continuation =
       next && ts.isLabeledStatement(next) && continuations.has(next.label.text) ? next : undefined;
     const last = continuation ?? main;
+    if (!fitsWindow(rest, size, last.end)) {
+      size *= 2;
+      continue;
+    }
     let end = last.end;
-    if (endAtComma && ts.isExpressionStatement(last.statement)) {
+    if (ts.isExpressionStatement(last.statement)) {
+      // Without its `;`, which ends the statement the block is in.
       let value = last.statement.expression;
+      end = value.end;
       while (
+        endAtComma &&
         ts.isBinaryExpression(value) &&
         value.operatorToken.kind === ts.SyntaxKind.CommaToken
       ) {
@@ -636,20 +717,27 @@ function parseLabeledBlockAt(
       continue;
     }
     const isBlock = ts.isBlock(last.statement);
-    if (isBlock && continuesExpression(rest, end)) return undefined;
     return {
       start: labelStart,
       end: labelStart + end,
       label: main.label.text,
-      endsStatement: isBlock || rest[end - 1] === ";",
+      endsStatement: isBlock,
+      isOperand: isBlock && continuesExpression(rest, end),
     };
   }
 }
 
-/** Whether an operator on the same line takes the block that ends at `end` as its operand. */
+/**
+ * Whether what follows takes the block that ends at `end` as its operand. On
+ * the next line only `+` and `-` count: `(`, `[` and a template there are more
+ * likely a new statement in code without semicolons, and the other operators
+ * are syntax errors by themselves.
+ */
 function continuesExpression(text: string, end: number): boolean {
   const { kind, start } = tokenAt(text, end);
-  if (text.slice(end, start).includes("\n")) return false;
+  if (text.slice(end, start).includes("\n")) {
+    return kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.MinusToken;
+  }
   switch (kind) {
     case ts.SyntaxKind.ColonToken:
     case ts.SyntaxKind.AtToken:
@@ -662,6 +750,8 @@ function continuesExpression(text: string, end: number): boolean {
     case ts.SyntaxKind.TemplateHead:
     case ts.SyntaxKind.AsKeyword:
     case ts.SyntaxKind.SatisfiesKeyword:
+    case ts.SyntaxKind.InKeyword:
+    case ts.SyntaxKind.InstanceOfKeyword:
       return true;
     default:
       return kind >= ts.SyntaxKind.FirstBinaryOperator && kind <= ts.SyntaxKind.LastBinaryOperator;

@@ -298,8 +298,8 @@ The design:
 - **Valid TypeScript stays as it is:** `c ? () => sum : { a: 1 }` and `case () => sum: { … }`
   are not blocks. After a conditional's `?`, a block is one only if the `:` the conditional
   needs comes after it.
-- **Operands** (`sum: { … } + 1`) are not rewritten, so they are syntax errors: rewriting them
-  dropped the rest of the expression.
+- **Operands** (`sum: { … } + 1`) are an error (TS9229): rewriting them dropped the rest of the
+  expression.
 - **Fixed on the way:** `later(() => let: {…} yield: f(x), 1000)` lost `1000` (`yield: <expr>`
   now ends at a top-level comma in an arrow body, an initializer and `export default`); a block
   on a later declarator (`const a = f(), r = let: {…}`), or on two of them, was a syntax error, and so was a block in
