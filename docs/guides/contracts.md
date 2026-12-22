@@ -530,7 +530,8 @@ A `forall` is itself proven when its predicate follows, for any element, from:
 An `exists`, and a `forall` over a `range`, is proven only by the same condition over the same values.
 
 These facts last like any other fact about an element: until something runs that could change an object. That goes for
-the element type as well, because `const ns: number[] = positives; ns[0] = -5` is allowed.
+the element type as well, because `const ns: number[] = positives; ns[0] = -5` is allowed. A default of a parameter that
+calls a function, such as `(xs: Positive[], n = drain(xs))`, runs first too, so the element type then says nothing.
 
 The prover reads a predicate that is written in the call and only returns an expression. It keeps the check, and learns
 nothing, when the predicate is passed by name or calls a function of yours, `@pure` or not, and when the array has any type but
@@ -913,7 +914,8 @@ conjuncts of the forms below are used, anything else is ignored):
   `NaN`, for which even `x <= x` is false)
 
 Products (`x * y > 0` fails on underflow), `2 * x > x` (fails for `Infinity`),
-`%`, and disjunctions are not proven. (In a function's body, a condition `a || b` is proven when either side is.)
+`%`, and disjunctions are not proven. (In a function's body, a condition `a || b` is proven when either side is. When only `b` is, the check
+stays if reading `a` could throw: `xs[0].n > 0 || ok` does for an empty `xs`.)
 
 ## Proof Certificates
 

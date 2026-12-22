@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
+import * as ts from "typescript";
 import * as contracts from "@typesugar/contracts";
 import { contractsReportFor, type ContractConditionRecord } from "@typesugar/core";
 import { ContractProject } from "./helpers/contract-project.js";
@@ -19,6 +20,7 @@ interface Bag { list: number[] }
 const LIMIT = 100;
 let shared = 1;
 function touch(xs: number[]): void { xs[0] = -1; }
+function drain(xs: number[]): number { xs[0] = -1; return 0; }
 function drop(b: Box): number { b.n = -1; return 1; }
 @pure function isGood(x: number): boolean { return x > 0; }
 class Loud { get n(): number { return shared; } }
@@ -41,6 +43,9 @@ const REMOVED: Record<string, string> = {
   "a predicate about another variable": `(xs: number[], k: number): number { requires: { forall(xs, (x) => x < k); } for (const x of xs) { assert: { x < k; } } return 1; }`,
   "a predicate about a constant": `(xs: number[]): number { requires: { forall(xs, (x) => x <= LIMIT); } for (const x of xs) { assert: { x <= 100; } } return 1; }`,
   "a goal of which one side holds": `(xs: number[], n: number): number { requires: { forall(xs, (x) => x > 0 && x < 9); } for (const x of xs) { assert: { x < 0 || (x >= 0 && x <= 9); n > 5 || x > 0; } } return 1; }`,
+  "a goal whose left side reads an object that an if found": `(b: Box | undefined, ok: boolean): number { if (!b || !ok) return 0; assert: { b.n > 0 || ok; } return 1; }`,
+  "a goal whose left side reads an element, which can't throw": `(xs: number[], ok: boolean): number { if (!ok) return 0; assert: { xs[3] > 0 || ok; } return 1; }`,
+  "a result that is true, after an element": `(xs: number[]): boolean { ensures: { xs[3] > 0 || result; } return true; }`,
   "a predicate that returns from a block": `(xs: number[]): number { requires: { forall(xs, function (x) { return x > 0; }); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
   "a forall that an if tested": `(xs: number[]): number { if (!forall(xs, (x) => x > 0)) return 0; for (const x of xs) { assert: { x > 0; } } return 1; }`,
   "elements that may be missing": `(xs: (number | undefined)[]): number { requires: { forall(xs, (x) => x !== undefined && x > 0); } for (const x of xs) { assert: { x !== undefined && x > 0; } } return 1; }`,
@@ -139,6 +144,18 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
   ],
   "an array expression that changes it": [
     `(xs: number[]): number { requires: { forall(xs, (x) => x > 0); } for (const x of (touch(xs), xs)) { assert: { x > 0; } } return 1; }`,
+    () => [[1]],
+  ],
+  "a loop variable that the predicate uses": [
+    `(xs: number[]): number { m = 0; if (!forall(xs, (x) => x > m)) return 0; for (var m of xs) { assert: { m > m; } } return 1; }`,
+    () => [[1]],
+  ],
+  "an array of refined values that a default changes": [
+    `(xs: Positive[], n: number = drain(xs)): number { ensures: { result > 0; } return xs.length === 0 ? 1 : xs[0]; }`,
+    () => [[1]],
+  ],
+  "a forall that says more than the one that ran, in a part that can't be read": [
+    `(xs: number[]): number { requires: { forall(xs, (x) => x > 0); } assert: { forall(xs, (x) => x > 0 && x.toFixed(0) !== "1"); } return 1; }`,
     () => [[1]],
   ],
   "an array that is assigned": [
@@ -394,6 +411,58 @@ const fileOf = new Map<string, string>();
   }
 );
 
+/** Conditions that throw before anything proves them, and the values that make them. */
+const THROWS: Record<string, [fn: string, args: () => unknown[]]> = {
+  "an || whose left side reads a missing element": [
+    `(bs: Box[], ok: boolean): number { if (!ok) return 0; assert: { bs[0].n > 0 || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "a method of a missing string": [
+    `(ss: string[], ok: boolean): number { if (!ok) return 0; assert: { ss[0].trim() === "" || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "a string method that rejects its argument": [
+    `(s: string, n: number, ok: boolean): number { if (!ok) return 0; assert: { s.repeat(n) === "x" || ok; } return 1; }`,
+    () => ["a", -1, true],
+  ],
+  "a range with no end": [
+    `(n: number, ok: boolean): number { if (!ok) return 0; assert: { exists(range(0, n), (i) => i < 0) || ok; } return 1; }`,
+    () => [Infinity, true],
+  ],
+  "an element of a missing row": [
+    `(rows: number[][], ok: boolean): number { if (!ok) return 0; assert: { rows[0][1] > 3 || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "a property of what is only assumed to be there": [
+    `(b: Box | undefined, ok: boolean): number { if (!ok) return 0; assert: { b!.n > 0 || ok; } return 1; }`,
+    () => [undefined, true],
+  ],
+  "an || whose right side is a result that is true": [
+    `(bs: Box[]): boolean { ensures: { bs[0].n > 0 || result; } return true; }`,
+    () => [[]],
+  ],
+  "an && that is denied": [
+    `(bs: Box[], bad: boolean): number { if (bad) return 0; assert: { !(bs[0].n > 0 && bad); } return 1; }`,
+    () => [[], false],
+  ],
+  "a predicate that reads a hole": [
+    `(bs: Box[], n: number): number { requires: { n > 0; } assert: { forall(bs, (b) => b.n > 5 || n > 0); } return 1; }`,
+    () => [new Array(1), 1],
+  ],
+  "a forall over a missing row": [
+    `(rows: number[][]): number { assert: { forall(rows[0], (x, i) => i >= 0); } return 1; }`,
+    () => [[]],
+  ],
+  "a forall over a list of a missing element": [
+    `(items: Item[]): number { assert: { forall(items[0].tags, (x, i) => i >= 0); } return 1; }`,
+    () => [[]],
+  ],
+};
+for (const [i, [name, [text]]] of Object.entries(THROWS).entries()) {
+  fileOf.set(name, `throws${i}.ts`);
+  files[`throws${i}.ts`] = `${HEADER}export function f${text}\n`;
+}
+
 /** Which `forall` a name is, and that nothing else is one. */
 const NAMES: Record<string, [text: string, expected: "removed" | "kept"]> = {
   renamed: [`import { forall as all } from "@typesugar/contracts"; const T = 0;|all`, "removed"],
@@ -410,12 +479,17 @@ const NAMES: Record<string, [text: string, expected: "removed" | "kept"]> = {
     `/** @pure */ function forall(xs: number[], p: (x: number) => boolean): boolean { return true; }|forall`,
     "kept",
   ],
+  "a function of another package": [`import { forall } from "./other/index.js";|forall`, "kept"],
   "a constant of the same type": [
     `import { forall as real } from "@typesugar/contracts"; /** @pure */ const forall: typeof real = () => true;|forall`,
     "kept",
   ],
 };
 files["our-contracts.ts"] = `export { forall as every } from "@typesugar/contracts";\n`;
+files["other/package.json"] = `{ "name": "other", "type": "module" }`;
+files["other/index.js"] = `export const forall = () => true;\n`;
+files["other/index.d.ts"] =
+  `/** @pure */\nexport declare function forall(xs: number[], p: (x: number) => boolean): boolean;\n`;
 for (const [i, [name, [text]]] of Object.entries(NAMES).entries()) {
   const [before, all] = text.split("|");
   const file = `name${i}.ts`;
@@ -460,6 +534,13 @@ export function first(xs: number[], n: number): number { ensures: { result >= n;
 export function user(xs: number[]): number { const v = first(xs, 1); assert: { v >= 1; } assert: { forall(xs, (x) => x > 1); } return v; }
 `;
 
+files["untyped.ts"] = `${HEADER}
+declare const anything: any;
+export const some = exists(anything, (x) => x > 0);
+export function positive(xs: number[]): number[] { ensures: { forall(result, (r) => r > 0); } return xs.slice(); }
+export function rows(xs: number[][]): number[][] { ensures: { forall(result, (row) => forall(row, (r) => r > 0)); } return xs.slice(); }
+export const wrong = forall([1], (x) => x.trim() === "");
+`;
 files["what-forall-takes.ts"] = `import { exists, forall, range } from "@typesugar/contracts";
 export const accepted = [
   forall([1], (x) => x > 0), forall([1] as readonly number[], (x, i) => x > i), forall([1, "a"] as [number, string], (x) => x !== 0),
@@ -506,6 +587,16 @@ describe("a check that nothing proves stays", () => {
     if (!breaks) return;
     const { f } = project.load(file);
     expect(() => f(...breaks())).toThrow(contracts.ContractError);
+  });
+});
+
+describe("a condition that can throw is evaluated", () => {
+  it.each(Object.keys(THROWS))("%s", (name) => {
+    const file = fileOf.get(name)!;
+    expect(conditionsOf(file).at(-1)?.outcome).toBe("kept");
+    expect(() => project.load(file).f(...THROWS[name][1]())).toThrow(
+      /undefined|RangeError|Invalid|range/
+    );
   });
 });
 
@@ -568,6 +659,16 @@ describe("forall in other places", () => {
       .map((d) => file.getLineAndCharacterOfPosition(d.start!).line);
     const rejected = file.getLineAndCharacterOfPosition(file.text.indexOf("rejected")).line;
     expect([...new Set(lines)]).toEqual([1, 2, 3, 4, 5, 6].map((n) => rejected + n));
+  });
+
+  it("lets a predicate's parameter go without a type where the array has none", () => {
+    const file = project.program.getSourceFiles().find((f) => f.fileName.endsWith("/untyped.ts"))!;
+    const { program } = project;
+    const messages = program
+      .getSemanticDiagnostics(file)
+      .filter((d) => d.code !== 2304) // `result`, which `typesugar check` leaves out
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
+    expect(messages).toEqual(["Property 'trim' does not exist on type 'number'."]);
   });
 
   it("must have a pure predicate in a condition", () => {

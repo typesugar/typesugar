@@ -215,7 +215,8 @@ export class BodyFacts {
   ): ProofResult | undefined {
     return follows(
       terms.map((t) => t.expr).reduce(and),
-      this.relevant(terms, this.withElementsOf(terms, state))
+      this.relevant(terms, this.withElementsOf(terms, state)),
+      (expr) => this.terms.mayThrow(expr)
     );
   }
 
@@ -227,6 +228,9 @@ export class BodyFacts {
     { array, takesIndex, of }: ForEach,
     state: ReadonlyMap<string, Fact>
   ): ProofResult | undefined {
+    // `forall(rows[0], ...)` throws when there is no `rows[0]`, unless another did not.
+    const mayThrow = this.terms.mayBeAbsent(array.expr) || this.terms.mayThrow(array.expr);
+    if (mayThrow && !this.isAboutElementsOf(state, array)) return undefined;
     const element = this.terms.anyElement(array);
     if (!element) return undefined;
     const index = this.terms.anyIndex(array);
@@ -418,7 +422,9 @@ export class BodyFacts {
         this.add(facts, { fact, variables: new Set([symbol]), untilEffect: false });
       }
     }
-    for (const refined of extractElementRefinements(this.ctx, this.fn)) {
+    // A parameter's default runs after the arguments were given: `(xs: Positive[], n = drain(xs))`.
+    const isEntered = this.fn.parameters.every((p) => !this.effects.of(p).effect);
+    for (const refined of isEntered ? extractElementRefinements(this.ctx, this.fn) : []) {
       const fact = this.elementsOf(refined);
       if (fact) this.add(facts, fact);
     }
@@ -693,7 +699,8 @@ export class BodyFacts {
     if (!base || awaitModifier || !ts.isVariableDeclarationList(initializer)) return base;
     const [{ name }] = initializer.declarations;
     if (!ts.isIdentifier(name)) return base;
-    const during = [expression, statement].reduce<State>(
+    // The initializer too: `for (var m of xs)` may assign an `m` the `forall` uses.
+    const during = [initializer, expression, statement].reduce<State>(
       (state, part) => this.without(state, this.effects.of(part, { trustsArrays: true })),
       before
     );
@@ -776,17 +783,24 @@ const EFFECT: Changes = { variables: new Set(), effect: true, mayReturn: false }
 const and = (left: Expr, right: Expr): Expr => ({ kind: "binary", op: "&&", left, right });
 
 /**
- * Prove `goal` from `facts`. One side of an `||` is enough: whatever its other
- * side is, reading it was found harmless.
+ * Prove `goal` from `facts`. One side of an `||` is enough, but the right one
+ * only where reading the left, which comes first, can't throw.
  */
-function follows(goal: Expr, facts: TypeFact[]): ProofResult | undefined {
+function follows(
+  goal: Expr,
+  facts: TypeFact[],
+  mayThrow: (expr: Expr) => boolean
+): ProofResult | undefined {
   const proof = proveWithTrust(exprKey(goal), facts);
   if (proof.proven) return proof;
   if (goal.kind !== "binary") return undefined;
-  if (goal.op === "||") return follows(goal.left, facts) ?? follows(goal.right, facts);
+  if (goal.op === "||") {
+    const left = follows(goal.left, facts, mayThrow);
+    return left ?? (mayThrow(goal.left) ? undefined : follows(goal.right, facts, mayThrow));
+  }
   if (goal.op !== "&&") return undefined;
-  const left = follows(goal.left, facts);
-  const right = left && follows(goal.right, facts);
+  const left = follows(goal.left, facts, mayThrow);
+  const right = left && follows(goal.right, facts, mayThrow);
   return right && together([left, right]);
 }
 
