@@ -16,6 +16,9 @@
  *   typeAssert<Not<Equal<A, B>>>()   - A and B are DIFFERENT
  *   typeAssert<Not<Extends<A, B>>>() - A is NOT assignable to B
  *
+ * The TS9602 warnings mark calls where typesugar passes a package's instance, such
+ * as `ordNumber`, as an argument because it can't copy the instance's code in.
+ *
  * Run:   typesugar run examples/showcase.ts
  * Build: npx tspc && node dist/examples/showcase.js
  */
@@ -25,6 +28,7 @@ import "@typesugar/std/syntax/do";
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/monoid/ops";
 import "@typesugar/std/syntax/ord/ops";
+import { implicit } from "@typesugar/typeclass";
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";
 
 import {
@@ -622,7 +626,8 @@ interface Version {
 
 const v1_2: Version = { major: 1, minor: 2 };
 const v1_10: Version = { major: 1, minor: 10 };
-assert(v1_2 === { major: 1, minor: 2 }); // compares the fields, not the reference
+const alsoV1_2: Version = { major: 1, minor: 2 };
+assert(v1_2 === alsoV1_2); // compares the fields, not the reference
 assert(v1_2 !== v1_10);
 assert(v1_2 < v1_10); // field by field, in the order they are declared
 assert(Version.Show.show(v1_10) === "Version(major = 1, minor = 10)");
@@ -643,96 +648,29 @@ const bill: Money = lunch + coffee + coffee;
 assert(bill.cents === 2750);
 
 // ============================================================================
-// 14. = implicit() — Auto-Resolution of Typeclass Instances
+// 14. GENERIC FUNCTIONS — = implicit() passes the instance for you
 // ============================================================================
 
-// The `= implicit()` default parameter pattern enables automatic resolution of
-// typeclass instances. When a function has implicit parameters (Eq<A>, Ord<A>,
-// Numeric<A>, etc.), the transformer fills them in at call sites based on type
-// inference.
-//
-// NOTE: These examples show the DESIGN of = implicit(). The actual transformation
-// happens at compile time when the typesugar transformer is active.
-
-// --------------------------------------------------------------------------
-// 14.1 Manual Dictionary-Passing (Without = implicit())
-// --------------------------------------------------------------------------
-
-// Without = implicit(), you pass instances explicitly:
-function sortWithManual<A>(xs: A[], O: Ord<A>): A[] {
-  return [...xs].sort((a, b) => O.compare(a, b));
+// Functions for any type that has an Ord or a Monoid. A call that leaves the
+// instance out gets the one in scope for its type.
+function largest<A>(xs: A[], O: Ord<A> = implicit()): A {
+  return xs.reduce((a, b) => (O.greaterThan(b, a) ? b : a));
+}
+function total<A>(xs: A[], M: Monoid<A> = implicit()): A {
+  return xs.reduce((a, b) => M.combine(a, b), M.empty());
 }
 
-// Caller must provide the instance:
-const sortedManual = sortWithManual([3, 1, 4, 1, 5], ordNumber);
-assert(sortedManual[0] === 1);
-assert(sortedManual[4] === 5);
+// This file declares these instances, so each call becomes a copy of the
+// function with the instance's own code in it.
+assert(largest([v1_10, v1_2]) === v1_10);
+assert(total([lunch, coffee, coffee]).cents === 2750);
 
-// --------------------------------------------------------------------------
-// 14.2 With = implicit() (Design Pattern)
-// --------------------------------------------------------------------------
-
-// With = implicit(), the transformer resolves instances automatically:
-//
-// function sortWith<A>(xs: A[], O: Ord<A> = implicit()): A[] {
-//   return [...xs].sort((a, b) => O.compare(a, b));
-// }
-//
-// // At call site:
-// sortWith([3, 1, 4]); // Transformer infers Ord<number> → ordNumber
-//
-// Compiles to:
-// sortWith([3, 1, 4], ordNumber);
-
-// Once the instance is resolved, specialization is automatic (PEP-053) — no
-// extra call needed. The dictionary is eliminated and its methods inlined
-// directly at the call site:
-//
-// sortWith([3, 1, 4], ordNumber); // No runtime dictionary lookup
-//
-// This is the "progressive disclosure" model:
-// 1. Operators/methods just work (fully implicit)
-// 2. = implicit() for generic functions (auto-filled at call site)
-// 3. Passing a known instance auto-specializes — always, no annotation needed
-
-// --------------------------------------------------------------------------
-// 14.3 Generic Operations Using = implicit() Pattern
-// --------------------------------------------------------------------------
-
-// Generic min using Ord:
-function minWith<A>(a: A, b: A, O: Ord<A>): A {
-  return O.lessThan(a, b) ? a : b;
-}
-
-assert(minWith(10, 5, ordNumber) === 5);
-assert(minWith("apple", "banana", ordString) === "apple");
-
-// Generic max using Ord:
-function maxWith<A>(a: A, b: A, O: Ord<A>): A {
-  return O.greaterThan(a, b) ? a : b;
-}
-
-assert(maxWith(10, 5, ordNumber) === 10);
-assert(maxWith("apple", "banana", ordString) === "banana");
-
-// Generic clamp using Ord:
-function clampWithOrd<A>(value: A, lo: A, hi: A, O: Ord<A>): A {
-  if (O.lessThan(value, lo)) return lo;
-  if (O.greaterThan(value, hi)) return hi;
-  return value;
-}
-
-assert(clampWithOrd(50, 0, 100, ordNumber) === 50);
-assert(clampWithOrd(-10, 0, 100, ordNumber) === 0);
-assert(clampWithOrd(150, 0, 100, ordNumber) === 100);
-
-// Generic combine using Semigroup:
-function combineAll<A>(xs: A[], S: Semigroup<A>, zero: A): A {
-  return xs.reduce((acc, x) => S.combine(acc, x), zero);
-}
-
-assert(combineAll([1, 2, 3, 4], semigroupNumber, 0) === 10);
-assert(combineAll(["hello", " ", "world"], semigroupString, "") === "hello world");
+// An instance from a package comes without its source, so the call passes it as
+// an argument. typesugar warns about that (TS9602); the comments accept it.
+// @no-specialize
+assert(largest(["apple", "banana"]) === "banana"); // finds ordString
+// @no-specialize
+assert(largest([1, 3, 2], reverseOrd(ordNumber)) === 1); // or pass one yourself
 
 // ============================================================================
 // 15. DERIVING ON UNIONS — @derive on a discriminated union
@@ -748,7 +686,7 @@ type Payment =
 
 const paid: Payment = { kind: "card", amount: 12, last4: "4242" };
 const paidAgain: Payment = { kind: "card", amount: 12, last4: "4242" };
-const paidCash: Payment = { kind: "cash", amount: 12 };
+const paidCash = Cash(12);
 assert(paid === paidAgain);
 assert(paid !== paidCash);
 
