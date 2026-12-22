@@ -253,6 +253,15 @@ export function f<T extends { id: number }>(s: S) { return transformInto<S, Omit
     /type parameter/
   );
 
+  rejects(
+    "reports a mapped type over some keys of a type parameter",
+    `
+export function f<T extends { x: number }>(s: T) {
+  return transformInto<T, Pick<T, keyof T & ("x" | "z")>>(s);
+}`,
+    /type parameter/
+  );
+
   maps(
     "accepts a generic object with known fields, and a mapped type over a known one",
     `

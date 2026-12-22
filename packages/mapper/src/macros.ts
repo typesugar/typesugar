@@ -438,11 +438,7 @@ function isGenericMappedType(type: ts.Type): boolean {
   type.getProperties();
   const isGeneric = (keys: ts.Type): boolean =>
     (keys.flags & ts.TypeFlags.Instantiable) !== 0 ||
-    (keys.isUnion() && keys.types.some(isGeneric)) ||
-    // `keyof T & "id"` is at most "id".
-    (keys.isIntersection() &&
-      keys.types.some(isGeneric) &&
-      !keys.types.some((k) => k.isStringLiteral() || k.isNumberLiteral()));
+    (keys.isUnionOrIntersection() && keys.types.some(isGeneric));
   const keys = (type as { constraintType?: ts.Type }).constraintType;
   return keys !== undefined && isGeneric(keys);
 }
