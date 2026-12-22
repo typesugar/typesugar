@@ -25,7 +25,8 @@
  *   case-folding of existing unquoted names). They VALIDATE instead, via
  *   {@link assertSafeIdentifier}: a plain identifier (optionally dotted) passes
  *   through unchanged; anything else throws, a quoted name included. For an
- *   unusual name they take a `Fragment.ident()` in place of the string.
+ *   unusual name they take a `Fragment.ident()` in place of the string, except
+ *   `setTyped`, whose names come from its `Write`.
  *
  * @module
  */
@@ -180,10 +181,26 @@ export function assertFragment(v: unknown, what: string): asserts v is FragmentL
   }
 }
 
-/** What to put after `left` before more SQL: a newline if `left` ends in a `--` comment. */
+/** Whether `f` renders to text that ends in a line comment, which would swallow what follows. */
+export function endsInLineComment(f: FragmentLike): boolean {
+  const text = sqlTextOf(f);
+  return /--|#/.test(text) && scanSql(text).endsInLineComment;
+}
+
+/** `f`'s SQL text with nested fragments inlined and every other parameter as `?`. */
+function sqlTextOf(f: FragmentLike): string {
+  return f.segments
+    .map((s, i) => {
+      if (i === f.segments.length - 1) return s;
+      const p = f.params[i];
+      return s + (isFragmentLike(p) ? sqlTextOf(p) : "?");
+    })
+    .join("");
+}
+
+/** What to put after `left` before more SQL: a newline if `left` ends in a line comment. */
 export function separatorAfter(left: FragmentLike, separator: string): string {
-  if (!left.segments.some((s) => s.includes("--"))) return separator;
-  return scanSql(left.segments.join("?")).endsInLineComment ? "\n" : separator;
+  return endsInLineComment(left) ? "\n" : separator;
 }
 
 /**
@@ -199,13 +216,25 @@ export function renderFragment(
 ): { text: string; params: unknown[] } {
   assertFragment(frag, "The SQL to render");
   const d = resolveDialect(dialect);
-  const out: string[] = [];
-  const params: unknown[] = [];
-  renderInto(frag, d, out, params);
-  return { text: out.join(""), params };
+  const out: Rendering = { text: "", params: [], afterComment: false };
+  renderInto(frag, d, out);
+  return { text: out.text, params: out.params };
 }
 
-function renderInto(frag: FragmentLike, d: SqlDialect, out: string[], params: unknown[]): void {
+interface Rendering {
+  text: string;
+  params: unknown[];
+  /** The last fragment inlined ended in a line comment: a newline comes before more text. */
+  afterComment: boolean;
+}
+
+function emit(out: Rendering, text: string): void {
+  if (text === "") return;
+  out.text += out.afterComment ? "\n" + text : text;
+  out.afterComment = false;
+}
+
+function renderInto(frag: FragmentLike, d: SqlDialect, out: Rendering): void {
   const { segments, params: ps } = frag;
   if (segments.length !== ps.length + 1) {
     throw new Error(
@@ -214,17 +243,17 @@ function renderInto(frag: FragmentLike, d: SqlDialect, out: string[], params: un
     );
   }
   for (let i = 0; i < segments.length; i++) {
-    out.push(segments[i]);
+    emit(out, segments[i]);
     if (i < ps.length) {
       const p = ps[i];
       if (isFragmentLike(p)) {
-        renderInto(p, d, out, params);
-        if (segments[i + 1] !== "") out.push(separatorAfter(p, ""));
+        renderInto(p, d, out);
+        if (endsInLineComment(p)) out.afterComment = true;
       } else if (isDialectText(p)) {
-        out.push(p.render(d));
+        emit(out, p.render(d));
       } else {
-        params.push(p);
-        out.push(d.placeholder(params.length));
+        out.params.push(p);
+        emit(out, d.placeholder(out.params.length));
       }
     }
   }

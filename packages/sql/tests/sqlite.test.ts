@@ -135,6 +135,12 @@ describe("combining conditions, on SQLite", () => {
     }
   });
 
+  it("nor SQL appended to it, when it is the only one", async () => {
+    await xa().run(insertItems);
+    const where = Fragment.whereAnd([either]).append(sql`AND ${tenant}`);
+    expect(ids(await xa().run(select1(where)))).toEqual([1]);
+  });
+
   it("a condition that is switched off is skipped", async () => {
     await xa().run(insertItems);
     const off = Fragment.when(false, () => either);

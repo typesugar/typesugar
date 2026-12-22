@@ -364,9 +364,8 @@ function typed<P extends readonly unknown[], R>(f: Fragment): TypedFragment<P, R
 }
 
 /**
- * Join typed fragments with AND, like `Fragment.and`: empty fragments (what
- * `whenTyped(false, …)` gives) are skipped, and each condition is parenthesised
- * when there are several.
+ * Join typed fragments with AND, like `Fragment.and`: each condition is
+ * parenthesised, and empty fragments (what `whenTyped(false, …)` gives) are skipped.
  */
 export function andTyped<Fs extends readonly TypedFragment<readonly unknown[], Unit>[]>(
   ...fragments: Fs
@@ -456,15 +455,13 @@ export function valuesTyped<A>(meta: Write<A>, value: A): TypedFragment<unknown[
 }
 
 /**
- * Create multiple VALUES rows for batch INSERT.
+ * Create multiple VALUES rows for batch INSERT; at least one.
  */
 export function valuesManyTyped<A>(
   meta: Write<A>,
   values: readonly A[]
 ): TypedFragment<unknown[], Unit> {
-  if (values.length === 0) {
-    return emptyTyped as unknown as TypedFragment<unknown[], Unit>;
-  }
+  if (values.length === 0) throw new Error("valuesManyTyped needs at least one row");
 
   const rows = values.map((value) => {
     const params = meta.write(value);
@@ -485,7 +482,7 @@ export function valuesManyTyped<A>(
  *
  * Only fields that are present (not `undefined`) in `value` are written, and
  * only their own extractors run — so omitted Date/bigint fields don't crash and
- * omitted optional fields aren't overwritten with NULL. This needs the Write's
+ * omitted optional fields aren't overwritten with NULL. Throws if none is present. This needs the Write's
  * per-field metadata (`fields` + `extractors`), which `@derive(Write)`,
  * `deriveWrite`, and `Write.make(columns, extractors, fields)` provide.
  *
@@ -513,6 +510,8 @@ export function setTyped<A>(meta: Write<A>, value: Partial<A>): TypedFragment<un
     const param = extractors[i](value as A) as SqlParam;
     parts.push(new TypedFragment([`${col} = `, ""], [param]));
   }
+
+  if (parts.length === 0) throw new Error("setTyped needs at least one defined field");
 
   return intercalateTyped(new TypedFragment([", "], []), parts) as unknown as TypedFragment<
     unknown[],

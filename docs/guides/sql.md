@@ -331,14 +331,14 @@ types combine: ``andTyped(sql$`name = ${"Alice"}`, sql$`age > ${21}`)`` is a
 `TypedFragment<[string, number], void>`. In `whereAndTyped`, a `null`,
 `undefined` or `false` condition contributes no parameters.
 
-When there are several conditions, each gets its own parentheses, so a condition that
-contains an `OR` keeps its meaning. Empty fragments (what `whenTyped(false, …)` gives) are
+Each condition gets its own parentheses, so one that contains an `OR` keeps its meaning. Empty fragments (what `whenTyped(false, …)` gives) are
 skipped. With nothing left to join, `andTyped` and `whereAndTyped` give the empty fragment,
 and `orTyped` throws, because "any of no conditions" is false and dropping it would match
 every row. `Fragment.and`, `Fragment.whereAnd` and `Fragment.or` do the same.
 
 `Fragment.set({ name, email })` leaves out a field whose value is `undefined` and writes
-`NULL` for `null`. It throws when no field is left, and `Fragment.values([])` throws too.
+`NULL` for `null`. It throws when no field is left, as `setTyped` does, and `Fragment.values`
+and `valuesManyTyped` throw when they get no rows.
 
 ## The sql$ Macro — Compile-Time Type Inference
 
@@ -415,7 +415,8 @@ dotted like `public.users`. It goes into the SQL unquoted, so Postgres folds its
 usual. Any other string throws, including one that already has quotes around it.
 
 For any other name, pass `Fragment.ident(name)`. It is quoted when the query is rendered, for
-the dialect it is rendered for:
+the dialect it is rendered for. `Fragment.set` takes such names in `[name, value]` pairs.
+`setTyped` takes its names from the `Write`, so it can't use them:
 
 ```typescript
 const orders = Fragment.ident("order items");
@@ -423,6 +424,8 @@ const query = select("*").from(orders);
 
 query.build().sql; // SELECT * FROM "order items"
 query.build("mysql").sql; // SELECT * FROM `order items`
+
+Fragment.set([[Fragment.ident("order"), 1]]).text; // SET "order" = $1
 
 Fragment.ident('order"s').text; // "order""s"
 quoteIdent("public.users"); // "public"."users" (a string, not a fragment)
@@ -505,7 +508,7 @@ Meta.boolean; // BOOLEAN
 Meta.date; // TIMESTAMP, TIMESTAMPTZ
 Meta.dateOnly; // DATE; writes the calendar day of a UTC-midnight or local-midnight Date
 Meta.uuid; // UUID
-Meta.json; // JSON, JSONB (parsed by the driver, or JSON text)
+Meta.json; // JSON, JSONB, parsed by the driver or as text (a parsed string like "123" is read as JSON again)
 Meta.buffer; // BYTEA
 
 // Combinators

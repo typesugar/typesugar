@@ -49,7 +49,7 @@ dialect: `Transactor.fromConnection(conn, { dialect: "mysql" })` (renders `?`), 
 Identifiers (table and column names) can't be bound as parameters. APIs that take a name
 (`Fragment.set`, `inList`, `select(...)`, …) accept a plain identifier as a string and throw
 for any other string; for those, pass `Fragment.ident(name)`, which is quoted for the dialect
-the query is rendered with.
+the query is rendered with. `Fragment.set` takes it in a `[name, value]` pair.
 
 ## Documentation
 

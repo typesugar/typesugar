@@ -251,12 +251,6 @@ describe("valuesManyTyped", () => {
     expect(params).toEqual(["Alice", "a@b.com", "Bob", "b@b.com"]);
   });
 
-  it("returns empty fragment for empty array", () => {
-    const frag = valuesManyTyped(userWrite, []);
-    expect(frag.segments).toEqual([""]);
-    expect(frag.params).toEqual([]);
-  });
-
   it("single row behaves like valuesTyped", () => {
     const frag = valuesManyTyped(userWrite, [{ name: "Charlie", email: "c@c.com" }]);
     const { sql, params } = frag.toQuery().toSql();

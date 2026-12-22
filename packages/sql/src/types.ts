@@ -139,14 +139,15 @@ export class Fragment {
   // --------------------------------------------------------------------------
 
   /**
-   * Join conditions with AND. Empty fragments are skipped, and each condition is
-   * parenthesised when there are several, so an `a OR b` keeps its meaning.
+   * Join conditions with AND, each in parentheses, so an `a OR b` keeps its
+   * meaning. A single condition gets them too: more SQL may be appended to it.
+   * Empty fragments are skipped.
    */
   static and(fragments: readonly FragmentLike[]): Fragment {
     const conditions = nonEmptyFragments(fragments);
     return Fragment.intercalate(
       Fragment.raw(" AND "),
-      conditions.length > 1 ? conditions.map((c) => c.parens()) : conditions
+      conditions.map((c) => c.parens())
     );
   }
 
@@ -252,11 +253,24 @@ export class Fragment {
   /**
    * SET clause for updates: `SET col1 = $1, col2 = $2`. An `undefined` value is
    * skipped, as in `setTyped`; use `null` to write NULL. Throws if none is left.
+   * Pass `[name, value]` pairs for a name that needs quoting:
+   * `Fragment.set([[Fragment.ident("order"), 1]])`.
    */
-  static set(assignments: Record<string, SqlParam | undefined>): Fragment {
-    const frags = Object.entries(assignments).flatMap(([col, val]) => {
-      const name = assertSafeIdentifier(col, "column name");
-      return val === undefined ? [] : [new Fragment([`${name} = `, ""], [val])];
+  static set(
+    assignments:
+      | Record<string, SqlParam | undefined>
+      | readonly (readonly [Identifier, SqlParam | undefined])[]
+  ): Fragment {
+    const pairs: readonly (readonly [Identifier, SqlParam | undefined])[] = Array.isArray(
+      assignments
+    )
+      ? assignments
+      : Object.entries(assignments);
+    const frags = pairs.flatMap(([col, val]) => {
+      const name = identifierFragment(col, "column name");
+      return val === undefined
+        ? []
+        : [name.append(Fragment.raw("= ")).appendNoSpace(Fragment.param(val))];
     });
     if (frags.length === 0) throw new Error("Fragment.set needs at least one defined value");
     return Fragment.raw("SET ").appendNoSpace(Fragment.commas(frags));

@@ -2,7 +2,7 @@
  * @typesugar/sql — Query Builder DSL (runtime).
  *
  * Pure runtime helpers (no `typescript` import). Exported from the package's `.`
- * entry. The compile-time `sql$` macros live in `./macros` (PEP-050).
+ * entry. The compile-time `sql$` macros live in `./macros`.
  *
  * Column/table names passed as strings are validated with
  * `assertSafeIdentifier` (they are spliced into SQL text — identifiers can't be

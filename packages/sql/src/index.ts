@@ -207,7 +207,7 @@ export { Queryable as QueryableCompanion } from "./queryable.js";
 // ============================================================================
 
 import { Fragment, SqlParam } from "./types.js";
-import { isFragmentLike, separatorAfter, type FragmentLike } from "./dialect.js";
+import { endsInLineComment, isFragmentLike } from "./dialect.js";
 import { TypedFragment } from "./typed-fragment.js";
 import type { SqlRow as _SqlRow } from "./meta.js";
 
@@ -218,23 +218,25 @@ function buildSegments(
 ): { segments: string[]; params: SqlParam[] } {
   const resultSegments: string[] = [segments[0] ?? ""];
   const resultParams: SqlParam[] = [];
+  // The last fragment inlined ended in a line comment: a newline comes before anything else.
+  let afterComment = false;
+  const addText = (text: string): void => {
+    resultSegments[resultSegments.length - 1] += afterComment ? "\n" + text : text;
+    afterComment = false;
+  };
 
   for (let i = 1; i < segments.length; i++) {
     const interp = interpolations[i - 1];
 
     if (isFragmentLike(interp)) {
-      // Inline the fragment (Fragment or TypedFragment)
-      const f = interp as FragmentLike;
-      resultSegments[resultSegments.length - 1] += f.segments[0];
-      for (let j = 1; j < f.segments.length; j++) {
-        resultSegments.push(f.segments[j]);
-      }
-      resultParams.push(...(f.params as SqlParam[]));
-      // Append the next segment to the last one
-      resultSegments[resultSegments.length - 1] +=
-        segments[i] === "" ? "" : separatorAfter(f, "") + segments[i];
+      const { segments: own, params } = interp;
+      if (own[0] !== "" || own.length > 1) addText(own[0]);
+      resultSegments.push(...own.slice(1));
+      resultParams.push(...(params as SqlParam[]));
+      if (endsInLineComment(interp)) afterComment = true;
+      if (segments[i] !== "") addText(segments[i]);
     } else {
-      // It's a plain parameter
+      if (afterComment) addText("");
       resultParams.push(interp as SqlParam);
       resultSegments.push(segments[i]);
     }

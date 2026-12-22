@@ -851,7 +851,7 @@ describe("TypedFragment combinators", () => {
     const a = new TypedFragment<[number], void>(["id = ", ""], [1]);
     const result = whereAndTyped(a, null, undefined, false);
 
-    expect(result.query.text).toBe("WHERE id = $1");
+    expect(result.query.text).toBe("WHERE (id = $1)");
   });
 });
 

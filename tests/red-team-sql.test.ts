@@ -198,7 +198,7 @@ describe("SQL DSL Edge Cases", () => {
 
     it("should handle Fragment.and with single element", () => {
       const single = Fragment.and([sql`x = ${1}`]);
-      expect(single.text).toBe("x = $1");
+      expect(single.text).toBe("(x = $1)");
       expect(single.values).toEqual([1]);
     });
 
@@ -402,8 +402,8 @@ describe("SQL DSL Edge Cases", () => {
         expect(Get.json.get(obj)).toEqual(obj);
       });
 
-      it("Get.json should return null for invalid JSON string", () => {
-        expect(Get.json.get("{invalid}")).toBe(null);
+      it("Get.json should return a string that is not JSON text as it is", () => {
+        expect(Get.json.get("{invalid}")).toBe("{invalid}");
       });
 
       it("Put.json should serialize object to JSON string", () => {
