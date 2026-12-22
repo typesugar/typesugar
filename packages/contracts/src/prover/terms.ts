@@ -15,7 +15,7 @@ import {
   type ExpressionMacro,
   type MacroContext,
 } from "@typesugar/core";
-import { callsBuiltin, isLibSymbol } from "./builtin-calls.js";
+import { A_STRING, callsBuiltin, isLibSymbol, returnTypeOfBuiltin } from "./builtin-calls.js";
 import { membersOf } from "./current-types.js";
 import { exprKey, type BinaryOp, type Expr } from "./expr.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
@@ -53,6 +53,12 @@ export interface Place {
   readonly outside?: ts.Node;
   /** Is this predicate among the facts there? */
   readonly holds?: (predicate: string) => boolean;
+  /**
+   * What the condition's names stand for, when it is about another function's
+   * variables (`callee-summary.ts`). Any other name must be a standard global's.
+   * The checker is not asked about such a condition: it may be of no file.
+   */
+  readonly names?: ReadonlyMap<string, Term | undefined>;
 }
 
 const NOTHING: ReadonlySet<ts.Symbol> = new Set();
@@ -89,7 +95,12 @@ const UNEQUAL: Partial<Record<BinaryOp, BinaryOp>> = {
   "!=": "==",
 };
 
-const COMPARED: ReadonlySet<Kind> = new Set<Kind>(["number", "string", "boolean"]);
+/** May {@link Terms} give a condition with this operator a meaning? */
+export const isReadOperator = (kind: ts.SyntaxKind): boolean =>
+  (RELATIONAL[kind] ?? EQUALITY[kind] ?? ARITHMETIC[kind] ?? LOGICAL[kind]) !== undefined;
+
+/** The kinds of value that never change and that facts can compare. */
+export const COMPARED: ReadonlySet<Kind> = new Set<Kind>(["number", "string", "boolean"]);
 
 export class Terms {
   private readonly checker: ts.TypeChecker;
@@ -173,26 +184,26 @@ export class Terms {
     const node = unwrap(expression);
     if (ts.isIdentifier(node)) return this.readName(node, place);
     const literal = this.literal(node);
-    if (literal) return this.term(literal, node, []);
+    if (literal) return this.term(literal, this.typeOfLiteral(literal), []);
     if (ts.isPropertyAccessExpression(node)) return this.readProperty(node, place);
     if (ts.isElementAccessExpression(node)) return this.readElement(node, place);
     if (ts.isPrefixUnaryExpression(node)) return this.readUnary(node, place);
     if (ts.isTypeOfExpression(node)) {
       const of = this.read(node.expression, place);
-      return of && this.term({ kind: "unary", op: "typeof", arg: of.expr }, node, [of]);
+      const expr: Expr | undefined = of && { kind: "unary", op: "typeof", arg: of.expr };
+      return expr && this.term(expr, this.checker.getStringType(), [of!]);
     }
     if (ts.isBinaryExpression(node)) return this.readBinary(node, place);
     if (ts.isCallExpression(node)) return this.readCall(node, place);
     return undefined;
   }
 
-  private term(expr: Expr, type: ts.Expression | ts.Type, parts: readonly Term[]): Term {
-    const of = "kind" in type ? this.checker.getTypeAtLocation(type) : type;
+  private term(expr: Expr, type: ts.Type, parts: readonly Term[]): Term {
     return {
       expr,
-      type: of,
+      type,
       // A literal's kind is what is written, even without strictNullChecks.
-      kind: LITERAL_KINDS[expr.kind] ?? kindOf(this.checker, of),
+      kind: LITERAL_KINDS[expr.kind] ?? kindOf(this.checker, type),
       variables: parts.length === 0 ? NOTHING : new Set(parts.flatMap((p) => [...p.variables])),
       readsObject: parts.some((p) => p.readsObject),
       untilEffect: parts.some((p) => p.untilEffect),
@@ -292,6 +303,15 @@ export class Terms {
     );
   }
 
+  private typeOfLiteral({ kind, ...literal }: Expr): ts.Type {
+    if (kind === "num") return this.checker.getNumberType();
+    if (kind === "str") return this.checker.getStringType();
+    if (kind === "bool") return this.checker.getBooleanType();
+    return "value" in literal && literal.value === "null"
+      ? this.checker.getNullType()
+      : this.checker.getUndefinedType();
+  }
+
   private literal(node: ts.Expression): Expr | undefined {
     if (ts.isNumericLiteral(node)) {
       const value = Number(node.text);
@@ -312,28 +332,44 @@ export class Terms {
   private readName(node: ts.Identifier, place: Place): Term | undefined {
     // By text: inside the condition the name is bound around everything else.
     if (node.text === place.result?.name) return place.result.value;
+    if (place.names) {
+      return place.names.has(node.text) ? place.names.get(node.text) : this.namedValue(node.text);
+    }
     const variable = variableOf(this.checker, node);
     if (!variable) return undefined;
-    if (node.text === "undefined" && !variable.declarations?.length) {
-      return this.term({ kind: "nullish", value: "undefined" }, node, []);
-    }
-    if (node.text === "Infinity" || node.text === "NaN") {
-      if (this.isGlobal(variable)) return this.term({ kind: "id", name: node.text }, node, []);
-    }
+    const isGlobal =
+      node.text === "undefined" ? !variable.declarations?.length : this.isGlobal(variable);
+    const value = isGlobal ? this.namedValue(node.text) : undefined;
+    if (value) return value;
     const lasting = this.variables.lasting(variable);
     if (!lasting) return undefined;
     const [declaration] = variable.declarations ?? [];
     if (place.outside && declaration && isInside(declaration, place.outside)) return undefined;
-    const term = this.term({ kind: "id", name: this.nameOf(variable) }, node, []);
+    const type = this.checker.getTypeAtLocation(node);
+    const term = this.term({ kind: "id", name: this.nameOf(variable) }, type, []);
     // A `let` holding an object: its facts would be about the object's state.
     if (lasting === "local" && term.kind === "other") return undefined;
     this.noteConstant(variable, declaration, term.kind);
     // The variable's value can't change, but what the object holds can.
-    const type =
+    const current =
       term.kind === "other"
         ? this.narrowed(term.expr, this.checker.getTypeOfSymbol(variable), place)
-        : term.type;
-    return this.withValueType({ ...term, type, variables: new Set([variable]) });
+        : type;
+    return this.withValueType({ ...term, type: current, variables: new Set([variable]) });
+  }
+
+  /** The globals that are values: `undefined`, `NaN` and `Infinity`. */
+  private namedValue(name: string): Term | undefined {
+    if (name === "undefined") {
+      return this.term(
+        { kind: "nullish", value: "undefined" },
+        this.checker.getUndefinedType(),
+        []
+      );
+    }
+    return name === "NaN" || name === "Infinity"
+      ? this.term({ kind: "id", name }, this.checker.getNumberType(), [])
+      : undefined;
   }
 
   private isGlobal(symbol: ts.Symbol): boolean {
@@ -348,7 +384,10 @@ export class Terms {
     const expr: Expr = { kind: "member", object: object.expr, name };
     if (object.kind === "string") {
       if (name !== "length") return undefined;
-      return this.term(expr, this.checker.getNumberType(), [object]);
+      const { expr: string } = object;
+      const length: Expr =
+        string.kind === "str" ? { kind: "num", value: string.value.length } : expr;
+      return this.term(length, this.checker.getNumberType(), [object]);
     }
     if (object.kind !== "other") return undefined;
     const type = this.checker.getNonNullableType(object.type);
@@ -369,7 +408,7 @@ export class Terms {
 
   /** `xs[i]`, under a name of its own: the prover has no elements. */
   private readElement(node: ts.ElementAccessExpression, place: Place): Term | undefined {
-    if (ts.isOptionalChain(node) || this.isOfResult(node, place)) return undefined;
+    if (ts.isOptionalChain(node) || this.isOfResult(node, place) || place.names) return undefined;
     const object = this.read(node.expression, place);
     const index = this.read(node.argumentExpression, place);
     if (!object || !index || (index.kind !== "number" && index.kind !== "string")) return undefined;
@@ -408,7 +447,11 @@ export class Terms {
     if (!arg) return undefined;
     switch (node.operator) {
       case ts.SyntaxKind.ExclamationToken:
-        return this.term({ kind: "unary", op: "!", arg: arg.expr }, node, [arg]);
+        return this.term(
+          { kind: "unary", op: "!", arg: arg.expr },
+          this.checker.getBooleanType(),
+          [arg]
+        );
       case ts.SyntaxKind.MinusToken:
       case ts.SyntaxKind.PlusToken: {
         if (arg.kind !== "number") return undefined;
@@ -469,7 +512,10 @@ export class Terms {
 
   /** A built-in a condition may call, of primitives: the same arguments give the same result. */
   private readCall(node: ts.CallExpression, place: Place): Term | undefined {
-    if (this.isOfResult(node, place) || !callsBuiltin(this.ctx.program, node)) return undefined;
+    const { names } = place;
+    if (!names && (this.isOfResult(node, place) || !callsBuiltin(this.ctx.program, node))) {
+      return undefined;
+    }
     const callee = unwrap(node.expression);
     const args: Term[] = [];
     for (const argument of node.arguments) {
@@ -477,25 +523,33 @@ export class Terms {
       if (!term || term.kind === "other") return undefined;
       args.push(term);
     }
-    const global = (e: ts.Expression): Expr | undefined => {
+    const global = (e: ts.Expression): (Expr & { readonly name: string }) | undefined => {
       if (!ts.isIdentifier(e) || !STANDARD_GLOBALS.has(e.text)) return undefined;
+      if (names) return names.has(e.text) ? undefined : { kind: "id", name: e.text };
       const symbol = variableOf(this.checker, e);
       return symbol && this.isGlobal(symbol) ? { kind: "id", name: e.text } : undefined;
     };
     const parts = [...args];
-    let called = global(callee);
+    const { program } = this.ctx;
+    const itself = global(callee);
+    let called: Expr | undefined = itself;
+    let type = names && itself && returnTypeOfBuiltin(program, undefined, itself.name);
     if (!called && ts.isPropertyAccessExpression(callee)) {
-      let object = global(callee.expression);
+      const { text: name } = callee.name;
+      const owner = global(unwrap(callee.expression));
+      let object: Expr | undefined = owner;
       if (!object) {
         const receiver = this.read(callee.expression, place);
         if (receiver?.kind !== "string") return undefined;
         parts.push(receiver);
         object = receiver.expr;
       }
-      called = { kind: "member", object, name: callee.name.text };
+      called = { kind: "member", object, name };
+      type = names && returnTypeOfBuiltin(program, owner?.name ?? A_STRING, name);
     }
-    if (!called) return undefined;
-    return this.term({ kind: "call", callee: called, args: args.map((a) => a.expr) }, node, parts);
+    if (!names) type = this.checker.getTypeAtLocation(node);
+    if (!called || !type) return undefined;
+    return this.term({ kind: "call", callee: called, args: args.map((a) => a.expr) }, type, parts);
   }
 
   // -------------------------------------------------------------------------

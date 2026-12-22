@@ -47,6 +47,7 @@ import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
 import { predicateImpurity } from "../parser/purity.js";
 import { parsePredicate } from "./expr.js";
+import { parseExpressionText } from "./expression-text.js";
 import type { Decidability, ProofStrategy, TypeFact, ValueType } from "./type-facts.js";
 import { valueTypeOf } from "./stability.js";
 import {
@@ -377,28 +378,9 @@ function parsePredicateTemplate(
   }
   rewritten += text.slice(copied);
 
-  // Parenthesized on their own lines, so the text must be one expression
-  // (`a) || (b` is not) and a trailing `//` comment cannot swallow the `)`.
-  const sourceFile = ts.createSourceFile(
-    "refinement-predicate.ts",
-    `(\n${rewritten}\n)`,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS
-  );
-  const parseErrors =
-    (sourceFile as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ??
-    [];
-  const statement = sourceFile.statements.length === 1 ? sourceFile.statements[0] : undefined;
-  if (
-    parseErrors.length > 0 ||
-    !statement ||
-    !ts.isExpressionStatement(statement) ||
-    !ts.isParenthesizedExpression(statement.expression)
-  ) {
-    return { problem: `@refinement is not a single expression: ${text}` };
-  }
-  const expression = statement.expression.expression;
+  const parsed = parseExpressionText(rewritten, "refinement-predicate.ts");
+  if (!parsed) return { problem: `@refinement is not a single expression: ${text}` };
+  const { sourceFile, expression } = parsed;
   const globals = new Set<string>();
   const others = new Set<string>();
   forEachFreeReference(expression, (node) => {

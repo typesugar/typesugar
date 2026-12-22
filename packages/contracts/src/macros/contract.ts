@@ -28,12 +28,14 @@ import {
   globalRegistry,
   isSyntheticNode,
   MacroContext,
+  withJsDocTags,
   type AttributeTarget,
 } from "@typesugar/core";
 import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { BodyFacts, type HeldCondition } from "../prover/body-facts.js";
+import { summaryTags } from "./summary-tags.js";
 import { constantCondition } from "../prover/constant.js";
 import { tryProve, type ProofResult } from "../prover/index.js";
 import { assertBlocksIn, replaceAssertBlocks } from "./assert.js";
@@ -145,7 +147,12 @@ export const contractAttribute = defineAttributeMacro({
       return holding;
     };
     const bodyFacts = prove
-      ? BodyFacts.read(ctx, fn, { preconditions, labelKind, assertion: checkAssertBlock })
+      ? BodyFacts.read(ctx, fn, {
+          preconditions,
+          labelKind,
+          assertion: checkAssertBlock,
+          areEnsuresChecked: () => shouldEmitCheck("postcondition"),
+        })
       : undefined;
     // Those the walk did not reach: no proving, a body it can't read, dead code.
     for (const block of assertBlocks.keys()) {
@@ -159,6 +166,8 @@ export const contractAttribute = defineAttributeMacro({
     // and not shadowed by the result binding (deep review 2026-10, #34).
     const unstableParams = collectUnstableParams(ctx, fn);
 
+    /** What became of each condition: for one that is stripped, its proof if it has one. */
+    const outcomes = new Map<ts.Expression, ConditionOutcome>();
     const allOldCaptures: ts.Statement[] = [];
     const postBlocks: ts.Statement[] = [];
     const resultVar = ctx.generateUniqueName("result");
@@ -171,7 +180,7 @@ export const contractAttribute = defineAttributeMacro({
       const checks: ts.Statement[] = [];
       for (const condition of ensuresBlock.conditions) {
         const { rewritten, captures } = extractOldCaptures(ctx, condition.expression, bindName);
-        const { check } = generateConditionCheck(
+        const { check, outcome } = generateConditionCheck(
           ctx,
           { ...condition, expression: rewritten },
           "postcondition",
@@ -183,6 +192,7 @@ export const contractAttribute = defineAttributeMacro({
             written: condition.expression,
           }
         );
+        outcomes.set(condition.expression, outcome);
         if (check) {
           checks.push(check);
           allOldCaptures.push(...generateOldCaptureStatements(ctx, captures));
@@ -270,30 +280,32 @@ export const contractAttribute = defineAttributeMacro({
     const modifiers = ts.canHaveModifiers(target) ? (ts.getModifiers(target) ?? []) : [];
     const allModifiers = [...decorators, ...modifiers];
 
-    if (ts.isFunctionDeclaration(fn)) {
-      return factory.updateFunctionDeclaration(
-        fn,
-        allModifiers.length > 0 ? allModifiers : undefined,
-        fn.asteriskToken,
-        fn.name,
-        fn.typeParameters,
-        fn.parameters,
-        fn.type,
-        newBody
-      );
-    }
-
-    return factory.updateMethodDeclaration(
-      fn,
-      allModifiers.length > 0 ? allModifiers : undefined,
-      fn.asteriskToken,
-      fn.name,
-      fn.questionToken,
-      fn.typeParameters,
-      fn.parameters,
-      fn.type,
-      newBody
-    );
+    const newModifiers = allModifiers.length > 0 ? allModifiers : undefined;
+    const updated = ts.isFunctionDeclaration(fn)
+      ? factory.updateFunctionDeclaration(
+          fn,
+          newModifiers,
+          fn.asteriskToken,
+          fn.name,
+          fn.typeParameters,
+          fn.parameters,
+          fn.type,
+          newBody
+        )
+      : factory.updateMethodDeclaration(
+          fn,
+          newModifiers,
+          fn.asteriskToken,
+          fn.name,
+          fn.questionToken,
+          fn.typeParameters,
+          fn.parameters,
+          fn.type,
+          newBody
+        );
+    // What a `.d.ts`, which has no body, tells callers in other packages.
+    const tags = pure ? summaryTags(ctx, fn, outcomes) : [];
+    return tags.length > 0 ? withJsDocTags(updated, target, tags) : updated;
   },
 });
 
@@ -331,6 +343,8 @@ interface CheckedCondition {
   check?: ts.Statement;
   /** Undefined if it is stripped: nothing says that it holds. */
   held?: HeldCondition;
+  /** `stripped` only when it isn't proven either. */
+  outcome: ConditionOutcome;
 }
 
 /** Generate the runtime check for a contract condition, unless it needs none. */
@@ -352,13 +366,16 @@ function generateConditionCheck(
   const written = opts.written ?? condition.expression;
   const record = (outcome: ConditionOutcome): void =>
     recordOutcome(ctx, label, fn, written, outcome);
-  if (!shouldEmitCheck(strippedWith)) {
+  const isStripped = !shouldEmitCheck(strippedWith);
+  if (isStripped) {
     record("stripped");
-    return {};
+    // A published function says whether its `ensures` is proven, checked or not.
+    if (kind !== "postcondition") return { outcome: "stripped" };
   }
   const removed = (proof: ProofResult): CheckedCondition => {
+    if (isStripped) return { outcome: proof };
     record(proof);
-    return { held: { condition: written, trusts: proof.trusts ?? [] } };
+    return { held: { condition: written, trusts: proof.trusts ?? [] }, outcome: proof };
   };
 
   // An `assert:` runs where it is written, so its names mean what they say.
@@ -373,7 +390,8 @@ function generateConditionCheck(
     if (inBody) return removed(inBody);
     // The parameters' facts are text about their names, which a block of the
     // body can give to other variables: not for an `assert:`.
-    if (kind !== "assertion") {
+    // Nor for a check that is stripped: it would warn that the check stays.
+    if (kind !== "assertion" && !isStripped) {
       const proof = tryProve(ctx, condition, fn, { exclude: opts.exclude });
       if (proof.proven) return removed(proof);
     }
@@ -381,6 +399,7 @@ function generateConditionCheck(
 
   // Try constant evaluation
   if (constant === true) return removed(STATICALLY_TRUE);
+  if (isStripped) return { outcome: "stripped" };
   if (constant === false) {
     ctx.reportError(condition.expression, `${title} is statically false: ${condition.sourceText}`);
   }
@@ -402,7 +421,7 @@ function generateConditionCheck(
       ),
     ])
   );
-  return { check, held: { condition: written, trusts: [] } };
+  return { check, held: { condition: written, trusts: [] }, outcome: "kept" };
 }
 
 /**
