@@ -35,6 +35,7 @@ import {
 } from "@typesugar/macros";
 
 import {
+  cloneNodeDeep,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -57,6 +58,9 @@ import {
   extractTypeArgumentsContent,
   cloneWithoutComments,
   rewrittenArgumentCount,
+  eraseTo,
+  skipErasures,
+  type KeptImport,
   TypeclassRefSet,
   type TypeclassRef,
 } from "@typesugar/core";
@@ -730,6 +734,24 @@ function chainHooks(ctx: MacroContextImpl): OperatorChainHooks {
   };
 }
 
+/** The typeclasses whose operators `fileName` activated by an import, or declares. */
+function activatedOperatorTypeclasses(fileName: string): TypeclassRefSet {
+  const activated = globalResolutionScope.getActivatedOperatorSyntax(fileName);
+  const defined = globalResolutionScope.getDefinedTypeclasses(fileName);
+  return defined.size === 0 ? activated : new TypeclassRefSet([...activated, ...defined]);
+}
+
+/** The type `a * b` has once a typeclass's operator replaced it, if one does. */
+export function rewrittenOperatorType(
+  ctx: MacroContextImpl,
+  e: ts.Expression
+): ts.Type | undefined {
+  // What another file activated isn't known here.
+  if (isProgramNode(e) && e.getSourceFile().fileName !== ctx.sourceFile.fileName) return undefined;
+  const activated = activatedOperatorTypeclasses(ctx.sourceFile.fileName);
+  return rewrittenOperandType(ctx, e, activated, chainHooks(ctx));
+}
+
 export function tryRewriteTypeclassOperator(
   ctx: MacroContextImpl,
   verbose: boolean,
@@ -751,12 +773,9 @@ export function tryRewriteTypeclassOperator(
   // dispatches on that type (rewrittenOperandType, memoized per node, so a
   // long chain is walked once).
   const sfn = ctx.sourceFile.fileName;
-  const activatedOps = globalResolutionScope.getActivatedOperatorSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
   // PEP-052 activation gate: rewrite only if the file activated a typeclass that
   // maps this operator (imported `@syntax-operators` marker or in-file `@typeclass`).
-  const activatedForOps =
-    definedTcs.size === 0 ? activatedOps : new TypeclassRefSet([...activatedOps, ...definedTcs]);
+  const activatedForOps = activatedOperatorTypeclasses(sfn);
   let chainType: ts.Type | undefined;
   if (isPrimitiveTypedBinary(node.left)) {
     if (activatedForOps.size === 0) return undefined;
@@ -1302,10 +1321,7 @@ export function tryRewriteTypeclassUnaryOperator(
   if (!opString) return undefined;
 
   const sfn = ctx.sourceFile.fileName;
-  const activatedOps = globalResolutionScope.getActivatedOperatorSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activatedForOps =
-    definedTcs.size === 0 ? activatedOps : new TypeclassRefSet([...activatedOps, ...definedTcs]);
+  const activatedForOps = activatedOperatorTypeclasses(sfn);
 
   const candidates =
     activatedForOps.size === 0
@@ -1482,13 +1498,13 @@ function stripScriptExtension(p: string): string {
 }
 
 /** The program's type rewrites (the built-in providers registered first). */
-function programTypeRewrites(ctx: MacroContextImpl): readonly TypeRewriteEntry[] {
+export function programTypeRewrites(ctx: MacroContextImpl): readonly TypeRewriteEntry[] {
   ensureTypeRewriteProviders();
   return getProgramTypeRewrites(ctx.program);
 }
 
 /** Is the file being transformed the entry's own defining module (transparent scope)? */
-function isInDefiningModule(ctx: MacroContextImpl, entry: TypeRewriteEntry): boolean {
+export function isInDefiningModule(ctx: MacroContextImpl, entry: TypeRewriteEntry): boolean {
   return (
     stripScriptExtension(normalizeSlashes(entry.declarationFile)) ===
     stripScriptExtension(normalizeSlashes(ctx.sourceFile.fileName))
@@ -1504,7 +1520,7 @@ function skipAlias(checker: ts.TypeChecker, sym: ts.Symbol): ts.Symbol {
 }
 
 /** A node that is part of the parsed program (safe to hand to the checker). */
-function isProgramNode(node: ts.Node): boolean {
+export function isProgramNode(node: ts.Node): boolean {
   return !isSyntheticNode(node) && node.parent !== undefined;
 }
 
@@ -1676,13 +1692,14 @@ function constructorCandidateNames(ctx: MacroContextImpl, index: ConstructorInde
 function resolveConstructorRewrite(
   ctx: MacroContextImpl,
   ident: ts.Identifier
-): ConstructorMatch | undefined {
+): (ConstructorMatch & { readonly symbol: ts.Symbol }) | undefined {
   const index = constructorIndexFor(ctx);
   if (index.names.size === 0) return undefined;
   if (!constructorCandidateNames(ctx, index).has(ident.text)) return undefined;
   const sym =
     resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value) ?? resolveImportBinding(ctx, ident);
-  return sym ? index.bySymbol.get(sym) : undefined;
+  const match = sym ? index.bySymbol.get(sym) : undefined;
+  return match && sym ? { ...match, symbol: sym } : undefined;
 }
 
 /**
@@ -1721,7 +1738,7 @@ function resolveImportBinding(ctx: MacroContextImpl, ident: ts.Identifier): ts.S
  * replace)? Declaration names, property names/keys, enum members, labels,
  * import/export specifiers, shorthand properties and type positions are not.
  */
-function isValueReferencePosition(node: ts.Identifier): boolean {
+export function isValueReferencePosition(node: ts.Identifier): boolean {
   const parent = node.parent;
   if (!parent) return true; // synthetic expression node
   if ((parent as { name?: ts.Node }).name === node) {
@@ -1748,8 +1765,14 @@ function isValueReferencePosition(node: ts.Identifier): boolean {
   return true;
 }
 
-function buildConstantExpression(factory: ts.NodeFactory, value: string): ts.Expression {
+/** The literal a constant erases to (`ConstructorRewrite.value`); undefined for anything else. */
+function buildConstantExpression(
+  factory: ts.NodeFactory,
+  value: string | undefined
+): ts.Expression | undefined {
   switch (value) {
+    case undefined:
+      return undefined;
     case "null":
       return factory.createNull();
     case "undefined":
@@ -1758,17 +1781,14 @@ function buildConstantExpression(factory: ts.NodeFactory, value: string): ts.Exp
       return factory.createTrue();
     case "false":
       return factory.createFalse();
-    default: {
-      const num = Number(value);
-      if (!isNaN(num)) {
-        return factory.createNumericLiteral(num);
-      }
-      if (value.startsWith('"') || value.startsWith("'")) {
-        return factory.createStringLiteral(value.slice(1, -1));
-      }
-      return factory.createIdentifier(value);
-    }
   }
+  if (value.startsWith('"')) return factory.createStringLiteral(JSON.parse(value) as string);
+  const magnitude = value.startsWith("-") ? value.slice(1) : value;
+  if (magnitude === "" || !Number.isFinite(Number(magnitude))) return undefined;
+  const number = factory.createNumericLiteral(magnitude);
+  return value === magnitude
+    ? number
+    : factory.createPrefixUnaryExpression(ts.SyntaxKind.MinusToken, number);
 }
 
 /** Check if a path is absolute (Unix `/...` or Windows `C:/...` / `C:\...`). Browser-safe. */
@@ -1863,13 +1883,25 @@ export function tryRewriteOpaqueMethodCall(
       ctx.factory,
       (prefix) => ctx.generateUniqueName(prefix),
       inlinePattern,
-      visitedReceiver,
+      // An erased receiver (`Some(x).map(f)`) is decided on as the value it
+      // erased to, so a literal still folds and an identifier is still read twice.
+      skipErasures(visitedReceiver),
       visitedArgs,
       verbose,
       typeName,
       methodName
     );
-    if (result) return preserveSourceMap(result, node);
+    if (result) {
+      const callee = node.expression;
+      const written = (): ts.Expression =>
+        ctx.factory.updateCallExpression(
+          node,
+          ctx.factory.updatePropertyAccessExpression(callee, visitedReceiver, callee.name),
+          visitTypeArguments(node, visit),
+          visitedArgs
+        );
+      return preserveSourceMap(eraseTo(ctx.factory, result, written, { isRead: true }), node);
+    }
   }
 
   // Schedule an import if the standalone function comes from another module --
@@ -1906,74 +1938,6 @@ export function tryRewriteOpaqueMethodCall(
   }
 }
 
-/**
- * Erase a registered @opaque type's accessor property access (e.g. `money.value`)
- * to either the receiver itself (an identity accessor, the common case for a
- * newtype-shaped wrapper) or a custom expression (PEP-056 Wave 4 -- ported from
- * legacy's `tryEraseAccessor`; core previously had no accessor-erasure dispatch
- * at all, only method/constructor/constant-ref erasure).
- *
- * Dispatched on a bare (non-call) PropertyAccessExpression -- distinct from
- * `tryRewriteOpaqueMethodCall`, which requires the property access to be the
- * callee of a CallExpression.
- */
-export function tryEraseOpaqueAccessor(
-  ctx: MacroContextImpl,
-  verbose: boolean,
-  visit: VisitFn,
-  node: ts.PropertyAccessExpression
-): ts.Expression | undefined {
-  const propName = node.name.text;
-  const receiver = node.expression;
-
-  // Cheap pre-filter: no checker call unless some entry has this accessor.
-  if (!programTypeRewrites(ctx).some((e) => e.accessors?.has(propName))) return undefined;
-  if (!isProgramNode(receiver)) return undefined;
-
-  let receiverType: ts.Type;
-  try {
-    receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
-  } catch (error) {
-    ctx.reportWarning(
-      node,
-      `typesugar skipped @opaque accessor erasure of '.${propName}': the receiver type could not be resolved (${error}).`
-    );
-    return undefined;
-  }
-  if (!ctx.isTypeReliable(receiverType)) return undefined;
-
-  const resolvedEntry = resolveTypeRewriteEntry(ctx, receiverType);
-  if (!resolvedEntry) return undefined;
-  const { entry, typeName } = resolvedEntry;
-  if (!entry.accessors) return undefined;
-
-  const accessor = entry.accessors.get(propName);
-  if (!accessor) return undefined;
-
-  // Transparent scope: skip erasure inside the defining module
-  if (entry.transparent && isInDefiningModule(ctx, entry)) {
-    return undefined;
-  }
-
-  if (accessor.kind === "identity") {
-    if (verbose) {
-      console.log(`[typesugar] Accessor erasure: ${typeName}.${propName} -> receiver`);
-    }
-    const visited = ts.visitNode(receiver, visit) as ts.Expression;
-    return preserveSourceMap(visited, node);
-  }
-
-  if (accessor.kind === "custom" && accessor.value) {
-    if (verbose) {
-      console.log(`[typesugar] Accessor erasure: ${typeName}.${propName} -> ${accessor.value}`);
-    }
-    const custom = ctx.factory.createIdentifier(accessor.value);
-    return preserveSourceMap(custom, node);
-  }
-
-  return undefined;
-}
-
 function isNullLiteral(node: ts.Expression): boolean {
   return node.kind === ts.SyntaxKind.NullKeyword;
 }
@@ -1998,7 +1962,7 @@ function isSimpleExpression(node: ts.Expression): boolean {
  * as in the original method call.
  */
 function isTriviallyEvaluable(node: ts.Expression): boolean {
-  if (ts.isParenthesizedExpression(node)) return isTriviallyEvaluable(node.expression);
+  node = skipErasures(node);
   return (
     isSimpleExpression(node) ||
     ts.isNoSubstitutionTemplateLiteral(node) ||
@@ -2248,6 +2212,85 @@ function buildInlineTernary(
 }
 
 /**
+ * `Some` and `None` for the `@opaque` type `type`, for code generated outside
+ * the source that uses them: how to write each in the checked text, around a
+ * value that has the representation already. A constructor the type doesn't
+ * have is undefined.
+ */
+export function keptConstructorsOf(
+  ctx: MacroContextImpl,
+  type: ts.Type
+):
+  | {
+      /** `Some(value)`, for a value that is what `Some` erases to. */
+      identity?: (value: ts.Expression) => ts.Expression;
+      /** `None` for `null`, by what it erases to. */
+      constant: (value: ts.Expression) => ts.Expression;
+    }
+  | undefined {
+  const entry = resolveTypeRewriteEntry(ctx, type)?.entry;
+  if (!entry?.constructors || (entry.transparent && isInDefiningModule(ctx, entry))) {
+    return undefined;
+  }
+  const f = ctx.factory;
+  const module = companionModuleSpecifier(ctx, entry);
+  const nameOf = (name: string): { as: string; imports: KeptImport[] } => {
+    if (!module) return { as: name, imports: [] };
+    const as = checkedAlias(ctx.sourceFile, name, module);
+    return { as, imports: [{ name, as, module }] };
+  };
+  const all = [...entry.constructors];
+  const identity = all.find(([, c]) => c.kind === "identity")?.[0];
+  return {
+    identity:
+      identity === undefined
+        ? undefined
+        : (value) => {
+            const { as, imports } = nameOf(identity);
+            const kept = (v: ts.Expression): ts.Expression =>
+              f.createCallExpression(f.createIdentifier(as), undefined, [v]);
+            return eraseTo(f, value, kept, { imports });
+          },
+    constant: (value) => {
+      const found = all.find(
+        ([, c]) =>
+          c.kind === "constant" && isSameConstant(buildConstantExpression(f, c.value), value)
+      );
+      if (!found) return value;
+      const { as, imports } = nameOf(found[0]);
+      return eraseTo(f, value, () => f.createIdentifier(as), { imports });
+    },
+  };
+}
+
+/** Per file: the name each export is imported under in the checked text only. */
+const checkedAliases = new WeakMap<ts.SourceFile, Map<string, string>>();
+
+/** `__Some_checked`, or the next one that is neither in the file nor another module's `Some`. */
+function checkedAlias(file: ts.SourceFile, name: string, module: string): string {
+  let aliases = checkedAliases.get(file);
+  if (!aliases) checkedAliases.set(file, (aliases = new Map()));
+  const key = JSON.stringify([module, name]);
+  let alias = aliases.get(key);
+  if (alias === undefined) {
+    const taken = new Set(aliases.values());
+    alias = `__${name}_checked`;
+    for (let i = 2; taken.has(alias) || file.text.includes(alias); i++) {
+      alias = `__${name}_checked${i}`;
+    }
+    aliases.set(key, alias);
+  }
+  return alias;
+}
+
+function isSameConstant(a: ts.Expression | undefined, b: ts.Expression): boolean {
+  if (!a) return false;
+  const text = (e: ts.Expression): string | undefined =>
+    ts.isIdentifier(e) || ts.isLiteralExpression(e) ? e.text : undefined;
+  return a.kind === b.kind && text(a) === text(b);
+}
+
+/**
  * Erase an @opaque constructor call: `Some(x)` → `x`, `Left(e)` → literal.
  */
 export function tryEraseOpaqueConstructorCall(
@@ -2271,6 +2314,9 @@ export function tryEraseOpaqueConstructorCall(
     }
 
     if (ctor.kind === "identity") {
+      // `Box(...pair)`: which argument is the value isn't known here. The
+      // constructor is a function that returns it, so the call stays.
+      if (node.arguments.some((a) => ts.isSpreadElement(a))) return undefined;
       if (node.arguments.length !== 1) {
         ctx.reportWarning(
           node,
@@ -2283,19 +2329,22 @@ export function tryEraseOpaqueConstructorCall(
         console.log(`[typesugar] Constructor erasure: ${ctorName}(arg) → arg`);
       }
 
-      const arg = node.arguments[0];
-      const visited = ts.visitNode(arg, visit) as ts.Expression;
-      return preserveSourceMap(visited, node);
+      const visited = ts.visitNode(node.arguments[0], visit) as ts.Expression;
+      const typeArguments = visitTypeArguments(node, visit);
+      const written = (value: ts.Expression): ts.Expression =>
+        ctx.factory.updateCallExpression(node, node.expression, typeArguments, [value]);
+      return preserveSourceMap(eraseTo(ctx.factory, visited, written), node);
     }
 
     if (ctor.kind === "constant") {
+      // The arguments may do something: the call stays, to fail as written.
+      const value =
+        node.arguments.length === 0 ? buildConstantExpression(ctx.factory, ctor.value) : undefined;
+      if (!value) return undefined;
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }
-      return preserveSourceMap(
-        buildConstantExpression(ctx.factory, ctor.value ?? "undefined"),
-        node
-      );
+      return preserveSourceMap(eraseTo(ctx.factory, value, keptCall(ctx, visit, node)), node);
     }
 
     // A "custom" rewrite whose expression is the constructor's own name (what
@@ -2306,11 +2355,31 @@ export function tryEraseOpaqueConstructorCall(
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }
-      return preserveSourceMap(ctx.factory.createIdentifier(ctor.value), node);
+      const value = ctx.factory.createIdentifier(ctor.value);
+      return preserveSourceMap(eraseTo(ctx.factory, value, keptCall(ctx, visit, node)), node);
     }
   }
 
   return undefined;
+}
+
+/** The type arguments of `node`, which can hold a type macro. */
+function visitTypeArguments(
+  node: ts.CallExpression,
+  visit: VisitFn
+): ts.NodeArray<ts.TypeNode> | undefined {
+  return node.typeArguments && ts.visitNodes(node.typeArguments, visit, ts.isTypeNode);
+}
+
+/** `node`, whose arguments the JavaScript doesn't have, with them expanded for the checked text. */
+function keptCall(
+  ctx: MacroContextImpl,
+  visit: VisitFn,
+  node: ts.CallExpression
+): () => ts.Expression {
+  const args = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
+  const typeArguments = visitTypeArguments(node, visit);
+  return () => ctx.factory.updateCallExpression(node, node.expression, typeArguments, args);
 }
 
 /**
@@ -2333,9 +2402,15 @@ export function tryEraseOpaqueConstantRef(
     return undefined;
   }
 
+  const erased = buildConstantExpression(ctx.factory, ctor.value);
+  if (!erased) return undefined;
+
   if (verbose) {
     console.log(`[typesugar] Constant constructor ref erasure: ${name} → ${ctor.value}`);
   }
 
-  return preserveSourceMap(buildConstantExpression(ctx.factory, ctor.value ?? "undefined"), node);
+  return preserveSourceMap(
+    eraseTo(ctx.factory, erased, () => node),
+    node
+  );
 }

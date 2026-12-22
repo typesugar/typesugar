@@ -185,14 +185,16 @@ typesugar:
 | any other bundler | `typesugar build --emitDeclarationOnly --declarationDir dist` after it                                                                                      |
 | a script          | `emitDeclarations({ project, declarationDir })` from `@typesugar/transformer`                                                                               |
 
-An `@opaque` type is erased in the expanded code (`Some(3)` is `3`), so an exported
-declaration whose type is inferred is declared with the type the source infers when that
-type involves an `@opaque` type: `export const a = Some(3)` is `declare const a:
+An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`). The expanded code
+the declarations come from still has `Some(3)`, so TypeScript infers an exported
+declaration's type from the call: `export const a = Some(3)` is `declare const a:
 Option<number>`, and `function mk(n: number) { return n > 0 ? Some(n) : None }` returns
-`Option<number>`. This covers exported variables, functions, `export default`, and the
-public members of exported classes. A type the module has no way to name (not exported
-from anything the file imports, nor from a source file of the project) keeps the expanded
-type; annotate such a declaration yourself.
+`Option<number>`.
+
+Nothing is erased inside the module that declares the `@opaque` type, so `m.value` or
+`m.add(n)` there reads a member the number doesn't have. Convert explicitly in that file
+(`m as unknown as number`). `typesugar check --check=expanded` reports each such use, and any
+other member the expansion left in the code, as [TS9228](../errors/TS9228.md).
 
 tsup bundles the declarations into one `.d.ts` per entry. That works for instances,
 derives, extractors and `@opaque` types, as long as each `@opaque` type's companions are
@@ -226,7 +228,9 @@ consumer-side transformer reads to enable dot-syntax.
    exports of the `.d.ts` module that declares the `@opaque` type: exported functions
    whose first parameter is the type become its methods (`map(opt, f)` for `opt.map(f)`),
    exported PascalCase functions returning it and constants typed `Option<never>` become
-   its constructors. The
+   its constructors. In a consumer, a call of `Some<A>(a: A)` is replaced by its argument.
+   A call of `Meters(n: number)` is not: a `.d.ts` doesn't say whether it rounds or refuses
+   `n` ([what is erased](#what-is-erased)). The
    exports are read through the type checker, so a per-module `.d.ts` (`export declare
 function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    `declare function map` with one `export { … }` list, renames included) both work. The
@@ -267,6 +271,21 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    resolve from the module that declares the constructor, as `@typesugar/fp` ships
    `destructureSome` next to `Some`; give each a `@destructure` tag so consumers'
    patterns are inlined ([Custom Extractors](./pattern-matching.md#custom-extractors)).
+
+### What is erased
+
+An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`), and only where the
+result is proven to be the same value at run time. Everything else stays as written:
+
+| Written                         | Replaced by       | When                                                                                                      |
+| ------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
+| A constructor call, `Meters(5)` | Its argument, `5` | The function's body is one `return` of its only parameter (type assertions allowed), which has no default |
+| The same, from a `.d.ts`        | Its argument      | The parameter's type is a type parameter that nothing constrains: `Some<A>(a: A): Option<A>`              |
+| A constant, `None`              | Its value, `null` | Its initializer is a literal; from a `.d.ts`, its type allows one value (`Option<never>` on `A \| null`)  |
+| A read of `m.value`             | `m`               | `value` is declared with the type in the `@opaque` tag                                                    |
+
+A constructor that validates, rounds or parses (`if (n < 0) throw …`) is always called, and
+a constant made by a call (`const Marathon = Meters(42195)`) is always imported.
 
 ### Worked example: `@typesugar/fp` Option
 

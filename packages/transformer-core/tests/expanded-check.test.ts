@@ -17,7 +17,6 @@ import {
   type ExpandedCheckFile,
 } from "../src/expanded-check.js";
 import type { OriginSpan } from "../src/origin-tags.js";
-import { opaqueTypesAsUnderlyingServed } from "@typesugar/core";
 
 const FILE = "/p/a.ts";
 const OPTIONS: ts.CompilerOptions = {
@@ -429,35 +428,6 @@ describe("checkExpandedProgram: policy 7, duplicates", () => {
     const { reported, dropped } = run({ a, b, pairs });
     expect(reported).toEqual(["TS2339@zzz"]);
     expect(dropped).toEqual(["duplicate:TS2339@zzz"]);
-  });
-});
-
-describe("checkExpandedProgram: a served view that moves offsets", () => {
-  // The underlying view replaces an empty-bodied `@opaque` interface with a
-  // longer type alias, so everything after it moves in the served text.
-  const head = "/** @opaque A | null */\nexport interface Opt<A> {}\n";
-
-  it("an unexpanded file's error lands where it is in A", () => {
-    const a = head + "export const x: string = 1;\n";
-    const { result } = run({
-      a,
-      b: a,
-      pairs: [],
-      extra: { expanded: new Map(), serve: opaqueTypesAsUnderlyingServed },
-    });
-    expect(result.diagnostics.map((d) => [d.code, d.start])).toEqual([[2322, a.indexOf("x:")]]);
-  });
-
-  it("an expanded file's error lands at the user's token", () => {
-    const a = head + DECL + "export const v = mac(1);\nexport const x: string = 1;\n";
-    const b = head + DECL + "export const v = 1;\nexport const x: string = 1;\n";
-    const { result } = run({
-      a,
-      b,
-      pairs: same(b, a, "Opt", "mac", "n:", "v =", "x:", "1;\n"),
-      extra: { serve: opaqueTypesAsUnderlyingServed },
-    });
-    expect(result.diagnostics.map((d) => [d.code, d.start])).toEqual([[2322, a.indexOf("x:")]]);
   });
 });
 
