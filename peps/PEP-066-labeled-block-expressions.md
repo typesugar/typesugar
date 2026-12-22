@@ -283,7 +283,8 @@ The design:
 - **Values** (`transformer-core` `label-value.ts`): `expandLabeledBlock` runs the macro and
   declares the tag the next statement reads; the std slot helpers are deleted and `let:`/`par:`
   return plain expressions. A tag the output still reads, with no error reported for it, is
-  an error at the label (a scope with macros off, or a block directly in a `case`).
+  an error at the label (a scope with macros off, a block directly in a `case`, or the
+  unbraced body of an `if` or loop).
 - **Tag:** `__labelvalue_N`, defined once in `@typesugar/core` `label-value.ts`. The caches
   cannot serve an old tag: the expansion cache is keyed by the printed arguments, which
   contain the new one, and the disk transform cache is keyed by typesugar's version.
@@ -294,9 +295,15 @@ The design:
   names: the names are known only after the imports are read.
 - **`{ { … } }` wrapper:** removed. The rewrite is the tag's only writer and always puts it
   after a labeled block, never in the `const <tag> = let` shape the flattening looked for.
+- **Valid TypeScript stays as it is:** `c ? () => sum : { a: 1 }` and `case () => sum: { … }`
+  are not blocks. After a conditional's `?`, a block is one only if the `:` the conditional
+  needs comes after it.
+- **Operands** (`sum: { … } + 1`) are not rewritten, so they are syntax errors: rewriting them
+  dropped the rest of the expression.
 - **Fixed on the way:** `later(() => let: {…} yield: f(x), 1000)` lost `1000` (`yield: <expr>`
   now ends at a top-level comma in an arrow body, an initializer and `export default`); a block
-  on a later declarator (`const a = f(), r = let: {…}`) was a syntax error; TS9223 fired on
+  on a later declarator (`const a = f(), r = let: {…}`), or on two of them, was a syntax error, and so was a block in
+  the arrow a `yield:` returns; TS9223 fired on
   `yield:` in comments, strings, properties and nested functions, and suggested `return:`, which
   is a reserved word and never parses as a label.
 

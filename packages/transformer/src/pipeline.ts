@@ -1993,7 +1993,7 @@ export class TransformationPipeline {
     // The program-wide macro packages first (review finding #9); the gate
     // loads the file's own.
     this.ensureTransformerFactory();
-    return labelExpressionSyntaxOf(scanFile, this.program ?? undefined, this.verbose);
+    return labelExpressionSyntaxOf(scanFile, this.program ?? undefined, this.verbose, code);
   }
 
   /** Drop the Program (and the factory bound to it); rebuilt lazily. */

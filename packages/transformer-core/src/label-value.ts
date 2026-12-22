@@ -191,11 +191,11 @@ function readValue(
 }
 
 /**
- * Report a tag the output reads but nothing declares: the block it stands
- * for was not expanded (macros are turned off in its scope, or it is directly
- * in a `case`), and the output
- * would throw at run time. A tag in `failed` belongs to an expansion that
- * already reported an error.
+ * Report every tag the output reads but nothing declares: the block it stands
+ * for was not expanded, and the output would throw at run time. That happens
+ * where macros are turned off, directly in a `case`, and as the unbraced body
+ * of an `if` or loop. A tag in `failed` belongs to an expansion that already
+ * reported an error.
  */
 export function reportUnfilledLabelValues(
   ctx: MacroContextImpl,
@@ -223,35 +223,60 @@ export function reportUnfilledLabelValues(
   const unfilled = new Set([...read].filter((tag) => !declared.has(tag)));
   if (unfilled.size === 0) return;
 
-  const report = (node: ts.Node): void => {
-    if (
-      ts.isBlock(node) ||
-      ts.isSourceFile(node) ||
-      ts.isModuleBlock(node) ||
-      ts.isCaseOrDefaultClause(node)
-    ) {
-      node.statements.forEach((stmt, i) => {
-        if (!ts.isLabeledStatement(stmt)) return;
-        const tag = valueSlotAt(node.statements, i + 1);
-        if (tag === undefined || !unfilled.delete(tag)) return;
-        // The slot follows the continuation when there is one; only the main
-        // block's label is one the file imports.
-        const imported = globalResolutionScope.getLabelBinding(
-          ctx.sourceFile.fileName,
-          stmt.label.text
-        );
-        const previous = node.statements[i - 1];
-        const main = !imported && previous && ts.isLabeledStatement(previous) ? previous : stmt;
-        ctx.reportError(
-          main,
-          `'${main.label.text}:' is used as a value but was not expanded, so its value is missing. ` +
-            (ts.isCaseOrDefaultClause(node)
-              ? `Labeled blocks do not expand directly in a \`case\`: put braces around its statements.`
-              : `Are macros turned off here ("use no typesugar")?`)
-        );
-      });
-    }
-    ts.forEachChild(node, report);
+  // The rewrite puts a tag's one reader right after its block, so the block is
+  // the labeled statement that ends last before the reader (or, when that is a
+  // continuation, the one before it).
+  const blocks: ts.LabeledStatement[] = [];
+  const readers: ts.Identifier[] = [];
+  const find = (node: ts.Node): void => {
+    if (ts.isLabeledStatement(node)) blocks.push(node);
+    else if (ts.isIdentifier(node) && unfilled.has(node.text)) readers.push(node);
+    ts.forEachChild(node, find);
   };
-  report(ctx.sourceFile);
+  find(ctx.sourceFile);
+  const endingLastBefore = (position: number) =>
+    blocks.reduce<ts.LabeledStatement | undefined>(
+      (best, b) => (b.end <= position && (!best || b.end > best.end) ? b : best),
+      undefined
+    );
+  const isImported = (b: ts.LabeledStatement) =>
+    globalResolutionScope.getLabelBinding(ctx.sourceFile.fileName, b.label.text) !== undefined;
+
+  for (const reader of readers) {
+    const last = endingLastBefore(reader.pos);
+    const before = last && !isImported(last) ? endingLastBefore(last.pos) : undefined;
+    const main = before && isImported(before) ? before : last;
+    if (!main) {
+      ctx.reportError(reader, "A labeled block used as a value was not expanded.");
+      continue;
+    }
+    if (followedByBareYield(main)) continue; // `yield:` in a generator: TS9223 says it
+    ctx.reportError(
+      main,
+      `'${main.label.text}:' is used as a value but was not expanded, so its value is missing. ` +
+        whyNotExpanded(main.parent)
+    );
+  }
+}
+
+function followedByBareYield(stmt: ts.Statement): boolean {
+  const { parent } = stmt;
+  if (!ts.isBlock(parent)) return false;
+  const next = parent.statements[parent.statements.indexOf(stmt) + 1];
+  return (
+    !!next &&
+    ts.isExpressionStatement(next) &&
+    ts.isYieldExpression(next.expression) &&
+    !next.expression.expression
+  );
+}
+
+function whyNotExpanded(parent: ts.Node): string {
+  if (ts.isCaseOrDefaultClause(parent)) {
+    return "Labeled blocks do not expand directly in a `case`: put braces around its statements.";
+  }
+  if (ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent)) {
+    return `Are macros turned off here ("use no typesugar")?`;
+  }
+  return "Put braces around the statement it is in.";
 }

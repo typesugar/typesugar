@@ -69,13 +69,18 @@ function valueMacro(macro: LabelMacro): LabeledBlockMacro | undefined {
  * one. The text rewrite commits to the macro before the AST dispatch can run,
  * so it applies to these labels only. Loads the file's macro packages first
  * (normally loaded lazily); both calls are idempotent.
+ *
+ * `code` is the text about to be rewritten. The pipeline's program may still
+ * hold the file as an earlier transform rewrote it, which no longer has a
+ * label in expression position; its imports are the same.
  */
 export function labelExpressionSyntaxOf(
   scanFile: ts.SourceFile,
   program: ts.Program | undefined,
-  verbose?: boolean
+  verbose?: boolean,
+  code: string = scanFile.text
 ): LabelExpressionSyntax {
-  if (!mayContainLabelExpression(scanFile.text)) return NO_LABELS;
+  if (!mayContainLabelExpression(code)) return NO_LABELS;
   loadMacroPackagesFromFile(scanFile, verbose);
   scanImportsForScope(scanFile, globalResolutionScope, program);
   const syntax = new Map<string, ReadonlySet<string>>();
