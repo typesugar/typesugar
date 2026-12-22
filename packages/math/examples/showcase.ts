@@ -3,9 +3,8 @@
  *
  * Self-documenting examples of type-safe mathematical abstractions.
  * 
- * NOTE: Operator overloading (a + b → instance.add(a, b)) is planned
- * but not yet implemented in the transformer. This showcase uses explicit
- * typeclass method calls which compile to zero-cost direct calls.
+ * It calls the instance methods by name. With `import "@typesugar/std/syntax/numeric/ops"`,
+ * `a + b` on a Rational or Complex compiles to the same call.
  *
  * Type assertions used:
  *   typeAssert<Equal<A, B>>()        - A and B are the same type
@@ -33,7 +32,7 @@ import {
   fixedNumeric,
 
   // Money - currency-safe finance
-  money, moneyFormat,
+  money, moneyAdd, moneyFormat,
   moneyAllocate, moneyAddPercentage, moneyConvert, type Money,
   USD, EUR, JPY,
 
@@ -97,20 +96,21 @@ const shipping = money(499, USD);       // $4.99
 
 typeAssert<Equal<typeof itemPrice, Money<typeof USD>>>();
 
-// Money addition (same currency) - these are branded bigints, so + works directly
-const orderSubtotal = itemPrice + shipping;  // Type-safe addition
+// moneyAdd keeps the currency in the type and rejects a mix of two currencies
+const orderSubtotal = moneyAdd(itemPrice, shipping);
 assert(orderSubtotal === money(2498, USD));
 
 // Type safety: USD and EUR are incompatible types
 typeAssert<Not<Extends<Money<typeof USD>, Money<typeof EUR>>>>();
 typeAssert<Not<Equal<typeof itemPrice, Money<typeof EUR>>>>();
-// So this would be a compile error: itemPrice + eurAmount
+// So this is a compile error: moneyAdd(itemPrice, eurAmount)
+// (`itemPrice + eurAmount` compiles: plain + on two bigints gives a bigint)
 
 // Foemmel's conundrum: split $100.00 three ways fairly
 const bill = money(10000, USD);
 const [share1, share2, share3] = moneyAllocate(bill, [1, 1, 1], USD);
 // Remainder distributed: $33.34 + $33.33 + $33.33 = $100.00
-assert(share1 + share2 + share3 === bill);
+assert(moneyAdd(moneyAdd(share1, share2), share3) === bill);
 
 // Type-safe formatting
 const formatted = moneyFormat(itemPrice, USD);
@@ -137,7 +137,7 @@ typeAssert<Equal<typeof principal, FixedDecimal<4>>>();
 
 // Scale safety: FixedDecimal<4> and FixedDecimal<2> are incompatible
 typeAssert<Not<Equal<FixedDecimal<4>, FixedDecimal<2>>>>();
-// So this would be a compile error: fixed(1, 4) + fixed(1, 2)
+// So this is a compile error: fixedNumeric(4).add(rate, fixed(1, 2))
 
 // Operations preserve scale via typeclass methods
 const N = fixedNumeric(4);
@@ -187,7 +187,7 @@ typeAssert<Equal<typeof C, Matrix<2, 2>>>();
 
 // Dimension safety: Matrix<2,3> cannot multiply Matrix<2,3> (need inner dims to match)
 typeAssert<Not<Equal<Matrix<2, 3>, Matrix<3, 2>>>>();  // Different dimensions
-// So this would be a compile error: matMul(A, A)
+// matMul(A, A) throws a RangeError: 2x3 * 2x3
 
 // Square matrix operations
 const M = matrix(2, 2, [4, 7, 2, 6]);
@@ -228,7 +228,7 @@ typeAssert<Extends<typeof a, Mod<61>>>();
 
 // Modulus safety: Mod<61> and Mod<97> are incompatible
 typeAssert<Not<Equal<Mod<61>, Mod<97>>>>();
-// So this would be a compile error: mod(5, 61) + mod(5, 97)
+// Mixing them throws a RangeError: modAdd(mod(5, 61), mod(5, 97))
 
 // Modular operations
 const modSum = mod((a.value + b.value) % 61, 61);   // (17 + 44) mod 61 = 0

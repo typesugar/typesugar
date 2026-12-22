@@ -1,6 +1,6 @@
 # Math Types
 
-Comprehensive math types and typeclasses for TypeScript. Combines exact numeric types, linear algebra typeclasses, and seamless integration with `@typesugar/units`.
+Comprehensive math types and typeclasses for TypeScript. Exact numeric types, decimal money, linear algebra typeclasses, and conversions to and from `@typesugar/units`.
 
 > 🧊 **Frozen ([PEP-048](https://github.com/typesugar/typesugar/blob/main/peps/PEP-048-package-triage.md)).** `@typesugar/math` is not under active development. It is still published to npm and builds, but is not part of typesugar's actively-maintained surface.
 
@@ -73,6 +73,7 @@ import {
   rationalFloor,
   rationalCeil,
   rationalPow,
+  rationalFromNumber,
 } from "@typesugar/math";
 
 // Create rationals
@@ -91,6 +92,8 @@ const quot = fractionalRational.div(half, third); // 3/2
 // Conversion
 console.log(rationalToString(sum)); // "5/6"
 console.log(rationalToNumber(sum)); // 0.8333333...
+rationalFromNumber(0.1); // 1/10 — denominators up to 1,000,000 by default
+rationalFromNumber(1e-7, 10n ** 9n); // 1/10000000 — a smaller number needs a larger limit
 
 // Operations
 const r = rational(7n, 3n);
@@ -195,9 +198,103 @@ toFixed(a, 2); // "123.45" (truncates; round first with bigDecimalRound for "123
 Converting a rational with `rationalToBigDecimal(r, scale)` rounds half to even: at scale 0,
 `5/2` becomes `2` and `7/2` becomes `4`.
 
+### `FixedDecimal<N>` — A Fixed Number of Places
+
+A `bigint` with its number of decimal places in the type: `FixedDecimal<2>` stores 12.34 as `1234n`. There is no
+object at run time, so functions that need the scale take it as an argument.
+
+```typescript
+import {
+  fixed,
+  fixedAdd,
+  fixedMul,
+  fixedDiv,
+  fixedNumeric,
+  fixedRound,
+  fixedToString,
+} from "@typesugar/math";
+
+const price = fixed("12.34", 2); // 1234n
+const rate = fixed("0.08", 2); // 8n
+
+fixedToString(fixedAdd(price, price), 2); // "24.68"
+fixedToString(fixedMul(price, rate, 2), 2); // "0.99" (0.9872, rounded)
+fixedToString(fixedDiv(price, fixed("3", 2), 2, "CEIL"), 2); // "4.12" (4.1133…)
+fixedRound(price, 2, 1); // 123n, which is 12.3
+
+const N2 = fixedNumeric(2); // Numeric<FixedDecimal<2>>
+N2.add(price, rate); // 1242n
+// N2.add(price, fixed("1", 4)); // Type error: FixedDecimal<4> is not FixedDecimal<2>
+```
+
+Only the `fixedNumeric` methods reject a second scale. `fixedAdd(fixed("1", 2), fixed("1", 4))` compiles, and adds 100
+to 10000.
+
+Pass amounts as strings: `fixed("0.07", 2)` is read exactly. A `bigint` is taken as already scaled, so
+`fixed(1234n, 2)` is 12.34.
+
+### Rounding Modes
+
+The `fixed*` and `money*` functions that round, and the conversions to those types, take a mode as their last argument.
+The default is `HALF_EVEN`.
+
+| Mode         | 2.5 | 3.5 | −2.5 | 2.1 | −2.1 |
+| ------------ | --- | --- | ---- | --- | ---- |
+| `HALF_EVEN`  | 2   | 4   | −2   | 2   | −2   |
+| `HALF_UP`    | 3   | 4   | −3   | 2   | −2   |
+| `HALF_DOWN`  | 2   | 3   | −2   | 2   | −2   |
+| `HALF_CEIL`  | 3   | 4   | −2   | 2   | −2   |
+| `HALF_FLOOR` | 2   | 3   | −3   | 2   | −2   |
+| `CEIL`       | 3   | 4   | −2   | 3   | −2   |
+| `FLOOR`      | 2   | 3   | −3   | 2   | −3   |
+| `TRUNC`      | 2   | 3   | −2   | 2   | −2   |
+
+### `Money<C>` — Amounts in One Currency
+
+A `bigint` of minor units (cents, pence, yen) with the currency in the type.
+
+```typescript
+import {
+  money,
+  moneyFromMajor,
+  moneyAdd,
+  moneySplit,
+  moneyAllocate,
+  moneyConvert,
+  moneyFormat,
+  moneyToString,
+  USD,
+  EUR,
+} from "@typesugar/math";
+
+const price = money(1999n, USD); // minor units: $19.99
+const shipping = moneyFromMajor("4.99", USD); // major units, read exactly
+const total = moneyAdd(price, shipping);
+moneyFormat(total, USD, "en-US"); // "$24.98"
+
+const euros = moneyFromMajor("10.00", EUR);
+// moneyAdd(price, euros); // Type error: EUR is not USD
+
+// Splitting never loses a cent: the shares add up to the total
+moneySplit(moneyFromMajor("100.00", USD), 3, USD); // 33.34, 33.33, 33.33
+moneyAllocate(moneyFromMajor("10.00", USD), [70, 20, 10], USD); // 7.00, 2.00, 1.00
+
+moneyToString(moneyConvert(price, 0.92, USD, EUR), EUR); // "18.39"
+```
+
+Use the functions rather than operators. `price + euros` compiles, because both are `bigint` to TypeScript, and
+`price + shipping` gives a plain `bigint` rather than `Money`.
+
+`moneyFromMajor` also accepts a currency symbol or code and thousands separators (`"$1,234.56"`), and throws a
+`RangeError` for anything it can't parse, such as `"1.234,56"`. The package defines 46 currencies, including
+those with no minor unit (`JPY`) and three places (`KWD`); look one up by code with `getCurrency("AUD")`.
+
+Convert between the decimal types with functions named `<from>To<To>`, such as `rationalToMoney`, `bigDecimalToFixed`
+and `moneyToRational`.
+
 ### `Matrix<R, C>` — Type-Safe Dimensions
 
-Matrices with row/column counts tracked in the type. A dimension mismatch in `matMul` is not
+Matrices that carry their row and column counts in the type. A dimension mismatch in `matMul` is not
 a type error: it throws a `RangeError` at runtime.
 
 ```typescript
@@ -452,7 +549,7 @@ import {
 
 ## Integration with @typesugar/units
 
-Convert between units and rationals for exact arithmetic:
+Convert between units and rationals. A unit stores a `number`, so converting back to one rounds:
 
 ```typescript
 import { meters, unitToRational, rationalToUnit, scaleByRational, rational } from "@typesugar/math";
@@ -460,20 +557,22 @@ import type { Length } from "@typesugar/units";
 
 // Get unit value as rational
 const dist = meters(1.5);
-const r = unitToRational(dist); // Rational approximation
+const r = unitToRational(dist); // 3/2
 
 // Create unit from rational
 const half = rational(1n, 2n);
 const halfMeter = rationalToUnit<Length>(half, "m");
 
-// Scale by exact factor
+// Scale by a fraction (computed as a number)
 const third = rational(1n, 3n);
 const thirdMeter = scaleByRational(meters(1), third);
 ```
 
 ## Single Import
 
-`@typesugar/math` re-exports everything from `@typesugar/units`, so you can pull units and math types from a single module:
+`@typesugar/math` re-exports the common units from `@typesugar/units`, so you can import units and math types from one
+module. The electrical and frequency units (`volts`, `ohms`, `hertz` and their multiples), `fahrenheit` and
+`assertSameDimensions` come only from `@typesugar/units`:
 
 ```typescript
 import {
@@ -516,31 +615,35 @@ a / b; // → fractionalRational.div(a, b)
 
 ### Types & Constructors
 
-| Type            | Constructor                          | Description                  |
-| --------------- | ------------------------------------ | ---------------------------- |
-| `Rational`      | `rational(num, den)`, `rat(n, d)`    | Exact fractions              |
-| `Complex`       | `complex(re, im)`, `fromPolar(r, θ)` | Complex numbers              |
-| `BigDecimal`    | `bigDecimal(value, scale?)`          | Arbitrary precision decimals |
-| `Matrix<R,C>`   | `matrix(rows, cols, data)`           | Type-safe matrices           |
-| `Interval`      | `interval(lo, hi)`                   | Interval arithmetic          |
-| `Mod<N>`        | `mod(value, modulus)`                | Modular arithmetic           |
-| `Polynomial<F>` | `polynomial(coeffs)`                 | Polynomial ring              |
+| Type              | Constructor                                   | Description                  |
+| ----------------- | --------------------------------------------- | ---------------------------- |
+| `Rational`        | `rational(num, den)`, `rat(n, d)`             | Exact fractions              |
+| `Complex`         | `complex(re, im)`, `fromPolar(r, θ)`          | Complex numbers              |
+| `BigDecimal`      | `bigDecimal(value, scale?)`                   | Arbitrary precision decimals |
+| `FixedDecimal<N>` | `fixed(value, scale)`                         | Fixed number of places       |
+| `Money<C>`        | `money(minor, C)`, `moneyFromMajor(value, C)` | Amounts in one currency      |
+| `Matrix<R,C>`     | `matrix(rows, cols, data)`                    | Type-safe matrices           |
+| `Interval`        | `interval(lo, hi)`                            | Interval arithmetic          |
+| `Mod<N>`          | `mod(value, modulus)`                         | Modular arithmetic           |
+| `Polynomial<F>`   | `polynomial(coeffs)`                          | Polynomial ring              |
 
 ### Typeclass Instances
 
-| Instance               | Type            | Typeclass              |
-| ---------------------- | --------------- | ---------------------- |
-| `numericRational`      | `Rational`      | `Numeric`              |
-| `fractionalRational`   | `Rational`      | `Fractional`           |
-| `numericComplex`       | `Complex`       | `Numeric`              |
-| `fractionalComplex`    | `Complex`       | `Fractional`           |
-| `floatingComplex`      | `Complex`       | `Floating`             |
-| `numericBigDecimal`    | `BigDecimal`    | `Numeric`              |
-| `numericInterval`      | `Interval`      | `Numeric`              |
-| `numericMod(n)`        | `Mod<N>`        | `Numeric`              |
-| `fractionalMod(p)`     | `Mod<P>`        | `Fractional` (prime p) |
-| `numericMatrix(n)`     | `Matrix<N,N>`   | `Numeric`              |
-| `numericPolynomial(F)` | `Polynomial<F>` | `Numeric`              |
+| Instance               | Type              | Typeclass              |
+| ---------------------- | ----------------- | ---------------------- |
+| `numericRational`      | `Rational`        | `Numeric`              |
+| `fractionalRational`   | `Rational`        | `Fractional`           |
+| `numericComplex`       | `Complex`         | `Numeric`              |
+| `fractionalComplex`    | `Complex`         | `Fractional`           |
+| `floatingComplex`      | `Complex`         | `Floating`             |
+| `numericBigDecimal`    | `BigDecimal`      | `Numeric`              |
+| `fixedNumeric(n)`      | `FixedDecimal<N>` | `Numeric`              |
+| `moneyNumeric(C)`      | `Money<C>`        | `Numeric`              |
+| `numericInterval`      | `Interval`        | `Numeric`              |
+| `numericMod(n)`        | `Mod<N>`          | `Numeric`              |
+| `fractionalMod(p)`     | `Mod<P>`          | `Fractional` (prime p) |
+| `numericMatrix(n)`     | `Matrix<N,N>`     | `Numeric`              |
+| `numericPolynomial(F)` | `Polynomial<F>`   | `Numeric`              |
 
 ## Learn More
 
