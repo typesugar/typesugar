@@ -168,6 +168,56 @@ const cases: Record<string, Case> = {
     },
     result: [true, true, false],
   },
+  "an instance for a class or an enum object itself": {
+    files: {
+      "main.ts": `${EQ}/** @typeclass */
+        interface Members<A> { members(a: A): string }
+        enum Color { Red = "r", Green = "g" }
+        /** @impl Members<typeof Color> */
+        const colorMembers: Members<typeof Color> = { members: (e) => Object.keys(e).join() };
+        class User { static kind = "user"; constructor(public x: number) {} }
+        /** @impl Members<typeof User> */
+        const userMembers: Members<typeof User> = { members: (c) => c.kind };
+        const members = (c: typeof User) => c.members();
+        const getUser = () => User;
+        export const result = [Color.members(), members(User), getUser().members()];`,
+    },
+    result: ["Red,Green", "user", "user"],
+  },
+  "a type of the same shape as a derived local one": {
+    files: {
+      "vec.ts": `${EQ}/** @derive(Eq) */
+        export interface Vec { x: number }`,
+      "lib.ts": `import type { Vec } from "./vec";
+        export const mk = (x: number): Vec => ({ x });`,
+      "main.ts": `${EQ}import { mk } from "./lib";
+        /** @derive(Eq) */
+        interface Point { x: number }
+        export const result = mk(1).equals(mk(1));`,
+    },
+    result: true,
+  },
+  "a barrel that exports only the type": {
+    files: {
+      "point.ts": EQ + POINT,
+      "index.ts": `export type { Point } from "./point";\nexport { mk } from "./point";`,
+      "main.ts": `${EQ}import { mk } from "./index";
+        export const result = mk(1).equals(mk(1));`,
+    },
+    error: ["'Point'", "point.ts', which this file does not import"],
+  },
+  "an interface that is the default export": {
+    files: {
+      "point.ts": `${EQ}/** @derive(Eq) */
+        export default interface Point { x: number }
+        export const mk = (x: number): Point => ({ x });`,
+      "main.ts": `${EQ}import type P from "./point";
+        import { mk } from "./point";
+        const p: P = mk(1);
+        export const result = [p.equals(mk(1)), p.equals(mk(2))];`,
+    },
+    result: [true, false],
+  },
   "super as the receiver": {
     files: {
       "main.ts": `${EQ}/** @derive(Eq) */
