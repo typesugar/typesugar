@@ -36,6 +36,17 @@ let: {
 yield: { y }
 // Compiles to: .flatMap(x => ((doubled) => [...].map(y => y))(x * 2))
 
+// A comprehension is a value: use one inside an expression
+console.log(
+  "sums:",
+  let: {
+    x << [1, 2];
+    y << [10, 20];
+  }
+  yield: { x + y }
+);
+// Compiles to: console.log("sums:", [1, 2].flatMap(x => [10, 20].map(y => x + y)))
+
 // Promise do-notation — seq: desugars to .then() chains
 // seq: {
 //   response << fetch("/api/user");

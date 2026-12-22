@@ -188,6 +188,14 @@ const all = par: {
 }
 yield: ({ user, config, posts });
 // Compiles to Promise.all([...]).then(([user, config, posts]) => ...)
+
+// Inside an expression
+render(
+  let: {
+    n << [1, 2];
+  }
+  yield: { n * 10 }
+);
 ```
 
 ### Syntax in `let:` Blocks
