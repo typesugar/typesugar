@@ -37,9 +37,14 @@ match(result, { Ok: ({ value }) => `Got ${value}` });
 ```
 
 The check covers every literal in the type of the value or of its discriminant, and `null` and
-`undefined` (handlers named `null` and `undefined`). It can't cover a type with no list of values: a
-`string`, a `number`, `any`, a type parameter, or a mix of objects and primitives. There, a value
-with no handler throws `Non-exhaustive match: no handler for '…'` at run time, so add a `_` handler.
+`undefined` (handlers named `null` and `undefined`). There is no check, and a value with no handler
+throws at run time, for:
+
+- a type with no list of values: a `string`, a `number`, `any`, or a type parameter with no constraint
+- a mix of objects and primitives
+- a discriminant that isn't known at compile time (a third argument that is a union or a `string`)
+
+Add a `_` handler there.
 
 The inlined dispatch reads the discriminant once (`const _k = _m.kind`), calls a handler
 with no parameters without an argument, and type-checks under `strict: true`
@@ -49,7 +54,7 @@ with no parameters without an argument, and type-checks under `strict: true`
 
 ### Basic Pattern Matching
 
-Handlers are typed from a `kind` discriminant:
+Handlers are typed from a `kind` discriminant, and the result is the union of what they return:
 
 ```typescript
 type Shape =
@@ -66,14 +71,22 @@ const area = match(shape, {
 
 ### Other discriminant names
 
-For a union tagged by another property, pass its name as the third argument. In this
-form each handler receives the whole union, not the narrowed variant:
+For a union tagged by another property, pass its name as the third argument. Each handler
+receives its variant:
 
 ```typescript
 type Event = { type: "click"; x: number } | { type: "key"; key: string };
 
-const label = match(event, { click: () => "click", key: () => "key" }, "type");
+const label = match(event, { click: (e) => `at ${e.x}`, key: (e) => e.key }, "type");
 ```
+
+Without the third argument, `match` looks for the discriminant itself. For each value it takes the first
+of `kind`, `_tag`, `type`, `ok`, `status`, `tag`, `variant`, `action`, `event`, `case`, `state`, `name` and
+`nodeType` whose value has a handler, and a `_` handler counts for any value. Missing handlers are still
+reported, but the handlers' parameters are `any`.
+
+With only the handlers `true` and `false`, and none of those properties matching, it takes the value's
+first boolean property.
 
 ### Default Case
 

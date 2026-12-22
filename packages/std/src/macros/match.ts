@@ -4500,14 +4500,23 @@ const OBJECT_HANDLER_DISCRIMINANTS = [
  * Leave the dispatch to the runtime `match(value, handlers)` (match-runtime.ts).
  * Used whenever the macro can't produce code that provably agrees with it:
  * `any`/`unknown` values, mixed primitive/object or nullable unions, objects
- * with no recognisable discriminant, or a type the checker can't give us.
+ * with no recognisable discriminant or whose values are matched on different
+ * properties, or a type the checker can't give us.
  * The callee is a fresh synthetic import, which the visitor never re-expands.
  */
-function deferToRuntimeMatch(ctx: MacroContext, callExpr: ts.CallExpression): ts.Expression {
-  return ctx.factory.createCallExpression(
+function deferToRuntimeMatch(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  /** The property to match on, when the macro worked it out and the call doesn't name it. */
+  discriminant?: string
+): ts.Expression {
+  const f = ctx.factory;
+  return f.createCallExpression(
     ctx.ensureImport("match", "@typesugar/std"),
     undefined,
-    callExpr.arguments
+    discriminant === undefined || callExpr.arguments.length > 2
+      ? callExpr.arguments
+      : [...callExpr.arguments, f.createStringLiteral(discriminant)]
   );
 }
 
@@ -4524,8 +4533,12 @@ function handlerKeyText(name: ts.PropertyName): string | undefined {
  * number `1` for `number`; `true` is the boolean for a boolean tag
  * (deep review #6 — the old code guessed from the key text alone).
  */
-function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type): ts.Expression[] {
-  const parts = unionMembers(tagType).flatMap((t) => (t.isIntersection() ? t.types : [t]));
+function literalsForHandlerKey(
+  f: ts.NodeFactory,
+  key: string,
+  tagTypes: readonly ts.Type[]
+): ts.Expression[] {
+  const parts = tagTypes.flatMap((t) => (t.isIntersection() ? t.types : [t]));
   let wantString = false;
   let wantNumber = false;
   let wantBool = false;
@@ -4566,10 +4579,13 @@ function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type)
   return out;
 }
 
-/** The text of a string literal, or of a constant whose type is one. */
+/**
+ * The text of a string literal, or of a constant whose type is one. Not a call
+ * whose type is one: it may have effects, and the macro would drop it.
+ */
 function stringLiteralValue(ctx: MacroContext, expr: ts.Expression): string | undefined {
   if (ts.isStringLiteralLike(expr)) return expr.text;
-  if (isSyntheticNode(expr)) return undefined;
+  if (isSyntheticNode(expr) || !isSideEffectFree(expr)) return undefined;
   const type = ctx.getTypeOf(expr);
   return type.isStringLiteral() ? type.value : undefined;
 }
@@ -4583,7 +4599,13 @@ function handlerKeyOfType(t: ts.Type): string | undefined {
   if (t.isIntersection()) return firstDefined(t.types, handlerKeyOfType);
   if (t.isStringLiteral()) return t.value;
   if (t.isNumberLiteral()) return String(t.value);
+  if (t.flags & ts.TypeFlags.BigIntLiteral) return bigintText(t);
   return getLiteralValueFromType(t) ?? nullishKeyOfType(t);
+}
+
+function bigintText(t: ts.Type): string {
+  const { negative, base10Value } = (t as ts.BigIntLiteralType).value;
+  return `${negative ? "-" : ""}${base10Value}`;
 }
 
 function firstDefined<A, B>(items: readonly A[], f: (a: A) => B | undefined): B | undefined {
@@ -4617,8 +4639,118 @@ function membersWithoutHandler(
   return { missing: [...missing], wide };
 }
 
-const printedLiteral = (t: ts.Type): string | undefined =>
-  t.isIntersection() ? firstDefined(t.types, printedLiteral) : getLiteralValueFromType(t);
+const printedLiteral = (t: ts.Type): string | undefined => {
+  if (t.isIntersection()) return firstDefined(t.types, printedLiteral);
+  if (t.flags & ts.TypeFlags.BigIntLiteral) return `${bigintText(t)}n`;
+  return getLiteralValueFromType(t);
+};
+
+/** Can `t` hold a value of one of these kinds? A branded string (`string & Brand`) is a string. */
+const holds = (t: ts.Type, flags: ts.TypeFlags): boolean =>
+  (t.flags & flags) !== 0 || (t.isIntersection() && t.types.some((part) => holds(part, flags)));
+
+/** The union members of `type`, a type parameter standing for its constraint. */
+function membersOfTag(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  return unionMembers(type).flatMap((t) => {
+    const constraint =
+      t.flags & ts.TypeFlags.Instantiable ? checker.getBaseConstraintOfType(t) : undefined;
+    return constraint ? unionMembers(constraint) : [t];
+  });
+}
+
+/** What the values of one property can be to the runtime's search for a discriminant. */
+interface TagValues {
+  /** The members with a single value, which a handler can name. */
+  literals: ts.Type[];
+  nullish: ts.Type[];
+  /** Some values are a tag the type doesn't list (a `string`, `any`): any handler may match. */
+  wide: boolean;
+  /** Some values are no tag (absent, null, undefined, an object): the search goes on past them. */
+  passes: boolean;
+}
+
+function tagValuesOf(checker: ts.TypeChecker, property: ts.Symbol): TagValues {
+  const { StringLike, NumberLike, BooleanLike, BigIntLike } = ts.TypeFlags;
+  const { Any, Unknown, Instantiable } = ts.TypeFlags;
+  const taggable =
+    StringLike | NumberLike | BooleanLike | BigIntLike | Any | Unknown | Instantiable;
+  const literals: ts.Type[] = [];
+  const nullish: ts.Type[] = [];
+  let wide = false;
+  let passes = (property.flags & ts.SymbolFlags.Optional) !== 0;
+  for (const t of membersOfTag(checker, checker.getTypeOfSymbol(property))) {
+    if (!holds(t, taggable)) {
+      passes = true;
+      if (nullishKeyOfType(t) !== undefined) nullish.push(t);
+    } else if (handlerKeyOfType(t) === undefined) wide = true;
+    else literals.push(t);
+  }
+  return { literals, nullish, wide, passes };
+}
+
+/**
+ * Where the runtime's `inferDiscriminant` can stop, from the value's type. It
+ * tries the properties in order for each value, and takes the first that holds
+ * a string, number, boolean or bigint with a handler (`_` handles any). So variants,
+ * and values of one variant, can stop at different properties.
+ */
+function searchDiscriminants(
+  checker: ts.TypeChecker,
+  variants: readonly ts.Type[],
+  keys: ReadonlySet<string>,
+  hasWildcard: boolean
+): {
+  /** Every property it can stop at. */
+  stops: string[];
+  /** Those with a value that a handler names, in order. */
+  named: string[];
+  /** The variants with values it finds no handler for. */
+  unmatched: ts.Type[];
+} {
+  const stops = new Set<string>();
+  const named = new Set<string>();
+  const unmatched: ts.Type[] = [];
+  for (const variant of variants) {
+    let goesOn = true;
+    for (const name of OBJECT_HANDLER_DISCRIMINANTS) {
+      const property = checker.getPropertyOfType(variant, name);
+      if (!property) continue;
+      const tag = tagValuesOf(checker, property);
+      const withHandler = tag.literals.filter((t) => keys.has(handlerKeyOfType(t)!)).length;
+      if (withHandler > 0) named.add(name);
+      const taken = hasWildcard ? tag.literals.length : withHandler;
+      if (taken > 0 || tag.wide) stops.add(name);
+      goesOn = tag.passes || taken < tag.literals.length || (tag.wide && !hasWildcard);
+      if (!goesOn) break;
+    }
+    if (goesOn) unmatched.push(variant);
+  }
+  const inOrder = (names: Set<string>) => OBJECT_HANDLER_DISCRIMINANTS.filter((n) => names.has(n));
+  return { stops: inOrder(stops), named: inOrder(named), unmatched };
+}
+
+/**
+ * The runtime's last resort: with exactly the handlers `true` and `false`, the
+ * value's first boolean property, whatever its name. `"several"` when the type
+ * doesn't settle which one that is.
+ */
+function booleanDiscriminant(
+  checker: ts.TypeChecker,
+  variants: readonly ts.Type[]
+): string | "several" | undefined {
+  const found = new Set<string | undefined>();
+  for (const variant of variants) {
+    const booleans = checker.getPropertiesOfType(variant).flatMap((property) => {
+      const members = unionMembers(checker.getTypeOfSymbol(property));
+      const flags = ts.TypeFlags.BooleanLike | ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+      if (!members.some((t) => holds(t, flags))) return [];
+      return [{ name: property.name, always: members.every((t) => holds(t, flags)) }];
+    });
+    if (booleans.length > 1 || booleans.some((b) => !b.always)) return "several";
+    found.add(booleans[0]?.name);
+  }
+  return found.size > 1 ? "several" : [...found][0];
+}
 
 /**
  * Expand the object-handler form: match(value, { kind1: handler, kind2: handler, _: fallback })
@@ -4638,7 +4770,12 @@ function expandObjectHandlerMatch(
 
   // Collect handler entries. Every entry shape is either understood or
   // rejected — a silently dropped handler changes behaviour (#6).
-  const entries: Array<{ keys: string[]; handler: ts.Expression; node: ts.Node }> = [];
+  const entries: Array<{
+    name: string;
+    keys: string[];
+    handler: ts.Expression;
+    node: ts.Node;
+  }> = [];
   let wildcardHandler: ts.Expression | undefined;
 
   for (const prop of handlers.properties) {
@@ -4674,11 +4811,14 @@ function expandObjectHandlerMatch(
       wildcardHandler = handler;
     } else {
       // "a|b" is the key "a|b" and an OR of "a" and "b". The whole key is
-      // dropped below unless the tag has that literal.
+      // dropped below unless the tag can have that value.
       const keys = name.includes("|") ? [name, ...name.split("|").filter(Boolean)] : [name];
-      entries.push({ keys, handler, node: prop });
+      entries.push({ name, keys, handler, node: prop });
     }
   }
+  // A handler's own name comes before an OR that includes it, whatever the order.
+  const names = new Set(entries.map((e) => e.name));
+  for (const e of entries) e.keys = e.keys.filter((k) => k === e.name || !names.has(k));
   const handlerKeys = new Set(entries.flatMap((e) => e.keys));
 
   // Decide how to dispatch from the value's type (CLAUDE.md rule 3: never ask
@@ -4701,64 +4841,174 @@ function expandObjectHandlerMatch(
 
   // null and undefined are matched by the handlers of those names. The code
   // for a nullable value is the runtime's; its missing handlers are reported.
-  const nullish = unionMembers(valueType).filter((t) => nullishKeyOfType(t) !== undefined);
-  const members = unionMembers(valueType).filter((t) => !nullish.includes(t));
-  const PRIMITIVE = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike;
-  const isPrimitive = members.length > 0 && members.every((t) => (t.flags & PRIMITIVE) !== 0);
+  const valueMembers = membersOfTag(ctx.typeChecker, valueType);
+  const nullish = valueMembers.filter((t) => nullishKeyOfType(t) !== undefined);
+  const members = valueMembers.filter((t) => !nullish.includes(t));
+  const { StringLike, NumberLike, BooleanLike, BigIntLike } = ts.TypeFlags;
+  const primitive = StringLike | NumberLike | BooleanLike | BigIntLike;
+  const isPrimitive = members.length > 0 && members.every((t) => holds(t, primitive));
   const isObject =
     members.length > 0 &&
-    members.every((t) => (t.flags & ts.TypeFlags.Object) !== 0 || t.isIntersection());
+    members.every((t) => holds(t, ts.TypeFlags.Object) && !holds(t, primitive));
+  // Mixed primitive/object unions: the runtime switches between literal and
+  // discriminant dispatch per value — let it.
+  if (!isPrimitive && !isObject) return deferToRuntimeMatch(ctx, callExpr);
+
+  let discriminant = explicitDiscriminant;
+  let tagTypes: readonly ts.Type[] = isPrimitive ? members : [];
+  /** Variants that don't have the discriminant. */
+  let without: readonly ts.Type[] = [];
+  /** A later property whose values the handlers name, when `_` stops the search before it. */
+  let hidden: { name: string; keys: ReadonlySet<string> } | undefined;
+  let missing: string[] = [];
+  let wide = false;
+  try {
+    const checker = ctx.typeChecker;
+    const valuesOf = (variant: ts.Type, name: string) => {
+      const property = checker.getPropertyOfType(variant, name);
+      return property && tagValuesOf(checker, property);
+    };
+    if (isObject && discriminant === undefined) {
+      const found = searchDiscriminants(
+        checker,
+        members,
+        handlerKeys,
+        wildcardHandler !== undefined
+      );
+      const present = OBJECT_HANDLER_DISCRIMINANTS.filter((name) =>
+        members.some((variant) => checker.getPropertyOfType(variant, name))
+      );
+      // Handlers `true` and `false` only, and no property that has those values.
+      const boolean =
+        found.named.length === 0 &&
+        found.unmatched.length > 0 &&
+        names.size === 2 &&
+        names.has("true") &&
+        names.has("false")
+          ? booleanDiscriminant(checker, members)
+          : undefined;
+      if (boolean !== undefined) {
+        if (boolean === "several" || found.stops.length > 0)
+          return deferToRuntimeMatch(ctx, callExpr);
+        discriminant = boolean;
+      } else if (found.stops.length === 1) {
+        discriminant = found.stops[0];
+      } else if (found.named.length === 1 && (names.has("null") || names.has("undefined"))) {
+        // Only the property the other handlers name can be the one these two mean.
+        discriminant = found.named[0];
+      } else if (found.stops.length === 0) {
+        const hasNullishHandler = (name: string) =>
+          members.some((v) =>
+            valuesOf(v, name)?.nullish.some((t) => handlerKeys.has(nullishKeyOfType(t)!))
+          );
+        discriminant = present.find(hasNullishHandler) ?? present[0];
+      } else if (wildcardHandler === undefined) {
+        // Different values stop at different properties. One that stops at none
+        // has a tag no handler names, or no tag: report the first of either.
+        for (const kind of ["literals", "nullish"] as const) {
+          for (const name of found.named) {
+            const types = found.unmatched.flatMap((v) => valuesOf(v, name)?.[kind] ?? []);
+            const unhandled = membersWithoutHandler(handlerKeys, [...new Set(types)]).missing;
+            if (missing.length === 0 && unhandled.length > 0) {
+              missing = [`${unhandled.join(", ")} (discriminant: "${name}")`];
+            }
+          }
+        }
+      }
+      if (wildcardHandler !== undefined && discriminant !== undefined) {
+        const keysOf = (name: string) =>
+          new Set(
+            members.flatMap((v) =>
+              (valuesOf(v, name)?.literals ?? []).map((t) => handlerKeyOfType(t)!)
+            )
+          );
+        const own = keysOf(discriminant);
+        for (const name of present) {
+          const keys = keysOf(name);
+          if ([...keys].some((k) => handlerKeys.has(k) && !own.has(k))) hidden ??= { name, keys };
+        }
+      }
+    }
+    if (discriminant !== undefined) {
+      const name = discriminant;
+      without = members.filter((variant) => !checker.getPropertyOfType(variant, name));
+      tagTypes = [
+        ...new Set(
+          members.flatMap((variant) => {
+            const property = checker.getPropertyOfType(variant, name);
+            return property ? membersOfTag(checker, checker.getTypeOfSymbol(property)) : [];
+          })
+        ),
+      ];
+    }
+    const covered = membersWithoutHandler(handlerKeys, [...tagTypes, ...nullish]);
+    wide = covered.wide;
+    missing.push(...covered.missing);
+    if (discriminant !== undefined && !handlerKeys.has("undefined")) {
+      for (const variant of without) {
+        // Named by its own tag, which a handler can match on when the call names no property.
+        const own = OBJECT_HANDLER_DISCRIMINANTS.find(
+          (name) => valuesOf(variant, name)?.literals[0]
+        );
+        missing.push(
+          own === undefined || explicitDiscriminant !== undefined
+            ? checker.typeToString(variant)
+            : `{ ${own}: ${valuesOf(variant, own)!.literals.map(printedLiteral).join(" | ")} }`
+        );
+      }
+    }
+  } catch (e) {
+    ctx.reportWarning(
+      value,
+      `match(value, handlers): could not inspect the value's properties (${e instanceof Error ? e.message : String(e)}); ` +
+        `falling back to runtime dispatch.`
+    );
+    return deferToRuntimeMatch(ctx, callExpr);
+  }
+
+  if (hidden !== undefined) {
+    ctx.reportWarning(
+      callExpr,
+      `match(value, handlers) matches on '${discriminant}', and \`_\` takes every value it has ` +
+        `no handler for. The handlers name values of '${hidden.name}': pass it as the third ` +
+        `argument, match(value, handlers, "${hidden.name}").`
+    );
+  }
+  if (wildcardHandler === undefined && missing.length > 0) {
+    // As the other two forms: a member no handler names is a compile error.
+    reportMissingCases(
+      ctx,
+      callExpr,
+      {
+        kind: "missing",
+        what: isPrimitive ? "cases" : "variants",
+        missing:
+          missing.join(", ") +
+          (discriminant === undefined ? "" : ` (discriminant: "${discriminant}")`),
+      },
+      "a `_` handler"
+    );
+  }
+  // The runtime tells null from an object, a bigint from a number, and which
+  // property to match on, per value. It gets the property when there is one.
+  if (
+    nullish.length > 0 ||
+    without.length > 0 ||
+    (isObject && discriminant === undefined) ||
+    tagTypes.some((t) => holds(t, BigIntLike))
+  ) {
+    return deferToRuntimeMatch(ctx, callExpr, discriminant);
+  }
 
   const paramName = f.createUniqueName("_m");
-  let tagExpr: ts.Expression;
-  let tagTypes: readonly ts.Type[];
-  let tagType: ts.Type;
-  let discriminant: string | undefined;
-  let hiddenDiscriminant: string | undefined;
+  let tagExpr: ts.Expression = paramName;
   // Object dispatch reads the discriminant ONCE into a const (`const _k =
   // _m.kind`) and compares that: TS narrows `_m` through the aliased
   // discriminant, and the non-exhaustive throw can name `_k` — reading
   // `_m.kind` there failed strict checking because every variant has
   // already narrowed `_m` to `never` (docs review r3 guides-b #3).
   let discriminantDecl: ts.Statement | undefined;
-
-  if (isPrimitive) {
-    tagExpr = paramName;
-    tagType = valueType;
-    tagTypes = members;
-  } else if (isObject) {
-    let discProp: ts.Symbol | undefined;
-    try {
-      const objectType = ctx.typeChecker.getNonNullableType(valueType);
-      const candidates = (
-        explicitDiscriminant ? [explicitDiscriminant] : OBJECT_HANDLER_DISCRIMINANTS
-      ).flatMap((name) => {
-        const symbol = ctx.typeChecker.getPropertyOfType(objectType, name);
-        return symbol ? [{ name, symbol }] : [];
-      });
-      // The runtime tries each property's value in turn and takes the first
-      // with a handler. By type: the first with a member some handler names.
-      // A `_` handles any value, so there the runtime stops at the first
-      // property, and so does this.
-      const named = candidates.find(({ symbol }) =>
-        unionMembers(ctx.typeChecker.getTypeOfSymbol(symbol)).some((t) => {
-          const key = handlerKeyOfType(t);
-          return key !== undefined && handlerKeys.has(key);
-        })
-      );
-      const chosen = (wildcardHandler ? undefined : named) ?? candidates[0];
-      if (named && named !== chosen) hiddenDiscriminant = named.name;
-      discProp = chosen?.symbol;
-      discriminant = chosen?.name;
-    } catch (e) {
-      ctx.reportWarning(
-        value,
-        `match(value, handlers): could not inspect the value's properties (${e instanceof Error ? e.message : String(e)}); ` +
-          `falling back to runtime dispatch.`
-      );
-      return deferToRuntimeMatch(ctx, callExpr);
-    }
-    if (!discProp || !discriminant) return deferToRuntimeMatch(ctx, callExpr);
+  if (discriminant !== undefined) {
     const tagName = f.createUniqueName("_k");
     discriminantDecl = f.createVariableStatement(
       undefined,
@@ -4775,20 +5025,6 @@ function expandObjectHandlerMatch(
       )
     );
     tagExpr = tagName;
-    tagType = ctx.typeChecker.getTypeOfSymbol(discProp);
-    tagTypes = unionMembers(tagType);
-  } else {
-    // Mixed primitive/object unions: the runtime switches between literal and
-    // discriminant dispatch per value — let it.
-    return deferToRuntimeMatch(ctx, callExpr);
-  }
-  if (hiddenDiscriminant !== undefined) {
-    ctx.reportWarning(
-      callExpr,
-      `match(value, handlers) matches on '${discriminant}', and \`_\` takes every value it has ` +
-        `no handler for. The handlers name values of '${hiddenDiscriminant}': pass it as the third ` +
-        `argument, match(value, handlers, "${hiddenDiscriminant}").`
-    );
   }
 
   // An inline handler that declares no parameters (`circle: () => "c"`) is
@@ -4803,26 +5039,14 @@ function expandObjectHandlerMatch(
     );
   };
 
-  const { missing, wide } = membersWithoutHandler(handlerKeys, [...tagTypes, ...nullish]);
-  if (wildcardHandler === undefined && missing.length > 0) {
-    // As the other two forms: a member no handler names is a compile error.
-    reportMissingCases(
-      ctx,
-      callExpr,
-      {
-        kind: "missing",
-        what: discriminant === undefined ? "cases" : "variants",
-        missing:
-          missing.join(", ") +
-          (discriminant === undefined ? "" : ` (discriminant: "${discriminant}")`),
-      },
-      "a `_` handler"
-    );
-  }
-  // A nullable value: the runtime tells null from an object per value.
-  if (nullish.length > 0) return deferToRuntimeMatch(ctx, callExpr);
+  // `"a|b"` as one key, only where the tag can have that value.
   const tagKeys = new Set(tagTypes.map(handlerKeyOfType));
-  for (const e of entries) e.keys = e.keys.filter((k) => !k.includes("|") || tagKeys.has(k));
+  const anyString = tagTypes.some(
+    (t) => holds(t, ts.TypeFlags.StringLike) && handlerKeyOfType(t) === undefined
+  );
+  for (const e of entries) {
+    e.keys = e.keys.filter((k) => !k.includes("|") || anyString || tagKeys.has(k));
+  }
 
   // Handlers for every member of the tag's literal union: the last handler
   // needs no test, and nothing after it (MatchError, the non-exhaustive
@@ -4832,7 +5056,7 @@ function expandObjectHandlerMatch(
     wildcardHandler === undefined && missing.length === 0 && !wide
       ? entries.reduce<(typeof entries)[number] | undefined>(
           (last, e) =>
-            e.keys.some((k) => literalsForHandlerKey(f, k, tagType).length > 0) ? e : last,
+            e.keys.some((k) => literalsForHandlerKey(f, k, tagTypes).length > 0) ? e : last,
           undefined
         )
       : undefined;
@@ -4879,19 +5103,20 @@ function expandObjectHandlerMatch(
 
   // Build ternary chain from last to first
   for (let i = entries.length - 1; i >= 0; i--) {
-    const { keys, handler, node } = entries[i];
+    const { name, keys, handler, node } = entries[i];
     if (entries[i] === covering) continue;
     const conditions = keys.flatMap((k) =>
-      literalsForHandlerKey(f, k, tagType).map((lit) =>
+      literalsForHandlerKey(f, k, tagTypes).map((lit) =>
         f.createBinaryExpression(tagExpr, ts.SyntaxKind.EqualsEqualsEqualsToken, lit)
       )
     );
     if (conditions.length === 0) {
-      if (hiddenDiscriminant !== undefined) continue;
+      // Named by the warning above.
+      if (hidden && name.split("|").some((k) => hidden.keys.has(k))) continue;
+      const type = tagTypes.map((t) => ctx.typeChecker.typeToString(t)).join(" | ");
       ctx.reportWarning(
         node,
-        `match(value, handlers): handler key '${keys.join("|")}' can never match a value of type ` +
-          `'${ctx.typeChecker.typeToString(tagType)}'`
+        `match(value, handlers): handler key '${name}' can never match a value of type '${type}'`
       );
       continue;
     }

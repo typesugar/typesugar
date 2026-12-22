@@ -135,3 +135,82 @@ const r = match(k).case("a").then(null).case("b").then(1);
     expect(diags.map((d) => d.code)).toEqual([2531]);
   });
 });
+
+describe("match(value, handlers) types under plain tsc", () => {
+  const TYPES = `
+type Shape = { kind: "circle"; r: number } | { kind: "rect"; w: number };
+type Msg = { type: "a"; x: number } | { type: "b"; y: string };
+declare const s: Shape;
+declare const m: Msg;
+`;
+
+  it("gives each handler its variant, and the call the handlers' result", () => {
+    const { diags, typeOf } = plainTsc(`${TYPES}
+const all = match(s, { circle: (c) => c.r, rect: (q) => q.w });
+const mixed = match(s, { circle: (c) => c.r, rect: () => "rect" });
+const rest = match(s, { circle: (c) => c.r, _: (other) => other.kind.length });
+const literal: "round" | "square" = match(s, { circle: () => "round", rect: () => "square" });
+const written = match<Shape, number>(s, { circle: (c) => c.r, rect: (q) => q.w });
+`);
+    expect(messages(diags)).toEqual([]);
+    expect(typeOf("all")).toBe("number");
+    expect(["string | number", "number | string"]).toContain(typeOf("mixed"));
+    expect(typeOf("rest")).toBe("number");
+    expect(typeOf("written")).toBe("number");
+  });
+
+  it("types nullable values, optional tags, OR keys and tags that are numbers", () => {
+    const { diags } = plainTsc(`${TYPES}
+declare const sn: Shape | null;
+declare const o: { kind?: "a"; n: number };
+declare const v: { kind: 1; one: number } | { kind: 2; two: number };
+const a: number = match(sn, { circle: (c) => c.r, rect: (q) => q.w, null: () => 0 });
+const b: number = match(o, { a: (x) => x.n, undefined: (x) => x.n });
+const c: string = match(s, { "circle|rect": (x) => x.kind });
+const d: number = match(v, { 1: (x) => x.one, 2: (x) => x.two });
+`);
+    expect(messages(diags)).toEqual([]);
+  });
+
+  it("types literal values of every primitive type", () => {
+    const { diags } = plainTsc(`
+declare const n: 1 | 2;
+declare const b: boolean;
+declare const big: 1n | 2n;
+declare const q: "a|b" | "c" | null;
+const r1: number = match(n, { 1: (x) => x, 2: (x) => x });
+const r2: boolean = match(b, { true: (x) => x, false: (x) => x });
+const r3: bigint = match(big, { 1: (x) => x, 2: (x) => x });
+const r4: string = match(q, { "a|b": () => "ab", c: (x) => x, null: () => "none" });
+`);
+    expect(messages(diags)).toEqual([]);
+  });
+
+  it("narrows by a discriminant given as the third argument", () => {
+    const { diags } = plainTsc(`${TYPES}
+declare const table: Record<string, (value: Msg) => number>;
+const a: number = match(m, { a: (v) => v.x, b: (v) => v.y.length }, "type");
+const b: number = match(m, table, "type");
+`);
+    expect(messages(diags)).toEqual([]);
+  });
+
+  // Only the macro and the runtime look for a discriminant other than `kind`.
+  it("accepts any handler for a union without `kind`, with an `any` parameter", () => {
+    const { diags, typeOf } = plainTsc(`${TYPES}
+const a = match(m, { a: (v) => v.x as number, b: () => 2 });
+const b = match(m, { typo: () => 1 });
+`);
+    expect(messages(diags)).toEqual([]);
+    expect(typeOf("a")).toBe("number");
+  });
+
+  it("rejects a handler that no value has", () => {
+    const { diags } = plainTsc(`${TYPES}
+match(s, { circle: () => 1, sqare: () => 2 });
+match("a" as "a" | "b", { a: () => 1, c: () => 2 });
+match(m, { a: () => 1 }, "typ");
+`);
+    expect(diags.map((d) => d.code)).toEqual([2769, 2769, 2769]);
+  });
+});
