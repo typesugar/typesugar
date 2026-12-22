@@ -152,6 +152,31 @@ describe("Vite", () => {
     vite = (await import(pathToFileURL(viteRequire.resolve("vite")).href)) as unknown as Vite;
   });
 
+  it("?raw, ?url and ?worker imports leave the file's types alone", async () => {
+    const { dir } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": user("id: number; name: string"),
+    });
+    const server = await vite.createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, watch: null, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [unplugin.vite()],
+    });
+    try {
+      // Before index.ts, so that nothing has read user.ts as code yet.
+      for (const query of ["raw", "url", "worker"]) {
+        await server.transformRequest(`/src/user.ts?${query}`);
+      }
+      const index = await server.transformRequest("/src/index.ts");
+      expect(index?.code).toContain(`["id", "name"]`);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("the dev server expands again after an edit to a macro's dependency", async () => {
     const { dir, write } = project({
       "src/index.ts": NAMES,

@@ -162,6 +162,13 @@ function fileOf(id: string): string {
   return q === -1 ? id : id.slice(0, q);
 }
 
+/**
+ * Vite and webpack queries that ask for something other than the module's code:
+ * its text, URL or a worker constructor. The text the bundler passes for such an
+ * id is not the file's source. (`?worker_file`, the worker's own code, is.)
+ */
+const ASSET_QUERY = /[?&](?:raw|url|worker|sharedworker)(?:[&=#]|$)/;
+
 /** 1-based line / 0-based column of `pos` in `text` (Rollup/Vite `loc` convention). */
 function lineColumn(text: string, pos: number): { line: number; column: number } {
   let line = 1;
@@ -436,7 +443,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
           test: createTransformFilter(options?.include, options?.exclude, root),
         };
       }
-      return transformFilter.test(fileOf(id));
+      return !ASSET_QUERY.test(id) && transformFilter.test(fileOf(id));
     },
 
     transform(code, id) {
