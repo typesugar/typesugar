@@ -111,7 +111,7 @@ export type RemoteData<E, A> = NotAsked | Loading | Failure<E, A> | Success<E, A
 
 /**
  * Type-level function for `RemoteData<E, A>` with E fixed.
- * Kind<RemoteDataF<Error>, User> resolves to RemoteData<Error, User>.
+ * Apply<RemoteDataF<Error>, User> resolves to RemoteData<Error, User>.
  */
 export interface RemoteDataF<E> extends TypeFunction {
   readonly __kind__: unknown;

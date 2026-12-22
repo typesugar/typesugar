@@ -114,7 +114,7 @@ export interface Option<A> {
 
 /**
  * Type-level function for `Option<A>`.
- * Kind<OptionF, number> resolves to Option<number>.
+ * Apply<OptionF, number> resolves to Option<number>.
  */
 export interface OptionF extends TypeFunction {
   readonly __kind__: unknown;

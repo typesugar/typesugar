@@ -11,7 +11,7 @@
 - `unite` flattens, as its type says, and needs an instance with `flatMap`.
 - `ordDate` treats invalid dates as equal to each other and sorts them after every other date.
 - `IdF` stands for the exported `Id` class. The `Id<A> = A` alias in `@typesugar/fp/hkt` is gone.
-- `monadLaws` and `flatMapLaws` check that `ap` agrees with `flatMap`. `sequenceLaws` checks naturality, with two inputs. `monadStackSafetyLaws` recurses through `flatMap`, so only stack-safe monads such as IO pass. Its law is now named "recursion stack safety".
+- `monadLaws` and `flatMapLaws` check that `ap` agrees with `flatMap`; in `flatMapLaws` this replaces "flatMap consistency". `sequenceLaws` checks "sequence naturality", with two inputs, in place of "sequence via traverse". `monadStackSafetyLaws` recurses through `flatMap`, so only stack-safe monads such as IO pass. Its law is named "recursion stack safety", not "tailRecM stack safety".
 - `foldableLaws` and `traverseLaws` no longer return "foldMap consistency" and "traverse preserves structure", which repeated other laws.
 
 **Removed, with what to use**

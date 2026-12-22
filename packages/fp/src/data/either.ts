@@ -77,7 +77,7 @@ export type Either<E, A> = Left<E, A> | Right<E, A>;
 
 /**
  * Type-level function for `Either<E, A>` with E fixed.
- * Kind<EitherF<string>, number> resolves to Either<string, number>.
+ * Apply<EitherF<string>, number> resolves to Either<string, number>.
  */
 export interface EitherF<E> extends TypeFunction {
   readonly __kind__: unknown;
