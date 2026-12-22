@@ -41,7 +41,7 @@ The check covers every literal in the type of the value or of its discriminant, 
 handler throws at run time, for:
 
 - a type with no list of values: a `string`, a `number`, `any` or `{}`
-- a mix of objects and primitives, or an object type with an index signature
+- a mix of objects and primitives, or an object type with an index signature by string
 - a value whose type is a type parameter, in the places where TypeScript keeps it as one
 - a discriminant that isn't known at compile time (a third argument that is a union or a `string`)
 - `null` and `undefined` in a project without `strictNullChecks`, where types don't mention them
@@ -87,7 +87,7 @@ const label = match(event, { click: (e) => `at ${e.x}`, key: (e) => e.key });
 Pass the property's name as the third argument when:
 
 - it has another name. Without it only a `_` handler can run (a warning), and with no `_` handler the
-  call is a compile error:
+  call is a compile error, or a warning if one of the names above is there too, as a plain `string`:
 
   ```typescript
   type Op = { op: "add"; by: number } | { op: "reset" };

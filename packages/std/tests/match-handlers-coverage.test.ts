@@ -47,6 +47,11 @@ export const o = (o: { kind?: "a" } | { type: "x" }) => match(o, { a: () => 1, x
 export const p = (o: { kind: "a" } | { kind: { x: 1 } }) => match(o, { a: () => 1 });
 export const q = (o: { done?: boolean }) => match(o, { true: () => 1, false: () => 2 });
 export const s = (o: null | undefined) => match(o, { null: () => 1 });
+export const t = <T>(o: Shape & T) => match(o, { circle: () => 1 });
+export const u = (o: string[] & { kind: "a" | "b" }) => match(o, { a: () => 1 });
+export const v = (o: { [k: symbol]: number; kind: "a" | "b" }) => match(o, { a: () => 1 });
+export const w = (o: { kind: "a" } | { kind: "b" | string[] }) =>
+  match(o, { a: () => 1, b: () => 2 });
 `);
     expect(missingOf(r.errors)).toEqual([
       `variants: "rect", null (discriminant: "kind")`,
@@ -66,6 +71,10 @@ export const s = (o: null | undefined) => match(o, { null: () => 1 });
       `variants: { kind: { x: 1; }; } (discriminant: "kind")`,
       `variants: { done?: boolean | undefined; }`,
       `cases: undefined`,
+      `variants: "rect" (discriminant: "kind")`,
+      `variants: "b" (discriminant: "kind")`,
+      `variants: "b" (discriminant: "kind")`,
+      expect.stringMatching(/^variants: \{ kind: .*string\[\].*\} \(discriminant: "kind"\)$/),
     ]);
   });
 
@@ -86,12 +95,15 @@ export const h = <T extends Shape | undefined>(s: T) =>
 export const i = (o: Record<string, "a" | "b">) => match(o, { a: () => 1, b: () => 2 }, "op");
 export const j = (o: { [k: \`is\${string}\`]: boolean }) => match(o, { true: () => 1, false: () => 2 });
 export const k = (o: {}) => match(o, { a: () => 1, b: () => 2 });
+export const l = <T extends Shape>(s: T & { id: 1 }) => match(s, { circle: () => 1 });
+export const m = (o: { [i: number]: boolean }) => match(o, { true: () => 1, false: () => 2 });
 `);
     expect(r.errors).toEqual([]);
     expect(r.warnings).toEqual([]);
     const f = r.exports as Record<string, Fn>;
     expect([f.f("b"), f.g("b"), f.h({ kind: "rect" })]).toEqual([2, 2, 2]);
     expect([f.i({ op: "b" }), f.j({ isX: false }), f.k("b")]).toEqual([2, 2, 2]);
+    expect(f.m([false])).toBe(2);
   });
 
   it("dispatches on the property the handlers name, as the runtime match does", () => {
@@ -147,17 +159,22 @@ export const rest = (o: Op) => match(o, { add: () => 1, _: () => 0 });
 export const named = (o: Op) => match(o, { add: () => 1, sub: () => 2 }, "op");
 type NamedOp = { op: "add"; name: string } | { op: "sub"; name: string };
 export const other = (o: NamedOp) => match(o, { add: () => 1, sub: () => 2 });
+type Button = { type: string; size: "small" | "default" };
+export const wide = (b: Button) => match(b, { text: () => 1, image: () => 2, default: () => 3 });
 `);
     expect(r.errors).toEqual([
       expect.stringMatching(/looks for one of kind, _tag, .*it would throw.*handlers, "op"\)/s),
-      expect.stringMatching(/matches on 'name'.*name values of 'op'.*handlers, "op"\)/s),
     ]);
+    // Warnings: a plain `string` can hold what the handlers name.
     expect(r.warnings).toEqual([
       expect.stringMatching(
         /finds no property to match on.*`_` takes every value.*handlers, "op"\)/s
       ),
+      expect.stringMatching(/matches on 'name'.*name values of 'op'.*handlers, "op"\)/s),
+      expect.stringMatching(/matches on 'type'.*name values of 'size'.*handlers, "size"\)/s),
     ]);
     expect((r.exports.named as Fn)({ op: "sub" })).toBe(2);
+    expect((r.exports.wide as Fn)({ type: "image", size: "small" })).toBe(2);
   });
 
   // The runtime passes over a missing or null tag when it looks for the property.
@@ -329,8 +346,9 @@ export const inline = (s: Shape) =>
     expect([f.named({ kind: "rect" }), f.inline({ kind: "circle" })]).toEqual(["rect", 1]);
   });
 
-  // Without strictNullChecks, `"a" | null` is `"a"` to the checker.
-  it("runs a handler for null or undefined without strictNullChecks", () => {
+  // Without strictNullChecks, `"a" | null` is `"a"` to the checker, and nothing
+  // says that an optional tag can be missing.
+  it("handles null, undefined and a missing tag without strictNullChecks", () => {
     const r = transformAndRun(
       `${PRELUDE}
 export const value = (s: "a" | null) => match(s, { a: () => 1, null: () => 2 });
@@ -338,6 +356,7 @@ export const tag = (o: { kind: "a" | null }) => match(o, { a: () => 1, null: () 
 export const object = (s: Shape | undefined) =>
   match(s, { circle: () => 1, rect: () => 2, undefined: () => 3 });
 export const rest = (s: Shape | null) => match(s, { circle: () => 1, _: () => 0 });
+export const missing = (o: { kind?: "a" | "b" }) => match(o, { a: () => 1, b: () => 2 });
 `,
       { compilerOptions: { strictNullChecks: false } }
     );
@@ -347,6 +366,8 @@ export const rest = (s: Shape | null) => match(s, { circle: () => 1, _: () => 0 
     expect([f.value(null), f.tag({ kind: null }), f.object(undefined), f.rest(null)]).toEqual([
       2, 2, 3, 0,
     ]);
+    expect(f.missing({ kind: "b" })).toBe(2);
+    expect(() => f.missing({})).toThrow("Non-exhaustive match");
   });
 
   // The third argument is dropped from the output, so it has to be a plain value.

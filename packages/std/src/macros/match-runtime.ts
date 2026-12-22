@@ -147,25 +147,32 @@ type ListedIn<V> = DiscriminantName & keyof V;
 type ListedLiteralKey<V> = { [N in ListedIn<V>]-?: LiteralKeyOfTag<V[N]> }[ListedIn<V>];
 type ListedKey<V> = { [N in ListedIn<V>]-?: KeyOfTag<V[N]> }[ListedIn<V>];
 
+/** `true` and `false`, from the values of `V`'s boolean properties. */
+type BooleanKey<V> = {
+  [N in keyof V & string]: V[N] extends boolean ? `${V[N]}` : never;
+}[keyof V & string];
+
 /**
  * The handler keys for the object type `V` in a call that names no property:
  * the literal values of the ones `match` looks for. Any key when those are
- * plain strings. With none, `true` and `false`, for a boolean property of any
- * name. Not only where there is one: in a generic function TypeScript can't
- * say whether a property of type `T` is, and would accept no key at all.
+ * plain strings. With none, also `Booleans`, for a boolean property of any name.
  */
-type InferredKey<V> = [ListedLiteralKey<V>] extends [never]
-  ? ListedKey<V> | "true" | "false"
+type InferredKey<V, Booleans> = [ListedLiteralKey<V>] extends [never]
+  ? ListedKey<V> | Booleans
   : ListedLiteralKey<V>;
 
 /**
  * The handler key for a value of type `V` tagged by `D`, spelled as
  * `String(tag)`. `D` is every listed name when the call names no property.
+ *
+ * `true` and `false` are always accepted where no listed property has literal
+ * values. In a generic function TypeScript can't say whether a property of
+ * type `T` is a boolean, and would accept no key at all.
  */
-type HandlerKey<V, D> = V extends Primitive
+type HandlerKey<V, D, Booleans = "true" | "false"> = V extends Primitive
   ? KeyOfValue<V>
   : [DiscriminantName] extends [D]
-    ? InferredKey<V>
+    ? InferredKey<V, Booleans>
     : D extends keyof V
       ? V[D] extends infer Tag
         ? Tag extends Primitive
@@ -176,11 +183,11 @@ type HandlerKey<V, D> = V extends Primitive
 
 /** The members of `V` that the handler `K` gets. */
 type HandledBy<V, D, K> = V extends unknown
-  ? [HandlerKey<V, D>] extends [never]
+  ? [HandlerKey<V, D, BooleanKey<V>>] extends [never]
     ? never
-    : K extends HandlerKey<V, D>
+    : K extends HandlerKey<V, D, BooleanKey<V>>
       ? V
-      : HandlerKey<V, D> extends K
+      : HandlerKey<V, D, BooleanKey<V>> extends K
         ? V
         : never
   : never;

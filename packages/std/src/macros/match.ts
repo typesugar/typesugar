@@ -1719,7 +1719,7 @@ function objectPatternsCoverMember(
   // Without strictNullChecks a field's type doesn't say it can't be null, so
   // an object pattern never covers it (review of #121).
   const options = ctx.program.getCompilerOptions();
-  if (!(options.strictNullChecks ?? options.strict)) return false;
+  if (!typesShowNull(checker)) return false;
   if (!alwaysPlainObject(checker, member)) return false;
   const fieldType = (key: string): ts.Type | undefined => {
     const prop = checker.getPropertyOfType(member, key);
@@ -1758,6 +1758,13 @@ function objectPatternsCoverMember(
 }
 
 /**
+ * Do types say where a null can be (`strictNullChecks`)? Asked of the checker:
+ * the options leave out a default, and TypeScript 6 turned `strict` on by default.
+ */
+const typesShowNull = (checker: ts.TypeChecker): boolean =>
+  !checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType());
+
+/**
  * May a required property `prop` (of type `t`) be missing at run time? When
  * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
  * `void`; a class implementing the type may leave it unset) unless it is
@@ -1774,7 +1781,7 @@ export function fieldMayBeMissing(
   t: ts.Type,
   options: ts.CompilerOptions
 ): boolean {
-  if (!(options.strictNullChecks ?? options.strict)) return true;
+  if (!typesShowNull(checker)) return true;
   const decls = prop.declarations ?? [];
   if (decls.some(ts.isSetAccessorDeclaration) && !decls.some(ts.isGetAccessorDeclaration)) {
     return true;
@@ -4948,6 +4955,22 @@ const holds = (t: ts.Type, flags: ts.TypeFlags): boolean =>
 /** A type parameter, also one a condition has narrowed (`T & {}`). */
 const isGeneric = (t: ts.Type): boolean => holds(t, ts.TypeFlags.Instantiable);
 
+/**
+ * Can `t` include a value that a condition has already ruled out? The checker
+ * gives a type parameter as such even where one has narrowed it. Not when the
+ * tag comes from somewhere else (`Shape & T`, with a plain `T`).
+ */
+function mayBeNarrowed(checker: ts.TypeChecker, t: ts.Type): boolean {
+  if (t.isIntersection()) return t.types.some((part) => mayBeNarrowed(checker, part));
+  const constraint = isGeneric(t) ? checker.getBaseConstraintOfType(t) : undefined;
+  return (
+    constraint !== undefined &&
+    unionMembers(constraint).some(
+      (c) => holds(c, PLAIN_TAG | BigIntLike) || checker.getPropertiesOfType(c).length > 0
+    )
+  );
+}
+
 /** The union members of `type`, a type parameter standing for its constraint. */
 function membersOfTag(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
   return unionMembers(type).flatMap((t) => {
@@ -5153,13 +5176,14 @@ function inferredTag(call: HandlerCall): HandlerTag | undefined {
     const present = tags.filter((t) => !isNullish(t));
     missing.push(...membersWithoutHandler(keys, present));
     missing.push(...membersWithoutHandler(new Set(), tags.filter(isNullish)));
-    // No tag there. Named by its own, which a handler can match on too.
+    // No tag there. Named by its own, if a handler for each value would do.
     for (const variant of unmatched.filter((v) => !at.includes(v))) {
       const own = firstDefined(OBJECT_HANDLER_DISCRIMINANTS, (name) => {
-        const literals = tagTypesOf(checker, [variant], name).flatMap(
-          (t) => printedLiteral(t) ?? []
-        );
-        return literals.length > 0 ? `{ ${name}: ${literals.join(" | ")} }` : undefined;
+        const types = tagTypesOf(checker, [variant], name);
+        const literals = types.flatMap((t) => printedLiteral(t) ?? []);
+        return literals.length > 0 && literals.length === types.length
+          ? `{ ${name}: ${literals.join(" | ")} }`
+          : undefined;
       });
       missing.push(own ?? checker.typeToString(variant));
     }
@@ -5173,13 +5197,14 @@ function inferredTag(call: HandlerCall): HandlerTag | undefined {
   const explained = other !== undefined && other !== discriminant;
   if (explained && missing.length === 0) {
     const rest = hasWildcard ? ", and `_` takes every value it has no handler for" : "";
-    const message =
+    // Not an error: a plain `string` there can still hold what they name.
+    ctx.reportWarning(
+      callExpr,
       (discriminant === undefined
         ? `match(value, handlers) finds no property to match on${rest}. `
         : `match(value, handlers) matches on '${discriminant}'${rest}. The handlers name values of '${other}'. `) +
-      nameTheProperty(other);
-    if (call.checkMissing && unmatched.length > 0) ctx.reportError(callExpr, message);
-    else ctx.reportWarning(callExpr, message);
+        nameTheProperty(other)
+    );
   }
 
   const certain =
@@ -5212,8 +5237,7 @@ function planHandlers(
   const checker = ctx.typeChecker;
   const keys = new Set(entries.flatMap((e) => e.keys));
   // Without strictNullChecks no type says where a null or a missing tag can be.
-  const options = ctx.program.getCompilerOptions();
-  const nullsInTypes = options.strictNullChecks ?? options.strict;
+  const nullsInTypes = typesShowNull(checker);
   if (!nullsInTypes && (keys.has("null") || keys.has("undefined"))) return undefined;
 
   const valueMembers = membersOfTag(checker, valueType);
@@ -5221,23 +5245,27 @@ function planHandlers(
   const members = valueMembers.filter((t) => !nullish.includes(t));
   const primitive = PLAIN_TAG | BigIntLike;
   const isPrimitive = members.every((t) => holds(t, primitive));
+  // An index signature that hides which properties a value has: not by symbol,
+  // and by number only for `true` and `false`, which can be any property's.
+  const hidesTag = ({ keyType }: ts.IndexInfo) =>
+    holds(keyType, NumberLike)
+      ? keys.has("true") || keys.has("false")
+      : !holds(keyType, ts.TypeFlags.ESSymbolLike);
   // An object to the runtime's `typeof`: not a function, and nothing a string
-  // can be (`{}`). An index signature hides which properties a value has,
-  // except those the type declares.
+  // can be (`{}`).
   const isVariant = (t: ts.Type) =>
     holds(t, ts.TypeFlags.Object) &&
     !holds(t, primitive) &&
     !["call", "apply", "bind"].every((name) => checker.getPropertyOfType(t, name)) &&
     !checker.isTypeAssignableTo(checker.getStringType(), t) &&
-    (checker.getIndexInfosOfType(t).length === 0 ||
+    (!checker.getIndexInfosOfType(t).some(hidesTag) ||
       (explicitDiscriminant !== undefined &&
         checker.getPropertyOfType(t, explicitDiscriminant) !== undefined));
   // A mix of primitives and objects: the runtime tells them apart per value.
   if (!isPrimitive && !members.every(isVariant)) return undefined;
 
-  // The checker gives a type parameter as such even where a condition has
-  // narrowed it, so a member of its constraint may already be ruled out.
-  const checkMissing = !hasWildcard && !unionMembers(valueType).some(isGeneric);
+  const checkMissing =
+    !hasWildcard && !unionMembers(valueType).some((t) => mayBeNarrowed(checker, t));
   const call: HandlerCall = {
     ctx,
     callExpr,
@@ -5289,12 +5317,17 @@ function planHandlers(
     );
   }
 
+  const mayLackTag = members.some((t) => {
+    const property = discriminant && checker.getPropertyOfType(t, discriminant);
+    return !!property && (property.flags & ts.SymbolFlags.Optional) !== 0;
+  });
   const single = tag.tagTypes.every((t) => handlerKeyOfType(t) !== undefined);
   const complete = !hasWildcard && missing.length === 0;
   const sameAsRuntime =
     tag.certain &&
-    // `_` takes a null too, which has no property to read.
-    (nullsInTypes || isPrimitive || !hasWildcard) &&
+    // `_` takes a null too, which has no property to read, and the last handler
+    // would take a missing tag.
+    (nullsInTypes || isPrimitive || !(hasWildcard || mayLackTag)) &&
     (complete || !checkMissing) &&
     nullish.length === 0 &&
     tag.tagTypes.every((t) => holds(t, PLAIN_TAG) || nullishKeyOfType(t) !== undefined) &&
