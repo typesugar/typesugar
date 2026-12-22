@@ -7,7 +7,7 @@
  * Inspired by Scala's Cats Effect Ref
  */
 
-import { IO } from "./io.js";
+import { IO, cancelable } from "./io.js";
 import { Option, Some, None } from "../data/option.js";
 
 // ============================================================================
@@ -319,7 +319,7 @@ export class Semaphore {
    */
   withPermit<A>(fa: IO<A>): IO<A> {
     return IO.bracket(
-      this.acquire(),
+      cancelable(this.acquire()), // it may wait for ever; the permit is taken in its last step
       () => fa,
       () => this.release()
     );

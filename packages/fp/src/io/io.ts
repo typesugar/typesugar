@@ -13,11 +13,12 @@
  * - Async/sync effect handling (async steps resume on a microtask)
  * - Error handling with typed errors
  * - Resource safety with bracket pattern
- * - Best-effort cancellation of race/timeout losers only: the loser's pending
- *   async step's cancel function runs (IO.sleep clears its timer) and an
- *   IOCancelledError is raised into it so finalizers still run. There is no
- *   general fiber/interruption model (no fork/join, no uncancelable masks);
- *   a FromPromise step cannot stop the underlying promise.
+ * - Cancellation of race/timeout losers and of `runIOCancelable` programs: the
+ *   pending async step's cancel function runs (IO.sleep clears its timer) and an
+ *   IOCancelledError is raised into the program so finalizers still run.
+ *   `bracket` acquires and all finalizers run to the end first: a cancel that
+ *   arrives during one is delivered after it. There is no fork/join, and a
+ *   FromPromise step cannot stop the underlying promise.
  *
  * Inspired by Scala's Cats Effect IO
  */
@@ -39,6 +40,7 @@ type IOTag =
   | "Async"
   | "HandleError"
   | "Attempt"
+  | "Mask"
   | "Delay"
   | "FromPromise";
 
@@ -52,6 +54,7 @@ export type IO<A> =
   | Async<A>
   | HandleError<A>
   | Attempt<A>
+  | Mask<A>
   | Delay<A>
   | FromPromise<A>;
 
@@ -109,6 +112,16 @@ interface Attempt<A> {
    * error after their finalizer, so a cancelled fiber still cannot recover.
    */
   readonly seesCancel?: true;
+}
+
+/**
+ * Mask - hold back cancellation while `fa` runs (`on`), or undo one enclosing
+ * mask while it runs (`!on`).
+ */
+interface Mask<A> {
+  readonly _tag: "Mask";
+  readonly fa: IO<A>;
+  readonly on: boolean;
 }
 
 /**
@@ -479,45 +492,52 @@ export const IO = {
   },
 
   /**
-   * Bracket - resource safety pattern
+   * Bracket - resource safety pattern. `release` runs whenever `acquire`
+   * succeeded: after success, failure or cancellation of `use`.
+   *
+   * Only `use` can be cancelled. A cancel that arrives during `acquire` waits
+   * for it, then skips `use` and runs `release`; one that arrives during
+   * `release` waits for it.
    */
   bracket<R, A>(acquire: IO<R>, use: (r: R) => IO<A>, release: (r: R) => IO<void>): IO<A> {
-    return IO.flatMap(acquire, (r) =>
-      IO.flatMap(attemptForFinalizer(IO.suspend(() => use(r))), (result): IO<A> => {
-        return IO.flatMap(release(r), () => {
-          if (isLeft(result)) {
-            return IO.raiseError(result.left!);
-          }
-          return IO.pure(result.right);
-        });
-      })
+    return uncancelable(
+      IO.flatMap(acquire, (r) =>
+        IO.flatMap(
+          attemptForFinalizer(cancelable(IO.suspend(() => use(r)))),
+          (result): IO<A> =>
+            IO.flatMap(release(r), () =>
+              isLeft(result) ? IO.raiseError(result.left!) : IO.pure(result.right)
+            )
+        )
+      )
     );
   },
 
   /**
-   * Guarantee - always run finalizer
+   * Guarantee - always run finalizer. The finalizer cannot be cancelled.
    */
   guarantee<A>(fa: IO<A>, finalizer: IO<void>): IO<A> {
-    return IO.flatMap(attemptForFinalizer(fa), (result) => {
-      return IO.flatMap(finalizer, () => {
-        if (isLeft(result)) {
-          return IO.raiseError(result.left!);
-        }
-        return IO.pure(result.right);
-      });
-    });
+    return uncancelable(
+      IO.flatMap(attemptForFinalizer(cancelable(fa)), (result) =>
+        IO.flatMap(finalizer, () =>
+          isLeft(result) ? IO.raiseError(result.left!) : IO.pure(result.right)
+        )
+      )
+    );
   },
 
   /**
-   * OnError - run an action when error occurs
+   * OnError - run an action when error occurs (cancellation included, as an
+   * `IOCancelledError`). The action cannot be cancelled.
    */
   onError<A>(fa: IO<A>, handler: (e: Error) => IO<void>): IO<A> {
-    return IO.flatMap(attemptForFinalizer(fa), (result) => {
-      if (isLeft(result)) {
-        return IO.flatMap(handler(result.left!), () => IO.raiseError(result.left!));
-      }
-      return IO.pure(result.right);
-    });
+    return uncancelable(
+      IO.flatMap(attemptForFinalizer(cancelable(fa)), (result) =>
+        isLeft(result)
+          ? IO.flatMap(handler(result.left!), () => IO.raiseError(result.left!))
+          : IO.pure(result.right)
+      )
+    );
   },
 
   /**
@@ -613,7 +633,8 @@ export const IO = {
 
 /**
  * Raised inside a fiber that was cancelled (the loser of `IO.race` /
- * `IO.timeout`). It is delivered at the fiber's pending async step so that
+ * `IO.timeout`). It is raised as soon as the fiber is outside a `bracket`
+ * acquire and every finalizer, in place of its next step, so that
  * `guarantee`/`bracket`/`onError` finalizers still run (and the error is
  * re-raised after them); `handleError` handlers, `attempt`, `redeem` and
  * `redeemWith` do NOT see it (a cancelled fiber cannot "recover").
@@ -636,7 +657,8 @@ type Frame =
   | { readonly k: 0; readonly f: (a: unknown) => IO<unknown> } // continuation
   | { readonly k: 1; readonly handler: (e: Error) => IO<unknown> } // HandleError
   | { readonly k: 2 } // Attempt (user-level: skips IOCancelledError)
-  | { readonly k: 3 }; // Attempt that also catches IOCancelledError (finalizers)
+  | { readonly k: 3 } // Attempt that also catches IOCancelledError (finalizers)
+  | { readonly k: 4; readonly depth: number }; // Mask: the depth to go back to
 
 const ATTEMPT_FRAME: Frame = { k: 2 };
 const ATTEMPT_CANCEL_FRAME: Frame = { k: 3 };
@@ -644,6 +666,22 @@ const ATTEMPT_CANCEL_FRAME: Frame = { k: 3 };
 /** Attempt for the finalizer combinators only; they must re-raise a Left. */
 function attemptForFinalizer<A>(fa: IO<A>): IO<Either<Error, A>> {
   return { _tag: "Attempt", fa, seesCancel: true } as unknown as IO<Either<Error, A>>;
+}
+
+/** Hold back cancellation while `fa` runs. */
+function uncancelable<A>(fa: IO<A>): IO<A> {
+  return { _tag: "Mask", fa, on: true };
+}
+
+/**
+ * Let cancellation through again while `fa` runs inside one `uncancelable`
+ * region (an outer region still holds it back). For an acquire that may wait
+ * indefinitely and takes the resource in its last synchronous step.
+ *
+ * @internal
+ */
+export function cancelable<A>(fa: IO<A>): IO<A> {
+  return { _tag: "Mask", fa, on: false };
 }
 
 function toError(e: unknown): Error {
@@ -659,7 +697,8 @@ const schedule: (f: () => void) => void =
  * (unless the IO never completes). Returns a cancel function: cancelling a
  * fiber suspended at an async step calls that step's cancel function (e.g.
  * `clearTimeout` for `IO.sleep`), drops its eventual result, and raises
- * `IOCancelledError` into the fiber. Cancelling a completed fiber is a no-op.
+ * `IOCancelledError` into the fiber. In an uncancelable region the cancel waits
+ * until the region ends. Cancelling twice, or after completion, is a no-op.
  */
 function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => void {
   const stack: Frame[] = [];
@@ -668,7 +707,9 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
   let suspendToken = 0; // bumps on every suspension; stale callbacks are ignored
   let suspended = false;
   let pendingCancel: (() => void) | undefined;
-  let cancelRequested = false;
+  let cancelled = false;
+  let cancelRequested = false; // cancelled, but the error is not raised yet
+  let maskDepth = 0; // enclosing uncancelable regions
 
   function finish(result: Either<Error, A>): void {
     finished = true;
@@ -683,6 +724,13 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
     let val: unknown = value;
 
     while (true) {
+      if (cancelRequested && maskDepth === 0) {
+        cancelRequested = false;
+        current = undefined;
+        err = new IOCancelledError();
+        hasError = true;
+      }
+
       if (current !== undefined) {
         const c: IO<unknown> = current;
         current = undefined;
@@ -716,6 +764,11 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             break;
           case "Attempt":
             stack.push(c.seesCancel ? ATTEMPT_CANCEL_FRAME : ATTEMPT_FRAME);
+            current = c.fa;
+            break;
+          case "Mask":
+            stack.push({ k: 4, depth: maskDepth });
+            maskDepth = c.on ? maskDepth + 1 : Math.max(0, maskDepth - 1);
             current = c.fa;
             break;
           case "Async":
@@ -757,7 +810,7 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             }
             registering = false;
             if (syncResult === undefined) {
-              if (cancelRequested) deliverCancel();
+              if (cancelRequested && maskDepth === 0) deliverCancel();
               return; // the callback will resume the fiber
             }
             val = syncResult.v;
@@ -781,7 +834,8 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
         let frame: Frame | undefined;
         while ((frame = stack.pop()) !== undefined) {
           if (frame.k === 3) break;
-          if (frame.k !== 0 && !(err instanceof IOCancelledError)) break;
+          if (frame.k === 4) maskDepth = frame.depth;
+          else if (frame.k !== 0 && !(err instanceof IOCancelledError)) break;
         }
         if (frame === undefined) {
           finish(Left(err!) as Either<Error, A>);
@@ -815,13 +869,14 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
         }
       } else if (frame.k === 2 || frame.k === 3) {
         val = Right(val);
+      } else if (frame.k === 4) {
+        maskDepth = frame.depth;
       }
       // k === 1 on success: handler goes out of scope, value passes through.
     }
   }
 
   function deliverCancel(): void {
-    if (!suspended || finished) return;
     cancelRequested = false;
     const cancel = pendingCancel;
     suspended = false; // invalidates the pending callback
@@ -838,9 +893,11 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
   loop(io, undefined, undefined);
 
   return () => {
-    if (finished) return;
-    if (suspended) deliverCancel();
-    else cancelRequested = true; // delivered at the next suspension point
+    if (finished || cancelled) return;
+    cancelled = true;
+    cancelRequested = true;
+    if (suspended && maskDepth === 0) deliverCancel();
+    // Otherwise the loop raises it when it next runs outside a region.
   };
 }
 
@@ -911,6 +968,9 @@ export function runIOSync<A>(io: IO<A>): A {
           break;
         case "Attempt":
           stack.push(c.seesCancel ? ATTEMPT_CANCEL_FRAME : ATTEMPT_FRAME);
+          current = c.fa;
+          break;
+        case "Mask": // a synchronous run cannot be cancelled
           current = c.fa;
           break;
         case "Async":
