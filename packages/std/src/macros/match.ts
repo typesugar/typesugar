@@ -4563,21 +4563,30 @@ function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type)
 }
 
 /**
- * Does some handler key name every member of `tagType`, a union of literal
- * types (string, number or boolean literals)? False when a member is not a
- * literal (`string`, `number`, an object), so a wide tag keeps its fallback.
+ * The members of `tagType`, a union of literal types (string, number or
+ * boolean literals), that no handler key names, printed as TS9226 prints them.
+ * Undefined when a member is not a literal (`string`, `number`, an object):
+ * the handlers can't be shown to cover a wide tag, nor to miss part of it.
+ * Members are compared as types, by the value each stands for.
  */
-function handlersCoverTag(entries: ReadonlyArray<{ keys: string[] }>, tagType: ts.Type): boolean {
+function tagMembersWithoutHandler(
+  entries: ReadonlyArray<{ keys: string[] }>,
+  tagType: ts.Type
+): string[] | undefined {
   const members = tagType.isUnion() ? tagType.types : [tagType];
   const keys = new Set(entries.flatMap((e) => e.keys));
-  return members.every((t) => {
-    if (t.isStringLiteral()) return keys.has(t.value);
-    if (t.isNumberLiteral()) return keys.has(String(t.value));
-    if (t.flags & ts.TypeFlags.BooleanLiteral) {
-      return keys.has((t as { intrinsicName?: string }).intrinsicName ?? "");
+  const missing = new Set<string>();
+  for (const t of members) {
+    let key: string | undefined;
+    if (t.isStringLiteral()) key = t.value;
+    else if (t.isNumberLiteral()) key = String(t.value);
+    else if (t.flags & ts.TypeFlags.BooleanLiteral) {
+      key = (t as { intrinsicName?: string }).intrinsicName;
     }
-    return false;
-  });
+    if (key === undefined) return undefined;
+    if (!keys.has(key)) missing.add(getLiteralValueFromType(t) ?? key);
+  }
+  return [...missing];
 }
 
 /**
@@ -4667,6 +4676,7 @@ function expandObjectHandlerMatch(
   const paramName = f.createUniqueName("_m");
   let tagExpr: ts.Expression;
   let tagType: ts.Type;
+  let discriminant: string | undefined;
   // Object dispatch reads the discriminant ONCE into a const (`const _k =
   // _m.kind`) and compares that: TS narrows `_m` through the aliased
   // discriminant, and the non-exhaustive throw can name `_k` — reading
@@ -4679,7 +4689,6 @@ function expandObjectHandlerMatch(
     tagType = valueType;
   } else if (isObject) {
     let discProp: ts.Symbol | undefined;
-    let discriminant: string | undefined;
     try {
       for (const name of explicitDiscriminant
         ? [explicitDiscriminant]
@@ -4735,12 +4744,29 @@ function expandObjectHandlerMatch(
     );
   };
 
+  const missing =
+    wildcardHandler === undefined ? tagMembersWithoutHandler(entries, tagType) : undefined;
+  if (missing !== undefined && missing.length > 0) {
+    // As the other two forms: a member no handler names is a compile error.
+    reportMissingCases(
+      ctx,
+      callExpr,
+      {
+        kind: "missing",
+        what: discriminant === undefined ? "cases" : "variants",
+        missing:
+          missing.join(", ") +
+          (discriminant === undefined ? "" : ` (discriminant: "${discriminant}")`),
+      },
+      "a `_` handler"
+    );
+  }
   // Handlers for every member of the tag's literal union: the last handler
   // needs no test, and nothing after it (MatchError, the non-exhaustive
   // throw) can run, as with the fluent form's covering arm. A value outside
   // the static type takes the last handler. Members compared as types.
   const covering =
-    wildcardHandler === undefined && handlersCoverTag(entries, tagType)
+    missing?.length === 0
       ? entries.reduce<(typeof entries)[number] | undefined>(
           (last, e) =>
             e.keys.some((k) => literalsForHandlerKey(f, k, tagType).length > 0) ? e : last,

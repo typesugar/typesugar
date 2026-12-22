@@ -1,7 +1,7 @@
 # Pattern Matching (object form)
 
-Dispatch on a discriminated union with `match(value, handlers)`. For exhaustiveness
-checking and structural patterns, use the fluent `match().case()` API, or its statement
+Dispatch on a discriminated union with `match(value, handlers)`. For guards and
+structural patterns, use the fluent `match().case()` API, or its statement
 form `match: switch`, in [Pattern Matching](./pattern-matching.md).
 
 ## Quick Start
@@ -28,9 +28,17 @@ const message = match(result, {
 - **Compiles to a conditional chain** — the transformer inlines the dispatch; without it,
   `match` runs as an ordinary function with the same behaviour
 
-This form is **not exhaustiveness-checked**: every handler is optional, so a missing
-variant compiles and throws `Error("Non-exhaustive match: no handler for '…'")` at runtime.
-Add a `_` handler, or use the fluent API when you want a compile-time error for a missing case.
+A variant with no handler is a compile error, unless there is a `_` handler
+([TS9226](../errors/TS9226.md)):
+
+```typescript
+match(result, { Ok: ({ value }) => `Got ${value}` });
+// error TS9226: Non-exhaustive match — missing variants: "Err" (discriminant: "kind")
+```
+
+This is checked when the value, or its discriminant, is a union of literals. Over any other type
+(a `string`, a `number`, `any`, a nullable union) it isn't, and a value with no handler throws
+`Non-exhaustive match: no handler for '…'` at run time. Add a `_` handler there.
 
 The inlined dispatch reads the discriminant once (`const _k = _m.kind`), calls a handler
 with no parameters without an argument, and type-checks under `strict: true`
@@ -77,7 +85,7 @@ const name = match(shape, {
 
 ## Exhaustiveness and MatchError
 
-The fluent `match().case().then().else()` API (see [Pattern Matching](./pattern-matching.md)) enforces compile-time exhaustiveness. Missing cases produce a [TS9226](../errors/TS9226.md) error (e.g. `Non-exhaustive match — missing cases: "green", "blue"`). When the arms can't be shown to cover the value, the generated code ends in a throw of `MatchError` with the unmatched value on `.value` (see [Runtime Safety Net](./pattern-matching.md#runtime-safety-net)).
+Both forms check exhaustiveness at compile time. In the fluent `match().case().then().else()` API (see [Pattern Matching](./pattern-matching.md)), missing cases produce a [TS9226](../errors/TS9226.md) error (e.g. `Non-exhaustive match — missing cases: "green", "blue"`). When the arms can't be shown to cover the value, the generated code ends in a throw of `MatchError` with the unmatched value on `.value` (see [Runtime Safety Net](./pattern-matching.md#runtime-safety-net)).
 
 ## Learn More
 
