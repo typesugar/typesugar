@@ -8,6 +8,7 @@ Values now rejected:
 
 - An object without a key its type requires, even if the key's type includes `undefined` or is `unknown`. Make the key optional (`a?: number`) if it may be missing.
 - A `Map` or `Set` with a key or value of the wrong type.
+- A function without the properties its type declares, such as `tag` in `{ (): void; tag: string }`.
 - An array with holes, unless its element type includes `undefined`.
 - An array, `Map` or `Date` where the type is a record such as `Record<string, unknown>`.
 - With `exactOptionalPropertyTypes`, `undefined` in an optional key whose type doesn't include it.
@@ -16,6 +17,8 @@ Types that are now a compile-time error, because their check let wrong values th
 
 - A type TypeScript could not resolve, for example because its import is missing.
 - A mapped type over a type parameter, such as `Partial<T>`.
-- An index signature whose pattern the macros can't check (it was a warning).
+- An index signature whose pattern the macros can't check, such as `Record<Uppercase<string>, V>`.
+- An interface that extends an unresolved type.
+- A function type with a property the macros can't check, such as a template literal.
 
 `assert` and `assertType` throw a `ValidationFailedError`, which lists every problem in `errors`. Its message starts with "Validation failed:", as before, but now includes them all.

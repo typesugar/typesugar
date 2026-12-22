@@ -144,7 +144,11 @@ function hasUnknownKeys(g: Gen, type: ts.Type): boolean {
 function isInstantiable(type: ts.Type): boolean {
   return (
     (type.flags & (ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Index)) !== 0 ||
-    (type.isUnionOrIntersection() && type.types.some(isInstantiable))
+    (type.isUnionOrIntersection() && type.types.some(isInstantiable)) ||
+    ((type.flags & ts.TypeFlags.TemplateLiteral) !== 0 &&
+      (type as ts.TemplateLiteralType).types.some(isInstantiable)) ||
+    ((type.flags & ts.TypeFlags.StringMapping) !== 0 &&
+      isInstantiable((type as ts.StringMappingType).type))
   );
 }
 
@@ -161,13 +165,39 @@ function globalTypeName(g: Gen, type: ts.Type, names: ReadonlySet<string>): stri
     : undefined;
 }
 
+/** The types a class or interface extends. */
+function baseTypes(g: Gen, type: ts.Type): readonly ts.Type[] {
+  const isReference = (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference;
+  const declared = isReference ? (type as ts.TypeReference).target : type;
+  return declared.isClassOrInterface() ? g.ctx.typeChecker.getBaseTypes(declared) : [];
+}
+
+/** Whether a class or interface extends a type TypeScript could not resolve. */
+function hasUnresolvedBase(g: Gen, type: ts.Type): boolean {
+  const declarations = type.isIntersection() ? [] : (type.getSymbol()?.declarations ?? []);
+  return (
+    declarations.some((d) => {
+      if (!ts.isInterfaceDeclaration(d) && !ts.isClassLike(d)) return false;
+      const bases = d.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
+      // A class extends a value, which may legitimately be `any`.
+      return bases?.types.some((base) =>
+        isUnresolved(
+          g.ctx.typeChecker.getTypeAtLocation(ts.isInterfaceDeclaration(d) ? base : base.expression)
+        )
+      );
+    }) || baseTypes(g, type).some((t) => hasUnresolvedBase(g, t))
+  );
+}
+
 function isCallable(g: Gen, type: ts.Type): boolean {
   const checker = g.ctx.typeChecker;
   return (
     checker.getSignaturesOfType(type, ts.SignatureKind.Call).length > 0 ||
     checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length > 0 ||
     globalTypeName(g, type, FUNCTION_GLOBALS) !== undefined ||
-    (type.isIntersection() && type.types.some((t) => isCallable(g, t)))
+    (type.isIntersection() && type.types.some((t) => isCallable(g, t))) ||
+    // `interface F extends Function {}` has no signature of its own.
+    baseTypes(g, type).some((t) => isCallable(g, t))
   );
 }
 
@@ -244,7 +274,13 @@ function classify(g: Gen, type: ts.Type): Kind {
     // phantom type with no runtime representation, so only the primitive
     // part can (and should) be checked.
     if (prims.length > 0) return { k: "intersection-prim", members: prims };
-    if (type.types.every((t) => t.flags & ts.TypeFlags.Object)) return objectKind(g, type);
+    if (type.types.every((t) => t.flags & ts.TypeFlags.Object)) {
+      for (const member of type.types) {
+        const kind = classify(g, member);
+        if (kind.k === "unsupported") return kind;
+      }
+      return objectKind(g, type);
+    }
     return { k: "unsupported", why: "intersection of non-object types" };
   }
   if (flags & ts.TypeFlags.NonPrimitive) return { k: "nonprimitive" };
@@ -262,6 +298,9 @@ function classify(g: Gen, type: ts.Type): Kind {
     }
     if (hasUnknownKeys(g, type)) {
       return { k: "unsupported", why: "its keys depend on a type parameter" };
+    }
+    if (hasUnresolvedBase(g, type)) {
+      return { k: "unsupported", why: "it extends a type that could not be resolved" };
     }
     const collection = globalTypeName(g, type, COLLECTIONS);
     if (collection) {
@@ -427,17 +466,21 @@ function memberLabel(name: string): string {
 
 /**
  * Properties that have a string name we can read at runtime (skips symbol /
- * #private keys). A constructor's `prototype` is skipped too: its type is the
- * instance type, but the fields of an instance aren't on the prototype object.
+ * #private keys). For a function type, also skips what the standard library
+ * declares (reading `Function`'s `caller` throws) and a constructor's
+ * `prototype`: its type is the instance type, but the fields of an instance
+ * aren't on the prototype object.
  */
 function checkableProperties(g: Gen, type: ts.Type): ts.Symbol[] {
   const checker = g.ctx.typeChecker;
+  const callable = isCallable(g, type);
   const isConstructor = checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length > 0;
+  const fromLibrary = (p: ts.Symbol) =>
+    p.declarations?.every((d) => g.ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()));
   return checker.getPropertiesOfType(type).filter((p) => {
     const esc = p.escapedName as string;
-    return (
-      !esc.startsWith("__@") && !esc.startsWith("__#") && !(isConstructor && esc === "prototype")
-    );
+    if (esc.startsWith("__@") || esc.startsWith("__#")) return false;
+    return !(isConstructor && esc === "prototype") && !(callable && fromLibrary(p));
   });
 }
 
@@ -453,44 +496,58 @@ function indexChecks(g: Gen, type: ts.Type): IndexCheck[] {
   const out: IndexCheck[] = [];
   for (const info of g.ctx.typeChecker.getIndexInfosOfType(type)) {
     // `Record<UserId, V>` with `UserId = string & Brand`: the brand has no
-    // runtime value, so the string part decides.
-    const key = info.keyType.isIntersection()
-      ? (info.keyType.types.find((t) => t.flags & PRIMITIVE_LIKE) ?? info.keyType)
-      : info.keyType;
-    if (key.flags & ts.TypeFlags.String) {
+    // runtime value, so the primitive parts decide.
+    const keys = info.keyType.isIntersection()
+      ? info.keyType.types.filter((t) => t.flags & PRIMITIVE_LIKE)
+      : [info.keyType];
+    if (keys.some((t) => t.flags & ts.TypeFlags.ESSymbolLike)) continue;
+    const narrowing = keys.filter((t) => !(t.flags & ts.TypeFlags.String));
+    const tests = narrowing.map((t) => keyTest(g, t)).filter((t) => t !== undefined);
+    if (tests.length < narrowing.length) {
+      uncheckedPattern(g, type, info.keyType);
+      // Fail closed: if the error is ignored, any key is rejected.
+      out.push({ type: g.ctx.typeChecker.getNeverType() });
+    } else if (tests.length === 0) {
       out.push({ type: info.type });
-    } else if (key.flags & ts.TypeFlags.Number) {
-      // `(+k).toString() === k`: the keys TypeScript treats as numeric.
+    } else {
       out.push({
         type: info.type,
         covers: (k) =>
-          strictEq(
+          and(
             f,
-            f.createCallExpression(
-              f.createPropertyAccessExpression(
-                f.createParenthesizedExpression(
-                  f.createPrefixUnaryExpression(ts.SyntaxKind.PlusToken, k)
-                ),
-                "toString"
-              ),
-              undefined,
-              []
-            ),
-            k
+            tests.map((test) => test(k))
           ),
       });
-    } else if (key.flags & ts.TypeFlags.TemplateLiteral) {
-      const covers = patternTest(g, key as ts.TemplateLiteralType);
-      if (covers) {
-        out.push({ type: info.type, covers });
-      } else {
-        uncheckedPattern(g, type, key);
-        // Fail closed: if the error is ignored, any key is rejected.
-        out.push({ type: g.ctx.typeChecker.getNeverType() });
-      }
     }
   }
   return out;
+}
+
+type KeyTest = (k: ts.Expression) => ts.Expression;
+
+/** The test for the keys of type `key`; undefined when they can't be told apart. */
+function keyTest(g: Gen, key: ts.Type): KeyTest | undefined {
+  const f = g.ctx.factory;
+  if (key.flags & ts.TypeFlags.TemplateLiteral) {
+    return patternTest(g, key as ts.TemplateLiteralType);
+  }
+  if (!(key.flags & ts.TypeFlags.Number)) return undefined;
+  // `(+k).toString() === k`: the keys TypeScript treats as numeric.
+  return (k) =>
+    strictEq(
+      f,
+      f.createCallExpression(
+        f.createPropertyAccessExpression(
+          f.createParenthesizedExpression(
+            f.createPrefixUnaryExpression(ts.SyntaxKind.PlusToken, k)
+          ),
+          "toString"
+        ),
+        undefined,
+        []
+      ),
+      k
+    );
 }
 
 function uncheckedPattern(g: Gen, type: ts.Type, key: ts.Type): void {
@@ -504,10 +561,7 @@ function uncheckedPattern(g: Gen, type: ts.Type, key: ts.Type): void {
 }
 
 /** A test for `prefix${string}suffix` / `prefix${number}suffix`; undefined for other patterns. */
-function patternTest(
-  g: Gen,
-  pattern: ts.TemplateLiteralType
-): ((k: ts.Expression) => ts.Expression) | undefined {
+function patternTest(g: Gen, pattern: ts.TemplateLiteralType): KeyTest | undefined {
   const f = g.ctx.factory;
   if (pattern.types.length !== 1) return undefined;
   const [prefix, suffix] = pattern.texts;
@@ -787,8 +841,8 @@ function isRecord(g: Gen, type: ts.Type): boolean {
 /**
  * The test for the container itself: a function for a callable type, a
  * non-null object otherwise. A record must be a plain object or a class
- * instance: TypeScript gives arrays, `Map`s and dates no string index
- * signature, but their own keys alone would pass.
+ * instance: arrays, `Map`s and dates have no string index signature, but
+ * their own keys alone would pass.
  */
 function containerExpr(
   g: Gen,
@@ -828,6 +882,12 @@ function admitsUndefined(type: ts.Type): boolean {
   const flags =
     ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
   return (type.flags & flags) !== 0 || (type.isUnion() && type.types.some(admitsUndefined));
+}
+
+/** Whether `prop` needs a test that the key is there, since its value may be undefined. */
+function needsKeyTest(g: Gen, prop: ts.Symbol, propType: ts.Type): boolean {
+  if (prop.flags & ts.SymbolFlags.Optional) return false;
+  return admitsUndefined(propType) || declaredNullish(g, propTypeNode(prop)).some(ts.isIdentifier);
 }
 
 /** The test under which an optional property is not checked further. */
@@ -956,12 +1016,13 @@ function structuralBody(
   for (const prop of checkableProperties(g, type)) {
     const propType = checker.getTypeOfSymbolAtLocation(prop, g.callExpr);
     const acc = memberAccess(g, source, prop.name);
-    const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-    let p = pred(g, propType, acc, label + memberLabel(prop.name));
-    if (!optional && admitsUndefined(propType)) p = and(f, [hasKey(g, source, prop.name), p]);
+    const p = pred(g, propType, acc, label + memberLabel(prop.name));
     const extra = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
-    if (optional) extra.unshift(optionalSkip(g, source, prop.name));
-    parts.push(extra.length > 0 ? or(f, [...extra, p]) : p);
+    if (prop.flags & ts.SymbolFlags.Optional) extra.unshift(optionalSkip(g, source, prop.name));
+    const value = extra.length > 0 ? or(f, [...extra, p]) : p;
+    parts.push(
+      needsKeyTest(g, prop, propType) ? and(f, [hasKey(g, source, prop.name), value]) : value
+    );
   }
   const indexes = indexChecks(g, type);
   if (indexes.length > 0) {
@@ -1265,24 +1326,24 @@ function structuralChecks(
       appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name))),
       label + memberLabel(prop.name)
     );
-    const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-    if (!optional && admitsUndefined(propType)) {
+    const skip = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
+    if (prop.flags & ts.SymbolFlags.Optional) skip.unshift(optionalSkip(g, source, prop.name));
+    const value =
+      skip.length > 0 && c.length > 0
+        ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))]
+        : c;
+    if (needsKeyTest(g, prop, propType)) {
       const propPath = appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name)));
       inner.push(
         f.createIfStatement(
           not(f, hasKey(g, source, prop.name)),
           f.createBlock([errorPush(f, propPath, "missing required key")], true),
-          c.length > 0 ? f.createBlock(c, true) : undefined
+          value.length > 0 ? f.createBlock(value, true) : undefined
         )
       );
-      continue;
+    } else {
+      inner.push(...value);
     }
-    if (c.length === 0) continue;
-    const skip = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
-    if (optional) skip.unshift(optionalSkip(g, source, prop.name));
-    inner.push(
-      ...(skip.length > 0 ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))] : c)
-    );
   }
   const indexes = indexChecks(g, type);
   if (indexes.length > 0) {

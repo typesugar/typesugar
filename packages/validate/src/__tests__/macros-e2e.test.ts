@@ -109,6 +109,10 @@ const DECLARATIONS = `
   export interface Address { street: string; city: string; zip: string; country: string }
   export interface Order { from: Address; to: Address; via: Address[] }
   export interface Tagged { (a: number): string; tag: string }
+  export interface Command extends Function { tag: string }
+  export interface TypeOf<T> extends Function { new (...args: any[]): T }
+  const AnyBase: any = Object;
+  export class Mixed extends AnyBase { own = 1 }
   export class Point { static origin = 0; constructor(public x: number) {} }
   export type UserId = string & { readonly __brand: "UserId" };
   declare global { interface Date { addedByTheProgram(): Date } }
@@ -118,6 +122,9 @@ const tagged = Object.assign((a: number) => String(a), { tag: "t" });
 class Point {
   static origin = 0;
   constructor(public x: number) {}
+}
+class Mixed {
+  own = 1;
 }
 const address = { street: "s", city: "c", zip: "z", country: "AU" };
 
@@ -189,9 +196,19 @@ const TYPES: [type: string, accepts: unknown[], rejects: unknown[]][] = [
   ],
   ["Record<UserId, number>", [{ u1: 1 }], [{ u1: "x" }]],
 
+  // Only `ab…z` falls under both patterns.
+  ["{ [k: `a${string}` & `${string}z`]: number }", [{ abz: 1, ab: "x", bz: "x" }], [{ abz: "x" }]],
+
   ["Tagged", [tagged], [(a: number) => String(a), { tag: "t" }]],
   ["(() => void) & { a: number }", [Object.assign(() => {}, { a: 1 })], [() => {}, { a: 1 }]],
   ["typeof Point", [Point], [() => 1, {}]],
+  // Reading the `caller` that Function declares would throw.
+  ["Command", [tagged], [() => 1, { tag: "t" }]],
+  ["Function & { tag: string }", [tagged], [() => 1, { tag: "t" }]],
+  ["TypeOf<object>", [Point], [{}]],
+  ["SymbolConstructor", [Symbol], [{}]],
+  ["Mixed", [new Mixed()], [{}]],
+
   // Holes read as undefined.
   ["string[]", [["a"], []], [[, "a"], new Array(2), { length: 0 }]],
   ["(string | undefined)[]", [[, "a"]], [[, 1]]],
@@ -243,6 +260,14 @@ const cases = {
     export function inlineMapped<T>() { return is<{ [K in keyof T]: string }>(); }
     export function record<K extends string>() { return is<Record<K, number>>(); }
     export function branded<T>() { return is<T & string>(); }
+    export function partialAndMore<T>() { return is<Partial<T> & { a: string }>(); }
+    export function functionAndMore<T>() { return is<(() => void) & Partial<T>>(); }
+    export function keyPattern<K extends string>() { return is<{ [P in \`x-\${K}\`]: number }>(); }
+    export function mappedKey<K extends string>() { return is<Record<Uppercase<K>, number>>(); }
+    interface Extended extends Generated { n: number }
+    interface Further extends Extended { m?: number }
+    export const extendsUnresolved = is<Further>();
+    export const mappedPattern = is<Record<Uppercase<string>, number>>();
     export const pattern = is<{ [k: \`\${string}-\${string}\`]: number }>();
   `,
   mappedOverKnownKeys: `
@@ -358,10 +383,16 @@ describe("what each type accepts", () => {
     }
   );
 
-  it("without strictNullChecks, a written `null` is still accepted", () => {
+  it("without strictNullChecks, a written `null` or `undefined` still counts", () => {
     const loose = program(
       {
-        nulls: `export const g = is<{ x: string | null }>(); export const t = is<number | null>();`,
+        nulls: `
+          export const g = is<{ x: string | null }>();
+          export const t = is<number | null>();
+          interface U { a: number | undefined; b: void | null }
+          export const u = is<U>();
+          export const v = validate<U>();
+        `,
       },
       { strict: false }
     )("nulls");
@@ -371,6 +402,15 @@ describe("what each type accepts", () => {
     expect(m.g({ x: 1 })).toBe(false);
     expect(m.t(null)).toBe(true);
     expect(m.t("1")).toBe(false);
+    for (const [value, ok] of [
+      [{ a: undefined, b: null }, true],
+      [{ a: 1, b: undefined }, true],
+      [{ b: null }, false],
+      [{ a: 1 }, false],
+      [{ a: "x", b: null }, false],
+    ] as const) {
+      expect([value, m.u(value), isValid(m.v(value))]).toEqual([value, ok, ok]);
+    }
   });
 });
 
@@ -401,25 +441,31 @@ describe("exactOptionalPropertyTypes", () => {
 });
 
 describe("compile-time diagnostics", () => {
-  it("a type that can't be checked is an error, and its check rejects everything", () => {
+  it("a type that can't be checked is an error, and its check rejects every value it can't vouch for", () => {
     const e = expand("uncheckable");
     const m = run(e.code);
-    const values = [5, "a", null, {}, { a: "x" }, { "a-b": 1 }, { user: 1, n: 1 }];
+    const values = [5, "a", null, {}, { a: "x" }, { "a-b": 1 }, { user: 1, n: 1 }, { n: 1 }];
     const guards = Object.entries(m).map(([name, g]) => [
       name,
-      /^(unresolved|nested|undeclared|pattern)$/.test(name) ? g : g(),
+      /^(unresolved|nested|undeclared|extendsUnresolved|mappedPattern|pattern)$/.test(name)
+        ? g
+        : g(),
     ]);
     for (const [name, guard] of guards) {
       const accepted = values.filter(guard);
-      // An object without keys has nothing for the unsupported pattern to cover.
-      expect([name, accepted]).toEqual([name, name === "pattern" ? [{}] : []]);
+      // An object without keys has nothing for an unsupported pattern to cover.
+      expect([name, accepted]).toEqual([
+        name,
+        /pattern/i.test(name) && name !== "keyPattern" ? [{}] : [],
+      ]);
     }
-    expect(e.errors.filter((m) => m.includes("could not be resolved"))).toHaveLength(3);
-    expect(e.errors.filter((m) => m.includes("type parameter"))).toHaveLength(5);
-    expect(e.errors.filter((m) => m.includes("keys matching `${string}-${string}`"))).toHaveLength(
-      1
-    );
-    expect(e.errors).toHaveLength(9);
+    expect(e.errors.filter((m) => m.includes("could not be resolved"))).toHaveLength(4);
+    expect(e.errors.filter((m) => m.includes("type parameter"))).toHaveLength(9);
+    expect(e.errors.filter((m) => m.includes("cannot check the keys matching"))).toEqual([
+      expect.stringContaining("Uppercase<string>"),
+      expect.stringContaining("`${string}-${string}`"),
+    ]);
+    expect(e.errors).toHaveLength(15);
   });
 
   it("a mapped type over known keys, and a written `any`, are fine", () => {

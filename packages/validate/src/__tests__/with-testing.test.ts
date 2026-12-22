@@ -176,5 +176,6 @@ describe.each(ORDERS)("validate + testing loaded together (%s)", (order) => {
 });
 
 it("load order does not change the output", () => {
+  expect([...outputs.keys()]).toEqual(expect.arrayContaining(["testing-first", "validate-first"]));
   expect(outputs.get("testing-first")).toEqual(outputs.get("validate-first"));
 });

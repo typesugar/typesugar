@@ -294,7 +294,7 @@ const isUser = (value: unknown): value is User => {
 };
 ```
 
-(Parentheses trimmed.) A type that is recursive, or used in several places, becomes one function that each use calls, so the output doesn't repeat its checks.
+(Parentheses trimmed.) A recursive type, or a larger type used in several places, becomes one function that each use calls, so the output doesn't repeat its checks.
 
 A `Schema` instance passed to a generic function such as `processBody` above
 is specialized (the dictionary is eliminated and `parse` is inlined) only when
@@ -354,8 +354,8 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 | unions (incl. discriminated unions, `T \| null`)  | any member matches                                                                                                               |
 | objects / interfaces                              | non-null object, then every property. Only an optional key may be missing: `{ a: number \| undefined }` needs the key `a`        |
 | index signatures                                  | every own enumerable key the signature covers: all keys, numeric keys, or keys matching a pattern such as `` `data-${string}` `` |
-| records (a `string` index signature)              | as above, and the value must be a plain object or class instance, not an array, `Map` or `Date`                                  |
-| functions, methods, constructors                  | `typeof === "function"`, then any properties the type declares on the function                                                   |
+| records (a `string` index signature)              | as above, and the value must be a plain object or class instance, not an array, `Map` or `Date`, even for `Record<string, any>`  |
+| functions, methods, constructors                  | `typeof === "function"`, then the properties the type declares on it. The standard library's own (`name`, `caller`) are skipped  |
 | arrays, tuples                                    | `Array.isArray`, tuple length, every element. A hole counts as `undefined`                                                       |
 | `Map`, `Set`, `ReadonlyMap`, `ReadonlySet`        | `instanceof`, then every key and value                                                                                           |
 | `Date`, `RegExp`, typed arrays, ...               | `instanceof`                                                                                                                     |
@@ -365,8 +365,9 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 Types that cannot be checked precisely are a **compile-time error**: type
 parameters and mapped types over one (`Partial<T>`), a type TypeScript could not
 resolve (a missing import), template literal types, `unique symbol`, variadic
-tuples, and similar. The generated check for them rejects every value, so an
-ignored error fails closed rather than accepting anything.
+tuples, and similar. If the error is ignored, the generated check rejects the
+part it can't check: every value of an unsupported type, or every key of an
+object whose index pattern is unsupported.
 
 With `exactOptionalPropertyTypes`, an optional key may be missing but may not
 hold `undefined`, unless its type includes `undefined`.
@@ -380,6 +381,8 @@ Some values pass because TypeScript's types allow them:
 
 - **Object types need an object**: TypeScript lets `"abc"` be a `{ length: number }` and `5` be a `{}`; the check rejects both.
 - **Index patterns** can have one `string` or `number` placeholder. Any other pattern is a compile-time error.
+- **Subtypes of `Map` and `Set`**, such as `Map<string, number> & { tag: string }`, are checked as objects with methods. Their contents are not checked.
+- **Records** reject objects with their own `Symbol.toStringTag`, such as a module namespace (`import * as ns`).
 - **`Promise`, `WeakMap` and `WeakSet` contents are not checked**: they can't be read synchronously.
 - **Cyclic values** of a recursive type overflow the stack. `JSON.parse` never produces one.
 - **Symbol-keyed and `#private` members are skipped**: they cannot be read off
