@@ -22,11 +22,15 @@ const ROOT = process.cwd();
 const IGNORE_DIRS = new Set(["node_modules", "dist", "templates", "sandbox", ".git", "out"]);
 const TEST_RE = /\.(test|spec)\.tsx?$/;
 
-// A disabled test. `skipIf`/`runIf` are deliberately excluded (conditional gates).
-const SKIP_RE = /\b(?:(?:describe|it|test)\.(?:skip|todo|fails)|xit|xdescribe)\s*\(/;
+// A disabled test: `.skip`, `.todo` or `.fails` anywhere in the chain (`it.skip.each`,
+// `it.concurrent.skip`), or a `{ skip: true }` option. `skipIf`/`runIf` are
+// deliberately excluded (conditional gates).
+const SKIP_CALL = String.raw`\b(?:(?:describe|it|test)(?:\.\w+)*?\.(?:skip|todo|fails)\b(?:\.\w+)*|xit|xdescribe)\s*`;
+const SKIP_RE = new RegExp(
+  SKIP_CALL + String.raw`(?:\(|(?<=\.each)\`)|\{[^}]*\b(?:skip|todo|fails):\s*true\b`
+);
 // Title present on the skip's own line, e.g. `it.skip("foo", …)`.
-const INLINE_TITLE_RE =
-  /\b(?:(?:describe|it|test)\.(?:skip|todo|fails)|xit|xdescribe)\s*\(\s*[`'"]/;
+const INLINE_TITLE_RE = new RegExp(SKIP_CALL + "\\(\\s*[`'\"]");
 const REF_RE = /#\d+|PEP-\d+|issues\//i;
 const EMPTY_BODY_RE = /\(\s*\)\s*=>\s*\{\s*\}\s*\)/; // () => {})
 
