@@ -198,8 +198,10 @@ export function mapEither<E, A, B>(e: Either<E, A>, f: (a: A) => B): Either<E, B
 
     expect(entryNamed(program, "Option")).toBeDefined();
     expect(entryNamed(program, "Either")).toBeDefined();
-    expect(entryNamed(program, "Either")!.constructors?.get("Right")).toEqual({ kind: "identity" });
-    expect(entryNamed(program, "Either")!.constructors?.get("Left")).toEqual({ kind: "identity" });
+    expect(entryNamed(program, "Option")!.constructors?.get("Some")).toEqual({ kind: "identity" });
+    // `Right(value: A)` has to build the tagged object: replacing the call by
+    // its argument would lose the tag.
+    expect(entryNamed(program, "Either")!.constructors).toBeUndefined();
     expect(entryNamed(program, "Either")!.methods?.get("mapEither")).toBe("mapEither");
   });
 

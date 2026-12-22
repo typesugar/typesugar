@@ -36,6 +36,8 @@ export function signatureProvesIdentity(
   return declarations.every((declaration) => {
     const [parameter, ...rest] = declaration.parameters;
     if (!parameter?.type || rest.length > 0 || parameter.dotDotDotToken) return false;
+    // Left out, or `undefined`: the constructor has to supply something.
+    if (parameter.questionToken) return false;
     const typeArguments = typeArgumentsOf(declaration.type, opaque, opaqueSymbol, checker);
     if (!typeArguments) return false;
     const proof = new Proof(checker, opaque, typeArguments);
