@@ -10,8 +10,6 @@ export interface Chain {
   readonly expr: string;
   /** The log expected from both, joined with spaces. */
   readonly log?: string;
-  /** Left unfused, with a warning this matches. */
-  readonly left?: RegExp;
 }
 
 const ARR = "const arr: number[] = [1, 2, 3, 4];";
@@ -57,7 +55,10 @@ export const CHAINS: readonly Chain[] = [
     name: "the element index to map",
     expr: "[1, 2, 3].map((x, i) => x * i).reduce((a, b) => a + b, 0)",
   },
-  { name: "the element index to reduce", expr: "[1, 2, 3].reduce((a, b, i) => a + b * i, 0)" },
+  {
+    name: "the element index to reduce",
+    expr: "[1, 2, 3].reduce((a, b, i) => a + b * i, 0)",
+  },
   {
     name: "each stage has its own index",
     expr: "[5, 6, 7, 8].filter((x) => x % 2 === 0).map((x, i) => i).reduce((a, b) => a + b * 10, 0)",
@@ -103,8 +104,83 @@ export const CHAINS: readonly Chain[] = [
     expr: `mixed.filter((x): x is number => typeof x === "number").map((x) => x.toFixed(1)).reduce((a, b) => a + b, "")`,
   },
 
+  // Arguments a callback's type doesn't show.
+  {
+    name: "a type with fewer parameters than the function: a built-in",
+    pre: `const f: (s: string) => number = parseInt;`,
+    expr: `["10", "10", "10"].map(f).reduce((a, b) => a + b, 0)`,
+  },
+  {
+    name: "a type with fewer parameters than the function: a default",
+    pre: "const f: (x: number) => number = (x: number, k = 100) => x + k;",
+    expr: "[1, 2, 3].map(f).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "a type with fewer parameters than the function: a reduce callback",
+    pre: "const f: (a: number, b: number) => number = Math.max;",
+    expr: "[1, 2, 3, 0].reduce(f, 0)",
+  },
+  {
+    name: "a callback that reads arguments.length",
+    pre: ARR,
+    expr: "arr.map(function (_x) { return arguments.length; }).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "a callback that reads arguments[1]",
+    pre: `${ARR} function second(_x: number): number { return arguments[1]; }`,
+    expr: "arr.map(second).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "a lazy callback gets the value only",
+    expr: "lazy([1, 2]).map(function (_x) { return arguments.length; }).toArray()",
+  },
+  {
+    name: "an imported callback that is reassigned gets every argument",
+    pre: ARR,
+    expr: "arr.map(countAll).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "callbacks whose declaration can be read, at a later stage",
+    pre: `${ARR} const twice = (x: number) => x * 2; function add(a: number, b: number) { return a + b; }`,
+    expr: "arr.map(twice).filter(Boolean).map(half).map(String).map(Number.parseFloat).reduce(add, 0)",
+  },
+
+  // Evaluation order: the source, then the arguments left to right.
+  {
+    name: "the source before a callback expression",
+    pre: `${ARR} const src = () => { log.push("src"); return arr; }; const mk = () => { log.push("mk"); return (x: number) => x; };`,
+    expr: "src().map(mk()).reduce((a, b) => a + b, 0)",
+    log: "src mk",
+  },
+  {
+    name: "the source before a take count",
+    pre: "const q = [1, 2, 3];",
+    expr: "lazy(q.splice(0, 2)).take(q.length).toArray()",
+  },
+  {
+    name: "the source before the initial value",
+    pre: "const q = [1, 2, 3];",
+    expr: "(q.splice(0)).reduce((a, b) => a + b, q.length * 100)",
+  },
+
+  // Each callback is one function for the whole run.
+  {
+    name: "a function expression that keeps state on itself",
+    pre: ARR,
+    expr: "arr.map(function f(_x: number): number { const self = f as { n?: number }; return (self.n = (self.n ?? 0) + 1); }).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "an item of a class declared inside a callback",
+    pre: ARR,
+    expr: "arr.map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).filter((b) => b.v > 1).reduce((a, b) => a + b.v, 0)",
+  },
+
   // Results when nothing matches.
-  { name: "array find: undefined", pre: ARR, expr: "arr.map((x) => x * 2).find((x) => x > 100)" },
+  {
+    name: "array find: undefined",
+    pre: ARR,
+    expr: "arr.map((x) => x * 2).find((x) => x > 100)",
+  },
   {
     name: "array find: a match",
     pre: ARR,
@@ -117,6 +193,11 @@ export const CHAINS: readonly Chain[] = [
     pre: GEN,
     expr: `lazy(gen(10)).map((x) => { log.push("m" + x); return x; }).take(2).toArray()`,
     log: "pull0 m0 pull1 m1 closed",
+  },
+  {
+    name: "take where a local variable is called Math",
+    pre: `${ARR} const Math = { trunc: () => 1 }; const n = 3;`,
+    expr: "lazy(arr).take(n).toArray()",
   },
   {
     name: "take after filter counts what passed",
@@ -132,34 +213,150 @@ export const CHAINS: readonly Chain[] = [
   ),
 
   // lazy() is found by what the name refers to.
-  { name: "a renamed import of lazy", expr: "l([1, 2, 3]).map((x) => x * 2).toArray()" },
-  { name: "lazy through a namespace", expr: "F.lazy([1, 2, 3]).map((x) => x + 1).toArray()" },
+  {
+    name: "a renamed import of lazy",
+    expr: "l([1, 2, 3]).map((x) => x * 2).toArray()",
+  },
+  {
+    name: "lazy through a namespace",
+    expr: "F.lazy([1, 2, 3]).map((x) => x + 1).toArray()",
+  },
 ];
 
-/** Chains `fused()` leaves as written. */
-export const LEFT: readonly Omit<Chain, "left">[] = [
+/** Chains `fused()` leaves as written, and what its warning says. */
+export const LEFT: readonly (Chain & { readonly reason: RegExp })[] = [
   {
     name: "a later stage that reads the array it works on",
+    reason: /`.map\(\)` can read the array passed to it/,
     pre: ARR,
     expr: "arr.filter((x) => x > 1).map((x, i, a) => a.length).reduce((s, n) => s + n, 0)",
   },
   {
+    name: "a later stage that reads the array through arguments",
+    reason: /`.map\(\)` can read the array passed to it/,
+    pre: ARR,
+    expr: "arr.map((x) => x * 2).map(function (_x) { return arguments.length; }).reduce((s, n) => s + n, 0)",
+  },
+  {
+    name: "a later stage whose callback can't be read",
+    reason: /`.map\(\)` isn't a function this file can read/,
+    pre: `${ARR} const f: (x: number) => number = [(_x: number, _i: number, all: number[]) => all.length][0] as any;`,
+    expr: "arr.filter((x) => x > 1).map(f).reduce((s, n) => s + n, 0)",
+  },
+  {
+    name: "a later stage whose callback has a type that can't be written",
+    reason: /a type that can't be written/,
+    pre: ARR,
+    expr: "arr.map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).map(function f(b) { return b.v; }).reduce((s, n) => s + n, 0)",
+  },
+  {
+    name: "?. on an index the type says is there",
+    reason: /uses `\?\.`/,
+    pre: `const groups: Record<string, number[]> = {};`,
+    expr: `groups["x"]?.map((x) => x + 1).reduce((a, b) => a + b, 0)`,
+  },
+  {
+    name: "?. before the only call",
+    reason: /uses `\?\.`/,
+    pre: "const rows: number[][] = [];",
+    expr: "rows[0]?.some((x) => x > 1)",
+  },
+  {
+    name: "?. on an optional property",
+    reason: /uses `\?\.`/,
+    pre: "const o: { xs?: number[] } = {};",
+    expr: "o.xs?.map((x) => x + 1).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "?. further back in the receiver",
+    reason: /uses `\?\.`/,
+    pre: "const o = undefined as unknown as { xs: number[] };",
+    expr: "o?.xs.map((x) => x + 1).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "?.() in the chain",
+    reason: /uses `\?\.`/,
+    pre: ARR,
+    expr: "arr.map?.((x) => x + 1).reduce((a, b) => a + b, 0)",
+  },
+  {
+    name: "?. on lazy()",
+    reason: /uses `\?\.`/,
+    pre: ARR,
+    expr: "lazy(arr)?.map((x) => x + 1).toArray()",
+  },
+  {
     name: "a receiver that isn't an array",
+    reason: /not a value of type `Box`/,
     pre: `class Box { constructor(public v: number) {} map(f: (x: number) => number) { return new Box(f(this.v)); } reduce(f: (a: number, b: number) => number, i: number) { return f(i, this.v) * 100; } }`,
     expr: "new Box(2).map((x) => x + 1).reduce((a, b) => a + b, 1)",
   },
   {
     name: "a local function called lazy",
+    reason: /not a value of type `LazyPipeline<number>`/,
     pre: "function lazy<T>(xs: Iterable<T>): LazyPipeline<T> { return new LazyPipeline([...xs].reverse()); }",
     expr: "lazy([1, 2, 3]).map((x) => x * 2).toArray()",
   },
   {
     name: "a step the loop can't run",
+    reason: /can't run `.flatMap\(\)`/,
     pre: ARR,
     expr: "arr.flatMap((x) => [x, x]).reduce((s, n) => s + n, 0)",
   },
-  { name: "not a chain", expr: "42" },
-  { name: "reduce without an initial value", pre: ARR, expr: "arr.reduce((s, n) => s + n)" },
+  { name: "not a chain", reason: /isn't a chain of method calls/, expr: "42" },
+  {
+    name: "reduce without an initial value",
+    reason: /no initial value/,
+    pre: ARR,
+    expr: "arr.reduce((s, n) => s + n)",
+  },
+  {
+    name: "a sort before the loop",
+    pre: ARR,
+    expr: "arr.slice().sort((a, b) => b - a).map((x) => x + 1).reduce((s, n) => s - n, 0)",
+    reason: /can't run `.slice\(\)`/,
+  },
+  {
+    name: "a lazy() step the loop doesn't have",
+    pre: ARR,
+    expr: "lazy(arr).drop(1).map((x) => x + 1).toArray()",
+    reason: /can't run `.drop\(\)`/,
+  },
+  {
+    name: "a range() root",
+    expr: "range(0, 5).map((x) => x + 1).sum()",
+    reason: /not a value of type `LazyPipeline<number>`/,
+  },
+  {
+    name: "a pipeline held in a variable",
+    pre: `${ARR} const pipeline = lazy(arr).map((x) => x + 1);`,
+    expr: "pipeline.filter((x) => x > 2).toArray()",
+    reason: /`lazy\(...\)` call written in it, not a value of type `LazyPipeline<number>`/,
+  },
+  {
+    name: "no step that gives a result",
+    pre: ARR,
+    expr: "arr.map((x) => x + 1).filter((x) => x > 2)",
+    reason: /can't end a chain with `.filter\(\)`/,
+  },
+  {
+    name: "a property of the result",
+    pre: ARR,
+    expr: "lazy(arr).toArray().length",
+    reason: /isn't a chain of method calls/,
+  },
+  {
+    name: "a `this` value for a callback",
+    pre: ARR,
+    expr: "arr.map((x) => x + 1).find((x) => x > 2, arr)",
+    reason: /given a `this` value/,
+  },
+  {
+    name: "a spread argument",
+    pre: ARR,
+    expr: "arr.map((x) => x + 1).some(...([(x: number) => x > 2] as const))",
+    reason: /called with a spread/,
+  },
 ];
 
 const PICKED_MAPS = [

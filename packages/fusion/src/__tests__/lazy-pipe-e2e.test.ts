@@ -24,7 +24,13 @@ const HEADER = `import { pipe, map, filter, take, find, first, identity } from "
 defineLazyPipe({
   module: "fakeremeda",
   pipe: "pipe",
-  steps: { map: "map", filter: "filter", take: "take", find: "find", first: "first" },
+  steps: {
+    map: "map",
+    filter: "filter",
+    take: "take",
+    find: "find",
+    first: "first",
+  },
   semantics: "remeda",
 });
 
@@ -140,6 +146,13 @@ const LEFT: readonly Case[] = [
     body: `function f(x: number): number { return x; } f = ((x: number, i: number, d: any) => d.length) as any;
       return pipe([1, 2, 3], map(f), take(2));`,
   },
+  ...["[f] = [g]", "({ f } = { f: g })", "({ g: f = g } = { g })", "for (f of [g]) {}"].map(
+    (assign) => ({
+      name: `a function declaration that is reassigned by ${assign}`,
+      body: `function f(x: number): number { return x; } const g: any = (_x: number, _i: number, d: any) => d.length; ${assign};
+      return pipe([1, 2, 3], map(f), take(2));`,
+    })
+  ),
   {
     name: "a step held in a const",
     body: `const m = map((x: number) => x * 2); return pipe([1, 2, 3], m, take(2));`,
@@ -217,7 +230,10 @@ const SOURCE =
 
 function execute(code: string): Record<string, any> {
   const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
   }).outputText;
   const module = { exports: {} as Record<string, any> };
   new Function("require", "module", "exports", js)(() => fake, module, module.exports);
@@ -234,7 +250,10 @@ function show(v: unknown): string {
   return JSON.stringify(v) ?? String(v);
 }
 
-function outcome(f: (log: string[]) => unknown): { result: string; log: string } {
+function outcome(f: (log: string[]) => unknown): {
+  result: string;
+  log: string;
+} {
   const log: string[] = [];
   let result: string;
   try {

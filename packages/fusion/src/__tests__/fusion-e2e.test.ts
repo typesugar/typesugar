@@ -9,6 +9,7 @@ import * as path from "path";
 import * as ts from "typescript";
 import "../macros.js";
 import * as fusionRuntime from "../index.js";
+import * as callbacks from "./fixtures/callbacks.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { transformCode } from "../../../transformer/dist/pipeline.js";
 import { CHAINS, LEFT, generatedChains, type Chain } from "./chains.js";
@@ -17,6 +18,7 @@ import { strictExpanded } from "./strict-expanded.js";
 const FILE = path.resolve(__dirname, "../../__fusion_e2e_input.ts");
 const HEADER = `import { fused, lazy, lazy as l, range, LazyPipeline } from "@typesugar/fusion";
 import * as F from "@typesugar/fusion";
+import { countAll, half } from "./src/__tests__/fixtures/callbacks.js";
 `;
 const GENERATED = generatedChains(120, 42);
 const ALL: readonly Chain[] = [...CHAINS, ...LEFT, ...GENERATED];
@@ -37,14 +39,21 @@ export function* yields(): Generator<number, number, number> { return fused([1, 
 
 function execute(code: string): Record<string, any> {
   const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
   }).outputText;
   const module = { exports: {} as Record<string, any> };
-  new Function("require", "module", "exports", js)(() => fusionRuntime, module, module.exports);
+  const require = (id: string) => (id === "@typesugar/fusion" ? fusionRuntime : callbacks);
+  new Function("require", "module", "exports", js)(require, module, module.exports);
   return module.exports;
 }
 
-function outcome(f: (log: unknown[]) => unknown): { result: unknown; log: string } {
+function outcome(f: (log: unknown[]) => unknown): {
+  result: unknown;
+  log: string;
+} {
   const log: unknown[] = [];
   let result: unknown;
   try {
@@ -72,6 +81,13 @@ beforeAll(() => {
   }
 }, 120_000);
 
+/** What the compiler warned about inside `fused()` of case `k`. */
+function warningsIn(k: number): string[] {
+  const from = SOURCE.indexOf(`export function f${k}(`);
+  const to = SOURCE.indexOf(`export function p${k}(`);
+  return warnings.filter((w) => w.start >= from && w.start < to).map((w) => w.message);
+}
+
 const isLoop = (name: string) => /for \(const \w*fusion_/.test(emitted.get(name)!);
 
 function sameAsWritten(chain: Chain, k: number): void {
@@ -86,6 +102,7 @@ describe("fused(chain) behaves as the chain", () => {
     it(chain.name, () => {
       sameAsWritten(chain, k);
       expect(isLoop(`f${k}`)).toBe(true);
+      expect(warningsIn(k)).toEqual([]);
     })
   );
 
@@ -104,6 +121,7 @@ describe("fused(chain) is left as written", () => {
       const k = CHAINS.length + j;
       sameAsWritten(chain, k);
       expect(isLoop(`f${k}`)).toBe(false);
+      expect(warningsIn(k)).toEqual([expect.stringMatching(chain.reason)]);
     })
   );
 
@@ -135,6 +153,16 @@ it("the loops type-check where the chains do", () => {
     "const yes = () => true; return fused(lazy([1, 2, 3]).filter(yes).toArray());",
     // A callback that declares `this`.
     "interface Foo { k: number } return fused(lazy([1, 2, 3]).map(function (this: Foo, x: number) { return x; }).toArray());",
+    // Callbacks typed only by the chain: a type guard, a tuple, a generic function, a local class.
+    `const m: (string | number)[] = [1, "a"]; return fused(m.filter((x) => typeof x === "number").map((x) => x.toFixed(1)).reduce((a, b) => a + b, ""));`,
+    `return fused(lazy<[string, number]>([["a", 1]]).map(([k, v]) => k + v).toArray());`,
+    "const same = <T,>(x: T): T => x; return fused([1, 2].map(same).reduce((a, b) => a + b, 0));",
+    "return fused([1].map((x) => { class Box { constructor(readonly v: number) {} } return new Box(x); }).filter((b) => b.v > 1).some((b) => b.v > 2));",
+    // Sources whose own type alone would be an implicit any.
+    "return fused([].map((x) => x).some(() => true));",
+    // The index and the array, and a callback typed with fewer parameters than it is passed.
+    "return fused([1, 2].map((x, i, all) => x + i + all.length).reduce((a, b, i) => a + b * i, 0));",
+    "const f: (s: string) => number = parseInt; return fused(['1'].map(f).reduce((a, b) => a + b, 0));",
   ];
   const { code, source, expanded } = strictExpanded(
     path.resolve(__dirname, "../../__fusion_strict_input.ts"),
