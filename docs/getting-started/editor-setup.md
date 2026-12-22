@@ -18,6 +18,10 @@ The plugin is typesugar's only editor engine.
    npm install --save-dev @typesugar/transformer
    ```
 
+   In a pnpm workspace with hoisting turned off (`hoist=false`), install it in the workspace root.
+   TypeScript looks for plugins from its own location in the root's store, so it can't see one
+   installed only in a workspace package.
+
 2. Add the plugin to `tsconfig.json`:
 
    ```json
@@ -30,7 +34,8 @@ The plugin is typesugar's only editor engine.
 
    Plugins in `tsconfig.json` only affect editors; `tsc` ignores them. Use the same `name`
    everywhere. The VS Code extension registers the same engine under the wrapper name
-   `@typesugar/ts-plugin`; you don't need to list that one.
+   `@typesugar/ts-plugin`; don't list that one. With the extension installed, it loads the
+   extension's copy, not your project's.
 
 3. Make the editor use the project's TypeScript (`node_modules/typescript`), not one bundled with
    the editor. TypeScript looks for `tsconfig.json` plugins next to the TypeScript it runs from,
@@ -326,8 +331,14 @@ correct signatures.
 
 ### Macros show as errors, or nothing is typesugar-aware
 
+If the VS Code extension's copy of the plugin can't start, each file that imports typesugar shows
+an error on that import: "typesugar's editor plugin failed to load", with the reason. If there is no
+such error, run `npx typesugar doctor`, which checks that an editor can find the plugin, then:
+
 1. Check that the TypeScript server loaded the plugin: its log has `[typesugar]` lines (VS Code:
    "TypeScript: Open TS Server Log"; with `"verbose": true` in the plugin entry there are more).
+   `Couldn't find @typesugar/transformer/language-service` means it isn't installed where
+   TypeScript looks; `Plugin activation failed` means it was found and threw the error shown.
 2. Outside VS Code, check that the server uses the project's TypeScript and that
    `@typesugar/transformer` is a direct devDependency.
 3. Check the TypeScript version: TypeScript 7 is not supported yet.
