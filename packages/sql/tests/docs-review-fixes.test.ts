@@ -400,11 +400,11 @@ describe("r3: andTyped/orTyped/whereAndTyped/commasTyped concatenate parameter t
     expect(typecheck(code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'))).toEqual([]);
     const { exports } = await expandAndRun(src.replace(/^\s*(const|\/\/|void).*$/gm, ""));
     expect((exports.both as TypedFragment<unknown[], void>).query).toEqual({
-      text: "name = $1 AND age > $2",
+      text: "(name = $1) AND (age > $2)",
       params: ["Alice", 21],
     });
     expect((exports.where as TypedFragment<unknown[], void>).query).toEqual({
-      text: "WHERE active = $1 AND age > $2",
+      text: "WHERE (active = $1) AND (age > $2)",
       params: [true, 3],
     });
   });

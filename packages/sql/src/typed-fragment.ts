@@ -378,16 +378,20 @@ export function intercalateTyped<P extends readonly unknown[], R>(
   return new TypedFragment(allSegments, allParams);
 }
 
+/** The untyped result of a combinator, with the types the combinator's signature gives it. */
+function typed<P extends readonly unknown[], R>(f: Fragment): TypedFragment<P, R> {
+  return new TypedFragment<P, R>(f.segments, f.params);
+}
+
 /**
- * Join typed fragments with AND.
+ * Join typed fragments with AND, like `Fragment.and`: empty fragments (what
+ * `whenTyped(false, …)` gives) are skipped, and each condition is parenthesised
+ * when there are several.
  */
 export function andTyped<Fs extends readonly TypedFragment<readonly unknown[], Unit>[]>(
   ...fragments: Fs
 ): TypedFragment<ConcatParams<Fs>, Unit> {
-  return intercalateTyped(new TypedFragment([" AND "], []), fragments) as TypedFragment<
-    ConcatParams<Fs>,
-    Unit
-  >;
+  return typed(Fragment.and(fragments));
 }
 
 /**
@@ -398,10 +402,7 @@ export function orTyped<Fs extends readonly TypedFragment<readonly unknown[], Un
   ...fragments: Fs
 ): TypedFragment<ConcatParams<Fs>, Unit> {
   if (fragments.length === 0) return emptyTyped as unknown as TypedFragment<ConcatParams<Fs>, Unit>;
-  return intercalateTyped(new TypedFragment([" OR "], []), fragments).parens() as TypedFragment<
-    ConcatParams<Fs>,
-    Unit
-  >;
+  return typed(Fragment.or(fragments));
 }
 
 /**
@@ -554,24 +555,13 @@ export function whenTyped<P extends readonly unknown[], R>(
 }
 
 /**
- * Build a WHERE clause from optional conditions.
+ * Build a WHERE clause from optional conditions, joined as `andTyped` does.
+ * `null`, `undefined`, `false` and empty fragments are skipped.
  */
 export function whereAndTyped<
   Cs extends readonly (TypedFragment<readonly unknown[], Unit> | null | undefined | false)[],
 >(...conditions: Cs): TypedFragment<ConcatParams<Cs>, Unit> {
-  const validConditions = conditions.filter(
-    (c): c is TypedFragment<readonly unknown[], Unit> => !!c
-  );
-
-  if (validConditions.length === 0) {
-    return emptyTyped as unknown as TypedFragment<ConcatParams<Cs>, Unit>;
-  }
-
-  const combined = andTyped(...validConditions);
-  return new TypedFragment(
-    ["WHERE " + combined.segments[0], ...combined.segments.slice(1)],
-    [...combined.params]
-  ) as TypedFragment<ConcatParams<Cs>, Unit>;
+  return typed(Fragment.whereAnd(conditions.filter((c) => !!c) as FragmentLike[]));
 }
 
 // Brand TypedFragment instances so the shared renderer (and __sql_build) inline them.

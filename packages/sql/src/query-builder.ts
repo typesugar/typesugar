@@ -109,12 +109,7 @@ export class SelectBuilder<R> {
       .append(Fragment.raw("FROM"))
       .append(this._from);
     for (const j of this._joins) frag = frag.append(j);
-    if (this._where.length > 0) {
-      // Parenthesise each condition when ANDing several, so an `a OR b`
-      // condition can't change precedence.
-      const conds = this._where.length > 1 ? this._where.map((w) => w.parens()) : this._where;
-      frag = frag.append(Fragment.raw("WHERE ").appendNoSpace(Fragment.and(conds)));
-    }
+    if (this._where.length > 0) frag = frag.append(Fragment.whereAnd(this._where));
     if (this._orderBy.length > 0)
       frag = frag.append(Fragment.raw("ORDER BY")).append(Fragment.commas(this._orderBy));
     if (this._limit !== null) frag = frag.append(Fragment.raw(`LIMIT ${this._limit}`));

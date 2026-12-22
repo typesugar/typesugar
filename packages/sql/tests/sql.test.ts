@@ -123,7 +123,7 @@ describe("Fragment", () => {
       const cond1 = Fragment.raw("active = true");
       const cond2 = Fragment.raw("verified = true");
       const result = Fragment.and([cond1, cond2]);
-      expect(result.text).toBe("active = true AND verified = true");
+      expect(result.text).toBe("(active = true) AND (verified = true)");
     });
 
     it("joins with OR and wraps in parens", () => {
@@ -205,7 +205,7 @@ describe("Fragment", () => {
     it("builds WHERE clause from conditions", () => {
       const conds = [Fragment.raw("active = true"), Fragment.raw("age > 18")];
       const result = Fragment.whereAnd(conds);
-      expect(result.text).toBe("WHERE active = true AND age > 18");
+      expect(result.text).toBe("WHERE (active = true) AND (age > 18)");
     });
 
     it("returns empty for whereAnd with no conditions", () => {
@@ -787,7 +787,7 @@ describe("TypedFragment combinators", () => {
     const b = new TypedFragment<[number], void>(["id < ", ""], [100]);
     const result = andTyped(a, b);
 
-    expect(result.query.text).toBe("id > $1 AND id < $2");
+    expect(result.query.text).toBe("(id > $1) AND (id < $2)");
     expect(result.query.params).toEqual([10, 100]);
   });
 

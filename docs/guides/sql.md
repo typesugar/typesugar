@@ -284,7 +284,7 @@ import {
 
 // Join conditions with AND
 const conditions = andTyped(sql$`name = ${"Alice"}`, sql$`city = ${"Paris"}`);
-// SQL: "name = $1 AND city = $2"
+// SQL: "(name = $1) AND (city = $2)"
 
 // Join conditions with OR (wrapped in parentheses, like Fragment.or)
 const alternatives = orTyped(sql$`status = ${"active"}`, sql$`role = ${"admin"}`);
@@ -321,7 +321,7 @@ const where = whereAndTyped(
   city ? sql$`city = ${city}` : null,
   team ? sql$`team = ${team}` : null
 );
-// SQL: "WHERE name = $1 AND city = $2 AND team = $3"
+// SQL: "WHERE (name = $1) AND (city = $2) AND (team = $3)"
 // Only includes non-null conditions
 ```
 
@@ -1076,7 +1076,7 @@ cost per step, the same as any free-monad library.
 | Function                         | Description                    |
 | -------------------------------- | ------------------------------ |
 | `emptyTyped`                     | Empty fragment                 |
-| `andTyped(...frags)`             | Join with AND                  |
+| `andTyped(...frags)`             | Join with AND, parenthesised   |
 | `orTyped(...frags)`              | Join with OR                   |
 | `commasTyped(...frags)`          | Join with commas               |
 | `intercalateTyped(sep, frags)`   | Join with custom separator     |

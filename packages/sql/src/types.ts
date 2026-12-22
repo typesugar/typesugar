@@ -34,6 +34,7 @@ import {
   FRAGMENT_BRAND,
   assertFragment,
   assertSafeIdentifier,
+  isFragmentLike,
   quoteIdent,
   renderFragment,
 } from "./dialect.js";
@@ -135,14 +136,21 @@ export class Fragment {
   // SQL Combinators
   // --------------------------------------------------------------------------
 
-  /** Join fragments with AND */
-  static and(fragments: Fragment[]): Fragment {
-    return Fragment.intercalate(Fragment.raw(" AND "), fragments);
+  /**
+   * Join conditions with AND. Empty fragments are skipped, and each condition is
+   * parenthesised when there are several, so an `a OR b` keeps its meaning.
+   */
+  static and(fragments: readonly FragmentLike[]): Fragment {
+    const conditions = nonEmptyFragments(fragments);
+    return Fragment.intercalate(
+      Fragment.raw(" AND "),
+      conditions.length > 1 ? conditions.map((c) => c.parens()) : conditions
+    );
   }
 
-  /** Join fragments with OR (wrapped in parens for safety) */
-  static or(fragments: Fragment[]): Fragment {
-    return Fragment.intercalate(Fragment.raw(" OR "), fragments).parens();
+  /** Join conditions with OR, in parentheses. Empty fragments are skipped. */
+  static or(fragments: readonly FragmentLike[]): Fragment {
+    return Fragment.intercalate(Fragment.raw(" OR "), nonEmptyFragments(fragments)).parens();
   }
 
   /** Join fragments with a separator */
@@ -252,13 +260,9 @@ export class Fragment {
    * Build a WHERE clause from optional conditions.
    * Only non-empty fragments are included, joined with AND.
    */
-  static whereAnd(fragments: Fragment[]): Fragment {
-    for (const f of fragments) assertFragment(f, "Each condition");
-    const nonEmpty = fragments.filter(
-      (f) => f.params.length > 0 || f.segments.join("").trim() !== ""
-    );
-    if (nonEmpty.length === 0) return Fragment.empty;
-    return Fragment.raw("WHERE ").appendNoSpace(Fragment.and(nonEmpty));
+  static whereAnd(fragments: readonly FragmentLike[]): Fragment {
+    const condition = Fragment.and(fragments);
+    return isEmptyFragment(condition) ? condition : Fragment.raw("WHERE").append(condition);
   }
 
   // --------------------------------------------------------------------------
@@ -300,6 +304,18 @@ export type Identifier = string | FragmentLike;
 export function toFragment(f: FragmentLike, what: string): Fragment {
   assertFragment(f, what);
   return new Fragment([...f.segments], [...(f.params as SqlParam[])]);
+}
+
+/** True for a fragment that renders to nothing but whitespace. */
+function isEmptyFragment(f: FragmentLike): boolean {
+  return (
+    f.segments.every((s) => s.trim() === "") &&
+    f.params.every((p) => isFragmentLike(p) && isEmptyFragment(p))
+  );
+}
+
+function nonEmptyFragments(fragments: readonly FragmentLike[]): Fragment[] {
+  return fragments.map((f) => toFragment(f, "Each condition")).filter((f) => !isEmptyFragment(f));
 }
 
 /** The SQL for a name, or a TypeError/Error if it is neither a plain identifier nor a fragment. */
