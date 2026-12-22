@@ -776,6 +776,32 @@ Transactor;
 
 [Guide](/guides/sql)
 
+### @typesugar/graphql {#graphql}
+
+GraphQL queries checked and typed at compile time from a schema file. Experimental, and not on npm yet.
+
+**Exports:**
+
+```typescript
+gql`...`; // tagged template
+(Scalars, TypedDocumentNode); // types
+```
+
+[Guide](/guides/graphql)
+
+### @typesugar/schema-provider {#schema-provider}
+
+The base for macros that take their types from a schema file, such as `gql`. For authors of provider packages. Experimental, and not on npm yet.
+
+**Exports:**
+
+```typescript
+defineSchemaProvider(provider);
+(SchemaSite, SchemaError, TemplateText);
+```
+
+[README](https://github.com/typesugar/typesugar/tree/main/packages/schema-provider)
+
 ---
 
 ## Peer Dependencies

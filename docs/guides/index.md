@@ -78,10 +78,11 @@ Powerful abstractions with zero runtime cost:
 
 Supercharge your existing tools:
 
-| Guide                    | Description                               |
-| ------------------------ | ----------------------------------------- |
-| [Effect-TS](./effect.md) | `@service`, `@layer`, `resolveLayer<R>()` |
-| [SQL](./sql.md)          | Doobie-like type-safe SQL                 |
+| Guide                    | Description                                     |
+| ------------------------ | ----------------------------------------------- |
+| [Effect-TS](./effect.md) | `@service`, `@layer`, `resolveLayer<R>()`       |
+| [SQL](./sql.md)          | Doobie-like type-safe SQL                       |
+| [GraphQL](./graphql.md)  | Queries typed from a schema file (experimental) |
 
 ## Developer Experience
 
@@ -146,6 +147,7 @@ import { assert, staticAssert, typeAssert, forAll } from "@typesugar/testing";
 | `summon<T>()`   | `@typesugar/typeclass` | Expression      |
 | `match()`       | `@typesugar/std`       | Expression      |
 | `sql`           | `@typesugar/sql`       | Tagged Template |
+| `gql`           | `@typesugar/graphql`   | Tagged Template |
 | `requires:`     | `@typesugar/contracts` | Labeled Block   |
 | `let:`/`yield:` | `@typesugar/std`       | Labeled Block   |
 | `par:`/`yield:` | `@typesugar/std`       | Labeled Block   |

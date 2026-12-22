@@ -7,11 +7,10 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import * as fs from "fs";
-import * as crypto from "crypto";
 import {
   globalExpansionTracker,
   collectFileDependencies,
+  hashFileOnDisk,
   globalRegistry,
   globalResolutionScope,
   scanImportsForScope,
@@ -77,13 +76,7 @@ import {
 const READ_FILE_HASH_PREFIX = "read:";
 
 function readFileDependencyHash(fileName: string): string {
-  let bytes: Buffer;
-  try {
-    bytes = fs.readFileSync(fileName);
-  } catch {
-    return `${READ_FILE_HASH_PREFIX}<missing>`;
-  }
-  return READ_FILE_HASH_PREFIX + crypto.createHash("sha1").update(bytes).digest("hex");
+  return READ_FILE_HASH_PREFIX + (hashFileOnDisk(fileName) ?? "<missing>");
 }
 
 // ---------------------------------------------------------------------------

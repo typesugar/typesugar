@@ -28,7 +28,7 @@ import * as path from "path";
 import * as fs from "fs";
 import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
-import { jsValueToExpression } from "@typesugar/core";
+import { isWithinDirectory, jsValueToExpression, projectRoots } from "@typesugar/core";
 import { TS9205, TS9212, TS9213 } from "@typesugar/core";
 
 // =============================================================================
@@ -92,9 +92,9 @@ function resolveRelativePath(ctx: MacroContext, relativePath: string): string {
 
   const sourceDir = path.dirname(ctx.sourceFile.fileName);
   const resolved = path.normalize(path.resolve(sourceDir, relativePath));
-  const roots = projectRoots(ctx, sourceDir);
+  const roots = projectRoots(ctx.program, sourceDir);
 
-  if (!roots.some((root) => isWithin(root, resolved))) {
+  if (!roots.some((root) => isWithinDirectory(root, resolved))) {
     throw new Error(
       `Security: path "${relativePath}" resolves to "${resolved}" which is ` +
         `outside the project root "${roots.join('" / "')}". ` +
@@ -103,35 +103,6 @@ function resolveRelativePath(ctx: MacroContext, relativePath: string): string {
   }
 
   return resolved;
-}
-
-/** `target` is `root` itself or lies beneath it (no string-prefix tricks). */
-function isWithin(root: string, target: string): boolean {
-  const rel = path.relative(root, target);
-  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
-}
-
-/** A filesystem root ("/", "C:\\") is never a meaningful project root. */
-function isFilesystemRoot(dir: string): boolean {
-  return dir === "" || path.parse(dir).root === dir;
-}
-
-/**
- * Directories that count as "the project": the directory of the tsconfig the
- * program was built from, and the program's current directory. Either may be
- * missing or meaningless (single-file transforms use cwd "/"), in which case
- * the source file's own directory is the only root.
- */
-function projectRoots(ctx: MacroContext, sourceDir: string): string[] {
-  const roots: string[] = [];
-  const configFilePath = ctx.program.getCompilerOptions().configFilePath;
-  if (typeof configFilePath === "string" && configFilePath) {
-    roots.push(path.normalize(path.dirname(path.resolve(configFilePath))));
-  }
-  const cwd = path.normalize(ctx.program.getCurrentDirectory());
-  if (!isFilesystemRoot(cwd)) roots.push(cwd);
-  const usable = roots.filter((r) => !isFilesystemRoot(r));
-  return usable.length > 0 ? usable : [path.normalize(sourceDir)];
 }
 
 /**

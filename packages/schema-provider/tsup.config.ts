@@ -1,0 +1,10 @@
+import { defineConfig } from "tsup";
+
+export default defineConfig({
+  entry: ["src/index.ts"],
+  format: ["cjs", "esm"],
+  dts: !process.env.TYPESUGAR_SKIP_DTS,
+  sourcemap: true,
+  clean: true,
+  external: ["typescript", "@typesugar/core"],
+});
