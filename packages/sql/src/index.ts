@@ -168,6 +168,7 @@ export type {
   ConnectionOp,
   Either,
   DbConnection,
+  Savepoint,
   TransactorOptions,
   AnyQuery,
   AnyUpdate,

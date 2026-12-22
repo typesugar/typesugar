@@ -829,6 +829,18 @@ const atomicProgram = ConnectionIO.execute(debitAccount)
 The program's own error is what you catch. If the rollback fails too, that second error is on
 it as `rollbackError`.
 
+#### Nested transactions
+
+A `transact()` inside another transaction does not start a second one. What happens when the
+inner one fails and the outer program handles the error depends on the connection:
+
+- **With `savepoint`** (an optional method of [`DbConnection`](#dbconnection-interface)): only
+  the inner work is undone, and the outer transaction carries on and can commit.
+- **Without it**: the inner work is part of the outer transaction and can't be undone alone, so
+  the outer commit fails and everything is rolled back. The error's `cause` is the inner failure.
+
+If the error is not handled, everything is rolled back in both cases.
+
 ### ORM Integration with Queryable
 
 Use `fromQueryable` to integrate with Kysely, Drizzle, or other ORMs:
@@ -940,7 +952,27 @@ interface DbConnection {
   begin(): Promise<void>;
   commit(): Promise<void>;
   rollback(): Promise<void>;
+  // Optional: lets a nested transact() undo only its own work
+  savepoint?(name: string): Promise<Savepoint>;
 }
+
+interface Savepoint {
+  release(): Promise<void>;
+  rollback(): Promise<void>;
+}
+```
+
+For a driver that runs plain SQL, `savepoint` is three statements (`name` is always a plain
+identifier):
+
+```typescript
+const savepoint = async (name: string) => {
+  await client.query(`SAVEPOINT ${name}`);
+  return {
+    release: async () => void (await client.query(`RELEASE SAVEPOINT ${name}`)),
+    rollback: async () => void (await client.query(`ROLLBACK TO SAVEPOINT ${name}`)),
+  };
+};
 ```
 
 ## Queryable — ORM Integration Interface
