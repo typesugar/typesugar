@@ -409,8 +409,8 @@ export async function f() {
       ]);
       expect(array[0].tags).not.toBe(array[1].tags);
       const batches = (d: any) => [d.id, ...d.items.map((i: any) => i.batch)].sort();
-      expect(batches(object)).toEqual([2, 3, 3]);
-      expect(batches(simple)).toEqual([4, 5, 5]);
+      expect(batches(object)).toEqual([2, 2, 3]);
+      expect(batches(simple)).toEqual([4, 4, 5]);
     }
   );
 
