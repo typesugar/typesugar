@@ -2,6 +2,8 @@ import type { Graph, StateMachineDefinition } from "./types.js";
 import { createDigraph } from "./graph.js";
 import { defineStateMachine } from "./state-machine.js";
 
+const ARROW_HELP = 'Edges are written "a -> b", in undirected graphs too.';
+
 /**
  * Parse a digraph from a compact DSL.
  *
@@ -32,8 +34,8 @@ export function parseDigraph(source: string): Graph {
   const edges: [string, string, string?][] = [];
 
   const declare = (name: string, line: string): string => {
-    const problem = /--|<-|=>|^>|[-<]$/.test(name)
-      ? 'Edges are written "a -> b", in undirected graphs too.'
+    const problem = /--|<-|=>/.test(name)
+      ? ARROW_HELP
       : /(^|\s)#/.test(name)
         ? "Comments go on their own line."
         : /[[\]]/.test(name)
@@ -54,6 +56,10 @@ export function parseDigraph(source: string): Graph {
       continue;
     }
 
+    // "-->", "<->" and "->>" contain "->". A name that ends in "-" has a space after it.
+    if (/[-<]$/.test(line.slice(0, arrowIdx)) || line[arrowIdx + 2] === ">") {
+      throw new SyntaxError(`Unknown arrow in: "${line}". ${ARROW_HELP}`);
+    }
     const from = line.slice(0, arrowIdx).trim();
     if (!from) throw new SyntaxError(`Missing source node in: "${rawLine}"`);
     declare(from, rawLine);
@@ -102,7 +108,7 @@ export function parseDigraph(source: string): Graph {
  *   `@terminal State1, State2`
  *
  * `@terminal` may be repeated, and the states add up. `@initial` may appear once.
- * State names have no spaces or commas.
+ * State names have no spaces or commas, and don't start with `#`.
  *
  * Blank lines and lines starting with `#` are ignored.
  *
@@ -136,7 +142,7 @@ export function parseStateMachine(source: string): StateMachineDefinition {
       if (names.length === 0) {
         throw new SyntaxError(`Missing state name in: "${line}"`);
       }
-      const spaced = names.find((name) => /\s/.test(name));
+      const spaced = names.find((name) => /^#|\s/.test(name));
       if (spaced !== undefined) {
         throw new SyntaxError(
           `Invalid state name "${spaced}" in: "${line}". ` +
@@ -154,7 +160,7 @@ export function parseStateMachine(source: string): StateMachineDefinition {
       continue;
     }
 
-    const match = line.match(/^([^\s,]+)\s+--(\S+)-->\s+([^\s,]+)$/);
+    const match = line.match(/^([^\s,]+)\s+--(\S+)-->\s+([^\s,#][^\s,]*)$/);
     if (!match) {
       throw new SyntaxError(
         `Invalid state machine transition: "${rawLine}". Expected: "State --event--> State"`

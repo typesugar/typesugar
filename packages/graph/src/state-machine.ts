@@ -50,7 +50,7 @@ export function defineStateMachine(
  * macro calls `verify()` at build time and never reads `cycles`.
  */
 export function verify(sm: StateMachineDefinition): VerificationResult {
-  const states = new Set(sm.states);
+  const states = new Set([...sm.states, ...sm.transitions.flatMap((t) => [t.from, t.to])]);
   const undeclared = [...new Set([sm.initial, ...(sm.terminal ?? [])])].filter(
     (s) => !states.has(s)
   );

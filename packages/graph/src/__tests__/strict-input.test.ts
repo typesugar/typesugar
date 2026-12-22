@@ -172,6 +172,12 @@ describe("verify", () => {
     expect([r.undeclaredStates, r.trappedStates, r.valid]).toEqual([["Dne"], [], false]);
   });
 
+  it("knows a state that only a transition names", () => {
+    const transitions = [{ from: "A", event: "go", to: "B" }];
+    const r = verify({ states: ["A"], transitions, initial: "A", terminal: ["B"] });
+    expect(r.undeclaredStates).toEqual([]);
+  });
+
   it("names a mistyped initial or terminal state", () => {
     const terminal = check("@terminal B, Typo\nA --go--> B");
     expect([terminal.undeclaredStates, terminal.valid]).toEqual([["Typo"], false]);
@@ -209,6 +215,10 @@ describe("DSL text that used to be misread", () => {
       { from: "C#", to: "task-a" },
       { from: "C#", to: "my node", label: "x y" },
     ]);
+    expect(digraph`a- -> Cl-, >=5`.edges).toEqual([
+      { from: "a-", to: "Cl-" },
+      { from: "a-", to: ">=5" },
+    ]);
   });
 
   it("adds up repeated @terminal lines", () => {
@@ -223,6 +233,8 @@ describe("DSL text that used to be misread", () => {
     ["a comment after @initial", "@initial A # start\nA --go--> B"],
     ["a comment after @terminal", "@terminal B # end\nA --go--> B"],
     ["an empty @terminal", "@terminal\nA --go--> B"],
+    ["a comment as a target", "A --go--> #todo"],
+    ["a comment in a @terminal list", "@terminal B, #end\nA --go--> B"],
     ["two targets", "A --go--> B,C"],
     ["a word that only starts like a directive", "@initially A\nA --go--> B"],
   ])("rejects %s", (_name, text) => {
