@@ -26,14 +26,18 @@ const NOT_INSTRUCTIONS = new Set(["design", "plans", "rfcs", "vision"]);
 /** Pages still to be corrected. Remove an entry when its page is. */
 const PENDING = new Set(["docs/guides/authoring-libraries.md"]);
 
-/** `"<package>": "<operator><x.y.z>"`, as in a package.json or a docs snippet of one. */
+/**
+ * `"<package>": "<operator><x.y.z>"`, as in a package.json or a docs snippet of
+ * one. Other forms (`0.x`, `>=0.3.0 <0.4.0`, `npm install pkg@^0.3.0`) aren't checked.
+ */
 const RANGE =
-  /("((?:@typesugar\/[a-z-]+)|typesugar|unplugin-typesugar)"\s*:\s*")(\^|~|>=|)(\d+\.\d+\.\d+)(?=")/g;
+  /("((?:@typesugar\/[a-z-]+)|typesugar|unplugin-typesugar)"\s*:\s*")(\^|~|>=|)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=")/g;
 
 const parse = (version) => version.split(".").map(Number);
 
-/** Whether `operator + base` includes `version` (plain `x.y.z` versions only). */
+/** Whether `operator + base` includes `version`. A prerelease must match exactly. */
 export function rangeIncludes(operator, base, version) {
+  if (base.includes("-") || version.includes("-")) return base === version;
   const b = parse(base);
   const v = parse(version);
   const first = [0, 1, 2].find((i) => v[i] !== b[i]);
@@ -111,7 +115,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const left = write ? stale.filter((s) => s.version === undefined) : stale;
   if (left.length > 0) {
     console.error(
-      `\n${left.length} range(s) to correct: node scripts/check-version-ranges.mjs --write`
+      left.every((s) => s.version === undefined)
+        ? `\n${left.length} range(s) name a package this repository doesn't publish: correct the name`
+        : `\n${left.length} range(s) to correct: node scripts/check-version-ranges.mjs --write`
     );
     process.exit(1);
   }

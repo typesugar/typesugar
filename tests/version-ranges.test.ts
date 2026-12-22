@@ -33,6 +33,9 @@ describe("version ranges in examples and docs", () => {
     [">=", "0.5.0", "0.4.0", false],
     ["", "0.4.0", "0.4.0", true],
     ["", "0.4.0", "0.4.1", false],
+    ["^", "0.4.0", "0.4.1-rc.0", false],
+    ["^", "0.5.0-rc.0", "0.5.0-rc.0", true],
+    ["^", "0.5.0-rc.0", "0.5.0", false],
   ])("%s%s against %s: %s", (operator, base, version, included) => {
     expect(rangeIncludes(operator, base, version)).toBe(included);
   });
