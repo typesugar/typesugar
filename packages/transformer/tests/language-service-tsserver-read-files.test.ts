@@ -153,4 +153,21 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
     for (let i = 0; i < 5; i++) await errors();
     expect(updates()).toBe(before);
   }, 60_000);
+
+  it("is seen when it is created", async () => {
+    const late = write(
+      "src/late.ts",
+      `import { includeStr } from "@typesugar/macros";\n` +
+        `export const late: "now" = includeStr("./late.txt");\n`
+    );
+    server.open(late);
+    const lateErrors = async () =>
+      (await server.semanticDiagnostics(late))
+        .filter((d) => d.category === "error")
+        .map((d) => d.text);
+    expect((await lateErrors()).join()).toMatch(/late\.txt/);
+    expect(server.log().includes("Transform error")).toBe(false);
+    write("src/late.txt", "now");
+    expect(await lateErrors()).toEqual([]);
+  }, 60_000);
 });

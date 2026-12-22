@@ -395,14 +395,20 @@ function init(modules: { typescript: typeof ts }) {
         if (readFileWatchers.has(file)) continue;
         readFileWatchers.set(
           file,
-          info.serverHost?.watchFile?.(file, () => {
-            const project = info.project as { markAsDirty?: () => void };
-            project.markAsDirty?.();
-            const service = info.project.projectService as unknown as {
-              delayEnsureProjectForOpenFiles?: () => void;
-            };
-            service?.delayEnsureProjectForOpenFiles?.();
-          })
+          info.serverHost?.watchFile?.(
+            file,
+            () => {
+              const project = info.project as { markAsDirty?: () => void };
+              project.markAsDirty?.();
+              const service = info.project.projectService as unknown as {
+                delayEnsureProjectForOpenFiles?: () => void;
+              };
+              service?.delayEnsureProjectForOpenFiles?.();
+            },
+            // Needed for a file that doesn't exist: TypeScript polls for it,
+            // and Node throws without an interval.
+            500
+          )
         );
       }
     }
