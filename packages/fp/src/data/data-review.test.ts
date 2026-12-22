@@ -306,3 +306,16 @@ it("IdF stands for the exported Id class", () => {
   const boxed: Apply<IdF, number> = new fp.Id(1);
   expect(boxed.value).toBe(1);
 });
+
+describe("Option", () => {
+  it("toEither gives the package's own Either", () => {
+    expect(fp.Option.toEither(Some(5), () => "none")).toEqual(Right(5));
+    expect(fp.Option.toEither(None, () => "none")).toEqual(Left("none"));
+  });
+
+  it("filter narrows with a type guard", () => {
+    const mixed: Option<string | number> = Some<string | number>("ab");
+    const text: Option<string> = fp.Option.filter(mixed, (x) => typeof x === "string");
+    expect(text).toBe("ab");
+  });
+});

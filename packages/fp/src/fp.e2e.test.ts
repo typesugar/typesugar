@@ -94,10 +94,14 @@ export const viaNamespace = Option.map(Some(10), (n) => n + 1);
 
 const five = Some(5);
 const twice: Option<(n: number) => number> = Some((n: number) => n * 2);
+const mixed: Option<string | number> = Some("ab");
 export const methods = [
+  five.toEither(() => "none"),
+  none.toEither(() => "none"),
   five.zipWith(Some(2), (a, b) => a * b),
   Some(five).flatten(),
   twice.ap(five),
+  mixed.filter((x) => typeof x === "string").map((x) => x.length),
 ];
 `;
 
@@ -133,7 +137,7 @@ describe("fp through the real transformer", () => {
   });
   it("Option's functions come from the package root, as methods too", () => {
     expect(out.viaNamespace).toBe(11);
-    expect(out.methods).toEqual([10, 5, 10]);
+    expect(out.methods).toEqual([{ right: 5 }, { left: "none" }, 10, 5, 10, 2]);
   });
   it("the syntax/show import alone activates .show()", () => {
     // No other fp import: they would load Show's declaration, which this one must do itself.

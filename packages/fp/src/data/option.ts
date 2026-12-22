@@ -17,6 +17,7 @@
  */
 
 import type { TypeFunction } from "@typesugar/type-system";
+import { type Either, Left, Right } from "./either.js";
 import type { Eq, Ord, Ordering } from "../typeclasses/eq.js";
 import type { Show } from "../typeclasses/show.js";
 import type { Semigroup, Monoid } from "../typeclasses/semigroup.js";
@@ -94,6 +95,7 @@ export interface Option<A> {
   getOrElseStrict(defaultValue: A): A;
   getOrThrow(message?: string): A;
   orElse(fallback: () => Option<A>): Option<A>;
+  filter<B extends A>(predicate: (a: A) => a is B): Option<B>;
   filter(predicate: (a: A) => boolean): Option<A>;
   filterNot(predicate: (a: A) => boolean): Option<A>;
   exists(predicate: (a: A) => boolean): boolean;
@@ -104,6 +106,7 @@ export interface Option<A> {
   toNullable(): A | null;
   toUndefined(): A | undefined;
   zip<B>(optB: Option<B>): Option<[A, B]>;
+  toEither<E>(left: () => E): Either<E, A>;
   zipWith<B, C>(optB: Option<B>, f: (a: A, b: B) => C): Option<C>;
   flatten<B>(this: Option<Option<B>>): Option<B>;
   ap<B, C>(this: Option<(b: B) => C>, optB: Option<B>): Option<C>;
@@ -321,6 +324,8 @@ export function orElse<A>(opt: Option<A>, fallback: () => Option<A>): Option<A> 
 /**
  * Filter the Option value
  */
+export function filter<A, B extends A>(opt: Option<A>, predicate: (a: A) => a is B): Option<B>;
+export function filter<A>(opt: Option<A>, predicate: (a: A) => boolean): Option<A>;
 export function filter<A>(opt: Option<A>, predicate: (a: A) => boolean): Option<A> {
   const o: any = opt;
   return (o !== null && predicate(o) ? o : null) as any;
@@ -368,13 +373,6 @@ export function toEither<E, A>(opt: Option<A>, left: () => E): Either<E, A> {
   const o: any = opt;
   return o !== null ? Right(o) : Left(left());
 }
-
-// Simple Either for toEither
-type Either<E, A> =
-  | { readonly _tag: "Left"; readonly left: E }
-  | { readonly _tag: "Right"; readonly right: A };
-const Left = <E, A>(left: E): Either<E, A> => ({ _tag: "Left", left });
-const Right = <E, A>(right: A): Either<E, A> => ({ _tag: "Right", right });
 
 /**
  * Convert Option to array
