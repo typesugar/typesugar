@@ -5,6 +5,8 @@
  * printed `const _ext = _ext`, which throws. Every assertion runs the output.
  */
 import { describe, it, expect } from "vitest";
+import * as path from "node:path";
+import { transformCode } from "@typesugar/transformer";
 import { transformAndRun } from "./match-exec-helpers.js";
 
 const run = (code: string): Record<string, (...args: unknown[]) => unknown> => {
@@ -79,6 +81,47 @@ export function g(t: { kind: "a"; xs: number[] } | { kind: "b" }): unknown {
 `);
     expect(r.errors).toEqual([expect.stringContaining("TS9226")]);
   });
+
+  it("reports a rest that tests, isn't last or isn't the only one", () => {
+    // All of these matched arrays they shouldn't, or crashed the transform.
+    const patterns = [
+      "[a, ...[7], z]",
+      "[a, ...[7]]",
+      "[a, ...[], z]",
+      "[...[a, ...ys, z], l]",
+      "[a, ...[b, ...c, z]]",
+      "[a, ...m, ...z]",
+    ];
+    const r = transformAndRun(`import "@typesugar/std/syntax/match";
+export function f(t: { xs: number[] }): unknown {
+  ${patterns
+    .map((p) => `match: switch (t) { case { xs: ${p} }: return a; default: break; }`)
+    .join("\n  ")}
+}
+`);
+    const rest = expect.stringContaining("a rest element in a match: switch case is a name or `_`");
+    const one = expect.stringContaining("an array pattern has one rest element");
+    expect(r.errors).toEqual([rest, rest, rest, rest, rest, one]);
+  });
+
+  it("type-checks what it reads from an element that it tests", () => {
+    const { code, diagnostics } = transformCode(
+      `import "@typesugar/std/syntax/match";
+type Item = { tag: "end"; n: number } | { tag: "item" };
+export function f(t: { items: Item[] }): number {
+  match: switch (t) {
+    case { items: [..._, { tag: "end", n }] }:
+      return n;
+    default:
+      return 0;
+  }
+}
+`,
+      { fileName: path.resolve(import.meta.dirname, "__match_switch_end.ts"), strictOutput: true }
+    );
+    expect(diagnostics.map((d) => d.message)).toEqual([]);
+    expect(code).not.toContain("match:");
+  });
 });
 
 describe("match: switch: bindings named like a generated variable", () => {
@@ -135,5 +178,55 @@ export function rest(t: { kind: "a"; _excl_kind: number; w: number } | { kind: "
     expect(call({ kind: "a", v: { _m: 5 } })).toBe(5);
     expect(prop({ geom: { kind: "a", v: 6 } })).toBe(6);
     expect(rest({ kind: "a", _excl_kind: 1, w: 2 })).toEqual([1, { w: 2 }]);
+  });
+
+  it("reads names from outside the switch: an enclosing case's, a parameter, a guard's own", () => {
+    const { closure, block, param, guard } = run(`
+type T = { kind: "t"; _m: string } | { kind: "u" };
+type K = { kind: "a"; y: number } | { kind: "b" };
+const id = (k: K): K => k;
+export function closure(t: T, k: K): unknown {
+  match: switch (t) {
+    case { kind: "t", _m }:
+      return [1].map(() => {
+        match: switch (id(k)) {
+          case { kind: "a", y }: return [_m, y];
+          case { kind: "b" }: return _m;
+        }
+      });
+    case { kind: "u" }: return "u";
+  }
+}
+export function block(t: T, k: K): unknown {
+  match: switch (t) {
+    case { kind: "t", _m }:
+      match: switch (id(k)) {
+        case { kind: "a", y }: return [_m, y];
+        case { kind: "b" }: return _m;
+      }
+    case { kind: "u" }: return "u";
+  }
+}
+export function param(t: K, _excl_kind: string): unknown {
+  match: switch (t) {
+    case { kind: "a", ...more }: return [_excl_kind, more];
+    default: return "other";
+  }
+}
+export function guard(t: { xs: number[] }): unknown {
+  match: switch (t) {
+    case { xs: [a, ...m, z] } && [1, 2].some((t) => t === z): return [a, m];
+    default: return "other";
+  }
+}
+`);
+    const [t, k] = [
+      { kind: "t", _m: "mine" },
+      { kind: "a", y: 3 },
+    ];
+    expect(closure(t, k)).toEqual([["mine", 3]]);
+    expect(block(t, k)).toEqual(["mine", 3]);
+    expect(param(k, "arg")).toEqual(["arg", { y: 3 }]);
+    expect([guard({ xs: [5, 6, 2] }), guard({ xs: [5, 6, 7] })]).toEqual([[5, [6]], "other"]);
   });
 });

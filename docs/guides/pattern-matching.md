@@ -546,8 +546,9 @@ switch (geom.type) {
 - Object and array shapes with nothing like that inside **destructure**: `coordinates: [x, y]`
   reads the first two elements whatever the length, as `const [x, y] = …` does. To test the
   length, end the array with an empty rest, `coordinates: [x, y, ...[]]` ("and nothing
-  after"). Elements after a rest are read from the end, so `[first, ...middle, last]` tests that
-  there are at least two. The fluent `match()` tests every array's length.
+  after"). In a `match: switch`, elements after a rest are read from the end, so
+  `[first, ...middle, last]` tests that there are at least two. The rest itself is a name or `_`.
+  The fluent `match()` tests every array's length.
 - A case that tests anything below its discriminant compiles to `switch (true)`, binding one
   `const` per name; a switch whose cases test only their discriminant keeps the
   discriminant switch.
