@@ -443,6 +443,19 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
   return sinks;
 }
 
+/** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
+const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
+
+/** The innermost call around `node`, out to the end of its chain (`p.then(f).catch(g)`). */
+function enclosingCallChain(node: ts.Node): ts.CallExpression | undefined {
+  let call: ts.CallExpression | undefined;
+  for (let n: ts.Node | undefined = node; n; n = n.parent) {
+    if (ts.isCallExpression(n)) call = n;
+    else if (call && !ts.isPropertyAccessExpression(n)) break;
+  }
+  return call;
+}
+
 /** Continuation labels: the statement after a comprehension's block that belongs to it. */
 const CONTINUATION_LABELS = new Set(["yield", "pure", "return"]);
 
@@ -496,6 +509,16 @@ export function blindSpotRegions(
       }
       regions.set(key, list);
       continue;
+    }
+    if (IMPLICIT_ANY_PARAMETER_CODES.has(d.code)) {
+      // A callback's parameter whose type comes from a comprehension's value:
+      // the call the callback is passed to, with the chain it is part of. The
+      // chain may be outside any comprehension.
+      const call = enclosingCallChain(deepestNodeAt(sf, d.start));
+      if (call) {
+        const key = path.resolve(sf.fileName);
+        regions.set(key, [...(regions.get(key) ?? []), [call.getStart(sf), call.end]]);
+      }
     }
     let labeled: ts.LabeledStatement | undefined;
     for (let n: ts.Node | undefined = deepestNodeAt(sf, d.start); n; n = n.parent) {

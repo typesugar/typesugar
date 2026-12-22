@@ -87,6 +87,7 @@ import {
   globalRegistry,
 } from "@typesugar/core";
 import {
+  comprehensionBindSource,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -182,12 +183,9 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 
     // Infer the type constructor from the first bind step
     const firstBind = steps.find((s): s is BindStep => s.kind === "bind")!;
-    let typeConstructorName = inferTypeConstructor(
-      firstBind.effect,
-      typeChecker,
-      ctx.sourceFile,
-      ctx
-    );
+    // A bind of a stored comprehension is typed as that comprehension's own bind.
+    const bindSource = comprehensionBindSource(firstBind.effect, ctx.program);
+    let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
 
     if (!typeConstructorName) {
       ctx.reportError(
@@ -204,7 +202,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // global registry; the static fallback serves the std builtins in hosts
     // that cannot resolve modules. A brand with no ParCombine instance falls
     // through to the generic applicative chain (same as before the flip).
-    const bindType = bindTypeOf(firstBind.effect, typeChecker);
+    const bindType = bindTypeOf(bindSource, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
       STD_PAR_COMBINE,

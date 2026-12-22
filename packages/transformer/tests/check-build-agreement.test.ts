@@ -761,6 +761,97 @@ main();
   });
 });
 
+describe.skipIf(!hasBuild)("stored comprehensions in typesugar check / build", () => {
+  // Before expansion a variable that holds a comprehension is `any`: `check`
+  // and `build` reported TS7031 on `all.then(({ a }) => ...)`, and `got << all`
+  // was left unexpanded ("Could not infer type constructor", then TS1214).
+  let ok: string;
+  let bad: string;
+  beforeAll(() => {
+    ok = makeProject({
+      "src/lib.ts": `import "@typesugar/std/syntax/do";
+const one = Promise.resolve(1);
+const items = Promise.resolve([{ n: 1 }, { n: 2 }]);
+
+export const shared = let: { a << one; } yield: ({ a });
+export const load = (id: number) => let: { a << Promise.resolve(id); } yield: ({ a });
+
+export async function callbacks(): Promise<number[]> {
+  const all = par: { a << items; b << one; } yield: ({ a, b });
+  const { a } = await all;
+  const fromName = a.map((x) => x.n);
+  const fromCall = await load(5).then(({ a }) => a + 1);
+  const fromBlock = await (let: { q << items; } yield: { q }).then((q) => q.map((y) => y.n));
+  return [...fromName, fromCall, ...fromBlock, await all.then(({ b }) => b)];
+}
+
+export async function chained(): Promise<number> {
+  const all = par: { a << one; b << one; } yield: a + b;
+  const again = all;
+  const more = let: { got << again; } yield: got + 1;
+  const both = par: { m << more; n << all; } yield: m * 10 + n;
+  return both;
+}
+
+const twice = let: { i << [1, 2]; } yield: i * 2;
+export const nested = let: { j << twice; k << [j, 0]; } yield: j + k;
+`,
+      // The comprehension is in another file; this one has no label syntax.
+      "src/uses.ts": `import { shared } from "./lib.js";
+export const plusOne = shared.then(({ a }) => a + 1);
+`,
+      "src/main.ts": `import "@typesugar/std/syntax/do";
+import { callbacks, chained, nested, shared } from "./lib.js";
+import { plusOne } from "./uses.js";
+const bound = let: { s << shared; } yield: s.a;
+console.log(
+  JSON.stringify([await callbacks(), await chained(), nested, await plusOne, await bound])
+);
+`,
+    });
+    bad = makeProject({
+      "src/bad.ts": `import "@typesugar/std/syntax/do";
+const one = Promise.resolve(1);
+declare const free: any;
+export async function f() {
+  const all = par: { a << one; b << one; } yield: ({ a, b });
+  await all.then(({ a, c }) => a + c);
+  await all.then(({ a }) => a.nope);
+  free.go((p) => p);
+  return (z) => z;
+}
+`,
+    });
+    dirs.push(ok, bad);
+  });
+
+  it("check passes", () => {
+    const r = cli(ok, "check");
+    expect(r.output).not.toMatch(/error TS/);
+    expect(r.status, r.output).toBe(0);
+  });
+
+  it("build exits 0 and emits code that runs", () => {
+    const b = cli(ok, "build");
+    expect(b.status, b.output).toBe(0);
+    const r = run(ok, "main.js");
+    expect(r.status, r.output).toBe(0);
+    expect(r.output).toBe("[[1,2,6,1,2,1],32,[4,2,8,4],2,1]\n");
+  });
+
+  it("a wrong name in the callback, and any other implicit any, is reported", () => {
+    const r = cli(bad, "check");
+    expect(r.status, r.output).not.toBe(0);
+    const errors = [...r.output.matchAll(/bad\.ts\((\d+),\d+\): error (TS\d+)/g)];
+    expect(errors.map((e) => `${e[1]} ${e[2]}`).sort(), r.output).toEqual([
+      "6 TS2339",
+      "7 TS2339",
+      "8 TS7006",
+      "9 TS7006",
+    ]);
+  });
+});
+
 describe.skipIf(!hasBuild)("statement-position comprehensions in typesugar check / build", () => {
   // `typesugar check` reported TypeScript's view of every comprehension's
   // own syntax -- TS1214 on the `let`/`yield` labels, TS2304 on the bound

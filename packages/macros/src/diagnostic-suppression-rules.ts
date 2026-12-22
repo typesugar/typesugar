@@ -2877,6 +2877,8 @@ const SHADOWED_NAME_CODES: readonly number[] = [
 const BIND_OPERATOR_CODES: readonly number[] = [2362, 2363, 2365];
 /** "Right operand of ?? is unreachable": a bind's `<<` is a number to TypeScript, never nullish. */
 const BIND_FALLBACK_CODE = 2869;
+/** A parameter, destructured name or rest parameter that implicitly has type `any`. */
+const IMPLICIT_ANY_PARAMETER_CODES: readonly number[] = [7006, 7019, 7031];
 /** An assignment to an outer name a map step (`name = e`) shadows: const, type, non-variable. */
 const MAP_ASSIGNMENT_CODES: readonly number[] = [2322, 2539, 2588, 2628, 2629, 2630, 2631, 2632];
 
@@ -2919,16 +2921,193 @@ function isComprehensionValueTag(
   sourceFile: ts.SourceFile,
   act: ComprehensionActivation
 ): boolean {
-  if (!isLabelValueTag(id.text)) return false;
+  return comprehensionReadBy(id, sourceFile, act) !== undefined;
+}
+
+/** The comprehension whose value the tag `id` reads (see {@link isComprehensionValueTag}). */
+function comprehensionReadBy(
+  id: ts.Identifier,
+  sourceFile: ts.SourceFile,
+  act: ComprehensionActivation
+): ts.LabeledStatement | undefined {
+  if (!isLabelValueTag(id.text)) return undefined;
   let stmt: ts.Node = id;
   while (stmt.parent && !siblingStatements(stmt)) stmt = stmt.parent;
   const siblings = siblingStatements(stmt);
   const i = siblings?.indexOf(stmt as ts.Statement) ?? -1;
-  if (!siblings || i < 1) return false;
+  if (!siblings || i < 1) return undefined;
   const prev = siblings[i - 1];
+  if (ts.isLabeledStatement(prev) && comprehensionKindOf(prev, sourceFile, act)) return prev;
+  return comprehensionOfContinuation(prev, sourceFile, act);
+}
+
+// A comprehension has no type until it is expanded, so TypeScript's view of the
+// source types everything made from its value as `any`. The two questions below
+// are answered from the declarations the user wrote (the shape CLAUDE.md calls
+// "derive from the declaration"): a name is followed to its declaration by the
+// checker, and a comprehension is recognised by what the labels mean in the
+// file it is in.
+
+/** `sourceFile` and its comprehension labels, for a node of `program`. */
+function comprehensionFileOf(
+  node: ts.Node,
+  program: ts.Program
+): { sourceFile: ts.SourceFile; act: ComprehensionActivation } {
+  const sourceFile = node.getSourceFile();
+  return { sourceFile, act: comprehensionActivation(program, sourceFile) };
+}
+
+function withoutParentheses(expr: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  return expr;
+}
+
+/** The declaration `id` names, an import followed to the declaration it imports. */
+function declarationNamedBy(id: ts.Identifier, checker: ts.TypeChecker): ts.Node | undefined {
+  let symbol =
+    ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
+      ? checker.getShorthandAssignmentValueSymbol(id.parent)
+      : checker.getSymbolAtLocation(id);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  return symbol?.valueDeclaration;
+}
+
+/**
+ * The expression that says what kind of value `expr` is, for a bind
+ * (`x << expr`): `expr` itself, unless it names a variable that holds a
+ * comprehension. That variable is `any` to the checker, and a comprehension's
+ * value is of its first bind's type constructor (a `let:` over Promises is a
+ * Promise), so this is that bind's expression, followed in turn.
+ *
+ *     const all = par: { a << one; b << two; } yield: a + b;
+ *     const more = let: { got << all; } yield: got;   // got << all: `one`
+ */
+export function comprehensionBindSource(expr: ts.Expression, program: ts.Program): ts.Expression {
+  const checker = program.getTypeChecker();
+  const seen = new Set<ts.Node>();
+  let source = expr;
+  for (;;) {
+    const id = withoutParentheses(source);
+    if (isSyntheticNode(id) || !ts.isIdentifier(id)) return source;
+    const decl = declarationNamedBy(id, checker);
+    if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || decl.type) return source;
+    seen.add(decl);
+    if (!decl.initializer || !ts.isIdentifier(decl.initializer)) return source;
+    const { sourceFile, act } = comprehensionFileOf(decl, program);
+    const comprehension = comprehensionReadBy(decl.initializer, sourceFile, act);
+    // `const again = all;`: another name for the same value.
+    const next = comprehension ? firstBindOf(comprehension.statement, act) : decl.initializer;
+    if (!next) return source;
+    source = next;
+  }
+}
+
+/** The expression of the first `name << expr` in a comprehension's block. */
+function firstBindOf(block: ts.Node, act: ComprehensionActivation): ts.Expression | undefined {
+  if (!ts.isBlock(block)) return undefined;
+  for (const stmt of block.statements) {
+    if (ts.isLabeledStatement(stmt) && act.parLabels.has(stmt.label.text)) {
+      const inGroup = firstBindOf(stmt.statement, act);
+      if (inGroup) return inGroup;
+    }
+    const bind = comprehensionStepBinding(stmt)?.bind;
+    if (bind) return bind.right;
+  }
+  return undefined;
+}
+
+/**
+ * Is `expr` made from a comprehension's value, or from a name one binds, so
+ * that it is `any` until the comprehension is expanded? Followed through
+ * member accesses, calls and `await`, and through a name to its unannotated
+ * declaration.
+ */
+function isUntypedUntilExpanded(
+  expr: ts.Expression,
+  program: ts.Program,
+  seen: Set<ts.Node> = new Set()
+): boolean {
+  if (seen.has(expr)) return false;
+  seen.add(expr);
+  if (ts.isCallExpression(expr)) {
+    const callee = withoutParentheses(expr.expression);
+    return returnsUntyped(callee, program, seen) || isUntypedUntilExpanded(callee, program, seen);
+  }
+  if (
+    ts.isParenthesizedExpression(expr) ||
+    ts.isNonNullExpression(expr) ||
+    ts.isAwaitExpression(expr) ||
+    ts.isPropertyAccessExpression(expr) ||
+    ts.isElementAccessExpression(expr)
+  ) {
+    return isUntypedUntilExpanded(expr.expression, program, seen);
+  }
+  if (!ts.isIdentifier(expr)) return false;
+  const { sourceFile, act } = comprehensionFileOf(expr, program);
+  if (isComprehensionValueTag(expr, sourceFile, act)) return true;
+  if (comprehensionNamesInScopeAt(expr, sourceFile, act)?.has(expr.text)) return true;
+  let decl = declarationNamedBy(expr, program.getTypeChecker());
+  while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
+  if (!decl) return false;
+  if (ts.isParameter(decl)) return isUntypedParameter(decl, program, seen);
+  if (!ts.isVariableDeclaration(decl) || decl.type) return false;
+  const loop = decl.parent.parent;
+  const from = decl.initializer ?? (ts.isForOfStatement(loop) ? loop.expression : undefined);
+  return from !== undefined && isUntypedUntilExpanded(from, program, seen);
+}
+
+/** Does calling `callee` (a function, or a name of one) return such a value? */
+function returnsUntyped(callee: ts.Expression, program: ts.Program, seen: Set<ts.Node>): boolean {
+  let fn: ts.Node | undefined = callee;
+  if (ts.isIdentifier(callee)) {
+    fn = declarationNamedBy(callee, program.getTypeChecker());
+    if (fn && ts.isVariableDeclaration(fn)) fn = fn.type ? undefined : fn.initializer;
+  }
+  if (!fn) return false;
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn) && !ts.isFunctionDeclaration(fn)) {
+    return false;
+  }
+  if (fn.type || !fn.body || seen.has(fn)) return false;
+  seen.add(fn);
+  if (!ts.isBlock(fn.body)) return isUntypedUntilExpanded(fn.body, program, seen);
+  const returned = (node: ts.Node): boolean => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+    if (ts.isReturnStatement(node)) {
+      return (
+        node.expression !== undefined && isUntypedUntilExpanded(node.expression, program, seen)
+      );
+    }
+    return ts.forEachChild(node, returned) === true;
+  };
+  return returned(fn.body);
+}
+
+/**
+ * Is `param` an unannotated parameter of a callback passed to a function that
+ * is `any` until expanded (`all.then(({ a }) => …)`)? The expansion gives it
+ * its type.
+ */
+function isUntypedParameter(
+  param: ts.ParameterDeclaration,
+  program: ts.Program,
+  seen: Set<ts.Node> = new Set()
+): boolean {
+  const fn = param.parent;
+  if (param.type || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false;
+  let arg: ts.Node = fn;
+  while (
+    ts.isParenthesizedExpression(arg.parent) ||
+    ts.isObjectLiteralExpression(arg.parent) ||
+    ts.isPropertyAssignment(arg.parent) ||
+    ts.isArrayLiteralExpression(arg.parent)
+  ) {
+    arg = arg.parent;
+  }
+  const call = arg.parent;
   return (
-    comprehensionKindOf(prev, sourceFile, act) !== undefined ||
-    comprehensionOfContinuation(prev, sourceFile, act) !== undefined
+    ts.isCallExpression(call) &&
+    call.arguments.includes(arg as ts.Expression) &&
+    isUntypedUntilExpanded(call.expression, program, seen)
   );
 }
 
@@ -2961,6 +3140,11 @@ function isComprehensionValueTag(
  *   (SHADOWED_NAME_CODES), on the name or a member/call chain starting at it.
  * - TS2304 on the expression-position preprocessor's `__labelvalue_N` tag in
  *   the statement right after the comprehension (isComprehensionValueTag).
+ * - TS7006/TS7019/TS7031 (implicit `any`) on a parameter of a callback passed
+ *   to something made from a comprehension's value or from a bound name
+ *   (`all.then(({ a }) => …)`), in any file: the value has no type before
+ *   expansion, so the parameter has none either (isUntypedParameter). The
+ *   expansion is checked there instead (strict-check.ts blindSpotRegions).
  *
  * Nothing else is hidden, so an error in a step's own expression is still
  * reported (`fetchUsr(id)`, `fetchAge(42)` against a `string` parameter).
@@ -2983,11 +3167,24 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
         ...BIND_OPERATOR_CODES,
         BIND_FALLBACK_CODE,
         ...MAP_ASSIGNMENT_CODES,
+        ...IMPLICIT_ANY_PARAMETER_CODES,
       ]),
     ],
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
+      if (IMPLICIT_ANY_PARAMETER_CODES.includes(diagnostic.code)) {
+        // Before the label check: the value may come from another file.
+        let n: ts.Node | undefined = findNodeAtPosition(
+          sourceFile,
+          diagnostic.start,
+          diagnostic.length ?? 1
+        );
+        while (n && !ts.isParameter(n) && !ts.isStatement(n)) n = n.parent;
+        return (
+          !!n && !isSyntheticNode(n) && ts.isParameter(n) && isUntypedParameter(n, context.program)
+        );
+      }
       const act = comprehensionActivation(context.program, sourceFile);
       if (act.seqLabels.size === 0 && act.parLabels.size === 0) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
