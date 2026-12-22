@@ -105,10 +105,14 @@ function instrumentAssertion(
   // diagram either. One source node is drawn once: an expansion that reads an
   // operand twice (`c === p || (c != null && ...)`) records the first read,
   // which is always evaluated.
+  //
+  // The original is preferred even when `n` has a position: a node rebuilt
+  // around an expanded child (`xs.uniq()[0]`) keeps its position, but the child
+  // has none. Every child of the original has one.
   const sourceOf = (n: ts.Node): ts.Node | undefined => {
-    if (!isSyntheticNode(n)) return n;
     const original = ts.getOriginalNode(n);
-    return original !== n && !isSyntheticNode(original) ? original : undefined;
+    if (!isSyntheticNode(original)) return original;
+    return isSyntheticNode(n) ? undefined : n;
   };
   const drawn = new Set<ts.Node>();
   const hasColumn = (n: ts.Expression): boolean => {
@@ -125,20 +129,25 @@ function instrumentAssertion(
   // node (see sourceOf).
   const displayOffset = (n: ts.Expression): number => {
     const src = sourceOf(n) ?? n;
-    if (ts.isPropertyAccessExpression(src)) return src.name.getStart(sourceFile) - exprStart;
-    if (ts.isElementAccessExpression(src)) return src.expression.getEnd() - exprStart;
+    // A child can still lack a position when `src` was given its own by hand.
+    const offset = (part: ts.Node, at: "start" | "end" = "start"): number => {
+      const from = isSyntheticNode(part) ? src : part;
+      return (
+        (from === part && at === "end" ? from.getEnd() : from.getStart(sourceFile)) - exprStart
+      );
+    };
+    let access: ts.Node = src;
     if (ts.isCallExpression(src)) {
-      let callee: ts.Expression = src.expression;
-      while (ts.isParenthesizedExpression(callee) || ts.isNonNullExpression(callee)) {
-        callee = callee.expression;
-      }
-      if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
-        return displayOffset(callee);
+      access = src.expression;
+      while (ts.isParenthesizedExpression(access) || ts.isNonNullExpression(access)) {
+        access = access.expression;
       }
     }
-    if (ts.isBinaryExpression(src)) return src.operatorToken.getStart(sourceFile) - exprStart;
-    if (ts.isConditionalExpression(src)) return src.questionToken.getStart(sourceFile) - exprStart;
-    return src.getStart(sourceFile) - exprStart;
+    if (ts.isPropertyAccessExpression(access)) return offset(access.name);
+    if (ts.isElementAccessExpression(access)) return offset(access.expression, "end");
+    if (ts.isBinaryExpression(src)) return offset(src.operatorToken);
+    if (ts.isConditionalExpression(src)) return offset(src.questionToken);
+    return offset(src);
   };
 
   const inChain = (n: ts.Node): boolean => (n.flags & ts.NodeFlags.OptionalChain) !== 0;
@@ -601,7 +610,7 @@ export const typeAssertMacro = defineExpressionMacro({
 
     // Check if it's `false` — definite failure
     if (typeStr === "false") {
-      const sourceText = typeArg.getText ? typeArg.getText(ctx.sourceFile) : typeStr;
+      const sourceText = isSyntheticNode(typeArg) ? typeStr : typeArg.getText(ctx.sourceFile);
       ctx.reportError(
         callExpr,
         `Type assertion failed: typeAssert<${sourceText}> resolved to false`
@@ -612,7 +621,7 @@ export const typeAssertMacro = defineExpressionMacro({
     // If the type is `boolean` (union of true | false), it means the
     // type-level computation is ambiguous — warn but don't fail
     if (typeStr === "boolean") {
-      const sourceText = typeArg.getText ? typeArg.getText(ctx.sourceFile) : typeStr;
+      const sourceText = isSyntheticNode(typeArg) ? typeStr : typeArg.getText(ctx.sourceFile);
       ctx.reportWarning(
         callExpr,
         `Type assertion ambiguous: typeAssert<${sourceText}> resolved to boolean (expected true)`
@@ -621,7 +630,7 @@ export const typeAssertMacro = defineExpressionMacro({
 
     // For any other type, it's a failure
     if (typeStr !== "true" && typeStr !== "boolean") {
-      const sourceText = typeArg.getText ? typeArg.getText(ctx.sourceFile) : typeStr;
+      const sourceText = isSyntheticNode(typeArg) ? typeStr : typeArg.getText(ctx.sourceFile);
       ctx.reportError(
         callExpr,
         `Type assertion failed: typeAssert<${sourceText}> resolved to ${typeStr} (expected true)`

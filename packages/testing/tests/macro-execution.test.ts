@@ -939,6 +939,115 @@ describe("assert() — the diagram", () => {
     );
   });
 
+  it("reads through a call the expansion rewrote", () => {
+    // `xs.uniq()` becomes `uniq(xs)`, which has no source position, inside
+    // nodes that keep theirs.
+    const conditions = {
+      property: "xs.uniq().length === 9",
+      element: "xs.uniq()[1] === 9",
+      method: "xs.uniq().indexOf(2) === 9",
+      methodByName: 'xs.uniq()["indexOf"](2) === 9',
+      callResult: "n.adder()(1) === 9",
+      plus: "n.twice() + n.twice() === 9",
+      conditional: "(n.twice() ? n.twice() : 0) === 9",
+      condition: "n.twice() > 9 ? n.twice() : 0",
+      nonNull: "xs.first()! === 9",
+      nonNullProperty: "xs.uniq()!.length === 9",
+      and: "n.twice() === 6 && xs.uniq().length === 9",
+      not: "!n.twice()",
+      optional: "xs.uniq()?.length === 9",
+    };
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `/** @extension */`,
+        `function uniq(xs: number[]): number[] { return [...new Set(xs)]; }`,
+        `/** @extension */`,
+        `function first(xs: number[]): number | undefined { return xs[0]; }`,
+        `/** @extension */`,
+        `function twice(n: number): number { return n * 2; }`,
+        `/** @extension */`,
+        `function adder(n: number): (m: number) => number { return (m) => n + m; }`,
+        `const xs = [1, 2, 2];`,
+        `const n = 3;`,
+        ...Object.entries(conditions).map(
+          ([name, condition]) => `export function ${name}() { assert(${condition}); }`
+        ),
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    const { exports } = run(code);
+    const diagrams = Object.keys(conditions).map((name) => diagramOf(messageOf(exports[name])));
+    expect(diagrams.join("\n")).toMatchInlineSnapshot(`
+      "  assert(xs.uniq().length === 9)
+               |         |      |
+               |         2      false
+               [1,2,2]
+
+        assert(xs.uniq()[1] === 9)
+               |        |   |
+               |        2   false
+               [1,2,2]
+
+        assert(xs.uniq().indexOf(2) === 9)
+               |         |          |
+               |         1          false
+               [1,2,2]
+
+        assert(xs.uniq()["indexOf"](2) === 9)
+               |        |              |
+               |        1              false
+               [1,2,2]
+
+        assert(n.adder()(1) === 9)
+               |            |
+               4            false
+               3
+
+        assert(n.twice() + n.twice() === 9)
+               |         | |         |
+               3         | 3         false
+                         12
+
+        assert((n.twice() ? n.twice() : 0) === 9)
+               ||         | |              |
+               6|         6 3              false
+                3
+
+        assert(n.twice() > 9 ? n.twice() : 0)
+               |         |   |
+               3         |   0
+                         false
+
+        assert(xs.first()! === 9)
+               |           |
+               |           false
+               [1,2,2]
+
+        assert(xs.uniq()!.length === 9)
+               |          |      |
+               |          2      false
+               [1,2,2]
+
+        assert(n.twice() === 6 && xs.uniq().length === 9)
+               |         |     |  |         |      |
+               3         |     |  |         2      false
+                         true  false
+                                  [1,2,2]
+
+        assert(!n.twice())
+               ||
+               |3
+               false
+
+        assert(xs.uniq()?.length === 9)
+               |          |      |
+               |          2      false
+               [1,2,2]
+      "
+    `);
+  });
+
   it("shows the value of `(…)!` when the operand is not a plain read", async () => {
     const { code, diagnostics } = compile(
       [
