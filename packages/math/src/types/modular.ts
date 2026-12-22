@@ -65,7 +65,7 @@ export function zero<N extends number>(modulus: N): Mod<N> {
  * Create one in Z/nZ.
  */
 export function one<N extends number>(modulus: N): Mod<N> {
-  return { value: 1, modulus };
+  return { value: modulus === 1 ? 0 : 1, modulus }; // Z/1Z has one element, 0
 }
 
 // ============================================================================
@@ -230,7 +230,7 @@ export function modDiv<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> | null {
  * Check if a number is prime (simple trial division).
  */
 export function isPrime(n: number): boolean {
-  if (n < 2) return false;
+  if (!Number.isInteger(n) || n < 2) return false;
   if (n === 2) return true;
   if (n % 2 === 0) return false;
   const sqrt = Math.sqrt(n);
@@ -244,6 +244,9 @@ export function isPrime(n: number): boolean {
  * Compute GCD of two numbers.
  */
 export function gcd(a: number, b: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    throw new RangeError(`gcd: arguments must be finite, got ${a} and ${b}`);
+  }
   a = Math.abs(a);
   b = Math.abs(b);
   while (b !== 0) {
@@ -266,6 +269,9 @@ export function coprime(a: number, b: number): boolean {
  * Counts integers in [1, n] coprime to n.
  */
 export function totient(n: number): number {
+  if (n === Infinity) {
+    throw new RangeError("totient: argument must be finite, got Infinity");
+  }
   let result = n;
   let m = n;
   for (let p = 2; p * p <= m; p++) {
@@ -407,6 +413,7 @@ export function toString<N extends number>(a: Mod<N>): string {
  * Get all units (invertible elements) in Z/nZ.
  */
 export function units<N extends number>(modulus: N): Mod<N>[] {
+  if (modulus === 1) return [zero(modulus)]; // 0 is its own inverse in Z/1Z
   const result: Mod<N>[] = [];
   for (let i = 1; i < modulus; i++) {
     if (coprime(i, modulus)) {
