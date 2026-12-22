@@ -109,6 +109,9 @@ range(1, Infinity)
 ```
 
 `take()` and `takeWhile()` provide early termination — the pipeline stops as soon as enough elements are collected.
+This holds inside `flatMap` too: with an endless generator `naturals`, `lazy([1]).flatMap(naturals).take(3)` reads three
+items. `take(0)` reads none. A pipeline that stops early closes its source, and the iterable passed to `zip`, as
+`for...of` does.
 
 ## Vector Operations
 
@@ -278,20 +281,18 @@ compiled code type-checks where the call did and still checks the callback again
 - **`fused(...)`:** no pipeline object and no method dispatch: the chain becomes the loop you
   would write by hand.
 
-## When to Use `lazy()` vs Plain Array Methods
+## Which One to Use
 
-| Scenario                                  | Use                                           |
-| ----------------------------------------- | --------------------------------------------- |
-| Small arrays (< 100 elements)             | Plain array methods — overhead doesn't matter |
-| Long chains (3+ operations)               | `lazy()` — avoids intermediate allocations    |
-| Early termination needed (`take`, `find`) | `lazy()` — stops as soon as result is found   |
-| Infinite/generated sequences              | `lazy()` with `range()`, `iterate()`, etc.    |
-| Single operation (just `.map()`)          | Plain array — no benefit from fusion          |
+| Situation                                                                                 | Use                 |
+| ----------------------------------------------------------------------------------------- | ------------------- |
+| A chain `fused()` supports, compiled with the transformer                                 | `fused(...)`        |
+| The chain can stop early (`take`, `find`, `some`), and the source is long                 | `lazy()`            |
+| The source is generated, endless, or too big to hold as an array (`range()`, a generator) | `lazy()`            |
+| Any other pass over an array                                                              | Plain array methods |
 
-Without the transformer, a `lazy()` pipeline pays for its pipeline object and per-step dispatch:
-in the remeda case study, `lazy(users).filter(f).map(g).take(10).toArray()` ran at about 0.9 M
-operations per second against 2.2 M for remeda's `pipe` and 23 M for the same chain in
-`fused()`. Use `fused()` where speed matters.
+`lazy()` saves the intermediate arrays, not time. Each item goes through a function call per step, so a chain that reads
+the whole array usually runs slower than the same Array methods, however many steps it has. What it saves is the work
+after an early stop, and memory: between steps it holds one item at a time.
 
 ## Integration
 

@@ -696,3 +696,112 @@ describe("range — bounds", () => {
     expect(() => range(1, 10, 0).toArray()).toThrow("step must not be zero");
   });
 });
+
+/** Yields 0 to 4 and logs each pull and the close. */
+function* logged(log: string[], name: string): Generator<number> {
+  try {
+    for (let i = 0; i < 5; i++) {
+      log.push(`${name}${i}`);
+      yield i;
+    }
+  } finally {
+    log.push(`${name} closed`);
+  }
+}
+
+describe("LazyPipeline — reads only what it needs", () => {
+  it("flatMap reads its inner iterable as the items are used", () => {
+    const log: string[] = [];
+    const result = lazy(["a", "b"])
+      .flatMap((name) => logged(log, name))
+      .take(2)
+      .toArray();
+    expect(result).toEqual([0, 1]);
+    expect(log).toEqual(["a0", "a1", "a closed"]);
+  });
+
+  it("nested flatMaps stop all the way out", () => {
+    const log: string[] = [];
+    const found = lazy(logged(log, "outer"))
+      .flatMap((n) => [n, n + 10])
+      .flatMap((n) => [n, n + 100])
+      .find((n) => n === 10);
+    expect(found).toBe(10);
+    expect(log).toEqual(["outer0", "outer closed"]);
+  });
+
+  it("take(0) reads nothing, wherever it is", () => {
+    const log: string[] = [];
+    const note = (x: number) => (log.push(`step ${x}`), x);
+    expect(lazy(logged(log, "a")).map(note).take(0).toArray()).toEqual([]);
+    expect(lazy(logged(log, "a")).take(-1).map(note).count()).toBe(0);
+    expect(lazy(logged(log, "a")).take(Number.NaN).first()).toBe(null);
+    expect(log).toEqual([]);
+  });
+
+  it("zip closes the other iterator when the pipeline stops first", () => {
+    const log: string[] = [];
+    expect(lazy([1, 2, 3]).zip(logged(log, "other")).take(1).toArray()).toEqual([[1, 0]]);
+    expect(log).toEqual(["other0", "other closed"]);
+  });
+
+  it("zip closes the other iterator when the source ends or a callback throws", () => {
+    const log: string[] = [];
+    lazy([1]).zip(logged(log, "a")).count();
+    expect(() =>
+      lazy([1, 2])
+        .zip(logged(log, "b"))
+        .forEach(() => {
+          throw new Error("stop");
+        })
+    ).toThrow("stop");
+    expect(log).toEqual(["a0", "a closed", "b0", "b closed"]);
+  });
+
+  it("zip doesn't close an iterator that has ended or thrown", () => {
+    let closed = 0;
+    const other = (next: () => IteratorResult<number>): Iterable<number> => ({
+      [Symbol.iterator]: () => ({
+        next,
+        return: () => (closed++, { done: true, value: undefined }),
+      }),
+    });
+    expect(
+      lazy([1, 2])
+        .zip(other(() => ({ done: true, value: undefined })))
+        .count()
+    ).toBe(0);
+    const failing = other(() => {
+      throw new Error("next failed");
+    });
+    expect(() => lazy([1, 2]).zip(failing).count()).toThrow("next failed");
+    expect(closed).toBe(0);
+  });
+
+  it("closes the source when a callback throws", () => {
+    const log: string[] = [];
+    expect(() =>
+      lazy(logged(log, "a"))
+        .map(() => {
+          throw new Error("stop");
+        })
+        .toArray()
+    ).toThrow("stop");
+    expect(log).toEqual(["a0", "a closed"]);
+  });
+
+  it("calls callbacks without a receiver", () => {
+    const seen: unknown[] = [];
+    const step = function (this: unknown, x: number) {
+      seen.push(this);
+      return x;
+    };
+    lazy([1])
+      .map(step)
+      .filter(step as unknown as (x: number) => boolean)
+      .takeWhile(step as unknown as (x: number) => boolean)
+      .distinct(step)
+      .toArray();
+    expect(seen).toEqual([undefined, undefined, undefined, undefined]);
+  });
+});
