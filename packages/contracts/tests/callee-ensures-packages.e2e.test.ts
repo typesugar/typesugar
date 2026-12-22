@@ -22,7 +22,7 @@ afterEach(() => contracts.setContractConfig({ ...FULL, proveAtCompileTime: false
 afterAll(() => projects.forEach((p) => p.dispose()));
 
 const GEOMETRY = `import "@typesugar/contracts/syntax";
-import { contract, old } from "@typesugar/contracts";
+import { contract, forall, old } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
 import type { Finite, Positive } from "@typesugar/type-system";
 
@@ -44,6 +44,13 @@ export function volumePercent(level: Finite): number {
 @pure
 export function level(n: number): number { ensures: (r) => { r >= 0; r >= old(n); } return n; }
 export async function later(n: number): Promise<number> { ensures: { result >= 0; } return n; }
+export function first(xs: readonly Positive[]): number { ensures: { result >= 0; } for (const x of xs) return x; return 0; }
+export function above(xs: readonly number[], n: number): number {
+  requires: { forall(xs, (x) => x > 0); }
+  ensures: { result >= 0; forall(xs, (x) => x > 0); }
+  for (const x of xs) { if (x > n) return x; }
+  return 0;
+}
 export class Range {
   static up(n: number): number { ensures: { result > n; } return n; }
   down(n: number): number { ensures: { result < n; } return n; }
@@ -62,8 +69,9 @@ export const use = hidden;
 `;
 
 const CONSUMER = `import "@typesugar/contracts/syntax";
-import type { Finite } from "@typesugar/type-system";
-import { clamp, volumePercent as volume, level, later, Range, quoted, local, over, sums, renamed, use } from "./geometry/index.js";
+import { forall } from "@typesugar/contracts";
+import type { Finite, Positive } from "@typesugar/type-system";
+import { above, first, clamp, volumePercent as volume, level, later, Range, quoted, local, over, sums, renamed, use } from "./geometry/index.js";
 export function volumes(x: Finite): number { const v = volume(x); assert: { v <= 100; } return v; }
 export function levels(n: number): number { const v = level(n); assert: { v >= 0; } return v; }
 export async function laters(n: number): Promise<number> { const v = await later(n); assert: { v >= 0; } return v; }
@@ -73,6 +81,9 @@ export function quotes(s: string): string { const v = quoted(s); assert: { v.len
 export function locals(n: number): number { const v = local(n); assert: { v >= 1; } return v; }
 export function overs(n: number): number { const v = over(n); assert: { v >= 0; } return v; }
 export function renameds(n: number): number { const v = renamed(n); assert: { v >= 0; } return v; }
+export function firsts(xs: readonly Positive[]): number { const v = first(xs); assert: { v >= 0; } return v; }
+export function aboves(xs: readonly number[]): number { const v = above(xs, 1); assert: { v >= 0; } return v; }
+export function alls(xs: readonly number[]): number { const v = above(xs, 1); assert: { forall(xs, (x) => x > 0); } return v; }
 export function uses(n: number): number { const v = use(n); assert: { v >= 0; } return v; }
 `;
 
@@ -105,7 +116,7 @@ const tagsOf = (dts: string, name: string): string[] => {
 };
 
 /** Those that a caller may not use, whatever the package's build did. */
-const NEVER = { downs: "kept", locals: "kept", overs: "kept", uses: "kept" };
+const NEVER = { downs: "kept", locals: "kept", overs: "kept", uses: "kept", alls: "kept" };
 
 describe("a package whose checks are proven or emitted", () => {
   it("says so in its .d.ts, and its consumer's checks go", () => {
@@ -135,13 +146,22 @@ describe("a package whose checks are proven or emitted", () => {
       "@contractEnsures result > 0",
       "@contractStatus proven refined-parameter",
     ]);
+    expect(tagsOf(dts, "first")).toEqual([
+      "@contractEnsures result >= 0",
+      "@contractStatus proven object-state refined-element",
+    ]);
+    // A `forall` is not something a caller is told of.
+    expect(tagsOf(dts, "above")).toEqual([
+      "@contractEnsures result >= 0",
+      "@contractStatus checked object-state",
+    ]);
     expect(tagsOf(dts, "unexported")).toHaveLength(2);
     for (const name of ["local", "over", "hidden"]) expect(tagsOf(dts, name)).toEqual([]);
     expect(dts.slice(dts.indexOf("class Range")).match(/@contractStatus/g)).toHaveLength(4);
 
     expect(outcomes).toEqual({
       ...{ volumes: "removed", levels: "removed", laters: "removed", ups: "removed" },
-      ...{ quotes: "removed", renameds: "removed" },
+      ...{ quotes: "removed", renameds: "removed", firsts: "removed", aboves: "removed" },
       ...NEVER,
     });
     // The package's own check is there, and stops a wrong value.
@@ -193,6 +213,8 @@ describe("a package that strips its checks", () => {
     // `clamp` needs `lo <= hi`, which nothing checks here.
     expect(tagsOf(dts, "clamp").at(-1)).toBe("@contractStatus stripped");
     expect(outcomes.volumes).toBe("kept");
+    // Nor does `above` know of a `forall` that did not run.
+    expect(outcomes).toMatchObject({ firsts: "removed", aboves: "kept" });
   });
 });
 

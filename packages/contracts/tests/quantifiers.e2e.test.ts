@@ -190,6 +190,9 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
   "a predicate about a variable of the file": [
     `(xs: number[]): number { requires: { forall(xs, (x) => x >= shared); } for (const x of xs) { assert: { x >= shared; } } return 1; }`,
   ],
+  "a predicate that calls a function of the user's": [
+    `(xs: number[]): number { requires: { forall(xs, (x) => x > 0 && isGood(x)); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+  ],
   "an unreadable predicate, proven by nothing": [
     `(xs: number[]): number { requires: { forall(xs, (x) => isGood(x)); } assert: { forall(xs, (x) => x > 0); } return 1; }`,
   ],
@@ -457,6 +460,21 @@ export function first(xs: number[], n: number): number { ensures: { result >= n;
 export function user(xs: number[]): number { const v = first(xs, 1); assert: { v >= 1; } assert: { forall(xs, (x) => x > 1); } return v; }
 `;
 
+files["what-forall-takes.ts"] = `import { exists, forall, range } from "@typesugar/contracts";
+export const accepted = [
+  forall([1], (x) => x > 0), forall([1] as readonly number[], (x, i) => x > i), forall([1, "a"] as [number, string], (x) => x !== 0),
+  exists(new Float64Array(1), (x) => x > 0), forall("ab", (c) => c !== " "), forall(range(0, 3), (i) => i < 3), forall([{ s: "a" }], (x) => x.s),
+];
+export const rejected = [
+  forall(new Map([[1, 1]]), () => true),
+  forall(new Set([1]), () => true),
+  exists({ a: 1 }, () => true),
+  forall({ from: 0, to: 3 }, () => true),
+  forall(range(0, 3), (i, at) => i < at),
+  forall(range(0n, 3n), () => true),
+];
+`;
+
 const project = new ContractProject(files, { lib: ["lib.es2022.d.ts"] });
 
 beforeAll(() => contracts.setContractConfig({ mode: "full", proveAtCompileTime: true }));
@@ -511,13 +529,10 @@ describe("what a removed check trusts", () => {
 
   it("is the refined type of the elements", () => {
     const [condition] = conditionsOf(fileOf.get("the elements' refined type")!);
+    const predicate = "element > 0 && Number.isFinite(element)";
     expect(condition.trusts).toEqual([
-      {
-        source: "refined-element",
-        variable: "xs",
-        type: "readonly Positive[]",
-        predicate: "element > 0 && Number.isFinite(element)",
-      },
+      { source: "refined-element", variable: "xs", type: "readonly Positive[]", predicate },
+      { source: "object-state", predicate },
     ]);
   });
 });
@@ -542,6 +557,17 @@ describe("forall in other places", () => {
     expect(early([{ n: 1 }])).toEqual({ n: 1 }); // outside a contract, any predicate will do
     // A `Sizes` may be given any numbers, and TypeScript lets a `Scales` be one.
     expect(() => new Scales().all([-1])).toThrow(contracts.AssertionError);
+  });
+
+  it("takes what has a length and indexes, or a range, and nothing else", () => {
+    const file = project.program
+      .getSourceFiles()
+      .find((f) => f.fileName.endsWith("/what-forall-takes.ts"))!;
+    const lines = project.program
+      .getSemanticDiagnostics(file)
+      .map((d) => file.getLineAndCharacterOfPosition(d.start!).line);
+    const rejected = file.getLineAndCharacterOfPosition(file.text.indexOf("rejected")).line;
+    expect([...new Set(lines)]).toEqual([1, 2, 3, 4, 5, 6].map((n) => rejected + n));
   });
 
   it("must have a pure predicate in a condition", () => {

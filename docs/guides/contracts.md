@@ -533,8 +533,8 @@ These facts last like any other fact about an element: until something runs that
 the element type as well, because `const ns: number[] = positives; ns[0] = -5` is allowed.
 
 The prover reads a predicate that is written in the call and only returns an expression. It keeps the check, and learns
-nothing, when the predicate is passed by name, when the array may be of a class that extends `Array`, or when the array is
-of any type but an array or a tuple.
+nothing, when the predicate is passed by name or calls a function of yours, `@pure` or not, and when the array has any type but
+an array or a tuple (a class that extends `Array`, for example).
 
 ### What a called function promises
 
