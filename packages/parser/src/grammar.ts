@@ -550,57 +550,36 @@ export function buildParser<T = string>(
     throw new Error(`Start rule '${start}' not found in grammar`);
   }
 
+  // The furthest failure of any rule since the last `parseAll` began.
+  let furthestPos = 0;
+  let furthestExpected = "unknown";
+  const track = (p: Parser<unknown>): Parser<unknown> =>
+    mkParser((input, pos) => {
+      const r = p.parse(input, pos);
+      if (!r.ok && r.pos >= furthestPos) {
+        furthestPos = r.pos;
+        furthestExpected = r.expected;
+      }
+      return r;
+    });
+
+  // References look their rule up here when they run, so rules can be mutually recursive.
   const parsers = new Map<string, Parser<unknown>>();
-  // Build lazily to handle mutual recursion
-  for (const [name] of rules) {
-    parsers.set(
-      name,
-      mkParser((input, pos) => {
-        const built = buildRule(rules.get(name)!, rules, parsers);
-        parsers.set(name, built);
-        return built.parse(input, pos);
-      })
-    );
-  }
-
-  // Eagerly build all rules now
   for (const [name, rule] of rules) {
-    parsers.set(name, buildRule(rule, rules, parsers));
+    parsers.set(name, track(buildRule(rule, rules, parsers)));
   }
-
   const startParser = parsers.get(start)!;
 
-  // Track furthest failure for error reporting
-  const wrapped: Grammar<T> = {
+  return {
     rules,
     startRule: start,
     parse(input: string, pos = 0): ParseResult<T> {
       return startParser.parse(input, pos) as ParseResult<T>;
     },
     parseAll(input: string): T {
-      let furthestPos = 0;
-      let furthestExpected = "unknown";
-
-      const origParsers = new Map(parsers);
-      // Wrap each parser to track furthest failure
-      for (const [name, p] of origParsers) {
-        parsers.set(
-          name,
-          mkParser((inp, pos) => {
-            const r = p.parse(inp, pos);
-            if (!r.ok && r.pos >= furthestPos) {
-              furthestPos = r.pos;
-              furthestExpected = r.expected;
-            }
-            return r;
-          })
-        );
-      }
-
-      const result = parsers.get(start)!.parse(input, 0);
-      // Restore original parsers
-      for (const [name, p] of origParsers) parsers.set(name, p);
-
+      furthestPos = 0;
+      furthestExpected = "unknown";
+      const result = startParser.parse(input, 0);
       if (!result.ok) {
         throw new ParseError(input, furthestPos, furthestExpected);
       }
@@ -610,8 +589,6 @@ export function buildParser<T = string>(
       return result.value as T;
     },
   };
-
-  return wrapped;
 }
 
 /** Compile a single GrammarRule into a Parser. */
