@@ -159,6 +159,26 @@ describe("esbuild", () => {
     expect(ctx.error).toHaveBeenCalledWith(expect.stringContaining("failed to initialise"));
   });
 
+  it("expands macros in .mts and .cts files, with the tsconfig of absWorkingDir", async () => {
+    const paths = { "@/*": ["./src/*"] };
+    const { dir } = project({
+      "tsconfig.json": JSON.stringify({
+        ...TSCONFIG,
+        compilerOptions: { ...TSCONFIG.compilerOptions, paths },
+      }),
+      "src/index.ts": `export { names } from "./names.mts";\nexport { answer } from "./answer.cts";\n`,
+      "src/names.mts": `import { fieldNames } from "typesugar";\nimport type { User } from "@/user.ts";\nexport const names = fieldNames<User>();\n`,
+      "src/answer.cts": `import { comptime } from "typesugar";\nexport const answer = comptime(() => 6 * 7);\n`,
+      "src/user.ts": user("id: number"),
+    });
+    const { ctx, build } = await context(dir, { tsconfig: undefined });
+    try {
+      expect(await build()).toMatchObject({ names: ["id"], answer: 42 });
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
   it("reports each macro error with its position", async () => {
     const { dir } = project({ "src/index.ts": TWO_ERRORS });
     const { ctx } = await context(dir);
@@ -383,6 +403,14 @@ describe("webpack", () => {
     expect(() => build(false)).toThrow(broken.errors[0]);
     write("tsconfig.json", JSON.stringify(TSCONFIG));
     expect(build(true).errors).toEqual([]);
+  });
+
+  it("looks for the tsconfig in webpack's context", () => {
+    const { dir, file } = project({ "src/index.ts": NAMES, "src/user.ts": user("id: number") });
+    const hooks = plugin({ tsconfig: "tsconfig.app.json" });
+    fs.writeFileSync(file("tsconfig.app.json"), JSON.stringify(TSCONFIG));
+    hooks.webpack({ context: dir, options: { cache: false } });
+    expect(() => hooks.buildStart.call({})).not.toThrow();
   });
 
   it("the filesystem cache's version depends on the plugin options", () => {

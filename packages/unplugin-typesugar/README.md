@@ -118,15 +118,16 @@ All plugins accept the same options:
 
 ```typescript
 interface TypesugarPluginOptions {
-  /** Path to tsconfig.json (default: auto-detected) */
+  /** Path to tsconfig.json (default: searched for upward from the project root) */
   tsconfig?: string;
 
   /**
-   * Files to transform: a RegExp, a glob, or an array of either (default: /\.[jt]sx?$/).
+   * Files to transform: a RegExp, a glob, or an array of either (default: /\.[cm]?[jt]sx?$/).
    * Globs (picomatch) match the absolute module path; a relative glob resolves against
-   * the project root (Vite's `root`, else the working directory); `**`-prefixed globs
-   * match anywhere. `include: []` transforms nothing. Declaration files (`.d.ts`)
-   * are always skipped, and node_modules unless an `include` pattern names it.
+   * the project root (Vite's `root`, esbuild's `absWorkingDir`, webpack's `context`, else
+   * the working directory); `**`-prefixed globs match anywhere. `include: []` transforms
+   * nothing. Declaration files (`.d.ts`) are always skipped, and node_modules unless an
+   * `include` pattern names it.
    */
   include?: RegExp | string | Array<RegExp | string>;
 

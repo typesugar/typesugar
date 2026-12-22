@@ -20,14 +20,15 @@ import { assertSupportedTypeScript, config as typesugarConfig } from "@typesugar
 import remapping, { type SourceMapInput } from "@ampproject/remapping";
 
 export interface TypesugarPluginOptions {
-  /** Path to tsconfig.json (default: auto-detected) */
+  /** Path to tsconfig.json (default: searched for upward from the project root) */
   tsconfig?: string;
 
   /**
    * Files to transform: a RegExp, a glob, or an array of either (default:
-   * `/\.[jt]sx?$/`). Globs use picomatch syntax and are matched against the
+   * `/\.[cm]?[jt]sx?$/`). Globs use picomatch syntax and are matched against the
    * absolute module path; a relative glob (`"src/**\/*.ts"`) is resolved
-   * against the project root (Vite's `root`, else the working directory),
+   * against the project root (Vite's `root`, esbuild's `absWorkingDir`,
+   * webpack's `context`, else the working directory),
    * and one starting with `**` matches anywhere.
    */
   include?: RegExp | string | Array<RegExp | string>;
@@ -93,7 +94,7 @@ type RollupPlugin = NonNullable<import("unplugin").UnpluginOptions["rollup"]> & 
 
 type FilterPattern = RegExp | string | Array<RegExp | string>;
 
-const DEFAULT_INCLUDE = /\.[jt]sx?$/;
+const DEFAULT_INCLUDE = /\.[cm]?[jt]sx?$/;
 
 /**
  * Declaration files hold no code for a macro to expand. tsdown's declaration
@@ -316,7 +317,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   const framework: string = meta?.framework ?? "unknown";
   const emitJs = needsEmitJs(framework);
   const isWebpack = framework === "webpack" || framework === "rspack";
-  /** Project root: Vite's `config.root` when known, else process.cwd(). */
+  /** Project root: the bundler's own setting when it has one, else process.cwd(). */
   let root = process.cwd();
   /** include/exclude predicate, rebuilt if the root changes. */
   let transformFilter: { root: string; test: (id: string) => boolean } | undefined;
@@ -451,7 +452,14 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     name: "typesugar",
     enforce: "pre",
 
+    esbuild: {
+      config(buildOptions) {
+        if (buildOptions.absWorkingDir) root = buildOptions.absWorkingDir;
+      },
+    },
+
     webpack(compiler) {
+      root = compiler.context;
       // webpack's filesystem cache keeps transformed modules between runs and
       // can't see what else decides a transform's result.
       const cache = compiler.options.cache;

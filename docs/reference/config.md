@@ -228,21 +228,22 @@ export default defineConfig({
 
 **Options:**
 
-| Option      | Type                                          | Default        | Description                                                                                                                           |
-| ----------- | --------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsconfig`  | string                                        | auto-detected  | Path to tsconfig.json (searched upward from the working directory)                                                                    |
-| `include`   | `RegExp \| string \| Array<RegExp \| string>` | `/\.[jt]sx?$/` | Files to transform (see matching rules below)                                                                                         |
-| `exclude`   | same as `include`                             | none           | Files to skip                                                                                                                         |
-| `verbose`   | boolean                                       | `false`        | Enable verbose logging                                                                                                                |
-| `diskCache` | boolean \| string                             | `false`        | Disk-backed transform cache; a string sets its directory                                                                              |
-| `strict`    | boolean \| `"incremental"`                    | `false`        | Type-check the expanded output at build end and fail the build on errors (experimental). `"incremental"` re-checks only changed files |
-| `cfgConfig` | `Record<string, unknown>`                     | `{}`           | Conditions for `cfg()` / `@cfgAttr`                                                                                                   |
+| Option      | Type                                          | Default             | Description                                                                                                                           |
+| ----------- | --------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsconfig`  | string                                        | auto-detected       | Path to tsconfig.json (searched for upward from the project root)                                                                     |
+| `include`   | `RegExp \| string \| Array<RegExp \| string>` | `/\.[cm]?[jt]sx?$/` | Files to transform (see matching rules below)                                                                                         |
+| `exclude`   | same as `include`                             | none                | Files to skip                                                                                                                         |
+| `verbose`   | boolean                                       | `false`             | Enable verbose logging                                                                                                                |
+| `diskCache` | boolean \| string                             | `false`             | Disk-backed transform cache; a string sets its directory                                                                              |
+| `strict`    | boolean \| `"incremental"`                    | `false`             | Type-check the expanded output at build end and fail the build on errors (experimental). `"incremental"` re-checks only changed files |
+| `cfgConfig` | `Record<string, unknown>`                     | `{}`                | Conditions for `cfg()` / `@cfgAttr`                                                                                                   |
 
 **How `include` / `exclude` match:**
 
 - Strings are globs (picomatch syntax) matched against the absolute module path. A
   relative glob such as `"src/**/*.ts"` is resolved against the project root (Vite's
-  `root`, otherwise the working directory). A glob starting with `**` matches anywhere.
+  `root`, esbuild's `absWorkingDir`, webpack's `context`, otherwise the working
+  directory). A glob starting with `**` matches anywhere.
 - RegExps are tested against the module path.
 - Files under `node_modules` are always skipped, even when you pass your own
   `exclude`, unless an `include` pattern names `node_modules`.
