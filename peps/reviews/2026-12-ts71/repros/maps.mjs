@@ -1,0 +1,24 @@
+// Do errors at run time and breakpoints point at the user's source when TypeScript 7.1 writes the JavaScript?
+// Expands each file with typesugar's pipeline (its map: expanded -> source), has 7.1 write JS and a map (JS -> expanded), joins the two with the
+// engine's own composeSourceMapChain, and does the same with the engine's TypeScript 5.9 transpile, as `typesugar build` does today.
+// Then every identifier and string in the JavaScript that also appears in the source is followed back; the source text there must match.
+// usage: [MAPS_OUT=<dir>] node maps.mjs <repo> <tsconfig>   (MAPS_OUT: also write 7.1's JavaScript with the joined maps, to run with node --enable-source-maps)
+import path from "node:path"; import fs from "node:fs"; import { createRequire } from "node:module"; import { API } from "typescript/sync"; import { createFileSystemLayer } from "typescript/fs";
+const [, , R, C] = process.argv, repo = path.resolve(R), cfg = path.resolve(C), req = createRequire(path.join(repo, "packages/transformer-core/package.json")), ts = req("typescript"), { TraceMap, originalPositionFor } = createRequire(req.resolve("@ampproject/remapping"))("@jridgewell/trace-mapping");
+const { createPipeline, transpileExpanded } = await import(path.join(repo, "packages/transformer/dist/pipeline.js")), { composeSourceMapChain } = await import(path.join(repo, "packages/transformer-core/dist/index.js"));
+const pipe = createPipeline(cfg, { verbose: false }), files = pipe.getFileNames().filter((f) => !f.endsWith(".d.ts")), exp = new Map(files.map((f) => [f, pipe.transform(f)]));
+const api = new API(), tmp = path.join(path.dirname(cfg), "tsconfig.maps.json"); fs.writeFileSync(tmp, JSON.stringify({ extends: "./" + path.basename(cfg), compilerOptions: { sourceMap: true, noEmit: false, declaration: false, allowImportingTsExtensions: false } }));
+let out; try { const s = api.createSnapshot({ openProjects: [tmp], fileSystem: createFileSystemLayer([...exp].map(([f, r]) => [f, r.code])) }); out = s.getProjects()[0].program.emitToString().outputFiles; } finally { fs.rmSync(tmp); }
+const js7 = new Map(); for (const [f, o] of out) if (/\.[cm]?jsx?$/.test(f)) js7.set(path.basename(f).replace(/\.[cm]?jsx?$/, ""), { js: o.text, map: JSON.parse(o.sourceMapText ?? out.get(f + ".map")?.text) });
+const pc = ts.getParsedCommandLineOfConfigFile(cfg, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+const follow = (js, map, src) => { // -> [mapped to the same word, mapped to another word, no mapping] over words that occur in the source
+  const t = new TraceMap(map), L = src.split("\n"), words = new Set(src.match(/[A-Za-z_$][\w$]*/g)), sf = ts.createSourceFile("x.jsx", js, 99, true, ts.ScriptKind.JSX), r = { same: 0, other: 0, none: 0, keys: new Map() };
+  const seen = new Map(); (function walk(n) { if ((ts.isIdentifier(n) || ts.isStringLiteral(n)) && n.pos >= 0) { const w = n.text; if (words.has(w)) { const p = sf.getLineAndCharacterOfPosition(n.getStart(sf)), o = originalPositionFor(t, { line: p.line + 1, column: p.character }), i = seen.get(w) ?? 0; seen.set(w, i + 1); const at = o.line == null ? undefined : L[o.line - 1]?.slice(o.column); const k = at === undefined ? "none" : at.replace(/^["'`]/, "").startsWith(w) ? "same" : "other"; r[k]++; r.keys.set(`${w}#${i}`, o.line == null ? "none" : `${o.line}:${o.column}`); } } ts.forEachChild(n, walk); })(sf); return r; };
+const sum = { v7: [0, 0, 0], v5: [0, 0, 0], agree: 0, differ: 0, eg: [] };
+for (const [f, r] of exp) {
+  const j = js7.get(path.basename(f).replace(/\.[cm]?tsx?$/, "")), src = fs.readFileSync(f, "utf8"); if (!j) { console.log("no JavaScript for", f); continue; }
+  if (process.env.MAPS_OUT) { fs.mkdirSync(process.env.MAPS_OUT, { recursive: true }); const m = composeSourceMapChain([j.map, r.sourceMap]); m.sources = [f]; m.sourcesContent = [src]; fs.writeFileSync(path.join(process.env.MAPS_OUT, path.basename(f).replace(/\.[cm]?tsx?$/, ".js")), j.js.replace(/\n\/\/# sourceMappingURL=.*\s*$/, "") + "\n//# sourceMappingURL=data:application/json;base64," + Buffer.from(JSON.stringify(m)).toString("base64") + "\n"); }
+  const e = transpileExpanded(r.code, f, pc.options, { jsx: pc.options.jsx }), a = follow(j.js, composeSourceMapChain([j.map, r.sourceMap]), src), b = follow(e.outputText, composeSourceMapChain([JSON.parse(e.sourceMapText), r.sourceMap]), src);
+  ["same", "other", "none"].forEach((k, i) => { sum.v7[i] += a[k]; sum.v5[i] += b[k]; }); for (const [k, v] of a.keys) if (b.keys.has(k)) { if (b.keys.get(k) === v) sum.agree++; else { sum.differ++; if (sum.eg.length < 8) sum.eg.push(`${path.basename(f)} ${k}: 7.1 ${v}, 5.9 ${b.keys.get(k)}`); } }
+}
+console.log(`${files.length} files. words followed back [same word, another word, no mapping]: 7.1 ${sum.v7.join(" / ")} | 5.9 ${sum.v5.join(" / ")}. Same position in both ${sum.agree}, different ${sum.differ}`); for (const x of sum.eg) console.log("  ", x); process.exit(0);

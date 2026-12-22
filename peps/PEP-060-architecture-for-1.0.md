@@ -977,9 +977,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
     macro definitions (mark the involved exports `@internal` at 1.0). (E R11)
 21. Hygiene from the checker (`resolveName` at the use site) instead of a top-level
     binding scan; one root cause behind six review findings. (E R12)
-22. TypeScript 7 host prototype. **Done (2026-12-22):** [PEP-071](PEP-071-typescript-7.md) is
+22. TypeScript 7 host prototype. **Done (2026-12-23):** [PEP-071](PEP-071-typescript-7.md) is
     the separate PEP that D4 calls for. TS 7.1.2 checks and emits the expanded text of the
-    dry-run examples and the check corpus with the results `check --strict` gives today. The risk
+    dry-run examples, the check corpus, ten typesugar packages and three ported libraries with
+    the results `check --strict` gives today. The risk
     named here is real: macros that ask 7.1 one question at a time use 2 to 3 times the CPU
     they use on TS 6, and less than TS 6 if they ask in batches.
 

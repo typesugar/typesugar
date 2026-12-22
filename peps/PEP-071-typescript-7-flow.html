@@ -507,7 +507,7 @@
           kind: "npm, pnpm or yarn",
           today:
             "<p>Every typesugar package accepts <code>typescript</code> 5.9 to 6. With 7.1.2, the current <code>latest</code>, <code>npm install</code> fails with ERESOLVE and installs nothing.</p>",
-          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. Those packages stop declaring a <code>typescript</code> peer, because pnpm would then give them the project's 7.1. The project's compiler is found from the folder of its <code>tsconfig.json</code>.</p>",
+          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. Those packages stop declaring a <code>typescript</code> peer, because pnpm would then give them the project's 7.1. A resolve hook gives the same copy to other people's macro packages. The project's compiler is found from the folder of its <code>tsconfig.json</code>.</p>",
           inputs: [
             "The project's <code>typescript</code>, if any",
             "<code>@typescript/typescript6</code>",
@@ -515,8 +515,9 @@
           outputs: ["One 6.x compiler that every typesugar package shares"],
           decisions: ["D4: our own 6.0.x for every project, which drops 5.9"],
           checks: [
-            "npm and pnpm: the engine loads 6.0.3 beside a project on 7.1.2",
-            "Wave 1: the same with yarn, and with a macro package from outside the repository",
+            "All 31 packages, packed locally: npm, pnpm and yarn 4.19 install them beside 7.1.2, with one 6.x compiler",
+            "Yarn 4.9.2 can't install 7.1.2",
+            "A macro package from outside the repository works with the hook",
           ],
         },
         src: {
@@ -545,7 +546,7 @@
           kind: "The program macros query",
           today:
             "<p>Built with the project's TypeScript, 5.9 or 6. A macro asks it for types one call at a time: 367 to 4,959 calls for one example project.</p>",
-          prop: "<p>Built with typesugar's own 6.0.x, for every project. The macros don't change. TypeScript 6 has to parse the source, so a file with macros can't use syntax newer than 6.0. Newer options are translated.</p>",
+          prop: "<p>Built with typesugar's own 6.0.x, for every project. The macros don't change. TypeScript 6 has to parse the source, so a file with macros can't use syntax newer than 6.0. In a project on 7.1, 7.1 reads <code>tsconfig.json</code> and supplies the library files, so newer options work.</p>",
           inputs: ["Source text", "The project's compiler options"],
           outputs: ["Answers for macros", "Syntax errors"],
           decisions: [
@@ -553,7 +554,7 @@
             "D4: 5.9 is dropped, because it numbers 64 type flags differently from 6.0",
           ],
           checks: [
-            "The check corpus gives the same errors with the engine on 5.9.3 and 6.0.3",
+            "The check corpus and 12 projects give the same errors with the engine on 5.9.3 and 6.0.3",
             "About 60% of the CPU left after this change is spent here",
           ],
         },
@@ -567,7 +568,7 @@
           outputs: ["Expanded text for each changed file", "A map from it to the source"],
           decisions: [],
           checks: [
-            "The expanded text of all six example projects type-checks the same on 5.9 and 7.1",
+            "The expanded text type-checks the same on 5.9 and 7.1: the examples, ten typesugar packages, and the remeda, neverthrow and dinero ports",
           ],
         },
         trial: {
@@ -593,7 +594,7 @@
           kind: "The program over the expanded text",
           today:
             "<p><code>check --strict</code> type-checks the expanded text with TypeScript 5.9 or 6. The default <code>check</code> looks at the source instead, and at the expansion only where it can't. JavaScript and <code>.d.ts</code> are written separately, so they don't come from the program that was checked.</p>",
-          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
+          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. A second snapshot, over the text that keeps <code>@opaque</code> types, writes the <code>.d.ts</code> files. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text"],
           outputs: ["Raw errors"],
           decisions: ["PEP-060 item 3 makes this check the default"],
@@ -604,14 +605,14 @@
           kind: "The program over the expanded text",
           today:
             "<p><code>check --strict</code> type-checks the expanded text with TypeScript 5.9 or 6. The default <code>check</code> looks at the source instead, and at the expansion only where it can't. JavaScript and <code>.d.ts</code> are written separately, so they don't come from the program that was checked.</p>",
-          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
+          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. A second snapshot, over the text that keeps <code>@opaque</code> types, writes the <code>.d.ts</code> files. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text", "<code>tsconfig.json</code>"],
-          outputs: ["Raw errors", "JavaScript and <code>.d.ts</code>"],
+          outputs: ["Raw errors", "JavaScript", "<code>.d.ts</code>, from the second snapshot"],
           decisions: ["D1: this is the proposal", "Starts after PEP-060 item 3 W6"],
           checks: [
             "Check corpus: the same 22 errors on 5.9 and 7.1; one is reported on the name instead of the whole import",
-            "Six example projects: same errors, and the built programs print the same output",
-            "Source maps still have to be joined with typesugar's, so that they point at the source",
+            "Examples, packages and ports: same errors",
+            "After an edit on 60 files: 0.5 s of CPU to expand, 0.2 s to check (0.4 s today)",
             "7.1's own process uses 0.2-0.8 s of CPU",
           ],
         },
@@ -626,7 +627,10 @@
           decisions: [
             "<code>erasableSyntaxOnly</code> (TS1294) inside generated code is dropped (D6)",
           ],
-          checks: ["The corpus marks where each error must appear"],
+          checks: [
+            "The corpus marks where each error must appear",
+            "The rules give the same result on errors from 7.1's language server",
+          ],
         },
         diag: {
           title: "Errors",
@@ -642,23 +646,28 @@
           title: "JavaScript",
           kind: "Output",
           today: "<p>Written by TypeScript 5.9 or 6.</p>",
-          prop: "<p>Written by the program that was checked. With a bundler, the bundler still writes it.</p>",
+          prop: "<p>Written by the program that was checked. Its source map is joined to typesugar's, so it leads to the source. With a bundler, the bundler still writes the JavaScript.</p>",
           inputs: ["Program B"],
           outputs: ["<code>.js</code> and source maps"],
           decisions: [],
           checks: [
             "Six example projects run and print the same output, apart from build timestamps",
+            "remeda's behaviour check passes: 18 of 18 scenarios",
+            "Source positions are the same as today's, except for constructor parameters, which 7.1's own maps leave out",
           ],
         },
         dts: {
           title: ".d.ts",
           kind: "Output",
-          today: "<p>Written by TypeScript 5.9 or 6, with the members macros generate.</p>",
-          prop: "<p>Written by the program that was checked.</p>",
-          inputs: ["Program B"],
+          today:
+            "<p>Written by TypeScript 5.9 or 6 from a second text, with the members macros generate. It keeps <code>@opaque</code> types such as <code>Option&lt;A&gt;</code>, which the check sees as <code>A | null</code>.</p>",
+          prop: "<p>From the same second text, by the project's compiler.</p>",
+          inputs: ["The expansion, with <code>@opaque</code> types kept"],
           outputs: ["<code>.d.ts</code> files"],
           decisions: [],
-          checks: ["Written for all six examples; not compared line by line with today's"],
+          checks: [
+            "309 of 312 files identical to today's; the other three differ as plain 7.1 differs from 6.0",
+          ],
         },
         lsp: {
           title: "typesugar lsp",
@@ -673,7 +682,8 @@
           ],
           checks: [
             "Prototype on four files with a scripted client: hover, completion and most renames worked",
-            "It doesn't apply the eight rules yet: two false errors, one in the wrong place",
+            "With the eight rules, the server's errors are what <code>check --strict</code> reports, also for a line cut in the middle",
+            "While a file has a syntax error, the rules hide its other errors: Wave 3 changes that for the editor",
             "Renaming a name that <code>let:</code> or <code>match</code> binds does nothing",
             "Not yet run inside VS Code",
           ],
@@ -687,7 +697,9 @@
           inputs: ["All outputs"],
           outputs: [],
           decisions: ["D5: Wave 1 before 1.0, Wave 2 after"],
-          checks: ["CPU 0-19% below today's <code>check --strict</code>"],
+          checks: [
+            "CPU 0-33% below today's <code>check --strict</code>; from 11% below to 19% above today's default <code>check</code>",
+          ],
         },
         bundlers: {
           title: "Bundlers",
@@ -698,7 +710,7 @@
           inputs: ["Expanded text"],
           outputs: ["The bundle"],
           decisions: [],
-          checks: ["Wave 1: a Vite project on 7.1.2 builds"],
+          checks: ["A Vite 7 project on 7.1.2 builds and runs, with the packages packed locally"],
         },
         eslint: {
           title: "ESLint",
@@ -728,7 +740,10 @@
           inputs: ["The plugin's own expansion"],
           outputs: [],
           decisions: [],
-          checks: ["Wave 1: the plugin works with an editor on 6.0"],
+          checks: [
+            "A scripted test: it works on 6.0.3 in a project whose own <code>typescript</code> is 7.1.2",
+            "Not run in VS Code",
+          ],
         },
       };
 

@@ -1,65 +1,106 @@
 # TypeScript 7.1 and typesugar: test results
 
-Evidence for [PEP-071](../../PEP-071-typescript-7.md). Tested 22 December 2026 on `main` at `c0b096dc`, with TypeScript 7.1.2, 6.0.3
+Evidence for [PEP-071](../../PEP-071-typescript-7.md). Tested 22 and 23 December 2026 on `main` at `c0b096dc`, with TypeScript 7.1.2, 6.0.3
 and 5.9.3, Node 26.13.0, macOS on Apple silicon. The engine ran on 5.9.3, the version in this repository, unless a line says 6.0.3.
 
 Words used here: **program A** is the program macros query, over the source; **program B** is the program over the text the macros
 produced (the expanded text). The **check corpus** is `packages/transformer/tests/fixtures/check-corpus/cases`: 21 errors, marked in
-place, across the macro constructs. The **dry-run examples** are the six projects in `examples/dry-runs`.
+place, across the macro constructs. The **dry-run examples** are the six projects in `examples/dry-runs`. The **eight rules** are what `check --strict` does to
+program B's errors before it reports them, such as mapping each to the source.
 
 ## Running the prototypes
 
 They are throwaway scripts in [`repros/`](repros/). Build the repository, then run `npm i` in `repros/`.
 
-| Script           | What it does                                                                                                                                                                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `b-hook.cjs`     | Runs typesugar's own CLI with program B on 7.1: `B_ENGINE=ts7 node --require ./b-hook.cjs <repo>/packages/transformer/dist/cli.js check --strict --project <tsconfig>`. `B_ENGINE=ts6` leaves program B as it is; `B_ENGINE_TS=ts6` puts the engine on 6.0.3; `B_JS=<dir>` writes the JavaScript and `.d.ts`. |
-| `ts-proxy.mjs`   | A language server that puts typesugar's expansion in front of `tsc --lsp`                                                                                                                                                                                                                                     |
-| `editor.mjs`     | Sends editor requests through the proxy: `node editor.mjs <repo>`                                                                                                                                                                                                                                             |
-| `extensions.sh`  | Which file extensions a content mapper may claim                                                                                                                                                                                                                                                              |
-| `engine-mapper/` | A content mapper that runs the real engine for `.sts` files                                                                                                                                                                                                                                                   |
-| `macros.mjs`     | Three macros rewritten to run on both APIs: `node macros.mjs <ts6\|ts7-single\|ts7-batch\|ts7-wasm-single\|ts7-wasm-batch> <sites ÷ 4>`                                                                                                                                                                       |
-| `wasm-check.mjs` | A full check of one project on one engine, with CPU and memory: `node wasm-check.mjs <ts6\|native\|wasm> <tsconfig>`                                                                                                                                                                                          |
-| `typed-wasm/`    | A macro package that types a `.wasm` file's exports, one correct project and three wrong files: `typed-wasm/run.sh <repo>`. `compare-dts.mjs <x_bg.wasm>` compares its reader with wasm-bindgen's declarations                                                                                                |
-| `after.ts`       | The hand-written code that the proposed `using` step and an erasable companion would expand to: `node after.ts` on Node 26                                                                                                                                                                                    |
+| Script            | What it does                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `b-hook.cjs`      | Runs typesugar's own CLI with program B on 7.1: `B_ENGINE=ts7 node --require ./b-hook.cjs <repo>/packages/transformer/dist/cli.js check --strict --project <tsconfig>`. `B_ENGINE=ts6` leaves program B as it is; `B_ENGINE=lsp` takes the errors from 7.1's language server; `B_ENGINE_TS=ts6` puts the engine on 6.0.3; `B_JS=<dir>` writes the JavaScript. |
+| `same.mjs`        | Compares the output of two `check` runs error by error: `node same.mjs <5.9 log> <7.1 log>`                                                                                                                                                                                                                                                                   |
+| `maps.mjs`        | Compares source maps when 7.1 and 5.9 write the JavaScript: `node maps.mjs <repo> <tsconfig>`                                                                                                                                                                                                                                                                 |
+| `dts.sh`          | Compares the `.d.ts` files with today's: `./dts.sh <repo> <tsconfig> <name>`                                                                                                                                                                                                                                                                                  |
+| `watch-cycle.mjs` | CPU to expand and check again after an edit: `node watch-cycle.mjs <repo> <ts6\|ts7> <tsconfig> [edits]`                                                                                                                                                                                                                                                      |
+| `typing.mjs`      | Cuts lines in the middle and compares the editor's errors with `check`'s: `node typing.mjs <repo> <project> <file> <name>`                                                                                                                                                                                                                                    |
+| `macro-ts.cjs`    | Gives macro packages the engine's TypeScript, loaded with `node --require`                                                                                                                                                                                                                                                                                    |
+| `install/`        | `pack.sh <repo> <out>` packs every package with its own TypeScript 6; `project.sh <npm\|pnpm\|yarn> <out>` installs and builds a project on 7.1.2 with them; `editor6.mjs <project>` tries the tsserver plugin there                                                                                                                                          |
+| `ts-proxy.mjs`    | A language server that puts typesugar's expansion in front of `tsc --lsp`                                                                                                                                                                                                                                                                                     |
+| `editor.mjs`      | Sends editor requests through the proxy: `node editor.mjs <repo>`                                                                                                                                                                                                                                                                                             |
+| `extensions.sh`   | Which file extensions a content mapper may claim                                                                                                                                                                                                                                                                                                              |
+| `engine-mapper/`  | A content mapper that runs the real engine for `.sts` files                                                                                                                                                                                                                                                                                                   |
+| `macros.mjs`      | Three macros rewritten to run on both APIs: `node macros.mjs <ts6\|ts7-single\|ts7-batch\|ts7-wasm-single\|ts7-wasm-batch> <sites ÷ 4>`                                                                                                                                                                                                                       |
+| `wasm-check.mjs`  | A full check of one project on one engine, with CPU and memory: `node wasm-check.mjs <ts6\|native\|wasm> <tsconfig>`                                                                                                                                                                                                                                          |
+| `typed-wasm/`     | A macro package that types a `.wasm` file's exports, one correct project and three wrong files: `typed-wasm/run.sh <repo>`. `compare-dts.mjs <x_bg.wasm>` compares its reader with wasm-bindgen's declarations                                                                                                                                                |
+| `after.ts`        | The hand-written code that the proposed `using` step and an erasable companion would expand to: `node after.ts` on Node 26                                                                                                                                                                                                                                    |
 
 ## Program B on 7.1
 
 **Same results as today.** With only program B's `ts.createProgram` replaced by a 7.1 snapshot over the expanded text:
 
-| Input                           | B on 5.9.3 (today's `check --strict`)    | B on 7.1.2                                   |
-| ------------------------------- | ---------------------------------------- | -------------------------------------------- |
-| Check corpus                    | 22 errors                                | the same 22, same text; one position differs |
-| `fp-domain`                     | 1 error, TS18047 at `src/main.ts` 336:39 | the same                                     |
-| The other five dry-run examples | clean                                    | clean                                        |
+| Input                                                             | B on 5.9.3 (today's `check --strict`) | B on 7.1.2                                           |
+| ----------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------- |
+| Check corpus                                                      | 22 errors                             | the same 22, same text; one position differs         |
+| `fp-domain`                                                       | 1 error, TS18047 at 336:39            | the same                                             |
+| The other five dry-run examples                                   | no errors                             | no errors                                            |
+| 33 examples from the docs                                         | 20 errors                             | the same                                             |
+| remeda port: stage 1, stage 2, experiments                        | 52, 70 and 2 errors                   | the same; one message lists a union in another order |
+| neverthrow port: its example consumer                             | 25 errors                             | the same                                             |
+| dinero port: its operators demo                                   | no errors                             | no errors                                            |
+| A `.tsx` project with four planted errors                         | 4 errors, at the marked places        | the same                                             |
+| A project with `@ts-ignore`, `@ts-expect-error` and `@ts-nocheck` | 2 errors                              | the same                                             |
+| Ten typesugar packages (`std`, `fp`, `effect`, `sql` and others)  | no errors                             | no errors, except in `sql`                           |
 
-The position that differs is "`util` is declared but its value is never read": 7.1 reports it on the name, 5.9 on the whole import.
-Plain `tsc` differs the same way. Both versions miss one marked error (`opaque-violations` 12:39) and add two in `match-switch`; those are
-known gaps in the expanded check. With the engine on 6.0.3, the corpus gives the same 22 errors, whether program B is on 6.0.3 or on 7.1; four of the examples
-also give the same result (`parser-compiler` and `scientific-computing` were not rerun).
+- **The corpus position that differs** is "`util` is declared but its value is never read": 7.1 reports it on the name, 5.9 on the whole import. Plain `tsc` differs the same way.
+- **The corpus itself** has one marked error that both miss (`opaque-violations` 12:39) and two extra ones in `match-switch`. Those are known gaps in the expanded check.
+- **The ports' errors aren't new.** remeda's come from its fused pipes. neverthrow's come from `match` instances that the current typesugar doesn't find.
+- **The packages say little about macros:** each has 0 to 18 files that macros change.
+- **In `sql`, 7.1 is right.** It reports 15 errors that `typesugar check` misses. The package imports itself by name, and the test's `tsconfig.json` was outside its folder. `tsc` 5.9, 6.0 and 7.1 resolve that import
+  to `dist`; typesugar resolves it to `src`, because it reads `tsconfig.json` as plain JSON and so never sets TypeScript's internal `configFile` option. That is a defect in typesugar today.
+- **With the engine on 6.0.3**, the corpus, four of the dry-run examples and eight of the other projects give the same errors again.
 
-**Same programs.** 7.1 wrote JavaScript and `.d.ts` for all six examples from the expanded text. Run, they print the same output as today's
-build, except for the build timestamps that `comptime` writes in four of them.
+**Same programs.** 7.1 wrote the JavaScript for all six dry-run examples from the expanded text. Run, they print the same output as today's build, except for the build timestamps that `comptime` writes in four of
+them. remeda's own behaviour check passes on it too: all 18 scenarios match remeda's runtime `pipe`, with 16 of the 18 calls compiled.
 
-**What the prototype skips.** 7.1 reads `tsconfig.json` from the disk, so options that the command line adds are ignored. The source maps it writes point at the
-expanded text, not at the source. To stop 7.1 applying `@ts-ignore` comments the printer moved, the prototype changes that text everywhere, also inside strings:
-`"add // @ts-ignore above"` comes out as `"add // @ts_ignore above"`.
+**`.d.ts` files need a second text.** The check sees what an `@opaque` type stands for: `Option<A>` is `A | null`. Written from that text, `fp`'s `Option` loses all its methods. Today's build writes `.d.ts` from a text that keeps
+the type. With 7.1 given that text, in a snapshot of its own, 309 of 312 files are identical to today's, over the ten packages, the 60-file copy and the `.tsx` project. The other three are in `fp`, and differ as plain
+`tsc` 7.1 differs from 6.0: the order of members that come from a spread, and `typeof constant` as the type of an alias. The extra snapshot took about 0.05 s for `fp`.
 
-**Newer syntax and options fail.** The engine's TypeScript 6.0.3 stops at `"target": "es2026"` ("Argument for '--target' option must be…"), and reports TS1005 for
-`import source mod from "./x.wasm"`. Plain `tsc` 7.1.2 accepts both.
+**Source maps.** The map 7.1 writes leads to the expanded text. Joined with typesugar's own map, by the function today's build uses, it leads to the source. On `rest-api`, 918 of 932 names map to the same
+position as today; the other 14 are constructor parameters declared `public` or `readonly`, which 7.1's own maps leave out. On remeda, all 557 match. A stack trace through a `match` names the right line for all five frames.
 
-**Cost.** CPU seconds, node plus the `tsc` process: median (range) of 3 or 4 runs, with the two `--strict` columns interleaved. The machine was shared, at a load
-average of 112 to 198.
+**Directives.** The printer can move a `@ts-ignore` comment, and 7.1 would then apply it to the wrong line. So the prototype turns those comments off in the text, and the eight rules apply them where they were written. The
+same words inside strings, templates, regular expressions and JSX text stay as they are.
+
+**Newer options work; newer syntax doesn't.** TypeScript 6.0.3 rejects `"target": "es2026"`. In the prototype 7.1 reads `tsconfig.json`, the engine gets the nearest target it knows, and macros use 7.1's own library
+files. Methods new in ES2026 then type-check, and a target that doesn't exist is still an error. Each library file has to be listed for the engine: they refer to each other by names that it doesn't know, and it skips those
+without a word. Giving six projects 7.1's library files changed none of their errors. `import source mod from "./x.wasm"` still fails, because TypeScript 6 has to parse the file.
+
+**Not in the prototype:** options that the command line adds, because 7.1 reads `tsconfig.json` from the disk.
+
+**An edit in `watch`.** 7.1's API has no builder program, but a snapshot can be updated with one changed file. On 60 expanded files, CPU seconds, median (range) of six edits:
+
+| Step                   | Today (incremental, on 5.9) | 7.1              |
+| ---------------------- | --------------------------- | ---------------- |
+| Expand the edited file | 0.48 (0.45-0.69)            | 0.54 (0.42-0.59) |
+| Check                  | 0.44 (0.39-0.47)            | 0.16 (0.12-0.22) |
+| Both                   | 0.93 (0.85-1.15)            | 0.69 (0.55-0.78) |
+
+The 7.1 column leaves out the eight rules. Only the edited file is sent. `update` needs `openProjects` again: without it, 7.1 returns the old program and says nothing.
+
+**Cost.** CPU seconds, node plus the `tsc` process: median (range) of 3 or 4 interleaved runs, except that the first column of the last four rows was measured after the other two. The machine was shared, at a load average of 112 to 198.
 
 | Project                                 | `check` (source, today's default) | `check --strict`, B on 5.9 | `check --strict`, B on 7.1 | of which `tsc` 7.1 |
 | --------------------------------------- | --------------------------------- | -------------------------- | -------------------------- | ------------------ |
+| remeda port, stage 2                    | 7.63 (7.03-7.82)                  | 10.25 (10.06-10.48)        | 6.86 (6.74-7.83)           | 0.53               |
+| neverthrow port                         | 4.71 (4.51-4.97)                  | 4.94 (4.76-5.22)           | 4.39 (4.19-4.54)           | 0.24               |
+| `std`                                   | 6.68 (6.30-7.14)                  | 9.57 (8.95-9.93)           | 6.55 (6.49-6.83)           | 0.36               |
+| `fp`                                    | 9.39 (8.90-9.77)                  | 10.67 (10.53-11.12)        | 8.39 (8.09-8.62)           | 0.49               |
+| 33 examples from the docs               | 7.55 (7.32-7.91)                  | 7.72 (7.69-7.77)           | 7.70 (6.72-7.83)           | 0.61               |
 | `fp-domain`                             | 2.81 (2.69-3.39)                  | 3.62 (3.60-3.74)           | 3.34 (3.31-3.44)           | 0.22               |
 | `rest-api`                              | 2.72 (2.64-2.76)                  | 3.87 (2.97-3.91)           | 3.12 (2.85-3.58)           | 0.20               |
 | Check corpus                            | not run                           | 3.87 (3.34-3.98)           | 3.86 (3.22-3.99)           | 0.18               |
 | 60 files, 20,000 lines (example copies) | 15.42 (13.68-18.86)               | 17.94 (16.60-22.56)        | 15.03 (14.83-15.25)        | 0.76               |
 
-So B on 7.1 costs 0-19% less than on 5.9, and on the two small projects 15-19% more than today's default `check`. The first column was measured after the others, not interleaved with them. In one profile of the 60-file run with B on 7.1, about 60% of the
-time was TypeScript 6 or 5.9 running in JavaScript for program A, 16% typesugar, 13% Node and 10% garbage collection. So moving program A
+So B on 7.1 costs 0-33% less than on 5.9. Against today's default `check` it costs from 11% less to 2% more on the projects in the first five rows, 3% less on the 60 files, and 15-19% more on the two small examples. In one profile of the
+60-file run with B on 7.1, about 60% of the time was TypeScript 6 or 5.9 running in JavaScript for program A, 16% typesugar, 13% Node and 10% garbage collection. So moving program A
 to 7.1 as well could cut CPU by at most about 2.5 times.
 
 ## Content mappers
@@ -103,9 +144,17 @@ With an extension of its own, such as `.sts`:
 | Rename of an ordinary name used inside macro code          | All uses edited                                                                                                                        |
 | Rename of a name that `let:` or `match` binds              | Nothing happens                                                                                                                        |
 
-The misplaced and false errors come from what the proxy leaves out: it passes 7.1's errors on without the eight rules that `check --strict` applies.
+**With the eight rules, the errors are right.** The misplaced and false errors come from what the proxy leaves out. When the rules run on the language server's errors, they report what `check --strict` reports, at the same places with the same
+text: the corpus (22), the docs examples (20), remeda stage 2 (70), `fp-domain` (1), the `.tsx` project (4), the directives project (2) and neverthrow's own files (23). Two things to know:
 
-It was tested with a scripted client, not in VS Code. There are two ways into VS Code's TypeScript 7 extension (1.1.0), both read and not run:
+- typesugar changes some library `.d.ts` files for the check. The server needs those texts too; without them, 11 false errors about `Option` appear.
+- The server gives unused names and labels as warnings, where `check` gives errors (18 in these projects). That is VS Code's usual behaviour.
+
+**While typing.** 12 lines of `fp-domain` and `data-pipeline` were cut in the middle, one at a time. The server's errors after the rules are the same as `check --strict`'s on the same text. But one rule says that a file with a syntax error reports only its
+syntax errors. In an editor that makes every type error in the file disappear until the line is finished. With that rule off, `fp-domain`'s real error stayed visible in the three cuts inside a statement, with one extra error next to one
+of them. Cuts that broke a function's or a class's structure gave 11 to 112 errors with it off; how many of those plain TypeScript would show wasn't compared.
+
+All of this was tested with a scripted client, not in VS Code. There are two ways into VS Code's TypeScript 7 extension (1.1.0), both read and not run:
 
 - `registerLspMiddleware`, in `typescript/vscode`, lets another extension change the answers to diagnostics, hover, completion, definition and rename. It can't change an
   error answer, so rename stays blocked where TypeScript's own server refuses it
@@ -139,14 +188,30 @@ CPU for those 1,000 sites (about 5,250 checker questions), node plus the `tsc` p
 `npm i typescript@7.1.2 typesugar@0.4.0` fails with ERESOLVE and installs nothing. This works today, with npm: TypeScript 6 as `typescript`
 (`npm:@typescript/typescript6@6.0.2`) and 7.1.2 as `typescript-7`; `typesugar check` and `build` ran, and so did the result.
 
-What the engine loads when a package brings its own TypeScript 6 (`"typescript": "npm:@typescript/typescript6@6.0.2"` as a dependency) into a project on 7.1.2:
+**The proposed packages.** All 31 were packed locally with `"typescript": "npm:@typescript/typescript6@6.0.2"` as a dependency and no `typescript` peer, and installed beside `typescript@7.1.2`. Nothing was published.
+
+| Package manager | Installs | The project gets | typesugar gets | 6.x compilers on disk | `check`, `build`, Vite 7, `es2026` |
+| --------------- | -------- | ---------------- | -------------- | --------------------- | ---------------------------------- |
+| npm 10.9        | yes      | 7.1.2            | 6.0.3          | 1                     | work                               |
+| pnpm 12.16      | yes      | 7.1.2            | 6.0.3          | 1                     | work                               |
+| yarn 4.19       | yes      | 7.1.2            | 6.0.3          | 1                     | work                               |
+| yarn 4.9.2      | **no**   |                  |                |                       |                                    |
+
+Yarn patches every package named `typescript`, and 4.9.2's patch fails on 7.1.2. It also fails on `@typescript/typescript6`, so with that yarn a project on TypeScript 6 would fail too. Yarn 1 hung while it resolved the local files, which says
+nothing about published packages.
+
+**Macro packages from other people need help.** Such a package calls `require("typescript")` and gets the project's 7.1.2, whose main entry holds only the version, so each macro fails ("Cannot read properties of undefined"). An ES
+module that imports a name from it doesn't load. `macro-ts.cjs` gives these packages the engine's TypeScript when they are loaded, and both then work, unchanged. The results in the table are with it. `typescript/sync` still comes from the project.
+
+**An editor on TypeScript 6.** The tsserver plugin works with an editor on 6.0.3 in a project whose own `typescript` is 7.1.2, installed by npm or pnpm: no errors in a correct file, and a planted error in its place. It needs `macro-ts.cjs` as
+well. A TypeScript server from outside the project loads the plugin only with `--allowLocalPluginLoads`. typesugar's VS Code extension brings the plugin itself; that wasn't run.
+
+**Why there must be no peer dependency.** What the engine loads in a project on 7.1.2:
 
 | The package declares                             | npm   | pnpm 12.16 |
 | ------------------------------------------------ | ----- | ---------- |
 | The dependency only                              | 6.0.3 | 6.0.3      |
 | The dependency and an optional `typescript` peer | 6.0.3 | **7.1.2**  |
-
-Three such packages shared one TypeScript instance under npm, with one copy of the compiler.
 
 **TypeScript 5.9 projects.** `ts.TypeFlags` has 64 names with different values in 5.9.3 and 6.0.3; `SyntaxKind` and `SymbolFlags` are the same. A project on 5.9 with few
 options set went from 0 errors to 3 under `check --strict` with the engine on 6.0.3, because 6.0 changed the defaults.
@@ -181,7 +246,8 @@ gives the wrong reason (TS9602, "mutable variable"). `let:` rejects `using conn 
 `namespace`. The default `check` doesn't report it. In four of the examples there are 7 to 19 such errors. Of `fp-domain`'s 19, 5 are from macros and 14 are constructor parameters the
 user declared `public` or `readonly`, which the option forbids too. Node strips types from `after.ts`, which uses a `const` and a static member instead.
 
-**`isolatedDeclarations`.** No errors in the expanded examples or a small test project. The examples export little, so this is weak evidence.
+**`isolatedDeclarations`.** One conflict. A `@typeclass` that is exported with instances in its own file gets a companion object whose getters have no type, which is TS9009: 49 times in `std`. The other errors with the option on (383 in `std`,
+321 in `fp`, 29 in `effect`) are in code the packages wrote: `tsc` 6.0.3 gives the same number on the source.
 
 **Imports with types.** 7.1 lets a project declare `declare module "*" with { type: "text" }`. It doesn't check that the file exists. A JSON import still
 widens: `"admin"` becomes `string`.
@@ -259,9 +325,9 @@ Rapier wasn't written or compared.
 
 ## Not tested
 
-- Real projects larger than the 60-file copy, `.tsx` files, project references, `incremental` and `composite`.
-- `--watch` with program B on 7.1; source maps back to the source.
-- Windows and Linux; yarn; VS Code itself.
-- A macro package from outside this repository, on the engine's own TypeScript.
+- VS Code itself, and any other editor.
+- Windows and Linux.
+- Projects over about 20,000 lines, project references, `incremental` and `composite`.
+- Published packages, and yarn 1.
 - The WebAssembly build on Windows, Linux or mobile browsers; GC types, `v128` values, tables and components in the `.wasm` reader.
 - A `.wasm` file that Vite writes as a separate file (it put the small test file inside the JavaScript), and bundled output in a browser.

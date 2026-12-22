@@ -1,0 +1,15 @@
+// A whole watch cycle on one edited source file: expand again with typesugar's pipeline (TypeScript 5.9), then check the expanded text
+//   ts6: the pipeline's own incremental check    ts7: snapshot.update on 7.1, sending only the files whose expansion changed
+// Edits are made in memory. usage: node watch-cycle.mjs <repo> <ts6|ts7> <tsconfig> [edits]
+import path from "node:path"; import fs from "node:fs"; import os from "node:os"; import cp, { execFileSync } from "node:child_process"; import { syncBuiltinESMExports } from "node:module";
+const [, , R, mode, C, N = "6"] = process.argv, repo = path.resolve(R), cfg = path.resolve(C), kids = [], sp = cp.spawn; cp.spawn = (...a) => { const c = sp(...a); kids.push(c.pid); return c; }; syncBuiltinESMExports();
+const { createPipeline } = await import(path.join(repo, "packages/transformer/dist/pipeline.js")), { API } = await import("typescript/sync"), { createFileSystemLayer } = await import("typescript/fs");
+const kidCpu = () => kids.reduce((s, p) => { const [m, x] = execFileSync("ps", ["-o", "cputime=", "-p", String(p)], { encoding: "utf8" }).trim().split(":"); return s + 60 * m + +x; }, 0);
+const time = (f) => { const c = process.cpuUsage(), k = kidCpu(), r = f(), d = process.cpuUsage(c); return [r, +((d.user + d.system) / 1e6 + kidCpu() - k).toFixed(2)]; };
+const text = new Map(), pipe = createPipeline(cfg, { strict: "incremental", readFile: (f) => text.get(path.normalize(f)) ?? (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : undefined) }), names = pipe.getFileNames().filter((f) => !f.endsWith(".d.ts"));
+const sent = new Map(), expand = () => { const out = []; for (const f of names) { const r = pipe.transform(f), t = r.changed ? r.code : r.original; if (sent.get(f) !== t) { sent.set(f, t); out.push([f, t]); } } return out; };
+let api, snap; const check = (files) => { if (mode === "ts6") return pipe.strictTypecheck().length; api ??= new API(); const old = snap, p = { openProjects: [cfg], fileSystem: createFileSystemLayer(files) }; snap = old ? old.update({ ...p, fileNotifications: { changed: files.map(([f]) => f) } }) : api.createSnapshot(p); old?.dispose(); const g = snap.getProjects()[0].program; return g.getSyntacticDiagnostics().length + g.getSemanticDiagnostics().length; };
+const step = (name, n) => { const [files, expandCpu] = time(expand), [errors, checkCpu] = time(() => check(files)); console.log(JSON.stringify({ mode, step: name, file: n, sent: files.length, errors, expandCpu, checkCpu })); };
+step("first"); const kinds = [["body", (i) => `\nconst __w${i} = ${i};\n`], ["new error", (i) => `\nconst __e${i}: string = ${i};\n`], ["new export", (i) => `\nexport interface __X${i} { n: number }\n`]];
+for (let i = 0; i < +N; i++) { const f = names[(i * 7) % names.length], [k, add] = kinds[i % 3]; text.set(path.normalize(f), (text.get(path.normalize(f)) ?? fs.readFileSync(f, "utf8")) + add(i)); pipe.invalidate(f); step(k, path.basename(f)); }
+console.log(JSON.stringify({ mode, load: Math.round(os.loadavg()[0]) })); process.exit(0);
