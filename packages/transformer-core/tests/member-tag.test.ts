@@ -63,6 +63,11 @@ describe("a tag with a member", () => {
     expect(code).toContain(`import { plain } from "${MODULE}"`);
   });
 
+  it("is given to it with the assertion noUncheckedIndexedAccess asks for", () => {
+    const code = expand("export const x = [withMembers.one!`a`, (withMembers.two as any)`a`];");
+    expect(code).toContain('["withMembers/one", "withMembers/two"]');
+  });
+
   it("is left as written for any other macro", () => {
     const code = expand("export const x = [plain`a`, plain.one`a`];");
     expect(code).toMatch(/\["plain\/none", plain\.one\s*`a`\]/);

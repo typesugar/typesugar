@@ -1538,7 +1538,7 @@ class MacroTransformer {
       );
       if (result !== undefined) {
         if (this.expansionTracker && result !== (node as unknown as ts.Expression)) {
-          const tagName = ts.isIdentifier(node.tag) ? node.tag.text : "tagged-template";
+          const tagName = tagParts(node.tag)?.base.text ?? "tagged-template";
           this.expansionTracker.recordExpansion(
             tagName,
             node,

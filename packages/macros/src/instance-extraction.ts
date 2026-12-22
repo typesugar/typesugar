@@ -23,6 +23,7 @@ import {
   extractTypeArgumentsContent,
   globalRegistry,
   isSyntheticNode,
+  tagParts,
 } from "@typesugar/core";
 import {
   type DictMethod,
@@ -605,7 +606,7 @@ function callsMacro(
   const callee = ts.isCallExpression(node)
     ? node.expression
     : ts.isTaggedTemplateExpression(node)
-      ? node.tag
+      ? tagParts(node.tag)?.base
       : undefined;
   if (!callee || !ts.isIdentifier(callee)) return false;
   const name = callee.text;
