@@ -14,7 +14,7 @@ The main `@typesugar/transformer` package depends on this for the actual transfo
 @typesugar/transformer-core    ← Pure transformation (this package)
           ↑
 @typesugar/transformer         ← Node.js pipeline (CLI, loader, caching)
-api/compile.ts                 ← The documentation site's playground server
+@typesugar/playground          ← Browser bundle (interactive playground)
 ```
 
 ## Installation
@@ -127,7 +127,7 @@ This package has no Node.js dependencies:
 - ✅ No `process` — environment detection via feature checks
 - ✅ Tree-shakeable — unused code eliminated by bundlers
 
-The documentation site's playground compiles with this package on its server (`api/compile.ts`).
+The package is used by `@typesugar/playground` to power the interactive playground on the documentation site.
 
 ## License
 
