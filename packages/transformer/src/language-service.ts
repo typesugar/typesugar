@@ -924,22 +924,31 @@ function init(modules: { typescript: typeof ts }) {
     // Override: Code fixes for macro diagnostics (Quick Fix menu)
     // ---------------------------------------------------------------------------
 
+    /** The macro diagnostics with one of `codes` that touch `start`-`end`. */
+    function macroDiagnosticsAt(
+      fileName: string,
+      start: number,
+      end: number,
+      codes: readonly number[]
+    ) {
+      return (rawMacroDiagnosticCache.get(fileName) ?? []).filter(
+        (d) =>
+          path.normalize(d.file) === fileName &&
+          codes.includes(d.code ?? 0) &&
+          d.start <= end &&
+          d.start + d.length >= start
+      );
+    }
+
     function typesugarFixes(
       fileName: string,
       start: number,
       end: number,
       errorCodes: readonly number[]
     ): ts.CodeFixAction[] {
-      const found: DiagnosticFix[] = (rawMacroDiagnosticCache.get(fileName) ?? [])
-        .filter(
-          (d) =>
-            path.normalize(d.file) === fileName &&
-            d.data !== undefined &&
-            errorCodes.includes(d.code ?? 0) &&
-            d.start <= end &&
-            d.start + d.length >= start
-        )
-        .flatMap((d) => d.data!.fixes);
+      const found: DiagnosticFix[] = macroDiagnosticsAt(fileName, start, end, errorCodes).flatMap(
+        (d) => d.data?.fixes ?? []
+      );
       const tsCodes = errorCodes.filter((c) => FIXABLE_TS_CODES.has(c));
       const text = tsCodes.length > 0 ? readOriginalFile(fileName) : undefined;
       if (text !== undefined) {
@@ -984,13 +993,19 @@ function init(modules: { typescript: typeof ts }) {
       // the span goes in mapped, and the fixes' edits come back mapped (a fix
       // that would edit macro-generated code is not offered).
       const original: ts.CodeFixAction[] = [];
+      // Not for a macro's code: TypeScript has unrelated errors with some of the
+      // same numbers (TS9009), and its fix for one can crash on other code.
+      const macroCodes = new Set(
+        macroDiagnosticsAt(normalizedFileName, start, end, errorCodes).map((d) => d.code)
+      );
+      const tsOwnCodes = errorCodes.filter((c) => !macroCodes.has(c));
       const range = toTransformedRange(normalizedFileName, { start, length: end - start });
-      if (range) {
+      if (range && tsOwnCodes.length > 0) {
         const tsFixes = oldLS.getCodeFixesAtPosition(
           fileName,
           range.start,
           range.start + range.length,
-          errorCodes,
+          tsOwnCodes,
           formatOptions,
           preferences
         );
@@ -998,7 +1013,7 @@ function init(modules: { typescript: typeof ts }) {
           const changes = toSourceEdits(fix.changes, `Code fix ${fix.fixName}`);
           if (changes) original.push({ ...fix, changes });
         }
-      } else {
+      } else if (!range) {
         log(`getCodeFixesAtPosition: could not map ${start}-${end} in ${fileName}`);
       }
 

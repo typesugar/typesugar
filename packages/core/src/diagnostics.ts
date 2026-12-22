@@ -569,7 +569,7 @@ To fix:
 
 export const TS9060: DiagnosticDescriptor = {
   code: 9060,
-  severity: "error",
+  severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "Typeclass `{name}` is not in scope",
   explanation: `The typeclass \`{name}\` is used but not imported.

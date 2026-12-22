@@ -341,7 +341,7 @@ function reportInactiveJSDocDerive(
   const names = inactive.map((a) => (ts.isIdentifier(a) ? a.text : "?"));
   const list = names.join(", ");
   const missing = inactive.filter(ts.isIdentifier).map((a) => ({ name: a.text, typeOnly: true }));
-  const notInScope = ctx.diagnostic(TS9060).severity("warning").at(tag).withArgs({ name: list });
+  const notInScope = ctx.diagnostic(TS9060).at(tag).withArgs({ name: list });
   notInScope.note(
     `@derive ${list} was ignored: ${names.length === 1 ? `'${list}' is` : "they are"} not ` +
       `imported or declared in this file. A JSDoc @derive applies only to a derivable the ` +
