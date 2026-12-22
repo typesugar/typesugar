@@ -102,9 +102,13 @@ export const contractAttribute = defineAttributeMacro({
         .map((c) => checkConditionPurity(ctx.program, c.expression, report, subject))
         .every(Boolean);
     };
+    // The block form's implicit `result` must not hijack a parameter that is
+    // itself called `result`: then `result` keeps meaning the parameter.
+    const boundName = (e: (typeof parsed.ensures)[number]): string | undefined =>
+      e.implicitResult && paramNames.has("result") ? undefined : e.resultParam;
     const pure = [
       areAllPure(parsed.requires),
-      ...parsed.ensures.map((e) => areAllPure(e.conditions, e.resultParam)),
+      ...parsed.ensures.map((e) => areAllPure(e.conditions, boundName(e))),
     ].every(Boolean);
     const prove = config.proveAtCompileTime && pure;
 
@@ -129,18 +133,13 @@ export const contractAttribute = defineAttributeMacro({
     const resultVar = ctx.generateUniqueName("result");
 
     for (const ensuresBlock of parsed.ensures) {
-      // The block form's implicit `result` must not hijack a parameter that
-      // is itself called `result`: then `result` keeps meaning the parameter.
-      const bindName =
-        ensuresBlock.implicitResult && paramNames.has("result")
-          ? undefined
-          : ensuresBlock.resultParam;
+      const bindName = boundName(ensuresBlock);
       const exclude = new Set(unstableParams);
       if (bindName) exclude.add(bindName);
 
       const checks: ts.Statement[] = [];
       for (const condition of ensuresBlock.conditions) {
-        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression);
+        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression, bindName);
         const check = generateConditionCheck(
           ctx,
           { ...condition, expression: rewritten },

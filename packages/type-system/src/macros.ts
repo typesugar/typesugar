@@ -25,6 +25,8 @@ import {
   MacroContext,
   AttributeTarget,
   assignmentTargets,
+  isConstVariable,
+  isOwnTarget,
   isSyntheticNode,
   withJsDocTag,
 } from "@typesugar/core";
@@ -1368,7 +1370,7 @@ export const pureAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description:
     "Mark a function as pure (no side effects). Compile error if it calls effectful functions " +
-    "or writes to anything but its own variables.",
+    "or writes to anything but its own variables and the objects it creates.",
   validTargets: ["function", "method"] as AttributeTarget[],
 
   expand(
@@ -1383,15 +1385,20 @@ export const pureAttribute = defineAttributeMacro({
       while (fn && ts.isParenthesizedExpression(fn)) fn = fn.expression;
       if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
         checkPure(ctx, declName(target), fn);
-        return target;
       }
+      // `const isEven = memo(...)`: nothing to check, so the tag is a promise.
+      // Not on a `let`: what it holds later is anything.
+      if (isConstVariable(target)) return target;
     }
     if (
       !ts.isFunctionDeclaration(target) &&
       !ts.isMethodDeclaration(target) &&
       !ts.isAccessor(target)
     ) {
-      ctx.reportError(target, "@pure can only be applied to functions, methods and accessors");
+      ctx.reportError(
+        target,
+        "@pure can only be applied to functions, methods, accessors and const variables"
+      );
       return target;
     }
     checkPure(ctx, declName(target), target);
@@ -1475,10 +1482,8 @@ function checkPure(ctx: MacroContext, name: string, target: ts.FunctionLikeDecla
 }
 
 /**
- * Report every write in `root` to anything but a variable `fn` declares: a
- * property (whoever holds the object sees it) or an outer variable. The
- * variable is found through the checker, so a local that shadows an outer
- * name is still a local.
+ * Report every write in `root` to anything but a variable `fn` declares or an
+ * object it creates: whoever holds another object sees the change.
  */
 function reportOutsideWrites(
   ctx: MacroContext,
@@ -1489,35 +1494,25 @@ function reportOutsideWrites(
   const report = (node: ts.Node, what: string) =>
     ctx.reportError(
       isSyntheticNode(node) ? fn : node,
-      `@pure function '${name}' ${what}. A pure function may assign only its own variables; ` +
-        `build a new value and return it, or remove @pure.`
+      `@pure function '${name}' ${what}. A pure function may write only to its own variables ` +
+        `and to objects it creates and keeps in a const; build a new value and return it, or remove @pure.`
     );
-  const isOwn = (target: ts.Identifier): boolean => {
-    // The checker can't be asked about a macro-generated name (CLAUDE.md).
-    if (isSyntheticNode(target)) return false;
-    const parent = target.parent;
-    const symbol =
-      parent && ts.isShorthandPropertyAssignment(parent)
-        ? ctx.typeChecker.getShorthandAssignmentValueSymbol(parent)
-        : ctx.typeChecker.getSymbolAtLocation(target);
-    const declarations = symbol?.declarations ?? [];
-    return declarations.length > 0 && declarations.every((d) => isInside(d, fn));
-  };
   const visit = (node: ts.Node): void => {
     for (const target of assignmentTargets(node)) {
-      if (!ts.isIdentifier(target)) report(node, `writes to ${textOf(target)}`);
-      else if (!isOwn(target)) report(node, `assigns ${target.text}, which it does not declare`);
+      if (isOwnTarget(ctx.program, target, fn)) continue;
+      report(
+        node,
+        ts.isIdentifier(target)
+          ? `assigns ${target.text}, which it does not declare`
+          : `writes to ${textOf(target)}`
+      );
     }
-    if (ts.isDeleteExpression(node)) report(node, `deletes ${textOf(node.expression)}`);
+    if (ts.isDeleteExpression(node) && !isOwnTarget(ctx.program, node.expression, fn)) {
+      report(node, `deletes ${textOf(node.expression)}`);
+    }
     ts.forEachChild(node, visit);
   };
   visit(root);
-}
-
-/** Is `node` within `fn`, and not `fn`'s own name? */
-function isInside(node: ts.Node, fn: ts.FunctionLikeDeclaration): boolean {
-  for (let n = node.parent; n; n = n.parent) if (n === fn) return true;
-  return false;
 }
 
 function textOf(node: ts.Node): string {

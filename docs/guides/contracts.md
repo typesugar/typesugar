@@ -87,16 +87,22 @@ requires: {
 ```
 
 A condition may read, compute and compare. These are errors anywhere in it, functions passed to a
-call included: assignment, `++`/`--`, `delete`, `new`, `await`, `yield`, tagged templates, looping over
-or spreading an iterator, and a call to anything but:
+call included:
 
-- a function or method marked `@pure`: the decorator from
-  [`@typesugar/type-system`](/guides/type-system#effect-system-annotations), or the JSDoc tag;
-- a built-in that only computes a result: `Math` (not `random`), `Number.isFinite` and its siblings,
-  `Array.isArray`, `Object.keys`, the readers of arrays, strings, `Map` and `Set` (`includes`,
-  `every`, `slice`, `startsWith`, `has`, ...), and `.test` on a regular expression literal without
-  the `g` or `y` flag;
-- `old(...)` and `comptime(...)`.
+- assignment, `++`/`--` and `delete`, except of a variable a callback in the condition declares, or of
+  an object it creates;
+- `new`, except of a built-in value (`new Set(xs)`, `new Date(ms)`; not `new Date()`, which reads the clock);
+- `await`, `yield`, `using` and tagged templates;
+- using up an iterator: looping over it, spreading it, destructuring it, or passing it to `Array.from`;
+- a call to anything but:
+  - a function or method marked `@pure`: the decorator from
+    [`@typesugar/type-system`](/guides/type-system#effect-system-annotations), or the JSDoc tag. For a
+    method of a union, every member's must be marked;
+  - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
+    dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
+    its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, and `.test` on a regular expression without
+    the `g` or `y` flag, written in place or held in a `const`;
+  - `old(...)` and `comptime(...)`.
 
 ```typescript
 /** @pure */
@@ -105,13 +111,26 @@ function isSorted(xs: readonly number[]): boolean {
 }
 ```
 
-`@pure` is your promise. The macro reports a write to anything but the function's own variables and a call
-to a function marked `@effect(...)`; a call to a function marked neither way is allowed, so it is up to
-you that the function has no effects.
+`@pure` is your promise. The macro reports a write to anything but the function's own variables and the
+objects it creates, and a call to a function marked `@effect(...)`; a call to a function marked neither way
+is allowed, so it is up to you that the function has no effects.
 
-Reading a property that runs a getter is a warning, unless the getter is marked `@pure`.
-Operators and template literals can call an object's `valueOf` or `toString`; those are not checked.
-An extension method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
+Reading a property that runs a getter is a warning, unless the getter is marked `@pure`. An extension
+method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
+
+#### Effects that are not found
+
+These run code that the check does not look at. If that code has an effect, the program behaves
+differently once the check is proven or stripped:
+
+- a `valueOf`, `toString` or `toJSON` method, called by an operator, a template literal, `String(x)`,
+  `join` or `JSON.stringify`;
+- getters read by `Object.values(o)`, `Object.entries(o)`, `JSON.stringify(o)` or `{ ...o }`;
+- a subclass's method that overrides a `@pure` one;
+- the test of a refinement you define, run by its `is()`;
+- inside a `@pure` function, a built-in that changes its argument (`xs.sort()`, `it.next()`) or an unmarked
+  function;
+- a function held in a variable or property whose type is that of a `@pure` function.
 
 ## Preconditions (requires)
 
@@ -196,6 +215,18 @@ function increment(counter: { value: number }): void {
     counter.value === old(counter.value) + 1;
   }
   counter.value++;
+}
+```
+
+The argument runs once, when the function is entered, whatever the condition around it says. Two uses
+that can't work are errors:
+
+```typescript
+ensures: {
+  xs.every((x, i) => x >= old(xs[i])); // ✗ i does not exist at entry
+  xs.every((x, i) => x >= old(xs.slice())[i]); // ✓
+  node === null || node.n > old(node.n); // ✗ throws at entry when node is null
+  node === null || node.n > old(node?.n ?? 0); // ✓
 }
 ```
 

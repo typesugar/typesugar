@@ -9,8 +9,8 @@
  * - a function or method declared `@pure`: the decorator from
  *   `@typesugar/type-system`, or the `@pure` JSDoc tag, which is what the
  *   decorator leaves in a published `.d.ts`;
- * - a built-in on the list below, resolved to its declaration in TypeScript's
- *   lib files;
+ * - a built-in on the list in `pure-builtins.ts`, resolved to its declaration
+ *   in TypeScript's lib files;
  * - `old` and `comptime`, by the package that declares them.
  *
  * A function passed to such a call (`xs.every(p)`) runs too, so it must be
@@ -25,114 +25,23 @@ import {
   assignmentTargets,
   declaredExportOf,
   hasJsDocTag,
+  isConstVariable,
+  isOwnTarget,
   isSyntheticNode,
   type MacroContext,
 } from "@typesugar/core";
 import type { ContractBlockDiagnostic } from "./predicate.js";
+import {
+  isListedByName,
+  isListedConstructor,
+  isStatelessLiteral,
+  listedBuiltin,
+  returnsNewIterator,
+  type Builtin,
+} from "./pure-builtins.js";
+import { ConditionTypes, unwrap, type Subject } from "./subject-type.js";
 
-const READERS = {
-  array: [
-    "at",
-    "concat",
-    "every",
-    "filter",
-    "find",
-    "findIndex",
-    "findLast",
-    "findLastIndex",
-    "flat",
-    "flatMap",
-    "includes",
-    "indexOf",
-    "join",
-    "lastIndexOf",
-    "map",
-    "reduce",
-    "reduceRight",
-    "slice",
-    "some",
-  ],
-  string: [
-    "at",
-    "charAt",
-    "charCodeAt",
-    "codePointAt",
-    "concat",
-    "endsWith",
-    "includes",
-    "indexOf",
-    "lastIndexOf",
-    "normalize",
-    "padEnd",
-    "padStart",
-    "repeat",
-    "slice",
-    "split",
-    "startsWith",
-    "substring",
-    "toLowerCase",
-    "toUpperCase",
-    "trim",
-    "trimEnd",
-    "trimStart",
-  ],
-} as const;
-
-const KEYED = ["get", "has"];
-const NUMBER = ["toExponential", "toFixed", "toPrecision", "toString", "valueOf"];
-const TYPED_ARRAYS = [
-  "Int8Array",
-  "Uint8Array",
-  "Uint8ClampedArray",
-  "Int16Array",
-  "Uint16Array",
-  "Int32Array",
-  "Uint32Array",
-  "Float32Array",
-  "Float64Array",
-  "BigInt64Array",
-  "BigUint64Array",
-];
-
-/** Lib interface (or global object) → its members that only compute a result. */
-const PURE_MEMBERS: Readonly<Record<string, readonly string[]>> = {
-  Array: READERS.array,
-  ReadonlyArray: READERS.array,
-  ...Object.fromEntries(TYPED_ARRAYS.map((name) => [name, READERS.array])),
-  String: READERS.string,
-  Number: NUMBER,
-  Map: KEYED,
-  ReadonlyMap: KEYED,
-  WeakMap: KEYED,
-  Set: ["has"],
-  ReadonlySet: ["has"],
-  WeakSet: ["has"],
-  ArrayConstructor: ["isArray"],
-  NumberConstructor: ["isFinite", "isInteger", "isNaN", "isSafeInteger"],
-  ObjectConstructor: ["entries", "hasOwn", "is", "isFrozen", "keys", "values"],
-  // All of Math but `random`.
-  Math: [
-    ...["abs", "cbrt", "ceil", "clz32", "exp", "expm1", "floor", "fround", "hypot", "imul"],
-    ...["log", "log10", "log1p", "log2", "max", "min", "pow", "round", "sign", "sqrt", "trunc"],
-    ...["acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cos", "cosh", "sin"],
-    ...["sinh", "tan", "tanh"],
-  ],
-  URL: ["canParse"],
-};
-
-/** Lib functions that only compute a result (`Number(x)` included). */
-const PURE_GLOBALS: ReadonlySet<string> = new Set([
-  "Boolean",
-  "BigInt",
-  "Number",
-  "String",
-  "isFinite",
-  "isNaN",
-  "parseFloat",
-  "parseInt",
-]);
-
-const PURE_METHOD_NAMES: ReadonlySet<string> = new Set(Object.values(PURE_MEMBERS).flat());
+export { resultSubject, selfSubject } from "./subject-type.js";
 
 /** Where an impurity is, and what to say about it. */
 interface Impurity {
@@ -147,13 +56,22 @@ interface Impurity {
 interface Resolver {
   /** Why this call may have effects, or undefined when it has none. */
   impureCall(call: ts.CallExpression): string | undefined;
+  /** Does this `new` only build a value? */
+  onlyBuilds(call: ts.NewExpression): boolean;
   /** Does this property read run a getter not known to be pure? */
-  runsGetter(read: ts.PropertyAccessExpression | ts.ElementAccessExpression): boolean;
+  runsGetter(read: PropertyRead): boolean;
   /** Does this call run at build time, so that nothing in it runs in the check? */
   runsAtBuild(call: ts.CallExpression): boolean;
   /** Can this value be iterated again with the same result? */
-  reiterable(value: ts.Expression): boolean;
+  reiterable(value: ts.Expression | ts.ArrayBindingPattern): boolean;
+  /** Is this place the condition's own (a local of a callback in it)? */
+  owns(target: ts.Expression): boolean;
+  /** Does `x instanceof type` run the type's own `Symbol.hasInstance`? */
+  hasOwnInstanceTest(type: ts.Expression): boolean;
 }
+
+/** `o.p`, `o["p"]` or `{ p }` taken from `o`. */
+type PropertyRead = ts.PropertyAccessExpression | ts.ElementAccessExpression | ts.BindingElement;
 
 function text(node: ts.Node): string {
   try {
@@ -168,14 +86,18 @@ function text(node: ts.Node): string {
 function impuritiesIn(root: ts.Node, resolver: Resolver): Impurity[] {
   const out: Impurity[] = [];
   const error = (node: ts.Node, what: string) => out.push({ node, what, severity: "error" });
+  const usesUp = (node: ts.Node, value: ts.Node) =>
+    error(node, `iterates ${text(value)}, which may use it up`);
 
   const visit = (node: ts.Node): void => {
     if (ts.isTypeNode(node)) return;
-    for (const target of assignmentTargets(node)) error(node, `assigns to ${text(target)}`);
+    for (const target of assignmentTargets(node)) {
+      if (!resolver.owns(target)) error(node, `assigns to ${text(target)}`);
+    }
     if (ts.isDeleteExpression(node)) {
-      error(node, `deletes ${text(node.expression)}`);
+      if (!resolver.owns(node.expression)) error(node, `deletes ${text(node.expression)}`);
     } else if (ts.isNewExpression(node)) {
-      error(node, `runs a constructor (${text(node)})`);
+      if (!resolver.onlyBuilds(node)) error(node, `runs a constructor (${text(node)})`);
     } else if (ts.isAwaitExpression(node)) {
       error(node, "awaits");
     } else if (ts.isYieldExpression(node)) {
@@ -184,20 +106,40 @@ function impuritiesIn(root: ts.Node, resolver: Resolver): Impurity[] {
       error(node, `calls the template tag ${text(node.tag)}`);
     } else if (ts.isClassLike(node)) {
       error(node, "declares a class");
+    } else if (ts.isVariableDeclarationList(node) && isUsing(node)) {
+      error(node, `disposes of a resource (${text(node)})`);
     } else if (ts.isCallExpression(node)) {
       if (resolver.runsAtBuild(node)) return;
       const why = resolver.impureCall(node);
       if (why) error(node, why);
+    } else if (ts.isForOfStatement(node) || ts.isSpreadElement(node)) {
+      if (!resolver.reiterable(node.expression)) usesUp(node, node.expression);
+    } else if (ts.isArrayBindingPattern(node)) {
+      const { parent } = node;
+      const value = !ts.isBindingElement(parent) && parent.initializer;
+      if (!resolver.reiterable(ts.isVariableDeclaration(parent) && value ? value : node)) {
+        usesUp(node, value || node);
+      }
+    } else if (ts.isBinaryExpression(node)) {
+      const { left, right, operatorToken } = node;
+      if (operatorToken.kind === ts.SyntaxKind.EqualsToken && takesFromIterable(left)) {
+        if (!takesFromIterable(left, "one level") || !resolver.reiterable(right)) {
+          usesUp(node, right);
+        }
+      } else if (
+        operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
+        resolver.hasOwnInstanceTest(right)
+      ) {
+        error(node, `runs ${text(right)}'s own Symbol.hasInstance`);
+      }
     } else if (
-      (ts.isForOfStatement(node) || ts.isSpreadElement(node)) &&
-      !resolver.reiterable(node.expression)
+      ts.isPropertyAccessExpression(node) ||
+      ts.isElementAccessExpression(node) ||
+      (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent))
     ) {
-      error(node, `iterates ${text(node.expression)}, which may use it up`);
-    } else if (
-      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-      resolver.runsGetter(node)
-    ) {
-      out.push({ node, what: `reads ${text(node)}, a getter`, severity: "warning" });
+      if (resolver.runsGetter(node)) {
+        out.push({ node, what: `reads ${text(node)}, a getter`, severity: "warning" });
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -205,28 +147,32 @@ function impuritiesIn(root: ts.Node, resolver: Resolver): Impurity[] {
   return out;
 }
 
+function isUsing(list: ts.VariableDeclarationList): boolean {
+  const kind = list.flags & ts.NodeFlags.BlockScoped;
+  return kind === ts.NodeFlags.Using || kind === ts.NodeFlags.AwaitUsing;
+}
+
+/**
+ * Does the assignment pattern `target` take elements from an iterable? With
+ * "one level": only at its top, so that what is iterated is the value assigned.
+ */
+function takesFromIterable(target: ts.Expression, depth?: "one level"): boolean {
+  const node = unwrap(target);
+  const parts = ts.isArrayLiteralExpression(node)
+    ? node.elements.map((e) => (ts.isSpreadElement(e) ? e.expression : e))
+    : ts.isObjectLiteralExpression(node)
+      ? node.properties.flatMap((p) => (ts.isPropertyAssignment(p) ? [p.initializer] : []))
+      : [];
+  const inner = parts.some((part) =>
+    takesFromIterable(ts.isBinaryExpression(part) ? part.left : part)
+  );
+  const outer = ts.isArrayLiteralExpression(node);
+  return depth ? outer && !inner : outer || inner;
+}
+
 // ---------------------------------------------------------------------------
 // Through the checker (conditions in the user's source)
 // ---------------------------------------------------------------------------
-
-/** Is `node` `/re/.test(...)`'s literal, without the flags that keep a position? */
-function isStatelessRegExp(node: ts.Expression): boolean {
-  while (ts.isParenthesizedExpression(node)) node = node.expression;
-  return ts.isRegularExpressionLiteral(node) && !/[gy][a-z]*$/.test(node.text);
-}
-
-/** `(f)`, `f!`, `f as F`: the expression inside. */
-function unwrap(node: ts.Expression): ts.Expression {
-  while (
-    ts.isParenthesizedExpression(node) ||
-    ts.isNonNullExpression(node) ||
-    ts.isAsExpression(node) ||
-    ts.isSatisfiesExpression(node)
-  ) {
-    node = node.expression;
-  }
-  return node;
-}
 
 /**
  * `call` as the user wrote it. The checker cannot be asked about a
@@ -245,7 +191,13 @@ const TYPE_SYSTEM = "@typesugar/type-system";
 
 /** Is `declaration` marked `@pure` (type-system's decorator, or the JSDoc tag)? */
 function isDeclaredPure(checker: ts.TypeChecker, declaration: ts.Declaration): boolean {
-  if (hasJsDocTag(declaration, "pure")) return true;
+  if (hasJsDocTag(declaration, "pure")) {
+    // On a `let` it says nothing about what the variable holds by now. (The
+    // function it starts with has the variable's tags too.)
+    let holder: ts.Node = declaration;
+    while (ts.isExpression(holder)) holder = holder.parent;
+    return !ts.isVariableDeclaration(holder) || isConstVariable(holder);
+  }
   const modifiers = (declaration as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers;
   return (modifiers ?? []).some((m) => {
     if (!ts.isDecorator(m)) return false;
@@ -258,153 +210,136 @@ function isDeclaredPure(checker: ts.TypeChecker, declaration: ts.Declaration): b
   });
 }
 
-/** The name of the interface, class or `declare var` object a member belongs to. */
-function containerName(declaration: ts.Declaration): string | undefined {
-  const parent = declaration.parent;
-  if (ts.isInterfaceDeclaration(parent) || ts.isClassDeclaration(parent)) return parent.name?.text;
-  // `declare var URL: { canParse(...): boolean }`
-  if (ts.isTypeLiteralNode(parent) && ts.isVariableDeclaration(parent.parent)) {
-    const name = parent.parent.name;
-    return ts.isIdentifier(name) ? name.text : undefined;
-  }
-  return undefined;
-}
-
-function memberName(declaration: ts.Declaration): string | undefined {
-  const name = ts.getNameOfDeclaration(declaration);
-  return name && ts.isIdentifier(name) ? name.text : undefined;
-}
-
-/**
- * A name the checker gives no type, and the type it stands for: `result` in a
- * postcondition (an implicit name, or a parameter of `ensures: (result) =>`,
- * which nothing types), or an `@invariant`'s untyped `(self) =>`.
- */
-export interface Subject {
-  readonly name: string;
-  readonly type: ts.Type | undefined;
-}
-
-/** The value an `ensures:` block of `fn` calls `name`: what it returns, awaited. */
-export function resultSubject(
-  program: ts.Program,
-  fn: ts.SignatureDeclaration,
-  name: string | undefined
-): Subject | undefined {
-  if (name === undefined || isSyntheticNode(fn)) return undefined;
-  const checker = program.getTypeChecker();
-  const signature = checker.getSignatureFromDeclaration(fn);
-  if (!signature) return undefined;
-  const returned = checker.getReturnTypeOfSignature(signature);
-  const isAsync = (ts.canHaveModifiers(fn) ? (ts.getModifiers(fn) ?? []) : []).some(
-    (m) => m.kind === ts.SyntaxKind.AsyncKeyword
-  );
-  return { name, type: isAsync ? checker.getAwaitedType(returned) : returned };
-}
-
-/** The instance an `@invariant` predicate on `target` calls `self`. */
-export function selfSubject(
-  program: ts.Program,
-  target: ts.ClassDeclaration,
-  predicate: ts.Expression
-): Subject | undefined {
-  const name = ts.isArrowFunction(predicate) && predicate.parameters[0]?.name;
-  if (!name || !ts.isIdentifier(name) || isSyntheticNode(target)) return undefined;
-  return { name: name.text, type: program.getTypeChecker().getTypeAtLocation(target) };
-}
-
 function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subject): Resolver {
   const checker = program.getTypeChecker();
+  const types = new ConditionTypes(program, condition, subject);
   const isLib = (d: ts.Declaration) => program.isSourceFileDefaultLibrary(d.getSourceFile());
 
-  const symbolOf = (node: ts.Node): ts.Symbol | undefined => {
-    const symbol = checker.getSymbolAtLocation(node);
-    return symbol && symbol.flags & ts.SymbolFlags.Alias
-      ? checker.getAliasedSymbol(symbol)
-      : symbol;
-  };
-
-  /** Does `node` name the subject, rather than something the condition declares? */
-  const namesSubject = (node: ts.Identifier): boolean => {
-    if (node.text !== subject?.name) return false;
-    const declarations = checker.getSymbolAtLocation(node)?.declarations ?? [];
-    return declarations.every(
-      (d) =>
-        ts.isParameter(d) &&
-        !d.type &&
-        d.parent.pos <= condition.pos &&
-        d.parent.end >= condition.end
-    );
-  };
-
-  /** The type of an expression read from the subject, which the checker calls `any`. */
-  const typeFromSubject = (expression: ts.Expression): ts.Type | undefined => {
-    const node = unwrap(expression);
-    if (ts.isIdentifier(node)) return namesSubject(node) ? subject?.type : undefined;
-    if (ts.isPropertyAccessExpression(node)) {
-      const property = propertyFromSubject(node);
-      return property && checker.getTypeOfSymbolAtLocation(property, node);
-    }
-    if (ts.isElementAccessExpression(node)) {
-      const of = typeFromSubject(node.expression);
-      return of && checker.getIndexTypeOfType(checker.getNonNullableType(of), ts.IndexKind.Number);
-    }
-    if (ts.isCallExpression(node)) {
-      // With several overloads there is no telling which one it is.
-      const signatures = typeFromSubject(node.expression)?.getCallSignatures() ?? [];
-      return signatures.length === 1 ? signatures[0].getReturnType() : undefined;
-    }
-    return undefined;
-  };
-
-  const propertyFromSubject = (node: ts.PropertyAccessExpression): ts.Symbol | undefined => {
-    const of = typeFromSubject(node.expression);
-    return of && checker.getPropertyOfType(checker.getNonNullableType(of), node.name.text);
-  };
-
-  const typeOf = (node: ts.Expression): ts.Type => {
-    const type = checker.getTypeAtLocation(node);
-    return type.flags & ts.TypeFlags.Any ? (typeFromSubject(node) ?? type) : type;
-  };
+  const resolveAlias = (symbol: ts.Symbol | undefined): ts.Symbol | undefined =>
+    symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 
   const calls = (call: ts.CallExpression, module: string, name: string): boolean => {
     const target = declaredExportOf(checker, unwrap(call.expression));
     return target?.module === module && target.name === name;
   };
 
-  /** Is the function `callee` names pure? `chosen` is the overload a call of it picks. */
-  const isPure = (callee: ts.Expression, chosen?: ts.Declaration): boolean => {
-    // The overload picked, and every other declaration of that name (`@pure`
-    // may be written on the implementation, or on the variable holding it).
-    const symbol =
-      symbolOf(
-        ts.isPropertyAccessExpression(callee)
-          ? callee.name
-          : ts.isElementAccessExpression(callee)
-            ? callee.argumentExpression
-            : callee
-      ) ?? (ts.isPropertyAccessExpression(callee) ? propertyFromSubject(callee) : undefined);
-    const declarations = new Set<ts.Declaration>(symbol?.declarations ?? []);
-    if (chosen) declarations.add(chosen);
-    if (declarations.size === 0) return false;
-    if ([...declarations].some((d) => !isLib(d) && isDeclaredPure(checker, d))) return true;
+  /**
+   * The property `name` of a value of `type`: one symbol for each member of a
+   * union, since the value can be any of them. None when one of them lacks it.
+   */
+  const properties = (type: ts.Type, name: string): ts.Symbol[] => {
+    const of = checker.getApparentType(checker.getNonNullableType(type));
+    if (of.isUnion()) {
+      const each = of.types.map((t) => properties(t, name));
+      return each.some((found) => found.length === 0) ? [] : each.flat();
+    }
+    if (of.isIntersection()) return of.types.flatMap((t) => properties(t, name));
+    const property = resolveAlias(checker.getPropertyOfType(of, name));
+    return property ? [property] : [];
+  };
+
+  /** What `callee` may name. */
+  const named = (callee: ts.Expression): ts.Symbol[] => {
+    const name = ts.isPropertyAccessExpression(callee)
+      ? callee.name.text
+      : ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)
+        ? callee.argumentExpression.text
+        : undefined;
+    if (
+      name !== undefined &&
+      (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
+    ) {
+      const found = properties(types.typeOf(callee.expression), name);
+      if (found.length > 0) return found;
+    }
+    const at = ts.isPropertyAccessExpression(callee) ? callee.name : callee; // `this.#p`
+    const symbol = ts.isElementAccessExpression(at)
+      ? undefined
+      : resolveAlias(checker.getSymbolAtLocation(at));
+    return symbol ? [symbol] : [];
+  };
+
+  /** What a call of `callee` may run. `chosen` is the overload the checker picks. */
+  const signaturesOf = (callee: ts.Expression, chosen?: ts.Declaration) => {
+    const type = checker.getNonNullableType(types.typeOf(callee));
+    const parts = type.isUnion() ? type.types : [type];
+    return chosen && parts.length === 1
+      ? [chosen]
+      : parts.flatMap((t) => {
+          const signatures = t.getCallSignatures();
+          return signatures.length > 0 ? signatures.map((s) => s.declaration) : [undefined];
+        });
+  };
+
+  /** Is `node` a regular expression that keeps no position between calls? */
+  const isStateless = (expression: ts.Expression): boolean => {
+    const node = unwrap(expression);
+    if (!ts.isIdentifier(node)) return isStatelessLiteral(node);
+    const [declaration, ...others] =
+      resolveAlias(checker.getSymbolAtLocation(node))?.declarations ?? [];
+    return (
+      others.length === 0 &&
+      declaration !== undefined &&
+      ts.isVariableDeclaration(declaration) &&
+      isConstVariable(declaration) &&
+      declaration.initializer !== undefined &&
+      isStatelessLiteral(unwrap(declaration.initializer))
+    );
+  };
+
+  /** Does `call` give the built-in what it needs to have no effect? */
+  const suits = ({ needs }: Builtin, call: ts.CallExpression | undefined): boolean => {
+    if (needs === undefined) return true;
+    if (!call) return false; // passed by name: anything may be given to it
+    const [first] = call.arguments;
+    if (needs === "stateless-receiver") {
+      const callee = unwrap(call.expression);
+      return ts.isPropertyAccessExpression(callee) && isStateless(callee.expression);
+    }
+    if (first === undefined) return true;
+    if (needs === "reusable-iterable") return !mayUseUp(first);
+    // A literal is a new object each time, so its position is nobody else's.
+    return (
+      ts.isRegularExpressionLiteral(unwrap(first)) ||
+      (types.typeOf(first).flags & ts.TypeFlags.StringLike) !== 0 ||
+      isStateless(first)
+    );
+  };
+
+  /** Is what `callee` names, or what `call` calls, pure? */
+  const isPure = (
+    expression: ts.Expression,
+    call?: ts.CallExpression,
+    chosen?: ts.Declaration
+  ): boolean => {
+    const callee = unwrap(expression);
+    if (ts.isConditionalExpression(callee)) {
+      return isPure(callee.whenTrue, call) && isPure(callee.whenFalse, call);
+    }
+    if (ts.isBinaryExpression(callee)) {
+      return isPure(callee.left, call) && isPure(callee.right, call); // `a ?? b`
+    }
+    if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) return true; // walked
+    // `@pure` may be written on any overload, on the implementation, or on the
+    // variable or property that holds the function.
+    const symbols = named(callee);
+    const isMarked = (symbol: ts.Symbol) =>
+      (symbol.declarations ?? []).some((d) => !isLib(d) && isDeclaredPure(checker, d));
+    if (symbols.length > 0 && symbols.every(isMarked)) return true;
 
     // A user's file can merge declarations into a lib interface; what is
     // called must be the lib's own.
-    return (chosen ? [chosen] : [...declarations]).every((d) => {
-      if (!isLib(d)) return false;
-      const container = containerName(d);
-      const name = memberName(d);
-      if (container === undefined) return name !== undefined && PURE_GLOBALS.has(name);
-      if (container === "RegExp" && name === "test") {
-        return ts.isPropertyAccessExpression(callee) && isStatelessRegExp(callee.expression);
-      }
-      // `Number(x)`: the call signature of NumberConstructor.
-      if (name === undefined && ts.isCallSignatureDeclaration(d)) {
-        return PURE_GLOBALS.has(container.replace(/Constructor$/, ""));
-      }
-      return name !== undefined && (PURE_MEMBERS[container]?.includes(name) ?? false);
-    });
+    const fromSubject = types.fromSubject(callee) !== undefined;
+    const declarations = signaturesOf(callee, fromSubject ? undefined : chosen);
+    return (
+      declarations.length > 0 &&
+      declarations.every((d) => {
+        if (!d || ts.isJSDocSignature(d)) return false;
+        if (!isLib(d)) return isDeclaredPure(checker, d);
+        const builtin = listedBuiltin(d);
+        return builtin !== undefined && suits(builtin, call);
+      })
+    );
   };
 
   /** May a value of `type` be called? */
@@ -415,7 +350,7 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
   /** Does `call` take a function where `argument` is? */
   const takesFunction = (call: ts.CallExpression, argument: ts.Expression): boolean => {
     if (isCallable(checker.getContextualType(argument))) return true;
-    const signatures = typeFromSubject(call.expression)?.getCallSignatures() ?? [];
+    const signatures = types.fromSubject(call.expression)?.getCallSignatures() ?? [];
     return signatures.some((signature) => {
       const parameter = signature.parameters[call.arguments.indexOf(argument)];
       return parameter && isCallable(checker.getTypeOfSymbolAtLocation(parameter, call));
@@ -425,16 +360,62 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
   /** The first argument that is a function not known to be pure. */
   const impureCallback = (call: ts.CallExpression): ts.Expression | undefined =>
     call.arguments.find((argument) => {
-      const value = unwrap(argument);
-      if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return false; // walked
-      if (isSyntheticNode(value)) return false;
-      const passed = typeOf(value);
+      if (isSyntheticNode(unwrap(argument))) return false;
+      const passed = types.typeOf(argument);
       const isAny = (passed.flags & ts.TypeFlags.Any) !== 0;
       if (!isCallable(passed) && !(isAny && takesFunction(call, argument))) {
         return false;
       }
-      return !isPure(value);
+      return !isPure(argument);
     });
+
+  /** Is each member of `type` one of the lib's collections, which can be read again? */
+  const isCollection = (type: ts.Type): boolean =>
+    (type.isUnion() ? type.types : [type]).every((part) => {
+      const members = part.isIntersection() ? part.types : [part];
+      return members.some((member) => {
+        const t = checker.getApparentType(member);
+        if (checker.isArrayType(t) || checker.isTupleType(t)) return true;
+        return (
+          COLLECTIONS.has(t.symbol?.name) && (t.symbol.declarations ?? []).some((d) => isLib(d))
+        );
+      });
+    });
+
+  /** Is `value` an iterator made here, so that nothing else can miss what is read? */
+  const isNewIterator = (value: ts.Expression): boolean => {
+    const call = unwrap(value);
+    if (!ts.isCallExpression(call)) return false;
+    return signaturesOf(call.expression).every((d) => {
+      const builtin = d && !ts.isJSDocSignature(d) && isLib(d) ? listedBuiltin(d) : undefined;
+      return builtin !== undefined && returnsNewIterator(builtin);
+    });
+  };
+
+  const reiterable = (value: ts.Expression): boolean =>
+    isNewIterator(value) || isCollection(types.typeOf(value));
+
+  /** Could a call that reads all of `value` leave less for the next reader? */
+  const mayUseUp = (value: ts.Expression): boolean => {
+    if (reiterable(value)) return false;
+    const type = checker.getNonNullableType(types.typeOf(value));
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+    return (type.isUnion() ? type.types : [type]).some(
+      (t) =>
+        !isCollection(t) &&
+        checker.getPropertiesOfType(t).some((p) => isWellKnown(p, "iterator") || p.name === "keys")
+    );
+  };
+
+  /** `node`'s answer, or `otherwise` when the checker can't give one. */
+  const ask = <N extends ts.Node, T>(node: N, otherwise: T, answer: (node: N) => T): T => {
+    if (isSyntheticNode(node)) return otherwise;
+    try {
+      return answer(node);
+    } catch {
+      return otherwise;
+    }
+  };
 
   return {
     runsAtBuild(call) {
@@ -451,7 +432,8 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
         const chosen = checker.getResolvedSignature(call)?.declaration;
         if (
           !isPure(
-            unwrap(call.expression),
+            call.expression,
+            call,
             chosen && !ts.isJSDocSignature(chosen) ? chosen : undefined
           )
         ) {
@@ -465,43 +447,59 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
         return `calls ${callee}, which could not be resolved (${(e as Error).message})`;
       }
     },
-    runsGetter(read) {
-      if (isSyntheticNode(read)) return false;
-      try {
-        const symbol =
-          symbolOf(ts.isPropertyAccessExpression(read) ? read.name : read.argumentExpression) ??
-          (ts.isPropertyAccessExpression(read) ? propertyFromSubject(read) : undefined);
-        return (symbol?.declarations ?? []).some(
-          (d) => ts.isGetAccessorDeclaration(d) && !isLib(d) && !isDeclaredPure(checker, d)
+    onlyBuilds: (node) =>
+      ask(node, false, () => {
+        const built = checker.getResolvedSignature(node)?.declaration;
+        if (!built || ts.isJSDocSignature(built) || !isLib(built)) return false;
+        const args = node.arguments ?? [];
+        // `new Date()` reads the clock.
+        if (types.typeOf(node).symbol?.name === "Date" && args.length === 0) return false;
+        return (
+          isListedConstructor(built) && !args.some((a) => !ts.isSpreadElement(a) && mayUseUp(a))
         );
-      } catch {
-        return false; // only a warning is lost
-      }
-    },
-    reiterable(value) {
-      if (isSyntheticNode(value)) return false;
-      try {
-        const type = typeOf(value);
-        const parts = type.isUnion() ? type.types : [type];
-        return parts.every((part) => {
-          const t = checker.getApparentType(part);
-          if (checker.isArrayType(t) || checker.isTupleType(t)) return true;
-          const members = t.isIntersection() ? t.types : [t];
-          return members.some((m) => {
-            const apparent = checker.getApparentType(m);
-            if (checker.isArrayType(apparent) || checker.isTupleType(apparent)) return true;
-            const name = apparent.symbol?.name;
-            return (
-              ["String", "Set", "ReadonlySet", "Map", "ReadonlyMap"].includes(name) &&
-              (apparent.symbol.declarations ?? []).some(isLib)
-            );
-          });
-        });
-      } catch {
-        return false;
-      }
-    },
+      }),
+    // Without an answer only a warning is lost.
+    runsGetter: (read) =>
+      ask(read, false, () => {
+        let symbols: ts.Symbol[];
+        if (ts.isBindingElement(read)) {
+          const name = read.propertyName ?? read.name;
+          symbols =
+            ts.isIdentifier(name) && !read.dotDotDotToken
+              ? properties(types.typeOfPattern(read.parent), name.text)
+              : [];
+        } else {
+          symbols = named(read);
+        }
+        return symbols.some((symbol) =>
+          (symbol.declarations ?? []).some(
+            (d) => ts.isGetAccessorDeclaration(d) && !isLib(d) && !isDeclaredPure(checker, d)
+          )
+        );
+      }),
+    reiterable: (value) =>
+      ask(value, false, () =>
+        ts.isArrayBindingPattern(value)
+          ? isCollection(types.typeOfPattern(value))
+          : reiterable(value)
+      ),
+    owns: (target) => ask(target, false, () => isOwnTarget(program, target, condition)),
+    hasOwnInstanceTest: (type) =>
+      ask(type, false, () =>
+        checker
+          .getPropertiesOfType(types.typeOf(type))
+          .some((p) => isWellKnown(p, "hasInstance") && !(p.declarations ?? []).every(isLib))
+      ),
   };
+}
+
+const COLLECTIONS: ReadonlySet<string> = new Set([
+  ...["String", "Set", "ReadonlySet", "Map", "ReadonlyMap"],
+]);
+
+/** Is `property` the one named by `Symbol.<name>`? */
+function isWellKnown(property: ts.Symbol, name: string): boolean {
+  return String(property.escapedName).startsWith(`__@${name}`);
 }
 
 /**
@@ -555,29 +553,12 @@ export function reportTo(ctx: MacroContext): ContractBlockDiagnostic {
  */
 const predicateResolver: Resolver = {
   runsAtBuild: () => false,
-  impureCall(call) {
-    const callee = call.expression;
-    if (ts.isIdentifier(callee) && PURE_GLOBALS.has(callee.text)) return undefined;
-    if (ts.isPropertyAccessExpression(callee)) {
-      const name = callee.name.text;
-      if (name === "test" && isStatelessRegExp(callee.expression)) return undefined;
-      const receiver = callee.expression;
-      if (ts.isIdentifier(receiver)) {
-        const members =
-          PURE_MEMBERS[`${receiver.text}Constructor`] ??
-          (receiver.text === "Math" || receiver.text === "URL"
-            ? PURE_MEMBERS[receiver.text]
-            : undefined);
-        if (members) {
-          return members.includes(name) ? undefined : `calls ${text(callee)}`;
-        }
-      }
-      if (PURE_METHOD_NAMES.has(name)) return undefined;
-    }
-    return `calls ${text(callee)}`;
-  },
+  impureCall: (call) => (isListedByName(call) ? undefined : `calls ${text(call.expression)}`),
+  onlyBuilds: () => false,
   runsGetter: () => false,
   reiterable: () => true,
+  owns: () => false,
+  hasOwnInstanceTest: () => false,
 };
 
 /** What a parsed `@refinement` predicate does besides compute, or undefined. */

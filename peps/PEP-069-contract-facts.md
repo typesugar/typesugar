@@ -96,19 +96,34 @@ removed, or stripped by `mode`, and a fact like `f(x) > 0` means nothing if `f` 
 A condition in `requires:`, `ensures:`, `assert:` (Wave 3), `@invariant` and inline
 `requires()`/`ensures()` is rejected (TS diagnostic, error) if it contains:
 
-- an assignment, `++`/`--`, `delete`, `new`, `await`, `yield`, or a tagged template;
+- an assignment, `++`/`--` or `delete`, unless it writes to a variable declared in the condition (a
+  callback's local) or to an object created there and held in a `const`;
+- `new`, unless it builds a built-in value (`new Set(xs)`; not `new Date()`, which reads the clock);
+- `await`, `yield`, `using`, or a tagged template;
+- `instanceof` a class with its own `Symbol.hasInstance`;
 - a call, unless the callee resolves (through the checker, by declaration) to:
   - a function, method or accessor declared `@pure` (`@typesugar/type-system`; contracts already
-    depends on it);
+    depends on it). For a method of a union, each member's declaration must be: the value can be any of them;
   - a built-in on a list resolved by declaration in the TypeScript lib files: `Math` except `random`,
-    `Number.isFinite` and its siblings, `Array.isArray`, `Object.is`/`keys`/`values`/`entries`,
-    `URL.canParse`, the conversions (`Number(x)`, `String(x)`), the non-mutating `Array.prototype`,
-    `String.prototype`, `Map` and `Set` readers (`includes`, `every`, `slice`, `trim`, `has`, ...), and
-    regular-expression `test` on a literal without the `g` or `y` flag;
+    `Number.isFinite` and its siblings, `Array.isArray`/`from`, `Object.is`/`keys`/`values`/`entries`,
+    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), the non-mutating
+    `Array.prototype`, `String.prototype`, `Date.prototype`, `Map` and `Set` methods (`includes`, `every`,
+    `toSorted`, `trim`, `getTime`, `has`, ...), and regular-expression `test` on a literal without the `g`
+    or `y` flag, or on a `const` that holds one;
   - `old`, `forall`, `exists`, `range` from `@typesugar/contracts`, and `comptime`, which runs at build time.
 - a callback argument (`xs.every(cb)`) that is impure by these rules: its body when written inline,
   its declaration when passed by name;
-- looping over or spreading a value that may be used up by it (an iterator).
+- looping over, spreading or destructuring a value that may be used up by it (an iterator), or passing it to a
+  built-in that reads it all (`Array.from`, `new Set`).
+
+`result` and `self` have no type in the source, so the checker calls them, and the parameters of a callback
+passed to their methods, `any`. The check works those types out from the function's return type or the class,
+so `result.every((s) => s.trim() === s)` is accepted.
+
+`old(e)` runs at entry, whatever surrounds it. One that reads a callback's variable or the result is an
+error, and so is one behind `&&`, `||`, `??` or `?:` that uses a value as the type that test narrows it to
+(`x === null || old(x.n) > 0`): it would throw at entry. One that is safe on its own
+(`done || old(c.n) < c.n`) is accepted.
 
 Property reads stay allowed. A getter can run code, so a read whose property resolves to a `get`
 accessor not marked `@pure` is a warning; everything else above is an error (D2).
@@ -120,9 +135,11 @@ predicate it cannot parse (`Url`'s calls `new URL($)`) never becomes a fact, so 
 
 - It is rejected on accessors today ("can only be applied to functions and methods"); allow them.
 - It is erased from the `.d.ts`, so another package's `@pure` helper would be an error here. Write a
-  `@pure` JSDoc tag into the declaration and read it through the checker.
+  `@pure` JSDoc tag into the declaration and read it through the checker. The tag is accepted on any `const`:
+  on one that holds a call's result (`memo(...)`) it is a promise the macro cannot check.
 - It rejects only calls to `@effect` functions, so `return ++n` passes. Reject assignments to anything but the
-  function's own local variables, and every property write. Calls to unannotated functions stay
+  function's own local variables, and every property write but to an object the function created and
+  holds in a `const`. Calls to unannotated functions stay
   allowed, so `@pure` remains a promise the author makes, and the guide says so.
 
 A `@pure` function may still read mutable state, so a condition that calls one can be checked at run

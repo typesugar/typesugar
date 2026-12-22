@@ -384,7 +384,8 @@ assertPure(() => add(1, 2));
 
 - a call to a function declared `@effect(...)`;
 - an assignment to a variable the function does not declare;
-- a write to any property or element (`o.n = 1`, `xs[0] = 1`, `delete o.n`).
+- a write to a property or element (`o.n = 1`, `xs[0] = 1`, `delete o.n`), unless the function created
+  the object and holds it in a `const` (`const seen = {}`, `const copy = xs.slice()`).
 
 A call to a function with neither mark is allowed, so `@pure` stays a promise you make. There is no `@io`
 or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`, `io` and
@@ -392,7 +393,8 @@ or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`,
 `Async<T>` types.
 
 The macro replaces `@pure` with the JSDoc tag `/** @pure */`, which a published `.d.ts` keeps. You can
-write the tag yourself, on a `const` arrow function too. A
+write the tag yourself, on any `const` too: the macro checks a function written there, and takes the tag as
+a promise when the `const` holds a call's result (`const isEven = memo(...)`). A
 [contract condition](/guides/contracts#conditions-must-be-pure) may call only functions marked either
 way.
 
