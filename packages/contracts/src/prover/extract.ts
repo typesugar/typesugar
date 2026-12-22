@@ -25,6 +25,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode, refinedBrandOf, type MacroContext } from "@typesugar/core";
+import { elementTypeOf } from "./quantifiers.js";
 import type { TypeFact } from "./type-facts.js";
 import { checksFunctionParameters, mayReceiveWiderValue } from "./receivers.js";
 import {
@@ -72,38 +73,13 @@ export function extractParameterRefinements(
   options: ExtractTypeFactsOptions = {}
 ): ParameterRefinement[] {
   const out: ParameterRefinement[] = [];
-  // A later parameter's default can assign this one before the body starts:
-  // `(x: Positive, y = (x = -5 as Positive))`.
-  const assigned = namesAssignedIn(fn.parameters);
-  if (!assigned || !checksFunctionParameters(ctx.program.getCompilerOptions())) return out;
-
-  for (const param of fn.parameters) {
-    // Destructuring patterns and rest parameters have no single name the
-    // predicate could talk about.
-    if (!ts.isIdentifier(param.name) || param.dotDotDotToken) continue;
-    // One that a caller may leave out can also be passed anything: with no cast,
-    // `f(x: Positive = one)` is a `() => void`, and `[-5].map` takes one of those.
-    if (param.initializer || param.questionToken) continue;
-    const paramName = param.name.text;
-    if (options.exclude?.has(paramName) || assigned.has(paramName)) continue;
-    // The checker can throw on macro-synthesized nodes (CLAUDE.md); a
-    // synthesized parameter simply contributes no facts.
-    if (isSyntheticNode(param)) continue;
-
-    const type = ctx.typeChecker.getTypeAtLocation(param);
+  for (const { param, name: paramName, type } of trustedParameters(ctx, fn, options)) {
     // Only a refined type (one carrying the `Refined` brand) gives facts.
     if (!isRefinedType(ctx.typeChecker, type, param)) continue;
-    // `x?: Positive`, or any parameter without strictNullChecks, can be
-    // undefined with no cast; and `var x` in the body is this same variable.
-    if (canBeNullish(ctx.typeChecker, type) || isRedeclared(ctx.typeChecker, param)) continue;
-
     if (mayReceiveWiderValue(ctx.typeChecker, param)) continue;
-
     const use = resolveRefinement(ctx.program, type, param.type);
     if (!use) continue;
-    for (const problem of takeUnreportedProblems(ctx.program, use.refinement)) {
-      ctx.reportWarning(param, `Refined type ${use.refinement.name}: ${problem}`);
-    }
+    reportProblems(ctx, use, param);
     const immutable = isImmutablePrimitive(type);
     if (!immutable && !use.refinement.frozen) continue;
     const fixedProperty = (name: string): ts.Type | undefined => {
@@ -133,6 +109,91 @@ export function extractParameterRefinements(
   }
 
   return out;
+}
+
+/** A parameter that is an array of refined values, and the facts about each. */
+export interface ElementRefinement {
+  readonly parameter: ts.ParameterDeclaration;
+  /** The refined type, as facts name it. */
+  readonly refinement: string;
+  /** The facts about an element that has the name `element` in them. */
+  facts(element: string): readonly TypeFact[];
+}
+
+/**
+ * The parameters whose type is an array (or a tuple) of refined primitives:
+ * `xs: readonly Positive[]`. What this says is true of the elements when the
+ * function is entered; an array can change, so it lasts until the next effect
+ * (`body-facts.ts`).
+ */
+export function extractElementRefinements(
+  ctx: MacroContext,
+  fn: ts.SignatureDeclaration
+): ElementRefinement[] {
+  const { program, typeChecker: checker } = ctx;
+  const out: ElementRefinement[] = [];
+  for (const { param, type } of trustedParameters(ctx, fn)) {
+    const element = elementTypeOf(checker, type);
+    if (!element || !isRefinedType(checker, element, param) || !isImmutablePrimitive(element)) {
+      continue;
+    }
+    if (canBeNullish(checker, element) || mayReceiveWiderValue(checker, param)) continue;
+    const use = resolveRefinement(program, element);
+    if (!use) continue;
+    reportProblems(ctx, use, param);
+    out.push({
+      parameter: param,
+      refinement: use.refinement.name,
+      facts: (name) =>
+        refinementFacts(program, use, name, { scope: scopeOf(param), type: element }),
+    });
+  }
+  return out;
+}
+
+/**
+ * The parameters that hold, when `fn` is entered, a value of the type written
+ * for them: plain names that every caller gives a value, and no later default
+ * assigns.
+ */
+function trustedParameters(
+  ctx: MacroContext,
+  fn: ts.SignatureDeclaration,
+  options: ExtractTypeFactsOptions = {}
+): Array<{ param: ts.ParameterDeclaration; name: string; type: ts.Type }> {
+  // A later parameter's default can assign this one before the body starts:
+  // `(x: Positive, y = (x = -5 as Positive))`.
+  const assigned = namesAssignedIn(fn.parameters);
+  if (!assigned || !checksFunctionParameters(ctx.program.getCompilerOptions())) return [];
+  return fn.parameters.flatMap((param) => {
+    // Destructuring patterns and rest parameters have no single name the
+    // predicate could talk about.
+    if (!ts.isIdentifier(param.name) || param.dotDotDotToken) return [];
+    // One that a caller may leave out can also be passed anything: with no cast,
+    // `f(x: Positive = one)` is a `() => void`, and `[-5].map` takes one of those.
+    if (param.initializer || param.questionToken) return [];
+    const name = param.name.text;
+    if (options.exclude?.has(name) || assigned.has(name)) return [];
+    // The checker can throw on macro-synthesized nodes (CLAUDE.md); a
+    // synthesized parameter simply contributes no facts.
+    if (isSyntheticNode(param)) return [];
+    const type = ctx.typeChecker.getTypeAtLocation(param);
+    // `x?: Positive`, or any parameter without strictNullChecks, can be
+    // undefined with no cast; and `var x` in the body is this same variable.
+    if (canBeNullish(ctx.typeChecker, type) || isRedeclared(ctx.typeChecker, param)) return [];
+    return [{ param, name, type }];
+  });
+}
+
+/** Report, once per program, what is wrong with a refined type's tags. */
+function reportProblems(
+  ctx: MacroContext,
+  { refinement }: RefinementUse,
+  param: ts.ParameterDeclaration
+): void {
+  for (const problem of takeUnreportedProblems(ctx.program, refinement)) {
+    ctx.reportWarning(param, `Refined type ${refinement.name}: ${problem}`);
+  }
 }
 
 /** The scope a parameter's conditions are written in: its function's body. */

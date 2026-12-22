@@ -5,12 +5,14 @@
  * element ends at the next effect. An effect is everything not known to be
  * harmless, because any code that runs may change any object. The harmless
  * list: literals; reading a name, a property or an element, unless it runs a
- * getter (an `accessor` field counts as one, since a subclass may override it); operators whose operands are primitives, or that never convert them
- * (`===`, `!`, `&&`, `typeof`); assigning a local variable; array and object
- * literals without a spread; creating a function; iterating a string; and the
- * built-ins a condition may call, on a primitive or a global object and with
- * primitive arguments. A method of any other object is not on the list, nor is
- * iterating an array: a subclass may have its own.
+ * getter (an `accessor` field counts as one, since a subclass may override it);
+ * operators whose operands are primitives, or that never convert them (`===`,
+ * `!`, `&&`, `typeof`); assigning a local variable; array and object literals
+ * without a spread; creating a function; iterating a string; the built-ins a
+ * condition may call, on a primitive or a global object and with primitive
+ * arguments; and `forall` or `exists` over an array or a `range`, with a
+ * predicate made of these. A method of any other object is not on the list, nor
+ * is iterating an array: a subclass may have its own.
  */
 
 import * as ts from "typescript";
@@ -23,6 +25,7 @@ import {
 import type { ContractLabelKind } from "../parser/contract-block.js";
 import { callsBuiltin } from "./builtin-calls.js";
 import { CurrentTypes } from "./current-types.js";
+import { elementTypeOf, quantifierCall, rangeCall, takesElement } from "./quantifiers.js";
 import { isArrayOrString, isPrimitive, kindOf, unwrap } from "./values.js";
 import { variableOf, type FunctionVariables } from "./variables.js";
 
@@ -42,7 +45,11 @@ export class Effects {
   private readonly checker: ts.TypeChecker;
   private readonly types: CurrentTypes;
   /** What `of` is reading, and the variables assigned in it so far. */
-  private reading: { readonly node: ts.Node; readonly assigned: ReadonlySet<ts.Symbol> };
+  private reading: {
+    readonly node: ts.Node;
+    readonly assigned: ReadonlySet<ts.Symbol>;
+    readonly trustsArrays: boolean;
+  };
 
   constructor(
     private readonly ctx: MacroContext,
@@ -53,15 +60,19 @@ export class Effects {
   ) {
     this.checker = ctx.typeChecker;
     this.types = new CurrentTypes(ctx.typeChecker, variables);
-    this.reading = { node: body, assigned: new Set() };
+    this.reading = { node: body, assigned: new Set(), trustsArrays: false };
   }
 
-  /** What running `node` (a statement or an expression, as written) can change. */
-  of(node: ts.Node): Changes {
+  /**
+   * What running `node` (a statement or an expression, as written) can change.
+   * With `trustsArrays`, a `for…of` over a value declared an array runs no code
+   * but its own body.
+   */
+  of(node: ts.Node, { trustsArrays = false } = {}): Changes {
     const variables = new Set<ts.Symbol>();
     let effect = false;
     let mayReturn = false;
-    this.reading = { node, assigned: variables };
+    this.reading = { node, assigned: variables, trustsArrays };
 
     const visit = (n: ts.Node): void => {
       if (ts.isExpressionWithTypeArguments(n)) return visit(n.expression);
@@ -77,6 +88,8 @@ export class Effects {
         if (kind === "requires" || kind === "ensures") return; // not part of the body
         if (!kind && this.ctx.labelBinding(n.label.text)) effect = mayReturn = true;
       }
+      const elements = ts.isCallExpression(n) && this.elementsRead(n);
+      if (elements) return elements.forEach(visit);
       if (this.isMacroStatement(n) || this.isUnknownMacro(n)) effect = mayReturn = true;
       if (this.isEffect(n)) effect = true;
       for (const target of assignmentTargets(n)) {
@@ -109,7 +122,7 @@ export class Effects {
     if (ts.isTemplateSpan(n)) return !this.isPrimitive(n.expression);
     if (ts.isComputedPropertyName(n)) return !this.isPrimitive(n.expression);
     if (ts.isForOfStatement(n)) {
-      return n.awaitModifier !== undefined || !this.isPrimitive(n.expression);
+      return n.awaitModifier !== undefined || !this.isQuietLoop(n.expression);
     }
     if (ts.isArrayBindingPattern(n)) return true; // iterates
     if (ts.isObjectBindingPattern(n)) return n.elements.some((e) => this.bindsByCode(n, e));
@@ -136,6 +149,12 @@ export class Effects {
   /** Is `node` a primitive, whatever has run since a test said so? */
   private isPrimitive(node: ts.Expression): boolean {
     return this.types.isPrimitive(node, this.reading.node, this.reading.assigned);
+  }
+
+  private isQuietLoop(over: ts.Expression): boolean {
+    if (this.isPrimitive(over)) return true;
+    const array = this.reading.trustsArrays ? this.types.declared(over) : undefined;
+    return array !== undefined && elementTypeOf(this.checker, array) !== undefined;
   }
 
   /** Does iterating `node` run no code but the loop's? */
@@ -222,7 +241,29 @@ export class Effects {
     return this.runGetter(this.types.propertiesNamed(types, name.text));
   }
 
+  /**
+   * The parts of a `forall` or `exists` that run no code but their own: what it
+   * goes over and what its predicate returns. Undefined for any other call, and
+   * for one whose array may be of a class, or whose elements may be something
+   * else than the predicate says.
+   */
+  private elementsRead(call: ts.CallExpression): readonly ts.Expression[] | undefined {
+    const quantifier = quantifierCall(this.checker, call);
+    if (!quantifier) return undefined;
+    const { over, parameters, body } = quantifier;
+    if (rangeCall(this.checker, unwrap(over))) return [over, body];
+    const array = this.types.declared(over);
+    // The predicate's parameter has its type from the one TypeScript sees here.
+    if (!array || array !== this.checker.getTypeAtLocation(over)) return undefined;
+    const elementType = elementTypeOf(this.checker, array);
+    return elementType && takesElement(this.checker, parameters[0], elementType)
+      ? [over, body]
+      : undefined;
+  }
+
   private isHarmlessCall(call: ts.CallExpression): boolean {
+    const bounds = rangeCall(this.checker, call);
+    if (bounds) return bounds.every((bound) => this.isPrimitive(bound));
     const callee = unwrap(call.expression);
     // `o.s.trim()`: is `o.s` still a string? (`Math` in `Math.max(1, 2)` never was.)
     if (

@@ -407,6 +407,7 @@ ensures:; // labeled block
 assert:; // labeled block, anywhere in the function body
 invariant(); // decorator
 old();
+(forall, exists, range); // conditions about the elements of an array
 (setContractConfig, getContractConfig);
 (PreconditionError, PostconditionError, AssertionError, InvariantError);
 ```

@@ -116,19 +116,28 @@ export const contractAttribute = defineAttributeMacro({
     ].every(Boolean);
     const prove = config.proveAtCompileTime && pure;
 
+    const assertChecks = new Map<ts.LabeledStatement, ts.Statement[]>();
+    const bodyFacts = prove
+      ? BodyFacts.read(ctx, fn, {
+          labelKind,
+          assertion: (block, proveHere) => checkAssertBlock(block, proveHere),
+          areEnsuresChecked: () => shouldEmitCheck("postcondition"),
+        })
+      : undefined;
+
     // --- Precondition checks (entry state: parameter facts are valid) ---
     const preChecks: ts.Statement[] = [];
     const preconditions: HeldCondition[] = [];
     for (const condition of parsed.requires) {
       const { check, held } = generateConditionCheck(ctx, condition, "precondition", fn, {
         prove,
+        proveInBody: () => bodyFacts?.provePrecondition(condition.expression),
       });
       if (check) preChecks.push(check);
       if (held) preconditions.push(held);
     }
 
     // --- Assertions, and what is known at each point of the body ---
-    const assertChecks = new Map<ts.LabeledStatement, ts.Statement[]>();
     const checkAssertBlock = (
       block: ts.LabeledStatement,
       proveHere?: (e: ts.Expression, held: readonly HeldCondition[]) => ProofResult | undefined
@@ -146,14 +155,7 @@ export const contractAttribute = defineAttributeMacro({
       assertChecks.set(block, checks);
       return holding;
     };
-    const bodyFacts = prove
-      ? BodyFacts.read(ctx, fn, {
-          preconditions,
-          labelKind,
-          assertion: checkAssertBlock,
-          areEnsuresChecked: () => shouldEmitCheck("postcondition"),
-        })
-      : undefined;
+    bodyFacts?.walk(preconditions);
     // Those the walk did not reach: no proving, a body it can't read, dead code.
     for (const block of assertBlocks.keys()) {
       if (!assertChecks.has(block)) checkAssertBlock(block);
