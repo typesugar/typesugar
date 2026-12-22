@@ -276,7 +276,7 @@ const SAME_AS_RUNTIME: Array<
   [`1n | -2n`, ["1", "-2"], [1n, -2n]],
   [`("a" | "b") & { readonly _tag: "Id" }`, ["a", "_"], ["a", "b"]],
   [`number`, ["NaN", "0", "_"], [NaN, 0, -0, 1]],
-  // The runtime matches a function by its text, a class too.
+  // A function or a class can carry a tag; its own `name` is not one.
   [`{ (): void; kind: "a" }`, ["a", "_"], [Object.assign(() => {}, { kind: "a" })]],
   [
     `{ new (): object; kind: "a" }`,

@@ -5407,8 +5407,8 @@ function planHandlers(
     holds(keyType, NumberLike)
       ? keys.has("true") || keys.has("false")
       : !holds(keyType, ts.TypeFlags.ESSymbolLike);
-  // An object to the runtime's `typeof`: not a function, and nothing a string
-  // can be (`{}`).
+  // Not a function, which the runtime tags by any property but its own `name`,
+  // and nothing a string can be (`{}`).
   const isVariant = (t: ts.Type) =>
     holds(t, ts.TypeFlags.Object) &&
     !holds(t, primitive) &&

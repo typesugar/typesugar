@@ -19,7 +19,8 @@ Where values can be matched on different properties, or the types don't show whi
 `match` instead of being compiled to a conditional chain. The same goes for handlers that aren't functions written in
 place or names of functions (`{ a: make("a") }`): all of them are evaluated, as in the runtime form.
 
-The runtime `match` calls `_` for an object with no discriminant. It used to throw. Where a compiled call finds no
+The runtime `match` calls `_` for an object with no discriminant. It used to throw. It matches a function that carries a tag
+(`Object.assign(() => {}, { kind: "a" })`) by the tag, not by the function's text. Where a compiled call finds no
 handler for an object, it throws `MatchError` with the value, as it did for a string or a number.
 
 In an editor and under plain `tsc`, the call has the type its handlers return (it was `unknown` without a `_` handler),
