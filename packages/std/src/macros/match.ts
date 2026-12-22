@@ -139,6 +139,9 @@ interface Extraction {
  */
 let extractorContext: MacroContext | undefined;
 
+/** Every identifier written in the match being expanded ({@link shortName}). */
+let namesInMatch: ReadonlySet<string> = new Set();
+
 /**
  * The extractor `name` stands for: the `Destructure` instance in scope for
  * it (match-extractors.ts). There are no name-based built-ins: Some/None,
@@ -433,6 +436,42 @@ function patternHasBindings(p: PatternInfo): boolean {
     default:
       return false;
   }
+}
+
+/** Is `p`, or a pattern inside it, a hand-written extractor, whose test may need a variable? */
+function hasCustomExtractor(p: PatternInfo): boolean {
+  switch (p.kind) {
+    case "array":
+      return p.elements.some((e) => hasCustomExtractor(e.pattern));
+    case "object":
+      return p.properties.some((pr) => hasCustomExtractor(pr.pattern));
+    case "type-constructor":
+      return hasCustomExtractor(p.binding);
+    case "extractor":
+      return p.def.kind === "custom" || p.bindings.some(hasCustomExtractor);
+    default:
+      return false;
+  }
+}
+
+/**
+ * The parts of an `.as()` pattern that do more than name something. The arm's
+ * pattern has matched by then, so nothing tests them.
+ */
+function notOnlyNames(node: ts.Expression): ts.Expression[] {
+  const p = analyzePattern(node);
+  if (p.kind === "wildcard" || p.kind === "variable" || p.kind === "unsupported") return [];
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.flatMap((e) =>
+      ts.isOmittedExpression(e) ? [] : notOnlyNames(ts.isSpreadElement(e) ? e.expression : e)
+    );
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.flatMap((e) =>
+      ts.isPropertyAssignment(e) ? notOnlyNames(e.initializer) : []
+    );
+  }
+  return [node];
 }
 
 /** The unsupported sub-patterns of `p` (`p` itself too unless `top`). */
@@ -1463,8 +1502,9 @@ function arrayPatternCannotFail(
   p: PatternInfo & { kind: "array" },
   type: ts.Type
 ): boolean {
-  const fixed = p.elements.filter((e) => !e.isRest);
-  const rest = p.elements.find((e) => e.isRest);
+  const elements = withoutNestedRests(p);
+  const fixed = elements.filter((e) => !e.isRest);
+  const rest = elements.find((e) => e.isRest);
   if (rest && !patternCoversAll(rest.pattern)) return false;
   if (checker.isArrayType(type)) return !!rest && fixed.length === 0;
   if (!checker.isTupleType(type)) return false;
@@ -1475,7 +1515,7 @@ function arrayPatternCannotFail(
     : !variable && target.minLength === fixed.length && target.fixedLength === fixed.length;
   if (!lengthOk) return false;
   const elementTypes = variable ? undefined : checker.getTypeArguments(type as ts.TypeReference);
-  const restAt = rest ? p.elements.indexOf(rest) : fixed.length;
+  const restAt = rest ? elements.indexOf(rest) : fixed.length;
   return fixed.every((e, i) => {
     if (patternCoversAll(e.pattern)) return true;
     // An element after the rest is matched from the tuple's end.
@@ -2012,9 +2052,31 @@ export function isAllPureLiteralArms(arms: CaseArm[]): boolean {
   });
 }
 
+/** Every identifier written in `node`. */
+function identifiersIn(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) names.add(n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
+
+/**
+ * A name for a generated const: `preferred`, unless the match uses it. A
+ * pattern's variable (`Some(_o)`) isn't a declaration in the file, so
+ * `tryShortName` can't see it, and `const _o = _o` reads itself.
+ */
+function shortName(ctx: MacroContext, preferred: string): ts.Identifier {
+  return namesInMatch.has(preferred)
+    ? ctx.generateUniqueName(preferred)
+    : ctx.tryShortName(preferred);
+}
+
 function scrutineeShortName(ctx: MacroContext, scrutinee: ts.Expression): ts.Identifier {
   const preferred = ts.isIdentifier(scrutinee) ? `_${scrutinee.text}` : "_m";
-  return ctx.tryShortName(preferred);
+  return shortName(ctx, preferred);
 }
 
 // ============================================================================
@@ -2574,9 +2636,15 @@ export function expandFluentMatch(
   chainExpr: ts.CallExpression,
   rootArgs: readonly ts.Expression[]
 ): ts.Expression {
-  return withBuiltinExtractorsFor(ctx, rootArgs[0], () =>
-    expandFluentMatchInner(ctx, chainExpr, rootArgs)
-  );
+  const outerNames = namesInMatch;
+  namesInMatch = identifiersIn(chainExpr);
+  try {
+    return withBuiltinExtractorsFor(ctx, rootArgs[0], () =>
+      expandFluentMatchInner(ctx, chainExpr, rootArgs)
+    );
+  } finally {
+    namesInMatch = outerNames;
+  }
 }
 
 /**
@@ -2656,6 +2724,13 @@ function expandFluentMatchInner(
         );
         nestedUnsupported = true;
       }
+    }
+    for (const part of arm.asPattern ? notOnlyNames(arm.asPattern) : []) {
+      ctx.reportError(
+        part,
+        `match: .as() only names what matched, so it can't test \`${part.getText()}\`. Put the test in .case()`
+      );
+      nestedUnsupported = true;
     }
   }
   if (nestedUnsupported) return chainExpr;
@@ -2755,7 +2830,8 @@ function tryGenerateConditionalChain(
         p.kind === "literal" ||
         (p.kind === "extractor" &&
           (p.def.kind === "sum-variant" || p.def.kind === "product") &&
-          !patternHasBindings(p));
+          !patternHasBindings(p) &&
+          !hasCustomExtractor(p));
       if (!testOnly) return undefined;
     }
     if (coveredAt() === i) {
@@ -2873,7 +2949,7 @@ function collectBindings(
       ];
 
     case "array":
-      return arrayParts(f, pattern, accessor).flatMap((part) =>
+      return arrayParts(f, pattern, accessor, accessorType).flatMap((part) =>
         collectBindings(f, part.pattern, part.read())
       );
 
@@ -3034,7 +3110,7 @@ export function buildCondition(
         )
       );
 
-      const elements = arrayParts(f, pattern, accessor);
+      const elements = arrayParts(f, pattern, accessor, accessorType);
       const fixed = elements.filter((e) => !e.isRest).length;
       const hasRest = fixed < elements.length;
 
@@ -3341,19 +3417,44 @@ interface PatternPart {
   read: () => ts.Expression;
 }
 
+/** The elements of `p`, whose rest continues it when that is an array pattern: `[a, ...[b, c]]` is `[a, b, c]`. */
+function withoutNestedRests(p: PatternInfo & { kind: "array" }): ArrayElementPattern[] {
+  return p.elements.flatMap((e) =>
+    e.isRest && e.pattern.kind === "array" ? withoutNestedRests(e.pattern) : [e]
+  );
+}
+
+/** The length of every value of `type`, null and undefined aside, if it is a tuple with one length. */
+function tupleLength(type: ts.Type | undefined): number | undefined {
+  const checker = extractorContext?.typeChecker;
+  if (!checker || !type) return undefined;
+  const lengths = new Set(
+    (type.isUnion() ? type.types : [type])
+      .filter((t) => !nullishKeyOfType(t))
+      .map((t) => {
+        if (!checker.isTupleType(t)) return undefined;
+        const { combinedFlags, minLength, fixedLength } = (t as ts.TypeReference)
+          .target as ts.TupleType;
+        const oneLength = !(combinedFlags & ts.ElementFlags.Variable) && minLength === fixedLength;
+        return oneLength ? fixedLength : undefined;
+      })
+  );
+  return lengths.size === 1 ? [...lengths][0] : undefined;
+}
+
 /**
  * The parts of an array pattern on `accessor`. An element after the rest is
- * read from the end (`x[x.length - 1]`), and a rest that is an array pattern
- * continues this one: `[a, ...[b, c]]` is `[a, b, c]`.
+ * read from the end: `x[x.length - 1]`, or `x[2]` on a triple, which keeps
+ * the element's own type.
  */
 function arrayParts(
   f: ts.NodeFactory,
   pattern: PatternInfo & { kind: "array" },
-  accessor: ts.Expression
+  accessor: ts.Expression,
+  accessorType: ts.Type | undefined
 ): (PatternPart & { isRest: boolean })[] {
-  const flatten = (p: PatternInfo & { kind: "array" }): ArrayElementPattern[] =>
-    p.elements.flatMap((e) => (e.isRest && e.pattern.kind === "array" ? flatten(e.pattern) : [e]));
-  const elements = flatten(pattern);
+  const elements = withoutNestedRests(pattern);
+  const length = tupleLength(accessorType);
   const restAt = elements.findIndex((e) => e.isRest);
   const after = restAt === -1 ? 0 : elements.length - 1 - restAt;
   return elements.map((e, i) => ({
@@ -3376,11 +3477,13 @@ function arrayParts(
         accessor,
         restAt === -1 || i < restAt
           ? f.createNumericLiteral(i)
-          : f.createBinaryExpression(
-              f.createPropertyAccessExpression(accessor, "length"),
-              ts.SyntaxKind.MinusToken,
-              f.createNumericLiteral(elements.length - i)
-            )
+          : length !== undefined && length >= elements.length - 1
+            ? f.createNumericLiteral(length - (elements.length - i))
+            : f.createBinaryExpression(
+                f.createPropertyAccessExpression(accessor, "length"),
+                ts.SyntaxKind.MinusToken,
+                f.createNumericLiteral(elements.length - i)
+              )
       );
     },
   }));
@@ -3420,7 +3523,7 @@ function hoistExtractions(ctx: MacroContext, pattern: PatternInfo): ts.Statement
         pattern.extraction = { instance };
         return nested;
       }
-      const temp = ctx.tryShortName("_ext");
+      const temp = shortName(ctx, "_ext");
       pattern.extraction = { instance, temp: temp.text };
       return [
         f.createVariableStatement(
@@ -3633,7 +3736,7 @@ function generateRegexArmStatements(
   arm: CaseArm,
   scrutineeRef: ts.Expression
 ): ts.Statement[] {
-  const regexResultId = ctx.tryShortName("_r");
+  const regexResultId = shortName(ctx, "_r");
 
   // const __r = typeof __m === "string" ? __m.match(/regex/) : null;
   // (non-strings have no .match — deep review #14)
@@ -3713,7 +3816,7 @@ function generateCustomExtractorArm(
   result: ts.Expression,
   asBindings: ts.Statement[]
 ): ts.Statement[] {
-  const tempName = ctx.tryShortName("_ext");
+  const tempName = shortName(ctx, "_ext");
 
   // const _ext = destructureX.extract(_m) — the Destructure instance, called once
   const extractCall = f.createCallExpression(
@@ -4326,31 +4429,8 @@ function groupPayloadType(
 }
 
 /**
- * Every identifier written in the match chain. A pattern binding
- * (`Ok(Ok(_value))`) is not a declaration in the file, so `tryShortName`
- * can't see it; a payload const named like one would be shadowed by it
- * (`const _value = _value.value`, a TDZ error).
- */
-function identifiersIn(node: ts.Node): Set<string> {
-  const names = new Set<string>();
-  const visit = (n: ts.Node): void => {
-    if (ts.isIdentifier(n)) names.add(n.text);
-    ts.forEachChild(n, visit);
-  };
-  visit(node);
-  return names;
-}
-
-/** The payload const's name: `_<field>`, unless the match itself uses that name. */
-function treePayloadName(ctx: MacroContext, field: string, reserved: ReadonlySet<string>) {
-  const preferred = `_${field}`;
-  return reserved.has(preferred) ? ctx.generateUniqueName(preferred) : ctx.tryShortName(preferred);
-}
-
-/**
  * Emit a group: its test (on `accessor`), and its body — the payload const
  * and the sub-patterns' level. `exits`: the body always returns.
- * `reserved`: the names written in the match ({@link identifiersIn}).
  */
 function emitTreeGroup(
   ctx: MacroContext,
@@ -4358,8 +4438,7 @@ function emitTreeGroup(
   accessor: () => ts.Expression,
   level: TreeLevelTypes,
   skipObjectGuard: boolean,
-  at: ts.Node,
-  reserved: ReadonlySet<string>
+  at: ts.Node
 ): {
   test: ts.Expression | undefined;
   body: ts.Statement[];
@@ -4372,7 +4451,7 @@ function emitTreeGroup(
   const field = def.payloadFields![0];
   const test = buildCondition(f, whole, accessor(), skipObjectGuard, level.bind);
   const typing = level.bind && def.payloadTyping?.(level.bind);
-  const payloadName = treePayloadName(ctx, field, reserved);
+  const payloadName = shortName(ctx, `_${field}`);
   const decl = f.createVariableStatement(
     undefined,
     f.createVariableDeclarationList(
@@ -4392,8 +4471,7 @@ function emitTreeGroup(
     unit.arms.map((a) => ({ pattern: a.sub, result: a.result })),
     () => f.createIdentifier(payloadName.text),
     { bind: typing?.types[0], proof: groupPayloadType(ctx, def, level.proof, at) },
-    at,
-    reserved
+    at
   );
   return { test, body: [decl, ...inner.statements], exits: inner.exits, whole };
 }
@@ -4429,8 +4507,7 @@ function emitTreeLevel(
   arms: readonly TreeArm[],
   accessor: () => ts.Expression,
   level: TreeLevelTypes,
-  at: ts.Node,
-  reserved: ReadonlySet<string>
+  at: ts.Node
 ): { statements: ts.Statement[]; exits: boolean } {
   const f = ctx.factory;
   const { bind: type, proof } = level;
@@ -4439,7 +4516,7 @@ function emitTreeLevel(
   const covered: PatternInfo[] = [];
   for (const unit of formTreeUnits(arms)) {
     if (unit.kind === "group") {
-      const g = emitTreeGroup(ctx, unit, accessor, level, skipObjectGuard, at, reserved);
+      const g = emitTreeGroup(ctx, unit, accessor, level, skipObjectGuard, at);
       if (g.exits && treeLevelCovered(ctx, proof, [...covered, g.whole], at)) {
         pushInScope(f, statements, g.body);
         return { statements, exits: true };
@@ -4543,7 +4620,6 @@ function tryGenerateDecisionTree(
     ),
   ];
   const covered: PatternInfo[] = [];
-  const reserved = identifiersIn(chainExpr);
   let done = false;
 
   for (const unit of units) {
@@ -4554,8 +4630,7 @@ function tryGenerateDecisionTree(
         ref,
         { bind: scrutineeType, proof: scrutineeType },
         skipObjectGuard,
-        chainExpr,
-        reserved
+        chainExpr
       );
       if (g.exits && covers([...covered, g.whole])) {
         pushInScope(f, statements, g.body);

@@ -97,6 +97,22 @@ export const inAs = (x: string) =>
     expect([m.inAs("a"), m.inAs("q")]).toEqual(["b", "none"]);
   });
 
+  it("may bind a name the generated code would use", () => {
+    const m = run(`${FIXTURE}
+export const scrutinee = (o: Option<string>) => match(o).case(None).then("none").case(Some(_o)).then(_o);
+export const extracted = (s: string) => match(s).case(Email(_ext, _)).then(_ext).else("none");
+export const nested = (u: { email: string }) =>
+  match(u).case({ email: Email(_ext, _) }).then(_ext).else("none");
+export const groups = (s: string) => match(s).case(/^(.)b/).as([_, _r]).then(_r).else("none");
+export const whole = (s: string) => match(s).case(Email(_, d)).as(_ext).then(d + _ext).else("none");
+`);
+    expect([m.scrutinee("v"), m.scrutinee(null)]).toEqual(["v", "none"]);
+    expect([m.extracted("a@b"), m.extracted("q")]).toEqual(["a", "none"]);
+    expect([m.nested({ email: "a@b" }), m.nested({ email: "q" })]).toEqual(["a", "none"]);
+    expect([m.groups("ab"), m.groups("q")]).toEqual(["a", "none"]);
+    expect([m.whole("a@b"), m.whole("q")]).toEqual(["ba@b", "none"]);
+  });
+
   it("holds in a decision tree, at the top and inside a group", () => {
     const m = run(`${FIXTURE}
 type Nested = Either<string, Either<string, number>>;
@@ -130,7 +146,7 @@ export const scrutinee = (r: Nested) =>
     const r = transformAndRun(`${FIXTURE}
 export const f = (o: Option<string>) => match(o).case(None).then("none").case(Some(v)).then(v);
 `);
-    expect(r.code).toMatch(/return "none";\s*const v = [^;]+;\s*return v;/);
+    expect(r.code).toMatch(/return "none";\s*\}\s*const v = [^;]+;\s*return v;/);
   });
 });
 
@@ -168,7 +184,17 @@ export const middle = (xs: number[]) =>
   match(xs).case([a, ...mid, y, z]).then([a, mid, y, z]).else("none");
 export const literalLast = (xs: number[]) => match(xs).case([..._, 9]).then("nine").else("no");
 export const tuple = (xs: [number, number, number]) => match(xs).case([...init, z]).then([init, z]);
+export const typed = (xs: [number, boolean, string]) => {
+  const s: string = match(xs).case([...init, z]).then(z);
+  return s;
+};
 `);
+    expect(m.typed([1, true, "z"])).toBe("z");
+    // At its own index, z has the type string. At xs.length - 1 it would have a union.
+    const { code } = transformAndRun(`${FIXTURE}
+export const f = (xs: [number, boolean, string]): string => match(xs).case([...init, z]).then(z);
+`);
+    expect(code).toMatch(/const z = \w+\[2\];/);
     expect([m.last([1, 2, 3]), m.last([1]), m.last([])]).toEqual([[[1, 2], 3], [[], 1], "none"]);
     expect([m.middle([1, 2, 3, 4, 5]), m.middle([1, 2, 3]), m.middle([1, 2])]).toEqual([
       [1, [2, 3], 4, 5],
@@ -185,7 +211,11 @@ export const two = (xs: number[]) => match(xs).case([a, ...[b, c]]).then([a, b, 
 export const more = (xs: number[]) =>
   match(xs).case([a, ...[b, ...rest]]).then([a, b, rest]).else("none");
 export const exact = (xs: number[]) => match(xs).case([a, b, ...[]]).then([a, b]).else("none");
+export const tuple = (xs: [number, number, number]) => match(xs).case([a, ...[b, c]]).then([a, b, c]);
+export const all = (xs: number[]) => match(xs).case([...[...rest]]).then(rest);
 `);
+    expect(m.tuple([1, 2, 3])).toEqual([1, 2, 3]);
+    expect(m.all([1, 2])).toEqual([1, 2]);
     expect([m.two([1, 2, 3]), m.two([1, 2]), m.two([1, 2, 3, 4])]).toEqual([
       [1, 2, 3],
       "none",
@@ -250,6 +280,95 @@ export const alternatives = (s: string) =>
     expect(calls).toEqual(["a@b"]);
   });
 
+  it("a hand-written extractor that binds nothing, inside another extractor", () => {
+    const m = run(`${FIXTURE}
+export const wild = (o: Option<string>) => match(o).case(Some(Email(_, _))).then("hit").else("no");
+export const literal = (o: Option<string>) => match(o).case(Some(Email("a", _))).then("hit").else("no");
+export const last = (e: Either<number, string>) =>
+  match(e).case(Right(Email(_, _))).then("email").case(Right(_)).then("text").case(Left(_)).then("n");
+export const alternatives = (o: Option<string>) =>
+  match(o).case(None).or(Some(Email(_, _))).then("hit").else("no");
+`);
+    expect(["a@b", "zz", null].map((v) => m.wild(v))).toEqual(["hit", "no", "no"]);
+    expect(["a@b", "c@b", null].map((v) => m.literal(v))).toEqual(["hit", "no", "no"]);
+    expect(["a@b", "zz", null].map((v) => m.alternatives(v))).toEqual(["hit", "no", "hit"]);
+    const right = (right: string) => ({ tag: "right", right });
+    expect([right("a@b"), right("q"), { tag: "left", left: 1 }].map((v) => m.last(v))).toEqual([
+      "email",
+      "text",
+      "n",
+    ]);
+  });
+
+  it("every kind of pattern in every position", () => {
+    const right = (right: unknown) => ({ tag: "right", right });
+    const kinds: Record<string, { pattern: string; hits: unknown[]; misses: unknown[] }> = {
+      literal: { pattern: `"x"`, hits: ["x"], misses: ["y", 1] },
+      nullish: { pattern: "null", hits: [null], misses: ["y", 0] },
+      constant: { pattern: "K.X", hits: ["kx"], misses: ["ky", 1] },
+      regex: { pattern: "/^x/", hits: ["x", "xy"], misses: ["yx", 1] },
+      object: { pattern: `{ n: "x" }`, hits: [{ n: "x" }], misses: [{ n: "y" }, {}, "x"] },
+      array: { pattern: `["x"]`, hits: [["x"]], misses: [["y"], [], ["x", "x"], "x"] },
+      variant: { pattern: `Right("x")`, hits: [right("x")], misses: [right("y"), "x"] },
+      custom: { pattern: `Pair("x", _)`, hits: ["x@b"], misses: ["y@b", "x", 1] },
+      type: { pattern: "String(_)", hits: ["x"], misses: [1, null] },
+    };
+    // The value around the part under test, and the case that reads the part.
+    const positions: Record<string, { of: (v: unknown) => unknown; case: (p: string) => string }> =
+      {
+        top: { of: (v) => v, case: (p) => `.case(${p})` },
+        nestedObject: { of: (v) => ({ a: { b: v } }), case: (p) => `.case({ a: { b: ${p} } })` },
+        arrayElement: { of: (v) => [0, v], case: (p) => `.case([_, ${p}])` },
+        afterRest: { of: (v) => [0, 0, v], case: (p) => `.case([..._, ${p}])` },
+        insideRest: { of: (v) => [0, v], case: (p) => `.case([_, ...[${p}]])` },
+        firstAlternative: { of: (v) => v, case: (p) => `.case(${p}).or("never")` },
+        laterAlternative: { of: (v) => v, case: (p) => `.case("never").or(${p})` },
+        nestedAlternative: { of: (v) => ({ a: v }), case: (p) => `.case("never").or({ a: ${p} })` },
+        withGuard: { of: (v) => v, case: (p) => `.case(${p}).if(on)` },
+        withAs: { of: (v) => v, case: (p) => `.case(${p}).as(w)` },
+        variantArgument: { of: right, case: (p) => `.case(Right(${p}))` },
+        nestedVariant: { of: (v) => right(right(v)), case: (p) => `.case(Right(Right(${p})))` },
+        customArgument: { of: (v) => ({ v }), case: (p) => `.case(Box(${p}))` },
+        laterArgument: { of: (v) => ({ l: 1, r: v }), case: (p) => `.case(Both(_, ${p}))` },
+      };
+    const cells = Object.entries(positions).flatMap(([at, position]) =>
+      Object.entries(kinds).map(([kind, k]) => ({ name: `${at}_${kind}`, position, k }))
+    );
+    const m = run(`${FIXTURE}
+enum K { X = "kx", Y = "ky" }
+declare function Pair(a: string, b: string): string;
+/** @impl Destructure<typeof Pair, any, [string, string]> */
+const destructurePair = {
+  extract: (s: any): [string, string] | undefined => {
+    const [a, b] = typeof s === "string" ? s.split("@") : [];
+    return a && b ? [a, b] : undefined;
+  },
+};
+declare function Both(l: any, r: any): { l: any; r: any };
+/** @impl Destructure<typeof Both, any, [any, any]> */
+const destructureBoth = {
+  extract: (b: any): [any, any] | undefined => (b && "r" in b ? [b.l, b.r] : undefined),
+};
+${cells
+  .map(
+    (c) =>
+      `export const ${c.name} = (v: any, on: boolean) => match(v)${c.position.case(c.k.pattern)}.then("yes").else("no");`
+  )
+  .join("\n")}
+`);
+    const wrong: string[] = [];
+    for (const { name, position, k } of cells) {
+      const answers = (vs: unknown[], on = true) => vs.map((v) => m[name](position.of(v), on));
+      const check = (label: string, got: unknown[], want: string) => {
+        if (got.some((g) => g !== want)) wrong.push(`${name} ${label}: ${got.join()}`);
+      };
+      check("hits", answers(k.hits), "yes");
+      check("misses", answers(k.misses), "no");
+      if (name.startsWith("withGuard")) check("guard is false", answers(k.hits, false), "no");
+    }
+    expect(wrong).toEqual([]);
+  });
+
   it("an extractor that always matches makes the whole .or() match", () => {
     const m = run(`import { match, type Destructure } from "@typesugar/std";
 interface P { x: number }
@@ -259,19 +378,27 @@ declare function P(x: number): P;
  * @destructure always -> x
  */
 const destructureP = { extract: (p: P) => p.x };
-export const f = (p: P | null) => match(p).case(null).or(P(_)).then("any").else("no");
+export const f = (p: P | null, g: boolean) =>
+  match(p).case(null).or(P(_)).if(g).then("any").else("no");
 `);
-    expect(m.f({ x: 1 })).toBe("any");
+    expect([m.f({ x: 1 }, true), m.f(null, true), m.f({ x: 1 }, false)]).toEqual([
+      "any",
+      "any",
+      "no",
+    ]);
   });
 
   it.each([
     ["two rests", `match(xs).case([...a, ...b]).then(1).else(0)`, "one rest"],
     ["an array rest that is a call", `match(xs).case([a, ...Array(b)]).then(a).else(0)`, "rest"],
     ["an object rest that is a pattern", `match(o).case({ a, ...{ b } }).then(a).else(0)`, "rest"],
-    ["an unsupported alternative", `match(xs).case(f()).or(null).then(1).else(0)`, "unsupported"],
+    ["a literal in .as()", `match(xs).case(_).as([a, 1]).then(a).else(0)`, ".as()"],
+    ["an extractor in .as()", `match(xs).case(_).as(Array(a)).then(a).else(0)`, ".as()"],
+    ["a regex in .as()", `match(o).case(_).as({ a: /1/ }).then(1).else(0)`, ".as()"],
+    ["an unsupported alternative", `match(xs).case(1 + 2).or(null).then(1).else(0)`, "unsupported"],
   ])("reports %s", (_name, expr, message) => {
     const r = transformAndRun(`import { match } from "@typesugar/std";
-declare const xs: number[]; declare const o: { a: number; b: number }; declare function f(): number[];
+declare const xs: number[]; declare const o: { a: number; b: number };
 export const r = () => ${expr};
 `);
     expect(r.errors.join("\n")).toContain(message);

@@ -174,8 +174,8 @@ declared as a discriminated union and narrowed by TypeScript to one variant: a s
 (`interface Cfg { version: 1; name: string }`) is not a variant of anything, so it still needs
 `.else()`.
 
-A union needs no fallback when the arms cover each of its members, even if no single property has
-a different literal in each: with `type Input = { type: "down" | "up"; key: string } | { type: "click"; x: number }`,
+A union of object types needs no fallback when object patterns cover each member, even if no single
+property has a different literal in each: with `type Input = { type: "down" | "up"; key: string } | { type: "click"; x: number }`,
 arms for `"down"`, `"up"` and `"click"` cover it.
 
 **Pattern semantics:**

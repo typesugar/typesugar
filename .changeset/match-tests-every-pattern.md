@@ -11,13 +11,15 @@
 - A hand-written `Destructure` extractor with several arguments (`Email("admin", d)`) didn't test them. With one argument it
   read the result before testing it, which could throw. Inside another pattern or in `.or()` it wasn't called at all.
 
-A rest that can't be matched (`[...a, ...b]`, `[a, ...Array(b)]`, `{ a, ...{ b } }`) and an unsupported pattern in `.or()`
-or `.as()` are now errors.
+These are now errors: a rest that can't be matched (`[...a, ...b]`, `[a, ...Array(b)]`, `{ a, ...{ b } }`), an unsupported
+pattern in `.or()` or `.as()`, and a literal, regex or extractor in `.as()`, which was ignored.
 
-Three other fixes:
+Four other fixes:
 
 - The last arm can bind a name that the matched expression or an earlier arm uses. `match(find(x)).case(None).then("none").case(Some(x)).then(x)`
-  threw a `ReferenceError`.
+  threw a `ReferenceError`. So did a variable named like the generated code's own (`_ext`, or `_o` in a match on `o`).
+- When a tuple is matched with `[...init, last]`, `last` has the type of its last element. A tuple inside another pattern
+  still gives `last` the type of any element.
 - In watch mode, `match` reports a variant added in another file. It kept using the types of the first build.
 - A union with no property that names each variant (`{ type: "down" | "up" } | { type: "click" }`, or two variants with the
   same tag) needs no `.else()` when the arms cover every member. This holds for `match: switch` too.
