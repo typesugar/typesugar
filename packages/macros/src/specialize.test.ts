@@ -448,6 +448,11 @@ describe("classifyInlineFailure", () => {
     expect(classifyInlineFailure(block)).toBeNull();
   });
 
+  it("detects statements with no return", () => {
+    const block = parseBlock(`{ log("hello"); }`);
+    expect(classifyInlineFailure(block)).toBe("no return statement");
+  });
+
   it("detects nested try/catch in if statement", () => {
     const block = parseBlock(`{ if (x) { try { } catch(e) {} } return 0; }`);
     expect(classifyInlineFailure(block)).toBe("try/catch");
@@ -494,22 +499,20 @@ describe("classifyInlineFailureDetailed", () => {
 // ============================================================================
 
 describe("getInlineFailureHelp", () => {
-  const reasons: InlineFailureReason[] = [
-    "early return",
-    "early return (flattenable)",
-    "try/catch",
-    "loop",
-    "mutable variable",
-    "throw statement",
-    "no return statement",
-    "expression statement",
+  const reasons: [InlineFailureReason, string][] = [
+    ["early return", "Extract early-return"],
+    ["early return (flattenable)", "ternary"],
+    ["try/catch", "error handling"],
+    ["loop", "Array methods"],
+    ["mutable variable", "const bindings"],
+    ["throw statement", "Result type"],
+    ["no return statement", "Add a return statement"],
+    ["expression statement", "side effects"],
   ];
 
-  for (const reason of reasons) {
+  for (const [reason, advice] of reasons) {
     it(`provides help text for "${reason}"`, () => {
-      const help = getInlineFailureHelp(reason);
-      expect(typeof help).toBe("string");
-      expect(help.length).toBeGreaterThan(0);
+      expect(getInlineFailureHelp(reason)).toContain(advice);
     });
   }
 
