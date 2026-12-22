@@ -563,7 +563,23 @@ describe("other code has no error", () => {
 
 describe("what the error says", () => {
   it("names the condition, the arguments, and what it relies on", () => {
-    expect(errorsIn("messages.ts")).toMatchInlineSnapshot();
+    expect(errorsIn("messages.ts")).toMatchInlineSnapshot(`
+      [
+        "[typesugar] [TS9901] This call breaks a precondition of clamp: it requires lo <= hi, but lo is 100 and hi is 0
+        = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
+        "[typesugar] [TS9901] This call breaks a precondition of clamp: it requires lo <= hi, but lo is floor, hi is MAX and floor > MAX
+        = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
+        "[typesugar] [TS9901] This call breaks a precondition of percent: it requires n >= 0 && n <= 100, but n is -1
+        = note: percent says: a percentage is from 0 to 100
+        = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
+        "[typesugar] [TS9901] This call breaks a precondition of below: it requires n < 0, but n is count and count > 0 && Number.isFinite(count)
+        = note: this relies on the type of count, Positive, for count > 0 && Number.isFinite(count) (refined-parameter): if that is wrong, so is this error
+        = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
+        "[typesugar] [TS9901] This call breaks a precondition of below: it requires n < 0, but n is size and size >= 0
+        = note: this relies on the \`ensures\` of abs, for size >= 0 (callee-ensures): if that is wrong, so is this error
+        = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
+      ]
+    `);
   });
 });
 

@@ -65,19 +65,33 @@ export function half(n: number): number { requires: { n % 2 === 0; } return n / 
 const project = new ContractProject({ "lib.ts": LIB, ...FILES }, { lib: ["lib.es2022.d.ts"] });
 const fileNames = ["lib.ts", ...Object.keys(FILES)].map((name) => path.join(project.dir, name));
 
-beforeAll(() => contracts.setContractConfig({ mode: "full", proveAtCompileTime: true }));
+beforeAll(() => {
+  contracts.setContractConfig({ mode: "full", proveAtCompileTime: true });
+  // The editor and the declaration build read the project's own configuration.
+  const write = (name: string, json: object): void =>
+    fs.writeFileSync(path.join(project.dir, name), JSON.stringify(json));
+  write(".typesugarrc.json", { contracts: { proveAtCompileTime: true } });
+  write("tsconfig.json", {
+    compilerOptions: {
+      ...{ target: "es2022", module: "esnext", moduleResolution: "bundler", strict: true },
+      ...{ skipLibCheck: true, types: [], declaration: true, outDir: "out" },
+    },
+    files: ["lib.ts", ...Object.keys(FILES)],
+  });
+});
 afterAll(() => {
   contracts.setContractConfig({ mode: "full", proveAtCompileTime: false });
   project.dispose();
 });
 
-/** `file:line code` of each broken call and unused directive in the three files. */
+/** Is it about a broken call or an unused directive, in one of the three files? */
+const inFiles = ({ file, code }: ts.Diagnostic): boolean =>
+  path.basename(file?.fileName ?? "") in FILES && (code === 2578 || code === 9901);
+
+/** `file:line code` of each of those. */
 const shown = (diagnostics: readonly ts.Diagnostic[]): string[] =>
   diagnostics
-    .filter(
-      ({ file, code }) =>
-        path.basename(file?.fileName ?? "") in FILES && (code === 2578 || code === 9901)
-    )
+    .filter(inFiles)
     .map(({ file, start, code }) => {
       const line = file ? file.getLineAndCharacterOfPosition(start!).line + 1 : 0;
       return `${path.basename(file?.fileName ?? "")}:${line} ${code}`;
@@ -150,25 +164,25 @@ describe("a directive that accepts a broken requires is not an unused one", () =
     });
     const file = path.join(project.dir, name);
     const text = ts.createSourceFile(file, FILES[name], ts.ScriptTarget.Latest);
-    // The positions are those of the source as written.
+    // The positions are those of the source as written. A comment that the
+    // printer moved has none of its own: it is shown on the line it covers.
+    const at = name === "expanded.ts" ? lineOf(name, "export const holds") : undefined;
     const diagnostics = service.getSemanticDiagnostics(file).map((d) => ({ ...d, file: text }));
-    expect(shown(diagnostics)).toEqual([UNUSED[name]]);
+    expect(shown(diagnostics)).toEqual([at ? `${name}:${at} 2578` : UNUSED[name]]);
   });
 
-  // Last: it loads the configuration of the project's directory.
   it("in a build of the declarations", () => {
-    const write = (name: string, json: object): void =>
-      fs.writeFileSync(path.join(project.dir, name), JSON.stringify(json));
-    write(".typesugarrc.json", { contracts: { proveAtCompileTime: true } });
-    write("tsconfig.json", {
-      compilerOptions: {
-        ...{ target: "es2022", module: "esnext", moduleResolution: "bundler", strict: true },
-        ...{ skipLibCheck: true, types: [], declaration: true, outDir: "out" },
-      },
-      files: ["lib.ts", ...Object.keys(FILES)],
-    });
     const { diagnostics } = emitDeclarations({ cwd: project.dir });
-    const errors = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);
-    expect(shown(errors)).toEqual(Object.values(UNUSED));
+    const errors = diagnostics.filter(inFiles);
+    // Its lines are those of the preprocessed text, so look at the line below each.
+    const below = errors.map(({ file, start, code }) => {
+      const line = file!.text.slice(start).split("\n")[1];
+      return `${path.basename(file!.fileName)} ${code} ${line.slice(0, 18)}`;
+    });
+    expect(below.sort()).toEqual(
+      Object.keys(FILES)
+        .map((name) => `${name} 2578 export const holds`)
+        .sort()
+    );
   });
 });

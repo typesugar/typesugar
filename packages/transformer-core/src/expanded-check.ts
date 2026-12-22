@@ -468,6 +468,14 @@ export function checkExpandedProgram(
     return used;
   };
 
+  // The same for a text of B's that kept its directives: only a preprocessor
+  // changed it, so again the nth is the nth.
+  const isUsedByMacroIn = (bFile: ts.SourceFile, aFile: ts.SourceFile, start: number): boolean => {
+    const { inA } = directivesUsedByMacro(aFile);
+    const nth = commentDirectives(bFile).findIndex((dir) => dir.range.pos === start);
+    return inA.has(commentDirectives(aFile)[nth]?.range.pos ?? -1);
+  };
+
   // Macro errors per file (A positions), for policy 3.
   const macroErrors = new Map<string, Array<[number, number]>>();
   for (const d of params.macroDiagnostics ?? []) {
@@ -602,7 +610,10 @@ export function checkExpandedProgram(
 
     // Policy 4 (B's own TS2578 is replaced by the one computed as written,
     // once the printed text carries no directives).
-    if (d.code === UNUSED_EXPECT_ERROR && !hasDirectives(d.file)) {
+    if (
+      d.code === UNUSED_EXPECT_ERROR &&
+      (!hasDirectives(d.file) || isUsedByMacroIn(d.file, aFile, d.start))
+    ) {
       dropped.push({ diagnostic: d, reason: "directive" });
       continue;
     }

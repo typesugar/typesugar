@@ -122,6 +122,7 @@ describe("a package whose checks are proven or emitted", () => {
   it("says so in its .d.ts, and its consumer's checks go", () => {
     const { dts, app, outcomes, conditions } = publish(FULL);
     expect(tagsOf(dts, "clamp")).toEqual([
+      "@contractRequires lo <= hi",
       "@contractEnsures result >= lo",
       "@contractEnsures result <= hi",
       "@contractStatus proven refined-parameter",
