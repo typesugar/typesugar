@@ -1,15 +1,15 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
-  "$comment": "Labels are told from keys by where they are: a key sits directly in an object literal, type, class or parameter list, with no block in between.",
+  "$comment": "Labels are told from keys by where they are: a key sits directly in an object literal, type, class or parameter list, with no block or arrow function in between. The selector looks two object literals deep.",
   "scopeName": "source.ts.typesugar.labels",
-  "injectionSelector": "L:source.ts -comment -string.quoted -(string -meta.template.expression) -(meta.objectliteral -(meta.objectliteral meta.block)) -(meta.object.type -(meta.object.type meta.block)) -(meta.object-binding-pattern-variable -(meta.object-binding-pattern-variable meta.block)) -(meta.interface -(meta.interface meta.block)) -(meta.class -(meta.class meta.block)) -(meta.parameters -(meta.parameters meta.block)), L:source.tsx -comment -string.quoted -(string -meta.template.expression) -(meta.objectliteral -(meta.objectliteral meta.block)) -(meta.object.type -(meta.object.type meta.block)) -(meta.object-binding-pattern-variable -(meta.object-binding-pattern-variable meta.block)) -(meta.interface -(meta.interface meta.block)) -(meta.class -(meta.class meta.block)) -(meta.parameters -(meta.parameters meta.block))",
+  "injectionSelector": "L:source.ts -comment -string.quoted -(string -meta.template.expression) -(meta.objectliteral -(meta.objectliteral meta.block) -(meta.objectliteral meta.arrow)) -(meta.objectliteral meta.block meta.objectliteral -(meta.objectliteral meta.block meta.objectliteral meta.block) -(meta.objectliteral meta.block meta.objectliteral meta.arrow)) -(meta.objectliteral meta.arrow meta.objectliteral -(meta.objectliteral meta.arrow meta.objectliteral meta.block) -(meta.objectliteral meta.arrow meta.objectliteral meta.arrow)) -(meta.class -(meta.class meta.block) -(meta.class meta.arrow)) -(meta.object.type -(meta.object.type meta.block)) -(meta.object-binding-pattern-variable -(meta.object-binding-pattern-variable meta.block)) -(meta.interface -(meta.interface meta.block)) -(meta.parameters -(meta.parameters meta.block)) -(meta.jsx.children -(meta.jsx.children meta.embedded.expression)), L:source.tsx -comment -string.quoted -(string -meta.template.expression) -(meta.objectliteral -(meta.objectliteral meta.block) -(meta.objectliteral meta.arrow)) -(meta.objectliteral meta.block meta.objectliteral -(meta.objectliteral meta.block meta.objectliteral meta.block) -(meta.objectliteral meta.block meta.objectliteral meta.arrow)) -(meta.objectliteral meta.arrow meta.objectliteral -(meta.objectliteral meta.arrow meta.objectliteral meta.block) -(meta.objectliteral meta.arrow meta.objectliteral meta.arrow)) -(meta.class -(meta.class meta.block) -(meta.class meta.arrow)) -(meta.object.type -(meta.object.type meta.block)) -(meta.object-binding-pattern-variable -(meta.object-binding-pattern-variable meta.block)) -(meta.interface -(meta.interface meta.block)) -(meta.parameters -(meta.parameters meta.block)) -(meta.jsx.children -(meta.jsx.children meta.embedded.expression))",
   "patterns": [
     {
       "$comment": "Labeled block comprehensions: let:/seq: { ... }, par:/all: { ... }, yield: { ... }, pure: { ... }"
     },
     {
       "name": "meta.comprehension.let.typesugar",
-      "begin": "(?<=^|[;{}=]|=>|return)\\s*\\b(let|seq)\\s*(:)\\s*(\\{)",
+      "begin": "(?<=^|[;{}=]|=>|return|default)\\s*\\b(let|seq)\\s*(:)\\s*(\\{)",
       "beginCaptures": {
         "1": {
           "name": "keyword.control.comprehension.let.typesugar"
@@ -38,7 +38,7 @@
     },
     {
       "name": "meta.comprehension.par.typesugar",
-      "begin": "(?<=^|[;{}=]|=>|return)\\s*\\b(par|all)\\s*(:)\\s*(\\{)",
+      "begin": "(?<=^|[;{}=]|=>|return|default)\\s*\\b(par|all)\\s*(:)\\s*(\\{)",
       "beginCaptures": {
         "1": {
           "name": "keyword.control.comprehension.par.typesugar"
@@ -67,7 +67,7 @@
     },
     {
       "name": "meta.comprehension.yield.typesugar",
-      "begin": "(?<=^|[;{}=]|=>|return)\\s*\\b(yield|pure)\\s*(:)\\s*(\\{)",
+      "begin": "(?<=^|[;{}=]|=>|return|default)\\s*\\b(yield|pure)\\s*(:)\\s*(\\{)",
       "beginCaptures": {
         "1": {
           "name": "keyword.control.comprehension.yield.typesugar"
@@ -92,8 +92,8 @@
       ]
     },
     {
-      "$comment": "yield: (expr) and match: switch (value)",
-      "match": "(?<=^|[;{}=]|=>|return)\\s*\\b(?:(yield|pure)\\s*(:)(?=\\s*\\()|(match)\\s*(:)(?=\\s*switch\\b))",
+      "$comment": "yield: expression and match: switch (value)",
+      "match": "(?<=^|[;{}=]|=>|return|default)\\s*\\b(?:(yield|pure)\\s*(:)(?!\\s*\\{)|(match)\\s*(:)(?=\\s*switch\\b))",
       "captures": {
         "1": {
           "name": "keyword.control.comprehension.yield.typesugar"

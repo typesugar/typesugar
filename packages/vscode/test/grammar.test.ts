@@ -87,6 +87,22 @@ describe("typesugar syntax", () => {
     ]);
     expect(scopesOf("const f = () => par: { x << a }")[0][0]).toBe("par");
     expect(scopesOf("function f() {\n  return all: { x << a }\n}")[0][0]).toBe("all");
+    expect(scopesOf("export default let: {\n  x << a;\n}")[0][0]).toBe("let");
+  });
+
+  it("colours a label that is an arrow function's body in an object literal or a class", () => {
+    const body = "(id) =>\n    let: {\n      x << a;\n    }";
+    for (const code of [`const o = {\n  run: ${body},\n};`, `class A {\n  run = ${body}\n}`]) {
+      expect(
+        scopesOf(code).map(([text]) => text),
+        code
+      ).toEqual(["let", "x", "<<"]);
+    }
+  });
+
+  it("colours labels in a JSX event handler", () => {
+    const code = "const b = <b onClick={() => {\n  let: { x << a }\n}}>\n  hi\n</b>;";
+    expect(scopesOf(code, "tsx")[0]).toEqual(["let", LET]);
   });
 
   it("colours labels in a function inside an object literal or a class", () => {
@@ -103,9 +119,12 @@ describe("typesugar syntax", () => {
     }
   });
 
-  it("colours yield: on the closing brace's line and before parentheses", () => {
+  it("colours yield: on the closing brace's line and before any expression", () => {
     expect(scopesOf("let: { x << a } yield: { x }").at(-1)).toEqual(["yield", YIELD]);
-    expect(scopesOf("let: {\n  x << a;\n}\nyield: ({ x });").at(-1)).toEqual(["yield", YIELD]);
+    for (const result of ["({ x })", "`${x}`", "[x, 1]", "x + 1"]) {
+      const last = scopesOf(`let: {\n  x << a;\n}\nyield: ${result};`).at(-1);
+      expect(last, result).toEqual(["yield", YIELD]);
+    }
   });
 
   it("colours match: before a switch", () => {
@@ -162,6 +181,11 @@ describe("ordinary TypeScript stays as it was", () => {
       "object keys in a function",
       "function f() {\n  return {\n    let: { a: 1 },\n    pure: (a) => [a],\n  };\n}",
     ],
+    [
+      "object keys in a method of an object",
+      "const o = {\n  f() {\n    return {\n      all: { a: 1 },\n      pure: (a) => a,\n    };\n  },\n};",
+    ],
+    ["object keys in an arrow function's body", "const o = {\n  f: () => ({ all: { a: 1 } }),\n};"],
     ["interface members", "interface M {\n  pure: (a: number) => number;\n  all: { a: 1 };\n}"],
     ["type members", "type M = {\n  pure: (a: number) => number;\n};"],
     ["class fields", "class M {\n  pure: (a: number) => number;\n}"],
@@ -171,5 +195,10 @@ describe("ordinary TypeScript stays as it was", () => {
     ["shifts by a number", "const mask = (flag << 4) | (1 << 2);"],
   ])("%s", (_what, code) => {
     expect(scopesOf(code)).toEqual([]);
+  });
+
+  it("JSX text", () => {
+    const code = "const p = (\n  <p>\n    all: {value}\n    yield: (x)\n  </p>\n);";
+    expect(scopesOf(code, "tsx")).toEqual([]);
   });
 });
