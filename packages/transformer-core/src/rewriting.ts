@@ -1931,8 +1931,13 @@ export function tryRewriteOpaqueMethodCall(
     const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
     const call = buildStandaloneExtensionCall(ctx.factory, ext, visitedReceiver, visitedArgs);
     const keep = (value: ts.Expression) => {
+      // A macro may have changed the arguments since, or replaced the call.
       const now = skipErasures(value);
-      const [self, ...args] = ts.isCallExpression(now) ? now.arguments : [];
+      const isSame =
+        ts.isCallExpression(now) &&
+        ts.isIdentifier(now.expression) &&
+        now.expression.text === resolvedFnName;
+      const [self, ...args] = isSame ? now.arguments : [];
       return self ? written(self, args) : written(visitedReceiver, visitedArgs);
     };
     const options = { isRead: true, valueImport: companionModule && resolvedFnName };

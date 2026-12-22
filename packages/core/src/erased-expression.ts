@@ -240,6 +240,22 @@ function withImports(file: ts.SourceFile, imports: readonly KeptImport[]): ts.So
   return f.updateSourceFile(file, [...statements.slice(0, at), ...added, ...statements.slice(at)]);
 }
 
+/** The child of `n` that names a member or an export and so refers to nothing in scope: `o.map`, `{ map: m }`. */
+function keyIn(n: ts.Node): ts.Node | undefined {
+  if (ts.isBindingElement(n)) return n.propertyName;
+  if (ts.isQualifiedName(n)) return n.right;
+  // `export { a as b }` refers to `a`, and nothing with a `from`.
+  if (ts.isExportSpecifier(n)) return n.propertyName && n.name;
+  const isMember =
+    ts.isPropertyAccessExpression(n) ||
+    ts.isPropertyAssignment(n) ||
+    ts.isJsxAttribute(n) ||
+    ts.isEnumMember(n) ||
+    ts.isClassElement(n) ||
+    ts.isTypeElement(n);
+  return isMember ? n.name : undefined;
+}
+
 /**
  * `file` without the imports of `names` that the expansion added and nothing
  * in it refers to: `noUnusedLocals` would report a name the source doesn't
@@ -247,25 +263,21 @@ function withImports(file: ts.SourceFile, imports: readonly KeptImport[]): ts.So
  */
 function withoutUnusedImports(file: ts.SourceFile, names: ReadonlySet<string>): ts.SourceFile {
   const unused = new Set(names);
-  const stack: ts.Node[] = file.statements.filter((s) => !ts.isImportDeclaration(s));
+  const stack: ts.Node[] = file.statements.filter(
+    (s) => !ts.isImportDeclaration(s) && !(ts.isExportDeclaration(s) && s.moduleSpecifier)
+  );
   while (stack.length > 0 && unused.size > 0) {
     const n = stack.pop()!;
     if (ts.isIdentifier(n)) unused.delete(n.text);
-    // A member's name (`o.map`, `{ map: 1 }`) refers to no import.
-    const isMember =
-      ts.isPropertyAccessExpression(n) ||
-      ts.isPropertyAssignment(n) ||
-      ts.isClassElement(n) ||
-      ts.isTypeElement(n);
-    const name = isMember ? n.name : undefined;
+    const key = keyIn(n);
     ts.forEachChild(n, (c) => {
-      if (c !== name || !ts.isIdentifier(c)) stack.push(c);
+      if (c !== key || !ts.isIdentifier(c)) stack.push(c);
     });
   }
   if (unused.size === 0) return file;
   const f = ts.factory;
   const isUnused = (e: ts.ImportSpecifier): boolean =>
-    unused.has(e.name.text) && isSyntheticNode(ts.getOriginalNode(e));
+    unused.has(e.name.text) && ts.getParseTreeNode(e) === undefined;
   const statements = file.statements.flatMap((s) => {
     const clause = ts.isImportDeclaration(s) ? s.importClause : undefined;
     const bindings = clause?.namedBindings;

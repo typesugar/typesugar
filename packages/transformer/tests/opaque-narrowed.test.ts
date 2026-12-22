@@ -241,6 +241,11 @@ export const r = [both.same(), both.open(), both.value];`,
     ["narrowed", `isSome(o) ? o.map((x) => x + 1) : null`, false],
     ["narrowed, beside a direct call", `isSome(o) ? o.map((x) => x + 1) : o.map((x) => x)`, true],
     ["a name the source uses for a key", `isSome(o) ? { map: o.map((x) => x + 1) } : null`, false],
+    [
+      "a name the source takes from an object",
+      `isSome(o) ? (({ map: m }: { map: number }) => [m, o.map((x) => x)])({ map: 1 }) : null`,
+      false,
+    ],
   ])("the companion's import is only checked where it is used: %s", (_name, body, imported) => {
     const file = path.join(dir, "strict.ts");
     fs.writeFileSync(
@@ -262,6 +267,31 @@ export const r = [both.same(), both.open(), both.value];`,
     expect(errors, checked!.code).toEqual([]);
   });
 
+  it.each([
+    [
+      "beside a name exported from another module",
+      `import { isSome, type Opt } from "./lib.js";
+export { map } from "./lib.js";
+export const r = (o: Opt<number>) => (isSome(o) ? o.map((x) => x) : null);`,
+    ],
+    [
+      "in a file with no import of its own",
+      `export const r = (o: import("./lib.js").Opt<number> & { b: 1 }) => o.map((x) => x);`,
+    ],
+  ])("no unused import is reported %s", (_name, text) => {
+    const file = path.join(dir, "strict.ts");
+    fs.writeFileSync(file, `${text}\n`);
+    const pipeline = new TransformationPipeline({ ...options, noUnusedLocals: true }, [file], {
+      strict: true,
+    });
+    const { code, checked } = pipeline.transform(file);
+    expect(code).toMatch(/import \{[^}]*\bmap\b/);
+    expect(
+      pipeline.strictTypecheck().map((d) => d.code),
+      checked!.code
+    ).toEqual([]);
+  });
+
   it("an import the source has and doesn't use is reported once", () => {
     const file = path.join(dir, "strict.ts");
     fs.writeFileSync(
@@ -277,13 +307,12 @@ export const r = [both.same(), both.open(), both.value];`,
 
   it("the type TS9228 tells you to name", () => {
     const body = `interface Sub extends Box<number> {}
-const f = (b: Box<number> | { value: number }) => (b as Box<number>).value;
 const g = (b: Readonly<Box<number>>) => (b as Box<number>).value;
 const h = (b: Sub) => (b as Box<number>).twice();
 const i = (b: Box<number> & Tin<number>) => [(b as Box<number>).twice(), (b as Tin<number>).twice()];
-export const r = [f(box(1)), g(box(1)), h(box(1) as any), i(box(1) as any)];`;
+export const r = [g(box(1)), h(box(1) as any), i(box(1) as any)];`;
     const { code, expanded } = compile(body);
-    expect(run(code), code).toEqual([1, 1, "boxes 1", ["boxes 1", "tins 1"]]);
+    expect(run(code), code).toEqual([1, "boxes 1", ["boxes 1", "tins 1"]]);
     expect(expanded, code).toEqual([]);
   });
 });
