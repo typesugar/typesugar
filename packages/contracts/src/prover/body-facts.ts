@@ -436,9 +436,12 @@ export class BodyFacts {
       if (expr.kind !== "id") return [];
       return facts(expr.name).map((fact, i) => {
         const { predicate } = shown[i];
-        const trust: TrustedFact = { source: "refined-element", variable, type, predicate };
+        const trusts: TrustedFact[] = [
+          { source: "refined-element", variable, type, predicate },
+          { source: "object-state", predicate },
+        ];
         return {
-          fact: { ...fact, source: "refined-element", trusts: [trust] },
+          fact: { ...fact, source: "refined-element", trusts },
           variables,
           untilEffect,
         };

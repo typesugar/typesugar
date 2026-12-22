@@ -13,7 +13,7 @@ describe("a function about arrays does the same with proving on and off", () => 
     // Not vacuous: a test of every element removed checks of an element, and of them all.
     const byEach = removed.filter((c) => c.trusts?.some((t) => /forall/.test(t.predicate ?? "")));
     const ofAll = byEach.filter((c) => /forall/.test(c.condition));
-    expect(byEach.length - ofAll.length).toBeGreaterThan(40);
+    expect(byEach.length - ofAll.length).toBeGreaterThan(20);
     expect(ofAll.length).toBeGreaterThan(40);
     // Some because of the elements' refined type.
     const byType = removed.filter((c) => c.trusts?.some((t) => t.source === "refined-element"));

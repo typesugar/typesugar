@@ -537,10 +537,10 @@ has effects, and the prover would then rely on it. One function gives the meanin
 the transformer. It also works under any name with nothing to expand, and for `result`, which has no type
 in the source. It costs about 1.5 ns per element where `findIndex` or a loop in place costs about 0.95 (1,000 numbers, Node).
 
-_What they accept._ A `range`, or anything with a length and indexes: an array, a tuple, a typed array or a string. A `Map` or an object that reaches one through the untyped
-`result` throws a `TypeError`: read as an array of no elements, it would pass every `forall`. A `range` has only integers
-(`range(0.5, 3)` is 1 and 2), is empty unless `lo < hi`, and throws a `RangeError` for a bound past the safe integers, where
-the loop would never end.
+_What they accept._ A `range`, or anything with a length and indexes: an array, a tuple, a typed array or a string.
+A `Map` that reaches one through the untyped `result` throws a `TypeError`: read as an array of no elements, it would pass every
+`forall`. A `range` has only integers (`range(0.5, 3)` is 1 and 2), is empty unless `lo < hi`, and throws a `RangeError` for a
+bound past the safe integers, where the loop would never end.
 
 _Which quantifiers give facts._
 
@@ -549,7 +549,8 @@ _Which quantifiers give facts._
 - The array is declared an array or a tuple. One of a class that extends `Array` gives nothing, and neither does an
   intersection such as `NonEmptyArray`. An array of `any` given to a predicate that says `(x: number)` gives nothing.
 - A `forall` over a `range` proves only the same condition again, and so does an `exists`. The opposite of a `forall` gives nothing.
-- A `forall` whose predicate has a part the prover can't read (`isPrime(x)`) still gives the other parts.
+- A `forall` whose predicate has a part the prover can't read (`x.toFixed(2) !== "1.00"`) still gives the other parts.
+  One that calls a function of the user's gives nothing, `@pure` or not: such a call is an effect (Wave 3).
 
 _When a `forall` ends._ With the next effect, or when a variable that its predicate names is assigned. A predicate
 is part of the condition, so one with an effect ends the facts, as any condition does.
