@@ -161,18 +161,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * than an error, so exactly one project must match.
  */
 function projectOf(site: SchemaSite, configPath: string, projects: readonly Project[]): Project {
+  const names = (some: readonly Project[]) => some.map((project) => project.name).join(", ");
+  const config = site.displayPath(configPath);
+  const { member } = site;
+  if (member) {
+    const named = projects.find((project) => project.name === member.name);
+    if (named) return named;
+    throw new SchemaError(
+      `${config} has no project "${member.name}". Its projects: ${names(projects)}.`,
+      member.node
+    );
+  }
   if (projects.length === 1) return projects[0];
 
   const relative = path.relative(path.dirname(configPath), site.fileName).split(path.sep).join("/");
   const matches = projects.filter((project) => ownsFile(project, relative));
   if (matches.length === 1) return matches[0];
 
-  const names = (some: readonly Project[]) => some.map((project) => project.name).join(", ");
-  const config = site.displayPath(configPath);
   throw new SchemaError(
     matches.length === 0
       ? `${relative} belongs to no project in ${config}. ` +
-          `Add it to the "documents" globs of one of: ${names(projects)}.`
+          `Add it to the "documents" globs of one of: ${names(projects)}. ` +
+          `Or name the project in the tag: gql.${projects[0].name}.`
       : `${relative} belongs to more than one project in ${config}: ${names(matches)}. ` +
           `Make their "documents" globs exclusive.`
   );

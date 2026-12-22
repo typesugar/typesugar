@@ -86,7 +86,7 @@ export function warnUnmappedScalars(
   }
 
   if (used.size === 0) return;
-  const mapped = mappedScalars(site.ctx, site.node.tag, project);
+  const mapped = mappedScalars(site.ctx, site.tagName, project);
   if (!mapped || [...used].every((name) => mapped.has(name))) return;
 
   warnedAt.set(key, { fileName, sourceFile: ctx.sourceFile, position: node.pos });

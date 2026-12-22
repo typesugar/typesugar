@@ -14,7 +14,7 @@ import {
 } from "graphql";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import { isSyntheticNode, tagParts } from "@typesugar/core";
 import {
   SchemaError,
   TemplateText,
@@ -198,8 +198,10 @@ function gqlTemplateOf(
     value = value.expression;
   }
   if (!ts.isTaggedTemplateExpression(value)) return undefined;
-  const tag = resolvedSymbol(checker, site.node.tag);
-  return tag !== undefined && resolvedSymbol(checker, value.tag) === tag ? value : undefined;
+  const tag = resolvedSymbol(checker, site.tagName);
+  const declaredWith = tagParts(value.tag);
+  if (!tag || !declaredWith) return undefined;
+  return resolvedSymbol(checker, declaredWith.base) === tag ? value : undefined;
 }
 
 function resolvedSymbol(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | undefined {

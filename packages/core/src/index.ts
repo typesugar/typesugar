@@ -189,6 +189,7 @@ export {
 export { getOrCreateWeak } from "./weak-cache.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)
+export { tagParts, type TagParts } from "./member-tag.js";
 export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
 export { hashFileOnDisk } from "./file-hash.js";
 export { isWithinDirectory, projectRoots } from "./project-roots.js";

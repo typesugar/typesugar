@@ -37,6 +37,8 @@ export function myTag(strings: TemplateStringsArray, ...values: unknown[]): stri
 Tag names are global: typesugar's own packages register `sql`, `regex`, `html`, `fmt`,
 `raw` and others, so pick a name that doesn't clash.
 
+To handle a member of the tag as well, such as `` myTag.member`...` `` or `` myTag["member"]`...` ``, set `memberTags: true` and read the member with `tagParts(node.tag)` from `@typesugar/core`. Without it, those are left as written.
+
 ## Template Structure
 
 A tagged template has two cases:

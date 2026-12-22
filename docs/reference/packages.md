@@ -784,7 +784,8 @@ GraphQL queries checked and typed at compile time from a schema file. Experiment
 
 ```typescript
 gql`...`; // tagged template
-(Scalars, TypedDocumentNode); // types
+gql.billing`...`; // against the schema of the project "billing"
+(Scalars, TypedDocumentNode, GqlTag); // types
 ```
 
 [Guide](/guides/graphql)
