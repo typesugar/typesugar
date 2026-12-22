@@ -146,17 +146,17 @@ type LiteralKeyOfTag<Tag> = string extends KeyOfTag<Tag> ? never : KeyOfTag<Tag>
 type ListedIn<V> = DiscriminantName & keyof V;
 type ListedLiteralKey<V> = { [N in ListedIn<V>]-?: LiteralKeyOfTag<V[N]> }[ListedIn<V>];
 type ListedKey<V> = { [N in ListedIn<V>]-?: KeyOfTag<V[N]> }[ListedIn<V>];
-type BooleanKey<V> = { [N in keyof V]-?: V[N] extends boolean ? `${V[N]}` : never }[keyof V];
 
 /**
  * The handler keys for the object type `V` in a call that names no property:
  * the literal values of the ones `match` looks for. Any key when those are
- * plain strings. `true` and `false` for a value it matches on a boolean
- * property of another name.
+ * plain strings. With none, `true` and `false`, for a boolean property of any
+ * name. Not only where there is one: in a generic function TypeScript can't
+ * say whether a property of type `T` is, and would accept no key at all.
  */
 type InferredKey<V> = [ListedLiteralKey<V>] extends [never]
-  ? ListedKey<V> | BooleanKey<V>
-  : ListedLiteralKey<V> | BooleanKey<V>;
+  ? ListedKey<V> | "true" | "false"
+  : ListedLiteralKey<V>;
 
 /**
  * The handler key for a value of type `V` tagged by `D`, spelled as
@@ -255,7 +255,7 @@ export function match(value: any, handlers?: Record<string, any>, discriminant?:
   // Object value: discriminated union matching
   if (typeof value === "object" && value !== null) {
     const key = discriminant ?? inferDiscriminant(value, handlers);
-    if (!key) {
+    if (key === undefined) {
       if (hasOwn(handlers, "_")) return handlers._(value);
       throw new Error("Non-exhaustive match: cannot infer discriminant property");
     }

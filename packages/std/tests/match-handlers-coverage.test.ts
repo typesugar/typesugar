@@ -44,6 +44,9 @@ export const l = (o: { kind: "undefined" | undefined }) => match(o, { undefined:
 export const m = (o: { kind: "a" } | { type: "b" }) => match(o, { a: () => 1 });
 export const n = (o: { kind: "a" | "c"; type: "x" | "y" }) => match(o, { a: () => 1, x: () => 2 });
 export const o = (o: { kind?: "a" } | { type: "x" }) => match(o, { a: () => 1, x: () => 2 });
+export const p = (o: { kind: "a" } | { kind: { x: 1 } }) => match(o, { a: () => 1 });
+export const q = (o: { done?: boolean }) => match(o, { true: () => 1, false: () => 2 });
+export const s = (o: null | undefined) => match(o, { null: () => 1 });
 `);
     expect(missingOf(r.errors)).toEqual([
       `variants: "rect", null (discriminant: "kind")`,
@@ -60,6 +63,9 @@ export const o = (o: { kind?: "a" } | { type: "x" }) => match(o, { a: () => 1, x
       `variants: { type: "b" } (discriminant: "kind")`,
       `variants: "c" (discriminant: "kind")`,
       `variants: undefined (discriminant: "kind")`,
+      `variants: { kind: { x: 1; }; } (discriminant: "kind")`,
+      `variants: { done?: boolean | undefined; }`,
+      `cases: undefined`,
     ]);
   });
 
@@ -73,10 +79,19 @@ export const c = (s: "a" | { kind: "b" }) => match(s, { a: () => 1 });
 export const d = (m: Msg, by: "kind" | "type") => match(m, { a: () => 1 }, by);
 export const e = (n: { name: string; nodeType: string }) => match(n, { p: () => 1 });
 export const f = <T extends "a" | "b">(s: T) => (s === "a" ? 1 : match(s, { b: () => 2 }));
+export const g = <T extends "a" | "b" | undefined>(s: T) =>
+  s == null ? 0 : match(s, { a: () => 1, b: () => 2 });
+export const h = <T extends Shape | undefined>(s: T) =>
+  s && s.kind === "rect" ? match(s, { rect: () => 2 }) : 0;
+export const i = (o: Record<string, "a" | "b">) => match(o, { a: () => 1, b: () => 2 }, "op");
+export const j = (o: { [k: \`is\${string}\`]: boolean }) => match(o, { true: () => 1, false: () => 2 });
+export const k = (o: {}) => match(o, { a: () => 1, b: () => 2 });
 `);
     expect(r.errors).toEqual([]);
     expect(r.warnings).toEqual([]);
-    expect((r.exports.f as Fn)("b")).toBe(2);
+    const f = r.exports as Record<string, Fn>;
+    expect([f.f("b"), f.g("b"), f.h({ kind: "rect" })]).toEqual([2, 2, 2]);
+    expect([f.i({ op: "b" }), f.j({ isX: false }), f.k("b")]).toEqual([2, 2, 2]);
   });
 
   it("dispatches on the property the handlers name, as the runtime match does", () => {
@@ -130,9 +145,12 @@ type Op = { op: "add" } | { op: "sub" };
 export const none = (o: Op) => match(o, { add: () => 1, sub: () => 2 });
 export const rest = (o: Op) => match(o, { add: () => 1, _: () => 0 });
 export const named = (o: Op) => match(o, { add: () => 1, sub: () => 2 }, "op");
+type NamedOp = { op: "add"; name: string } | { op: "sub"; name: string };
+export const other = (o: NamedOp) => match(o, { add: () => 1, sub: () => 2 });
 `);
     expect(r.errors).toEqual([
       expect.stringMatching(/looks for one of kind, _tag, .*it would throw.*handlers, "op"\)/s),
+      expect.stringMatching(/matches on 'name'.*name values of 'op'.*handlers, "op"\)/s),
     ]);
     expect(r.warnings).toEqual([
       expect.stringMatching(
@@ -153,7 +171,9 @@ export const nul = (o: { kind: "a" | null }) => match(o, { a: () => 1, null: () 
 `);
     expect(missingOf(r.errors)).toEqual([`variants: undefined (discriminant: "kind")`]);
     expect(r.warnings).toEqual([
-      expect.stringMatching(/doesn't use the handlers for a missing or null 'kind'.*"kind"\)/s),
+      expect.stringMatching(
+        /'undefined' can never match.*missing or null tag needs its name.*"kind"\)/s
+      ),
     ]);
     const f = r.exports as Record<string, Fn>;
     expect([f.rest({}), f.named({}), f.nul({ kind: null })]).toEqual([0, 2, 2]);
@@ -166,7 +186,9 @@ export const nul = (o: { kind: "a" | null }) => match(o, { a: () => 1, null: () 
  * the discriminant per value, so the values of one type can be matched on
  * different properties.
  */
-const SAME_AS_RUNTIME: Array<[type: string, handlers: string[], values: unknown[], by?: string]> = [
+const SAME_AS_RUNTIME: Array<
+  [type: string, handlers: string[], values: unknown[], by?: string | number]
+> = [
   // A property whose type lists no values comes first: some values match on it, some go on.
   [
     `{ name: string; nodeType: "p" | "q" }`,
@@ -237,21 +259,38 @@ const SAME_AS_RUNTIME: Array<[type: string, handlers: string[], values: unknown[
   [`1n | -2n`, ["1", "-2"], [1n, -2n]],
   [`("a" | "b") & { readonly _tag: "Id" }`, ["a", "_"], ["a", "b"]],
   [`number`, ["NaN", "0", "_"], [NaN, 0, -0, 1]],
-  // The runtime matches a function by its text.
+  // The runtime matches a function by its text, a class too.
   [`{ (): void; kind: "a" }`, ["a", "_"], [Object.assign(() => {}, { kind: "a" })]],
+  [
+    `{ new (): object; kind: "a" }`,
+    ["a", "_"],
+    [
+      class {
+        static kind = "a";
+      },
+    ],
+  ],
+  [`Function`, ["foo", "_"], [function foo() {}]],
+  // Any property name.
+  [`["a" | "b", number]`, ["a", "b"], [["b", 1]], 0],
+  [`{ "": "a" | "b" }`, ["a", "b"], [{ "": "b" }], ""],
 ];
 
 describe("match(value, handlers): the macro picks the runtime's handler", () => {
   it("for tags that are optional, wide, in different properties or no strings", () => {
     const calls = SAME_AS_RUNTIME.map(([type, handlers, , by], i) => {
       const object = handlers.map((h) => `${JSON.stringify(h)}: () => ${JSON.stringify(h)}`);
-      const args = ["v", `{ ${object.join(", ")} }`, ...(by ? [JSON.stringify(by)] : [])];
+      const args = [
+        "v",
+        `{ ${object.join(", ")} }`,
+        ...(by === undefined ? [] : [JSON.stringify(by)]),
+      ];
       return `export const f${i} = (v: ${type}) => match(${args.join(", ")});`;
     });
     const r = transformAndRun(`import { match } from "@typesugar/std";\n${calls.join("\n")}`);
     expect(r.errors).toEqual([]);
     expect(r.warnings).toEqual([]);
-    const runtime = match as (value: unknown, handlers: object, by?: string) => unknown;
+    const runtime = match as (value: unknown, handlers: object, by?: string | number) => unknown;
     SAME_AS_RUNTIME.forEach(([type, handlers, values, by], i) => {
       const table = Object.fromEntries(handlers.map((h) => [h, () => h]));
       const label = `${type} { ${handlers.join(", ")} }`;
@@ -275,6 +314,39 @@ export const g = (s: "a" | "b") => match(s, { a: table.on as () => boolean, b: (
     expect(r.errors).toEqual([]);
     expect([(r.exports.f as Fn)("b"), r.exports.made]).toEqual(["b", ["a", "b"]]);
     expect((r.exports.g as Fn)("a")).toBe(false);
+  });
+
+  // The runtime passes the value to every handler, whatever its type says.
+  it("passes the value to a handler that reads it without declaring it", () => {
+    const r = transformAndRun(`${PRELUDE}
+const hidden: () => string = (s?: Shape) => String(s?.kind);
+export const named = (s: Shape) => match(s, { circle: hidden, rect: hidden });
+export const inline = (s: Shape) =>
+  match(s, { circle: function () { return arguments.length; }, rect() { return arguments.length; } });
+`);
+    expect(r.errors).toEqual([]);
+    const f = r.exports as Record<string, Fn>;
+    expect([f.named({ kind: "rect" }), f.inline({ kind: "circle" })]).toEqual(["rect", 1]);
+  });
+
+  // Without strictNullChecks, `"a" | null` is `"a"` to the checker.
+  it("runs a handler for null or undefined without strictNullChecks", () => {
+    const r = transformAndRun(
+      `${PRELUDE}
+export const value = (s: "a" | null) => match(s, { a: () => 1, null: () => 2 });
+export const tag = (o: { kind: "a" | null }) => match(o, { a: () => 1, null: () => 2 }, "kind");
+export const object = (s: Shape | undefined) =>
+  match(s, { circle: () => 1, rect: () => 2, undefined: () => 3 });
+export const rest = (s: Shape | null) => match(s, { circle: () => 1, _: () => 0 });
+`,
+      { compilerOptions: { strictNullChecks: false } }
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+    const f = r.exports as Record<string, Fn>;
+    expect([f.value(null), f.tag({ kind: null }), f.object(undefined), f.rest(null)]).toEqual([
+      2, 2, 3, 0,
+    ]);
   });
 
   // The third argument is dropped from the output, so it has to be a plain value.

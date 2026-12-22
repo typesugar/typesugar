@@ -40,17 +40,18 @@ The check covers every literal in the type of the value or of its discriminant, 
 `null` or `undefined` (handlers named `null` and `undefined`). There is no check, and a value with no
 handler throws at run time, for:
 
-- a type with no list of values: a `string`, a `number` or `any`
+- a type with no list of values: a `string`, a `number`, `any` or `{}`
 - a mix of objects and primitives, or an object type with an index signature
 - a value whose type is a type parameter, in the places where TypeScript keeps it as one
 - a discriminant that isn't known at compile time (a third argument that is a union or a `string`)
+- `null` and `undefined` in a project without `strictNullChecks`, where types don't mention them
 
 Add a `_` handler there.
 
 The conditional chain reads the discriminant once (`const _k = _m.kind`), calls a handler
 with no parameters without an argument, and type-checks under `strict: true`
-(expanded-output type checking). It needs handlers that are functions written in place or the names of
-functions; a call that builds a handler (`{ a: make("a") }`) also stays as written.
+(expanded-output type checking). It needs handlers that are functions written in place, or names of
+functions whose types take a parameter; a call that builds a handler (`{ a: make("a") }`) also stays as written.
 
 ## Usage
 
@@ -99,7 +100,8 @@ Pass the property's name as the third argument when:
 - there is a `_` handler, and an earlier property in the list isn't the discriminant (a warning says so)
 
 With only the handlers `true` and `false`, and none of the listed properties matching, `match` takes the
-value's first boolean property.
+value's first boolean property. Plain `tsc` needs its name when the type has one of the listed
+properties as well.
 
 ### Default Case
 

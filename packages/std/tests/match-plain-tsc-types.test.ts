@@ -218,6 +218,18 @@ const i: string = match(1 as number, { NaN: () => "none", 0: () => "zero", _: (v
     expect(messages(diags)).toEqual([]);
   });
 
+  // A property of type T must not leave the keys open.
+  it("accepts a value with a type parameter in it", () => {
+    const { diags } = plainTsc(`
+type Result<T, E> = { kind: "Ok"; value: T } | { kind: "Err"; error: E };
+const a = <T, E>(r: Result<T, E>): T | E => match(r, { Ok: (x) => x.value, Err: (x) => x.error });
+const b = <T, E>(r: Result<T, E>, d: T): T => match(r, { Ok: (x) => x.value, _: () => d });
+const c = <T,>(r: { done: boolean; value: T }): T | null =>
+  match(r, { true: () => null, false: (x) => x.value });
+`);
+    expect(messages(diags)).toEqual([]);
+  });
+
   // The runtime can't find these tags without the third argument.
   it("rejects handlers for a property that `match` doesn't look for, or for a missing tag", () => {
     const { diags } = plainTsc(`
