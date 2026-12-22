@@ -66,6 +66,7 @@ describe("memoize keys (#23)", () => {
     ["symbol-keyed properties", { [Symbol.iterator]: 1 }, { [Symbol.iterator]: 2 }],
     ["a class instance and a plain object", Object.assign(new Box(1), shared), shared],
     ["typed arrays of different types", new Uint8Array([1]), new Int8Array([1])],
+    ["an array given a class's prototype", Object.setPrototypeOf([1], Box.prototype), [1]],
     ["URLs", new URL("https://a.b/"), new URL("https://a.b/c")],
     ["an array and an object", ["x"], { 0: "x" }],
     ["a hole and undefined", sparse, [undefined]],

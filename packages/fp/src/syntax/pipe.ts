@@ -518,7 +518,9 @@ function objectTag(value: object): string {
   if (proto === null) return "null-prototype";
   if (isObjectPrototype(proto)) return "";
   const parent = Object.getPrototypeOf(proto) as object | null;
-  if (Array.isArray(value) && isObjectPrototype(parent)) return `array(${value.length})`;
+  // `Array.prototype` is itself an array.
+  if (Array.isArray(value) && Array.isArray(proto) && isObjectPrototype(parent))
+    return `array(${value.length})`;
   if (proto === Date.prototype) return `date(${(value as Date).getTime()})`;
   // Not every engine has URL and Buffer.
   if (proto === globalThis.URL?.prototype) return `url(${leafKey((value as URL).href)})`;
