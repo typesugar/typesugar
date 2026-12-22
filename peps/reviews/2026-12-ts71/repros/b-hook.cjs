@@ -3,6 +3,7 @@
 // Run `npm i` in this folder first (typescript 7.1.2). Build the repository first.
 // The macro engine keeps running on the repository's TypeScript 5.9/6. Only the ts.createProgram call inside checkExpandedProgram is replaced:
 // the expanded text goes to tsc 7.1 as a file-system layer over the disk, and its diagnostics come back as TypeScript 6 diagnostic objects.
+// B_CHECK=6 with B_ENGINE=ts7: 7.1 reads tsconfig.json and supplies the library files, TypeScript 6 checks (PEP-071 Wave 1).
 // B_ENGINE=ts6 leaves everything as it is and only writes the CPU log, so both runs load the same files.
 const path = require("node:path"), fs = require("node:fs"), { execFileSync } = require("node:child_process"), { createRequire } = require("node:module");
 const cli = fs.realpathSync(process.argv[1]);
@@ -31,6 +32,7 @@ const noDirectives = (t, name) => {
   return t.replace(/@ts-(ignore|expect-error|nocheck)/g, (m, _k, at) => text.some(([s, e]) => at >= s && at < e) ? m : "@ts_" + m.slice(4));
 };
 const createProgram = (roots, options, host, reuse) => {
+  if (process.env.B_CHECK === "6") return ts.createProgram(roots, options, host, reuse);
   if (log.engine === "ts7" && new Error().stack.includes("emitExpandedDeclarations")) return declarations7(roots, host);
   if (!["ts7", "lsp"].includes(log.engine) || !reuse || !new Error().stack.includes("checkExpandedProgram")) {
     const p = ts.createProgram(roots, options, host, reuse); // B_KEEP=1: rule 6 (a file with a syntax error reports nothing else) off, to see what an editor could show while typing
@@ -52,12 +54,17 @@ const createProgram = (roots, options, host, reuse) => {
   }
   const semantic = ms(() => program.getSemanticDiagnostics(), "checkMs"), syntactic = ms(() => program.getSyntacticDiagnostics(), "syntaxMs");
   Object.assign(log, { engineLib: path.dirname(reuse.getSourceFiles().find((f) => /lib\.es5\.d\.ts$/.test(f.fileName))?.fileName ?? "?").split("/").slice(-3).join("/"), files: names.length, layer: texts.size, raw: semantic.length + syntactic.length });
-  const chain = (d) => d.messageChain?.length ? { messageText: d.text, category: d.category, code: d.code, next: d.messageChain.map((c) => { const m = chain(c); return typeof m === "string" ? { messageText: m, category: c.category, code: c.code } : m; }) } : d.text;
-  const conv = (d) => ({ file: d.fileName ? file(d.fileName) : undefined, start: d.fileName ? d.pos : undefined, length: d.fileName ? d.end - d.pos : undefined, code: d.code, category: d.category, messageText: chain(d), reportsUnnecessary: d.reportsUnnecessary, relatedInformation: d.relatedInformation?.map(conv) });
+  const conv = converter(file);
   const by = (ds) => Map.groupBy(ds.map(conv), (d) => d.file?.fileName);
   const [sem, syn] = ms(() => [by(semantic), by(syntactic)], "convertMs");
   if (process.env.B_JS) { const out = ms(() => program.emitToString(), "emitMs"); for (const [f, o] of out.outputFiles) { const to = path.join(process.env.B_JS, path.relative(path.dirname(cfg), f)); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, o.text); } log.emitted = out.outputFiles.size; }
   return { getOptionsDiagnostics: () => program.getProgramDiagnostics().map(conv), getGlobalDiagnostics: () => program.getGlobalDiagnostics().map(conv), getSourceFiles: () => names.map((n) => texts.has(n) || sem.has(n) || syn.has(n) ? file(n) : { fileName: n }), getSourceFile: (n) => names.includes(n) ? file(n) : undefined, getSemanticDiagnostics: (sf) => sem.get(sf.fileName) ?? [], getSyntacticDiagnostics: (sf) => syn.get(sf.fileName) ?? [] };
+};
+// 7.1's diagnostics as TypeScript 6 objects; `file` gives the SourceFile of a name.
+const converter = (file) => {
+  const chain = (d) => d.messageChain?.length ? { messageText: d.text, category: d.category, code: d.code, next: d.messageChain.map((c) => { const m = chain(c); return typeof m === "string" ? { messageText: m, category: c.category, code: c.code } : m; }) } : d.text;
+  const conv = (d) => ({ file: d.fileName ? file(d.fileName) : undefined, start: d.fileName ? d.pos : undefined, length: d.fileName ? d.end - d.pos : undefined, code: d.code, category: d.category, messageText: chain(d), reportsUnnecessary: d.reportsUnnecessary, relatedInformation: d.relatedInformation?.map(conv) });
+  return conv;
 };
 // `typesugar build` writes .d.ts from a text of its own: the expansion with @opaque types kept (`Option<A>`), where the check sees what they stand for (`A | null`).
 // So 7.1 needs a second snapshot for them.
@@ -65,7 +72,8 @@ const declarations7 = (roots, host) => {
   const texts = new Map(), seen = new Set(), add = (f) => { if (seen.has(f)) return false; seen.add(f); const t = host.readFile(f); if (t === undefined || t === ts.sys.readFile(f)) return false; texts.set(f, t); return true; };
   roots.forEach(add); api ??= new API(); let program;
   do { program = ms(() => api.createSnapshot({ openProjects: [cfg], fileSystem: createFileSystemLayer([...texts]) }), "dtsOpenMs").getProjects()[0].program; } while (program.getSourceFileNames().filter((n) => !/\/typescript-[^/]*\/lib\//.test(n) && add(n)).length);
-  return { emit: (_f, write = ts.sys.writeFile) => { const out = ms(() => program.emitToString(), "dtsEmitMs"); log.dts = 0; for (const [f, o] of out.outputFiles) if (/\.d\.[cm]?ts(\.map)?$/.test(f)) { log.dts++; write(f, o.text, false); } return { emitSkipped: false, diagnostics: [], emittedFiles: undefined }; } };
+  return { emit: (_f, write = ts.sys.writeFile) => { const out = ms(() => program.emitToString(), "dtsEmitMs"); log.dts = 0; for (const [f, o] of out.outputFiles) if (/\.d\.[cm]?ts(\.map)?$/.test(f)) { log.dts++; write(f, o.text, false); } const files = new Map(), file = (n) => files.get(n) ?? files.set(n, ts.createSourceFile(n, texts.get(n) ?? ts.sys.readFile(n) ?? "", 99, true)).get(n);
+    return { emitSkipped: false, diagnostics: program.getDeclarationDiagnostics().map(converter(file)), emittedFiles: undefined }; } };
 };
 // B_ENGINE=lsp: the same check, with the errors taken from 7.1's language server, as an editor would get them. Does the policy then report what `check` reports?
 const lspProgram = (roots, reuse, texts, file) => {

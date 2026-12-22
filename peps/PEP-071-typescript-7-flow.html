@@ -507,7 +507,7 @@
           kind: "npm, pnpm or yarn",
           today:
             "<p>Every typesugar package accepts <code>typescript</code> 5.9 to 6. With 7.1.2, the current <code>latest</code>, <code>npm install</code> fails with ERESOLVE and installs nothing.</p>",
-          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. Those packages stop declaring a <code>typescript</code> peer, because pnpm would then give them the project's 7.1. A resolve hook gives the same copy to other people's macro packages. The project's compiler is found from the folder of its <code>tsconfig.json</code>.</p>",
+          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. Those packages stop declaring a <code>typescript</code> peer, because pnpm would then give them the project's 7.1. A resolve hook, limited to approved macro packages, gives other people's packages the same copy. The project's compiler is found from the folder of its <code>tsconfig.json</code>.</p>",
           inputs: [
             "The project's <code>typescript</code>, if any",
             "<code>@typescript/typescript6</code>",
@@ -594,7 +594,7 @@
           kind: "The program over the expanded text",
           today:
             "<p><code>check --strict</code> type-checks the expanded text with TypeScript 5.9 or 6. The default <code>check</code> looks at the source instead, and at the expansion only where it can't. JavaScript and <code>.d.ts</code> are written separately, so they don't come from the program that was checked.</p>",
-          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. A second snapshot, over the text that keeps <code>@opaque</code> types, writes the <code>.d.ts</code> files. Nothing is written to the source folder.</p>",
+          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text"],
           outputs: ["Raw errors"],
           decisions: ["PEP-060 item 3 makes this check the default"],
@@ -605,9 +605,9 @@
           kind: "The program over the expanded text",
           today:
             "<p><code>check --strict</code> type-checks the expanded text with TypeScript 5.9 or 6. The default <code>check</code> looks at the source instead, and at the expansion only where it can't. JavaScript and <code>.d.ts</code> are written separately, so they don't come from the program that was checked.</p>",
-          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. A second snapshot, over the text that keeps <code>@opaque</code> types, writes the <code>.d.ts</code> files. Nothing is written to the source folder.</p>",
+          prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text", "<code>tsconfig.json</code>"],
-          outputs: ["Raw errors", "JavaScript", "<code>.d.ts</code>, from the second snapshot"],
+          outputs: ["Raw errors", "JavaScript", "<code>.d.ts</code>"],
           decisions: ["D1: this is the proposal", "Starts after PEP-060 item 3 W6"],
           checks: [
             "Check corpus: the same 22 errors on 5.9 and 7.1; one is reported on the name instead of the whole import",
@@ -661,12 +661,12 @@
           kind: "Output",
           today:
             "<p>Written by TypeScript 5.9 or 6 from a second text, with the members macros generate. It keeps <code>@opaque</code> types such as <code>Option&lt;A&gt;</code>, which the check sees as <code>A | null</code>.</p>",
-          prop: "<p>From the same second text, by the project's compiler.</p>",
-          inputs: ["The expansion, with <code>@opaque</code> types kept"],
+          prop: "<p>Written by the program that was checked. PEP-060 item 3 W2 keeps <code>@opaque</code> types in the text that is checked, so the second text can go.</p>",
+          inputs: ["Program B"],
           outputs: ["<code>.d.ts</code> files"],
           decisions: [],
           checks: [
-            "309 of 312 files identical to today's; the other three differ as plain 7.1 differs from 6.0",
+            "542 of 545 files identical to today's, from today's second text; the other three differ as plain 7.1 differs from 6.0",
           ],
         },
         lsp: {
@@ -683,7 +683,7 @@
           checks: [
             "Prototype on four files with a scripted client: hover, completion and most renames worked",
             "With the eight rules, the server's errors are what <code>check --strict</code> reports, also for a line cut in the middle",
-            "While a file has a syntax error, the rules hide its other errors: Wave 3 changes that for the editor",
+            "In <code>check</code>, a syntax error hides the file's other errors. The editor will show both: tried on 12 unfinished lines",
             "Renaming a name that <code>let:</code> or <code>match</code> binds does nothing",
             "Not yet run inside VS Code",
           ],
