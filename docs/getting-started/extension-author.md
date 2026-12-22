@@ -193,7 +193,7 @@ PointFieldNames; // ["x", "y"]
 
 `PointFieldNames` exists only after expansion, so type-check with
 `typesugar check --check=expanded` (and `typesugar build --check=expanded`). The default
-check reports TS2304 for it.
+check reports that it can't find the name (TS2304 or TS2552).
 
 ## Creating a Tagged Template Macro
 
