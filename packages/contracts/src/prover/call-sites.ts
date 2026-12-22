@@ -434,7 +434,10 @@ class CallSiteWalk extends BodyFacts {
       const terms = condition.expression
         ? this.terms.condition(condition.expression, true, { names })
         : [];
-      const known = terms.flatMap((term) => (term ? [term] : []));
+      // `o!.n > 0 && lo <= hi` may throw something else before it gets to `lo`.
+      const throwing = terms.findIndex((term) => term && this.terms.mayThrow(term.expr));
+      const decided = throwing < 0 ? terms : terms.slice(0, throwing);
+      const known = decided.flatMap((term) => (term ? [term] : []));
       if (known.length === 0) return reached;
       const facts = this.relevant(known, state);
       const isBroken = (given: readonly TypeFact[]): boolean =>

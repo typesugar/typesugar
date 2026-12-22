@@ -138,6 +138,10 @@ export class Terms {
   private readonly elements = new Map<string, string>();
   /** The element that each of those names stands for. */
   private readonly reads = new Map<string, ElementRead>();
+  /** What may be missing, whatever its type says: elements by name, and the `o` of `o!.n`. */
+  private readonly absent = new Set<string>();
+  /** The names standing for an element, a `forall` or an `exists` that may throw when it is read. */
+  private readonly throwing = new Set<string>();
   /** The name standing for each `forall` and `exists`, by what it says, and for what it is about. */
   private readonly quantifiers = new Map<string, string>();
   /** A standard global keeps its name, so no variable may have it. */
@@ -439,6 +443,7 @@ export class Terms {
     if (ts.isOptionalChain(node) || !ts.isIdentifier(node.name)) return undefined;
     const object = this.read(node.expression, place);
     if (!object) return undefined;
+    this.noteAbsent(object);
     const name = node.name.text;
     const expr: Expr = { kind: "member", object: object.expr, name };
     if (object.kind === "string") {
@@ -489,6 +494,12 @@ export class Terms {
     const type = this.checker.getNonNullableType(object.type);
     const path = `${exprKey(object.expr)}[${exprKey(index.expr)}]`;
     const name = nameFor(this.elements, path, () => this.unused("element"));
+    this.absent.add(name);
+    this.noteAbsent(object);
+    // `rows[0][1]` throws when there is no `rows[0]`.
+    if (this.mayBeAbsent(object.expr) || [object, index].some((t) => this.mayThrow(t.expr))) {
+      this.throwing.add(name);
+    }
     this.reads.set(name, { object, index });
     const expr: Expr = { kind: "id", name };
     const key = index.expr.kind === "num" || index.expr.kind === "str" ? index.expr : undefined;
@@ -552,12 +563,14 @@ export class Terms {
     }
     if (LOGICAL[kind]) {
       if (left.kind !== "boolean" || right.kind !== "boolean") return undefined;
-      // `true || x` is true, and `false || x` is `x`.
+      // `true || x` is true, and `false || x` is `x`. `x || true` is true if `x` doesn't throw.
       for (const [side, other] of [
         [left, right],
         [right, left],
       ]) {
-        if (side.expr.kind === "bool") return side.expr.value === (op === "||") ? side : other;
+        if (side.expr.kind !== "bool") continue;
+        if (side.expr.value !== (op === "||")) return other;
+        if (side === left || !this.mayThrow(left.expr)) return side;
       }
       return this.term(expr, boolean, [left, right]);
     }
@@ -669,6 +682,15 @@ export class Terms {
         : `at ${body.pos}`; // like no other
     const what = `${kind}(${over.map((t) => exprKey(t.expr)).join()};${says})`;
     const name = nameFor(this.quantifiers, what, () => this.unused(kind));
+    // `range` rejects a bound that is not finite. A part that is not read may do anything.
+    if (
+      bounds ||
+      read.length < parts.length ||
+      this.mayBeAbsent(over[0].expr) ||
+      [...over, ...read].some((t) => this.mayThrow(t.expr))
+    ) {
+      this.throwing.add(name);
+    }
     const variables = new Set([
       ...[...over, ...read].flatMap((t) => [...t.variables]),
       ...this.variablesIn(body),
@@ -720,8 +742,10 @@ export class Terms {
   }
 
   private unknownElement(over: readonly Term[], type: ts.Type, name: string): Term {
+    const own = this.reserved(name);
+    this.absent.add(own);
     return this.withValueType({
-      ...this.term({ kind: "id", name: this.reserved(name) }, type, over),
+      ...this.term({ kind: "id", name: own }, type, over),
       readsObject: true,
       untilEffect: true,
       mayBeMissing: true,
@@ -730,6 +754,46 @@ export class Terms {
 
   private unknownIndex(over: readonly Term[], name: string): Term {
     return this.term({ kind: "id", name: this.reserved(name) }, this.checker.getNumberType(), over);
+  }
+
+  /** `o!.n` reads a property of what may be `undefined`. */
+  private noteAbsent({ expr, type }: Term): void {
+    const nullish = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
+    if (membersOf(type).some((m) => m.flags & nullish)) this.absent.add(exprKey(expr));
+  }
+
+  /** May `expr` be `undefined` or `null`, so that reading a property of it throws? */
+  mayBeAbsent(expr: Expr): boolean {
+    return this.absent.has(exprKey(expr));
+  }
+
+  /**
+   * Can evaluating `expr` throw? Reading a property of a missing element does,
+   * and so do `range` and some of a string's methods (`s.repeat(-1)`).
+   */
+  mayThrow(expr: Expr): boolean {
+    switch (expr.kind) {
+      case "id":
+        return this.throwing.has(expr.name);
+      case "member":
+        return this.mayBeAbsent(expr.object) || this.mayThrow(expr.object);
+      case "call": {
+        const { callee, args } = expr;
+        if (args.some((a) => this.mayThrow(a))) return true;
+        if (callee.kind !== "member") return callee.kind !== "id" || callee.name === "BigInt";
+        const { object, name } = callee;
+        if (object.kind === "id" && NEVER_THROW.has(object.name)) return false;
+        return !SAFE_ON_A_STRING.has(name) || this.mayBeAbsent(object) || this.mayThrow(object);
+      }
+      case "unary":
+        return this.mayThrow(expr.arg);
+      case "binary":
+        return this.mayThrow(expr.left) || this.mayThrow(expr.right);
+      case "cond":
+        return [expr.test, expr.whenTrue, expr.whenFalse].some((e) => this.mayThrow(e));
+      default:
+        return false;
+    }
   }
 
   /** `name`, which no variable has now, and none will get. */
@@ -846,6 +910,15 @@ export class Terms {
     return this.literal(node);
   }
 }
+
+/** The global objects none of whose listed functions throws when given primitives. */
+const NEVER_THROW: ReadonlySet<string> = new Set(["Math", "Number"]);
+
+/** The methods of a string that throw for no primitive. */
+const SAFE_ON_A_STRING: ReadonlySet<string> = new Set([
+  ...["charAt", "charCodeAt", "endsWith", "includes", "indexOf", "lastIndexOf", "slice"],
+  ...["startsWith", "substring", "toLowerCase", "toUpperCase", "trim", "trimEnd", "trimStart"],
+]);
 
 /** Where an element was read from. */
 interface ElementRead {
