@@ -123,7 +123,6 @@ Systematic adversarial testing of typesugar to find edge cases, type safety hole
 | `red-team-units.test.ts`              | 56    | Unit conversion, precision, arithmetic         |
 | `red-team-unplugin-typesugar.test.ts` | 36    | Bundler plugin configuration                   |
 | `red-team-validate.test.ts`           | 40    | Schema validation, type coercion               |
-| `red-team-vscode.test.ts`             | 26    | VS Code extension configuration                |
 | `red-team-type-safety.test.ts`        | 51    | Type safety bypass, error quality (PEP-005 W6) |
 
 ---
