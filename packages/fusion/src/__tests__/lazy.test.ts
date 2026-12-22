@@ -678,6 +678,7 @@ describe("LazyPipeline — min and max", () => {
     expect(lazy(["banana", "apple", "cherry"]).min()).toBe("apple");
     const items = [{ v: 1 }, { v: 2 }, { v: 1 }];
     expect(lazy(items).min((a, b) => a.v - b.v)).toBe(items[0]);
+    expect(lazy(items).max((a, b) => b.v - a.v)).toBe(items[0]);
   });
 });
 
@@ -758,24 +759,54 @@ describe("LazyPipeline — reads only what it needs", () => {
     expect(log).toEqual(["a0", "a closed", "b0", "b closed"]);
   });
 
+  /** An iterable over `next`, and how often its iterator was closed. */
+  function closable(next: (read: number) => IteratorResult<number>, onClose = () => {}) {
+    const other = {
+      closed: 0,
+      [Symbol.iterator]() {
+        let read = 0;
+        return {
+          next: () => next(read++),
+          return: () => {
+            other.closed++;
+            onClose();
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    return other;
+  }
+  const throwing = (message: string) => () => {
+    throw new Error(message);
+  };
+
   it("zip doesn't close an iterator that has ended or thrown", () => {
-    let closed = 0;
-    const other = (next: () => IteratorResult<number>): Iterable<number> => ({
-      [Symbol.iterator]: () => ({
-        next,
-        return: () => (closed++, { done: true, value: undefined }),
-      }),
-    });
-    expect(
-      lazy([1, 2])
-        .zip(other(() => ({ done: true, value: undefined })))
-        .count()
-    ).toBe(0);
-    const failing = other(() => {
-      throw new Error("next failed");
-    });
-    expect(() => lazy([1, 2]).zip(failing).count()).toThrow("next failed");
-    expect(closed).toBe(0);
+    const one = closable((read) =>
+      read === 0 ? { done: false, value: 7 } : { done: true, value: undefined }
+    );
+    expect(lazy([1, 2, 3]).zip(one).count()).toBe(1);
+    const failing = closable((read) =>
+      read === 0 ? { done: false, value: 7 } : throwing("next failed")()
+    );
+    expect(() => lazy([1, 2, 3]).zip(failing).count()).toThrow("next failed");
+    expect([one.closed, failing.closed]).toEqual([0, 0]);
+  });
+
+  it("an error from closing is thrown, unless the run already failed; both sides are closed", () => {
+    const item = () => ({ done: false, value: 7 });
+    const run = (f: () => void) => {
+      const a = closable(item, throwing("closing a"));
+      const b = closable(item, throwing("closing b"));
+      const pipeline = lazy([1, 2]).zip(a).zip(b);
+      return { a, b, forEach: () => pipeline.take(1).forEach(f) };
+    };
+    const ok = run(() => {});
+    expect(ok.forEach).toThrow("closing");
+    expect([ok.a.closed, ok.b.closed]).toEqual([1, 1]);
+    const failed = run(throwing("callback"));
+    expect(failed.forEach).toThrow("callback");
+    expect([failed.a.closed, failed.b.closed]).toEqual([1, 1]);
   });
 
   it("closes the source when a callback throws", () => {
