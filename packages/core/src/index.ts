@@ -337,7 +337,11 @@ export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
 export { underlyingTypeOf } from "./underlying-type.js";
 
 // Does a constructor with no body to read return its argument as it is?
-export { signatureProvesIdentity } from "./identity-constructor.js";
+export {
+  onlyValueOf,
+  readsRepresentation,
+  signatureProvesIdentity,
+} from "./representation-proof.js";
 
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
 // text the type check and the declarations are made from (PEP-060 item 3 W2)
@@ -350,6 +354,7 @@ export {
   parenthesizedErasure,
   exponentBase,
   withKeptForms,
+  writtenFormOf,
   findErasedReads,
   type CheckedTree,
   type ErasedReads,

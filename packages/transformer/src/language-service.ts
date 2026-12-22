@@ -854,13 +854,17 @@ function init(modules: { typescript: typeof ts }) {
       return mapped;
     }
 
-    /** TS9228: the reads of an erased type that are still in the JavaScript. */
+    /**
+     * TS9228: the reads of an erased type that are still in the JavaScript, in
+     * a file with nothing expanded as well: what its imports declare can be
+     * erased elsewhere.
+     */
     function missedErasures(
       program: ts.Program | undefined,
       fileName: string,
       reported: readonly ts.Diagnostic[]
     ): ts.Diagnostic[] {
-      if (!program || !expandedResult(fileName)) return [];
+      if (!program) return [];
       return survivingMemberDiagnostics(
         getPipeline().getProgram(fileName),
         program,

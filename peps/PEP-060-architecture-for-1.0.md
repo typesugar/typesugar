@@ -545,10 +545,12 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - TypeScript infers, narrows and contextually types the kept forms, so the expansion
        writes no type. An unannotated declaration, and its `.d.ts`, has the type of the
        expanded code: `Box(half * half)` is a `Box<Rational>`.
-     - A write through an accessor is `(r = r).value = x` in the checked text, so TypeScript
-       reports a `const` or read-only `r` (TS2588, TS2540). The JavaScript is `r = x`.
+     - A write through an accessor of a `const` or read-only `r` is `(r = r).value = x` in the
+       checked text, so TypeScript reports it (TS2588, TS2540). The JavaScript is `r = x`. Where
+       `r` can be written, the checked text has the write as it is in the source, so what a
+       guard has shown about `r.value` still holds.
      - Return-type-driven specialisation (F21) calls a constructor the file may not import, so
-       the checked text imports it under its own alias (`__Some_checked`).
+       the checked text imports it under an alias the file doesn't use (`__Some_checked`).
      - `TransformResult.checked` holds the text and its map, for the hosts: `check`, `build`,
        the pipeline's strict check (the bundlers), `transformCode`'s `strictOutput`, the
        tsserver plugin, the ESLint processor and the playground.
@@ -563,29 +565,45 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      review and still gave false errors on valid code, in `build` as well, or wrote `any` and
      hid real ones. B's checker does all of it once the call is still there.
 
-     | Success item                                                               | Result | Evidence                                                                                                                                       |
-     | -------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                                                           |
-     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                                                       |
-     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                           |
-     | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 9 files differ, in redundant parentheses and comments only |
-     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                                    |
-     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                               |
+     | Success item                                                               | Result | Evidence                                                                                                                            |
+     | -------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                                                |
+     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                                            |
+     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                |
+     | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 12 files differ, 3 of them fixes (listed below) |
+     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                         |
+     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                    |
      - **Cost.** Within noise against the asserted-type build, on the docs examples (33 files, the
-       largest project here; five interleaved runs, median CPU seconds): `build` 9.1 against
-       8.8, `check` 7.0 against 7.0, `check --check=expanded` 7.8 against 7.8. Peak memory is
+       largest project here; five interleaved runs, median CPU seconds): `build` 8.2 against
+       8.3, `check` 6.4 against 6.2, `check --check=expanded` 6.7 against 6.7. Peak memory is
        within 1%.
      - **Library `.d.ts` accessors.** The `.d.ts` provider derived no accessors, so a
        consumer's `m.value` on a library `@opaque` type was left as written and read
        `undefined` at run time. It now derives `value` as the source provider does.
-     - **Constructors that convert.** Every exported PascalCase function returning an
-       `@opaque` type was erased to its argument, so `Meters("5")` gave `"5"` where the body
-       is `return parseFloat(s) as unknown as Meters`. One whose body returns anything but its
-       parameter is now called. Where there is no body, as in a published `.d.ts`, the
-       signature has to prove it: one parameter, assignable to the representation
-       (`signatureProvesIdentity`). Anything unproven is called, which is always right at
-       run time. `library-opaque-dts.test.ts` packs a library with such a constructor and
-       runs a consumer built by the CLI and by tsup.
+     - **What is erased.** Only what is proven to be the same value at run time; the rest
+       stays as written, which is always right. Before, every exported PascalCase function
+       returning an `@opaque` type was replaced by its argument, so `Meters("5")` gave `"5"`
+       where the body is `return parseFloat(s) as unknown as Meters`, and
+       `Percent(200)` skipped the function's check. `representation-proof.ts` in core and
+       `opaque.ts` decide:
+       - a constructor by its body: one `return` of its only parameter, casts aside, with no
+         default. Correctness comes before zero cost: a validating constructor is a call;
+       - a constructor with no body to read, as in a published `.d.ts`, by its signature: the
+         parameter's type is an unconstrained type parameter (`Some<A>(a: A)`), so the
+         function knows nothing it could convert or check. `Meters(n: number)` may round or
+         refuse `n`, so a consumer calls it;
+       - a constant by a literal initializer, or in a `.d.ts` by a type with one value
+         (`Option<never>` on `A | null`);
+       - the `value` accessor by its declared type, which has to be the tag's.
+
+       `@typesugar/fp`'s `Some` and `None`, the only constructors of an `@opaque` type this
+       repo ships, are still erased in a consumer, which reads the packed `.d.ts`. `erasure-proofs.test.ts` runs the
+       emitted JavaScript of each case; `library-opaque-dts.test.ts` packs a library and runs a
+       consumer built by the CLI and by tsup.
+
+     - **The JavaScript that changed.** 9 of the 12 files differ in redundant parentheses and
+       comments. In the others `delete b.value` is left (it was `delete b`), `u.f.value(2)` is
+       called without `u` as its `this`, and a `@tailrec` parameter's default is erased.
      - **The playground's ambient stub** for `@typesugar/fp/data/option` declared the
        companion functions on the representation (`map(self: A | null, …)`), a hand copy of
        fp's types. It is deleted; the real module resolves.
@@ -650,9 +668,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        since the type doesn't say which it is.
      - A tag has no effect in a module that doesn't import `typesugar`, as with every macro. Its
        members then read `undefined` with nothing reported; the underlying view gave TS2551.
-     - A `.d.ts` doesn't show a conversion within one type. A consumer of a published
-       `Meters(n: number)` that rounds gets `n` unrounded, with nothing reported. The library
-       authoring guide says to give such a function a lower-case name.
+     - A published `Meters(n: number)` that only returns `n` is a call in a consumer, since the
+       `.d.ts` can't say so. A tag that `typesugar build` writes on a constructor it has proven
+       would make it zero-cost again.
+     - A write through `value` replaces the variable (`b.value++` is `b++`). Another name for
+       the same `Box` keeps the old value, and so does a closure over the variable of a
+       `for (let b = Box(0); …; b.value++)` loop, which has a copy for each iteration. With a
+       real object all of them see the write.
      - A write through a read-only property under a type-parameter key (`ro[k].value = 5` with
        `K extends keyof typeof ro`) is not reported: TypeScript allows `ro[k] = ro[k]` there.
        Under a union key it is (TS2540).

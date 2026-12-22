@@ -35,7 +35,10 @@ function createSourceFile(content: string, fileName = "test.ts"): ts.SourceFile 
  *
  * Returns the program, source file, and a cleanup function.
  */
-function createProgramFromSource(source: string): {
+function createProgramFromSource(
+  source: string,
+  overrides: ts.CompilerOptions = {}
+): {
   program: ts.Program;
   sourceFile: ts.SourceFile;
   cleanup: () => void;
@@ -50,6 +53,7 @@ function createProgramFromSource(source: string): {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     strict: true,
     noEmit: true,
+    ...overrides,
   };
 
   const host = ts.createCompilerHost(options);
@@ -76,8 +80,11 @@ function createProgramFromSource(source: string): {
  * Run the @opaque macro on a source file by finding the interface with the
  * @opaque JSDoc tag and calling expand.
  */
-function runOpaqueMacro(source: string): TypeRewriteEntry | undefined {
-  const { program, sourceFile, cleanup } = createProgramFromSource(source);
+function runOpaqueMacro(
+  source: string,
+  options?: ts.CompilerOptions
+): TypeRewriteEntry | undefined {
+  const { program, sourceFile, cleanup } = createProgramFromSource(source, options);
 
   try {
     // Find the interface with @opaque tag
@@ -329,7 +336,8 @@ export function Some<A>(a: A): Option<A> {
     expect(entry!.constructors!.get("Some")).toEqual({ kind: "identity" });
   });
 
-  it("leaves a constructor that converts its argument a call", () => {
+  // An erasure is made only where the value is proven the same at run time.
+  it("leaves a constructor that does more than return its argument a call", () => {
     const entry = runOpaqueMacro(`
 /** @opaque number */
 export interface Meters {
@@ -337,8 +345,33 @@ export interface Meters {
 }
 
 export function Meters(n: number): Meters {
-  if (n < 0) throw new Error("negative");
   return (n as unknown) as Meters;
+}
+export function Cast(n: number): Meters {
+  return <Meters>(<unknown>n)!;
+}
+export function Validated(n: number): Meters {
+  if (n < 0) throw new Error("negative");
+  return n as unknown as Meters;
+}
+export function Rounded(n: number): Meters {
+  n = Math.round(n);
+  return n as unknown as Meters;
+}
+export function Defaulted(n: number = 5): Meters {
+  return n as unknown as Meters;
+}
+export function Logged(n: number, log = console.log("made")): Meters {
+  return n as unknown as Meters;
+}
+export function Bumped(n: number): Meters {
+  return n++ as unknown as Meters;
+}
+export function Destructured({ n }: { n: number }): Meters {
+  return n as unknown as Meters;
+}
+export function Rest(...n: number[]): Meters {
+  return n as unknown as Meters;
 }
 export function Parsed(s: string): Meters {
   return parseFloat(s) as unknown as Meters;
@@ -355,106 +388,108 @@ export function Either(x: number | string): Meters {
 export declare function Ambient(n: number): Meters;
 `);
 
-    expect([...entry!.constructors!.keys()].sort()).toEqual(["Ambient", "Meters"]);
+    expect([...entry!.constructors!.keys()].sort()).toEqual(["Cast", "Meters"]);
   });
 
-  // With no body to read, a constructor is erased only when its signature
-  // proves it returns its argument as it is.
+  // With no body to read, a constructor is erased only when it knows nothing
+  // about its argument, and so has nothing to convert or check.
   it("reads the signature of a constructor that has no body", () => {
-    const entry = (type: string, constructors: string) => {
-      const got = runOpaqueMacro(`${type}\n${constructors}`);
+    const proven = (type: string, constructors: string, options?: ts.CompilerOptions) => {
+      const got = runOpaqueMacro(`${type}\n${constructors}`, options);
       return [...(got!.constructors?.keys() ?? [])].sort();
     };
-    const meters = "/** @opaque number */\nexport interface Meters { add(o: Meters): Meters; }";
+    const on = (representation: string) =>
+      `/** @opaque ${representation} */\nexport interface W<A = 0> { readonly it?: A; }`;
+    const constructors = `
+export declare function Some<T>(a: T): W<T>;
+export declare function Constrained<T extends string>(a: T): W<T>;
+export declare function OfNullable<T>(a: T | null): W<T>;
+export declare function OrUndefined<T>(a?: T): W<T>;
+export declare function List<T>(a: T[]): W<T>;
+export declare function Rest<T>(...a: T[]): W<T>;
+export declare function Two<T>(a: T, unit: string): W<T>;
+export declare function Checked<T>(a: T): W<T> | null;
+export declare function Other<T>(a: T): W<string>;
+export declare function Swapped<T, U>(a: T): W<U>;
+export declare function Num(n: number): W<number>;
+export declare function Anything(n: any): W<any>;
+export declare function Over<T>(a: T): W<T>;
+export declare function Over(s: string): W<string>;`;
+    for (const options of [undefined, { strict: false, strictNullChecks: false }]) {
+      expect(proven(on("A | null"), constructors, options)).toEqual(["Some"]);
+      expect(proven(on("A"), constructors, options)).toEqual(["Some"]);
+      // Something was made of the argument, or could have been.
+      expect(proven(on("A[]"), constructors, options)).toEqual([]);
+      expect(proven(on("{ value: A }"), constructors, options)).toEqual([]);
+      expect(proven(on("unknown"), constructors, options)).toEqual([]);
+      expect(proven(on("any"), constructors, options)).toEqual([]);
+    }
+    // A number can be rounded, clamped or refused: the signature is the same.
     expect(
-      entry(
-        meters,
-        `export declare function Same(n: number): Meters;
-export declare function Narrower(n: 1 | 2): Meters;
-export declare function FromText(s: string): Meters;
-export declare function Wider(n: number | string): Meters;
-export declare function Anything(n: any): Meters;
-export declare function Optional(n?: number): Meters;
-export declare function Rest(...n: number[]): Meters;
-export declare function Two(n: number, unit: string): Meters;
-export declare function Checked(n: number): Meters | null;
-export declare function Over(n: number): Meters;
-export declare function Over(s: string): Meters;`
+      proven(
+        "/** @opaque number */\nexport interface Meters { add(o: Meters): Meters; }",
+        `export declare function Meters(n: number): Meters;
+export declare function FromText(s: string): Meters;`
       )
-    ).toEqual(["Narrower", "Same"]);
+    ).toEqual([]);
+  });
 
-    // The accessor says what the representation is, whatever the tag's syntax.
-    expect(
-      entry(
-        '/** @opaque Record<string, "a" | "b"> */\nexport interface Marks { readonly value: Record<string, "a" | "b">; }',
-        `export declare function Marks(m: Record<string, "a" | "b">): Marks;
-export declare function Parsed(m: Record<string, string>): Marks;`
-      )
-    ).toEqual(["Marks"]);
+  it("replaces a constant only by a literal", () => {
+    const entry = runOpaqueMacro(`
+/** @opaque number | string | boolean | null | undefined */
+export interface M { readonly it?: number; }
+export function M(n: number): M { return n as unknown as M; }
+declare const env: number;
+export const Nil: M = null as unknown as M;
+export const Undef = undefined as unknown as M;
+export const Yes = true as unknown as M;
+export const Answer = 42 as unknown as M;
+export const Below = -1.5 as unknown as M;
+export const Quoted = 'it\\'s "so"' as unknown as M;
+export const Five: M = M(5);
+export const Sum = (2 + 3) as unknown as M;
+export const Env = env as unknown as M;
+export const Stamp = new Date() as unknown as M;
+`);
+    const constants = [...entry!.constructors!].filter(([, c]) => c.kind === "constant");
+    expect(Object.fromEntries(constants.map(([name, c]) => [name, c.value]))).toEqual({
+      Nil: "null",
+      Undef: "undefined",
+      Yes: "true",
+      Answer: "42",
+      Below: "-1.5",
+      Quoted: JSON.stringify(`it's "so"`),
+    });
+  });
 
+  it("takes `value` for the representation only when its type is that", () => {
+    const erased = (representation: string, value: string, before = "") =>
+      runOpaqueMacro(
+        `${before}\n/** @opaque ${representation} */\nexport interface W<A> { ${value}; }`
+      )!.accessors?.has("value") ?? false;
+    expect(erased("number", "value: number")).toBe(true);
+    expect(erased("A | null", "readonly value: A | null")).toBe(true);
+    expect(erased("A[]", "value: readonly A[]")).toBe(true);
+    expect(erased("readonly A[]", "value: readonly A[]")).toBe(true);
+    expect(erased("Record<string, A>", "value: Record<string, A>")).toBe(true);
     expect(
-      entry(
-        "/** @opaque A | null */\nexport interface Option<A> { map<B>(f: (a: A) => B): Option<B>; }",
-        `export declare function Some<T>(a: T): Option<T>;
-export declare function OfNullable<T>(a: T | null): Option<T>;
-export declare function Num(n: number): Option<number>;
-export declare function FromText(s: string): Option<number>;
-export declare function Unwrapped<T>(a: T[]): Option<T>;
-export declare function OrUndefined<T>(a: T | undefined): Option<T>;`
-      )
-    ).toEqual(["Num", "OfNullable", "Some"]);
+      erased("{ x: number; y?: A }", "value: P<A>", "interface P<T> { x: number; y?: T }")
+    ).toBe(true);
+    expect(erased("(a: A) => number", "value: F<A>", "type F<T> = (t: T) => number;")).toBe(true);
+    expect(erased("{ value: A }", "value: { value: A }")).toBe(true);
+    expect(erased("boolean | null", "value: null | boolean")).toBe(true);
 
-    expect(
-      entry(
-        "interface Hidden { k: number }\n/** @opaque Hidden */\nexport interface Pick2 { k(): number; }",
-        `export declare function Pick2(h: Hidden): Pick2;
-export declare function Loose(h: { k: string }): Pick2;`
-      )
-    ).toEqual(["Pick2"]);
-
-    expect(
-      entry(
-        "/** @opaque readonly A[] */\nexport interface Items<A> { size(): number; }",
-        `export declare function Items<T>(a: readonly T[]): Items<T>;
-export declare function Mutable<T>(a: T[]): Items<T>;
-export declare function One<T>(a: T): Items<T>;
-export declare function FromSet<T>(a: Set<T>): Items<T>;`
-      )
-    ).toEqual(["Items", "Mutable"]);
-    expect(
-      entry(
-        "/** @opaque A[] */\nexport interface Items<A> { size(): number; }",
-        `export declare function Items<T>(a: T[]): Items<T>;
-export declare function Copied<T>(a: readonly T[]): Items<T>;`
-      )
-    ).toEqual(["Items"]);
-
-    expect(
-      entry(
-        "/** @opaque Map<K, V> */\nexport interface Dict<K, V> { size(): number; }",
-        `export declare function Dict<A, B>(m: Map<A, B>): Dict<A, B>;
-export declare function Swapped<A, B>(m: Map<B, A>): Dict<A, B>;
-export declare function Entries<A, B>(m: [A, B][]): Dict<A, B>;`
-      )
-    ).toEqual(["Dict"]);
-
-    // Object and function types: the same type, spelled the same way.
-    expect(
-      entry(
-        "/** @opaque (a: A, n: number) => B */\nexport interface Fn<A, B> { run(a: A): B; }",
-        `export declare function Fn<X, Y>(f: (x: X, n: number) => Y): Fn<X, Y>;
-export declare function Curried<X, Y>(f: (x: X) => Y): Fn<X, Y>;
-export declare function Flipped<X, Y>(f: (x: Y, n: number) => X): Fn<X, Y>;`
-      )
-    ).toEqual(["Fn"]);
-    expect(
-      entry(
-        '/** @opaque { readonly tag: "a"; v: A } */\nexport interface Tagged<A> { get(): A; }',
-        `export declare function Tagged<T>(r: { readonly tag: "a"; v: T }): Tagged<T>;
-export declare function Other<T>(r: { readonly tag: "b"; v: T }): Tagged<T>;
-export declare function Bare<T>(v: T): Tagged<T>;`
-      )
-    ).toEqual(["Tagged"]);
+    expect(erased("{ value: number; currency: string }", "value: number")).toBe(false);
+    expect(erased("{ value: string; unit: string }", "readonly value: string")).toBe(false);
+    expect(erased("string", "readonly value: number")).toBe(false);
+    expect(erased("A | null", "readonly value: A")).toBe(false);
+    expect(erased("number", "readonly value: any")).toBe(false);
+    expect(erased("A | undefined", "value?: A")).toBe(true);
+    expect(erased("A | null", "value?: A")).toBe(false);
+    // Its own `value`, or the representation's: either has the type.
+    const tree = "interface Tree { value: Tree | null }";
+    expect(erased("Tree | null", "value: Tree | null", tree)).toBe(false);
+    expect(erased("Tree", "value: Tree", "interface Tree { value: Tree }")).toBe(false);
   });
 
   it("detects constant constructors (exported const values of the type)", () => {
@@ -594,7 +629,7 @@ export function isSome<A>(o: Option<A>): boolean {
     const source = `
 /** @opaque A | null */
 export interface Option<A> {
-  readonly value: A;
+  readonly value: A | null;
   map<B>(f: (a: A) => B): Option<B>;
 }
 

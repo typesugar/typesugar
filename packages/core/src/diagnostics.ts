@@ -1189,7 +1189,10 @@ The uses typesugar doesn't rewrite:
 6. A name a macro binds (match, let:), or what match(...) returns: the type is
    known only once the macro has run. Give it one, then read it:
      const b: Box<number> = match(job)...; b.value
-7. A write to a value nothing else holds: Box(n).value = 1.`,
+7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
+   delete b.value.
+8. A property that isn't declared with the type in the tag: value: number on
+   @opaque string. Declare a method with a companion function instead.`,
   seeAlso: "https://typesugar.org/errors/TS9228",
 };
 

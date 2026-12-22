@@ -228,13 +228,9 @@ consumer-side transformer reads to enable dot-syntax.
    exports of the `.d.ts` module that declares the `@opaque` type: exported functions
    whose first parameter is the type become its methods (`map(opt, f)` for `opt.map(f)`),
    exported PascalCase functions returning it and constants typed `Option<never>` become
-   its constructors. In a consumer, a constructor call is replaced by its argument when the
-   signature shows that nothing has to be converted: one parameter, whose type is
-   assignable to the type in the `@opaque` tag (or to its `value` accessor). Any other
-   constructor is called: `Meters(text: string)` on `@opaque number` still runs. A
-   conversion within one type doesn't show in a `.d.ts`: `Meters(n: number)` that rounds
-   `n` would be replaced by the unrounded `n`, with no error. Give such a function a
-   lower-case name (`roundedMeters(n)`), and it is always called. The
+   its constructors. In a consumer, a call of `Some<A>(a: A)` is replaced by its argument.
+   A call of `Meters(n: number)` is not: a `.d.ts` doesn't say whether it rounds or refuses
+   `n` ([what is erased](#what-is-erased)). The
    exports are read through the type checker, so a per-module `.d.ts` (`export declare
 function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    `declare function map` with one `export { … }` list, renames included) both work. The
@@ -275,6 +271,21 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    resolve from the module that declares the constructor, as `@typesugar/fp` ships
    `destructureSome` next to `Some`; give each a `@destructure` tag so consumers'
    patterns are inlined ([Custom Extractors](./pattern-matching.md#custom-extractors)).
+
+### What is erased
+
+An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`), and only where the
+result is proven to be the same value at run time. Everything else stays as written:
+
+| Written                         | Replaced by       | When                                                                                                      |
+| ------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
+| A constructor call, `Meters(5)` | Its argument, `5` | The function's body is one `return` of its only parameter (type assertions allowed), which has no default |
+| The same, from a `.d.ts`        | Its argument      | The parameter's type is a type parameter that nothing constrains: `Some<A>(a: A): Option<A>`              |
+| A constant, `None`              | Its value, `null` | Its initializer is a literal; from a `.d.ts`, its type allows one value (`Option<never>` on `A \| null`)  |
+| A read of `m.value`             | `m`               | `value` is declared with the type in the `@opaque` tag                                                    |
+
+A constructor that validates, rounds or parses (`if (n < 0) throw …`) is always called, and
+a constant made by a call (`const Marathon = Meters(42195)`) is always imported.
 
 ### Worked example: `@typesugar/fp` Option
 

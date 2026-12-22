@@ -89,6 +89,12 @@ export function isErased(e: ts.Node): boolean {
   return asErased(e) !== undefined;
 }
 
+/** What the erased expression `e` stands for, around the value it has now. */
+export function writtenFormOf(e: ts.Expression): ts.Expression | undefined {
+  const erased = asErased(e);
+  return erased?.erasure.keep(erased.value);
+}
+
 /** The value of an erased expression, or `e` itself. */
 export function erasedValueOf(e: ts.Expression): ts.Expression {
   return asErased(e)?.value ?? e;
@@ -141,17 +147,38 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
   if (kept.size === 0) return undefined;
   // Local to this call: a kept node can be one the program owns.
   const reads = new Set<ts.Node>();
-  // Only the way down to an erased expression is rebuilt: a generated `a + a +
-  // …` elsewhere can be thousands of levels deep.
-  const visit = (node: ts.Node): ts.Node => {
+  // Only the way down to an erased expression is rebuilt, and from the bottom
+  // up: a generated `Box(0).value + Box(1).value + …` can be thousands of levels
+  // deep, too many for a function that calls itself.
+  const made = new Map<ts.Node, ts.Node>();
+  const madeOf = (node: ts.Node): ts.Node => made.get(node) ?? node;
+  const stack: Array<{ node: ts.Node; entered: boolean }> = [{ node: file, entered: false }];
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    const { node } = top;
     const found = kept.get(node);
-    if (!found) return above.has(node) ? ts.visitEachChild(node, visit, undefined) : node;
-    const form = visit(found.form) as ts.Expression;
-    const read = found.isRead && ts.isCallExpression(form) ? form.expression : form;
-    if (found.isRead) reads.add(read);
-    return form;
-  };
-  let out = visit(file) as ts.SourceFile;
+    if (!top.entered) {
+      top.entered = true;
+      if (made.has(node)) stack.pop();
+      else if (found) stack.push({ node: found.form, entered: false });
+      else if (above.has(node)) {
+        ts.forEachChild(node, (c) => {
+          if (kept.has(c) || above.has(c)) stack.push({ node: c, entered: false });
+        });
+      } else stack.pop();
+      continue;
+    }
+    stack.pop();
+    if (made.has(node)) continue;
+    if (!found) {
+      made.set(node, ts.visitEachChild(node, madeOf, undefined));
+      continue;
+    }
+    const form = madeOf(found.form) as ts.Expression;
+    if (found.isRead) reads.add(ts.isCallExpression(form) ? form.expression : form);
+    made.set(node, form);
+  }
+  let out = madeOf(file) as ts.SourceFile;
   if (imports.length > 0) out = withImports(out, imports);
   if (valueImports.size > 0) out = withoutUnusedImports(out, valueImports);
   let erasedReads: ErasedReads | undefined;

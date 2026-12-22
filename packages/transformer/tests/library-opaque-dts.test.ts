@@ -215,8 +215,8 @@ describe.skipIf(!hasBuild)("a library's own @opaque type, in its .d.ts", () => {
                 : spawn([cliPath, "build", "--check=expanded"], dir);
             expect(build.status, build.output).toBe(0);
             const js = fs.readFileSync(path.join(dir, "dist", "main.js"), "utf-8");
-            // The identity constructor is gone; the converting one is still called.
-            expect(js).toMatch(/lap = 400;/);
+            // What a constructor does with a number or a string isn't in the .d.ts.
+            expect(js).toMatch(/lap = Meters\(400\);/);
             expect(js).toMatch(/plus\(Km\("5\.5 km"\), Km\("2"\)\)/);
             const run = spawn([path.join(dir, "dist", "main.js")], dir);
             expect(run.status, run.output).toBe(0);

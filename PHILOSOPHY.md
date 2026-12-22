@@ -672,6 +672,8 @@ TypeScript sees an interface with methods. Type inference works. IDE completions
 - `Some(5)` → `5` (constructor erasure)
 - `None` → `null` (constant erasure)
 
+An erasure is made only where the result is proven to be the same value at run time. A constructor that does more than return its argument is called, and a constant built by a call is imported.
+
 The runtime representation is `A | null`. The methods exist only at author-time.
 
 ### Transparent scope
@@ -720,7 +722,7 @@ interface IO<A> {
 }
 ```
 
-Newtypes get methods. Effect types get fluent APIs. All zero-cost.
+Newtypes get methods. Effect types get fluent APIs. Methods compile to function calls, and a constructor that only returns its argument compiles away.
 
 ---
 

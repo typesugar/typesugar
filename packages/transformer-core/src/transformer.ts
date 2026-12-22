@@ -1410,9 +1410,9 @@ class MacroTransformer {
 
   private tryTransform(node: ts.Node): ts.Node | ts.Node[] | undefined {
     // `@opaque` annotations are kept as written in every position (PEP-019's
-    // stripping is gone): expanded code is checked against opaque types as
-    // declared, each erasure asserting its boundary (PEP-060 item 3 Q1 (b),
-    // rewriting.ts), and declarations emitted from the expanded program keep
+    // stripping is gone): the text that is type-checked still has what the
+    // JavaScript erases, against opaque types as declared (PEP-060 item 3 W2,
+    // core's erased-expression.ts), and declarations emitted from the expanded program keep
     // the types the author wrote.
 
     // `export const cloneFeature = derived<Clone<Feature>>();` expands to the
