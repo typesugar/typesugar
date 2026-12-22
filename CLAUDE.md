@@ -118,7 +118,7 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   AST — because the file is something a human wrote and may have their own
   comments/formatting elsewhere in it that a full reprint would discard.
   Same reasoning `hkt-rewriter.ts` and `dts-transform.ts`'s
-  `parseOpaqueTypeExpression` already use for the analogous "patch one
+  `transformDtsContent` already use for the analogous "patch one
   small region of real source, leave the rest untouched" problem. Falls
   back to printing a snippet for the user to add by hand (writes nothing)
   for any config-file shape it doesn't recognize — see the file for the

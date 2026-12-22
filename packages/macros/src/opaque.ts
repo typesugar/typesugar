@@ -497,7 +497,9 @@ function isOpaqueInstance(type: ts.Type): boolean {
     symbol?.declarations?.some(
       (d) =>
         (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d)) &&
-        ts.getJSDocTags(d).some((tag) => tag.tagName.text === "opaque")
+        ts
+          .getJSDocTags(d)
+          .some((tag) => tag.tagName.text === "opaque" && isJSDocTagAtLineStart(tag))
     )
   );
 }
