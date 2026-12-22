@@ -304,6 +304,10 @@ function init(modules: { typescript: typeof ts }) {
     // Transform cache and pipeline
     // ---------------------------------------------------------------------------
     const transformCache = new Map<string, TransformCacheEntry>();
+    /** What TypeScript was given for each file, with the file's own version then. */
+    type Served = { version: string; result: TransformResult | null };
+    /** The latest of these, which the program holds. See `served` for one sync's. */
+    const lastServed = new Map<string, Served>();
     /** Per-file raw macro diagnostic cache — converted to ts.Diagnostic[] lazily in getSemanticDiagnostics */
     const rawMacroDiagnosticCache = new Map<string, TransformDiagnostic[]>();
     /** Per-file suggestion cache for Quick Fix code actions */
@@ -341,7 +345,8 @@ function init(modules: { typescript: typeof ts }) {
       const inEditor = isScriptFile(dep) ? `:${editorVersion(dep)}` : "";
       try {
         const st = fs.statSync(dep);
-        return `file:${st.mtimeMs}:${st.size}${inEditor}`;
+        // The change time too: a rename can put an older file in place.
+        return `file:${st.mtimeMs}:${st.ctimeMs}:${st.size}${inEditor}`;
       } catch {
         return `file:missing${inEditor}`;
       }
@@ -362,15 +367,24 @@ function init(modules: { typescript: typeof ts }) {
 
     /**
      * The stamp to keep for a file a macro read in a transform that began at
-     * `started`. If the file was written since, or so close to it that its
-     * timestamp can't tell, the macro may have read the text before that, so
+     * `started`. If the file changed since, or so close to it that its
+     * timestamps can't tell, the macro may have read the text before that, so
      * this is a stamp no file has and the next check looks again.
      */
     function stampAfterRead(dep: string, started: number): string {
       const stamp = dependencyVersion(dep, true);
-      const mtimeMs = Number(stamp.split(":")[1]);
+      let changed: number;
+      try {
+        // Deleting a file changes its directory.
+        const st = fs.statSync(stamp.startsWith("file:missing") ? path.dirname(dep) : dep);
+        changed = Math.max(st.mtimeMs, st.ctimeMs);
+      } catch {
+        return stamp;
+      }
+      // Some file systems keep whole seconds, or two.
+      const precision = changed % 1000 === 0 ? 2000 : 10;
       // A timestamp well in the future says nothing, and would never settle.
-      const recent = mtimeMs > started - 10 && mtimeMs < Date.now() + 1000;
+      const recent = changed > started - precision && changed < Date.now() + 1000;
       return recent ? "file:changed during the transform" : stamp;
     }
 
@@ -417,22 +431,31 @@ function init(modules: { typescript: typeof ts }) {
         .join("|");
     }
     /**
-     * Whether a transform in the cache read a file that has changed since.
-     * It compares with what each transform read, not with the stamps at the
-     * last update: a save that lands while the project updates is in those
-     * stamps without being in every transform.
+     * Forget each cached transform that read a file which has changed since,
+     * and say whether there was one. It compares with what each transform read,
+     * not with the stamps at the last update: a save that lands while the
+     * project updates is in those stamps without being in every transform.
+     * Forgotten, not only found: a file that left the program is never
+     * transformed again, and would count as changed on every request.
      */
-    function readFileChanged(): boolean {
+    function forgetChangedReads(): boolean {
       const current = new Map<string, string>();
-      for (const { depVersions } of transformCache.values()) {
-        for (const [dep, version] of depVersions) {
-          if (!version.startsWith("file:")) continue;
+      let forgot = false;
+      for (const [fileName, { depVersions }] of transformCache) {
+        const changed = [...depVersions].filter(([dep, version]) => {
+          if (!version.startsWith("file:")) return false;
           let now = current.get(dep);
           if (now === undefined) current.set(dep, (now = dependencyVersion(dep, true)));
-          if (now !== version) return true;
-        }
+          return now !== version;
+        });
+        if (changed.length === 0) continue;
+        for (const [dep] of changed) pipeline?.invalidate(dep);
+        pipeline?.invalidate(fileName);
+        transformCache.delete(fileName);
+        forgot = true;
       }
-      return false;
+      if (forgot) syncReadFileWatchers();
+      return forgot;
     }
     /** Counts transforms, and the count when the project was last updated. */
     let transforms = 0;
@@ -617,7 +640,6 @@ function init(modules: { typescript: typeof ts }) {
         // The comptime switch is process-global; set it from THIS project's
         // opt-in each time, since another project's plugin may have set it.
         setComptimeEvaluationEnabled(comptimeEnabled());
-        transforms++;
         const started = Date.now();
         const result = p.transform(normalizedFileName);
 
@@ -654,6 +676,7 @@ function init(modules: { typescript: typeof ts }) {
           version: currentVersion,
           depVersions,
         });
+        transforms++;
         syncReadFileWatchers();
         if (result.changed) {
           log(`Transformed ${normalizedFileName} (changed, ${result.code.length} chars)`);
@@ -662,6 +685,7 @@ function init(modules: { typescript: typeof ts }) {
         return result;
       } catch (error) {
         log(`Transform error for ${normalizedFileName}: ${error}`);
+        transformCache.delete(normalizedFileName);
         return null;
       }
     }
@@ -683,13 +707,27 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
+     * The expansion whose text TypeScript was last given, else null: what a span
+     * it returned is a position in. A newer one can already be in the cache, if
+     * a file a macro reads was saved while TypeScript worked.
+     */
+    function programResult(fileName: string): TransformResult | null {
+      const normalizedFileName = path.normalize(fileName);
+      const last = lastServed.get(normalizedFileName);
+      if (last?.version !== boundGetScriptVersion(normalizedFileName)) {
+        return expandedResult(fileName);
+      }
+      return last.result?.changed ? last.result : null;
+    }
+
+    /**
      * Map a span TypeScript returned in `fileName` that must be the user's own
      * text (a rename location, a reference, an edit's range) to the source.
      * Null when it is in macro-generated code (see mapSourceSpanToOriginal):
      * the caller drops it, by design.
      */
     function toSourceSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
-      const result = expandedResult(fileName);
+      const result = programResult(fileName);
       if (!result) return span;
       return mapSourceSpanToOriginal(span, result.mapper, {
         original: result.original,
@@ -741,7 +779,7 @@ function init(modules: { typescript: typeof ts }) {
      */
     function toSourceInsertionPoint(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
       if (span.length !== 0) return null;
-      const result = expandedResult(fileName);
+      const result = programResult(fileName);
       if (!result) return null;
       const { original, code, mapper } = result;
       const limit = Math.min(code.length, span.start + 2000);
@@ -831,7 +869,7 @@ function init(modules: { typescript: typeof ts }) {
     // pair the old text with the new version, and the program would keep that
     // text for good. So both calls get the same transform until the next sync,
     // which sees that the read file changed.
-    const served = new Map<string, { version: string; result: TransformResult | null }>();
+    const served = new Map<string, Served>();
     let pinServed = false;
     const servedResult = (normalizedFileName: string): TransformResult | null => {
       if (!pinServed) return getTransformResult(normalizedFileName);
@@ -839,7 +877,9 @@ function init(modules: { typescript: typeof ts }) {
       const pinned = served.get(normalizedFileName);
       if (pinned?.version === version) return pinned.result;
       const result = getTransformResult(normalizedFileName);
-      served.set(normalizedFileName, { version, result });
+      const pin = { version, result };
+      served.set(normalizedFileName, pin);
+      lastServed.set(normalizedFileName, pin);
       return result;
     };
 
@@ -892,7 +932,7 @@ function init(modules: { typescript: typeof ts }) {
         served.clear();
         // A file transformed since the last update (for its macro diagnostics,
         // say) has a fresh cache entry that the program hasn't seen.
-        if (transforms !== syncedTransforms || readFileChanged()) {
+        if (forgetChangedReads() || transforms !== syncedTransforms) {
           (info.project as { markAsDirty?: () => void }).markAsDirty?.();
         }
         boundUpdateFromProject();
