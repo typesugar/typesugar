@@ -579,6 +579,44 @@ const out = o.run();`
     ]);
   });
 
+  it("a long block with a parenthesised one in it", () => {
+    const many = Array.from({ length: 400 }, (_, i) => `g(${i});`).join(" ");
+    const text = `f(sum: { g((sum: { if (a) { b(); } ${many} })); 1; });`;
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.source).toBe(
+      `f((() => { sum: { g(((() => { sum: { if (a) { b(); } ${many} } return __labelvalue_w1; })())); 1; } return __labelvalue_w0; })());`
+    );
+  });
+
+  it.each([
+    ["a sibling key", "f({ k: sum: { 1; }, scaled: { x: 1 } });", "f({ k: 1, scaled: { x: 1 } });"],
+    ["a statement after the call", "f(sum: { 1; })\nscaled: { f(); }", "f(1); scaled: {"],
+  ])("does not take %s for the block's continuation", (_name, body, expected) => {
+    expect(flat(body)).toContain(expected);
+  });
+
+  it("a conditional in a `case`, before a labeled statement, is left alone", () => {
+    const text = "switch (v) { case c ? -sum : { a: 1 }: foo: for (;;) {} }";
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.changed).toBe(false);
+  });
+
+  it("a block that is an error has only that error", () => {
+    const r = run(
+      `${D}f(sum: { switch (a) { case 1: { const t = sum: { if (a) { continue; } 1; }; } } 1; });`
+    );
+    expect(r.diagnostics.filter((d) => d.severity === "error").map((d) => d.code)).toEqual([9229]);
+  });
+
+  it("labels in comments don't hide the blocks after them", () => {
+    const text = `// see sum: { ...\nconst u = "http://x", r = sum: { 1; };\n/**\n * sum: {\n */\nf(sum: { 2; });`;
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.sites?.map((site) => site.start)).toEqual([
+      text.indexOf("sum: { 1"),
+      text.indexOf("sum: { 2"),
+    ]);
+  });
+
   it("a block after `return;` is not returned", () => {
     const r = preprocessLabelExpressions(
       "function g() { return;\n sum: { f(); } }",
