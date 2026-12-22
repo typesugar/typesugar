@@ -1036,13 +1036,13 @@ export const TS9223: DiagnosticDescriptor = {
 collides with the \`yield\` keyword inside a generator function (\`function*\` or
 method generator), so TypeScript cannot parse it as a label.
 
-Use \`pure:\` or \`return:\` as the continuation instead:
+Use \`pure:\` as the continuation instead:
 
   function* g() {
     const result = let: {
       x << effect1()
     }
-    pure: { x + 1 }   // or  return: { x + 1 }
+    pure: { x + 1 }
     yield result
   }`,
   seeAlso: "https://typesugar.org/errors/TS9223",
