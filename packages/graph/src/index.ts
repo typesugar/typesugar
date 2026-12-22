@@ -68,6 +68,7 @@ export {
   verify,
   createInstance,
   toGraph,
+  toMermaid,
   reachableStates,
   deadEndStates,
   isNondeterministic,
