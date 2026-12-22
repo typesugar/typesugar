@@ -15,7 +15,7 @@ const ARROW_HELP = 'Edges are written "a -> b", in undirected graphs too.';
  *
  * Labels may not contain commas or brackets, arrows cannot be chained
  * (`a -> b -> c`), and names may not contain another arrow (`--`, `<-`, `=>`),
- * brackets, or a `#` at the start or after a space. All are rejected with a
+ * a separate `-`, `<` or `>` at either end, brackets, or a `#` at the start or after a space. All are rejected with a
  * `SyntaxError`.
  *
  * Blank lines and lines starting with `#` are ignored.
@@ -34,7 +34,7 @@ export function parseDigraph(source: string): Graph {
   const edges: [string, string, string?][] = [];
 
   const declare = (name: string, line: string): string => {
-    const problem = /--|<-|=>/.test(name)
+    const problem = /--|<-|=>|- >|^[-<>]+\s|\s[-<>][-<>.]*$/.test(name)
       ? ARROW_HELP
       : /(^|\s)#/.test(name)
         ? "Comments go on their own line."

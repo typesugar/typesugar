@@ -45,7 +45,7 @@ export interface VerificationResult {
    * state, or when `undeclaredStates` is not empty. Does not affect `valid`.
    */
   readonly trappedStates: ReadonlyArray<string>;
-  /** Initial or terminal states that no transition mentions, usually typos. */
+  /** Initial or terminal names that are neither listed nor used by a transition, usually typos. */
   readonly undeclaredStates: ReadonlyArray<string>;
   readonly nondeterministic: ReadonlyArray<{
     state: string;

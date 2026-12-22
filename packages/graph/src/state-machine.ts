@@ -50,14 +50,14 @@ export function defineStateMachine(
  * macro calls `verify()` at build time and never reads `cycles`.
  */
 export function verify(sm: StateMachineDefinition): VerificationResult {
-  const states = new Set([...sm.states, ...sm.transitions.flatMap((t) => [t.from, t.to])]);
+  const states = allStates(sm);
   const undeclared = [...new Set([sm.initial, ...(sm.terminal ?? [])])].filter(
     (s) => !states.has(s)
   );
   const reached = reachableStates(sm);
   // From an undeclared initial state nothing is reachable, which says nothing
   // about the other states.
-  const unreachable = states.has(sm.initial) ? sm.states.filter((s) => !reached.has(s)) : [];
+  const unreachable = states.has(sm.initial) ? [...states].filter((s) => !reached.has(s)) : [];
   const deadEnds = deadEndStates(sm);
   // A mistyped terminal name would make every state that leads to it look trapped.
   const trapped =
@@ -114,6 +114,11 @@ export function createInstance<S extends string, E extends string>(
   }
 
   return buildInstance(current);
+}
+
+/** The listed states, then any that only a transition names. */
+function allStates(sm: StateMachineDefinition): Set<string> {
+  return new Set([...sm.states, ...sm.transitions.flatMap((t) => [t.from, t.to])]);
 }
 
 /** Convert a state machine to its underlying directed graph. */
@@ -199,7 +204,7 @@ export function reachableStates(sm: StateMachineDefinition): Set<string> {
 export function deadEndStates(sm: StateMachineDefinition): string[] {
   const terminal = new Set(sm.terminal ?? []);
   const hasOutgoing = new Set(sm.transitions.map((t) => t.from));
-  return sm.states.filter((s) => !hasOutgoing.has(s) && !terminal.has(s));
+  return [...allStates(sm)].filter((s) => !hasOutgoing.has(s) && !terminal.has(s));
 }
 
 /** States from which no terminal state and no dead end can be reached. */
@@ -211,7 +216,7 @@ function trappedStates(sm: StateMachineDefinition, deadEnds: readonly string[]):
   for (const state of leavesLoop) {
     for (const source of reversed.get(state) ?? []) leavesLoop.add(source);
   }
-  return sm.states.filter((s) => !leavesLoop.has(s));
+  return [...allStates(sm)].filter((s) => !leavesLoop.has(s));
 }
 
 /** Transitions where one state and event lead to several targets. */

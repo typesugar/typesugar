@@ -48,7 +48,8 @@ const ug = graph`
 
 Each line defines edges from a source node to one or more targets. The DSL auto-creates nodes on first reference.
 Text in brackets is the edge's `label`, not a weight: set weights with `addEdge` (below).
-Names can contain spaces but not brackets or another arrow (`--`, `<-`, `=>`). Comments go on their own line, starting with `#`, so a name can't have a `#` after a space.
+Names can contain spaces but not brackets or another arrow (`--`, `<-`, `=>`), and
+can't start or end with a separate `-`, `<` or `>`. Comments go on their own line, starting with `#`, so a name can't have a `#` after a space.
 
 The tags parse text written in the source. For text read at run time, call `parseDigraph(text)`.
 

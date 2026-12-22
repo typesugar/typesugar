@@ -175,7 +175,19 @@ describe("verify", () => {
   it("knows a state that only a transition names", () => {
     const transitions = [{ from: "A", event: "go", to: "B" }];
     const r = verify({ states: ["A"], transitions, initial: "A", terminal: ["B"] });
-    expect(r.undeclaredStates).toEqual([]);
+    expect([r.undeclaredStates, r.valid]).toEqual([[], true]);
+  });
+
+  it("checks a state that only a transition names", () => {
+    const transitions = [
+      { from: "A", event: "go", to: "B" },
+      { from: "A", event: "again", to: "A" },
+      { from: "X", event: "q", to: "A" },
+    ];
+    const r = verify({ states: ["A", "T"], transitions, initial: "A", terminal: ["T"] });
+    expect(r.deadEndStates).toEqual(["B"]);
+    expect(r.unreachableStates).toEqual(["T", "X"]);
+    expect([r.trappedStates, r.valid]).toEqual([[], false]);
   });
 
   it("names a mistyped initial or terminal state", () => {
@@ -196,12 +208,20 @@ describe("DSL text that used to be misread", () => {
     expect(() => digraph`a -> ,`).toThrow(/Missing targets/);
   });
 
-  it.each(["a --> b", "a <-> b", "a ->> b", "a <- b", "a => b", "a ---> b"])(
-    "rejects the arrow in %s",
-    (text) => {
-      expect(() => parseDigraph(text)).toThrow(/Edges are written/);
-    }
-  );
+  it.each([
+    "a --> b",
+    "a <-> b",
+    "a ->> b",
+    "a <- b",
+    "a => b",
+    "a ---> b",
+    "a - -> b",
+    "a -> > b",
+    "a -.-> b",
+    "a - > b",
+  ])("rejects the arrow in %s", (text) => {
+    expect(() => parseDigraph(text)).toThrow(/Edges are written/);
+  });
 
   it.each(["a -> b, # note", "a -> b [x], # note", "a -> # note"])(
     "rejects the comment in %s",
