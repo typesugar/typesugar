@@ -176,7 +176,7 @@ Trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust).
 - **VS Code 1.130 and later** (July 2026): VS Code's own TypeScript extension
   does not run in Restricted Mode either, so no TypeScript server starts and
   no plugin of any kind loads until you trust the folder.
-- **VS Code 1.96 to 1.129:** the TypeScript extension runs in Restricted Mode
+- **VS Code 1.85 to 1.129:** the TypeScript extension runs in Restricted Mode
   with VS Code's bundled TypeScript only. It ignores the workspace's
   `typescript.tsdk` and `typescript.tsserver.pluginPaths`, and passes the
   TypeScript server the plugins of enabled extensions only. A `tsconfig.json`
