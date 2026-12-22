@@ -119,6 +119,18 @@ describe("Complex", () => {
       expect(isZero(complex(0.0001, 0), 0.001)).toBe(true);
       expect(isZero(complex(1, 0))).toBe(false);
     });
+
+    it("the default tolerance is 1e-10", () => {
+      for (const [within, off] of [
+        [true, 5e-11],
+        [false, 2e-10],
+      ] as const) {
+        expect(equals(complex(1, 1), complex(1 + off, 1 + off))).toBe(within);
+        expect(isReal(complex(5, off))).toBe(within);
+        expect(isImaginary(complex(off, 5))).toBe(within);
+        expect(isZero(complex(off, off))).toBe(within);
+      }
+    });
   });
 
   describe("toString", () => {
@@ -316,6 +328,10 @@ describe("Complex", () => {
         const expected = Math.SQRT1_2;
         expect(result.re).toBeCloseTo(expected);
         expect(result.im).toBeCloseTo(expected);
+      });
+
+      it("sqrt(0) = 0", () => {
+        expect(isZero(Fl.sqrt(ZERO))).toBe(true);
       });
 
       it("sqrt(-1) = i", () => {
