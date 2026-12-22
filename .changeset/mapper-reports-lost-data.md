@@ -13,7 +13,7 @@ Breaking: mappings that lost data, or gave a value the target type doesn't allow
 - a field with a `renamePaths` rule and a `nested`, `collections` or `rename` rule that contradicts it, or with `renamePaths` rules for the whole field and for a path below it;
 - an optional field below a `renamePaths` target that nothing maps.
 
-Breaking: for `transformArrayInto` and `collections`, an expression in `const`, or one that creates a `compute` function (`compute: { id: makeCounter() }`), runs once, before the elements are mapped, not once per element. It runs even when the array is empty or absent.
+Breaking: for `transformArrayInto` and `collections`, an expression in `const`, or one that creates a `compute` function (`compute: { id: makeCounter() }`), runs once, not once per element: before the elements are mapped, and before the other fields of the object that holds the array. It runs even when the array is empty or absent.
 
 `await` and `yield` work in `const` and `compute` expressions. In a call that uses one and has a `collections` rule or a source that isn't a plain variable, all `const` expressions run before the fields are read.
 

@@ -247,7 +247,7 @@ const dto = transformInto<From, To>(getUser());
 
 ## What the Build Checks
 
-- **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`. When `rename` gives a `nested` or `collections` field another source, `compute` in those rules receives `any`.
+- **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`. It can't see that `rename` gives a `nested` or `collections` field another source. In those rules, `compute` receives `any`, unless the source also has a field with the target's name: then TypeScript checks the rules against that field. Write `(v: any) => ...` and `"x" as never` there.
 - **The macro** checks each copied field. It reports a target field with no source, a source type that doesn't fit, a private field, and a value that may be `null` or `undefined` when the target doesn't accept it.
 
 The target must be an object type with known fields. A union, an index signature, a type parameter or a field keyed by a symbol is an error. For a union, narrow the source first and map each case to its own type.

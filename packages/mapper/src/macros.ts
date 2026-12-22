@@ -438,7 +438,11 @@ function isGenericMappedType(type: ts.Type): boolean {
   type.getProperties();
   const isGeneric = (keys: ts.Type): boolean =>
     (keys.flags & ts.TypeFlags.Instantiable) !== 0 ||
-    (keys.isUnionOrIntersection() && keys.types.some(isGeneric));
+    (keys.isUnion() && keys.types.some(isGeneric)) ||
+    // `keyof T & "id"` is at most "id".
+    (keys.isIntersection() &&
+      keys.types.some(isGeneric) &&
+      !keys.types.some((k) => k.isStringLiteral() || k.isNumberLiteral()));
   const keys = (type as { constraintType?: ts.Type }).constraintType;
   return keys !== undefined && isGeneric(keys);
 }
@@ -454,7 +458,9 @@ function unmappableReason(ctx: MacroContext, type: ts.Type): string | undefined 
   }
   if (type.flags & NOT_AN_OBJECT) return "it is not an object type with known fields.";
   if (type.isUnion()) {
-    if (haveSameFields(ctx, type.types)) return unmappableReason(ctx, type.types[0]);
+    if (haveSameFields(ctx, type.types)) {
+      return type.types.map((member) => unmappableReason(ctx, member)).find((reason) => reason);
+    }
     return "a union has no single list of fields. Narrow the source, and map each case to its own type.";
   }
   if (type.flags & ts.TypeFlags.Instantiable) {
@@ -963,12 +969,13 @@ function pathKey(path: readonly string[]): string {
 }
 
 /**
- * Read a path that exists, with `?.` below each parent that may be null or undefined. `mayMiss` is
- * true when there is such a parent.
+ * Read a path that exists. `mayMiss` is true when a parent on it may be null or undefined; with
+ * `optional`, the read then gives `undefined`.
  */
 function readPath(
   root: PathRoot,
-  path: readonly string[]
+  path: readonly string[],
+  optional: boolean
 ): { access: ts.Expression; mayMiss: boolean } {
   const { ctx } = root;
   let access = root.source;
@@ -977,7 +984,7 @@ function readPath(
   let mayMiss = false;
   path.forEach((part, i) => {
     mayMiss ||= nullable;
-    access = createPropertyAccess(ctx, access, part, nullable);
+    access = createPropertyAccess(ctx, access, part, nullable && optional);
     const symbol = ctx.typeChecker.getPropertyOfType(type, part);
     if (!symbol) return;
     const field = fieldType(ctx, symbol);
@@ -1046,17 +1053,17 @@ function buildRenamePathsField(
     return ctx.factory.createObjectLiteralExpression();
   }
   const toType = fieldType(ctx, toProp).type;
-  const { access, mayMiss } = readPath(root, levelPath);
-  const kinds = fromSym && nullishKinds(ctx, fromSym);
-  const from = kinds && { null: kinds.null, undefined: kinds.undefined || mayMiss };
+  const from = fromSym && nullishKinds(ctx, fromSym);
   const to = nullishKinds(ctx, toProp);
+  const { access, mayMiss } = readPath(root, levelPath, to.undefined);
   const fromType = fromSym && fieldType(ctx, fromSym).type;
 
   // When the whole object comes from one source object that may be absent, and the target accepts
   // that, the absent value is passed through instead of an object full of `undefined`.
   const passesThrough =
     from !== undefined &&
-    (from.null || from.undefined) &&
+    (from.null || from.undefined || mayMiss) &&
+    (!mayMiss || to.undefined) &&
     (!from.null || to.null) &&
     (!from.undefined || to.undefined) &&
     entries.every(
