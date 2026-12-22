@@ -233,8 +233,8 @@ export interface ImportBinding {
  * Resolution shape (CLAUDE.md "Resolving things a macro just generated"):
  * the import/declaration tables are a scan of the pre-transform source,
  * which is correct here because they describe the USER's bindings; names this
- * pass itself binds (pending plain imports) are tracked in the live
- * `claimedNames` side-table, consulted by every later `ensureImport`/`safeRef`
+ * pass itself binds (pending plain imports) or has referred to bare are tracked
+ * in the live `claimedNames` side-table, consulted by every later `ensureImport`/`safeRef`
  * in the same pass.
  *
  * `localDecls` deliberately holds every binding ANYWHERE in the file
@@ -274,12 +274,19 @@ export class FileBindingCache {
   private pendingAliases = new Map<string, PendingAliasEntry>();
 
   /**
-   * Names bound by pending PLAIN (non-aliased) imports this pass registered:
-   * name -> `${symbol}\0${from}` key. Live same-pass state, so a second module
-   * wanting the same bare name is aliased instead of binding it twice
-   * (deep review core #26).
+   * What each bare name this pass emitted refers to: name -> `${symbol}\0${from}`
+   * key. Covers pending PLAIN (non-aliased) imports and bare {@link safeRef}
+   * results other than globals. Live same-pass state, so a second module wanting
+   * the same bare name is aliased instead of binding it twice (deep review core #26).
    */
   private claimedNames = new Map<string, string>();
+
+  /**
+   * Globals {@link safeRef} returned bare this pass -> the modules its callers
+   * named. A plain import of that name would capture those references, which is
+   * right only when they all named the module being imported.
+   */
+  private bareGlobals = new Map<string, Set<string>>();
 
   /** Counter for generating unique alias names */
   private aliasCounter = 0;
@@ -466,11 +473,16 @@ export class FileBindingCache {
 
   /**
    * Whether `name` is bound anywhere in the file — by an import of any form, a
-   * declaration/parameter at any depth, or a plain import this pass already
-   * registered. Used by `MacroContext.tryShortName` (deep review core #44).
+   * declaration/parameter at any depth, a plain import this pass already
+   * registered, or a bare name {@link safeRef} returned. Used by `MacroContext.tryShortName` (deep review core #44).
    */
   isNameBound(name: string): boolean {
-    return this.importMap.has(name) || this.localDecls.has(name) || this.claimedNames.has(name);
+    return (
+      this.importMap.has(name) ||
+      this.localDecls.has(name) ||
+      this.claimedNames.has(name) ||
+      this.bareGlobals.has(name)
+    );
   }
 
   /**
@@ -480,7 +492,8 @@ export class FileBindingCache {
    * - Tier 0: Known JS globals — always safe
    * - Tier 1: Check file import map — safe if from same module and no
    *   nested binding shadows it
-   * - Tier 2: Check local declarations — conflict if declared
+   * - Tier 2: Check local declarations — conflict if declared, or if the bare
+   *   name already refers to another module's export this pass
    *
    * @param symbol - The symbol name to reference (e.g., "Eq")
    * @param from - The module the symbol should come from (e.g., "@typesugar/std")
@@ -490,8 +503,16 @@ export class FileBindingCache {
     // Tier 0: a known global name the file does not rebind anywhere. Global
     // names ARE routinely shadowed (`import { Map } from "immutable"`, a local
     // `Request`), and then the bare name is not the global (deep review core #27).
-    if (KNOWN_GLOBALS.has(symbol) && !this.isNameBound(symbol)) {
+    if (
+      KNOWN_GLOBALS.has(symbol) &&
+      !this.importMap.has(symbol) &&
+      !this.localDecls.has(symbol) &&
+      !this.claimedNames.has(symbol)
+    ) {
       this.stats.tier0++;
+      const askedBy = this.bareGlobals.get(symbol);
+      if (askedBy) askedBy.add(from);
+      else this.bareGlobals.set(symbol, new Set([from]));
       // Cache globals by symbol only (module doesn't matter)
       let cached = this.identifierCache.get(symbol);
       if (!cached) {
@@ -522,7 +543,7 @@ export class FileBindingCache {
     }
 
     // Tier 2: Check if the name is bound anywhere in the file, or claimed by
-    // a pending plain import of a DIFFERENT (symbol, from) this pass.
+    // a bare reference to a DIFFERENT (symbol, from) this pass.
     const claimedBy = this.claimedNames.get(symbol);
     if (this.localDecls.has(symbol) || (claimedBy !== undefined && claimedBy !== cacheKey)) {
       this.stats.tier2++;
@@ -531,8 +552,10 @@ export class FileBindingCache {
     }
 
     // Not in scope at all — bare identifier is safe, use cache
-    // (Note: the caller may need to also ensure the import exists)
+    // (Note: the caller may need to also ensure the import exists). Claimed,
+    // so a later import of this name from another module can't capture it.
     this.stats.tier2++;
+    this.claimedNames.set(symbol, cacheKey);
     let cached = this.identifierCache.get(cacheKey);
     if (!cached) {
       cached = ts.factory.createIdentifier(symbol);
@@ -557,8 +580,8 @@ export class FileBindingCache {
    *   module → bare identifier (reuse).
    * - Name already bound (an import of another module or kind — `import type`,
    *   default, namespace, `import =` — a declaration or parameter anywhere in
-   *   the file, or a plain import of another module registered earlier this
-   *   pass) → aliased import.
+   *   the file, or a plain import or bare {@link safeRef} result for another
+   *   module earlier this pass) → aliased import.
    * - Otherwise → registers a plain pending import (`import { symbol } from "from"`).
    */
   ensureImport(symbol: string, from: string): ts.Identifier {
@@ -572,14 +595,16 @@ export class FileBindingCache {
     }
     const key = `${symbol}\0${from}`;
     const claimedBy = this.claimedNames.get(symbol);
+    const globalFor = this.bareGlobals.get(symbol);
     if (
       this.importMap.has(symbol) ||
       this.localDecls.has(symbol) ||
-      (claimedBy !== undefined && claimedBy !== key)
+      (claimedBy !== undefined && claimedBy !== key) ||
+      (globalFor !== undefined && (globalFor.size > 1 || !globalFor.has(from)))
     ) {
       // Conflict: the name is already bound — by an import of another
       // module/kind/export, a declaration or parameter anywhere in the file,
-      // or a plain import of a different module this pass registered. Alias it
+      // or a bare reference to something else this pass emitted. Alias it
       // (getOrCreateAlias also records the pending import).
       this.stats.conflicts++;
       return this.getOrCreateAlias(symbol, from);
