@@ -32,7 +32,8 @@
     }
   },
   "activationEvents": [
-    "workspaceContains:**/node_modules/typesugar/package.json"
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact"
   ],
   "main": "./dist/extension.js",
   "contributes": {
