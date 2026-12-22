@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import * as ts from "typescript";
 import "@typesugar/std/macros";
-import { transformCode } from "@typesugar/transformer";
+import { transformCode, TransformationPipeline } from "@typesugar/transformer";
 import {
   defineLabeledBlockMacro,
   globalRegistry,
@@ -17,6 +17,7 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import { mayContainLabelExpression } from "../src/label-expression-gate.js";
+import { preprocessLabelExpressions } from "../src/arrow-comprehension-preprocess.js";
 
 const SUM = "@pep066-w1/sum/syntax";
 const OTHER = "@pep066-w1/other/syntax";
@@ -207,6 +208,22 @@ describe("ordinary JavaScript that looks like a label is left alone", () => {
       "ternary true-branch",
       "declare const c: boolean, sum: number;\nconst r = c ? sum : { x: 1 };",
     ],
+    [
+      "arrow in a ternary's true-branch",
+      "declare const c: boolean, sum: number;\nconst r = c ? () => sum : { a: 1 };",
+    ],
+    [
+      "arrow in a nested ternary",
+      "declare const c: boolean, sum: number;\nconst r = c ? c ? () => sum : { a: 1 } : 3;",
+    ],
+    [
+      "arrow in a ternary argument",
+      "declare const c: boolean, sum: number, a: number, f: Function;\nf(c ? () => sum : { a }, 3);",
+    ],
+    [
+      "arrow in a case label",
+      "declare const v: unknown, sum: number;\nswitch (v) { case () => sum: { v; } }",
+    ],
     ["object key", "const r = { sum: { x: 1 } };"],
     ["case label", "declare const v: number, sum: number;\nswitch (v) { case sum: { break; } }"],
     ["parameter type", "const f = (sum: { x: number }) => sum.x;"],
@@ -297,6 +314,90 @@ describe("where the value ends", () => {
     );
   });
 
+  it("a real block in a ternary's true-branch is rewritten", () => {
+    const code = ok("declare const c: boolean;\nconst r = c ? () => sum: { 1; 2; } : undefined;");
+    expect(code).toMatch(/c \? \(?\(\) => 1 \+ 2\)? : undefined/);
+  });
+
+  it.each([
+    ["two blocks", "const a = sum: { 1; }, b = sum: { a; 2; };", "const a = 1; const b = a + 2;"],
+    [
+      "two after a plain one",
+      "const a = f(), b = sum: { 1; }, c = sum: { 2; };",
+      "const a = f(); const b = 1; const c = 2;",
+    ],
+    [
+      "a plain one between",
+      "const a = sum: { 1; }, d = f(), b = sum: { 2; };",
+      "const a = 1, d = f(); const b = 2;",
+    ],
+    [
+      "an arrow, then a block",
+      "const a = () => sum: { 1; }, b = sum: { 2; };",
+      "const a = () => 1; const b = 2;",
+    ],
+    [
+      "a block, then an arrow",
+      "const a = sum: { 1; }, b = () => sum: { 2; };",
+      "const a = 1, b = () => 2;",
+    ],
+    ["a comma on the next line", "const a = sum: { 1; }\n  , d = 2;", "const a = 1, d = 2;"],
+  ])("declarators: %s", (_name, body, expected) => {
+    const code = ok(`declare const f: () => number;\n${body}`);
+    expect(code.replace(/\s+/g, " ")).toContain(expected);
+  });
+
+  it("a block in the arrow a `yield:` returns", () => {
+    const code = ok(
+      "const f = () => let: { x << [1]; } yield: () => let: { y << [x]; } yield: y;",
+      DO
+    );
+    expect(code.replace(/\s+/g, " ")).toMatch(/\[1\]\.map\(.*=> \(?\(\) => \[x\]\.map\(/);
+  });
+
+  it("a block in a call in `yield:`", () => {
+    const code = ok(
+      "later(() => let: { x << [1]; } yield: later(() => sum: { x; 2; }, 5), 7);",
+      `${DO}\nimport "${SUM}";`
+    );
+    expect(code.replace(/\s+/g, " ")).toMatch(/later\(\(\) => x \+ 2, 5\)\), 7\);/);
+  });
+
+  it.each(["() => { return x }", "x as { a: 1 }"])(
+    "`yield: %s` without a semicolon leaves valid text",
+    (value) => {
+      const r = preprocessLabelExpressions(
+        `const f = () => let: { x << [1]; } yield: ${value}\n`,
+        "a.ts",
+        new Map([["let", new Set(["yield"])]])
+      );
+      expect(r.source).toContain(`${value}; return __labelvalue_0; }`);
+    }
+  );
+
+  it.each(["+ 1", "* 2", ".x", "as number", "? 1 : 2", "(1)"])(
+    "an operand (`sum: { … } %s`) is not rewritten, so nothing is dropped silently",
+    (rest) => {
+      const text = `const r = sum: { 1; } ${rest};`;
+      const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+      expect(r.source).toBe(text);
+    }
+  );
+
+  it.each([
+    ["if", "declare const c: boolean;\nif (c) var r = sum: { 1; };"],
+    ["for", "for (const i of [1]) var r = sum: { i; };"],
+    [
+      "if, with a continuation",
+      "declare const c: boolean;\nif (c) var r = sum: { 1; } scaled: { 2 }",
+    ],
+  ])("as the unbraced body of %s is an error at the label", (_name, body) => {
+    const r = run(body);
+    expect(r.errors.map((d) => d.message)).toEqual([
+      expect.stringMatching(/^(?=.*'sum:' is used as a value)(?=.*Put braces around)/s),
+    ]);
+  });
+
   it("directly in a `case`, says how to write it", () => {
     const r = run("switch (1 as number) { case 1: const r = sum: { 1; }; r; }");
     expect(r.errors.map((d) => d.message)).toEqual([expect.stringContaining("put braces around")]);
@@ -313,6 +414,21 @@ describe("generators", () => {
     expect(code9223(run(GEN))).toBe(0);
   });
 
+  it.each([
+    ["a const", "function* g() { const r = let: { x << [1]; } yield: { x + 1 }\n yield r; }"],
+    ["a method", "class C { *g() { const r = let: { x << [1]; } yield: { x + 1 }\n yield r; } }"],
+    ["a return", "function* g() { return let: { x << [1]; } yield: { x } }"],
+    [
+      "a later declarator",
+      "function* g() { const a = 1, r = let: { x << [1]; } yield: { x }\n yield r; }",
+    ],
+  ])("TS9223 for the value form in %s, once and at the label", (_name, body) => {
+    const r = run(body, `import "@typesugar/std/syntax/do";`);
+    const at = r.diagnostics.filter((d) => d.code === 9223).map((d) => d.start);
+    expect(at).toEqual([r.source.indexOf("yield: {")]);
+    expect(r.errors).toHaveLength(1);
+  });
+
   it("suggests only continuations that parse", () => {
     const r = run(GEN, `import "@typesugar/std/syntax/do";`);
     const message = r.diagnostics.find((d) => d.code === 9223)!.message;
@@ -324,10 +440,52 @@ describe("generators", () => {
     ["a string", 'const s = "; yield: { x }";'],
     ["a template", "const s = `; yield: { ${1} }`;"],
     ["a property", "const o = { a: 1, yield: { x: 1 } };"],
+    ["a nested arrow's value", "const f = () => let: { x << [1]; } yield: { x };"],
+    [
+      "a value in a nested function",
+      "const f = () => { const r = let: { x << [1]; } yield: { x }; return r; };",
+    ],
     ["a nested function", "const f = () => { let: { x << [1]; } yield: { x } };"],
   ])("%s is not a `yield:` label", (_name, body) => {
     const r = run(`function* g() {\n  ${body}\n}`, `import "@typesugar/std/syntax/do";`);
     expect(code9223(r)).toBe(0);
+  });
+});
+
+describe("programs that already hold the rewritten text", () => {
+  it("a dependency's edit doesn't lose the rewrite of the file using it", () => {
+    const files = new Map([
+      ["/w1/dep.ts", "export const d = 1;"],
+      [
+        "/w1/use.ts",
+        `import "${SUM}";\nimport { d } from "./dep";\nexport const r = sum: { d; 2; };`,
+      ],
+    ]);
+    const pipeline = new TransformationPipeline(
+      { target: ts.ScriptTarget.ES2022 },
+      [...files.keys()],
+      {
+        readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
+        fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
+      }
+    );
+    expect(pipeline.transform("/w1/use.ts").code).toContain("r = d + 2");
+    files.set("/w1/dep.ts", "export const d = 2;");
+    pipeline.invalidate("/w1/dep.ts");
+    const again = pipeline.transform("/w1/use.ts");
+    expect(again.code).toContain("r = d + 2");
+    expect(again.diagnostics).toEqual([]);
+  });
+
+  it("an unimported label with a non-ASCII name gets its hint", () => {
+    define({
+      name: "pep066Summer",
+      label: "été",
+      syntaxModule: "@pep066-w1/ete/syntax",
+      expandExpression: sumOf,
+    });
+    const r = run("const r = été: { 1; }", "");
+    expect(r.diagnostics.find((d) => d.code === 9224)?.message).toContain("'été:'");
   });
 });
 
