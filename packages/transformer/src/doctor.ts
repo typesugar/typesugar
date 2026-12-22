@@ -289,6 +289,43 @@ export function checkTransformerPlugin(cwd: string): DiagnosticCheck {
   }
 }
 
+/** `<package>` or `@scope/<package>` of a module name. */
+function packageOf(moduleName: string): string {
+  return moduleName
+    .split("/")
+    .slice(0, moduleName.startsWith("@") ? 2 : 1)
+    .join("/");
+}
+
+/**
+ * Where an editor running the project's own TypeScript can't find `plugin`:
+ * the directory to install it in. tsserver looks in the `node_modules` holding
+ * the real TypeScript and in those above it, never from the project. pnpm keeps
+ * the real one in the workspace root's store. Undefined when the plugin is
+ * found, or when the project's TypeScript isn't.
+ */
+function editorPluginMissingFrom(cwd: string, plugin: string): string | undefined {
+  let typescriptDir: string;
+  try {
+    const manifest = createRequire(path.join(cwd, "package.json")).resolve(
+      "typescript/package.json"
+    );
+    typescriptDir = path.dirname(fs.realpathSync(manifest));
+  } catch {
+    return undefined;
+  }
+  let installDir = cwd;
+  for (let dir = path.dirname(typescriptDir); ; dir = path.dirname(dir)) {
+    if (path.basename(dir) === "node_modules") {
+      if (fs.existsSync(path.join(dir, packageOf(plugin), "package.json"))) return undefined;
+      installDir = path.dirname(dir);
+    } else if (fs.existsSync(path.join(dir, "node_modules", packageOf(plugin), "package.json"))) {
+      return undefined;
+    }
+    if (dir === path.dirname(dir)) return installDir;
+  }
+}
+
 export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
   const tsconfigPath = path.join(cwd, "tsconfig.json");
 
@@ -321,16 +358,30 @@ export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
       };
     }
 
-    const hasLSPlugin = read.plugins.some(
-      (p) => p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name)
+    const listed = read.plugins.flatMap((p) =>
+      p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name) ? [p.name] : []
     );
 
-    if (!hasLSPlugin) {
+    if (listed.length === 0) {
       return {
         name: "Language service plugin configured",
         status: "warn",
         message: "Language service plugin not found (optional but recommended)",
         fix: `Add { "name": "${LANGUAGE_SERVICE_PLUGIN_NAME}" } to compilerOptions.plugins for IDE support`,
+      };
+    }
+
+    const missing = listed.map((plugin) => ({
+      plugin,
+      installDir: editorPluginMissingFrom(cwd, plugin),
+    }));
+    const [first] = missing;
+    if (missing.every((m) => m.installDir !== undefined)) {
+      return {
+        name: "Language service plugin configured",
+        status: "warn",
+        message: `tsconfig.json lists "${first.plugin}", but editors that run the project's TypeScript won't find it (the VS Code extension has its own copy)`,
+        fix: `Install ${packageOf(first.plugin)} as a devDependency in ${first.installDir}`,
       };
     }
 
