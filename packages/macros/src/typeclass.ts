@@ -74,9 +74,9 @@ import {
 } from "./specialize.js";
 // Static: instance-extraction imports only specialize and instance-resolver.
 import {
-  containsMacroCall,
   inliningFailureReporter,
   methodInlineSymbols,
+  rewrittenSyntax,
 } from "./instance-extraction.js";
 import { derivedCallOf } from "./instance-scanner.js";
 import {
@@ -2193,10 +2193,9 @@ function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
 /**
  * `methods` as the specialization registry may inline them at call sites:
  *
- * - Without those whose body calls a macro (`summon<Clone<Tree>>()` in a
- *   recursive instance). A method's source still holds the macro call that
- *   the transformer expands only in the instance's own file, so inlining it
- *   would copy an unexpanded call that throws at run time.
+ * - Without those whose body the transformer rewrites where it is written
+ *   (`summon<Clone<Tree>>()` in a recursive instance): see
+ *   {@link rewrittenSyntax}.
  * - Each with the symbols its free value and type names resolve to here
  *   (`methodInlineSymbols`, the instance's own file's module scope allowed),
  *   and without those that can't be inlined anywhere (a `this`-dependent
@@ -2221,7 +2220,7 @@ function inlineableMethods(
         : undefined;
     const method = name ? methods.get(name) : undefined;
     if (!name || !method) continue;
-    if (containsMacroCall(ctx.typeChecker, prop, inliningFailureReporter(ctx))) {
+    if (rewrittenSyntax(ctx, prop, inliningFailureReporter(ctx))) {
       methods.delete(name);
       continue;
     }
@@ -2232,7 +2231,7 @@ function inlineableMethods(
     // bound inside the body, by lib/ambient declarations, or by its own module.
     if (isSyntheticNode(fnNode) || !fnNode.parent) continue;
     const symbols = methodInlineSymbols(
-      ctx.typeChecker,
+      ctx,
       fnNode,
       fnNode.getSourceFile(),
       inliningFailureReporter(ctx)

@@ -21,6 +21,7 @@ import type { MacroContext } from "@typesugar/core";
 import {
   cloneNodeDeep,
   extractTypeArgumentsContent,
+  getTypeRewriteForType,
   globalRegistry,
   isSyntheticNode,
 } from "@typesugar/core";
@@ -598,10 +599,11 @@ function isModuleScopeDeclaration(decl: ts.Declaration): boolean {
  * its dictionary, which is always correct.
  */
 function callsMacro(
-  checker: ts.TypeChecker,
+  host: RewriteCheckHost,
   node: ts.Node,
   onCheckerFailure?: InliningCheckerFailure
 ): boolean {
+  const checker = host.typeChecker;
   const callee = ts.isCallExpression(node)
     ? node.expression
     : ts.isTaggedTemplateExpression(node)
@@ -617,6 +619,7 @@ function callsMacro(
   }
   // A synthetic callee is outside the checker's contract (CLAUDE.md): by name.
   if (isSyntheticNode(callee)) return true;
+  if (host.isMacro) return host.isMacro(callee);
   let symbol: ts.Symbol | undefined;
   try {
     symbol = checker.getSymbolAtLocation(callee);
@@ -629,26 +632,95 @@ function callsMacro(
   return decls.length === 0 || decls.every((d) => d.getSourceFile().isDeclarationFile);
 }
 
+/** What {@link rewrittenSyntax} asks about a body: the checker, and the program its types are from. */
+export interface RewriteCheckHost extends Pick<MacroContext, "typeChecker" | "program"> {
+  /**
+   * Is this callee, named like a macro, one of the macros the file it is in
+   * imports? Absent: an imported callee counts as one.
+   */
+  isMacro?: (callee: ts.Identifier) => boolean;
+}
+
 /**
- * Does `node` (an instance method's body) contain a macro call? Such a method
- * is never inlined from its source: see {@link callsMacro}.
+ * Is the member `access` names one the transformer supplies, so that the
+ * receiver has none at run time? By the receiver's type at the read (never by
+ * the member's name alone): a member of an `@opaque`/`@adt` type, which is
+ * erased; a member the type doesn't have (an extension method, a typeclass
+ * method written as one); or one only a `declare global` block gives it (the
+ * stub that makes an extension method type-check).
  */
-export function containsMacroCall(
-  checker: ts.TypeChecker,
-  node: ts.Node,
+function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpression): boolean {
+  const checker = host.typeChecker;
+  const receiver = checker.getNonNullableType(checker.getTypeAtLocation(access.expression));
+  if (receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return false;
+  const { program } = host;
+  const parts = receiver.isUnion() ? receiver.types : [receiver];
+  if (program && parts.some((t) => getTypeRewriteForType(program, t))) return true;
+  const called = ts.isCallExpression(access.parent) && access.parent.expression === access;
+  if (!called) return false;
+  const member = checker.getPropertyOfType(checker.getApparentType(receiver), access.name.text);
+  if (!member) return !checker.getSymbolAtLocation(access.name);
+  const decls = member.getDeclarations() ?? [];
+  return decls.length > 0 && decls.every(isInDeclareGlobal);
+}
+
+/** Is `node` inside a `declare global` block? */
+function isInDeclareGlobal(node: ts.Node): boolean {
+  for (let n: ts.Node | undefined = node; n; n = n.parent) {
+    if (ts.isModuleDeclaration(n) && n.flags & ts.NodeFlags.GlobalAugmentation) return true;
+  }
+  return false;
+}
+
+/**
+ * The part of a function or method body that the transformer rewrites where
+ * the body is written, as text for a message, or undefined when there is
+ * none: a labeled block (`requires: { n > 0; }`), a macro call, or a member
+ * the receiver doesn't have at run time ({@link isSuppliedMember}).
+ *
+ * A body is inlined or specialized by copying its source, and the copy is
+ * never visited. So the label checked nothing, the macro call threw, and
+ * `k.twice()` was "not a function". Such a body is called instead, which is
+ * always correct.
+ */
+export function rewrittenSyntax(
+  host: RewriteCheckHost,
+  body: ts.Node,
   onCheckerFailure?: InliningCheckerFailure
-): boolean {
-  let found = false;
+): string | undefined {
+  let found: string | undefined;
   const visit = (n: ts.Node): void => {
     if (found || ts.isTypeNode(n)) return;
-    if (callsMacro(checker, n, onCheckerFailure)) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(n, visit);
+    found = rewrittenNode(host, n, onCheckerFailure);
+    if (!found) ts.forEachChild(n, visit);
   };
-  visit(node);
+  visit(body);
   return found;
+}
+
+/** {@link rewrittenSyntax} for `node` itself, not what is inside it. */
+function rewrittenNode(
+  host: RewriteCheckHost,
+  node: ts.Node,
+  onCheckerFailure?: InliningCheckerFailure
+): string | undefined {
+  // Any label: a loop's own label belongs to a body that isn't copied anyway.
+  if (ts.isLabeledStatement(node)) return `the block '${node.label.text}:'`;
+  if (callsMacro(host, node, onCheckerFailure)) {
+    const callee =
+      (node as ts.CallExpression).expression ?? (node as ts.TaggedTemplateExpression).tag;
+    return `the macro '${(callee as ts.Identifier).text}'`;
+  }
+  // A synthetic node is outside the checker's contract (CLAUDE.md).
+  if (ts.isPropertyAccessExpression(node) && !isSyntheticNode(node) && node.parent) {
+    try {
+      if (isSuppliedMember(host, node)) return `'.${node.name.text}'`;
+    } catch (error) {
+      onCheckerFailure?.(node, error);
+      return `'.${node.name.text}'`; // can't tell: call it
+    }
+  }
+  return undefined;
 }
 
 /** What {@link methodInlineSymbols} found: see `DictMethod.freeSymbols` / `typeSymbols`. */
@@ -670,13 +742,13 @@ export interface MethodInlineSymbols {
  * in transformer-core), where a module-private helper resolves to nothing.
  */
 export function methodInlineSymbols(
-  checker: ts.TypeChecker,
+  host: RewriteCheckHost,
   methodNode: ts.Node,
   allowModuleScopeOf: ts.SourceFile | undefined,
   onCheckerFailure?: InliningCheckerFailure
 ): MethodInlineSymbols | undefined {
   if (isSyntheticNode(methodNode)) return undefined;
-  return isSafeToInlineMethod(checker, methodNode, allowModuleScopeOf, onCheckerFailure);
+  return isSafeToInlineMethod(host, methodNode, allowModuleScopeOf, onCheckerFailure);
 }
 
 /**
@@ -728,11 +800,12 @@ function collectTypeSymbols(
 }
 
 function isSafeToInlineMethod(
-  checker: ts.TypeChecker,
+  host: RewriteCheckHost,
   methodNode: ts.Node,
   allowModuleScopeOf: ts.SourceFile | undefined,
   onCheckerFailure?: InliningCheckerFailure
 ): MethodInlineSymbols | undefined {
+  const checker = host.typeChecker;
   // An `async` method is kept: only the statement inliner takes it (into an
   // `async` caller), and inlineMethod declines it on its own check.
   if (methodDependsOnReceiverExceptAsync(methodNode)) return undefined;
@@ -779,11 +852,7 @@ function isSafeToInlineMethod(
       collectTypeSymbols(checker, node, methodNode, typeSymbols, onCheckerFailure);
       return;
     }
-    if (callsMacro(checker, node, onCheckerFailure)) {
-      // The transformer expands this call in the instance's OWN file; the
-      // source is what was written, not what runs. Inlining it would copy the
-      // raw macro call (`summon<Clone<Tree>>()`) into the call site, where it
-      // is never expanded and throws at run time.
+    if (rewrittenNode(host, node, onCheckerFailure)) {
       safe = false;
       return;
     }
@@ -997,7 +1066,7 @@ export function tryExtractInstanceFromSource(
       const methodFile = method.node.getSourceFile();
       const allowModuleScopeOf = methodFile === ctx.sourceFile ? ctx.sourceFile : undefined;
       const symbols = isSafeToInlineMethod(
-        checker,
+        ctx,
         method.node,
         allowModuleScopeOf,
         inliningFailureReporter(ctx)

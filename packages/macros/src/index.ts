@@ -157,6 +157,7 @@ export {
   hasImplAnnotation,
   hasTypeclassTypeAnnotation,
   extractBrandFromImpl,
+  rewrittenSyntax,
   type InstanceExtractionContext,
 } from "./instance-extraction.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---

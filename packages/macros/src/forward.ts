@@ -48,6 +48,7 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import { evaluateCfgCondition, evaluateConditionOrReport } from "./cfg.js";
+import { inliningFailureReporter, rewrittenSyntax } from "./instance-extraction.js";
 import {
   forEachMethodFreeReference,
   inlineMethodAsStatements,
@@ -153,11 +154,16 @@ export const forwardMacro = defineExpressionMacro({
     const needsParam = new Set<AdviceSpec>(advices.filter((a) => a.aroundByReference));
     const typeNode = (): ts.TypeNode => cloneNodeDeep(typeArg);
     // Each inline `around` as a method, built (and its free names resolved) once.
-    const adviceMethods = new Map<AdviceSpec, DictMethod>();
-    const adviceMethod = (a: AdviceSpec): DictMethod => {
-      let m = adviceMethods.get(a);
-      if (!m) adviceMethods.set(a, (m = adviceAsMethod(ctx, a.around!)));
-      return m;
+    // None when the transformer still has to rewrite something in it (a macro
+    // call, an extension method): the copies in each member would keep it raw.
+    const adviceMethods = new Map<AdviceSpec, DictMethod | undefined>();
+    const adviceMethod = (a: AdviceSpec): DictMethod | undefined => {
+      if (!a.around) return undefined;
+      if (!adviceMethods.has(a)) {
+        const raw = rewrittenSyntax(ctx, a.around, inliningFailureReporter(ctx));
+        adviceMethods.set(a, raw ? undefined : adviceAsMethod(ctx, a.around));
+      }
+      return adviceMethods.get(a);
     };
 
     const members: ts.ObjectLiteralElementLike[] = [];
@@ -423,7 +429,7 @@ function methodMember(
  */
 function wrapCall(
   ctx: MacroContext,
-  adviceMethod: (a: AdviceSpec) => DictMethod,
+  adviceMethod: (a: AdviceSpec) => DictMethod | undefined,
   advices: readonly AdviceSpec[],
   member: MethodMember,
   innerCall: ts.Expression,
@@ -455,8 +461,8 @@ function wrapCall(
       ),
       thunk,
     ];
-    const inlined =
-      a.around && inlineMethodAsStatements(ctx, adviceMethod(a), callArgs, { bindings });
+    const method = adviceMethod(a);
+    const inlined = method && inlineMethodAsStatements(ctx, method, callArgs, { bindings });
     if (inlined) {
       // An async advice's statements are `return (async () => { ... })();`
       // (see inlineMethodAsStatements): no `await` reaches this method or the

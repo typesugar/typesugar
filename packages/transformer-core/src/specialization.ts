@@ -24,6 +24,7 @@ import {
   analyzeForFlattening,
   flattenReturnsToExpression,
   getInstanceName,
+  rewrittenSyntax,
   tryExtractInstanceFromSource as sharedTryExtractInstanceFromSource,
   collectMethodFreeNames,
   collectMethodLocalBindings,
@@ -54,7 +55,9 @@ import {
   followTypeclassSymbol,
   resolveModuleInProgram,
   TS9602,
+  type MacroDefinition,
 } from "@typesugar/core";
+import { resolveMacroFromSymbol } from "./import-resolution.js";
 
 // ---------------------------------------------------------------------------
 // Void return type detection
@@ -1758,6 +1761,43 @@ function instanceIdentity(ctx: MacroContextImpl, arg: ts.Expression, fallback: s
 }
 
 /**
+ * What `fn`'s body or a parameter's default has that a specialized copy of it
+ * can't (see `rewrittenSyntax` in @typesugar/macros), if anything. An
+ * `= implicit()` default is not one: the call has filled that parameter in.
+ */
+function rewrittenInCopy(
+  ctx: MacroContextImpl,
+  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
+): string | undefined {
+  const onFailure = (at: ts.Node, error: unknown): void =>
+    warnCheckerFailure(ctx, at, "specializing the function this is in", error);
+  // The function is declared in this file, so its macros are the ones this
+  // file imports (another library's `pipe` or `match` is copied as it is).
+  const cache = new Map<string, MacroDefinition | null>();
+  const isMacro = (callee: ts.Identifier): boolean =>
+    (["expression", "tagged-template"] as const).some(
+      (kind) =>
+        resolveMacroFromSymbol(
+          ctx.typeChecker,
+          ctx.sourceFile,
+          cache,
+          callee,
+          callee.text,
+          kind,
+          undefined,
+          ctx.program
+        ) !== undefined
+    );
+  const host = { typeChecker: ctx.typeChecker, program: ctx.program, isMacro };
+  for (const { initializer } of fn.parameters) {
+    if (!initializer || isImplicitDefault(initializer)) continue;
+    const found = rewrittenSyntax(host, initializer, onFailure);
+    if (found) return found;
+  }
+  return fn.body && rewrittenSyntax(host, fn.body, onFailure);
+}
+
+/**
  * The name of a call in `fn`'s body that leaves an `= implicit()` parameter
  * unfilled (`sortWith(items)` inside a function that itself takes
  * `ord: Ord<T> = implicit()`), if any. The hoisted specialization is a copy of
@@ -2092,6 +2132,20 @@ export function tryAutoSpecialize(
       )
     )
   ) {
+    return undefined;
+  }
+
+  const rewritten = rewrittenInCopy(ctx, fnBody);
+  if (rewritten) {
+    if (!suppressWarnings) {
+      skippedSpecialization(
+        ctx,
+        node,
+        fnName,
+        `it uses ${rewritten}, which typesugar rewrites only in the function itself; ` +
+          `falling back to dictionary passing.`
+      );
+    }
     return undefined;
   }
 
@@ -2638,6 +2692,18 @@ export function tryReturnTypeDrivenSpecialize(
     warnCheckerFailure(ctx, node, `specializing the call to '${fnName}' (resolving its body)`, e)
   );
   if (!fnBody) {
+    return undefined;
+  }
+
+  const rewritten = rewrittenInCopy(ctx, fnBody);
+  if (rewritten) {
+    skippedSpecialization(
+      ctx,
+      node,
+      fnName,
+      `it uses ${rewritten}, which typesugar rewrites only in the function itself; ` +
+        `the call keeps returning a ${source.name}.`
+    );
     return undefined;
   }
 
