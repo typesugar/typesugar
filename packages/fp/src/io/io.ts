@@ -483,7 +483,7 @@ export const IO = {
    */
   bracket<R, A>(acquire: IO<R>, use: (r: R) => IO<A>, release: (r: R) => IO<void>): IO<A> {
     return IO.flatMap(acquire, (r) =>
-      IO.flatMap(attemptForFinalizer(use(r)), (result): IO<A> => {
+      IO.flatMap(attemptForFinalizer(IO.suspend(() => use(r))), (result): IO<A> => {
         return IO.flatMap(release(r), () => {
           if (isLeft(result)) {
             return IO.raiseError(result.left!);
