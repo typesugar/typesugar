@@ -873,6 +873,18 @@ describe("LazyPipeline is iterable", () => {
     expect(log).toEqual(["a0", "b0", "got 0.5", "a1", "b1", "got 1", "a closed", "b closed"]);
   });
 
+  it("closes the source on break, whatever the inner iterator's return() gives", () => {
+    const log: string[] = [];
+    const inner = {
+      [Symbol.iterator]: () => ({
+        next: () => ({ done: false, value: 1 }),
+        return: () => (log.push("inner closed"), {}) as IteratorResult<number>,
+      }),
+    };
+    for (const _ of lazy(logged(log, "a")).flatMap(() => inner)) break;
+    expect(log).toEqual(["a0", "inner closed", "a closed"]);
+  });
+
   it("gives what toArray gives, for every step", () => {
     const steps: ((p: LazyPipeline<number>) => LazyPipeline<number>)[] = [
       (p) => p.map((x) => x + 1),

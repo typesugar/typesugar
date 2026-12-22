@@ -123,8 +123,8 @@ range(1, Infinity)
 
 `take()` and `takeWhile()` provide early termination — the pipeline stops as soon as enough elements are collected.
 This holds inside `flatMap` too: with an endless generator `naturals`, `lazy([1]).flatMap(naturals).take(3)` reads three
-items. `take(0)` reads none. A pipeline that stops early closes its source, and the iterable passed to `zip`, as
-`for...of` does.
+items. `take(0)` reads none. A pipeline closes its source, and the iterable passed to `zip`, as `for...of` does, so a
+generator object can be used in one run only.
 
 ## Vector Operations
 

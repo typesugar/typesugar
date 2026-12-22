@@ -216,13 +216,15 @@ export class LazyPipeline<T> implements Iterable<T> {
   }
 
   /** Minimum element (uses optional comparator, defaults to < ) */
-  min(compare: (a: T, b: T) => number = defaultCompare): T | null {
-    return this.best((value, best) => compare(value, best) < 0);
+  min(compare?: (a: T, b: T) => number): T | null {
+    const by = compare ?? defaultCompare;
+    return this.best((value, best) => by(value, best) < 0);
   }
 
   /** Maximum element (uses optional comparator, defaults to > ) */
-  max(compare: (a: T, b: T) => number = defaultCompare): T | null {
-    return this.best((value, best) => compare(value, best) > 0);
+  max(compare?: (a: T, b: T) => number): T | null {
+    const by = compare ?? defaultCompare;
+    return this.best((value, best) => by(value, best) > 0);
   }
 
   private best(beats: (value: T, best: T) => boolean): T | null {
@@ -433,7 +435,11 @@ function* flatten(
   source: Iterable<unknown>,
   f: (value: any) => Iterable<unknown>
 ): Generator<unknown> {
-  for (const value of source) yield* f(value);
+  for (const value of source) {
+    // Not `yield*`: when the consumer stops, that carries on unless the inner
+    // iterator's `return()` says it is done.
+    for (const item of f(value)) yield item;
+  }
 }
 
 /**
