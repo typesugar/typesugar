@@ -20,13 +20,12 @@ import {
   clearDiagnosticSuppressionRules,
   evaluateDiagnosticSuppression,
   filterDiagnostics,
-  registerTypeRewrite,
-  clearTypeRewrites,
   type TypeRewriteEntry,
   type ConstructorRewrite,
   type AccessorRewrite,
 } from "@typesugar/core";
 import { createTypeRewriteAssignmentRule } from "@typesugar/macros";
+import { provideTypeRewrite } from "./helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Helpers: real TypeScript program with actual diagnostics
@@ -151,8 +150,8 @@ function fullEmailEntry(): TypeRewriteEntry {
 }
 
 function registerFullOpaqueTypes(): void {
-  registerTypeRewrite(fullOptionEntry());
-  registerTypeRewrite(fullEmailEntry());
+  provideTypeRewrite(fullOptionEntry());
+  provideTypeRewrite(fullEmailEntry());
 }
 
 // ---------------------------------------------------------------------------
@@ -162,14 +161,12 @@ function registerFullOpaqueTypes(): void {
 describe("diagnostic suppression × @opaque integration (PEP-012 Wave 6)", () => {
   beforeEach(() => {
     clearDiagnosticSuppressionRules();
-    clearTypeRewrites();
     registerDiagnosticSuppressionRule(createTypeRewriteAssignmentRule());
     registerFullOpaqueTypes();
   });
 
   afterEach(() => {
     clearDiagnosticSuppressionRules();
-    clearTypeRewrites();
   });
 
   // -----------------------------------------------------------------------
@@ -178,7 +175,7 @@ describe("diagnostic suppression × @opaque integration (PEP-012 Wave 6)", () =>
 
   describe("underlying → opaque assignment (TS2322)", () => {
     it("suppresses for Option<number> = number | null", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 declare const nullableValue: number | null;
 const o: Option<number> = nullableValue;
@@ -187,11 +184,13 @@ const o: Option<number> = nullableValue;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("suppresses for Option<string> = null", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 const o: Option<string> = null;
 `,
@@ -199,11 +198,13 @@ const o: Option<string> = null;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("suppresses for Email = string literal", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 const email: Email = "user@example.com";
 `,
@@ -211,7 +212,9 @@ const email: Email = "user@example.com";
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
   });
 
@@ -221,7 +224,7 @@ const email: Email = "user@example.com";
 
   describe("opaque → underlying assignment (TS2322)", () => {
     it("suppresses for number | null = Option<number>", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 declare const opt: Option<number>;
 const raw: number | null = opt;
@@ -230,11 +233,13 @@ const raw: number | null = opt;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("suppresses for string = Email", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 declare const email: Email;
 const s: string = email;
@@ -243,7 +248,9 @@ const s: string = email;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
   });
 
@@ -253,7 +260,7 @@ const s: string = email;
 
   describe("function argument implicit conversion (TS2345)", () => {
     it("suppresses when passing number | null to Option<number> parameter", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 function takesOption(o: Option<number>): void {}
 declare const nullable: number | null;
@@ -263,11 +270,13 @@ takesOption(nullable);
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("suppresses when passing Option<number> to number | null parameter", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 function takesNullable(n: number | null): void {}
 declare const opt: Option<number>;
@@ -277,11 +286,13 @@ takesNullable(opt);
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("suppresses when passing string to Email parameter", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 function sendEmail(to: Email): void {}
 sendEmail("user@example.com");
@@ -290,11 +301,13 @@ sendEmail("user@example.com");
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("suppresses when passing Email to string parameter", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 function logMessage(msg: string): void {}
 declare const email: Email;
@@ -304,7 +317,9 @@ logMessage(email);
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
   });
 
@@ -340,12 +355,14 @@ takesOption(nullable);
       expect(diags.length).toBeGreaterThan(0);
 
       for (const d of diags) {
-        expect(evaluateDiagnosticSuppression(d, checker, d.file!)).toBe(true);
+        expect(evaluateDiagnosticSuppression(d, checker, d.file!, { program })).toBe(true);
       }
 
       // filterDiagnostics should remove ALL assignment errors
       const allFileDiags = diagnostics.filter((d) => d.file?.fileName === "/test.ts");
-      const filtered = filterDiagnostics(allFileDiags, checker, (fn) => program.getSourceFile(fn));
+      const filtered = filterDiagnostics(allFileDiags, checker, (fn) => program.getSourceFile(fn), {
+        program,
+      });
       const assignAfter = filtered.filter((d) => d.code === 2322 || d.code === 2345);
       expect(assignAfter).toHaveLength(0);
     });
@@ -357,7 +374,7 @@ takesOption(nullable);
 
   describe("no false positives with full entries", () => {
     it("does NOT suppress for unrelated types (boolean → Option<number>)", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 const o: Option<number> = true;
 `,
@@ -365,11 +382,13 @@ const o: Option<number> = true;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(false);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        false
+      );
     });
 
     it("does NOT suppress for number → Email", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 const email: Email = 42;
 `,
@@ -377,11 +396,13 @@ const email: Email = 42;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(false);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        false
+      );
     });
 
     it("does NOT suppress for wrong type in function arg (string → Option<number>)", () => {
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 function takesOption(o: Option<number>): void {}
 takesOption("hello");
@@ -390,7 +411,9 @@ takesOption("hello");
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(false);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        false
+      );
     });
   });
 
@@ -403,7 +426,7 @@ takesOption("hello");
       const entry = fullOptionEntry();
       expect(entry.methods!.size).toBeGreaterThan(0);
 
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 declare const nullable: number | null;
 const o: Option<number> = nullable;
@@ -412,14 +435,16 @@ const o: Option<number> = nullable;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("works when entry has populated constructors map", () => {
       const entry = fullOptionEntry();
       expect(entry.constructors!.size).toBeGreaterThan(0);
 
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 declare const opt: Option<number>;
 const raw: number | null = opt;
@@ -428,14 +453,16 @@ const raw: number | null = opt;
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("works when entry has populated accessors map", () => {
       const entry = fullOptionEntry();
       expect(entry.accessors!.size).toBeGreaterThan(0);
 
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 function takesNullable(n: number | null): void {}
 declare const opt: Option<number>;
@@ -445,14 +472,16 @@ takesNullable(opt);
 
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThan(0);
-      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!)).toBe(true);
+      expect(evaluateDiagnosticSuppression(diags[0], checker, diags[0].file!, { program })).toBe(
+        true
+      );
     });
 
     it("works when entry has transparent flag set", () => {
       expect(fullOptionEntry().transparent).toBe(true);
       expect(fullEmailEntry().transparent).toBe(false);
 
-      const { checker, diagnostics } = createProgram({
+      const { program, checker, diagnostics } = createProgram({
         "/test.ts": `${OPAQUE_PREAMBLE}
 declare const nullable: number | null;
 const o: Option<number> = nullable;
@@ -463,7 +492,7 @@ const email: Email = "test@example.com";
       const diags = getAssignmentDiagnostics(diagnostics, "/test.ts");
       expect(diags.length).toBeGreaterThanOrEqual(2);
       for (const d of diags) {
-        expect(evaluateDiagnosticSuppression(d, checker, d.file!)).toBe(true);
+        expect(evaluateDiagnosticSuppression(d, checker, d.file!, { program })).toBe(true);
       }
     });
   });

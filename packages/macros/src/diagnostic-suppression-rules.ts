@@ -22,11 +22,11 @@ import type {
   DiagnosticSuppressionRule,
   MacroContext,
   TypeRewriteEntry,
+  TypeclassRef,
 } from "@typesugar/core";
 import {
-  findStandaloneExtensions,
-  getAllTypeRewrites,
-  typeRewriteEntryCoversFile,
+  TypeclassRefSet,
+  getTypeRewriteForType,
   isDiagnosticSuppressionAuditEnabled,
   isSyntheticNode,
   rewrittenArgumentCount,
@@ -38,22 +38,27 @@ import {
   appliedDeriveTagNames,
   deriveTagNames,
   isJSDocTagAtLineStart,
+  packageNameOfFile,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
-import { getOperatorCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
+import {
+  getOperatorCandidates,
+  getTypeclassesDeclaringMethod,
+  type MethodCandidate,
+} from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
+import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { resolveInstance } from "./instance-resolver.js";
 import {
   chooseExtensionMatch,
   extensionImportUses,
   findImportedExtensionMatches,
   importClauseBindings,
-  isRegistryExtensionCalleeBound,
+  findLocalExtensionMatches,
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
 } from "./extension-imports.js";
-import { deriveNamesOf } from "./instance-scanner.js";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
   chainBinary,
@@ -134,8 +139,8 @@ export function createExtensionMethodCallRule(): DiagnosticSuppressionRule {
 
 /**
  * Is `recv.method` (a property the receiver's type lacks) a call the
- * transformer rewrites: a registered or imported extension, or typeclass
- * method sugar?
+ * transformer rewrites: a same-file `@extension` or an imported extension,
+ * or typeclass method sugar?
  */
 function isRewrittenMethodCall(
   propAccess: ts.PropertyAccessExpression,
@@ -172,19 +177,29 @@ function isRewrittenMethodCall(
     return false;
   }
 
-  // 1. Check standalone extension registry (from registerExtensions / @extension)
-  if (findInRegistry(propertyName, typeName, receiverType, checker, propAccess)) {
-    return true;
-  }
-
-  // 2. Import-scoped resolution: scan imports for a matching function. The
-  // rewrite passes the receiver plus the call's arguments; an import that
-  // can't take them is not a provider (remeda case study F9).
+  // The rewrite passes the receiver plus the call's arguments; a provider
+  // that can't take them is not one (remeda case study F9).
   const call = propAccess.parent;
   const argumentCount =
     ts.isCallExpression(call) && call.expression === propAccess
       ? rewrittenArgumentCount(call)
       : undefined;
+
+  // 1. This file's own `@extension` declarations (the rewrite's same-file
+  // decision, findLocalExtensionMatches).
+  const env: ExtensionImportEnv = {
+    checker,
+    program: context?.program,
+    sourceFile,
+    warn: (_node, message) => reportCheckerFailure("ExtensionMethodCall", message),
+  };
+  if (
+    findLocalExtensionMatches(env, propAccess, propertyName, receiverType, argumentCount).length
+  ) {
+    return true;
+  }
+
+  // 2. Import-scoped resolution: scan imports for a matching function.
   if (
     resolveExtensionFromImports(
       sourceFile,
@@ -344,14 +359,14 @@ function resolvePrimitiveTypeclassMethod(
   const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
 
   for (const candidate of candidates) {
-    const tcName = candidate.typeclass;
-    if (!isMethodSyntaxActive(sourceFile, tcName, program)) continue;
+    const tc = candidate.typeclass;
+    if (!isMethodSyntaxActive(sourceFile, tc, program)) continue;
     try {
       // A literal receiver (`(7).equals(7)`) is retried with its base type,
-      // widened by the checker, as the rewrite does.
-      let r = resolveInstance(ctx, tcName, receiverType);
+      // widened by the checker, as the rewrite does. The typeclass by identity.
+      let r = resolveInstance(ctx, tc, receiverType);
       const widened = checker.getBaseTypeOfLiteralType(receiverType);
-      if (!r && widened !== receiverType) r = resolveInstance(ctx, tcName, widened);
+      if (!r && widened !== receiverType) r = resolveInstance(ctx, tc, widened);
       if (r?.kind === "resolved") return true;
     } catch (e) {
       if (isDiagnosticSuppressionAuditEnabled()) {
@@ -373,37 +388,46 @@ function resolvePrimitiveTypeclassMethod(
 function typeclassesForMethod(
   methodName: string,
   program: ts.Program | undefined
-): Array<{ typeclass: string; method: string }> | undefined {
-  if (!program) return getTypeclassesForMethod(methodName);
+): MethodCandidate[] | undefined {
+  // Without a program, std's typeclasses, by (module, name).
+  if (!program) {
+    return getTypeclassesForMethod(methodName)?.map((e) => ({
+      typeclass: { module: "@typesugar/std", name: e.typeclass },
+      method: e.method,
+    }));
+  }
   const found = getTypeclassesDeclaringMethod(program, methodName);
   return found.length > 0 ? found : undefined;
 }
 
 /**
- * Whether `tcName`'s method syntax is active in `sourceFile`, as the rewrite
+ * Whether `tc`'s method syntax is active in `sourceFile`, as the rewrite
  * decides it (method-sugar.ts): an activation import, or the typeclass
- * defined in the file. The transformer leaves the method call as written
- * otherwise, so its TS2339 is real.
+ * defined in the file, by identity. The transformer leaves the method call as
+ * written otherwise, so its TS2339 is real.
  */
 function isMethodSyntaxActive(
   sourceFile: ts.SourceFile,
-  tcName: string,
+  tc: TypeclassRef,
   program: ts.Program | undefined
 ): boolean {
   // `typesugar check` filters diagnostics BEFORE it runs the transform, so
   // the global scope may not have this file yet: with the program, the
   // activation is computed the way the transform pass computes it.
-  if (program && activatedMethodTypeclasses(program, sourceFile).has(tcName)) return true;
+  if (program && activatedMethodTypeclasses(program, sourceFile).has(tc)) return true;
   return (
-    globalResolutionScope.isMethodSyntaxActivated(sourceFile.fileName, tcName) ||
-    globalResolutionScope.getDefinedTypeclasses(sourceFile.fileName).has(tcName)
+    globalResolutionScope.isMethodSyntaxActivated(sourceFile.fileName, tc) ||
+    globalResolutionScope.getDefinedTypeclasses(sourceFile.fileName).has(tc)
   );
 }
 
 /** Per-program method-syntax activation, computed the way the transform pass does. */
-const methodActivationCache = new WeakMap<ts.Program, Map<string, Set<string>>>();
+const methodActivationCache = new WeakMap<ts.Program, Map<string, TypeclassRefSet>>();
 
-function activatedMethodTypeclasses(program: ts.Program, sourceFile: ts.SourceFile): Set<string> {
+function activatedMethodTypeclasses(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+): TypeclassRefSet {
   let perFile = methodActivationCache.get(program);
   if (!perFile) {
     perFile = new Map();
@@ -414,7 +438,7 @@ function activatedMethodTypeclasses(program: ts.Program, sourceFile: ts.SourceFi
   // A private tracker, as activatedOperatorTypeclasses uses.
   const tracker = new ResolutionScopeTracker();
   scanImportsForScope(sourceFile, tracker, program);
-  const result = new Set([
+  const result = new TypeclassRefSet([
     ...tracker.getActivatedMethodSyntax(sourceFile.fileName),
     ...tracker.getDefinedTypeclasses(sourceFile.fileName),
   ]);
@@ -438,27 +462,46 @@ function resolveTypeclassInstanceMethod(
   methodName: string,
   _typeName: string,
   receiverType: ts.Type,
-  _checker: ts.TypeChecker,
+  checker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   program: ts.Program | undefined
 ): boolean {
   const candidates = typeclassesForMethod(methodName, program);
   if (!candidates) return false;
-  const candidateNames = new Set(
+  const active = new TypeclassRefSet(
     candidates.map((c) => c.typeclass).filter((tc) => isMethodSyntaxActive(sourceFile, tc, program))
   );
-  if (candidateNames.size === 0) return false;
+  if (active.size === 0) return false;
 
   const symbol = receiverType.getSymbol() ?? receiverType.aliasSymbol;
   const declarations = symbol?.getDeclarations();
   if (!declarations) return false;
 
   for (const decl of declarations) {
-    for (const derived of deriveNamesFromDeclaration(decl)) {
-      if (candidateNames.has(derived)) return true;
+    for (const derived of derivedTypeclassesAt(checker, decl, program)) {
+      if (active.has(derived.typeclass)) return true;
     }
   }
   return false;
+}
+
+/**
+ * The typeclasses a declaration's `@derive(...)` derives, by identity
+ * ({@link derivedTypeclassesOf}); a checker failure is reported under the
+ * audit flag and that name left out.
+ */
+function derivedTypeclassesAt(
+  checker: ts.TypeChecker,
+  decl: ts.Node,
+  program: ts.Program | undefined
+): Array<{ name: string; typeclass: TypeclassRef }> {
+  return derivedTypeclassesOf(
+    checker,
+    decl,
+    program,
+    (_name, e) => reportCheckerFailure("DeriveAnnotation", e),
+    deriveNamesFromDeclaration(decl)
+  );
 }
 
 /**
@@ -694,7 +737,11 @@ function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): 
 function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
   const name = decl.name?.text;
   if (!name) return false;
-  if (deriveNamesOf(decl).some((tc) => hasGenericDerivation(tc) && !globalRegistry.getDerive(tc))) {
+  if (
+    derivedTypeclassesAt(checker, decl, undefined).some(
+      (d) => hasGenericDerivation(d.typeclass) && !globalRegistry.getDerive(d.name)
+    )
+  ) {
     return true;
   }
   return namesGeneratedBy(checker, decl).includes(name);
@@ -766,48 +813,6 @@ function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol
 // ---------------------------------------------------------------------------
 // Standalone registry lookup with type widening
 // ---------------------------------------------------------------------------
-
-/**
- * Check the standalone extension registry, trying multiple type name forms:
- * 1. Exact type name from typeToString (e.g., "42", "Array<number>")
- * 2. Base type of literal (e.g., "42" → "number", '"hello"' → "string")
- * 3. Generics stripped (e.g., "Array<number>" → "Array")
- *
- * An entry counts only when the rewrite could use it at `propAccess`
- * (isRegistryExtensionCalleeBound, shared with the rewrite): its callee is in
- * scope there, and a qualified entry is not reached through an import, which
- * the import decision covers instead (PEP-064).
- */
-function findInRegistry(
-  propertyName: string,
-  typeName: string,
-  receiverType: ts.Type,
-  checker: ts.TypeChecker,
-  propAccess: ts.PropertyAccessExpression
-): boolean {
-  // The registry is keyed by printed type name (`forType`), and the rewrite
-  // looks it up by printed name the same way; matching it by identity is the
-  // registry's own change (PEP-062 Wave 11), not this rule's.
-  const names = [typeName];
-  try {
-    names.push(checker.typeToString(checker.getBaseTypeOfLiteralType(receiverType)));
-  } catch (e) {
-    reportCheckerFailure("ExtensionMethodCall", `widening a literal receiver failed: ${e}`);
-  }
-  // Strip generics: Array<number> → Array
-  names.push(typeName.replace(/<.*>$/, ""));
-
-  for (const name of new Set(names)) {
-    for (const ext of findStandaloneExtensions(propertyName, name)) {
-      try {
-        if (isRegistryExtensionCalleeBound(checker, propAccess, ext)) return true;
-      } catch (e) {
-        reportCheckerFailure("ExtensionMethodCall", `registry callee check failed: ${e}`);
-      }
-    }
-  }
-  return false;
-}
 
 // ---------------------------------------------------------------------------
 // Message parsing
@@ -1102,8 +1107,9 @@ function findEnclosingFunction(
  * Create the TypeRewriteAssignment diagnostic suppression rule.
  *
  * Suppresses TS2322, TS2345, and TS2355 when one side of an assignment is a
- * type registered in the `typeRewriteRegistry` (populated by `@opaque` in
- * PEP-012) and the other side matches the registered underlying representation.
+ * type with a type rewrite (an `@opaque`/`@adt` declaration, PEP-012, found
+ * through the program's type-rewrite index) and the other side matches its
+ * underlying representation.
  *
  * At runtime, an `@opaque` type IS its underlying type — the opaque interface
  * only exists in the type system. So assignments like
@@ -1121,11 +1127,16 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
     shouldSuppress(
       diagnostic: ts.Diagnostic,
       checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
+      sourceFile: ts.SourceFile,
+      context?: DiagnosticSuppressionContext
     ): boolean {
       if (diagnostic.start === undefined || diagnostic.length === undefined) {
         return false;
       }
+      // Opaque types are found by declaration through the program's
+      // type-rewrite index; without the program nothing is suppressed.
+      const program = context?.program;
+      if (!program) return false;
 
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
       if (!node) return false;
@@ -1135,7 +1146,7 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
       // assignment. We handle it by checking if the return type is a registered opaque
       // type (the function returns the underlying type implicitly).
       if (diagnostic.code === 2355) {
-        return checkReturnTypeRewrite(node, checker);
+        return checkReturnTypeRewrite(node, checker, program);
       }
 
       // For TS2322/TS2345, extract source and target from the assignment context.
@@ -1144,7 +1155,7 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
 
       const { sourceType, targetType } = types;
 
-      return checkTypeRewriteAssignability(sourceType, targetType, checker);
+      return checkTypeRewriteAssignability(sourceType, targetType, checker, program);
     },
   };
 }
@@ -1164,10 +1175,11 @@ export function createTypeRewriteAssignmentRule(): DiagnosticSuppressionRule {
 function checkTypeRewriteAssignability(
   sourceType: ts.Type,
   targetType: ts.Type,
-  checker: ts.TypeChecker
+  checker: ts.TypeChecker,
+  program: ts.Program
 ): boolean {
   // Case 1: target is an opaque type, source matches its underlying
-  const target = resolveTypeRewrite(targetType, checker);
+  const target = resolveTypeRewrite(targetType, checker, program);
   if (target) {
     for (const st of collectTypeTextVariants(
       sourceType,
@@ -1179,7 +1191,7 @@ function checkTypeRewriteAssignability(
   }
 
   // Case 2: source is an opaque type, target matches its underlying
-  const source = resolveTypeRewrite(sourceType, checker);
+  const source = resolveTypeRewrite(sourceType, checker, program);
   if (source) {
     for (const tt of collectTypeTextVariants(
       targetType,
@@ -1207,40 +1219,19 @@ function matchesRewriteUnderlying(candidateText: string, rewrite: ResolvedTypeRe
 }
 
 /**
- * Find the type-rewrite entry for `type` by its symbol, and instantiate the
- * entry's underlying template with the type's arguments.
- *
- * An entry with a `declarationFile` (or `sourceModule`) only applies to a
- * symbol declared in that file/module. An entry carrying neither (hand-built
- * registrations) falls back to a name match.
+ * Find the type-rewrite entry for `type` by the declaration its symbol
+ * resolves to (`@typesugar/core`'s per-Program index; never by name), and
+ * instantiate the entry's underlying template with the type's arguments.
  */
 function resolveTypeRewrite(
   type: ts.Type,
-  checker: ts.TypeChecker
+  checker: ts.TypeChecker,
+  program: ts.Program
 ): ResolvedTypeRewrite | undefined {
-  const symbol = type.aliasSymbol ?? type.getSymbol();
-  if (!symbol) return undefined;
-  const name = symbol.getName();
-  const candidates = getAllTypeRewrites().filter((e) => e.typeName === name);
-  if (candidates.length === 0) return undefined;
-
+  const found = getTypeRewriteForType(program, type);
+  if (!found) return undefined;
+  const { entry, symbol } = found;
   const declarations = symbol.getDeclarations() ?? [];
-  const declFiles = declarations.map((d) => d.getSourceFile().fileName);
-  let entry: TypeRewriteEntry | undefined;
-  for (let i = candidates.length - 1; i >= 0 && !entry; i--) {
-    const c = candidates[i];
-    if (
-      (c.declarationFile || c.sourceModule) &&
-      declFiles.some((f) => typeRewriteEntryCoversFile(f, c))
-    ) {
-      entry = c;
-    }
-  }
-  for (let i = candidates.length - 1; i >= 0 && !entry; i--) {
-    const c = candidates[i];
-    if (!c.declarationFile && !c.sourceModule) entry = c;
-  }
-  if (!entry) return undefined;
 
   // Type parameters, by name, from the declaration itself.
   let paramNames: string[] = [];
@@ -1256,8 +1247,11 @@ function resolveTypeRewrite(
     }
   }
 
+  // The arguments of the declaration the entry came from: an untagged alias
+  // of an opaque type (`type MyOpt<A> = Option<A>`) resolves to the interface,
+  // whose arguments are the reference's, not the alias's.
   let typeArgs: readonly ts.Type[] = [];
-  if (type.aliasSymbol) {
+  if (type.aliasSymbol && type.aliasSymbol === symbol) {
     typeArgs = type.aliasTypeArguments ?? [];
   } else if (
     type.flags & ts.TypeFlags.Object &&
@@ -2082,15 +2076,8 @@ function isTypesugarMatchModule(spec: string): boolean {
   return spec === "@typesugar/std" || spec.startsWith("@typesugar/std/") || spec === "typesugar";
 }
 
-/** The package a declaration file belongs to (mirrors import-resolution.ts resolveModuleSpecifier). */
-function packageOfFile(fileName: string): string | undefined {
-  const normalized = fileName.replace(/\\/g, "/");
-  const nm = /\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(normalized);
-  if (nm) return nm[1];
-  const pk = /\/packages\/([a-z0-9-]+)\//.exec(normalized);
-  if (pk) return pk[1] === "typesugar" ? "typesugar" : `@typesugar/${pk[1]}`;
-  return undefined;
-}
+/** The package a declaration file belongs to (`packageNameOfFile`, as the transformer resolves macros). */
+const packageOfFile = packageNameOfFile;
 
 /**
  * Does `callee` refer to typesugar's `match` macro? Resolved through import
@@ -3014,13 +3001,13 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
 /** Per-program operator-syntax activation, computed the way the transform pass does. */
 const operatorActivationCache = new WeakMap<
   ts.Program,
-  Map<string, { activated: Set<string>; tracker: ResolutionScopeTracker }>
+  Map<string, { activated: TypeclassRefSet; tracker: ResolutionScopeTracker }>
 >();
 
 function operatorActivation(
   program: ts.Program,
   sourceFile: ts.SourceFile
-): { activated: Set<string>; tracker: ResolutionScopeTracker } {
+): { activated: TypeclassRefSet; tracker: ResolutionScopeTracker } {
   let perFile = operatorActivationCache.get(program);
   if (!perFile) {
     perFile = new Map();
@@ -3032,7 +3019,7 @@ function operatorActivation(
   // without depending on whether (or for which program) a transform ran.
   const tracker = new ResolutionScopeTracker();
   scanImportsForScope(sourceFile, tracker, program);
-  const activated = new Set([
+  const activated = new TypeclassRefSet([
     ...tracker.getActivatedOperatorSyntax(sourceFile.fileName),
     ...tracker.getDefinedTypeclasses(sourceFile.fileName),
   ]);
@@ -3049,7 +3036,7 @@ function operatorActivation(
 export function activatedOperatorTypeclasses(
   program: ts.Program,
   sourceFile: ts.SourceFile
-): Set<string> {
+): TypeclassRefSet {
   return operatorActivation(program, sourceFile).activated;
 }
 
@@ -3201,10 +3188,11 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         if ((leftType.flags & nullish) !== 0 || (rightType.flags & nullish) !== 0) return false;
         // Primitive by the type's flags, not its printed name (CLAUDE.md).
         if (isPrimitiveByFlags(leftType) || !(leftType.flags & ts.TypeFlags.Object)) return false;
-        const declared = new Set<string>();
+        // The derived typeclasses by declaration (PEP-060 item 13).
+        const declared = new TypeclassRefSet();
         const symbol = leftType.getSymbol() ?? leftType.aliasSymbol;
         for (const decl of symbol?.getDeclarations() ?? []) {
-          for (const tc of deriveNamesFromDeclaration(decl)) declared.add(tc);
+          for (const d of derivedTypeclassesAt(checker, decl, program)) declared.add(d.typeclass);
         }
         return candidates.some((c) => declared.has(c.typeclass));
       } catch (e) {
@@ -3507,7 +3495,7 @@ function anyOverloadAccepts(
 function overloadReturnTypeWithRewrittenArguments(
   ctx: MacroContext,
   value: ts.Expression,
-  activated: ReadonlySet<string>,
+  activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   let call = value;
@@ -3738,13 +3726,17 @@ function assignedValueExpression(node: ts.Node, code: number): ts.Expression | u
  * opaque type. If so, the function body may return the underlying type
  * implicitly, which the transformer will handle.
  */
-function checkReturnTypeRewrite(node: ts.Node, checker: ts.TypeChecker): boolean {
+function checkReturnTypeRewrite(
+  node: ts.Node,
+  checker: ts.TypeChecker,
+  program: ts.Program
+): boolean {
   const fn = findEnclosingFunctionFromNode(node);
   if (!fn?.type) return false;
 
   try {
     const returnType = checker.getTypeFromTypeNode(fn.type);
-    if (resolveTypeRewrite(returnType, checker)) return true;
+    if (resolveTypeRewrite(returnType, checker, program)) return true;
   } catch (e) {
     if (isDiagnosticSuppressionAuditEnabled()) {
       console.error(`[DiagnosticSuppression] checkReturnTypeRewrite: ${e}`);

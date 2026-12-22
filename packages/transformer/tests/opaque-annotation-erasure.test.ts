@@ -19,18 +19,14 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as path from "path";
 import { transformCode } from "../src/pipeline.js";
 import { transformWithDecls, DECLS_FILE } from "./opaque-fixture.js";
-import { registerTypeRewrite, clearTypeRewrites } from "@typesugar/core";
+import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
-beforeEach(() => {
-  clearTypeRewrites();
-});
+beforeEach(() => {});
 
-afterEach(() => {
-  clearTypeRewrites();
-});
+afterEach(() => {});
 
 function registerOptionType(declarationFile: string = DECLS_FILE): void {
-  registerTypeRewrite({
+  provideTypeRewrite({
     typeName: "Option",
     sourceModule: "@typesugar/fp/data/option",
     declarationFile,
@@ -51,7 +47,7 @@ function registerOptionType(declarationFile: string = DECLS_FILE): void {
 }
 
 function registerEitherType(declarationFile: string = DECLS_FILE): void {
-  registerTypeRewrite({
+  provideTypeRewrite({
     typeName: "Either",
     sourceModule: "@typesugar/fp/data/either",
     declarationFile,
@@ -200,7 +196,7 @@ console.log(result, f(Left("no")));
 
   it("inside the defining module (transparent), nothing is rewritten", () => {
     const definingFile = path.resolve("option.ts");
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: definingFile,
       underlyingTypeText: "T | null",

@@ -16,7 +16,7 @@ import {
   resolveInstance,
   getMethodCandidates,
   getOpMapForTypeclass,
-  companionPath,
+  derivedTypeclassesOf,
 } from "@typesugar/macros";
 
 import {
@@ -28,8 +28,10 @@ import {
   preserveSourceMap,
   cloneWithoutComments,
   stripTypeArguments,
-  deriveTagNames,
   appliedDeriveTagNames,
+  TypeclassRefSet,
+  sameTypeclassRef,
+  type TypeclassRef,
 } from "@typesugar/core";
 
 import {
@@ -184,7 +186,9 @@ export function tryResolveTypeclassMethod(
   const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
   const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
   const activatedForMethods =
-    definedTcs.size === 0 ? activatedMethods : new Set([...activatedMethods, ...definedTcs]);
+    definedTcs.size === 0
+      ? activatedMethods
+      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
   if (activatedForMethods.size === 0) return undefined;
 
   const candidates = getMethodCandidates(ctx.program, activatedForMethods, methodName);
@@ -204,7 +208,7 @@ export function tryResolveTypeclassMethod(
   const baseTypeName = stripTypeArguments(typeName);
 
   let matched: MethodSugarInstance | undefined;
-  let matchedTc: string | undefined;
+  let matchedTc: TypeclassRef | undefined;
   for (const { typeclass } of candidates) {
     // Resolve the instance purely from scope (PEP-052): an imported/local
     // `@impl`/`@instance` value, or a `@derive(TC)` companion on the receiver's
@@ -245,8 +249,8 @@ export function tryResolveTypeclassMethod(
         ctx.reportError(
           node,
           `Ambiguous method '${methodName}' for type '${typeName}': both ` +
-            `${matchedTc} and ${typeclass} provide it. Use the companion form ` +
-            `(e.g. ${typeName}.${typeclass}.${methodName}(...)) to disambiguate.`
+            `${matchedTc?.name} and ${typeclass.name} provide it. Use the companion form ` +
+            `(e.g. ${typeName}.${typeclass.name}.${methodName}(...)) to disambiguate.`
         );
         return undefined;
       }
@@ -365,10 +369,12 @@ export function inferMethodSugarCallType(
   const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
   const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
   const activated =
-    definedTcs.size === 0 ? activatedMethods : new Set([...activatedMethods, ...definedTcs]);
+    definedTcs.size === 0
+      ? activatedMethods
+      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
   if (activated.size === 0) return undefined;
 
-  let found: string | undefined;
+  let found: TypeclassRef | undefined;
   // A literal receiver is retried with its base type, as in
   // tryResolveTypeclassMethod.
   const widened = widenLiteralType(ctx.typeChecker, receiverType);
@@ -384,7 +390,7 @@ export function inferMethodSugarCallType(
       // Quiet: the call's own rewrite reports a resolution failure.
       has = false;
     }
-    if (!has) has = typeDerivesTypeclass(ctx, receiverType, typeclass);
+    if (!has) has = typeDerivesTypeclass(ctx, receiverType, typeclass) !== undefined;
     if (!has) continue;
     if (found) return undefined; // ambiguous: reported by the call's own rewrite
     found = typeclass;
@@ -456,8 +462,10 @@ function resolveMethodSugarInstance(
   receiverType: ts.Type,
   typeName: string,
   baseTypeName: string,
-  typeclass: string
+  /** The typeclass by identity (PEP-060 item 13); its name for messages and `@derive`. */
+  typeclass: TypeclassRef
 ): MethodSugarInstance | undefined {
+  const tcName = typeclass.name;
   // Normalize the receiver's name for the builtin-receiver guard: the array
   // shorthand stringifies as `number[]` / `readonly number[]`, which would slip
   // past BUILTIN_METHOD_RECEIVER_NAMES -- collapse it to "Array".
@@ -478,7 +486,7 @@ function resolveMethodSugarInstance(
       // rather than silently falling through to a companion or no-op.
       ctx.reportError(
         callNode,
-        `Ambiguous ${typeclass} instance for '${typeName}': ` +
+        `Ambiguous ${tcName} instance for '${typeName}': ` +
           `${r.candidates.map((c) => c.exportName).join(", ")}. ` +
           `Import exactly one to disambiguate.`
       );
@@ -488,16 +496,19 @@ function resolveMethodSugarInstance(
     // Fall through to companion detection, but leave a visible trace.
     ctx.reportWarning(
       callNode,
-      `typesugar could not resolve a ${typeclass} instance for '${typeName}' (${error}); ` +
-        `only a @derive(${typeclass}) companion will be considered for method sugar.`
+      `typesugar could not resolve a ${tcName} instance for '${typeName}' (${error}); ` +
+        `only a @derive(${tcName}) companion will be considered for method sugar.`
     );
   }
 
-  // 2. Derived companion: the receiver's type is declared with `@derive(TC)`.
-  if (typeDerivesTypeclass(ctx, receiverType, typeclass)) {
+  // 2. Derived companion: the receiver's type is declared with a `@derive`
+  // of this typeclass, by identity (PEP-060 item 13); the companion member
+  // is the derive's name as written there.
+  const member = typeDerivesTypeclass(ctx, receiverType, typeclass);
+  if (member) {
     const declFile = declaringFileOf(receiverType);
     return {
-      companionPath: companionPath(typeclass, baseTypeName),
+      companionPath: `${baseTypeName}.${member}`,
       sourceModule: moduleSpecifierForType(ctx, receiverType),
       forType: guardName,
       declaringFile:
@@ -509,53 +520,65 @@ function resolveMethodSugarInstance(
 }
 
 /**
- * Does the receiver's type declaration carry a `@derive(TC)` / `@deriving(TC)`
- * (decorator or JSDoc tag) -- meaning a `<Type>.<TC>` companion will exist?
+ * Does the receiver's type declaration carry a `@derive`/`@deriving` (decorator
+ * or JSDoc tag) of `typeclass`, meaning a `<Type>.<member>` companion will
+ * exist? Returns that member: the derive's name as written. Which typeclass
+ * each derive names is resolved at the declaration and compared by identity
+ * (`derivedTypeclassesOf`), never by spelling.
  */
 function typeDerivesTypeclass(
   ctx: MacroContextImpl,
   receiverType: ts.Type,
-  typeclass: string
-): boolean {
+  typeclass: TypeclassRef
+): string | undefined {
   const sym = receiverType.getSymbol() ?? receiverType.aliasSymbol;
   const decls = sym?.getDeclarations();
-  if (!decls) return false;
+  if (!decls) return undefined;
   for (const decl of decls) {
+    const names: string[] = [];
     // Decorator form: `@derive(Eq) class P {}`
     if (ts.canHaveDecorators(decl)) {
       for (const dec of ts.getDecorators(decl) ?? []) {
-        if (deriveDecoratorNames(ctx, dec.expression, typeclass)) return true;
+        names.push(...deriveDecoratorArgs(ctx, dec.expression));
       }
     }
     // JSDoc form: `/** @derive(Eq) */`, read by the parser the derive macro
-    // uses (deriveTagNames): the tag's list, not prose after it, and not a
-    // tag in prose or a fenced example. A derive name is syntax (which
-    // typeclass the annotation names); the typeclass here is the one method
-    // syntax resolved for the method name, so the two are compared as names.
+    // uses: the tag's list, not prose after it, and not a tag in prose or a
+    // fenced example. Only a derive that applies (audit F23).
     for (const tag of ts.getJSDocTags(decl)) {
       const name = tag.tagName.text;
       if (name !== "derive" && name !== "deriving") continue;
-      // Only a derive that applies (audit F23).
-      if (appliedDeriveTagNames(tag).includes(typeclass)) return true;
+      names.push(...appliedDeriveTagNames(tag));
     }
+    if (names.length === 0) continue;
+    const match = derivedTypeclassesOf(
+      ctx.typeChecker,
+      decl,
+      ctx.program,
+      (name, error) =>
+        ctx.reportWarning(
+          decl,
+          `typesugar could not resolve the typeclass '${name}' of a @derive with the type ` +
+            `checker (${error instanceof Error ? error.message : String(error)}); its companion ` +
+            `is not used for method sugar.`
+        ),
+      names
+    ).find((d) => sameTypeclassRef(d.typeclass, typeclass));
+    if (match) return match.name;
   }
-  return false;
+  return undefined;
 }
 
-/** Does a decorator expression `derive(Eq, ...)` name the given typeclass? */
-function deriveDecoratorNames(
-  ctx: MacroContextImpl,
-  expr: ts.Expression,
-  typeclass: string
-): boolean {
-  if (!ts.isCallExpression(expr)) return false;
+/** The identifier arguments of a decorator expression `derive(Eq, ...)`; none for another decorator. */
+function deriveDecoratorArgs(ctx: MacroContextImpl, expr: ts.Expression): string[] {
+  if (!ts.isCallExpression(expr)) return [];
   const callee = expr.expression;
-  if (!ts.isIdentifier(callee)) return false;
+  if (!ts.isIdentifier(callee)) return [];
   // Match the local text, but also resolve through an alias import
   // (`import { derive as d }`) to the original `derive`/`deriving` export.
   let calleeName: string | undefined = callee.text;
   if (calleeName !== "derive" && calleeName !== "deriving") {
-    if (isSyntheticNode(callee)) return false;
+    if (isSyntheticNode(callee)) return [];
     let sym = ctx.typeChecker.getSymbolAtLocation(callee);
     if (sym && sym.flags & ts.SymbolFlags.Alias) {
       try {
@@ -566,13 +589,13 @@ function deriveDecoratorNames(
           `typesugar could not resolve the import alias '${callee.text}' (${error}); ` +
             `not treating it as @derive.`
         );
-        return false;
+        return [];
       }
     }
     calleeName = sym?.getName();
   }
-  if (calleeName !== "derive" && calleeName !== "deriving") return false;
-  return expr.arguments.some((a) => ts.isIdentifier(a) && a.text === typeclass);
+  if (calleeName !== "derive" && calleeName !== "deriving") return [];
+  return expr.arguments.filter(ts.isIdentifier).map((a) => a.text);
 }
 
 /**

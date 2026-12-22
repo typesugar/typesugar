@@ -1,6 +1,7 @@
 //! Persistent Linked List
 //! Immutable cons-list with pattern matching on variants
 
+import "typesugar/required";
 import { Cons, Nil, listOf, isCons } from "@typesugar/fp";
 import { match } from "@typesugar/std";
 import type { List } from "@typesugar/fp";

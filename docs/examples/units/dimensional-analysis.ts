@@ -1,6 +1,7 @@
 //! Dimensional Analysis
 //! units macro + type-safe physical quantities
 
+import "typesugar/required";
 import { units, meters, seconds, kilograms, newtons } from "@typesugar/units";
 // units`...` is a compile-time macro that parses unit literals
 // 👀 Check JS Output: units`100 meters` → meters(100)

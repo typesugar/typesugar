@@ -16,7 +16,7 @@
  */
 
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";
-import { derive } from "typesugar";
+import { derive, Eq, Ord, Clone, Debug, Hash, Default, Json, TypeGuard } from "typesugar";
 
 // ============================================================================
 // 1. Eq DERIVE — Structural equality comparison

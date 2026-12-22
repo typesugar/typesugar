@@ -42,6 +42,8 @@
  * @see PEP-008 for full design rationale
  */
 
+import "@typesugar/core/required";
+
 /**
  * Destructure typeclass — pattern matching extraction protocol.
  *

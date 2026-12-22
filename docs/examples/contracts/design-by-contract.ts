@@ -1,6 +1,7 @@
 //! Design by Contract
 //! @contract transforms requires:/ensures: blocks into runtime checks
 
+import "typesugar/required";
 import "@typesugar/contracts";
 import { requires, PreconditionError } from "@typesugar/contracts";
 import { comptime } from "typesugar";

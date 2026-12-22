@@ -150,29 +150,10 @@ export {
   formatCertificate,
   certificateToResult,
 } from "./prover/certificate.js";
-export {
-  registerRefinementPredicate,
-  getRefinementPredicate,
-  // Dynamic predicate generators (for parameterized types like Vec<N>)
-  registerDynamicPredicateGenerator,
-  // Subtyping coercions (Coq-inspired)
-  type SubtypingRule,
-  registerSubtypingRule,
-  getSubtypingRule,
-  canWiden,
-  getWidenTargets,
-  getAllSubtypingRules,
-  // Decidability annotations (Coq-inspired)
-  type Decidability,
-  type ProofStrategy,
-  type DecidabilityInfo,
-  registerDecidability,
-  getDecidability,
-  getPreferredStrategy,
-  isCompileTimeDecidable,
-  requiresRuntimeCheck,
-  getAllDecidabilityInfo,
-} from "./prover/type-facts.js";
+// Refinement facts are JSDoc tags on the refined type's declaration
+// (`@refinement`, `@widens`, `@decidable`), read per program by the prover
+// in "@typesugar/contracts/macros"; there is nothing to register.
+export type { Decidability, ProofStrategy } from "./prover/type-facts.js";
 export {
   tryAlgebraicProof,
   registerAlgebraicRule,

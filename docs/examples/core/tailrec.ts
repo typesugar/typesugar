@@ -1,6 +1,7 @@
 //! @tailrec
 //! Tail call optimization
 
+import "typesugar/required";
 import { tailrec } from "typesugar";
 
 // 👀 Check JS Output to see the zero-cost compilation — recursion becomes a while loop!

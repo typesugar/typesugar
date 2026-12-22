@@ -13,23 +13,17 @@
  * a fake runtime for the imported package.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import {
-  clearTypeRewrites,
-  standaloneExtensionRegistry,
-  defineTypeMacro,
-  globalRegistry,
-} from "@typesugar/core";
+import { defineTypeMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
 import { hasJSDocMacroTags } from "../src/macro-helpers.js";
-import { discoverOpaqueTypesFromImports, resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 /** A minimal stand-in for @typesugar/std: standalone functions + a global augmentation. */
 const FAKE_STD_DTS = [
@@ -111,7 +105,6 @@ function transform(main: string, extraFiles: Record<string, string> = {}): Trans
   const project = makeProject(main, extraFiles);
   try {
     const sf = project.program.getSourceFile(project.fileName)!;
-    discoverOpaqueTypesFromImports(sf, project.program);
     return transformCode(sf.text, { program: project.program, fileName: project.fileName });
   } finally {
     project.cleanup();
@@ -132,18 +125,6 @@ function run(code: string, modules: Record<string, unknown> = {}): unknown[] {
   new Function("exports", "require", "log", js)({}, req, (v: unknown) => logged.push(v));
   return logged;
 }
-
-beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("extensions with a generic first parameter (docs B#2, S#3, W#7)", () => {
   it("rewrites arr.head() / arr.chunk(2) / [..].head() and the output runs", () => {
@@ -592,8 +573,8 @@ describe("/** @schema */ is a JSDoc macro tag (sql)", () => {
 describe("static companion calls on a derived class (docs S#24)", () => {
   const SRC = [
     `declare const out: { log(v: unknown): void };`,
-    `/** @typeclass */`,
-    `interface Json<A> { toJson(a: A): unknown; fromJson(json: unknown): A }`,
+    `import type { Json } from "typesugar";`,
+    `import "@typesugar/std/syntax/json";`,
     `/** @derive(Json) */`,
     `class User {`,
     `  constructor(public id: number, public name: string) {}`,
@@ -604,7 +585,26 @@ describe("static companion calls on a derived class (docs S#24)", () => {
   ].join("\n");
 
   it("User.fromJson(x) compiles to User.Json.fromJson(x) and runs", () => {
-    const result = transformCode(SRC, { fileName: "/virtual/static-companion.ts" });
+    // A real host rooted in the repo, so `typesugar` and the activation import
+    // resolve: @derive(Json) and the method syntax both name std's Json.
+    const fileName = path.join(__dirname, "static-companion.ts");
+    const compilerOptions: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2020,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true,
+      skipLibCheck: true,
+      noEmit: true,
+    };
+    const host = ts.createCompilerHost(compilerOptions);
+    const getSourceFile = host.getSourceFile.bind(host);
+    host.getSourceFile = (f, v, ...rest) =>
+      f === fileName ? ts.createSourceFile(f, SRC, v, true) : getSourceFile(f, v, ...rest);
+    const fileExists = host.fileExists.bind(host);
+    host.fileExists = (f) => f === fileName || fileExists(f);
+    const readFile = host.readFile.bind(host);
+    host.readFile = (f) => (f === fileName ? SRC : readFile(f));
+    const result = transformCode(SRC, { fileName, compilerHost: host, compilerOptions });
     expect(result.code).toContain("User.Json.fromJson({");
     expect(result.code).not.toMatch(/typeof User\.Json/);
     expect(result.code).toContain("User.Json.toJson(new User(2,");
@@ -612,7 +612,12 @@ describe("static companion calls on a derived class (docs S#24)", () => {
     const js = ts.transpileModule(result.code, {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     }).outputText;
-    new Function("exports", "out", js)({}, { log: (v: unknown) => logged.push(v) });
+    // The activation import is kept as a side-effect import: an empty module.
+    new Function("exports", "out", "require", js)(
+      {},
+      { log: (v: unknown) => logged.push(v) },
+      () => ({})
+    );
     expect(logged).toEqual(["A", { id: 2, name: "B" }]);
   });
 });
@@ -623,7 +628,11 @@ describe("@deriving is a deprecated alias of @derive", () => {
 
   it("the decorator form derives and warns", () => {
     const r = transformCode(
-      [`@deriving(Eq)`, `class P { constructor(public x: number) {} }`].join("\n"),
+      [
+        `import type { Eq } from "typesugar";`,
+        `@deriving(Eq)`,
+        `class P { constructor(public x: number) {} }`,
+      ].join("\n"),
       { fileName: "/virtual/deriving-decorator.ts" }
     );
     expect(r.code).toMatch(/namespace P \{[\s\S]*export const Eq/);
@@ -645,7 +654,11 @@ describe("@deriving is a deprecated alias of @derive", () => {
 
   it("@derive itself does not warn", () => {
     const r = transformCode(
-      [`@derive(Eq)`, `class P { constructor(public x: number) {} }`].join("\n"),
+      [
+        `import type { Eq } from "typesugar";`,
+        `@derive(Eq)`,
+        `class P { constructor(public x: number) {} }`,
+      ].join("\n"),
       { fileName: "/virtual/derive-decorator.ts" }
     );
     expect(r.code).toMatch(/export const Eq/);

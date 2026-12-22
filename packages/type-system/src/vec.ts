@@ -201,6 +201,10 @@ type SubtractionTable = {
  *
  * `Vec<T, N>` is an array of `T` with exactly `N` elements.
  * The length is tracked at the type level via the brand.
+ *
+ * The prover reads the fact below for a literal `N` (`Vec<number, 3>`).
+ * @refinement $.length === ${N}
+ * @decidable compile-time constant
  */
 export type Vec<T, N extends number> = Refined<readonly T[], `Vec<${N}>`> & {
   readonly length: N;
@@ -598,16 +602,14 @@ export const Vec = {
 } as const;
 
 // ============================================================================
-// Predicate Registration (for @typesugar/contracts integration)
+// Brand helpers
 // ============================================================================
 
 /**
- * Vec predicate pattern for the prover.
- * The prover uses this to prove length-related conditions.
+ * Pattern of a Vec brand string (`"Vec<5>"`).
  *
- * For a `Vec<T, N>`, we know:
- * - `$.length === N` (exact length)
- * - `$.length >= 0` (always true)
+ * The prover does not use it: it reads the `@refinement` tag on the `Vec`
+ * declaration, with the length taken from the type argument.
  */
 export const VEC_PREDICATE_PATTERN = /^Vec<(\d+)>$/;
 

@@ -25,14 +25,8 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import {
-  clearTypeRewrites,
-  registerTypeRewrite,
-  standaloneExtensionRegistry,
-} from "@typesugar/core";
-
 import { transformCode } from "../src/transform.js";
-import { discoverOpaqueTypesFromImports, resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
+import { provideTypeRewrite, type TestTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -103,16 +97,12 @@ function makeProject(files: Record<string, string>): Project {
 function transformFile(project: Project, name: string): string {
   const fileName = project.file(name);
   const sf = project.program.getSourceFile(fileName)!;
-  discoverOpaqueTypesFromImports(sf, project.program);
   const result = transformCode(sf.text, { program: project.program, fileName });
   return result.code;
 }
 
 /** Transform files in the given order; returns output keyed by file name. */
 function transformInOrder(project: Project, order: string[]): Record<string, string> {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
   const out: Record<string, string> = {};
   for (const name of order) out[name] = transformFile(project, name);
   return out;
@@ -130,18 +120,6 @@ function execute(code: string): Record<string, unknown> {
   new Function("exports", "require", js)(exports, req);
   return exports;
 }
-
-beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
-
-afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
 
 // ---------------------------------------------------------------------------
 // #3 — @opaque erasure must resolve the symbol, not match a bare name
@@ -207,16 +185,21 @@ describe("@opaque erasure is scoped to the registered declaration (finding #3)",
 // #18 — a registered standalone extension needs a binding in the using file
 // ---------------------------------------------------------------------------
 
-describe("standalone extensions do not leak into files without a binding (finding #18)", () => {
+describe("same-file @extension functions do not leak into other files (finding #18)", () => {
   let project: Project;
   beforeEach(() => {
     project = makeProject({
+      "a.ts": [
+        "/** @extension */",
+        "export function clamp(n: number, lo: number, hi: number) { return Math.min(hi, Math.max(lo, n)); }",
+      ].join("\n"),
       "unbound.ts": [
         "const x: number = 5;",
         "// @ts-ignore",
         "export const r = x.clamp(0, 1);",
       ].join("\n"),
       "bound.ts": [
+        "/** @extension */",
         "function clamp(n: number, lo: number, hi: number) { return Math.min(hi, Math.max(lo, n)); }",
         "const x: number = 5;",
         "// @ts-ignore",
@@ -226,23 +209,21 @@ describe("standalone extensions do not leak into files without a binding (findin
   });
   afterEach(() => project.cleanup());
 
-  it("does not rewrite x.clamp() to an unbound clamp(x, ...) in another file", () => {
-    // What a.ts's `@extension function clamp(n: number, ...)` registers.
-    standaloneExtensionRegistry.push({ methodName: "clamp", forType: "number" });
-    const out = transformCode(project.program.getSourceFile(project.file("unbound.ts"))!.text, {
+  const run = (f: string) =>
+    transformCode(project.program.getSourceFile(project.file(f))!.text, {
       program: project.program,
-      fileName: project.file("unbound.ts"),
+      fileName: project.file(f),
     }).code;
+
+  it("does not rewrite x.clamp() in a file that does not import a.ts's @extension clamp", () => {
+    run("a.ts");
+    const out = run("unbound.ts");
     expect(out).not.toMatch(/(^|[^.])clamp\(x/);
     expect(out).toContain("x.clamp(0, 1)");
   });
 
-  it("still rewrites when the extension function is bound in the using file", () => {
-    standaloneExtensionRegistry.push({ methodName: "clamp", forType: "number" });
-    const out = transformCode(project.program.getSourceFile(project.file("bound.ts"))!.text, {
-      program: project.program,
-      fileName: project.file("bound.ts"),
-    }).code;
+  it("rewrites when the @extension function is declared in the using file", () => {
+    const out = run("bound.ts");
     expect(out).toContain("clamp(x, 0, 1)");
     expect(execute(out).r).toBe(1);
   });
@@ -268,7 +249,7 @@ describe("opaque method inlining keeps call semantics (finding #42)", () => {
         "export const callsAfter = calls;",
       ].join("\n"),
     });
-    registerTypeRewrite({
+    provideTypeRewrite({
       typeName: "Option",
       sourceModule: "fakefp",
       declarationFile: project.file("node_modules/fakefp/index.d.ts"),
@@ -276,7 +257,7 @@ describe("opaque method inlining keeps call semantics (finding #42)", () => {
       methods: new Map([["map", "map"]]),
       methodInlines: new Map([["map", { kind: "null-check-apply" }]]),
       transparent: false,
-    } as Parameters<typeof registerTypeRewrite>[0]);
+    } as TestTypeRewrite);
   });
   afterEach(() => project.cleanup());
 

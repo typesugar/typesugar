@@ -13,7 +13,7 @@ import * as os from "os";
 // Fixture: a minimal TypeScript file with @derive that exercises
 // namespace companion merging (the construct that breaks esbuild)
 const FIXTURE_CODE = `
-import { Eq, Debug } from "@typesugar/macros";
+import { Eq, Debug } from "typesugar";
 /** @derive(Eq, Debug) */
 class Point {
   constructor(public x: number, public y: number) {}

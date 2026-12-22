@@ -424,7 +424,8 @@ export const flatMapEffect = { map: (fa: unknown, f: (a: unknown) => unknown) =>
 
   it("still warns for a class declared after the instance (move the instance)", () => {
     const r = transformCode(
-      `/** @impl Eq<Late> */
+      `import type { Eq } from "@typesugar/std";
+/** @impl Eq<Late> */
 const eqLate = { equals: (a: Late, b: Late) => a.v === b.v };
 class Late { constructor(public v: number) {} }
 `,

@@ -1,6 +1,7 @@
 //! Schema & Codecs
 //! @codec extracts type info at compile time for versioned serialization
 
+import "typesugar/required";
 import "@typesugar/codec";
 import { SchemaBuilder } from "@typesugar/codec";
 import { comptime } from "typesugar";

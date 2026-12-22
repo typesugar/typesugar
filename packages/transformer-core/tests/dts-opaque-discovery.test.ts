@@ -1,30 +1,29 @@
 /**
- * Tests for consumer-side @opaque type discovery from .d.ts files.
+ * Tests for the `.d.ts` `@opaque` type-rewrite provider (PEP-060 D2).
  *
- * These tests verify the end-to-end flow: given a .d.ts file with @opaque
- * type aliases and companion functions, the discovery module correctly
- * derives and registers TypeRewriteEntry entries.
+ * Given a published .d.ts with `@opaque` types and companion functions, the
+ * per-Program type-rewrite index derives each type's entry from its
+ * declaration, with the companions imported from the package subpath that
+ * declares them.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
-import {
-  clearTypeRewrites,
-  getAllTypeRewrites,
-  getTypeRewrite,
-  registerTypeRewrite,
-} from "@typesugar/core";
-import { discoverOpaqueTypesFromImports, resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
+import * as path from "path";
+import { getProgramTypeRewrites, type TypeRewriteEntry } from "@typesugar/core";
+import { ensureTypeRewriteProviders } from "../src/type-rewrite-providers.js";
 
-beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-});
+/** The program's entries for declarations named `typeName` (test inspection only). */
+function entriesNamed(program: ts.Program, typeName: string): TypeRewriteEntry[] {
+  ensureTypeRewriteProviders();
+  return getProgramTypeRewrites(program).filter((e) => e.typeName === typeName);
+}
 
-afterEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-});
+function entryNamed(program: ts.Program, typeName: string): TypeRewriteEntry | undefined {
+  const entries = entriesNamed(program, typeName);
+  expect(entries.length).toBeLessThanOrEqual(1);
+  return entries[0];
+}
 
 /**
  * Helper: create a minimal ts.Program with a source file that imports
@@ -33,7 +32,8 @@ afterEach(() => {
 function createTestProgram(
   sourceCode: string,
   dtsContent: string,
-  dtsModuleName: string = "my-lib"
+  dtsModuleName: string = "my-lib",
+  extraFiles: Record<string, string> = {}
 ): ts.Program {
   const sourceFileName = "/test/source.ts";
   const dtsFileName = `/test/node_modules/${dtsModuleName}/index.d.ts`;
@@ -41,6 +41,7 @@ function createTestProgram(
   const files: Record<string, string> = {
     [sourceFileName]: sourceCode,
     [dtsFileName]: dtsContent,
+    ...extraFiles,
   };
 
   const compilerHost: ts.CompilerHost = {
@@ -68,6 +69,19 @@ function createTestProgram(
             extension: ts.Extension.Dts,
           };
         }
+        if (name.startsWith(".")) {
+          const dir = containingFile.slice(0, containingFile.lastIndexOf("/"));
+          const base = path.posix.join(dir, name.replace(/\.js$/, ""));
+          for (const candidate of [`${base}.d.ts`, `${base}.ts`]) {
+            if (candidate in files) {
+              return {
+                resolvedFileName: candidate,
+                isExternalLibraryImport: candidate.includes("/node_modules/"),
+                extension: candidate.endsWith(".d.ts") ? ts.Extension.Dts : ts.Extension.Ts,
+              };
+            }
+          }
+        }
         return undefined;
       });
     },
@@ -84,8 +98,8 @@ function createTestProgram(
   return ts.createProgram([sourceFileName], options, compilerHost);
 }
 
-describe("discoverOpaqueTypesFromImports", () => {
-  it("discovers @opaque type and registers TypeRewriteEntry", () => {
+describe(".d.ts @opaque provider", () => {
+  it("derives the TypeRewriteEntry of an @opaque type alias", () => {
     const dts = `
 /** @opaque A | null */
 export type Option<A> = A | null;
@@ -98,11 +112,8 @@ export function getOrElse<A>(opt: Option<A>, defaultValue: () => A): A;
 
     const source = `import { Option, Some, None, map } from "my-lib";`;
     const program = createTestProgram(source, dts);
-    const sourceFile = program.getSourceFile("/test/source.ts")!;
 
-    discoverOpaqueTypesFromImports(sourceFile, program);
-
-    const entry = getTypeRewrite("Option");
+    const entry = entryNamed(program, "Option");
     expect(entry).toBeDefined();
     expect(entry!.typeName).toBe("Option");
     expect(entry!.underlyingTypeText).toBe("A | null");
@@ -131,8 +142,7 @@ export function inline(p: MethodInlinePattern): MethodInlinePattern;
 `;
     const source = `import { inline } from "my-lib";`;
     const program = createTestProgram(source, dts);
-    discoverOpaqueTypesFromImports(program.getSourceFile("/test/source.ts")!, program);
-    expect(getTypeRewrite("MethodInlinePattern")).toBeUndefined();
+    expect(entryNamed(program, "MethodInlinePattern")).toBeUndefined();
   });
 
   it("discovers @opaque on an interface (e.g. @typesugar/fp Option) — PEP-033 N3b", () => {
@@ -152,11 +162,8 @@ export function flatMap<A, B>(opt: Option<A>, f: (a: A) => Option<B>): Option<B>
 
     const source = `import { Option, Some, None, map } from "my-lib";`;
     const program = createTestProgram(source, dts);
-    const sourceFile = program.getSourceFile("/test/source.ts")!;
 
-    discoverOpaqueTypesFromImports(sourceFile, program);
-
-    const entry = getTypeRewrite("Option");
+    const entry = entryNamed(program, "Option");
     expect(entry).toBeDefined();
     expect(entry!.underlyingTypeText).toBe("A | null");
     expect(entry!.transparent).toBe(false);
@@ -169,54 +176,8 @@ export function flatMap<A, B>(opt: Option<A>, f: (a: A) => Option<B>): Option<B>
   it("skips relative imports", () => {
     const source = `import { Foo } from "./local";`;
     const program = createTestProgram(source, "");
-    const sourceFile = program.getSourceFile("/test/source.ts")!;
 
-    discoverOpaqueTypesFromImports(sourceFile, program);
-
-    expect(getTypeRewrite("Foo")).toBeUndefined();
-  });
-
-  it("keeps an existing same-named entry from a different declaration alongside the discovered one", () => {
-    registerTypeRewrite({
-      typeName: "Option",
-      underlyingTypeText: "T | null",
-      sourceModule: "@typesugar/fp/data/option",
-      transparent: true,
-    });
-
-    const dts = `
-/** @opaque A | null */
-export type Option<A> = A | null;
-`;
-    const source = `import { Option } from "my-lib";`;
-    const program = createTestProgram(source, dts);
-    const sourceFile = program.getSourceFile("/test/source.ts")!;
-
-    discoverOpaqueTypesFromImports(sourceFile, program);
-
-    // Two different `Option` declarations are two different types (deep-review
-    // finding #3): the original registration is kept, and my-lib's Option is
-    // added next to it, identified by its declaring .d.ts. The transformer picks
-    // between them by resolved declaration, never by name.
-    const options = getAllTypeRewrites().filter((e) => e.typeName === "Option");
-    expect(options).toHaveLength(2);
-    const original = options.find((e) => e.sourceModule === "@typesugar/fp/data/option");
-    expect(original!.transparent).toBe(true);
-    const discovered = options.find((e) => e.sourceModule === "my-lib");
-    expect(discovered!.declarationFile).toMatch(/my-lib\/index\.d\.ts$/);
-  });
-
-  it("does not re-register the same .d.ts declaration twice", () => {
-    const dts = `
-/** @opaque A | null */
-export type Option<A> = A | null;
-`;
-    const program = createTestProgram(`import { Option } from "my-lib";`, dts);
-    const sourceFile = program.getSourceFile("/test/source.ts")!;
-    discoverOpaqueTypesFromImports(sourceFile, program);
-    resetDtsDiscovery();
-    discoverOpaqueTypesFromImports(sourceFile, program);
-    expect(getAllTypeRewrites().filter((e) => e.typeName === "Option")).toHaveLength(1);
+    expect(entryNamed(program, "Foo")).toBeUndefined();
   });
 
   it("discovers multiple @opaque types from one module", () => {
@@ -234,15 +195,12 @@ export function mapEither<E, A, B>(e: Either<E, A>, f: (a: A) => B): Either<E, B
 
     const source = `import { Option, Either } from "my-lib";`;
     const program = createTestProgram(source, dts);
-    const sourceFile = program.getSourceFile("/test/source.ts")!;
 
-    discoverOpaqueTypesFromImports(sourceFile, program);
-
-    expect(getTypeRewrite("Option")).toBeDefined();
-    expect(getTypeRewrite("Either")).toBeDefined();
-    expect(getTypeRewrite("Either")!.constructors?.get("Right")).toEqual({ kind: "identity" });
-    expect(getTypeRewrite("Either")!.constructors?.get("Left")).toEqual({ kind: "identity" });
-    expect(getTypeRewrite("Either")!.methods?.get("mapEither")).toBe("mapEither");
+    expect(entryNamed(program, "Option")).toBeDefined();
+    expect(entryNamed(program, "Either")).toBeDefined();
+    expect(entryNamed(program, "Either")!.constructors?.get("Right")).toEqual({ kind: "identity" });
+    expect(entryNamed(program, "Either")!.constructors?.get("Left")).toEqual({ kind: "identity" });
+    expect(entryNamed(program, "Either")!.methods?.get("mapEither")).toBe("mapEither");
   });
 
   it("ignores .d.ts files without @opaque types", () => {
@@ -254,103 +212,65 @@ export function baz(): void;
 
     const source = `import { Foo } from "my-lib";`;
     const program = createTestProgram(source, dts);
-    const sourceFile = program.getSourceFile("/test/source.ts")!;
 
-    discoverOpaqueTypesFromImports(sourceFile, program);
-
-    expect(getTypeRewrite("Foo")).toBeUndefined();
+    expect(entryNamed(program, "Foo")).toBeUndefined();
   });
 
-  describe("DtsFileAccess injection (PEP-056 Wave 3)", () => {
-    // Re-export targets of a dependency's .d.ts are usually NOT loaded into the
-    // consumer's program (module resolution only follows the entry import),
-    // so `program.getSourceFile(resolved)` returns undefined for them and
-    // `resolveRelativeDts` must fall back to reading the re-exported file off
-    // disk -- this is the exact path `DtsFileAccess` was added to make
-    // injectable/browser-safe instead of reaching for `ts.sys` directly.
-
-    /** Entry .d.ts that only re-exports from a sub-module NOT in the program. */
-    function createReExportingProgram(): ts.Program {
-      const sourceFileName = "/test/source.ts";
-      const entryDtsFileName = "/test/node_modules/my-lib/index.d.ts";
-      const files: Record<string, string> = {
-        [sourceFileName]: `import { Option } from "my-lib";`,
-        [entryDtsFileName]: `export type { Option } from "./data/option.js";`,
-        // Deliberately NOT registering "./data/option.d.ts" in `files` --
-        // program.getSourceFile() must return undefined for it, forcing the
-        // disk-fallback path.
-      };
-
-      const compilerHost: ts.CompilerHost = {
-        getSourceFile(fileName, languageVersion) {
-          const content = files[fileName];
-          return content !== undefined
-            ? ts.createSourceFile(fileName, content, languageVersion, true)
-            : undefined;
-        },
-        getDefaultLibFileName: () => "/lib.d.ts",
-        writeFile: () => {},
-        getCurrentDirectory: () => "/test",
-        getCanonicalFileName: (f: string) => f,
-        useCaseSensitiveFileNames: () => true,
-        getNewLine: () => "\n",
-        fileExists: (f: string) => f in files,
-        readFile: (f: string) => files[f],
-        resolveModuleNames(moduleNames) {
-          return moduleNames.map((name) =>
-            name === "my-lib"
-              ? {
-                  resolvedFileName: entryDtsFileName,
-                  isExternalLibraryImport: true,
-                  extension: ts.Extension.Dts,
-                }
-              : undefined
-          );
-        },
-      };
-
-      const options: ts.CompilerOptions = {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ES2022,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        strict: true,
-        noEmit: true,
-      };
-
-      return ts.createProgram([sourceFileName], options, compilerHost);
-    }
-
-    it("uses an injected fileAccess to read a re-exported .d.ts not already in the program", () => {
-      const program = createReExportingProgram();
-      const sourceFile = program.getSourceFile("/test/source.ts")!;
-      const subDtsPath = "/test/node_modules/my-lib/data/option.d.ts";
-      const subDtsContent = `
+  it("a re-exported sub-module with no resolvable subpath uses the entry that re-exports it", () => {
+    // This program's files are virtual, so no subpath can be confirmed by
+    // module resolution: the companions come from the entry the project
+    // imports, which re-exports them. (A subpath is used when resolution
+    // confirms it: opaque-declaration-resolution.test.ts, on disk.)
+    const program = createTestProgram(
+      `import { Option } from "my-lib";`,
+      `export type { Option } from "./data/option.js";\nexport { Some, map } from "./data/option.js";`,
+      "my-lib",
+      {
+        "/test/node_modules/my-lib/data/option.d.ts": `
 /** @opaque A | null */
 export type Option<A> = A | null;
 export function Some<A>(value: A): Option<A>;
-`;
+export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
+`,
+      }
+    );
+    const entry = entryNamed(program, "Option");
+    expect(entry!.sourceModule).toBe("my-lib");
+    expect(entry!.declarationFile).toBe("/test/node_modules/my-lib/data/option.d.ts");
+    expect(entry!.methods?.get("map")).toBe("map");
+  });
 
-      const fileExists = vi.fn((p: string) => p === subDtsPath);
-      const readFile = vi.fn((p: string) => (p === subDtsPath ? subDtsContent : undefined));
-
-      discoverOpaqueTypesFromImports(sourceFile, program, false, { fileExists, readFile });
-
-      expect(fileExists).toHaveBeenCalledWith(subDtsPath);
-      expect(readFile).toHaveBeenCalledWith(subDtsPath);
-      expect(getTypeRewrite("Option")).toBeDefined();
-      expect(getTypeRewrite("Option")!.constructors?.get("Some")).toEqual({ kind: "identity" });
+  it("derives nothing for a .d.ts no project file reaches through a package import", () => {
+    // A local declaration file has no package specifier to import companions from.
+    const program = createTestProgram(`import { Option } from "./types";`, ``, "my-lib", {
+      "/test/types.d.ts": `
+/** @opaque A | null */
+export type Option<A> = A | null;
+export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
+`,
     });
+    expect(program.getSourceFile("/test/types.d.ts")).toBeDefined();
+    expect(entryNamed(program, "Option")).toBeUndefined();
+  });
 
-    it("registers nothing (but does not throw) when the injected fileAccess can't find the re-exported file", () => {
-      const program = createReExportingProgram();
-      const sourceFile = program.getSourceFile("/test/source.ts")!;
-
-      const fileAccess = { fileExists: () => false, readFile: () => undefined };
-
-      expect(() =>
-        discoverOpaqueTypesFromImports(sourceFile, program, false, fileAccess)
-      ).not.toThrow();
-      expect(getTypeRewrite("Option")).toBeUndefined();
-    });
+  it("companions are recognised by type identity, not by name", () => {
+    // `other.Option` is a different type that happens to share the name.
+    const program = createTestProgram(
+      `import { Option } from "my-lib";`,
+      `
+import type { Option as OtherOption } from "./other.js";
+/** @opaque A | null */
+export type Option<A> = A | null;
+export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
+export function notMine<A>(opt: OtherOption<A>): void;
+export function Wrap<A>(a: A): OtherOption<A>;
+`,
+      "my-lib",
+      { "/test/node_modules/my-lib/other.d.ts": `export interface Option<A> { a: A }` }
+    );
+    const entry = entryNamed(program, "Option");
+    expect(entry!.methods?.has("map")).toBe(true);
+    expect(entry!.methods?.has("notMine")).toBe(false);
+    expect(entry!.constructors?.has("Wrap")).toBeFalsy();
   });
 });

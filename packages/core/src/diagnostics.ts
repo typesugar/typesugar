@@ -1264,10 +1264,10 @@ export const TS9401: DiagnosticDescriptor = {
 
 Extension methods come from:
 1. Typeclass instances (@impl, @derive)
-2. Explicit registerExtensions() calls
-3. Import-scoped extension namespaces
+2. Functions this file imports (or objects imported with an @extension tag)
+3. This file's own @extension declarations
 
-Check that the required typeclass or extension is imported and registered.`,
+Check that the required typeclass or extension is imported in this file.`,
   seeAlso: "https://typesugar.org/errors/TS9401",
 };
 
@@ -1276,12 +1276,14 @@ export const TS9402: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Extension,
   messageTemplate: "registerExtensions expects 2 arguments: (typeName, namespace)",
-  explanation: `registerExtensions() registers methods from a namespace as extensions.
+  explanation: `registerExtensions() (deprecated) makes the functions of a namespace extension methods in this file.
 
 Usage:
   registerExtensions("number", NumberOps);
 
-This makes all functions in NumberOps available as methods on number.`,
+This makes the functions of NumberOps whose first parameter accepts a number available as
+methods on it, in this file only. Prefer /** @extension */ on the namespace; another file
+imports it with an @extension tag on the import.`,
   seeAlso: "https://typesugar.org/errors/TS9402",
 };
 
@@ -1290,12 +1292,13 @@ export const TS9403: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Extension,
   messageTemplate: "registerExtension expects 2 arguments: (typeName, function)",
-  explanation: `registerExtension() registers a single function as an extension method.
+  explanation: `registerExtension() (deprecated) makes a single function an extension method in this file.
 
 Usage:
   registerExtension("string", capitalize);
 
-This makes capitalize() available as a method on string.`,
+This makes capitalize() available as a method on string, in this file only. Prefer
+/** @extension */ on the function; another file imports it.`,
   seeAlso: "https://typesugar.org/errors/TS9403",
 };
 
@@ -1432,6 +1435,34 @@ Solutions:
 2. If loading failed, fix or update the package; the warning includes the error
 3. If the package is imported by a relative path, check the path and its build output`,
   seeAlso: "https://typesugar.org/errors/TS9704",
+};
+
+export const TS9705: DiagnosticDescriptor = {
+  code: 9705,
+  severity: "warning",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    'This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail',
+  explanation: `The transformer changed this file, so the file doesn't work without it. Its source is
+still valid TypeScript, though: a build or a script that skips the transformer compiles it,
+and it goes wrong at run time.
+
+Add the guard as the file's first import:
+
+  import "typesugar/required";
+
+The transformer removes the import. In a file that was not transformed it stays, and since
+the module has no JavaScript, the bundler fails on it, or Node does when it loads the file
+(as when a bundler leaves \`typesugar\` external).
+
+A file needs the guard only if it doesn't load another guarded source file of the project
+(directly or through other files), because that file already fails for it. An import used
+only for types doesn't count, and neither does an installed package.
+
+A package that can't depend on \`typesugar\` can write \`import "@typesugar/core/required";\`.
+
+To turn the warning off for a project, set \`requiredGuard: "off"\` in typesugar.config.ts.`,
+  seeAlso: "https://typesugar.org/errors/TS9705",
 };
 
 // ============================================================================
@@ -1642,6 +1673,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9702, TS9702],
   [9703, TS9703],
   [9704, TS9704],
+  [9705, TS9705],
 
   // Operator System (9800-9899)
   [9800, TS9800],

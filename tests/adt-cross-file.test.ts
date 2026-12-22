@@ -16,7 +16,6 @@ import * as fs from "fs";
 import * as os from "os";
 import macroTransformerFactory from "@typesugar/transformer";
 import "@typesugar/macros";
-import { clearTypeRewrites } from "@typesugar/core";
 
 let tmpDir: string;
 
@@ -52,11 +51,9 @@ export const s = Square(3);
 
 afterAll(() => {
   if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-  clearTypeRewrites();
 });
 
 function transformAll(): Record<string, string> {
-  clearTypeRewrites();
   const files = ["shapes.ts", "use.ts", "other.ts"].map((f) => path.join(tmpDir, f));
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,

@@ -40,6 +40,7 @@ import {
   registerAllDiagnosticSuppressionRules,
   setComptimeEvaluationEnabled,
 } from "@typesugar/macros";
+import { ensureTypeRewriteProviders } from "@typesugar/transformer-core";
 import { hashContent } from "./cache.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 import {
@@ -423,6 +424,7 @@ function init(modules: { typescript: typeof ts }) {
 
         pipeline = new TransformationPipeline(compilerOptions, fileNames, {
           config: projectDir ? typesugarConfig.capture() : undefined,
+          transformerConfig: { warnMissingGuard: true },
           // Opt-in (plugin config `"verbose": true` or TYPESUGAR_VERBOSE=1);
           // was hard-coded on, flooding the tsserver log (review #20).
           verbose:
@@ -742,6 +744,10 @@ function init(modules: { typescript: typeof ts }) {
       return mapper.toOriginal(transformedPos);
     };
     {
+      // The TypeRewriteAssignment rule finds @opaque/@adt types through the
+      // type-rewrite index, whose providers may not be registered yet when the
+      // editor asks for diagnostics before any file has been transformed.
+      ensureTypeRewriteProviders();
       const registered = registerAllDiagnosticSuppressionRules({ positionMapFn });
       for (const name of registered) {
         log(`Registered ${name} diagnostic suppression rule`);

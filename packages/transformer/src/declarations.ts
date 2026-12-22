@@ -22,13 +22,10 @@ import * as path from "path";
 import { config, filterDiagnostics, getDiagnosticSuppressionRules } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
-import {
-  generateASTSourceMap,
-  macroTransformerFactory,
-  registerTypeRewritesBeforeFiltering,
-} from "./pipeline.js";
+import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInferredOpaqueTypes } from "./declaration-annotations.js";
+import { ensureTypeRewriteProviders, type OriginSpan } from "@typesugar/transformer-core";
 
 /** Does the parsed config ask for declarations at all? */
 export function wantsDeclarations(options: ts.CompilerOptions): boolean {
@@ -99,7 +96,12 @@ export function createExpandedHost(
 export function captureExpandedSource(
   program: ts.Program,
   expanded: Map<string, string>,
-  maps?: Map<string, () => RawSourceMap | null>
+  maps?: Map<string, () => RawSourceMap | null>,
+  /**
+   * With `origins`, also each file's macro output spans (origin-tags.ts),
+   * made in the same walk as its map.
+   */
+  origins?: Map<string, () => readonly OriginSpan[]>
 ): ts.TransformerFactory<ts.SourceFile> {
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   return () => (sourceFile) => {
@@ -114,10 +116,25 @@ export function captureExpandedSource(
       const text = printer.printFile(printed);
       const resolved = path.resolve(sourceFile.fileName);
       expanded.set(resolved, text);
-      if (maps && original) {
-        maps.set(resolved, () =>
-          generateASTSourceMap(original.text, printed, text, original.fileName)
-        );
+      if ((maps || origins) && original) {
+        // One walk makes both, on first use; most files never need either.
+        let made: { map: RawSourceMap | null; origins: OriginSpan[] } | undefined;
+        const make = () => {
+          if (!made) {
+            const out = { origins: [] as OriginSpan[] };
+            const map = generateASTSourceMap(
+              original.text,
+              printed,
+              text,
+              original.fileName,
+              origins ? out : undefined
+            );
+            made = { map, origins: out.origins };
+          }
+          return made;
+        };
+        maps?.set(resolved, () => make().map);
+        origins?.set(resolved, () => make().origins);
       }
     }
     return sourceFile;
@@ -137,10 +154,11 @@ export function expandProgramSources(
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   maps?: Map<string, () => RawSourceMap | null>,
   print = true,
-  after: readonly ts.TransformerFactory<ts.SourceFile>[] = []
+  after: readonly ts.TransformerFactory<ts.SourceFile>[] = [],
+  origins?: Map<string, () => readonly OriginSpan[]>
 ): Map<string, string> {
   const expanded = new Map<string, string>();
-  const capture = captureExpandedSource(program, expanded, maps);
+  const capture = captureExpandedSource(program, expanded, maps, origins);
   for (const sourceFile of program.getSourceFiles()) {
     if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) {
       continue;
@@ -278,7 +296,7 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   let sourceDiagnostics: readonly ts.Diagnostic[] = ts.getPreEmitDiagnostics(program);
   if (getDiagnosticSuppressionRules().length > 0) {
     // Filtered before the expansion below: register the @opaque types first.
-    registerTypeRewritesBeforeFiltering(program, opts.verbose);
+    ensureTypeRewriteProviders();
     sourceDiagnostics = filterDiagnostics(
       sourceDiagnostics,
       program.getTypeChecker(),

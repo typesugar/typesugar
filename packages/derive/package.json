@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/derive",
-  "version": "0.1.2",
+  "version": "0.3.0",
   "description": "@derive macros that generate common implementations (Eq, Ord, Clone, etc.) for typesugar",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -14,7 +14,7 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "type": "module",
   "main": "./dist/index.cjs",
@@ -52,7 +52,8 @@
     "codegen"
   ],
   "dependencies": {
-    "@typesugar/macros": "workspace:*"
+    "@typesugar/macros": "workspace:*",
+    "@typesugar/std": "workspace:*"
   },
   "peerDependencies": {
     "typescript": ">=5.9.0 <7.0.0"

@@ -107,7 +107,7 @@ method whose body calls a macro (say, a recursive `clone` that calls
 through the instance instead of inlined.
 
 An inlined body's type annotations follow the same rule, so the expansion
-type-checks (`typesugar check --strict`) and the `.d.ts` emitted from it has
+type-checks (`typesugar check --check=expanded`) and the `.d.ts` emitted from it has
 the types the source has. A type the call site doesn't import is written
 through an import type (`({ x: 1 }) as import("./ord.js").P`), and the
 method's own type parameter (`A` in `o as unknown as A`) as the call
@@ -298,7 +298,11 @@ registerResultSource({
 });
 ```
 
-Only calls that resolve to those constructors are rewritten.
+Only calls that resolve to those constructors are rewritten. Sources and
+algebras are registered by the declarations they name (a source by its Result
+type, an algebra by its target types), not by `name`: registering again for the
+same declarations replaces the earlier entry, and two packages that pick the
+same `name` don't collide.
 
 ## Opting Out
 

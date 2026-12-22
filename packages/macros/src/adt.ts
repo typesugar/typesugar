@@ -40,12 +40,7 @@
 import ts from "typescript";
 import type { MacroContext, AttributeMacro } from "@typesugar/core";
 import { cloneNodeDeep, defineAttributeMacro, globalRegistry } from "@typesugar/core";
-import {
-  registerTypeRewrite,
-  type TypeRewriteEntry,
-  type ConstructorRewrite,
-} from "@typesugar/core";
-import { resolveSourceModule } from "./opaque.js";
+import { type TypeRewriteEntry, type ConstructorRewrite } from "@typesugar/core";
 import { quoteStatements } from "./quote.js";
 
 // ============================================================================
@@ -147,14 +142,14 @@ function hasAdtTag(node: ts.TypeAliasDeclaration): boolean {
  * Extract variant information from a union type.
  */
 function extractVariants(
-  ctx: MacroContext,
+  checker: ts.TypeChecker,
   unionType: ts.UnionTypeNode,
   nullMap: NullRepresentationMap
 ): VariantInfo[] {
   const variants: VariantInfo[] = [];
 
   for (const member of unionType.types) {
-    const variantInfo = analyzeVariantMember(ctx, member, nullMap);
+    const variantInfo = analyzeVariantMember(checker, member, nullMap);
     if (variantInfo) {
       variants.push(variantInfo);
     }
@@ -167,7 +162,7 @@ function extractVariants(
  * Analyze a single variant member of the union.
  */
 function analyzeVariantMember(
-  ctx: MacroContext,
+  checker: ts.TypeChecker,
   member: ts.TypeNode,
   nullMap: NullRepresentationMap
 ): VariantInfo | undefined {
@@ -188,7 +183,7 @@ function analyzeVariantMember(
     const isNull = nullMap.has(name);
 
     // Find the interface declaration
-    const symbol = ctx.typeChecker.getSymbolAtLocation(typeName);
+    const symbol = checker.getSymbolAtLocation(typeName);
     const declaration = symbol?.declarations?.find(ts.isInterfaceDeclaration);
 
     // Extract fields from the interface
@@ -707,7 +702,7 @@ function generateTypeGuards(
 // ============================================================================
 
 /**
- * Register type rewrites for method erasure.
+ * The type rewrite (method erasure) an `@adt` makes.
  *
  * Only null-represented variants are registered as erasable constructors
  * (`Nil` → `null`). Every other variant has a REAL generated constructor
@@ -716,13 +711,13 @@ function generateTypeGuards(
  * importing files (deep review #3). `declarationFile` lets the rewriter match
  * references by resolved symbol, not bare name.
  */
-function registerAdtTypeRewrites(
-  ctx: MacroContext,
+function buildAdtTypeRewrite(
+  sourceFile: ts.SourceFile,
   adtName: string,
   variants: VariantInfo[],
   needsTag: Set<string>,
   nullMap: NullRepresentationMap
-): void {
+): TypeRewriteEntry {
   const methods = new Map<string, string>();
 
   for (const variant of variants) {
@@ -756,17 +751,103 @@ function registerAdtTypeRewrites(
     }
   }
 
-  const entry: TypeRewriteEntry = {
+  return {
     typeName: adtName,
     underlyingTypeText: underlyingParts.join(" | "),
-    sourceModule: resolveSourceModule(ctx.sourceFile),
-    declarationFile: ctx.sourceFile.fileName,
+    // The declaring file: the transformer computes each consumer's specifier
+    // for it by module resolution (never guessed from the path).
+    sourceModule: sourceFile.fileName,
+    declarationFile: sourceFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,
     transparent: true,
   };
+}
 
-  registerTypeRewrite(entry);
+/** A reason the `@adt` macro rejects `target`, and the node to report it on. */
+interface AdtProblem {
+  readonly node: ts.Node;
+  readonly message: string;
+}
+
+/**
+ * Check an `@adt` declaration's shape: what the macro reports as an error,
+ * and what makes {@link deriveAdtTypeRewrite} derive nothing.
+ */
+function adtShapeProblem(
+  target: ts.TypeAliasDeclaration,
+  nullMap: NullRepresentationMap
+): AdtProblem | undefined {
+  // Must be a union type
+  if (!ts.isUnionTypeNode(target.type)) {
+    return { node: target, message: "@adt requires a union type. Use: type T = A | B | C" };
+  }
+  for (const [variantName, repr] of nullMap) {
+    if (repr !== "null") {
+      return {
+        node: target,
+        message: `@adt: variant '${variantName}' is configured as '${repr}', but only null representation ({ ${variantName}: null }) is supported`,
+      };
+    }
+  }
+
+  // Each union member must be a NAMED type reference (or a literal `null`) —
+  // constructor/type-guard generation below emits references to the
+  // variant BY NAME (`factory.createTypeReferenceNode(variant.name, ...)`,
+  // `variant.declaration.typeParameters`, etc.), which requires a real,
+  // resolvable interface/type-alias declaration to exist. An inline
+  // object-literal member (`{ kind: "circle"; radius: number }`) has no
+  // such name, so it's rejected here with a diagnostic that says exactly
+  // that — rather than falling through to extractVariants silently
+  // dropping it and reporting a misleading "found 0 variants" (which reads
+  // as if the union itself were too small, not that its member SHAPE is
+  // unsupported).
+  for (const member of target.type.types) {
+    if (ts.isLiteralTypeNode(member) && !isNullTypeMember(member)) {
+      // Only `null` has a runtime representation the generated guards and
+      // constructors understand; `"missing"` used to be silently turned
+      // into `null` (deep review #15).
+      return {
+        node: member,
+        message:
+          `@adt: literal member "${ts.isStringLiteral(member.literal) ? member.literal.text : member.getText()}" is not supported — ` +
+          `only \`null\` may appear as a literal variant. Use a named interface for this variant.`,
+      };
+    }
+    if (!ts.isTypeReferenceNode(member) && !isNullTypeMember(member)) {
+      return {
+        node: member,
+        message:
+          `@adt requires each variant to be a named interface or type alias reference ` +
+          `(e.g. "Circle | Square", not an inline object literal). Extract ` +
+          `"${member.getText()}" into its own named interface first.`,
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The {@link TypeRewriteEntry} an `@adt` type alias makes, derived from the
+ * declaration alone (the per-program type-rewrite index in `@typesugar/core`
+ * calls this), or `undefined` when the macro would reject the declaration.
+ */
+export function deriveAdtTypeRewrite(
+  target: ts.TypeAliasDeclaration,
+  sourceFile: ts.SourceFile,
+  checker: ts.TypeChecker
+): TypeRewriteEntry | undefined {
+  const nullMap = extractAdtTag(target);
+  if (adtShapeProblem(target, nullMap) || !ts.isUnionTypeNode(target.type)) return undefined;
+  const variants = extractVariants(checker, target.type, nullMap);
+  if (variants.length < 2) return undefined;
+  return buildAdtTypeRewrite(
+    sourceFile,
+    target.name.text,
+    variants,
+    findVariantsNeedingTag(variants),
+    nullMap
+  );
 }
 
 // ============================================================================
@@ -789,7 +870,8 @@ function registerAdtTypeRewrites(
  * 4. Injects `_tag` via intersection types where variants are indistinguishable
  * 5. Generates constructor functions with `_tag` where needed
  * 6. Generates type guard functions (isLeft, isRight, etc.)
- * 7. Registers type rewrites for method erasure
+ * 7. Its type rewrite (method erasure) is derived from the declaration by
+ *    {@link deriveAdtTypeRewrite}
  */
 export const adtAttribute: AttributeMacro = defineAttributeMacro({
   name: "adt",
@@ -809,60 +891,15 @@ export const adtAttribute: AttributeMacro = defineAttributeMacro({
       return target;
     }
 
-    // Must be a union type
-    if (!ts.isUnionTypeNode(target.type)) {
-      ctx.reportError(target, "@adt requires a union type. Use: type T = A | B | C");
+    const nullMap = extractAdtTag(target);
+    const problem = adtShapeProblem(target, nullMap);
+    if (problem || !ts.isUnionTypeNode(target.type)) {
+      if (problem) ctx.reportError(problem.node, problem.message);
       return target;
     }
 
-    const adtName = target.name.text;
-    const nullMap = extractAdtTag(target);
-    for (const [variantName, repr] of nullMap) {
-      if (repr !== "null") {
-        ctx.reportError(
-          target,
-          `@adt: variant '${variantName}' is configured as '${repr}', but only null representation ({ ${variantName}: null }) is supported`
-        );
-        return target;
-      }
-    }
-
-    // Each union member must be a NAMED type reference (or a literal `null`) —
-    // constructor/type-guard generation below emits references to the
-    // variant BY NAME (`factory.createTypeReferenceNode(variant.name, ...)`,
-    // `variant.declaration.typeParameters`, etc.), which requires a real,
-    // resolvable interface/type-alias declaration to exist. An inline
-    // object-literal member (`{ kind: "circle"; radius: number }`) has no
-    // such name, so it's rejected here with a diagnostic that says exactly
-    // that — rather than falling through to extractVariants silently
-    // dropping it and reporting a misleading "found 0 variants" (which reads
-    // as if the union itself were too small, not that its member SHAPE is
-    // unsupported).
-    for (const member of target.type.types) {
-      if (ts.isLiteralTypeNode(member) && !isNullTypeMember(member)) {
-        // Only `null` has a runtime representation the generated guards and
-        // constructors understand; `"missing"` used to be silently turned
-        // into `null` (deep review #15).
-        ctx.reportError(
-          member,
-          `@adt: literal member "${ts.isStringLiteral(member.literal) ? member.literal.text : member.getText()}" is not supported — ` +
-            `only \`null\` may appear as a literal variant. Use a named interface for this variant.`
-        );
-        return target;
-      }
-      if (!ts.isTypeReferenceNode(member) && !isNullTypeMember(member)) {
-        ctx.reportError(
-          member,
-          `@adt requires each variant to be a named interface or type alias reference ` +
-            `(e.g. "Circle | Square", not an inline object literal). Extract ` +
-            `"${member.getText()}" into its own named interface first.`
-        );
-        return target;
-      }
-    }
-
     // 1. Extract variant information
-    const variants = extractVariants(ctx, target.type, nullMap);
+    const variants = extractVariants(ctx.typeChecker, target.type, nullMap);
     if (variants.length < 2) {
       ctx.reportError(target, `@adt requires at least 2 variants, found ${variants.length}`);
       return target;
@@ -880,8 +917,9 @@ export const adtAttribute: AttributeMacro = defineAttributeMacro({
     // 5. Generate type guards
     const typeGuards = generateTypeGuards(ctx, target, variants, needsTag, nullMap);
 
-    // 6. Register type rewrites
-    registerAdtTypeRewrites(ctx, adtName, variants, needsTag, nullMap);
+    // 6. The type rewrite (method erasure) is not registered here: the
+    //    per-program index derives it from this declaration
+    //    (deriveAdtTypeRewrite), whichever file is transformed first.
 
     // Return transformed type alias + generated functions
     return [transformedTypeAlias, ...constructors, ...typeGuards];

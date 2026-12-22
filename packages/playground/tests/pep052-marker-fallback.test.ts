@@ -19,7 +19,7 @@ import "@typesugar/std/syntax/eq/ops";
 class Point {
   constructor(public x: number, public y: number) {}
 }
-interface Eq<A> { equals(a: A, b: A): boolean; notEquals(a: A, b: A): boolean; }
+import type { Eq } from "@typesugar/std";
 
 /** @impl Eq<Point> */
 const eqPoint: Eq<Point> = {
@@ -45,7 +45,7 @@ export const r = p === q;
 class Point {
   constructor(public x: number, public y: number) {}
 }
-interface Eq<A> { equals(a: A, b: A): boolean; notEquals(a: A, b: A): boolean; }
+import type { Eq } from "@typesugar/std";
 
 /** @impl Eq<Point> */
 const eqPoint: Eq<Point> = {

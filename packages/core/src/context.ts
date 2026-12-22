@@ -1018,6 +1018,16 @@ export class MacroContextImpl implements MacroContext {
     return this.fileBindingCache.ensureImport(symbol, from);
   }
 
+  referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined {
+    return this.fileBindingCache.referenceModuleBinding(
+      this.typeChecker,
+      this.sourceFile,
+      name,
+      at,
+      (node, message) => this.reportWarning(node, message)
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Helper: Convert ComptimeValue to TypeScript Expression
   // -------------------------------------------------------------------------

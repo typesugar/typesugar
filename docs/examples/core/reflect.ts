@@ -1,6 +1,7 @@
 //! reflect & typeInfo
 //! Compile-time reflection — types become runtime values
 
+import "typesugar/required";
 import { typeInfo, fieldNames } from "typesugar";
 
 // Two compile-time reflection macros with different detail levels:

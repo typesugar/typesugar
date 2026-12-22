@@ -23,20 +23,29 @@ import {
   profiler,
   PROFILING_ENABLED,
   type FileTimings,
-  config,
+  config as typesugarConfig,
   type ConfigSnapshot,
   assertSupportedTypeScript,
   opaqueTypesAsUnderlying,
+  opaqueTypesAsUnderlyingServed,
   forEachDescendant,
   TS9704,
+  TS9705,
   TS9224,
   isInOptedOutScope,
+  registerProgramHost,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
   MacroTransformer,
-  discoverOpaqueTypesFromImports,
-  registerProgramOpaqueTypes,
+  REQUIRED_GUARD_MODULE,
+  isCoveredByRequiredGuard,
+  checkExpandedProgram,
+  ensureTypeRewriteProviders,
+  macroOriginOf,
+  type ExpandedCheckFile,
+  type MacroOrigin,
+  type OriginSpan,
 } from "@typesugar/transformer-core";
 import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
 import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
@@ -125,6 +134,14 @@ export interface MacroTransformerConfig {
    * them in `result.diagnostics` as well.
    */
   onDiagnostic?: (diagnostic: ts.Diagnostic) => void;
+
+  /**
+   * Warn (TS9705) about a file the transformer changes that no
+   * `import "typesugar/required"` guard covers, unless the project's config
+   * says `requiredGuard: "off"`. The hosts that build or edit a project set
+   * it; it is off by default for programmatic use.
+   */
+  warnMissingGuard?: boolean;
 }
 
 /**
@@ -339,25 +356,22 @@ function detachScratchArrowTokens(root: ts.Node): void {
   });
 }
 
-/**
- * Register the `@opaque` types `program` can see — those declared in its own
- * source files and those of the `.d.ts` files its sources import — before
- * anything is expanded, as the transformer does for each file it transforms
- * (turf case study, round 2). The TypeRewriteAssignment suppression rule
- * matches against these registrations: `typesugar check` and
- * `emitDeclarations()` filter the source's diagnostics BEFORE they expand
- * anything, so without this `const o: Option<number> = numberOrNull` was
- * reported there while `build` (which filters after emit) and the editor hid
- * it. Idempotent: both registrations are once per program / `.d.ts` file.
- */
-export function registerTypeRewritesBeforeFiltering(program: ts.Program, verbose?: boolean): void {
-  registerProgramOpaqueTypes(program, verbose);
-  for (const sourceFile of program.getSourceFiles()) {
-    if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) {
-      continue;
-    }
-    discoverOpaqueTypesFromImports(sourceFile, program, verbose);
-  }
+/** TS9705 on the first line of the file's first import (or first statement). */
+function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
+  const at = sourceFile.statements.find(ts.isImportDeclaration) ?? sourceFile.statements[0];
+  const start = at.getStart(sourceFile);
+  const lineEnd = sourceFile.text.indexOf("\n", start);
+  return {
+    file: sourceFile,
+    start,
+    length: Math.min(at.end, lineEnd === -1 ? at.end : lineEnd) - start,
+    messageText:
+      `[typesugar] [TS${TS9705.code}] ${TS9705.messageTemplate}\n` +
+      `  = help: Add \`import "${REQUIRED_GUARD_MODULE}";\` as the file's first import.`,
+    category: ts.DiagnosticCategory.Warning,
+    code: TS9705.code,
+    source: "typesugar",
+  };
 }
 
 /**
@@ -485,11 +499,10 @@ export function macroTransformerFactory(
       // Scan for imports and opt-out directives
       scanImportsForScope(sourceFile, globalResolutionScope, program);
 
-      // @opaque types declared in this program's source files, whichever
-      // file is transformed first (once per program), and those of imported
-      // .d.ts files (external libraries).
-      registerProgramOpaqueTypes(program, verbose);
-      discoverOpaqueTypesFromImports(sourceFile, program, verbose);
+      // @opaque / @adt types are found by declaration through
+      // @typesugar/core's per-Program index (PEP-060 D2), whichever file is
+      // transformed first; this registers the providers that derive them.
+      ensureTypeRewriteProviders();
 
       // Check for file-level opt-out
       const fileScope = globalResolutionScope.getScope(sourceFile.fileName);
@@ -504,6 +517,31 @@ export function macroTransformerFactory(
       const transformer = new MacroTransformer(ctx, verbose, expansionTracker, expansionCache);
 
       const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));
+
+      if (
+        config?.warnMissingGuard &&
+        result !== sourceFile &&
+        typesugarConfig.get("requiredGuard") !== "off" &&
+        !isCoveredByRequiredGuard(sourceFile, program)
+      ) {
+        const warning = missingGuardWarning(sourceFile);
+        if (tsPatchExtras) {
+          // tsc exits non-zero on any diagnostic, warnings included, and this
+          // one is about builds that don't expand macros: print it instead.
+          console.warn(
+            ts.formatDiagnostic(warning, {
+              getCanonicalFileName: (f) => f,
+              getCurrentDirectory: () => program.getCurrentDirectory(),
+              getNewLine: () => "\n",
+            })
+          );
+        } else {
+          (
+            context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
+          ).addDiagnostic?.(warning);
+          reportDiagnostic(warning);
+        }
+      }
 
       // Report diagnostics through the TS diagnostic pipeline
       const macroDiagnostics = ctx.getDiagnostics();
@@ -844,25 +882,31 @@ export function generateASTSourceMap(
   originalCode: string,
   transformedSF: ts.SourceFile,
   outputCode: string,
-  fileName: string
+  fileName: string,
+  /**
+   * With `origins`, also the printed span of every macro output root the
+   * transformer tagged (origin-tags.ts), for the expanded-program check.
+   */
+  out?: { origins?: OriginSpan[] }
 ): RawSourceMap | null {
   if (originalCode === outputCode) return null;
 
   // The output's leaves, in document order. `text` is the cooked value
   // (identifier name, string contents), so matching doesn't depend on the
   // quote style or escapes the printer chose.
-  const outputTokens: Array<{ kind: LeafKind; text: string; pos: number }> = [];
+  const outputTokens: Array<{ kind: LeafKind; text: string; pos: number; end: number }> = [];
   const outputSF = ts.createSourceFile(fileName, outputCode, ts.ScriptTarget.Latest, false);
   // Iterative, in forEachChild (document) order: an expression in the output
   // can be thousands of levels deep (a long generated chain).
   forEachDescendant(outputSF, (node) => {
     const leaf = leafOf(node);
     if (!leaf) return;
-    outputTokens.push({ ...leaf, pos: node.getStart(outputSF) });
+    outputTokens.push({ ...leaf, pos: node.getStart(outputSF), end: node.end });
     return false;
   });
 
   if (outputTokens.length === 0) return null;
+  if (out?.origins) collectOriginSpans(transformedSF, outputTokens, out.origins);
 
   // Precompute line starts for both original and output
   function computeLineStarts(text: string): number[] {
@@ -1050,6 +1094,69 @@ export function generateASTSourceMap(
   };
 }
 
+/**
+ * The printed span of each tagged macro output root in `transformedSF`
+ * (origin-tags.ts), pushed onto `out`. A walk of its own, separate from the
+ * source map's: the map matches only the leaves that have a source position,
+ * while a generated subtree may have none, so this one matches every leaf to
+ * the next output leaf of the same kind and text, in document order. A
+ * tagged node's span runs from its first matched leaf to the end of its
+ * last; one whose leaves matched nothing (keyword-only output) has none.
+ */
+function collectOriginSpans(
+  transformedSF: ts.SourceFile,
+  outputTokens: ReadonlyArray<{ kind: LeafKind; text: string; pos: number; end: number }>,
+  out: OriginSpan[]
+): void {
+  interface Open {
+    origin: MacroOrigin;
+    first?: number;
+    last?: number;
+  }
+  let cursor = 0;
+  const open: Open[] = [];
+  // Iterative with exit markers: a generated expression can nest thousands
+  // of levels deep.
+  const stack: Array<ts.Node | Open> = [transformedSF];
+  const children: ts.Node[] = [];
+  while (stack.length > 0) {
+    const top = stack.pop()!;
+    if (!("kind" in top)) {
+      open.pop();
+      if (top.first !== undefined && top.last !== undefined) {
+        out.push({ ...top.origin, genStart: top.first, genEnd: top.last });
+      }
+      continue;
+    }
+    const node = top;
+    const leaf = leafOf(node);
+    if (leaf) {
+      for (let i = cursor; i < outputTokens.length; i++) {
+        const t = outputTokens[i];
+        if (t.kind !== leaf.kind || t.text !== leaf.text) continue;
+        cursor = i + 1;
+        for (const o of open) {
+          if (o.first === undefined) o.first = t.pos;
+          o.last = t.end;
+        }
+        break;
+      }
+      continue;
+    }
+    const origin = macroOriginOf(node);
+    if (origin) {
+      const frame: Open = { origin };
+      open.push(frame);
+      stack.push(frame);
+    }
+    children.length = 0;
+    ts.forEachChild(node, (child) => {
+      children.push(child);
+    });
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
+}
+
 /** Base64 VLQ encoding (source map v3 format) */
 const VLQ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -1204,6 +1311,16 @@ export class TransformationPipeline {
           compilerOptions,
           cfgConfig: this.transformerConfig.cfgConfig,
           kind: "expanded-ts",
+          // Entries carry their diagnostics, TS9705 among them.
+          extra: {
+            missingGuard:
+              !!this.transformerConfig.warnMissingGuard &&
+              (options.config
+                ? typesugarConfig.runWith(options.config, () =>
+                    typesugarConfig.get("requiredGuard")
+                  )
+                : typesugarConfig.get("requiredGuard")) !== "off",
+          },
         }),
       });
       if (this.verbose) {
@@ -1240,7 +1357,7 @@ export class TransformationPipeline {
   /** Run `fn` with this pipeline's project config current (see `PipelineOptions.config`). */
   private withProjectConfig<T>(fn: () => T): T {
     const snapshot = this.options.config;
-    return snapshot ? config.runWith(snapshot, fn) : fn();
+    return snapshot ? typesugarConfig.runWith(snapshot, fn) : fn();
   }
 
   /**
@@ -1744,42 +1861,66 @@ export class TransformationPipeline {
   }
 
   /**
+   * The expanded files of this pipeline's current transforms, for the
+   * expanded-program check, keyed by normalized path; each map goes to the
+   * text as written (the pipeline composes the preprocessing layers into it).
+   */
+  private expandedCheckInput(): {
+    expanded: Map<string, ExpandedCheckFile>;
+    written: Map<string, string>;
+    effective: Map<string, string>;
+  } {
+    const expanded = new Map<string, ExpandedCheckFile>();
+    const written = new Map<string, string>();
+    const effective = new Map<string, string>();
+    for (const fileName of this.fileNames) {
+      const result = this.transform(fileName);
+      const normalized = path.normalize(fileName);
+      effective.set(normalized, hashContent(result.changed ? result.code : result.original));
+      if (!result.changed) continue;
+      const map = result.sourceMap ?? null;
+      expanded.set(normalized, { text: result.code, map: () => map, mapsTo: "written" });
+      written.set(normalized, result.original);
+    }
+    return { expanded, written, effective };
+  }
+
+  /**
+   * The expanded-program check (transformer-core `checkExpandedProgram`,
+   * PEP-060 item 3 W1) over this pipeline's expansion, its diagnostics at the
+   * positions as written. `files`: only those files' diagnostics (and no
+   * global ones).
+   */
+  private runExpandedCheck(
+    input: ReturnType<TransformationPipeline["expandedCheckInput"]>,
+    files?: ReadonlySet<string>
+  ): { program: ts.Program; diagnostics: ts.Diagnostic[] } {
+    this.ensureProgram();
+    const program = this.program!;
+    const result = checkExpandedProgram({
+      program,
+      host: this.host,
+      rootNames: this.fileNames,
+      options: this.compilerOptions,
+      expanded: input.expanded,
+      key: (f) => path.normalize(f),
+      written: (k) => {
+        const text = input.written.get(k);
+        return text === undefined ? undefined : { text, layers: [] };
+      },
+      serve: opaqueTypesAsUnderlyingServed,
+      files,
+      reuse: this.strictCache.expandedProgram ?? program,
+    });
+    return { program: result.program, diagnostics: result.diagnostics };
+  }
+
+  /**
    * Full strict typecheck — checks every file. Used when `strict: true`.
    */
   private fullStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
-
-    this.ensureProgram();
-
-    const expandedFiles = new Map<string, string>();
-
-    for (const fileName of this.fileNames) {
-      const result = this.transform(fileName);
-      if (result.changed) {
-        expandedFiles.set(path.normalize(fileName), result.code);
-      }
-    }
-
-    const expandedHost = ts.createCompilerHost(this.compilerOptions);
-    const origExpandedReadFile = expandedHost.readFile.bind(expandedHost);
-    expandedHost.readFile = (fileName) => {
-      const normalized = path.normalize(fileName);
-      const expanded = expandedFiles.get(normalized);
-      if (expanded !== undefined) {
-        return expanded;
-      }
-      return origExpandedReadFile(fileName);
-    };
-
-    const expandedProgram = ts.createProgram(
-      this.fileNames,
-      { ...this.compilerOptions, noEmit: true },
-      expandedHost,
-      this.program ?? undefined
-    );
-
-    const diagnostics = [...ts.getPreEmitDiagnostics(expandedProgram)];
-
+    const { diagnostics } = this.runExpandedCheck(this.expandedCheckInput());
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(
@@ -1787,7 +1928,6 @@ export class TransformationPipeline {
           `${this.fileNames.length} files (${elapsed.toFixed(0)}ms)`
       );
     }
-
     return diagnostics;
   }
 
@@ -1799,92 +1939,55 @@ export class TransformationPipeline {
   private incrementalStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
 
-    this.ensureProgram();
-
     // 1. Transform all files, collect expanded code + effective hashes
-    const expandedFiles = new Map<string, string>();
-    const currentEffectiveHashes = new Map<string, string>();
-
-    for (const fileName of this.fileNames) {
-      const result = this.transform(fileName);
-      const normalized = path.normalize(fileName);
-      const effectiveContent = result.changed ? result.code : result.original;
-
-      if (result.changed) {
-        expandedFiles.set(normalized, result.code);
-      }
-      currentEffectiveHashes.set(normalized, hashContent(effectiveContent));
-    }
+    const input = this.expandedCheckInput();
+    const currentEffectiveHashes = input.effective;
 
     // 2. Determine which files changed since the last strict typecheck
     const isFirstRun = this.strictCache.effectiveHashes.size === 0;
     const changedFiles = new Set<string>();
-
     if (!isFirstRun) {
       for (const [normalized, currentHash] of currentEffectiveHashes) {
-        const previousHash = this.strictCache.effectiveHashes.get(normalized);
-        if (previousHash !== currentHash) {
+        if (this.strictCache.effectiveHashes.get(normalized) !== currentHash) {
           changedFiles.add(normalized);
         }
       }
       // Files removed since last run
       for (const prev of this.strictCache.effectiveHashes.keys()) {
-        if (!currentEffectiveHashes.has(prev)) {
-          changedFiles.add(prev);
-        }
+        if (!currentEffectiveHashes.has(prev)) changedFiles.add(prev);
       }
     }
 
     // 3. Expand to include transitive dependents
     const filesToCheck = new Set(changedFiles);
     for (const changed of changedFiles) {
-      for (const dep of this.cache.getTransitiveDependents(changed)) {
-        filesToCheck.add(dep);
-      }
+      for (const dep of this.cache.getTransitiveDependents(changed)) filesToCheck.add(dep);
     }
 
-    // 4. Create expanded host
-    const expandedHost = ts.createCompilerHost(this.compilerOptions);
-    const origExpandedReadFile = expandedHost.readFile.bind(expandedHost);
-    expandedHost.readFile = (fileName) => {
-      const normalized = path.normalize(fileName);
-      const expanded = expandedFiles.get(normalized);
-      if (expanded !== undefined) return expanded;
-      return origExpandedReadFile(fileName);
-    };
-
-    // 5. Create expanded program (reuse previous for structural sharing)
-    const expandedProgram = ts.createProgram(
-      this.fileNames,
-      { ...this.compilerOptions, noEmit: true },
-      expandedHost,
-      this.strictCache.expandedProgram ?? this.program ?? undefined
+    // 4. Check the changed files (every file on the first run), reusing the
+    //    previous expanded program's SourceFiles; the rest keep their last
+    //    diagnostics.
+    const checked = this.runExpandedCheck(
+      input,
+      isFirstRun ? new Set(currentEffectiveHashes.keys()) : filesToCheck
     );
-
-    // 6. Collect diagnostics — re-check changed+dependent files, reuse cache for rest
+    const expandedProgram = checked.program;
+    const byFile = new Map<string, ts.Diagnostic[]>();
+    for (const d of checked.diagnostics) {
+      if (!d.file) continue;
+      const normalized = path.normalize(d.file.fileName);
+      byFile.set(normalized, [...(byFile.get(normalized) ?? []), d]);
+    }
     const allDiagnostics: ts.Diagnostic[] = [];
     const newFileDiagnostics = new Map<string, readonly ts.Diagnostic[]>();
-
     for (const fileName of this.fileNames) {
       const normalized = path.normalize(fileName);
-
-      if (isFirstRun || filesToCheck.has(normalized)) {
-        const sourceFile = expandedProgram.getSourceFile(normalized);
-        if (sourceFile) {
-          const fileDiags = [
-            ...expandedProgram.getSyntacticDiagnostics(sourceFile),
-            ...expandedProgram.getSemanticDiagnostics(sourceFile),
-          ];
-          newFileDiagnostics.set(normalized, fileDiags);
-          allDiagnostics.push(...fileDiags);
-        }
-      } else {
-        const cached = this.strictCache.fileDiagnostics.get(normalized);
-        if (cached && cached.length > 0) {
-          newFileDiagnostics.set(normalized, cached);
-          allDiagnostics.push(...cached);
-        }
-      }
+      const fileDiags =
+        isFirstRun || filesToCheck.has(normalized)
+          ? (byFile.get(normalized) ?? [])
+          : (this.strictCache.fileDiagnostics.get(normalized) ?? []);
+      newFileDiagnostics.set(normalized, fileDiags);
+      allDiagnostics.push(...fileDiags);
     }
 
     // Global + options diagnostics always included
@@ -2010,6 +2113,8 @@ export class TransformationPipeline {
         this.host,
         this.oldProgram ?? undefined
       );
+      // Typeclass identity reads package.json through this host (PEP-060 item 13).
+      registerProgramHost(this.program, this.host);
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(
@@ -2312,8 +2417,11 @@ export class TransformationPipeline {
       dependencyHashes,
     });
 
-    // Write to disk cache if enabled and this is a fresh transform
-    if (writeToDisk && this.diskCache) {
+    // Write to disk cache if enabled and this is a fresh transform. Not a
+    // result with TS9705: a guard added to a file it loads only indirectly,
+    // which an entry's dependencies don't list, makes the warning stale.
+    const missingGuard = result.diagnostics.some((d) => d.code === TS9705.code);
+    if (writeToDisk && this.diskCache && !missingGuard) {
       const depHashRecord: Record<string, string> = {};
       for (const [dep, hash] of dependencyHashes) {
         depHashRecord[dep] = hash;
@@ -2543,12 +2651,12 @@ export function createPipeline(
   // Load the project's typesugar config (typesugar.config.*, package.json
   // "typesugar") searching from the tsconfig's directory, not process.cwd():
   // a bundler/IDE host's cwd is often not the project.
-  config.load({ searchFrom: path.dirname(path.resolve(tsconfigPath)) });
+  typesugarConfig.load({ searchFrom: path.dirname(path.resolve(tsconfigPath)) });
 
   // This project's config stays with its pipeline (one process may build
   // several: the Node loader keeps one per tsconfig).
   return new TransformationPipeline(parsed.options, parsed.fileNames, {
-    config: config.capture(),
+    config: typesugarConfig.capture(),
     ...options,
   });
 }
@@ -2561,7 +2669,12 @@ export function createPipeline(
  */
 export function transformCode(
   code: string,
-  options?: { fileName?: string; extraRootFiles?: string[] } & PipelineOptions
+  options?: {
+    fileName?: string;
+    extraRootFiles?: string[];
+    /** Overrides the default (non-strict) compiler options. */
+    compilerOptions?: ts.CompilerOptions;
+  } & PipelineOptions
 ): TransformResult {
   const fileName = path.resolve(options?.fileName ?? "input.ts");
   const callerReadFile = options?.readFile ?? ts.sys.readFile;
@@ -2577,6 +2690,7 @@ export function transformCode(
       noImplicitAny: false,
       skipLibCheck: true,
       skipDefaultLibCheck: true,
+      ...options?.compilerOptions,
     },
     rootFiles,
     {
@@ -2630,9 +2744,12 @@ const STRICT_OUTPUT_COMPILER_OPTIONS: ts.CompilerOptions = {
 /**
  * Typecheck a transformed output string to verify it's valid TypeScript.
  *
- * Uses a single ts.Program with both input and output as separate virtual
- * files to avoid the cost of creating two programs. Compares diagnostics
- * to only report errors that are NEW (introduced by transformation).
+ * The expanded-program check (transformer-core `checkExpandedProgram`):
+ * program A over the input, program B over the output (sharing A's lib
+ * SourceFiles), every file served in the runtime view of `@opaque` types.
+ * Reports only errors that are NEW (introduced by transformation): B's
+ * messages that A doesn't also report for the input. Positions stay in the
+ * expanded text, as `strictOutput` has always reported them.
  */
 function typecheckOutput(
   outputCode: string,
@@ -2644,71 +2761,75 @@ function typecheckOutput(
 ): TransformDiagnostic[] {
   const readFile = callerReadFile ?? ts.sys.readFile;
   const fileExists = callerFileExists ?? ts.sys.fileExists;
-
-  const outputFileName = fileName;
-  const inputFileName = fileName.replace(/\.(ts|tsx)$/, ".__input__.$1");
-  const virtualFiles = new Map<string, string>([
-    [outputFileName, outputCode],
-    [inputFileName, inputCode],
-  ]);
-  const knownFiles = new Set<string>([outputFileName, inputFileName, ...(extraRootFiles ?? [])]);
+  const knownFiles = new Set<string>([fileName, ...(extraRootFiles ?? [])]);
 
   const host = ts.createCompilerHost(STRICT_OUTPUT_COMPILER_OPTIONS);
   const origReadFile = host.readFile.bind(host);
   const origFileExists = host.fileExists.bind(host);
-
-  // Every file is served in the runtime view of @opaque types, the view the
-  // expanded code is written against (opaqueTypesAsUnderlying).
-  const serve = (f: string, text: string | undefined) =>
-    text === undefined ? undefined : opaqueTypesAsUnderlying(f, text);
   host.readFile = (f) => {
-    const virtual = virtualFiles.get(f);
-    if (virtual !== undefined) return serve(f, virtual);
+    if (f === fileName) return inputCode;
     if (knownFiles.has(f)) {
       const custom = readFile(f);
-      if (custom !== undefined) return serve(f, custom);
+      if (custom !== undefined) return custom;
     }
     if (f.includes("lib.") && f.endsWith(".d.ts")) return origReadFile(f);
-    return serve(f, readFile(f));
+    return readFile(f);
   };
   host.fileExists = (f) => {
     if (knownFiles.has(f)) return true;
     if (f.includes("lib.") && f.endsWith(".d.ts")) return origFileExists(f);
     return fileExists(f);
   };
+  // Every file in the runtime view of @opaque types, A's too, so the two
+  // programs agree on everything the transformation didn't change.
+  const serve = (f: string, text: string) => opaqueTypesAsUnderlying(f, text);
+  const servedHost: ts.CompilerHost = {
+    ...host,
+    readFile: (f) => {
+      const text = host.readFile(f);
+      return text === undefined ? undefined : serve(f, text);
+    },
+    getSourceFile: (f, languageVersion) => {
+      const text = host.readFile(f);
+      return text === undefined
+        ? undefined
+        : ts.createSourceFile(f, serve(f, text), languageVersion, true);
+    },
+  };
 
-  const rootFiles = [outputFileName, inputFileName, ...(extraRootFiles ?? [])];
-  const program = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, host);
+  const rootFiles = [fileName, ...(extraRootFiles ?? [])];
+  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, servedHost);
+  const { diagnostics } = checkExpandedProgram({
+    program: programA,
+    host,
+    rootNames: rootFiles,
+    options: STRICT_OUTPUT_COMPILER_OPTIONS,
+    expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
+    serve,
+    files: new Set([fileName]),
+    mapPositions: false,
+  });
+  if (diagnostics.length === 0) return [];
 
-  function getDiags(target: string): {
-    msgs: Set<string>;
-    diags: { msg: string; start: number; length: number; code: number }[];
-  } {
-    const sf = program.getSourceFile(target);
-    if (!sf) return { msgs: new Set(), diags: [] };
-    const raw = [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)];
-    const msgs = new Set<string>();
-    const diags: { msg: string; start: number; length: number; code: number }[] = [];
-    for (const d of raw) {
-      const msg = typeof d.messageText === "string" ? d.messageText : d.messageText.messageText;
-      msgs.add(msg);
-      diags.push({ msg, start: d.start ?? 0, length: d.length ?? 0, code: d.code });
-    }
-    return { msgs, diags };
-  }
+  const message = (d: ts.Diagnostic) =>
+    typeof d.messageText === "string" ? d.messageText : d.messageText.messageText;
+  const inputSf = programA.getSourceFile(fileName);
+  const inputMsgs = new Set(
+    inputSf
+      ? [
+          ...programA.getSyntacticDiagnostics(inputSf),
+          ...programA.getSemanticDiagnostics(inputSf),
+        ].map(message)
+      : []
+  );
 
-  const { diags: outputDiags } = getDiags(outputFileName);
-  if (outputDiags.length === 0) return [];
-
-  const { msgs: inputMsgs } = getDiags(inputFileName);
-
-  return outputDiags
-    .filter((d) => !inputMsgs.has(d.msg))
+  return diagnostics
+    .filter((d) => !inputMsgs.has(message(d)))
     .map((d) => ({
       file: fileName,
-      start: d.start,
-      length: d.length,
-      message: `[strictOutput] ${d.msg}`,
+      start: d.start ?? 0,
+      length: d.length ?? 0,
+      message: `[strictOutput] ${message(d)}`,
       severity: "warning" as const,
       code: d.code,
     }));
