@@ -625,6 +625,28 @@ export const rest = (o: { "x-k": "a"; y: 1 } | { "x-k": "b"; y: 1 }) =>
     expect([m.rest({ "x-k": "a", y: 1 }), m.rest({ "x-k": "b", y: 1 })]).toEqual([{ y: 1 }, null]);
   });
 
+  it("reaches a null arm after extractor arms, and binds a rest at two levels", () => {
+    const code = `${FIXTURE}
+type E = Either<Either<string, number>, number>;
+export const tree = (v: E) => match(v).case(Left(Left(s))).then("ll" + s).case(Left(Right(n))).then("lr" + n)
+  .case(Right(n)).then("r" + n).case(null).then("z");
+export const rests = (v: { k: "a"; n: { k: 1; x: 2 }; y: 3 } | { k: "b" }) =>
+  match(v).case({ k: "a", n: { k: 1, ...inner }, ...outer }).then([inner, outer]).case({ k: "b" }).then("b").else("e");
+`;
+    for (const strict of [true, false]) {
+      const m = transformAndRun(code, { strict }).exports as Record<string, Fn>;
+      const left = (left: unknown) => ({ tag: "left", left });
+      const right = (right: unknown) => ({ tag: "right", right });
+      expect([left(left("s")), left(right(1)), right(2), null].map((v) => m.tree(v))).toEqual([
+        "lls",
+        "lr1",
+        "r2",
+        "z",
+      ]);
+      expect(m.rests({ k: "a", n: { k: 1, x: 2 }, y: 3 })).toEqual([{ x: 2 }, { y: 3 }]);
+    }
+  });
+
   it("reaches a null or undefined arm where the type doesn't show one", () => {
     const code = `import { match } from "@typesugar/std";
 type P = { k: "a"; n: number } | { k: "b" };
@@ -637,6 +659,15 @@ export const tags = (v: T | null) => match(v).case({ k: "a", n }).then(n).case({
 export const one = (v: { n: number } | null) => match(v).case({ n: 1 }).then("one").case(null).then("z").else("e");
 export const elem = (vs: P[]) => match(vs[0]).case({ k: "a", n }).then(n).case({ k: "b" }).then("b").case(undefined).then("z");
 export const elemTags = (vs: T[]) => match(vs[0]).case({ k: "a", n }).then(f(n)).case({ k: "c" }).then("c").case({ k: "b" }).then("b").case(undefined).then("z");
+export const guardFirst = (vs: P[]) => match(vs[0]).case(undefined).if(vs.length > 0).then("no").case({ k: "a", n }).then(n)
+  .case({ k: "b" }).then("b").else("e");
+export const words = (vs: ("x" | "y")[]) => match(vs[0]).case("x").then(1).case(undefined).if(vs.length > 0).then("no")
+  .case("y").then(2).else("e");
+type R = { tag: "l"; left: { tag: "l"; left: 1 } | { tag: "r"; right: 2 } } | { tag: "r"; right: 3 };
+export const nested = (v: R) => match(v).case({ tag: "l", left: { tag: "l", left } }).then(left)
+  .case({ tag: "l", left: { tag: "r", right } }).then(right).case({ tag: "r", right }).then(right).case(null).then("z").else("e");
+type Two = { ok: true; k: "a"; n: number } | { ok: false; k: "b"; m: number };
+export const second = (v: Two) => match(v).case({ k: "a", n }).then(n).case({ k: "b", m }).then(m);
 `;
     for (const strict of [true, false]) {
       const r = transformAndRun(code, { strict });
@@ -648,6 +679,13 @@ export const elemTags = (vs: T[]) => match(vs[0]).case({ k: "a", n }).then(f(n))
       expect([a, b, c, null].map((v) => m.tags(v))).toEqual([1, "b", "c", "z"]);
       expect([{ n: 1 }, { n: 2 }, null].map((v) => m.one(v))).toEqual(["one", "e", "z"]);
       expect([[a], [b], []].map((v) => m.elem(v))).toEqual([1, "b", "z"]);
+      expect([[a], [b], []].map((v) => m.guardFirst(v))).toEqual([1, "b", "e"]);
+      expect([["x"], ["y"], []].map((v) => m.words(v))).toEqual([1, 2, "e"]);
+      const inner = { tag: "l", left: { tag: "r", right: 2 } };
+      expect([inner, { tag: "r", right: 3 }, null].map((v) => m.nested(v))).toEqual([2, 3, "z"]);
+      expect([m.second({ ok: true, k: "a", n: 1 }), m.second({ ok: false, k: "b", m: 2 })]).toEqual(
+        [1, 2]
+      );
       expect([[a], [b], [c], []].map((v) => m.elemTags(v))).toEqual([1, "b", "c", "z"]);
     }
   });

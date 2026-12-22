@@ -30,4 +30,6 @@ Other fixes:
 - A `null` or `undefined` arm is reached when the type doesn't show the null: without `strictNullChecks`, or for `xs[0]`.
   The value threw, or took the last arm before it.
 - A tag or field name that isn't an identifier (`"x-k"`) works in an object pattern.
+- A union whose variants have two tags needs no `.else()` when the arms cover either one. Two rests at different levels of a
+  pattern (`{ n: { k: 1, ...inner }, ...outer }`) no longer declare the same name twice.
 - `{ kind: null }` no longer counts as covering `null` itself.

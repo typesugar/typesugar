@@ -1123,14 +1123,26 @@ const patternsOf = (arms: readonly CaseArm[]): PatternInfo[] =>
   arms.flatMap((arm) => [arm.pattern, ...arm.alternatives].map(analyzePattern));
 
 /**
- * Does an arm test the value for `null` or `undefined`? Then the value may be
- * one, also when its type doesn't say so (no strictNullChecks, or `xs[0]`),
- * and the object patterns need their guard.
+ * Does an arm test the value for a `null` or `undefined` that its type doesn't
+ * show (no strictNullChecks, or `xs[0]`)? Then the type doesn't list every
+ * value: the object patterns need their guard, and no arm may drop its test.
+ * `Some(x)` with `None` is complete whatever the type says.
  */
-const testsNullish = (arms: readonly CaseArm[]): boolean =>
-  patternsOf(arms).some(
-    (p) => p.kind === "literal" && ["null", "undefined"].includes(getPatternLiteralKey(p) ?? "")
-  );
+function testsHiddenNull(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  arms: readonly CaseArm[]
+): boolean {
+  const patterns = patternsOf(arms);
+  const extractorTests = new Set(patterns.map((p) => p.kind === "extractor" && p.def.test));
+  const tested = patterns.flatMap((p) => (p.kind === "literal" && getPatternLiteralKey(p)) || []);
+  if (extractorTests.has("null") && !extractorTests.has("not-null")) tested.push("null");
+  const nullish = tested.filter((key) => key === "null" || key === "undefined");
+  if (nullish.length === 0) return false;
+  const type = typesShowNull(ctx.typeChecker) ? getScrutineeType(ctx, scrutinee) : undefined;
+  const shown = (type?.isUnion() ? type.types : type ? [type] : []).map(nullishKeyOfType);
+  return nullish.some((key) => !shown.includes(key));
+}
 
 /** `scrutinee`, asserted to its declared type when `reading` says so. */
 function readScrutinee(
@@ -1397,18 +1409,21 @@ export function findMissingCases(
         : { kind: "complete" };
     }
 
-    case "discriminated-union":
+    case "discriminated-union": {
       if (!analysis.variantValues || !analysis.discriminantField) {
         return { kind: "complete", unanalysed: true };
       }
-      return variantCoverage(
-        ctx,
-        scrutinee,
-        patterns,
-        analysis.discriminantField,
-        [...analysis.variantValues, ...(analysis.nullishMembers ?? [])],
-        nestedObjects
-      );
+      let { discriminantField: field, variantValues: values } = analysis;
+      // The variants may have a second tag, and the arms may test that one.
+      const tests = (key: string) =>
+        patterns.some((p) => p.kind === "object" && p.properties.some((prop) => prop.key === key));
+      if (!tests(field)) {
+        const tag = testedTag(ctx.typeChecker, variantMembers(ctx, scrutinee) ?? [], patterns);
+        if (tag) ({ field, values } = tag);
+      }
+      const tags = [...values, ...(analysis.nullishMembers ?? [])];
+      return variantCoverage(ctx, scrutinee, patterns, field, tags, nestedObjects);
+    }
 
     case "non-enumerable": {
       // Several object types that no one field tells apart: a variant's tag is
@@ -1506,11 +1521,11 @@ function variantCoverage(
   nestedObjects: boolean
 ): MatchCoverage {
   const members = variantMembers(ctx, scrutinee);
+  // As the generated code does: it tests for a field that a variant it reads the value as may lack.
+  const read = members && (readingFor(ctx, scrutinee, patterns).members ?? members);
   const required = (key: string): ReadonlySet<string> | undefined => {
-    if (!members) return undefined;
+    if (!read) return undefined;
     try {
-      // As the generated code does: it tests for a field that a variant it reads the value as may lack.
-      const read = readingFor(ctx, scrutinee, patterns).members ?? members;
       return fieldsTheTagGuarantees(ctx.typeChecker, read, field, key);
     } catch (e) {
       ctx.reportWarning(
@@ -1531,8 +1546,8 @@ function variantCoverage(
   }
   let missing = tags.filter((m) => !covered.has(m));
   if (missing.length === 0) return { kind: "complete" };
-  const tagged = (tag: string) =>
-    (members ?? []).filter((m) => tagCanBe(ctx.typeChecker, m, field, tag));
+  const tagged = (tag: string, among: readonly ts.Type[] | undefined = members) =>
+    (among ?? []).filter((m) => tagCanBe(ctx.typeChecker, m, field, tag));
   if (nestedObjects) {
     if (coveredByExtractorTests(ctx, scrutinee, patterns, true)) return { kind: "complete" };
     // Patterns that test below the discriminant (`{ kind: "slot", value:
@@ -1552,10 +1567,13 @@ function variantCoverage(
     .filter((m) => optionalBound.has(m))
     .map((m) => {
       const names = [...optionalBound.get(m)!].map((n) => `"${n}"`).join(", ");
-      const optional = tagged(m).length > 1 ? "" : "optional ";
+      const optional = tagged(m, read).length > 1 ? "" : "optional ";
       return (
         `the ${m} arm matches only when ${optional}field${optionalBound.get(m)!.size > 1 ? "s" : ""} ` +
-        `${names} ${optionalBound.get(m)!.size > 1 ? "are" : "is"} present`
+        `${names} ${optionalBound.get(m)!.size > 1 ? "are" : "is"} present` +
+        (tagged(m, read).length > tagged(m).length
+          ? ", because another arm names a variant that is ruled out here"
+          : "")
       );
     });
   return {
@@ -1593,6 +1611,7 @@ function findCoveringArmIndex(
   scrutinee: ts.Expression,
   arms: CaseArm[]
 ): number {
+  if (testsHiddenNull(ctx, scrutinee, arms)) return -1;
   const patterns: PatternInfo[] = [];
   for (let i = 0; i < arms.length; i++) {
     const arm = arms[i];
@@ -1608,10 +1627,7 @@ function findCoveringArmIndex(
       )
     );
     const coverage = findMissingCases(ctx, scrutinee, patterns, false);
-    if (coverage.kind === "complete" && !coverage.unanalysed) {
-      // An arm for a null the type doesn't show still has to be reached.
-      return testsNullish(arms.slice(i + 1)) ? -1 : i;
-    }
+    if (coverage.kind === "complete" && !coverage.unanalysed) return i;
   }
   return -1;
 }
@@ -2528,14 +2544,11 @@ function generateDiscriminantSwitchIIFE(
     typesShowNull(checker) &&
     isGuaranteedObjectType(checker, checker.getNonNullableType(type));
   const needsNullGuard = !(
-    (analysis?.kind === "discriminated-union" &&
-      analysis.nullishMembers === undefined &&
-      !testsNullish(arms)) ||
+    (analysis?.kind === "discriminated-union" && analysis.nullishMembers === undefined) ||
     // An element read (`xs[0]`) may be undefined though its type doesn't say
     // so: `.else()` and a last `_` take it.
     (objectUnlessNull &&
       isGuaranteedObject(ctx, scrutinee) &&
-      !testsNullish(arms) &&
       !dm.catchAllArm &&
       elseResult === undefined)
   );
@@ -3036,7 +3049,8 @@ function tryGenerateConditionalChain(
           : f.createThis()
     );
 
-  const skipObjectGuard = !literalOnly && isGuaranteedObject(ctx, scrutinee) && !testsNullish(arms);
+  const skipObjectGuard =
+    !literalOnly && isGuaranteedObject(ctx, scrutinee) && !testsHiddenNull(ctx, scrutinee, arms);
   const scrutineeType = literalOnly ? undefined : getScrutineeType(ctx, scrutinee);
   const test = (p: PatternInfo): ts.Expression =>
     p.kind === "literal"
@@ -3164,8 +3178,12 @@ function collectBindings(
         const bindingElements = [
           ...excludeKeys.map((k, i) =>
             isIdentifierName(k)
-              ? f.createBindingElement(undefined, k, `_excl_${k}`)
-              : f.createBindingElement(undefined, f.createStringLiteral(k), `_excl_${i}`)
+              ? f.createBindingElement(undefined, k, `_excl_${restName}_${i}`)
+              : f.createBindingElement(
+                  undefined,
+                  f.createStringLiteral(k),
+                  `_excl_${restName}_${i}`
+                )
           ),
           f.createBindingElement(
             f.createToken(ts.SyntaxKind.DotDotDotToken),
@@ -4301,7 +4319,8 @@ function generateIIFE(
   const statements: ts.Statement[] = [];
 
   // Skip per-arm typeof/null guards when scrutinee is guaranteed to be a non-null object
-  const skipObjectGuard = isGuaranteedObject(ctx, scrutinee) && !testsNullish(arms);
+  const skipObjectGuard =
+    isGuaranteedObject(ctx, scrutinee) && !testsHiddenNull(ctx, scrutinee, arms);
 
   // Wave 5: the arm after which the arms provably cover the scrutinee's type
   const coveringIdx = findCoveringArmIndex(ctx, scrutinee, arms);
@@ -4813,9 +4832,11 @@ function tryGenerateDecisionTree(
   const scrutineeName = scrutineeShortName(ctx, scrutinee);
   const ref = () => f.createIdentifier(scrutineeName.text);
   const scrutineeType = getScrutineeType(ctx, scrutinee);
-  const skipObjectGuard = isGuaranteedObject(ctx, scrutinee) && !testsNullish(arms);
+  const hiddenNull = testsHiddenNull(ctx, scrutinee, arms);
+  const skipObjectGuard = isGuaranteedObject(ctx, scrutinee) && !hiddenNull;
   // Drops a test, so nested object patterns don't count (findMissingCases).
   const covers = (patterns: PatternInfo[]) => {
+    if (hiddenNull) return false;
     const c = findMissingCases(ctx, scrutinee, patterns, false);
     return c.kind === "complete" && !c.unanalysed;
   };
