@@ -96,12 +96,16 @@ See [Getting Discovered](#getting-discovered).
     "rootDir": "./src",
     "strict": true,
     "esModuleInterop": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "ignoreDeprecations": "6.0"
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "tests"]
 }
 ```
+
+`ignoreDeprecations` is for tsup: it sets `baseUrl` when it writes declarations, which
+TypeScript 6 otherwise rejects with TS5101.
 
 ### tsup.config.ts
 
@@ -267,6 +271,7 @@ Requires the typesugar transformer to be configured (for example `unplugin-types
 ## Usage
 
 ```typescript
+import "typesugar/required"; // a build without the transformer fails here
 import { myMacro } from "my-macro-package";
 
 const result = myMacro(21); // Compiles to: (21) + (21)
