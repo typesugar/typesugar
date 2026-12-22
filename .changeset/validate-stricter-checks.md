@@ -20,7 +20,7 @@ Types that are now a compile-time error, because their check let wrong values th
 - An index signature whose pattern the macros can't check, such as `Record<Uppercase<string>, V>`.
 - An interface or class that extends an unresolved type.
 - A `Map` or `Set` whose key or value type the macros can't check.
-- An index signature on number, pattern or branded keys whose value type the macros can't check.
+- An index signature on pattern or branded keys, or on number keys beside a string signature, whose value type the macros can't check.
 - A type parameter inside an intersection, such as `keyof T & string`.
 - A function type with a property the macros can't check, such as a template literal.
 

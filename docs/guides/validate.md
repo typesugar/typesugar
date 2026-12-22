@@ -347,20 +347,20 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 ## What gets checked
 
-| Type                                                    | Runtime check                                                                                                                            |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `string`, `number`, `boolean`, `bigint`, `symbol`       | `typeof`                                                                                                                                 |
-| literals, enums, `null`, `undefined`                    | `===` against each allowed value                                                                                                         |
-| unions (incl. discriminated unions, `T \| null`)        | any member matches                                                                                                                       |
-| objects / interfaces                                    | non-null object, then every property. Only an optional key may be missing: `{ a: number \| undefined }` needs the key `a`                |
-| index signatures                                        | every own enumerable key the signature covers: all keys, numeric keys, or keys matching a pattern such as `` `data-${string}` ``         |
-| records (a `string` index signature, extending nothing) | as above, and the value must be a plain object or class instance, not an array, `Map`, `Date` or `Error`, even for `Record<string, any>` |
-| functions, methods, constructors                        | `typeof === "function"`, then the properties the type declares on it. The standard library's own (`name`, `caller`) are skipped          |
-| arrays, tuples                                          | `Array.isArray`, tuple length, every element. A hole counts as `undefined`                                                               |
-| `Map`, `Set`, `ReadonlyMap`, `ReadonlySet`              | `instanceof`, then every key and value                                                                                                   |
-| `Date`, `RegExp`, typed arrays, ...                     | `instanceof`                                                                                                                             |
-| recursive types                                         | one generated function per type; error paths point inside it                                                                             |
-| branded primitives (`string & { __brand: "X" }`)        | the primitive part only (brands have no runtime value)                                                                                   |
+| Type                                                                           | Runtime check                                                                                                                            |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `string`, `number`, `boolean`, `bigint`, `symbol`                              | `typeof`                                                                                                                                 |
+| literals, enums, `null`, `undefined`                                           | `===` against each allowed value                                                                                                         |
+| unions (incl. discriminated unions, `T \| null`)                               | any member matches                                                                                                                       |
+| objects / interfaces                                                           | non-null object, then every property. Only an optional key may be missing: `{ a: number \| undefined }` needs the key `a`                |
+| index signatures                                                               | every own enumerable key the signature covers: all keys, numeric keys, or keys matching a pattern such as `` `data-${string}` ``         |
+| records (a `string` index signature, not extending a built-in such as `Error`) | as above, and the value must be a plain object or class instance, not an array, `Map`, `Date` or `Error`, even for `Record<string, any>` |
+| functions, methods, constructors                                               | `typeof === "function"`, then the properties the type declares on it. The standard library's own (`name`, `caller`) are skipped          |
+| arrays, tuples                                                                 | `Array.isArray`, tuple length, every element. A hole counts as `undefined`                                                               |
+| `Map`, `Set`, `ReadonlyMap`, `ReadonlySet`                                     | `instanceof`, then every key and value                                                                                                   |
+| `Date`, `RegExp`, typed arrays, ...                                            | `instanceof`                                                                                                                             |
+| recursive types                                                                | one generated function per type; error paths point inside it                                                                             |
+| branded primitives (`string & { __brand: "X" }`)                               | the primitive part only (brands have no runtime value)                                                                                   |
 
 Types that cannot be checked precisely are a **compile-time error**: type
 parameters and mapped types over one (`Partial<T>`), a type TypeScript could not
@@ -383,7 +383,7 @@ Some values pass because TypeScript's types allow them:
 - **Index patterns** can have one `string` or `number` placeholder. Any other pattern is a compile-time error.
 - **Subtypes of `Map` and `Set`**, such as `Map<string, number> & { tag: string }`, are checked as objects with methods. Their contents are not checked.
 - **An unresolved base inside a mapped type** (`Partial<User>`, where `User` extends a missing import) is not noticed: the keys it would add are not checked.
-- **Records** reject objects with their own `Symbol.toStringTag`, such as a module namespace (`import * as ns`).
+- **Records** reject objects with their own `Symbol.toStringTag`, such as a module namespace (`import * as ns`). A mapped type over an error with an index signature (`Readonly<AppError>`) counts as a record, so it rejects errors.
 - **`Promise`, `WeakMap` and `WeakSet` contents are not checked**: they can't be read synchronously.
 - **Cyclic values** of a recursive type overflow the stack. `JSON.parse` never produces one.
 - **Symbol-keyed and `#private` members are skipped**: they cannot be read off

@@ -109,6 +109,7 @@ const DECLARATIONS = `
   export interface Address { street: string; city: string; zip: string; country: string }
   export interface Order { from: Address; to: Address; via: Address[] }
   export interface Tagged { (a: number): string; tag: string }
+  export interface Settings extends Record<string, unknown> { x?: string }
   export interface AppError extends Error { [k: string]: unknown }
   export interface Command extends Function { tag: string }
   export interface TypeOf<T> extends Function { new (...args: any[]): T }
@@ -224,6 +225,7 @@ const TYPES: [type: string, accepts: unknown[], rejects: unknown[]][] = [
 
   // These say more than "a record".
   ["AppError", [new Error("a")], [{}, []]],
+  ["Settings", [{ x: "a" }], [{ x: 1 }, [1], new Map(), new Error("a")]],
   ["Error & { [k: string]: unknown }", [new Error("a")], [{}]],
   ["Record<string, unknown> & { id: number }", [{ id: 1 }], [{}, Object.assign([], { id: 1 })]],
 
@@ -278,6 +280,11 @@ const cases = {
     export const extendsBehind = is<Behind>();
     export const mappedPattern = is<Record<Uppercase<string>, number>>();
     export const pattern = is<{ [k: \`\${string}-\${string}\`]: number }>();
+  `,
+  endless: `
+    interface Grow<T> { a?: Grow<T[]>; b?: Grow<[T]> }
+    export const g = is<Grow<string>>();
+    export const v = validate<Grow<string>>();
   `,
   mappedOverKnownKeys: `
     interface U { a: number; b: string }
@@ -432,6 +439,7 @@ describe("exactOptionalPropertyTypes", () => {
           interface Source { a?: number; b: string }
           type Copied = { [K in "a" | "b"]: Source[K] };
           export const copied = is<Copied>();
+          export const both = is<{ a?: number } & { a: number | undefined }>();
           export const checkCopied = validate<Copied>();
           export const g = is<T>();
           export const v = validate<T>();
@@ -466,6 +474,7 @@ describe("exactOptionalPropertyTypes", () => {
     expect(m.copied({ a: undefined, b: "x" })).toBe(true);
     expect(isValid(m.checkCopied({ a: undefined, b: "x" }))).toBe(true);
     expect(m.copied({ b: "x" })).toBe(false);
+    expect([m.both({ a: 1 }), m.both({ a: undefined }), m.both({})]).toEqual([true, false, false]);
     expect(m.v({ c: { d: "x" } }).error.head.path).toBe("$.c.d");
   });
 });
@@ -515,6 +524,15 @@ describe("compile-time diagnostics", () => {
     expect(m.f()({ a: 1 })).toBe(true);
     expect(m.f()({ a: "x" })).toBe(false);
     expect(m.any({ a: Symbol() })).toBe(true);
+  });
+
+  it("a type that expands without end is one error per macro", () => {
+    const e = expand("endless");
+    expect(e.errors).toEqual([
+      expect.stringContaining("nested too deeply"),
+      expect.stringContaining("nested too deeply"),
+    ]);
+    expect(run(e.code).g({})).toBe(false);
   });
 
   it("more than one argument is an error, not silently ignored", () => {

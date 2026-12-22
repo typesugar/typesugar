@@ -65,6 +65,8 @@ interface Gen {
   /** `exactOptionalPropertyTypes` of the program being transformed. */
   readonly exactOptional: boolean;
   depth: number;
+  /** Set when the target type nests deeper than MAX_DEPTH: nothing is generated for it. */
+  tooDeep: boolean;
 }
 
 const MAX_DEPTH = 64;
@@ -705,7 +707,8 @@ function pred(
   optional = false
 ): ts.Expression {
   const f = g.ctx.factory;
-  if (g.depth > MAX_DEPTH) return unsupported(g, type, label, "type is nested too deeply");
+  if (g.tooDeep || g.depth > MAX_DEPTH)
+    return unsupported(g, type, label, "type is nested too deeply");
   const kind = classify(g, type, optional);
   switch (kind.k) {
     case "any":
@@ -781,6 +784,8 @@ function findShared(g: Gen, root: ts.Type): void {
   const small = new Set<ts.Type>();
   /** Number of plain checks under `type`, or Infinity when it contains a structural type. */
   const visit = (type: ts.Type, depth: number): number => {
+    // Stop at once: a type that branches as it expands has 2^MAX_DEPTH parts.
+    if (g.tooDeep) return Infinity;
     const kind = classify(g, type);
     if (kind.k === "union") return kind.members.reduce((n, m) => n + visit(m, depth), 0);
     if (!isStructural(kind)) return 1;
@@ -789,7 +794,10 @@ function findShared(g: Gen, root: ts.Type): void {
       return Infinity;
     }
     seen.add(type);
-    if (depth > MAX_DEPTH) return Infinity;
+    if (depth > MAX_DEPTH) {
+      g.tooDeep = true;
+      return Infinity;
+    }
     const checks = childTypes(g, type, kind).reduce((n, t) => n + visit(t, depth + 1), 0);
     if (checks <= MAX_INLINE_CHECKS) small.add(type);
     return Infinity;
@@ -843,15 +851,17 @@ function structuralPred(
 }
 
 /**
- * Whether `type` has values for arbitrary string keys and is nothing else: an
- * `interface E extends Error { [k: string]: unknown }` holds errors.
+ * Whether values of `type` are plain objects. An interface that extends a
+ * built-in, such as `Error`, describes instances of that built-in.
  */
+function isPlain(g: Gen, type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.every((t) => isPlain(g, t));
+  return classify(g, type).k === "object" && baseTypes(g, type).every((t) => isPlain(g, t));
+}
+
+/** Whether `type` has values for arbitrary string keys and is nothing else. */
 function isRecord(g: Gen, type: ts.Type): boolean {
-  const parts = type.isIntersection() ? type.types : [type];
-  return (
-    indexChecks(g, type).some((c) => !c.covers) &&
-    parts.every((t) => classify(g, t).k === "object" && baseTypes(g, t).length === 0)
-  );
+  return indexChecks(g, type).some((c) => !c.covers) && isPlain(g, type);
 }
 
 /**
@@ -904,6 +914,18 @@ function admitsUndefined(type: ts.Type): boolean {
 function needsKeyTest(g: Gen, prop: ts.Symbol, propType: ts.Type): boolean {
   if (prop.flags & ts.SymbolFlags.Optional) return false;
   return admitsUndefined(propType) || declaredNullish(g, propTypeNode(prop)).some(ts.isIdentifier);
+}
+
+/**
+ * Whether the type of `prop` may carry the marker for an absent key. In
+ * `{ a?: T } & { a: U }` it does, though `a` is required.
+ */
+function mayBeAbsent(type: ts.Type, prop: ts.Symbol): boolean {
+  const optional = (p: ts.Symbol | undefined) => !!p && (p.flags & ts.SymbolFlags.Optional) !== 0;
+  return (
+    optional(prop) ||
+    (type.isIntersection() && type.types.some((t) => optional(t.getProperty(prop.name))))
+  );
 }
 
 /** The test under which an optional property is not checked further. */
@@ -1033,7 +1055,7 @@ function structuralBody(
     const propType = checker.getTypeOfSymbolAtLocation(prop, g.callExpr);
     const acc = memberAccess(g, source, prop.name);
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-    const p = pred(g, propType, acc, label + memberLabel(prop.name), optional);
+    const p = pred(g, propType, acc, label + memberLabel(prop.name), mayBeAbsent(type, prop));
     const extra = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
     if (optional) extra.unshift(optionalSkip(g, source, prop.name));
     const value = extra.length > 0 ? or(f, [...extra, p]) : p;
@@ -1168,7 +1190,7 @@ function checks(
     return predCheck(g, type, x, pathExpr, label, optional);
   }
 
-  if (!isStructural(kind) || kind.k === "collection" || g.depth > MAX_DEPTH) {
+  if (!isStructural(kind) || kind.k === "collection" || g.tooDeep || g.depth > MAX_DEPTH) {
     return predCheck(g, type, x, pathExpr, label, optional);
   }
   g.depth++;
@@ -1346,7 +1368,7 @@ function structuralChecks(
       acc,
       appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name))),
       label + memberLabel(prop.name),
-      optional
+      mayBeAbsent(type, prop)
     );
     const skip = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
     if (optional) skip.unshift(optionalSkip(g, source, prop.name));
@@ -1440,6 +1462,7 @@ function newGen(
     ),
     exactOptional: ctx.program.getCompilerOptions().exactOptionalPropertyTypes === true,
     depth: 0,
+    tooDeep: false,
   };
   findShared(g, root);
   return g;
