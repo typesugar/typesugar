@@ -44,8 +44,9 @@
  *
  * // Becomes (roughly):
  * function factorial(n: number, acc: number = 1): number {
+ *   type _Arg_acc = typeof acc | undefined;
  *   let _n = n;
- *   let _acc: typeof acc | undefined = acc;
+ *   let _acc: _Arg_acc = acc;
  *   _tailrec: while (true) {
  *     let n = _n;
  *     let acc = _acc === void 0 ? 1 : _acc;
@@ -53,9 +54,9 @@
  *       if (n <= 1) return acc;
  *       {
  *         const _next_n: typeof _n = n - 1;
- *         const _next_acc: typeof _acc = n * acc;
+ *         const _next_acc: _Arg_acc = n * acc;
  *         _n = _next_n;
- *         _acc = _next_acc;
+ *         _acc = _next_acc as _Arg_acc;
  *         continue _tailrec;
  *       }
  *     }
@@ -277,8 +278,13 @@ interface ParamSlot {
   /** Default-value initializer, if any. */
   initializer?: ts.Expression;
   isRest: boolean;
-  /** Whether `undefined` is a valid carried value (optional / defaulted). */
-  mayBeUndefined: boolean;
+  /**
+   * For an optional or defaulted parameter, an alias of `typeof a |
+   * undefined`, declared before the loop. In the loop `typeof _a` is `_a` as
+   * narrowed: without `undefined`, and circular when the next argument is made
+   * from `a`.
+   */
+  argumentType?: ts.Identifier;
   /** Temporary holding the next argument while all arguments are evaluated. */
   next: ts.Identifier;
 }
@@ -288,7 +294,8 @@ interface ParamSlot {
  *
  * ```
  * function f(a, b = d, ...r) {
- *   let _a = a, _b = b, _r = r;                  // loop-carried raw arguments
+ *   type _Arg_b = typeof b | undefined;
+ *   let _a = a, _b: _Arg_b = b, _r = r;          // loop-carried raw arguments
  *   _tailrec: while (true) {
  *     let a = _a;                                // per-iteration bindings, so
  *     let b = _b === undefined ? d : _b;         // closures capture this
@@ -338,13 +345,14 @@ function transformTailRecursion(
       return undefined;
     }
     const name = param.name.text;
+    const mayBeUndefined = !param.dotDotDotToken && !!(param.initializer || param.questionToken);
     slots.push({
       name,
       parameter: param.name,
       carried: ctx.tryShortName(`_${name}`),
       initializer: param.initializer,
       isRest: !!param.dotDotDotToken,
-      mayBeUndefined: !param.dotDotDotToken && (!!param.initializer || !!param.questionToken),
+      argumentType: mayBeUndefined ? ctx.tryShortName(`_Arg_${name}`) : undefined,
       next: ctx.tryShortName(`_next_${name}`),
     });
   }
@@ -387,8 +395,6 @@ function transformTailRecursion(
         continue;
       }
       const temp = factory.createIdentifier(slot.next.text);
-      const carriedType = (): ts.TypeNode =>
-        factory.createTypeQueryNode(factory.createIdentifier(slot.carried.text));
       stmts.push(
         factory.createVariableStatement(
           undefined,
@@ -397,14 +403,10 @@ function transformTailRecursion(
               factory.createVariableDeclaration(
                 temp,
                 undefined,
-                // `typeof _a` keeps contextual typing for lambdas/literals. It is
-                // `_a` as narrowed here, without the `undefined` it may be given.
-                slot.mayBeUndefined
-                  ? factory.createUnionTypeNode([
-                      carriedType(),
-                      factory.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
-                    ])
-                  : carriedType(),
+                // The type keeps contextual typing for lambdas/literals.
+                slot.argumentType
+                  ? factory.createTypeReferenceNode(slot.argumentType.text)
+                  : factory.createTypeQueryNode(factory.createIdentifier(slot.carried.text)),
                 arg
               ),
             ],
@@ -412,7 +414,19 @@ function transformTailRecursion(
           )
         )
       );
-      assign(slot, factory.createIdentifier(temp.text));
+      // Asserted to the type it is declared with: without that, TypeScript
+      // narrows it to the argument's own, which may be made from `a`, whose
+      // type is what `_a` is here.
+      const next = factory.createIdentifier(temp.text);
+      assign(
+        slot,
+        slot.argumentType
+          ? factory.createAsExpression(
+              next,
+              factory.createTypeReferenceNode(slot.argumentType.text)
+            )
+          : next
+      );
     }
 
     const extra = args.slice(fixedCount);
@@ -687,6 +701,24 @@ function transformTailRecursion(
   }
 
   // --- Build the loop ---
+  /** `typeof a | undefined`, of the parameter. */
+  const orUndefined = (slot: ParamSlot): ts.TypeNode =>
+    factory.createUnionTypeNode([
+      factory.createTypeQueryNode(factory.createIdentifier(slot.name)),
+      factory.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
+    ]);
+  const argumentTypes = slots.flatMap((slot) =>
+    slot.argumentType
+      ? [
+          factory.createTypeAliasDeclaration(
+            undefined,
+            slot.argumentType,
+            undefined,
+            orUndefined(slot)
+          ),
+        ]
+      : []
+  );
   const carriedDecls = slots.map((slot) =>
     factory.createVariableStatement(
       undefined,
@@ -695,12 +727,7 @@ function transformTailRecursion(
           factory.createVariableDeclaration(
             slot.carried,
             undefined,
-            slot.mayBeUndefined
-              ? factory.createUnionTypeNode([
-                  factory.createTypeQueryNode(factory.createIdentifier(slot.name)),
-                  factory.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
-                ])
-              : undefined,
+            slot.argumentType ? factory.createTypeReferenceNode(slot.argumentType.text) : undefined,
             factory.createIdentifier(slot.name)
           ),
         ],
@@ -756,7 +783,7 @@ function transformTailRecursion(
     fn.typeParameters,
     fn.parameters,
     fn.type,
-    factory.createBlock([...carriedDecls, loop], true)
+    factory.createBlock([...argumentTypes, ...carriedDecls, loop], true)
   );
 }
 

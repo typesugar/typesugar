@@ -220,6 +220,15 @@ export function f(n: number, from: number = 7): number {
 /** @tailrec */
 export function g(n: number, from: number = 7): number {
   return n === 0 ? from : g(n - 1, [TS2322]"x");
+}
+// The next argument is made from the parameter it replaces.
+/** @tailrec */
+export function h(n: number, acc: bigint = 1n, last?: bigint): bigint {
+  return n === 0 ? acc + (last ?? 0n) : h(n - 1, acc * 2n, acc);
+}
+/** @tailrec */
+export function i<T>(n: number, x: T, seen: T[] = [], f = (t: T) => [t]): T[] {
+  return n === 0 ? seen : i(n - 1, x, [...seen, ...f(x)], (t) => [t, ...seen]);
 }`,
   "a value that isn't the representation's": `interface HasValue<T> { readonly value: T }
 /** @opaque number */
