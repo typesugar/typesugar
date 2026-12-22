@@ -14,6 +14,9 @@ type PluginFactory = (modules: { typescript: typeof ts }) => ts.server.PluginMod
 /** The engine sets this on a project's host while it serves that project. */
 const ACTIVE_INSTANCE = Symbol.for("typesugar.languageService.activeInstance");
 
+/** This plugin sets this on a project's host when it reports a load failure there. */
+const REPORTS_FAILURE = Symbol.for("typesugar.tsPlugin.reportsLoadFailure");
+
 const TYPESUGAR_MODULE = /^(?:typesugar|@typesugar\/[^/]+)(?:\/|$)/;
 
 const HELP_URL = "https://typesugar.org/getting-started/editor-setup#troubleshooting";
@@ -41,12 +44,26 @@ function reportLoadFailure(
   const log = info.project.projectService.logger;
   log.info(`[typesugar] @typesugar/ts-plugin could not load the editor engine: ${reason}`);
 
-  // tsconfig.json also lists the project's own copy, and that one works.
+  // The engine expands nothing in a file outside any tsconfig.json or in a
+  // dependency's own project, so there is nothing to report there.
+  const projectName = info.project.getProjectName();
+  if (
+    projectName.includes("/dev/null/inferredProject") ||
+    projectName.split(/[\\/]/).includes("node_modules")
+  ) {
+    return languageService;
+  }
+
+  // tsserver loads plugins again on each project reload, around the service it
+  // already has.
   const marks = info.languageServiceHost as unknown as Record<symbol, unknown>;
-  if (marks[ACTIVE_INSTANCE]) return languageService;
+  if (marks[REPORTS_FAILURE]) return languageService;
+  marks[REPORTS_FAILURE] = true;
 
   const getSemanticDiagnostics: ts.LanguageService["getSemanticDiagnostics"] = (fileName) => {
     const diagnostics = languageService.getSemanticDiagnostics(fileName);
+    // The project's own copy of the engine can load before or after this one.
+    if (marks[ACTIVE_INSTANCE]) return diagnostics;
     const file = languageService.getProgram()?.getSourceFile(fileName);
     if (!file || file.isDeclarationFile) return diagnostics;
     const specifier = file.statements

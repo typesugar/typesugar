@@ -38,11 +38,16 @@ describe("the wrapper in tsserver", () => {
     return target;
   };
 
-  function project(plugin?: string): void {
+  function project(...plugins: string[]): void {
     // tsserver reports real paths, and the OS temp directory can be a link.
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-ts-plugin-")));
     write("app/package.json", { name: "app", private: true });
-    write("app/tsconfig.json", {
+    tsconfig(...plugins);
+    link("typesugar", "app/node_modules/typesugar");
+  }
+
+  function tsconfig(...plugins: string[]): string {
+    return write("app/tsconfig.json", {
       compilerOptions: {
         target: "ES2022",
         module: "ESNext",
@@ -50,11 +55,10 @@ describe("the wrapper in tsserver", () => {
         strict: true,
         skipLibCheck: true,
         types: [],
-        plugins: plugin ? [{ name: plugin }] : [],
+        plugins: plugins.map((name) => ({ name })),
       },
       include: ["src"],
     });
-    link("typesugar", "app/node_modules/typesugar");
   }
 
   function link(pkg: string, target: string): void {
@@ -77,9 +81,9 @@ describe("the wrapper in tsserver", () => {
 
   async function diagnosticsOf(
     source: string,
-    options: { probe?: string[]; globalPlugin?: string } = {}
+    options: { file?: string; probe?: string[]; globalPlugin?: string } = {}
   ): Promise<Diagnostic[]> {
-    const file = write("app/src/main.ts", source);
+    const file = write(options.file ?? "app/src/main.ts", source);
     client = new TsServerClient({
       tsserverPath: TSSERVER,
       cwd: path.join(dir, "app"),
@@ -89,6 +93,14 @@ describe("the wrapper in tsserver", () => {
     client.notify("open", { file });
     return client.request<Diagnostic[]>("semanticDiagnosticsSync", { file });
   }
+
+  const loadFailures = (diagnostics: Diagnostic[]) =>
+    diagnostics.filter((d) => d.text.includes("failed to load"));
+
+  // As VS Code passes them: the extension's folder first, and its plugin.
+  const extension = { probe: ["extension", "app"], globalPlugin: WRAPPER };
+  // An import the expanded code keeps, so the file still imports typesugar.
+  const KEPT_IMPORT = `import * as t from "typesugar";\nexport const keep = t;\n`;
 
   it("expands macros when tsconfig.json lists it", async () => {
     project(WRAPPER);
@@ -127,11 +139,40 @@ describe("the wrapper in tsserver", () => {
     link("transformer", "app/node_modules/@typesugar/transformer");
     brokenWrapper("extension");
     const diagnostics = await diagnosticsOf(SOURCE, {
-      // As VS Code passes them: the extension's folder and its plugin.
-      probe: ["app", "extension"],
-      globalPlugin: WRAPPER,
+      ...extension,
     });
     expect(diagnostics.map((d) => d.text).join("\n")).toContain("from the macro");
-    expect(diagnostics.map((d) => d.text).join("\n")).not.toContain("failed to load");
+    expect(loadFailures(diagnostics)).toEqual([]);
+  });
+
+  it("stays quiet when the project's engine loads after the broken wrapper", async () => {
+    project(WRAPPER, ENGINE);
+    link("transformer", "app/node_modules/@typesugar/transformer");
+    brokenWrapper("extension");
+    expect(loadFailures(await diagnosticsOf(KEPT_IMPORT, extension))).toEqual([]);
+  });
+
+  it("reports once after the project reloads, and stops when the reload loads an engine", async () => {
+    project();
+    link("transformer", "app/node_modules/@typesugar/transformer");
+    brokenWrapper("extension");
+    const file = path.join(dir, "app/src/main.ts");
+    expect(loadFailures(await diagnosticsOf(KEPT_IMPORT, extension))).toHaveLength(1);
+
+    const reloadWith = async (...plugins: string[]) => {
+      tsconfig(...plugins);
+      await client!.request("reloadProjects");
+      return client!.request<Diagnostic[]>("semanticDiagnosticsSync", { file });
+    };
+    expect(loadFailures(await reloadWith("another-plugin"))).toHaveLength(1);
+    expect(loadFailures(await reloadWith(ENGINE))).toEqual([]);
+  });
+
+  it("stays quiet in a file outside the project, where the engine expands nothing", async () => {
+    project(ENGINE);
+    link("transformer", "app/node_modules/@typesugar/transformer");
+    brokenWrapper("extension");
+    const options = { ...extension, file: "app/vite.config.ts" };
+    expect(loadFailures(await diagnosticsOf(KEPT_IMPORT, options))).toEqual([]);
   });
 });

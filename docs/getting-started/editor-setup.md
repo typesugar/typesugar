@@ -337,8 +337,8 @@ such error, run `npx typesugar doctor`, which checks that an editor can find the
 
 1. Check that the TypeScript server loaded the plugin: its log has `[typesugar]` lines (VS Code:
    "TypeScript: Open TS Server Log"; with `"verbose": true` in the plugin entry there are more).
-   `Couldn't find @typesugar/transformer/language-service` means it isn't installed where
-   TypeScript looks; `Plugin activation failed` means it was found and threw the error shown.
+   If it has `Couldn't find @typesugar/transformer/language-service`, the `Failed to load module`
+   line above says why: the plugin isn't installed where TypeScript looks, or it threw an error.
 2. Outside VS Code, check that the server uses the project's TypeScript and that
    `@typesugar/transformer` is a direct devDependency.
 3. Check the TypeScript version: TypeScript 7 is not supported yet.
