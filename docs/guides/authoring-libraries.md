@@ -228,10 +228,13 @@ consumer-side transformer reads to enable dot-syntax.
    exports of the `.d.ts` module that declares the `@opaque` type: exported functions
    whose first parameter is the type become its methods (`map(opt, f)` for `opt.map(f)`),
    exported PascalCase functions returning it and constants typed `Option<never>` become
-   its constructors. A constructor call is replaced by its argument, so a constructor must
-   return its argument as it is (`return value as unknown as Option<A>`). Give a function
-   that converts it a lower-case name (`metersFrom(text)`): a `.d.ts` doesn't show the
-   conversion, so a consumer would get the unconverted value with no error. The
+   its constructors. In a consumer, a constructor call is replaced by its argument when the
+   signature shows that nothing has to be converted: one parameter, whose type is
+   assignable to the type in the `@opaque` tag (or to its `value` accessor). Any other
+   constructor is called: `Meters(text: string)` on `@opaque number` still runs. A
+   conversion within one type doesn't show in a `.d.ts`: `Meters(n: number)` that rounds
+   `n` would be replaced by the unrounded `n`, with no error. Give such a function a
+   lower-case name (`roundedMeters(n)`), and it is always called. The
    exports are read through the type checker, so a per-module `.d.ts` (`export declare
 function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    `declare function map` with one `export { … }` list, renames included) both work. The

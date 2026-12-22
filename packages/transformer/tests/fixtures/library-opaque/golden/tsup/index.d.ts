@@ -24,6 +24,19 @@ declare const inKm: (m: Meters) => number;
 declare const firstLeg: Option<Meters>;
 declare const legs: Option<Meters>[];
 
+/**
+ * A distance in kilometres; a plain number at run time.
+ *
+ * @opaque number
+ */
+interface Km {
+    readonly value: number;
+    plus(other: Km): Km;
+}
+/** Converts its argument, so its calls stay calls, here and in a consumer. */
+declare function Km(text: string): Km;
+declare function plus(a: Km, b: Km): Km;
+
 declare const _default: _typesugar_fp.Option<{
     new (): {
         width: number;
@@ -38,4 +51,4 @@ declare const Split: _typesugar_fp.Option<{
     };
 }>;
 
-export { _default as Lane, Meters, Split, add, firstLeg, halfMarathon, inKm, legs, marathon, parse, scale, total, zero };
+export { Km, _default as Lane, Meters, Split, add, firstLeg, halfMarathon, inKm, legs, marathon, parse, plus, scale, total, zero };

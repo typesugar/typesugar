@@ -34,6 +34,7 @@ import {
   hasTypeRewriteProviders,
   isJSDocTagAtLineStart,
   isSyntheticNode,
+  signatureProvesIdentity,
 } from "@typesugar/core";
 import {
   type TypeRewriteEntry,
@@ -201,7 +202,9 @@ function findFunctionConstructors(
   exported: readonly ExportedValue[],
   checker: ts.TypeChecker,
   typeSymbol: ts.Symbol,
-  methodNames: Set<string>
+  methodNames: Set<string>,
+  opaque: ts.InterfaceDeclaration,
+  underlyingTypeText: string
 ): Map<string, ConstructorRewrite> {
   const constructors = new Map<string, ConstructorRewrite>();
 
@@ -215,7 +218,7 @@ function findFunctionConstructors(
 
     if (
       typeIsOpaqueType(checker.getReturnTypeOfSignature(sig), typeSymbol) &&
-      returnsItsParameter(declaration, checker)
+      returnsItsParameter(declaration, checker, opaque, underlyingTypeText)
     ) {
       constructors.set(name, { kind: "identity" });
     }
@@ -227,16 +230,22 @@ function findFunctionConstructors(
 /**
  * Does the function return its parameter as it is, casts aside? One that
  * returns something else (`parseFloat(s) as unknown as Meters`) can't be
- * replaced by its argument, so its calls stay calls. A declaration with no
- * body is taken at its word.
+ * replaced by its argument, so its calls stay calls. With no body to
+ * read, its signature has to prove it.
  */
-function returnsItsParameter(fn: ts.FunctionDeclaration, checker: ts.TypeChecker): boolean {
+function returnsItsParameter(
+  fn: ts.FunctionDeclaration,
+  checker: ts.TypeChecker,
+  opaque: ts.InterfaceDeclaration,
+  underlyingTypeText: string
+): boolean {
   const symbol = fn.name && checker.getSymbolAtLocation(fn.name);
+  const declarations = (symbol?.declarations ?? [fn]).filter(ts.isFunctionDeclaration);
   // Of overloads, the one with the body.
-  const implementation = [fn, ...(symbol?.declarations ?? [])]
-    .filter(ts.isFunctionDeclaration)
-    .find((d) => d.body);
-  if (!implementation?.body) return true;
+  const implementation = declarations.find((d) => d.body);
+  if (!implementation?.body) {
+    return signatureProvesIdentity(declarations, opaque, underlyingTypeText, checker);
+  }
   const parameter = implementation.parameters[0];
   const parameterSymbol =
     parameter && ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken
@@ -401,7 +410,14 @@ export function deriveOpaqueInterfaceRewrite(
   }
 
   // 5. Find constructors (PascalCase functions/constants that return the type)
-  const fnConstructors = findFunctionConstructors(exported, checker, typeSymbol, methodNameSet);
+  const fnConstructors = findFunctionConstructors(
+    exported,
+    checker,
+    typeSymbol,
+    methodNameSet,
+    target,
+    underlyingTypeText
+  );
   const constConstructors = findConstantConstructors(exported, checker, typeSymbol, methodNameSet);
   const constructors = new Map<string, ConstructorRewrite>([
     ...fnConstructors,

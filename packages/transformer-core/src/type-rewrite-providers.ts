@@ -33,6 +33,7 @@ import {
   isJSDocTagAtLineStart,
   registerTypeRewriteProvider,
   scanImportsForScope,
+  signatureProvesIdentity,
   type ConstructorRewrite,
   type TypeRewriteDeclaration,
   type TypeRewriteEntry,
@@ -158,7 +159,7 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
 /**
  * The entry for an `@opaque` type in a `.d.ts`: methods are the exported
  * functions whose first parameter is the type, constructors the PascalCase
- * functions returning it, constants the PascalCase constants of type
+ * functions that return their argument as it, constants the PascalCase constants of type
  * `T<never>` (`None: Option<never>`). "Is the type" is symbol identity.
  */
 function deriveDtsOpaqueRewrite(
@@ -203,7 +204,17 @@ function deriveDtsOpaqueRewrite(
     if (fn) {
       if (isOpaque(fn.parameters[0]?.type)) {
         methods.set(name, name);
-      } else if (isPascalCase(name) && isOpaque(fn.type) && fn.parameters.length > 0) {
+      } else if (
+        isPascalCase(name) &&
+        // No body to read: erased only when the signature proves the argument
+        // is returned as it is. Otherwise the call stays, which is always right.
+        signatureProvesIdentity(
+          declarations.filter(ts.isFunctionDeclaration),
+          declaration,
+          underlying,
+          checker
+        )
+      ) {
         constructors.set(name, { kind: "identity" });
       }
       continue;

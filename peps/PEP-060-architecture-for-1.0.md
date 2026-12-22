@@ -563,14 +563,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      review and still gave false errors on valid code, in `build` as well, or wrote `any` and
      hid real ones. B's checker does all of it once the call is still there.
 
-     | Success item                                                               | Result | Evidence                                                                                                    |
-     | -------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
-     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                        |
-     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                    |
-     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs        |
-     | JS unchanged                                                               | @@JS@@ |
-     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error |
-     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                            |
+     | Success item                                                               | Result | Evidence                                                                                                                                       |
+     | -------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                                                           |
+     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                                                       |
+     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                           |
+     | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 9 files differ, in redundant parentheses and comments only |
+     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                                    |
+     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                               |
      - **Cost.** @@COST@@
      - **Library `.d.ts` accessors.** The `.d.ts` provider derived no accessors, so a
        consumer's `m.value` on a library `@opaque` type was left as written and read
@@ -578,7 +578,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - **Constructors that convert.** Every exported PascalCase function returning an
        `@opaque` type was erased to its argument, so `Meters("5")` gave `"5"` where the body
        is `return parseFloat(s) as unknown as Meters`. One whose body returns anything but its
-       parameter is now called.
+       parameter is now called. Where there is no body, as in a published `.d.ts`, the
+       signature has to prove it: one parameter, assignable to the representation
+       (`signatureProvesIdentity`). Anything unproven is called, which is always right at
+       run time. `library-opaque-dts.test.ts` packs a library with such a constructor and
+       runs a consumer built by the CLI and by tsup.
      - **The playground's ambient stub** for `@typesugar/fp/data/option` declared the
        companion functions on the representation (`map(self: A | null, …)`), a hand copy of
        fp's types. It is deleted; the real module resolves.
@@ -640,9 +644,12 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        since the type doesn't say which it is.
      - A tag has no effect in a module that doesn't import `typesugar`, as with every macro. Its
        members then read `undefined` with nothing reported; the underlying view gave TS2551.
-     - A `.d.ts` doesn't show that a constructor converts its argument, so a consumer of a
-       published library gets the argument unconverted, with nothing reported. The library
+     - A `.d.ts` doesn't show a conversion within one type. A consumer of a published
+       `Meters(n: number)` that rounds gets `n` unrounded, with nothing reported. The library
        authoring guide says to give such a function a lower-case name.
+     - A write through a read-only property under a type-parameter key (`ro[k].value = 5` with
+       `K extends keyof typeof ro`) is not reported: TypeScript allows `ro[k] = ro[k]` there.
+       Under a union key it is (TS2540).
      - A literal returned through return-type-driven specialisation widens: where the function
        returns `Option<"a">`, the kept `__Some_checked("a")` can be an `Option<string>`, a
        false TS2322.

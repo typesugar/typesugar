@@ -28,7 +28,8 @@ export function underlyingTypeOf(entry: TypeRewriteEntry): ts.TypeNode | undefin
   return node ?? undefined;
 }
 
-function parseTypeText(text: string): ts.TypeNode | undefined {
+/** `text` as one type node with no positions; undefined when it isn't a single type. */
+export function parseTypeText(text: string): ts.TypeNode | undefined {
   const source = ts.createSourceFile(
     "underlying.ts",
     `type __U = ${text};`,

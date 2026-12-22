@@ -335,6 +335,9 @@ export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
 // The representation an @opaque type declares, as a type node
 export { underlyingTypeOf } from "./underlying-type.js";
 
+// Does a constructor with no body to read return its argument as it is?
+export { signatureProvesIdentity } from "./identity-constructor.js";
+
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
 // text the type check and the declarations are made from (PEP-060 item 3 W2)
 export {
