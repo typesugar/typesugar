@@ -98,6 +98,11 @@ export interface SourceMethodsContext {
   sourceHost: ts.LanguageServiceHost;
   /** The file's transform, or null for a file TypeScript sees as written. */
   expandedResult(fileName: string): ExpandedFile | null;
+  /**
+   * With these files' texts replaced, the code a file would expand to; null
+   * when its transform throws.
+   */
+  expandWith(texts: ReadonlyMap<string, string>): (fileName: string) => string | null;
   /** Did a macro in the file report something, or its transform throw? */
   macrosFailed(fileName: string): boolean;
   /** Does TypeScript see any file of the project in expanded form? */
@@ -404,6 +409,7 @@ function wordsIn(text: string, word: string): number[] {
   return found;
 }
 
+const WORDS = /([\p{ID_Continue}$]+)/u;
 const WORD = /^[\p{ID_Continue}$]+$/u;
 const WORD_BEFORE = /[\p{ID_Continue}$]*$/u;
 const WORD_AFTER = /^[\p{ID_Continue}$]*/u;
@@ -662,7 +668,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
    * `p + q`; in the source `p + q` has no type, and a name that a `let:` block
    * or a pattern binds looks like one from outside it. Only when both give the
    * same places is the rename complete, so any difference refuses it, and so
-   * does a place in generated code.
+   * does a place in generated code, unless `isRenamedByExpansion`.
    */
   function renameLocations(
     fileName: string,
@@ -682,14 +688,155 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const inSource = locate(sourceService(), fileName, position) ?? [];
     const places = new Set(inSource.map(renamePlace));
     const found = new Set<string>();
+    let inGenerated = false;
     for (const location of inExpanded) {
       const textSpan = sameText(location.fileName, location.textSpan);
-      const place = textSpan && renamePlace({ ...location, textSpan });
-      if (!place || !places.has(place)) return undefined;
+      if (!textSpan) {
+        inGenerated = true;
+        continue;
+      }
+      const place = renamePlace({ ...location, textSpan });
+      if (!places.has(place)) return undefined;
       found.add(place);
     }
     if (found.size === 0 || found.size < places.size) return undefined;
-    return hasUnknownUse(inExpanded, inSource) ? undefined : inSource;
+    if (hasUnknownUse(inExpanded, inSource)) return undefined;
+    return !inGenerated || isRenamedByExpansion(inExpanded, inSource) ? inSource : undefined;
+  }
+
+  /**
+   * Does expanding the renamed source give the renamed expanded code, in every
+   * file? Then the macros write the new name wherever they wrote the old one.
+   * A generated name can follow it, as `isVec` does, if no source uses that.
+   *
+   * Asked only for the name of a type or class. Its uses are found by scope
+   * alone; a member's depend on the types of expressions, and an expansion may
+   * have none.
+   */
+  function isRenamedByExpansion(
+    inExpanded: readonly ts.RenameLocation[],
+    inSource: readonly ts.RenameLocation[]
+  ): boolean {
+    const program = expanded.getProgram();
+    const name = sourceText(inSource[0].fileName, inSource[0].textSpan);
+    if (
+      !program ||
+      !inSource.some(isTypeDeclaration) ||
+      inSource.some((at) => sourceText(at.fileName, at.textSpan) !== name)
+    ) {
+      return false;
+    }
+    const files = program
+      .getSourceFiles()
+      .filter(
+        (file) =>
+          !program.isSourceFileDefaultLibrary(file) &&
+          !program.isSourceFileFromExternalLibrary(file)
+      );
+    if (files.some(({ fileName }) => hasUnknownUseIn(fileName, name, inSource))) return false;
+
+    const sources = files.map((file) => expandedResult(file.fileName)?.original ?? file.text);
+    let newName = `${name}_`;
+    while ([...sources, ...files.map((file) => file.text)].some((text) => text.includes(newName))) {
+      newName += "_";
+    }
+    const renamed = files.map(({ fileName }, i): [string, string] => [
+      fileName,
+      withNewName(sources[i], placesIn(fileName, inSource), newName),
+    ]);
+    const expand = ctx.expandWith(new Map(renamed.filter(([, text], i) => text !== sources[i])));
+    // As in `shape._tag === "Circle"`, which wouldn't follow a generated string.
+    const isQuoted = files.some((file, i) => {
+      const result = expandedResult(file.fileName);
+      const source = result ? sourceFileOf(tsModule, file.fileName, result) : file;
+      return wordsIn(sources[i], name).some((start) => isInString(source, start));
+    });
+    const isUsed = (word: string) => sources.some((text) => wordsIn(text, word).length > 0);
+    const mentions = (text: string) => text.toLowerCase().includes(name.toLowerCase());
+    return files
+      .filter(
+        (file, i) => expandedResult(file.fileName) && (mentions(sources[i]) || mentions(file.text))
+      )
+      .every((file) => {
+        const places = placesIn(file.fileName, inExpanded);
+        const starts = new Set(places.map((at) => at.textSpan.start));
+        // Macros also write the name in tags and strings, where TypeScript
+        // doesn't rename. `hasUnknownUseIn` found no such tag in the source.
+        const inText = wordsIn(file.text, name)
+          .filter(
+            (start) =>
+              !starts.has(start) &&
+              (isInMacroTag(file, start) || (!isQuoted && isInString(file, start)))
+          )
+          .map((start) => ({
+            fileName: file.fileName,
+            textSpan: { start, length: name.length },
+          }));
+        // Or they name another type of that name.
+        const code = expand(file.fileName);
+        return [[...places, ...inText], places].some(
+          (all) =>
+            code !== null && isSameButForNames(withNewName(file.text, all, newName), code, isUsed)
+        );
+      });
+  }
+
+  /** Are the texts the same but for words that no source uses? */
+  function isSameButForNames(
+    text: string,
+    other: string,
+    isUsed: (word: string) => boolean
+  ): boolean {
+    const [words, others] = [text, other].map((code) => code.split(WORDS));
+    return (
+      words.length === others.length &&
+      words.every(
+        (word, i) =>
+          word === others[i] ||
+          (isWord(word) && isWord(others[i]) && !isUsed(word) && !isUsed(others[i]))
+      )
+    );
+  }
+
+  const placesIn = (
+    fileName: string,
+    locations: readonly ts.RenameLocation[]
+  ): readonly ts.RenameLocation[] => locations.filter((at) => at.fileName === fileName);
+
+  /** Is this the name in the source's declaration of an interface, a type alias or a class? */
+  function isTypeDeclaration({ fileName, textSpan }: ts.RenameLocation): boolean {
+    const file = sourceService().getProgram()?.getSourceFile(fileName);
+    if (!file) return false;
+    const end = textSpan.start + textSpan.length;
+    const [parent, node] = nodesAround(file, textSpan.start, end).slice(-2);
+    return (
+      node !== undefined &&
+      (tsModule.isInterfaceDeclaration(parent) ||
+        tsModule.isTypeAliasDeclaration(parent) ||
+        tsModule.isClassDeclaration(parent)) &&
+      parent.name === node
+    );
+  }
+
+  /** The text after a rename of these places in it. TypeScript lists some twice. */
+  function withNewName(
+    text: string,
+    locations: readonly ts.RenameLocation[],
+    newName: string
+  ): string {
+    let renamed = text;
+    const places = new Map(locations.map((at) => [renamePlace(at), at]));
+    for (const { textSpan, prefixText = "", suffixText = "" } of [...places.values()].sort(
+      (a, b) => b.textSpan.start - a.textSpan.start
+    )) {
+      renamed =
+        renamed.slice(0, textSpan.start) +
+        prefixText +
+        newName +
+        suffixText +
+        renamed.slice(textSpan.start + textSpan.length);
+    }
+    return renamed;
   }
 
   const renamePlace = (location: ts.RenameLocation): string => {
@@ -714,22 +861,29 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       const ofFile = names.get(fileName) ?? new Set();
       names.set(fileName, ofFile.add(code.slice(textSpan.start, textSpan.start + textSpan.length)));
     }
-    return [...names].some(([fileName, ofFile]) => {
-      const result = expandedResult(fileName)!;
-      const sourceFile = sourceFileOf(tsModule, fileName, result);
-      const renamed = new Set(
-        inSource.filter((at) => at.fileName === fileName).map((at) => at.textSpan.start)
-      );
-      return [...ofFile].some((name) => {
-        const places = placesOf(fileName, result, name);
-        return wordsIn(result.original, name).some(
-          (start) =>
-            !renamed.has(start) &&
-            (isInMacroTag(sourceFile, start) ||
-              (!places.has(start) && isName(sourceFile, start, name)))
-        );
-      });
-    });
+    return [...names].some(([fileName, ofFile]) =>
+      [...ofFile].some((name) => hasUnknownUseIn(fileName, name, inSource))
+    );
+  }
+
+  function hasUnknownUseIn(
+    fileName: string,
+    name: string,
+    inSource: readonly ts.RenameLocation[]
+  ): boolean {
+    const result = expandedResult(fileName);
+    const sourceFile = result
+      ? sourceFileOf(tsModule, fileName, result)
+      : expanded.getProgram()?.getSourceFile(fileName);
+    if (!sourceFile) return false;
+    const renamed = new Set(placesIn(fileName, inSource).map((at) => at.textSpan.start));
+    const places = result && placesOf(fileName, result, name);
+    return wordsIn(sourceFile.text, name).some(
+      (start) =>
+        !renamed.has(start) &&
+        (isInMacroTag(sourceFile, start) ||
+          (places !== null && !places.has(start) && isName(sourceFile, start, name)))
+    );
   }
 
   /** An identifier, or a string that names a property: `{ "x": 1 }`, `a["x"]`. */
@@ -743,6 +897,17 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       ((parent as ts.NamedDeclaration).name === node ||
         (tsModule.isBindingElement(parent) && parent.propertyName === node) ||
         tsModule.isElementAccessExpression(parent))
+    );
+  }
+
+  function isInString(file: ts.SourceFile, start: number): boolean {
+    const node = nodesAround(file, start, start + 1).at(-1);
+    return (
+      node !== undefined &&
+      node.getStart(file) <= start &&
+      (tsModule.isStringLiteralLike(node) ||
+        tsModule.isTemplateHead(node) ||
+        tsModule.isTemplateMiddleOrTemplateTail(node))
     );
   }
 

@@ -659,7 +659,7 @@ describe("declarations around generated code", () => {
     ["n = Number", true],
     ["after = ", true],
     // Generated code mentions these.
-    ["Money {", false],
+    ["Money {", true],
     ["cents: ", false],
     ["x: number", false],
   ])(
@@ -867,7 +867,7 @@ export const now = pos.x;
   [
     "a derived class or its field, and a typeclass that @derive names",
     DERIVED,
-    ["Clone, Eq }", "Eq } from", "Money {", "cents: ", "cents / 2", "cents + cents"],
+    ["Clone, Eq }", "Eq } from", "cents: ", "cents / 2", "cents + cents"],
   ],
   [
     "a typeclass that an @impl tag names",
@@ -1072,12 +1072,231 @@ const NUMBERS = vector("export const all = [(p - q).toFixed(), p.toFixed()];\n")
   .replace("public y: number) {}", "$& toFixed() { return this.x; }")
   .replace(") };\nconst p", "), minus: (a, b) => new V(a.x - b.x, a.y - b.y) };\nconst p");
 
+/** A derived type; every use of its name is marked, here and in the files below. */
+const TAGGED = `import { pipe } from "typesugar";
+import type { Eq } from "@typesugar/std";
+/** A Vec has two sides.
+ * @derive(Eq) */
+export interface §Vec { x: number; y: number }
+export const flip = (v: §Vec): §Vec => ({ x: v.y, y: v.x });
+export const twice = pipe({ x: 1, y: 2 }, (v: §Vec) => flip(v), (v: §Vec) => v);
+`;
+/** As `TAGGED`, for a class with an operator. */
+const OPERATED = vector("export { p, q };\nexport const sum: V = p + q;\n").replace(/\bV\b/g, "§V");
+const ALIASED = `import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export type §Vec = { x: number; y: number };
+export const zero: §Vec = { x: 0, y: 0 };
+`;
+
+/** A type whose generated code has its name in a string. */
+const DESCRIBED = `import type { Debug } from "@typesugar/std";
+/** @derive(Debug) */
+export interface §Vec { x: number; y: number }
+export const zero: §Vec = { x: 0, y: 0 };
+`;
+
+/** The turn between two requests, in which a service's programs can be freed. */
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+describe("a rename of a type's own name finds every use, or is refused", () => {
+  type Fixture = [name: string, isRenamed: boolean, main: string, others?: Record<string, string>];
+  it.each<Fixture>([
+    ["in one file", true, TAGGED],
+    ["a type alias", true, ALIASED],
+    [
+      "imported by a file with a macro",
+      true,
+      TAGGED,
+      {
+        use: `import { pipe } from "typesugar";
+import { flip, type §Vec } from "./main";
+export const a = pipe({ x: 1, y: 2 }, (v: §Vec) => flip(v), (v: §Vec): §Vec => v);
+`,
+      },
+    ],
+    [
+      "imported under another name",
+      true,
+      TAGGED,
+      {
+        use: `import type { §Vec as Pair } from "./main";
+import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Line { from: Pair; to: Pair }
+`,
+      },
+    ],
+    [
+      "exported again",
+      true,
+      TAGGED,
+      {
+        barrel: `export { flip, type §Vec } from "./main";\n`,
+        use: `import type { §Vec } from "./barrel";
+import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Line { from: §Vec }
+`,
+      },
+    ],
+    [
+      "exported again in a namespace",
+      true,
+      TAGGED,
+      {
+        barrel: `export * as all from "./main";\n`,
+        use: `import { all } from "./barrel";
+import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Line { from: all.§Vec }
+`,
+      },
+    ],
+    [
+      "in an import type",
+      true,
+      TAGGED,
+      {
+        use: `import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Line { from: import("./main").§Vec }
+`,
+      },
+    ],
+    [
+      "exported again under another name",
+      true,
+      TAGGED,
+      {
+        barrel: `export type { §Vec as Pair } from "./main";\n`,
+        use: `import type { Pair } from "./barrel";\nexport const v: Pair = { x: 1, y: 2 };\n`,
+      },
+    ],
+    ["an operator's operand", false, OPERATED],
+    [
+      "with an operator in another file",
+      false,
+      OPERATED,
+      {
+        use: `import { p, §V, type Semi, semiV } from "./main";
+export const r: §V = new §V(1, 2) + p;
+export const { x } = r + p;
+`,
+      },
+    ],
+    [
+      "a class with an operator only in another file",
+      false,
+      OPERATED.replace(" = p + q", " = p"),
+      {
+        use: `import { p, §V, type Semi, semiV } from "./main";
+export const r: §V = new §V(1, 2) + p;
+`,
+      },
+    ],
+    [
+      "beside another type of that name",
+      true,
+      TAGGED,
+      {
+        use: `import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Vec { z: number }
+export const v: Vec = { z: 1 };
+`,
+      },
+    ],
+    [
+      "a macro's type argument in another file",
+      false,
+      TAGGED,
+      {
+        use: `import { fieldNames } from "@typesugar/macros";
+import type { §Vec } from "./main";
+export const names = fieldNames<§Vec>();
+`,
+      },
+    ],
+    [
+      "generated code that a macro in another file uses",
+      false,
+      TAGGED,
+      {
+        use: `import { fieldNames } from "@typesugar/macros";
+import * as main from "./main";
+export const names = fieldNames<typeof main.§Vec.Eq>();
+`,
+      },
+    ],
+    [
+      "generated code in another file",
+      false,
+      TAGGED,
+      { use: `import { §Vec } from "./main";\nexport const same = §Vec.Eq.equals;\n` },
+    ],
+    [
+      "in a tag in a file without macros",
+      false,
+      TAGGED,
+      {
+        use: `import type { §Vec } from "./main";
+import type { Eq } from "@typesugar/std";
+/** @impl Eq<§Vec> */
+export const eqVec: Eq<§Vec> = { equals: () => true, notEquals: () => false };
+`,
+      },
+    ],
+    ["in a generated string", true, DESCRIBED],
+    [
+      "in a generated string, and in one that another file has",
+      false,
+      DESCRIBED,
+      { use: `export const isVec = (text: string) => text.startsWith("Vec");\n` },
+    ],
+    [
+      "as part of a generated name",
+      false,
+      `interface §Circle { radius: number }
+interface Square { side: number }
+/** @adt */
+export type Shape = §Circle | Square;
+export const size = (shape: Shape) => (isCircle(shape) ? shape.radius : shape.side);
+`,
+    ],
+  ])("%s: %s", async (_, isRenamed, main, others = {}) => {
+    const marked = Object.entries({ main, ...others }).map(
+      ([name, text]) => [path.join(DIR, `${name}.ts`), text] as const
+    );
+    const files = sources();
+    for (const [file, text] of marked) files.set(file, text.replaceAll("§", ""));
+    const uses = marked.flatMap(([file, text]) =>
+      text
+        .split("§")
+        .slice(0, -1)
+        .reduce<number[]>((starts, part) => [...starts, (starts.at(-1) ?? 0) + part.length], [])
+        .map((start) => `${file}:${start}`)
+    );
+    const { proxy, languageService } = createPlugin(files);
+    expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).not.toBe(files.get(MAIN));
+    for (const use of uses) {
+      await nextTurn();
+      const at = use.lastIndexOf(":");
+      const [file, position] = [use.slice(0, at), Number(use.slice(at + 1))];
+      const locations = proxy.findRenameLocations(file, position, false, false, {});
+      const found = locations?.map((place) => `${place.fileName}:${place.textSpan.start}`);
+      expect(found?.sort(), use).toEqual(isRenamed ? [...uses].sort() : undefined);
+      expect(proxy.getRenameInfo(file, position, {}).canRename, use).toBe(isRenamed);
+    }
+  });
+});
+
 describe("a rename in an expanded file changes what plain TypeScript's does, or nothing", () => {
   /** How many of the names (each with and without affixes) can't be renamed: fewer is better. */
   const REFUSALS: Record<string, string> = {
     "the shared fixture": "16 of 44",
-    "declarations around generated code": "73 of 167",
-    "a derived class in two files": "25 of 64",
+    "declarations around generated code": "69 of 167",
+    "a derived class in two files": "14 of 64",
     "a method that numbers have too": "54 of 110",
     "patterns that bind names": "22 of 28",
     "a name in strings and comments too": "40 of 74",
@@ -1094,7 +1313,7 @@ describe("a rename in an expanded file changes what plain TypeScript's does, or 
     "aliases in two files": "52 of 110",
     "an alias of a derived type": "36 of 80",
     "a property that an operator's untyped result has": "50 of 106",
-    "a derived class or its field, and a typeclass that @derive names": "18 of 38",
+    "a derived class or its field, and a typeclass that @derive names": "12 of 38",
     "a typeclass that an @impl tag names": "36 of 66",
     "an operand, although a comment has the name": "36 of 70",
     "an operand in a file with a syntax error": "36 of 70",
@@ -1143,7 +1362,7 @@ export const first: Money = new Money(2), all = [first.cents, new Cash(1).half()
 
   it.each(FIXTURES)(
     "%s",
-    (name, main, use) => {
+    async (name, main, use) => {
       const files = sources(main);
       if (use) files.set(path.join(DIR, "use.ts"), use);
       const { proxy, languageService } = createPlugin(files);
@@ -1171,6 +1390,7 @@ export const first: Money = new Money(2), all = [first.cents, new Cash(1).half()
       for (const file of use ? [MAIN, path.join(DIR, "use.ts")] : [MAIN]) {
         const text = files.get(file)!;
         for (const at of namesIn(file, text)) {
+          await nextTurn();
           for (const affixes of [true, false]) {
             const where = `${path.basename(file)}:${at} ${text.slice(at, at + 12)} ${affixes}`;
             const preferences = { providePrefixAndSuffixTextForRename: affixes };
@@ -1206,6 +1426,7 @@ export const first: Money = new Money(2), all = [first.cents, new Cash(1).half()
       const originals = new Map(files);
       const broken: string[] = [];
       for (const { where, edits } of renames.values()) {
+        await nextTurn();
         for (const [file, text] of originals) {
           files.set(
             file,

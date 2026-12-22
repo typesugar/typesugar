@@ -24,6 +24,7 @@ import * as path from "path";
 import * as fs from "fs";
 import {
   TransformationPipeline,
+  type PipelineOptions,
   type TransformResult,
   type TransformDiagnostic,
 } from "./pipeline.js";
@@ -317,6 +318,8 @@ function init(modules: { typescript: typeof ts }) {
     /** Per-file suggestion cache for Quick Fix code actions */
     const suggestionCache = new Map<string, StoredSuggestion[]>();
     let pipeline: TransformationPipeline | null = null;
+    /** The options `pipeline` was made with. */
+    let pipelineOptions: PipelineOptions = {};
 
     /**
      * comptime in the editor runs the repository's code with the editor's
@@ -369,7 +372,7 @@ function init(modules: { typescript: typeof ts }) {
           : (info.project.getCurrentDirectory?.() ?? undefined);
         if (projectDir) typesugarConfig.load({ searchFrom: projectDir });
 
-        pipeline = new TransformationPipeline(compilerOptions, fileNames, {
+        pipelineOptions = {
           config: projectDir ? typesugarConfig.capture() : undefined,
           transformerConfig: { warnMissingGuard: true },
           // Opt-in (plugin config `"verbose": true` or TYPESUGAR_VERBOSE=1);
@@ -383,9 +386,35 @@ function init(modules: { typescript: typeof ts }) {
           fileExists: (fileName: string): boolean => {
             return originalHost.fileExists?.(fileName) ?? tsModule.sys.fileExists(fileName);
           },
-        });
+        };
+        pipeline = new TransformationPipeline(compilerOptions, fileNames, pipelineOptions);
       }
       return pipeline;
+    }
+
+    /**
+     * With these files' texts replaced, the code a file would expand to; null
+     * when its transform throws. In a pipeline of its own: the project's would
+     * drop its program and its results for the files that depend on these.
+     */
+    function expandWith(texts: ReadonlyMap<string, string>): (fileName: string) => string | null {
+      // Its own list of files: the project's grows by the libraries it loads,
+      // and a library that is a root is named by its path, not its package.
+      const fileNames = getPipeline().getFileNames();
+      const { readFile } = pipelineOptions;
+      const replaced = new Map([...texts].map(([name, text]) => [path.normalize(name), text]));
+      const trial = new TransformationPipeline(info.project.getCompilerOptions(), fileNames, {
+        ...pipelineOptions,
+        readFile: (name) => replaced.get(path.normalize(name)) ?? readFile?.(name),
+      });
+      return (fileName) => {
+        try {
+          return trial.transform(path.normalize(fileName)).code;
+        } catch (error) {
+          log(`Could not expand ${path.basename(fileName)} with a new name: ${error}`);
+          return null;
+        }
+      };
     }
 
     /**
@@ -761,6 +790,7 @@ function init(modules: { typescript: typeof ts }) {
         getScriptVersion: boundGetScriptVersion,
       }),
       expandedResult,
+      expandWith,
       macrosFailed: (fileName) =>
         getPipeline().shouldTransform(path.normalize(fileName)) &&
         getTransformResult(fileName)?.diagnostics.length !== 0,
