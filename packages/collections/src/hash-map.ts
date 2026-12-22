@@ -9,9 +9,10 @@ interface Entry<K, V> {
  * A map whose keys are the same when `Eq` says they are equal.
  *
  * Like native `Map`, it iterates in insertion order, may be changed while it
- * is iterated, and always finds the key object it was given. That holds even
- * when `Eq` calls the key unequal to itself, as `eqNumber` does for NaN. The
- * supplied `Hash` must give NaN a single hash (std's `hashNumber` does).
+ * is iterated, and finds the key it was given even when `Eq` calls that key
+ * unequal to itself, as `eqNumber` does for NaN. A key's hash must not change
+ * while the key is in the map, and `Hash` must give NaN a single hash (std's
+ * `hashNumber` does).
  */
 export class HashMap<K, V> {
   private readonly _eq: Eq<K>;

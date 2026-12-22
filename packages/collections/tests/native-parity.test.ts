@@ -1,6 +1,7 @@
 /**
  * HashMap and HashSet against native Map and Set, whose keys are the same when
  * SameValueZero says so. `eqNumber` plus the NaN rule gives the same relation.
+ * The sign of zero is not compared: native turns a -0 key into 0, HashMap keeps it.
  */
 import { describe, it, expect } from "vitest";
 import { HashMap } from "../src/hash-map.js";
@@ -106,6 +107,31 @@ describe("iteration", () => {
       }
       expect(seen).toEqual([1, 2, 3]);
     }
+  });
+});
+
+describe("equal keys and stored values", () => {
+  const sameLetter = makeEq<string>((a, b) => a.toLowerCase() === b.toLowerCase());
+  const letterHash = makeHash<string>(() => 0);
+
+  it("keeps the first of two equal keys", () => {
+    const m = new HashMap<string, number>(sameLetter, letterHash);
+    m.set("A", 1).set("a", 2);
+    expect([...m]).toEqual([["A", 2]]);
+    expect([...new HashSet(sameLetter, letterHash).add("A").add("a")]).toEqual(["A"]);
+  });
+
+  it("forEach passes the value, then the key", () => {
+    const seen: [number, string][] = [];
+    new HashMap<string, number>(sameLetter, letterHash)
+      .set("A", 1)
+      .forEach((value, key) => seen.push([value, key]));
+    expect(seen).toEqual([[1, "A"]]);
+  });
+
+  it("getOrElse returns a stored undefined, not the fallback", () => {
+    const m = new HashMap<string, number | undefined>(sameLetter, letterHash);
+    expect(m.set("A", undefined).getOrElse("A", 7)).toBeUndefined();
   });
 });
 

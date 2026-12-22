@@ -123,7 +123,7 @@ tags.size; // 1
 Two rules for keys:
 
 - Keys that are equal under `Eq` must have the same `Hash`.
-- Don't change a key's fields while it is in a collection: it can no longer be found.
+- Don't change a field that `Eq` or `Hash` reads while the key is in a collection: it may no longer be found.
 
 **Iteration** follows insertion order, and you may add or delete while iterating, as with native `Set` and `Map`.
 
