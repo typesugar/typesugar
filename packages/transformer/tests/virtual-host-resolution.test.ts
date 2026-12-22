@@ -138,6 +138,27 @@ describe("imports resolve as TypeScript resolves them", () => {
     const files = { "src/user.ts": right, [`src/${asset}`]: "x" };
     expect(namesOfUser("./user", files, bundler, `import "./${asset}";\n`)).toBe('["right"]');
   });
+
+  it("strict reports an import that ends in .ts, unless the option allows it", () => {
+    const main = `${root}/src/main.ts`;
+    const files: Record<string, string> = {
+      [main]: `import { user } from "./user.ts";\nexport const id = user;\n`,
+      [`${root}/src/user.ts`]: "export const user = 1;\n",
+    };
+    const strictErrors = (options: ts.CompilerOptions) =>
+      new TransformationPipeline(options, [main], {
+        cacheDir: false,
+        strict: true,
+        readFile: (f) => files[f] ?? ts.sys.readFile(f),
+        fileExists: (f) => files[f] !== undefined || ts.sys.fileExists(f),
+      })
+        .strictTypecheck()
+        .map((diagnostic) => diagnostic.code);
+    expect(strictErrors(bundler)).toEqual([5097]);
+    expect(strictErrors({ ...bundler, noEmit: true, allowImportingTsExtensions: true })).toEqual(
+      []
+    );
+  });
 });
 
 describe("VirtualCompilerHost — module format of served files", () => {
