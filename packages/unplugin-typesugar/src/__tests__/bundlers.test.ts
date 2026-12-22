@@ -179,6 +179,63 @@ describe("esbuild", () => {
     }
   });
 
+  it("matches relative globs under a symlinked absWorkingDir", async () => {
+    const { dir } = project({
+      "src/index.ts": `${NAMES}export { raw } from "./skipped.ts";\n`,
+      "src/user.ts": user("id: number"),
+      "src/skipped.ts": `export const raw: number = 1;\n`,
+    });
+    const link = `${dir}_link`;
+    fs.symlinkSync(dir, link);
+    dirs.push(link);
+    const seen: string[] = [];
+    const plugin = unplugin.raw({ include: ["src/**/*.ts"], exclude: ["src/skipped.ts"] }, {
+      framework: "esbuild",
+    } as never) as Record<string, any>;
+    plugin.esbuild.config({ absWorkingDir: link });
+    for (const root of [dir, link]) {
+      for (const rel of ["src/index.ts", "src/skipped.ts", "other/a.ts"]) {
+        if (plugin.transformInclude(path.join(root, rel))) seen.push(path.join(root, rel));
+      }
+    }
+    expect(seen).toEqual([path.join(dir, "src/index.ts"), path.join(link, "src/index.ts")]);
+
+    const { ctx, build } = await context(link, {
+      tsconfig: undefined,
+      include: ["src/**/*.ts"],
+      exclude: ["src/skipped.ts"],
+    });
+    try {
+      expect(await build()).toMatchObject({ names: ["id"], raw: 1 });
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
+  it("refuses one plugin object for builds with different working directories", async () => {
+    const files = { "src/index.ts": NAMES, "src/user.ts": user("id: number") };
+    const plugin = unplugin.esbuild();
+    const build = (dir: string) =>
+      esbuild.build({
+        absWorkingDir: dir,
+        entryPoints: ["src/index.ts"],
+        bundle: true,
+        write: false,
+        format: "esm",
+        logLevel: "silent",
+        plugins: [plugin],
+      });
+    const { dir } = project(files);
+    await build(dir);
+    const link = `${dir}_link`;
+    fs.symlinkSync(dir, link);
+    dirs.push(link);
+    await build(link);
+    await expect(build(project(files).dir)).rejects.toThrow(
+      /Call typesugar\(\) once for each build/
+    );
+  });
+
   it("reports each macro error with its position", async () => {
     const { dir } = project({ "src/index.ts": TWO_ERRORS });
     const { ctx } = await context(dir);
@@ -268,6 +325,29 @@ describe("Rollup", () => {
     expect(seen.filter((code) => code === user("id: number"))).toHaveLength(2);
   });
 
+  it("keeps the exports of a .cts file, and expands .mjs files under allowJs", async () => {
+    const { dir, file } = project({
+      "tsconfig.json": JSON.stringify({
+        ...TSCONFIG,
+        compilerOptions: { ...TSCONFIG.compilerOptions, allowJs: true },
+      }),
+      "src/index.ts": `export { answer } from "./answer.cts";\nexport { add } from "./add.cts";\nexport { js } from "./js.mjs";\n`,
+      "src/answer.cts": `import { comptime } from "typesugar";\ntype N = number;\n\nexport const answer: N = comptime(() => 6 * 7);\nexport const last: N = 1;\n`,
+      "src/add.cts": `export function add(a: number, b: number): number {\n  return a + b;\n}\n`,
+      "src/js.mjs": `import { comptime } from "typesugar";\nexport const js = comptime(() => 1 + 1);\n`,
+    });
+    const { output } = await (await bundle(dir)).generate({ format: "es", sourcemap: true });
+    const { answer, add, js } = await run(output[0].code);
+    expect([answer, js]).toEqual([42, 2]);
+    expect((add as (a: number, b: number) => number)(2, 3)).toBe(5);
+    for (const name of ["answer.cts", "add.cts"]) {
+      const source = output[0].map.sources.findIndex((s: string) => s.endsWith(name));
+      expect(output[0].map.sourcesContent[source]).toBe(
+        fs.readFileSync(file(`src/${name}`), "utf8")
+      );
+    }
+  });
+
   it("strict adds nothing to the error of a build that has failed", async () => {
     const { dir } = project({
       "src/index.ts": `import { nope } from "./missing.ts";\nexport const x: number = nope;\n`,
@@ -318,6 +398,26 @@ describe("Vite", () => {
     }
   });
 
+  it("a .cts file with a macro stays an ES module", async () => {
+    const { dir } = project({
+      "src/answer.cts": `import { comptime } from "typesugar";\nexport const answer = comptime(() => 6 * 7);\n`,
+    });
+    const server = await vite.createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, watch: null, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [unplugin.vite()],
+    });
+    try {
+      const answer = await server.transformRequest("/src/answer.cts");
+      expect(answer?.code).toMatch(/export const answer = (\/\*.*\*\/ *)?42/);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("the dev server expands again after an edit to a macro's dependency", async () => {
     const { dir, write } = project({
       "src/index.ts": NAMES,
@@ -349,8 +449,8 @@ describe("Vite", () => {
 });
 
 describe("webpack", () => {
-  function plugin(options: TypesugarPluginOptions) {
-    return unpluginFactory(options, { framework: "webpack" } as never) as Record<string, any>;
+  function plugin(options: TypesugarPluginOptions, framework = "webpack") {
+    return unpluginFactory(options, { framework } as never) as Record<string, any>;
   }
 
   it("reports a macro error once, and says where a warning is", () => {
@@ -405,11 +505,11 @@ describe("webpack", () => {
     expect(build(true).errors).toEqual([]);
   });
 
-  it("looks for the tsconfig in webpack's context", () => {
+  it.each(["webpack", "rspack"])("looks for the tsconfig in %s's context", (framework) => {
     const { dir, file } = project({ "src/index.ts": NAMES, "src/user.ts": user("id: number") });
-    const hooks = plugin({ tsconfig: "tsconfig.app.json" });
+    const hooks = plugin({ tsconfig: "tsconfig.app.json" }, framework);
     fs.writeFileSync(file("tsconfig.app.json"), JSON.stringify(TSCONFIG));
-    hooks.webpack({ context: dir, options: { cache: false } });
+    hooks[framework]({ context: dir, options: { cache: false } });
     expect(() => hooks.buildStart.call({})).not.toThrow();
   });
 

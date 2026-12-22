@@ -118,7 +118,7 @@ All plugins accept the same options:
 
 ```typescript
 interface TypesugarPluginOptions {
-  /** Path to tsconfig.json (default: searched for upward from the project root) */
+  /** Path to tsconfig.json, relative to the project root (default: searched for upward from it) */
   tsconfig?: string;
 
   /**
@@ -128,6 +128,7 @@ interface TypesugarPluginOptions {
    * the working directory); `**`-prefixed globs match anywhere. `include: []` transforms
    * nothing. Declaration files (`.d.ts`) are always skipped, and node_modules unless an
    * `include` pattern names it.
+   * Macros in JavaScript files are expanded only when the tsconfig sets `allowJs`.
    */
   include?: RegExp | string | Array<RegExp | string>;
 

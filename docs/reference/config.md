@@ -230,7 +230,7 @@ export default defineConfig({
 
 | Option      | Type                                          | Default             | Description                                                                                                                           |
 | ----------- | --------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsconfig`  | string                                        | auto-detected       | Path to tsconfig.json (searched for upward from the project root)                                                                     |
+| `tsconfig`  | string                                        | auto-detected       | Path to tsconfig.json, relative to the project root (default: searched for upward from it)                                            |
 | `include`   | `RegExp \| string \| Array<RegExp \| string>` | `/\.[cm]?[jt]sx?$/` | Files to transform (see matching rules below)                                                                                         |
 | `exclude`   | same as `include`                             | none                | Files to skip                                                                                                                         |
 | `verbose`   | boolean                                       | `false`             | Enable verbose logging                                                                                                                |
@@ -242,9 +242,11 @@ export default defineConfig({
 
 - Strings are globs (picomatch syntax) matched against the absolute module path. A
   relative glob such as `"src/**/*.ts"` is resolved against the project root (Vite's
-  `root`, esbuild's `absWorkingDir`, webpack's `context`, otherwise the working
+  `root`, esbuild's `absWorkingDir`, webpack's or Rspack's `context`, otherwise the working
   directory). A glob starting with `**` matches anywhere.
 - RegExps are tested against the module path.
+- Macros in JavaScript files (`.js`, `.mjs`, `.cjs`) are expanded only when the tsconfig sets
+  `allowJs`.
 - Files under `node_modules` are always skipped, even when you pass your own
   `exclude`, unless an `include` pattern names `node_modules`.
 - Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are always skipped: they hold no
