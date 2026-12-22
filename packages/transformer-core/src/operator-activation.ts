@@ -30,10 +30,13 @@ import * as ts from "typescript";
 import {
   findSyntaxMarkerSpecifiers,
   globalResolutionScope,
+  importEdit,
   isInOptedOutScope,
   resolveMarkerTypeclass,
+  resolveModuleFileName,
   typeclassModuleOf,
   TS9804,
+  type DiagnosticFix,
   type MacroContextImpl,
   type TypeclassRef,
 } from "@typesugar/core";
@@ -222,7 +225,31 @@ export function emitOperatorSyntaxNotActivatedHint(
     .at(anchor)
     .withArgs({ operator, type: typeName, typeclass: tc, method: match.method })
     .help(activate + identityAlternative(operator))
+    .fix(specifier ? operatorActivationFix(ctx, specifier, operator) : undefined)
     .emit();
+}
+
+/**
+ * The import that activates the operator. Safe only for arithmetic, which
+ * TypeScript itself rejects on such operands: `===` may be meant as identity,
+ * and `<` compares a `Date` natively, so for those a person decides.
+ */
+function operatorActivationFix(
+  ctx: MacroContextImpl,
+  specifier: string,
+  operator: string
+): DiagnosticFix | undefined {
+  if (!resolveModuleFileName(ctx.program, specifier, ctx.sourceFile)) return undefined;
+  const edit = importEdit(ctx.sourceFile, specifier, []);
+  return (
+    edit && {
+      id: "activate-operator-syntax",
+      description: `Add import "${specifier}"`,
+      preferred: true,
+      safe: ["+", "-", "*", "/", "%", "**"].includes(operator),
+      edits: [edit],
+    }
+  );
 }
 
 /**

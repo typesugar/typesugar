@@ -94,6 +94,7 @@ import {
   type TypeclassRef,
 } from "./typeclass-identity.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
+import type { TryDerive } from "./instance-fixes.js";
 import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
@@ -146,6 +147,8 @@ export interface DerivationResult {
    * belongs to). `derived<TC<T>>()` reports it as TS9107.
    */
   failedField?: { name: string; type: string; variant?: string };
+  /** The type of every field with no instance (undefined: not known), for the TS9001 fix. */
+  failedFieldTypes?: (ts.Type | undefined)[];
   /** The type is a built-in (TypeScript's lib), which is never derived. */
   builtin?: boolean;
 }
@@ -551,6 +554,16 @@ export function tryDeriveViaGeneric(
   }
 }
 
+/** Can `typeclass` be derived for a declared type? For `missingInstancesFix`. */
+export function tryDeriveForFix(ctx: MacroContext, typeclass: TypeclassArg): TryDerive {
+  return (_type, { name }) => {
+    if (!name) return [];
+    const symbol = ctx.typeChecker.getSymbolAtLocation(name);
+    const result = tryDeriveViaGeneric(ctx, typeclass, name.text, undefined, undefined, symbol);
+    return result.expression ? undefined : (result.failedFieldTypes ?? []);
+  };
+}
+
 /**
  * The typeclass {@link tryDeriveViaGeneric} is deriving, by identity when the
  * caller resolved it (`@derive`, `summon`, `derived`): a field lookup for the
@@ -729,6 +742,7 @@ function deriveViaGeneric(
   // sum types are checked per variant during code generation)
   const types = mirrorTypes.get(meta);
   let failedField: DerivationResult["failedField"];
+  const failedFieldTypes: (ts.Type | undefined)[] = [];
   /**
    * Whether the strategy can build the field (by the same code that generates
    * it, when the mirror has its `ts.Type`), recorded in the trace. A field's
@@ -756,6 +770,7 @@ function deriveViaGeneric(
       result: hasInstance ? "found" : "rejected",
       reason: hasInstance ? `${fieldType} has ${tc.name}${via}` : `${fieldType} lacks ${tc.name}`,
     });
+    if (!hasInstance) failedFieldTypes.push(fieldTsType);
     if (!hasInstance && !failedField) failedField = { name: fieldName, type: fieldType, variant };
     return hasInstance;
   };
@@ -771,7 +786,7 @@ function deriveViaGeneric(
       genericMetaAttempt.result = "rejected";
       genericMetaAttempt.reason = "one or more fields lack required instance";
       trace.push(genericMetaAttempt);
-      return { expression: null, trace, failedField };
+      return { expression: null, trace, failedField, failedFieldTypes };
     }
   }
 
@@ -799,7 +814,7 @@ function deriveViaGeneric(
       genericMetaAttempt.result = "rejected";
       genericMetaAttempt.reason = "one or more variant fields lack required instance";
       trace.push(genericMetaAttempt);
-      return { expression: null, trace, failedField };
+      return { expression: null, trace, failedField, failedFieldTypes };
     }
   }
 

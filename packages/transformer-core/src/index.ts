@@ -69,6 +69,7 @@ export {
 export {
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
+  filesToGuard,
   isRequiredGuardModule,
 } from "./required-guard.js";
 

@@ -1339,6 +1339,61 @@ export function resolveFromTypeclassHome(
   return { result: pickResult(matches, tcName, forType), homePackage };
 }
 
+/** An instance a typesugar package exports: what to import, and from where. */
+export interface ShippedInstance {
+  name: string;
+  module: string;
+}
+
+/**
+ * The instance of `tc` for `forType` that an installed package exports and
+ * this file does not import (`eqDate` of `@typesugar/std` for `Eq<Date>`), for
+ * a diagnostic to name. Searched: the typeclass's own package, and the
+ * `@typesugar` packages in the program, each only when it resolves from this
+ * file. The instance's type is compared by identity (its symbol), so one that
+ * merely accepts the type is not suggested. Undefined when none, or more than
+ * one, fits.
+ */
+export function findShippedInstance(
+  ctx: MacroContext,
+  tc: TypeclassArg,
+  forType: ts.Type,
+  scanner: InstanceScanner = defaultScanner
+): ShippedInstance | undefined {
+  const ref = typeclassRefOf(tc);
+  const checker = ctx.typeChecker;
+  const packages = new Set<string>();
+  const declFile = ref.symbol?.declarations?.[0]?.getSourceFile();
+  const home = declFile && packageNameOfSourceFile(declFile);
+  if (home) packages.add(home);
+  for (const sf of ctx.program.getSourceFiles()) {
+    const name = sf === ctx.sourceFile ? undefined : packageNameOfSourceFile(sf);
+    if (name?.startsWith("@typesugar/")) packages.add(name);
+  }
+  for (const module of packages) {
+    const entry = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+    const symbol = entry && entry !== ctx.sourceFile && checker.getSymbolAtLocation(entry);
+    if (!entry || !symbol) continue;
+    const matches = filterMatches(
+      checker,
+      scanner.scanModule(checker, symbol, entry.fileName, ctx.program, scanWarnings(ctx)),
+      ref,
+      forType,
+      checker.typeToString(forType),
+      entry.fileName,
+      "module-scan",
+      scanWarnings(ctx),
+      module,
+      true
+    );
+    const picked = pickResult(matches, ref.name, forType);
+    if (picked?.kind === "ambiguous") return undefined;
+    // `Point.Eq` is a companion: the type is what the file imports, not this.
+    if (picked && !picked.exportName.includes(".")) return { name: picked.exportName, module };
+  }
+  return undefined;
+}
+
 // ============================================================================
 // Helpers
 // ============================================================================

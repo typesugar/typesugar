@@ -13,6 +13,8 @@
  *   typesugar doctor [--verbose]
  *   typesugar create <template> [name]
  *   typesugar approve-macros [--project tsconfig.json] [--yes]
+ *   typesugar fix [--project tsconfig.json] [--dry-run] [--code TS9xxx] [--json]
+ *   typesugar explain [TS9xxx] [--json]
  */
 
 import * as ts from "typescript";
@@ -52,6 +54,9 @@ import {
   type ProgramComprehensionRewrite,
 } from "./comprehension-gate.js";
 import { readTsConfig } from "./tsconfig-utils.js";
+import { jsonRun, startJsonRun } from "./json-output.js";
+import { installOverlay, runFix } from "./fix.js";
+import { runExplain } from "./explain.js";
 import {
   TransformationPipeline,
   createPipeline,
@@ -151,7 +156,7 @@ function parseArgs(args: string[]): CliOptions {
 
   if (!validCommands.includes(command)) {
     console.error(
-      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|expand|init|doctor|create|preprocess|approve-macros> [options]`
+      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|fix|explain|expand|init|doctor|create|preprocess|approve-macros> [options]`
     );
     process.exit(1);
   }
@@ -349,6 +354,8 @@ COMMANDS:
   watch              Watch mode -- recompile on file changes
   check              Type-check with macro expansion, but don't emit files.
                      Exits non-zero on diagnostics — use this as your CI gate.
+  fix                Apply the fixes typesugar is sure of (typesugar fix --help)
+  explain [code]     What an error code means, such as TS9001 (offline)
   expand <file>      Show macro-expanded output for a file
   run <file>         Compile and execute a file with macro expansion
   init               Interactive setup wizard for existing projects
@@ -370,6 +377,8 @@ OPTIONS:
   --emit-expanded <dir>  Also write every source file's expanded text under <dir>
                          [build/check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
+  --json                 One JSON document on stdout, messages on stderr
+                         [build/check]
   --emitDeclarationOnly  Write only .d.ts files, from the expanded program [build]
   --declarationDir <dir> Directory for .d.ts files (overrides tsconfig) [build]
   -h, --help             Show this help message
@@ -409,6 +418,9 @@ EXAMPLES:
   typesugar build --emitDeclarationOnly         # .d.ts only (after tsup/esbuild/vite)
   typesugar watch --verbose
   typesugar check --check=expanded
+  typesugar check --json                       # For tools and AI agents
+  typesugar fix --dry-run                      # Show the fixes as a diff
+  typesugar explain TS9001
   typesugar expand src/main.ts
   typesugar expand src/main.ts --diff
   typesugar run examples/showcase.ts
@@ -620,7 +632,7 @@ function build(options: CliOptions): void {
   profiler.start("cli.build.total");
 
   profiler.start("cli.build.readTsConfig");
-  const config = readTsConfig(options.project);
+  const config = readTsConfig(options.project, jsonRun()?.failed);
   loadProjectConfig(options.project);
   profiler.end("cli.build.readTsConfig");
 
@@ -701,7 +713,8 @@ function build(options: CliOptions): void {
     // Include .ts, .tsx, .js, .jsx files
     if (/\.[jt]sx?$/.test(fileName) && !/node_modules/.test(fileName)) {
       try {
-        const source = fs.readFileSync(fileName, "utf-8");
+        const source = ts.sys.readFile(fileName);
+        if (source === undefined) continue;
 
         // Track content hashes for disk cache validation
         if (diskCache) {
@@ -1105,6 +1118,14 @@ function build(options: CliOptions): void {
     ]);
   }
   const errorCount = reportDiagnostics(allDiagnostics);
+  jsonRun()?.report(
+    allDiagnostics,
+    { program, comprehensions: comprehensionRewrites, hktSources },
+    config.fileNames.length,
+    options.showSuppressedDiagnostics
+      ? toWrittenPositions(suppressed.map((s) => s.diagnostic))
+      : undefined
+  );
   if (holdEmit && errorCount === 0) {
     const write: ts.WriteFileCallback = customWriteFile ?? ((...a) => host.writeFile(...a));
     for (const args of heldWrites) write(...args);
@@ -2086,6 +2107,12 @@ async function main(): Promise<void> {
     printHelp();
     process.exit(0);
   }
+
+  // Before parseArgs: both have options of their own.
+  if (args[0] === "fix") process.exit(runFix(args.slice(1)));
+  if (args[0] === "explain") process.exit(runExplain(args.slice(1)));
+  startJsonRun(args);
+  installOverlay();
 
   const options = parseArgs(args);
 

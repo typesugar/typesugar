@@ -17,14 +17,17 @@ import * as ts from "typescript";
 import {
   globalRegistry,
   globalResolutionScope,
+  importEdit,
   isInOptedOutScope,
+  resolveModuleFileName,
   TS9224,
   type LabeledBlockMacro,
+  type DiagnosticFix,
   type MacroContext,
 } from "@typesugar/core";
 
 /** The slice of MacroContext the gate needs — both transformers' contexts satisfy it. */
-type GateContext = Pick<MacroContext, "sourceFile" | "diagnostic">;
+type GateContext = Pick<MacroContext, "sourceFile" | "diagnostic" | "program">;
 
 /**
  * Emit the TS9224 "label syntax not activated" hint at `hintNode`, unless the
@@ -35,7 +38,8 @@ export function emitLabelSyntaxNotActivatedHint(
   ctx: GateContext,
   hintNode: ts.Node,
   labelName: string,
-  macro: { name: string; syntaxModule?: string }
+  macro: Pick<LabeledBlockMacro, "name" | "syntaxModule"> &
+    Partial<Pick<LabeledBlockMacro, "continuationLabels">> & { kind?: string }
 ): void {
   if (isInOptedOutScope(ctx.sourceFile, hintNode, globalResolutionScope, "macros")) {
     return;
@@ -49,7 +53,44 @@ export function emitLabelSyntaxNotActivatedHint(
         ? `Add \`import "${macro.syntaxModule}";\` to activate ${labelName}: blocks in this file.`
         : `Import a module carrying a \`@syntax-labels ${macro.name}\` marker to activate ${labelName}: blocks in this file.`
     )
+    .fix(macro.syntaxModule ? activationFix(ctx, hintNode, macro.syntaxModule, macro) : undefined)
     .emit();
+}
+
+/**
+ * The import that activates `macro`'s labels. Safe when the code can't be an
+ * ordinary labelled statement: a contract's trigger label, `const x = let`,
+ * or a block followed by its continuation (`yield:`). A lone `all: { ... }`
+ * or a labelled switch is valid JavaScript, so a person decides.
+ */
+function activationFix(
+  ctx: GateContext,
+  hintNode: ts.Node,
+  syntaxModule: string,
+  macro: { continuationLabels?: string[]; kind?: string }
+): DiagnosticFix | undefined {
+  if (!resolveModuleFileName(ctx.program, syntaxModule, ctx.sourceFile)) return undefined;
+  const edit = importEdit(ctx.sourceFile, syntaxModule, []);
+  if (!edit) return undefined;
+  return {
+    id: "activate-label-syntax",
+    description: `Add import "${syntaxModule}"`,
+    preferred: true,
+    safe:
+      macro.kind !== "labeled-block" ||
+      !ts.isLabeledStatement(hintNode) ||
+      isFollowedByLabel(hintNode, macro.continuationLabels ?? []),
+    edits: [edit],
+  };
+}
+
+function isFollowedByLabel(stmt: ts.LabeledStatement, labels: readonly string[]): boolean {
+  const parent = stmt.parent;
+  if (!parent || !(ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent))) {
+    return false;
+  }
+  const next = parent.statements[parent.statements.indexOf(stmt) + 1];
+  return !!next && ts.isLabeledStatement(next) && labels.includes(next.label.text);
 }
 
 /**

@@ -78,10 +78,22 @@ instructions — is preserved exactly.
   `@impl`/`summon`, companion access (`Point.Eq.equals(a, b)`), and that
   `match` is expression-based (`.then(value)`, not `.then(callback)`).
 - **The debugging loop:** `typesugar doctor` → `typesugar expand --diff` →
-  `typesugar check`, and that the expansion is ground truth — check it before
+  `typesugar check --json`, with `typesugar fix` for the errors that have a sure
+  fix and `typesugar explain TS9001` for what a code means, and that the expansion is ground truth — check it before
   theorizing about a runtime bug.
 - **Where to read more:** the [error catalog](/errors/) (one page per
   diagnostic) and the machine-readable docs below.
+
+## Commands for tools
+
+- [`typesugar check --json`](/reference/cli#json-output) prints one JSON document:
+  each error's position in the source as written, notes, help, explanation, and
+  text edits that fix it.
+- [`typesugar fix`](/reference/cli#fix) applies the edits that need no review and
+  checks again. `--dry-run` prints a diff; `--json` reports what was applied and
+  what remains.
+- [`typesugar explain TS9001`](/reference/cli#explain) prints an error's
+  explanation. It needs no network.
 
 ## Machine-readable docs
 

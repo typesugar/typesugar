@@ -1,0 +1,482 @@
+/**
+ * The structured half of a macro diagnostic, and the edits that fix it.
+ *
+ * A macro diagnostic becomes a `ts.Diagnostic` whose message is one flattened
+ * string. {@link DiagnosticData} travels beside it (`MacroDiagnostic.data`,
+ * `TransformDiagnostic.data`, and {@link attachDiagnosticData} on the
+ * `ts.Diagnostic`), so `check --json`, `typesugar fix` and the editor read
+ * notes, help and fixes from it and never parse the message.
+ *
+ * Everything here is plain JSON (positions, not nodes), so it survives the
+ * transform cache. Positions are offsets in the text of the program the macro
+ * ran against; a host that preprocessed that text maps them back to the file
+ * as written, as it does the diagnostic's own.
+ */
+
+import * as ts from "typescript";
+import { isSyntheticNode } from "./ast-utils.js";
+import type { DiagnosticDescriptor, RichDiagnostic } from "./diagnostics.js";
+
+/** Replace `[start, end)` of `file` with `newText`; an insertion has `start === end`. */
+export interface FixEdit {
+  file: string;
+  start: number;
+  end: number;
+  newText: string;
+}
+
+/** One way to fix a diagnostic. All of its edits apply together, or none does. */
+export interface DiagnosticFix {
+  /** Stable name of the kind of fix, such as `add-import`. */
+  id: string;
+  description: string;
+  /** The fix to take when only one is taken. */
+  preferred: boolean;
+  /**
+   * The fix is the one mechanical answer: applying it needs nobody to check
+   * the result. `typesugar fix` applies only fixes that are preferred and safe.
+   */
+  safe: boolean;
+  edits: FixEdit[];
+}
+
+/** A labelled secondary position of a diagnostic. */
+export interface DiagnosticLabel {
+  file: string;
+  start: number;
+  end: number;
+  message: string;
+}
+
+export interface DiagnosticData {
+  /** The message alone: no `[TS9xxx]` prefix, notes or help. */
+  message: string;
+  /** A {@link DiagnosticCategory} value. */
+  category: string;
+  notes: string[];
+  help?: string;
+  labels: DiagnosticLabel[];
+  /** The catalogue's explanation, with the diagnostic's arguments filled in. */
+  explanation?: string;
+  documentationUrl?: string;
+  fixes: DiagnosticFix[];
+}
+
+type WithData = ts.Diagnostic & { __typesugarData?: DiagnosticData };
+
+/**
+ * Attach `data` to a `ts.Diagnostic`. An ordinary property rather than a
+ * WeakMap: hosts re-position diagnostics by copying them (`{ ...d, start }`).
+ */
+export function attachDiagnosticData<D extends ts.Diagnostic>(
+  diagnostic: D,
+  data: DiagnosticData | undefined
+): D {
+  if (data) (diagnostic as WithData).__typesugarData = data;
+  return diagnostic;
+}
+
+/** The data attached to `diagnostic`; undefined for TypeScript's own errors. */
+export function diagnosticDataOf(diagnostic: ts.Diagnostic): DiagnosticData | undefined {
+  return (diagnostic as WithData).__typesugarData;
+}
+
+/** The data of a {@link RichDiagnostic}: its nodes become positions. */
+export function diagnosticDataFromRich(rich: RichDiagnostic): DiagnosticData {
+  const fallback = rich.primarySpan?.sourceFile;
+  const fixes = [...(rich.fixes ?? [])];
+  for (const s of rich.suggestions) {
+    // A replacement text a macro wrote by hand: offered, never auto-applied.
+    const edit = replaceNodeEdit(s.node, s.replacement, fallback);
+    if (!edit) continue;
+    fixes.push({
+      id: s.id,
+      description: s.description,
+      preferred: s.isPreferred === true,
+      safe: false,
+      edits: [edit],
+    });
+  }
+  const labels: DiagnosticLabel[] = [];
+  for (const label of rich.labels) {
+    const sf = sourceFileOf(label.node, fallback);
+    if (!sf) continue;
+    labels.push({
+      file: sf.fileName,
+      start: label.node.getStart(sf),
+      end: label.node.end,
+      message: label.message,
+    });
+  }
+  return {
+    message: rich.message,
+    category: rich.category,
+    notes: [...rich.notes],
+    help: rich.help,
+    labels,
+    explanation: rich.explanation,
+    documentationUrl: rich.seeAlso,
+    fixes,
+  };
+}
+
+/** Data for a diagnostic a host reports itself, without a {@link RichDiagnostic}. */
+export function diagnosticDataFromDescriptor(
+  descriptor: DiagnosticDescriptor,
+  parts: { message?: string; help?: string; fixes?: readonly (DiagnosticFix | undefined)[] } = {}
+): DiagnosticData {
+  return {
+    message: parts.message ?? descriptor.messageTemplate,
+    category: descriptor.category,
+    notes: [],
+    help: parts.help,
+    labels: [],
+    explanation: descriptor.explanation,
+    documentationUrl: descriptor.seeAlso,
+    fixes: (parts.fixes ?? []).filter((f) => f !== undefined),
+  };
+}
+
+/** Moves a span of one text to another; undefined when it has no counterpart there. */
+export type SpanMapper = (
+  file: string,
+  start: number,
+  end: number
+) => { start: number; end: number } | undefined;
+
+/**
+ * `data` with its positions moved by `map`. A label with no counterpart is
+ * dropped, and so is a fix unless every one of its edits has one.
+ */
+export function mapDiagnosticData(data: DiagnosticData, map: SpanMapper): DiagnosticData {
+  const move = <S extends { file: string; start: number; end: number }>(span: S) => {
+    const to = map(span.file, span.start, span.end);
+    return to && { ...span, start: to.start, end: to.end };
+  };
+  return {
+    ...data,
+    labels: data.labels.map(move).filter((l) => l !== undefined),
+    fixes: data.fixes.flatMap((fix) => {
+      const edits = fix.edits.map(move).filter((e) => e !== undefined);
+      return edits.length === fix.edits.length ? [{ ...fix, edits }] : [];
+    }),
+  };
+}
+
+/**
+ * The {@link SpanMapper} step from `from` (a rewritten text) to `to` (the
+ * text it was made from), given the offset map between them. A span the
+ * rewrite changed has no counterpart: the text there must be the same.
+ */
+export function mapUnchangedSpan(
+  from: string,
+  to: string,
+  toOriginal: (pos: number) => number | null,
+  start: number,
+  end: number
+): { start: number; end: number } | undefined {
+  const s = toOriginal(start);
+  const e = end === start ? s : toOriginal(end);
+  if (s === null || e === null || e < s) return undefined;
+  if (from.slice(start, end) !== to.slice(s, e)) return undefined;
+  // An insertion point has no text of its own: one side of it must match.
+  if (start === end && from[start] !== to[s] && from[start - 1] !== to[s - 1]) return undefined;
+  return { start: s, end: e };
+}
+
+/** The file a node was parsed from; undefined for a macro-generated node. */
+function sourceFileOf(node: ts.Node, fallback?: ts.SourceFile): ts.SourceFile | undefined {
+  if (isSyntheticNode(node)) return undefined;
+  return node.getSourceFile() ?? fallback;
+}
+
+/** Replace a node's own text (its leading comments stay). */
+export function replaceNodeEdit(
+  node: ts.Node,
+  newText: string,
+  fallback?: ts.SourceFile
+): FixEdit | undefined {
+  const sf = sourceFileOf(node, fallback);
+  return sf && { file: sf.fileName, start: node.getStart(sf), end: node.end, newText };
+}
+
+// ============================================================================
+// Edit builders: build the node, print only that, splice it (CLAUDE.md)
+// ============================================================================
+
+/** Print a node the fix built, for splicing into `sourceFile`. */
+export function printFixNode(node: ts.Node, sourceFile: ts.SourceFile): string {
+  const newLine = usesCrLf(sourceFile)
+    ? ts.NewLineKind.CarriageReturnLineFeed
+    : ts.NewLineKind.LineFeed;
+  return ts.createPrinter({ newLine }).printNode(ts.EmitHint.Unspecified, node, sourceFile);
+}
+
+function usesCrLf(sourceFile: ts.SourceFile): boolean {
+  const lf = sourceFile.text.indexOf("\n");
+  return lf > 0 && sourceFile.text[lf - 1] === "\r";
+}
+
+/** The file's own line break. */
+export function newLineOf(sourceFile: ts.SourceFile): string {
+  return usesCrLf(sourceFile) ? "\r\n" : "\n";
+}
+
+/** The whitespace before the first token of the line `pos` is on. */
+export function indentAt(sourceFile: ts.SourceFile, pos: number): string {
+  const text = sourceFile.text;
+  const lineStart = sourceFile.getPositionOfLineAndCharacter(
+    sourceFile.getLineAndCharacterOfPosition(pos).line,
+    0
+  );
+  let end = lineStart;
+  while (end < text.length && (text[end] === " " || text[end] === "\t")) end++;
+  return text.slice(lineStart, end);
+}
+
+/** A string literal in the quotes the file's imports use. */
+export function moduleSpecifierLiteral(sourceFile: ts.SourceFile, module: string) {
+  const first = sourceFile.statements.find(ts.isImportDeclaration)?.moduleSpecifier;
+  const single = !!first && sourceFile.text[first.getStart(sourceFile)] === "'";
+  return ts.factory.createStringLiteral(module, single);
+}
+
+/** One name to import. */
+export interface ImportName {
+  name: string;
+  /** Import it as a type (`import type` / a `type` specifier). */
+  typeOnly?: boolean;
+}
+
+/**
+ * The edit that imports `names` from `module` (none: a side-effect import).
+ * Added to the file's existing import of `module` when it has one with named
+ * bindings, else as a new import after the last one, or first in the file
+ * with `first`. Undefined when the import is already there.
+ */
+export function importEdit(
+  sourceFile: ts.SourceFile,
+  module: string,
+  names: readonly ImportName[],
+  options: { first?: boolean } = {}
+): FixEdit | undefined {
+  const f = ts.factory;
+  const file = sourceFile.fileName;
+  const imports = sourceFile.statements.filter(ts.isImportDeclaration);
+  const ofModule = imports.filter(
+    (i) => ts.isStringLiteral(i.moduleSpecifier) && i.moduleSpecifier.text === module
+  );
+  const specifier = (n: ImportName, inTypeImport: boolean) =>
+    f.createImportSpecifier(!!n.typeOnly && !inTypeImport, undefined, f.createIdentifier(n.name));
+
+  if (names.length === 0) {
+    if (ofModule.some((i) => !i.importClause)) return undefined;
+  } else {
+    for (const decl of ofModule) {
+      const clause = decl.importClause;
+      const named = clause?.namedBindings;
+      if (!clause || !named || !ts.isNamedImports(named) || named.elements.length === 0) continue;
+      // A value can't be added to `import type { ... }`.
+      if (clause.isTypeOnly && names.some((n) => !n.typeOnly)) continue;
+      const have = new Set(named.elements.map((e) => e.name.text));
+      const added = names.filter((n) => !have.has(n.name));
+      if (added.length === 0) return undefined;
+      const last = named.elements[named.elements.length - 1];
+      const at = last.end;
+      const start = last.getStart(sourceFile);
+      const multiline =
+        sourceFile.getLineAndCharacterOfPosition(start).line !==
+        sourceFile.getLineAndCharacterOfPosition(named.getStart(sourceFile)).line;
+      const separator = multiline
+        ? `,${newLineOf(sourceFile)}${indentAt(sourceFile, start)}`
+        : ", ";
+      const newText = added
+        .map((n) => separator + printFixNode(specifier(n, clause.isTypeOnly), sourceFile))
+        .join("");
+      return { file, start: at, end: at, newText };
+    }
+  }
+
+  const allTypes = names.length > 0 && names.every((n) => n.typeOnly);
+  const declaration = f.createImportDeclaration(
+    undefined,
+    names.length === 0
+      ? undefined
+      : f.createImportClause(
+          allTypes,
+          undefined,
+          f.createNamedImports(names.map((n) => specifier(n, allTypes)))
+        ),
+    moduleSpecifierLiteral(sourceFile, module)
+  );
+  const printed = printFixNode(declaration, sourceFile);
+  const nl = newLineOf(sourceFile);
+
+  if (!options.first && imports.length > 0) {
+    const at = imports[imports.length - 1].end;
+    return { file, start: at, end: at, newText: nl + printed };
+  }
+  // First in the file: after `"use client"`-style directives, which must stay
+  // first, and before the first statement.
+  const statements = sourceFile.statements;
+  let i = 0;
+  while (i < statements.length && isDirective(statements[i])) i++;
+  const next = statements[i];
+  if (!next) {
+    if (i === 0) {
+      const at = sourceFile.text.length;
+      return { file, start: at, end: at, newText: printed + nl };
+    }
+    const at = statements[i - 1].end;
+    return { file, start: at, end: at, newText: nl + printed };
+  }
+  const at = startWithAttachedComments(sourceFile, next);
+  // A blank line between the new import and code; none before another import.
+  const gap = ts.isImportDeclaration(next) ? nl : nl + nl;
+  return { file, start: at, end: at, newText: printed + gap };
+}
+
+/** `"use strict"`, `"use client"`: a string alone in a statement. */
+function isDirective(stmt: ts.Statement): boolean {
+  return ts.isExpressionStatement(stmt) && ts.isStringLiteral(stmt.expression);
+}
+
+/**
+ * Where to insert a statement before `stmt`: before a comment that belongs to
+ * `stmt`. For an import that is only a comment directive on the line above it
+ * (`// @ts-ignore`, `// eslint-disable-next-line`), so a licence header or a
+ * `/// <reference>` stays at the top of the file; for any other statement, its
+ * JSDoc and the comments on the lines directly above it.
+ */
+export function startWithAttachedComments(sourceFile: ts.SourceFile, stmt: ts.Statement): number {
+  const text = sourceFile.text;
+  const lineOf = (pos: number) => sourceFile.getLineAndCharacterOfPosition(pos).line;
+  let at = stmt.getStart(sourceFile);
+  const comments = ts.getLeadingCommentRanges(text, stmt.getFullStart()) ?? [];
+  for (const c of [...comments].reverse()) {
+    if (lineOf(c.end) < lineOf(at) - 1) break;
+    const body = text.slice(c.pos, c.end);
+    if (body.startsWith("#!") || body.startsWith("///")) break;
+    const inner = body.slice(2).trimStart();
+    // File-wide pragmas belong to the file, not to the statement.
+    if (inner.startsWith("@ts-nocheck") || inner.startsWith("@ts-check")) break;
+    if (ts.isImportDeclaration(stmt)) {
+      const forNextLine =
+        inner.startsWith("@ts-ignore") ||
+        inner.startsWith("@ts-expect-error") ||
+        inner.startsWith("eslint-disable-next-line") ||
+        inner.startsWith("prettier-ignore");
+      if (!forNextLine) break;
+    } else if (c.pos === 0 && c.kind === ts.SyntaxKind.MultiLineCommentTrivia) {
+      // A block comment that opens the file is its header, unless it is JSDoc.
+      if (!body.startsWith("/**")) break;
+    }
+    at = c.pos;
+  }
+  return at;
+}
+
+/**
+ * The edit that puts the tag lines `tags` (such as `@derive(Eq)`) in the JSDoc
+ * of `node`: lines of its last JSDoc comment, or a new comment at `at` (by
+ * default, the start of the node). Undefined when a tag can't be written in a
+ * comment.
+ */
+export function jsDocTagEdit(
+  sourceFile: ts.SourceFile,
+  node: ts.Node,
+  tags: readonly string[],
+  at: number = node.getStart(sourceFile)
+): FixEdit | undefined {
+  if (tags.length === 0 || tags.some((t) => t.includes("*/") || t.includes("\n"))) return undefined;
+  const file = sourceFile.fileName;
+  const nl = newLineOf(sourceFile);
+  const indent = indentAt(sourceFile, at);
+  const lines = tags.map((t) => `${nl}${indent} * ${t}`).join("");
+  const docs = ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc);
+  const doc = docs[docs.length - 1];
+  if (!doc || doc.parent !== node) {
+    const comment = tags.length === 1 ? `/** ${tags[0]} */` : `/**${lines}${nl}${indent} */`;
+    return { file, start: at, end: at, newText: `${comment}${nl}${indent}` };
+  }
+  // Before the closing `*/`, replacing only the whitespace in front of it.
+  const text = sourceFile.text;
+  const close = doc.end - 2;
+  let contentEnd = close;
+  while (contentEnd > doc.pos + 3 && /\s/.test(text[contentEnd - 1])) contentEnd--;
+  return {
+    file,
+    start: contentEnd,
+    end: close,
+    newText: `${lines}${nl}${indent} `,
+  };
+}
+
+/**
+ * The edit that adds `name` to the JSDoc `@derive(...)` of a type
+ * declaration, or gives it one. Undefined when it has a `@derive` whose list
+ * isn't in parentheses.
+ */
+export function addDeriveEdit(
+  sourceFile: ts.SourceFile,
+  node: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
+  name: string
+): FixEdit | undefined {
+  const file = sourceFile.fileName;
+  const modifiers: readonly ts.Node[] = node.modifiers ?? [];
+  const call = modifiers
+    .filter(ts.isDecorator)
+    .map((d) => d.expression)
+    .filter(ts.isCallExpression)
+    .find((c) => ts.isIdentifier(c.expression) && c.expression.text === "derive");
+  if (call) {
+    const args = call.arguments;
+    if (args.length === 0) return undefined;
+    const at = args[args.length - 1].end;
+    return { file, start: at, end: at, newText: `, ${name}` };
+  }
+  const tag = ts.getJSDocTags(node).find((t) => t.tagName.text === "derive");
+  if (tag) {
+    // The list is comment text, not syntax: find its closing parenthesis.
+    const open = sourceFile.text.indexOf("(", tag.tagName.end);
+    const close = sourceFile.text.indexOf(")", tag.tagName.end);
+    if (open !== tag.tagName.end || close < 0 || close > tag.end) return undefined;
+    return { file, start: close, end: close, newText: `, ${name}` };
+  }
+  return jsDocTagEdit(sourceFile, node, [`@derive(${name})`]);
+}
+
+/** The names a file binds at its top level: imports and declarations. */
+export function topLevelNames(sourceFile: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  const addBinding = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else
+      for (const el of name.elements) {
+        if (!ts.isOmittedExpression(el)) addBinding(el.name);
+      }
+  };
+  for (const stmt of sourceFile.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations) addBinding(d.name);
+    } else if (ts.isImportDeclaration(stmt)) {
+      const clause = stmt.importClause;
+      if (clause?.name) names.add(clause.name.text);
+      const named = clause?.namedBindings;
+      if (named && ts.isNamespaceImport(named)) names.add(named.name.text);
+      else if (named) for (const el of named.elements) names.add(el.name.text);
+    } else if (
+      (ts.isFunctionDeclaration(stmt) ||
+        ts.isClassDeclaration(stmt) ||
+        ts.isInterfaceDeclaration(stmt) ||
+        ts.isTypeAliasDeclaration(stmt) ||
+        ts.isEnumDeclaration(stmt) ||
+        ts.isModuleDeclaration(stmt) ||
+        ts.isImportEqualsDeclaration(stmt)) &&
+      stmt.name
+    ) {
+      names.add(stmt.name.text);
+    }
+  }
+  return names;
+}
