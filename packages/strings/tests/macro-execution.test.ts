@@ -1,8 +1,8 @@
 /**
- * Deep review 1.0, findings #19/#20: run regex`` / html`` through the REAL
- * transformer pipeline and EXECUTE the emitted code.
+ * Runs the macros through the real transformer pipeline and executes the
+ * emitted code.
  */
-import { describe, it, expect } from "vitest";
+import { beforeAll, describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,5 +102,58 @@ describe("html`` brings its escape helper into scope (#20)", () => {
     expect(r.errors).toEqual([]);
     expect(r.runError).toBeUndefined();
     expect(r.exports.h).toBe("<p>&lt;b&gt;</p>");
+  });
+});
+
+describe("fmt`` and raw`` run", () => {
+  // One file, so one program compiles every case.
+  let v: Record<string, unknown>;
+  beforeAll(() => {
+    const r = transformAndRun(
+      [
+        'import { fmt, raw } from "@typesugar/strings";',
+        'const name = "Ann";',
+        "const big = 1234.5678;",
+        "export const plain = fmt`Hello, ${name}! You are ${30}.`;",
+        "export const text = fmt`%s${name}.`;",
+        "export const integer = fmt`[%d${2.9}] [%i${7}]`;",
+        "export const float = fmt`[%f${1.5}] [%.2f${big}] [%.0f${big}]`;",
+        "export const radix = fmt`%x${255} %o${8} %b${5} end`;",
+        "export const percent = fmt`%d${50}%% of ${name}`;",
+        "export const percentOnly = fmt`100%% done`;",
+        "export const adjacent = fmt`${1}${2}`;",
+        "export const operators = fmt`<${1 + 2}|${name ? 1 : 2}>`;",
+        "export const rawOnly = raw`C:\\Users\\new\\table`;",
+        "export const rawValue = raw`\\d${name}\\n${1 + 2}\\t`;",
+        "export const rawNumbers = raw`${1}${2}`;",
+      ].join("\n")
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.runError).toBeUndefined();
+    v = r.exports;
+  });
+
+  it("fmt keeps the text around values", () => {
+    expect(v.plain).toBe("Hello, Ann! You are 30.");
+    expect(v.adjacent).toBe("12");
+    expect(v.operators).toBe("<3|1>");
+  });
+
+  it("fmt applies each specifier to the value after it", () => {
+    expect(v.text).toBe("Ann.");
+    expect(v.integer).toBe("[2] [7]");
+    expect(v.float).toBe("[1.5] [1234.57] [1235]");
+    expect(v.radix).toBe("ff 10 101 end");
+  });
+
+  it("fmt prints %% as a percent sign", () => {
+    expect(v.percent).toBe("50% of Ann");
+    expect(v.percentOnly).toBe("100% done");
+  });
+
+  it("raw keeps escape sequences as written, around values too", () => {
+    expect(v.rawOnly).toBe("C:\\Users\\new\\table");
+    expect(v.rawValue).toBe("\\dAnn\\n3\\t");
+    expect(v.rawNumbers).toBe("12");
   });
 });
