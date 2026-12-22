@@ -47,9 +47,12 @@ export function range(from: number, to: number): Range {
  * Is `predicate` true of every element of an array, or every integer in a
  * {@link range}? True of an empty one. Reads each element once: O(n).
  *
+ * `T` is `any` where there is nothing to infer it from: `result` in a
+ * postcondition has no type until the macro gives it one.
+ *
  * @pure
  */
-export function forall<T>(
+export function forall<T = any>(
   over: ArrayLike<T>,
   predicate: (value: T, index: number) => unknown
 ): boolean;
@@ -67,7 +70,7 @@ export function forall(
  *
  * @pure
  */
-export function exists<T>(
+export function exists<T = any>(
   over: ArrayLike<T>,
   predicate: (value: T, index: number) => unknown
 ): boolean;

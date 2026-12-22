@@ -535,7 +535,7 @@ function normalise(weights: readonly number[]): number[] {
 _Functions, not macros._ A macro would expand to `xs.findIndex(...)`, which a subclass can override with one that lies or
 has effects, and the prover would then rely on it. One function gives the meaning the prover assumes, with or without
 the transformer. It also works under any name with nothing to expand, and for `result`, which has no type
-in the source. It costs about 1.5 ns per element where `findIndex` or a loop in place costs about 0.95 (1,000 numbers, Node).
+in the source: the element type is `any` where there is nothing to infer it from. It costs about 1.5 ns per element where `findIndex` or a loop in place costs about 0.95 (1,000 numbers, Node).
 
 _What they accept._ A `range`, or anything with a length and indexes: an array, a tuple, a typed array or a string.
 A `Map` that reaches one through the untyped `result` throws a `TypeError`: read as an array of no elements, it would pass every
@@ -564,12 +564,18 @@ fact ends when the variable is assigned.
 _An index in bounds._ `0 <= i`, `i < xs.length` and `Number.isInteger(i)` must each be proven. A length is never `NaN` or negative, so
 `if (i < 0 || i >= xs.length) return` and `if (xs.length === 0) return` count.
 
-_The element type._ Only of a parameter, and only until the first effect: then a write through `const ns: number[] = positives` may have
+_The element type._ Only of a parameter whose function has no default that could change it (`(xs: Positive[], n = drain(xs))` runs `drain`
+first), and only until the first effect: then a write through `const ns: number[] = positives` may have
 changed an element. Such a removal has a source of its own, `refined-element`, since an array may hold a wrong element (or a hole,
 `new Array<Positive>(3)`) before the function is called.
 
 _Two additions to Wave 3._ A goal `a || b` is proven when either side is: a search promises `result === -1 || result >= 0`. And a
 `requires:` is tried against the facts of the parameters' element types.
+
+_A proof skips nothing that can throw._ `os[0].n > 0 || ok` throws for an empty `os` even when `ok` is true, because its left side
+comes first. So `a || b` is proven from `b` only where reading `a` can't throw. Reading a property of a value that may be missing can
+(an element, or the `o` of `o!.n`), and so can `range`, `BigInt`, the methods of a string and a predicate with a part the prover can't read. A
+`forall` over an array that may be missing (`rows[0]`) is proven only from another one over it.
 
 _The message_ of a failed `forall` is that of any condition; it doesn't name the element. Naming it would need a second pass over the
 array after a failure, or another form of every check that contains a quantifier.
