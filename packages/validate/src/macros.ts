@@ -63,6 +63,8 @@ interface Gen {
   /** `strictNullChecks` of the program being transformed. */
   readonly strictNullChecks: boolean;
   depth: number;
+  /** Set when the target type nests deeper than MAX_DEPTH: nothing is generated for it. */
+  tooDeep: boolean;
 }
 
 const MAX_DEPTH = 64;
@@ -455,7 +457,7 @@ function keyTest(g: Gen, key: ts.Type): KeyTest | undefined {
 }
 
 /** Whether a check can be generated for `type` and everything in it. */
-function canCheck(g: Gen, type: ts.Type, depth = 0, seen = new Set<ts.Type>()): boolean {
+function canCheck(g: Gen, type: ts.Type, depth = g.depth, seen = new Set<ts.Type>()): boolean {
   if (seen.has(type)) return true;
   if (depth > MAX_DEPTH) return false;
   seen.add(type);
@@ -599,7 +601,8 @@ function sanitize(s: string): string {
 
 function pred(g: Gen, type: ts.Type, x: ts.Expression, label: string): ts.Expression {
   const f = g.ctx.factory;
-  if (g.depth > MAX_DEPTH) return unsupported(g, type, label, "type is nested too deeply");
+  if (g.tooDeep || g.depth > MAX_DEPTH)
+    return unsupported(g, type, label, "type is nested too deeply");
   const kind = classify(g, type);
   switch (kind.k) {
     case "any":
@@ -673,6 +676,8 @@ function findShared(g: Gen, root: ts.Type): void {
   const small = new Set<ts.Type>();
   /** Number of plain checks under `type`, or Infinity when it contains a structural type. */
   const visit = (type: ts.Type, depth: number): number => {
+    // Stop at once: a type that branches as it expands has 2^MAX_DEPTH parts.
+    if (g.tooDeep) return Infinity;
     const kind = classify(g, type);
     if (kind.k === "union") return kind.members.reduce((n, m) => n + visit(m, depth), 0);
     if (!isStructural(kind)) return 1;
@@ -681,7 +686,10 @@ function findShared(g: Gen, root: ts.Type): void {
       return Infinity;
     }
     seen.add(type);
-    if (depth > MAX_DEPTH) return Infinity;
+    if (depth > MAX_DEPTH) {
+      g.tooDeep = true;
+      return Infinity;
+    }
     const checks = childTypes(g, type, kind).reduce((n, t) => n + visit(t, depth + 1), 0);
     if (checks <= MAX_INLINE_CHECKS) small.add(type);
     return Infinity;
@@ -921,7 +929,7 @@ function checks(
     return predCheck(g, type, x, pathExpr, label);
   }
 
-  if (!isStructural(kind) || g.depth > MAX_DEPTH) {
+  if (!isStructural(kind) || g.tooDeep || g.depth > MAX_DEPTH) {
     return predCheck(g, type, x, pathExpr, label);
   }
   g.depth++;
@@ -1182,6 +1190,7 @@ function newGen(
       ctx.program.getCompilerOptions().strictNullChecks ?? ctx.program.getCompilerOptions().strict
     ),
     depth: 0,
+    tooDeep: false,
   };
   findShared(g, root);
   return g;

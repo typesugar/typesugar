@@ -219,6 +219,11 @@ const cases = {
     interface Nested { [k: \`n\${string}\`]: Nested | \`x\${string}\` }
     export const recursive = is<Nested>();
   `,
+  endless: `
+    interface Grow<T> { a?: Grow<T[]>; b?: Grow<[T]> }
+    export const g = is<Grow<string>>();
+    export const v = validate<Grow<string>>();
+  `,
   validated: `
     interface U { name: string; age: number }
     export const v = validate<U>();
@@ -344,6 +349,15 @@ describe("what each type accepts", () => {
 describe("compile-time diagnostics", () => {
   it("a type that can't be checked is an error, not an always-true check", () => {
     expect(expand("typeParameter").errors.length).toBeGreaterThan(0);
+  });
+
+  it("a type that expands without end is one error per macro", () => {
+    const e = expand("endless");
+    expect(e.errors).toEqual([
+      expect.stringContaining("nested too deeply"),
+      expect.stringContaining("nested too deeply"),
+    ]);
+    expect(run(e.code).g({})).toBe(false);
   });
 
   it("more than one argument is an error, not silently ignored", () => {
