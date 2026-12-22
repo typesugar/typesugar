@@ -35,6 +35,7 @@ import {
   isDiagnosticSuppressionAuditEnabled,
   assertSupportedTypeScript,
   type PositionMapFn,
+  type DiagnosticFix,
 } from "@typesugar/core";
 import {
   registerAllDiagnosticSuppressionRules,
@@ -53,6 +54,7 @@ import {
   computeMacroCodeActions,
   type MacroManifest,
 } from "@typesugar/lsp-common";
+import { FIXABLE_TS_CODES, parseWritten, tsErrorFixes } from "./ts-error-fixes.js";
 
 /**
  * A transform as TypeScript's language service sees it: `code`, `sourceMap`
@@ -958,6 +960,61 @@ function init(modules: { typescript: typeof ts }) {
     // Override: Code fixes for macro diagnostics (Quick Fix menu)
     // ---------------------------------------------------------------------------
 
+    /** The macro diagnostics with one of `codes` that touch `start`-`end`. */
+    function macroDiagnosticsAt(
+      fileName: string,
+      start: number,
+      end: number,
+      codes: readonly number[]
+    ) {
+      return (rawMacroDiagnosticCache.get(fileName) ?? []).filter(
+        (d) =>
+          path.normalize(d.file) === fileName &&
+          codes.includes(d.code ?? 0) &&
+          d.start <= end &&
+          d.start + d.length >= start
+      );
+    }
+
+    function typesugarFixes(
+      fileName: string,
+      start: number,
+      end: number,
+      errorCodes: readonly number[]
+    ): ts.CodeFixAction[] {
+      const found: DiagnosticFix[] = macroDiagnosticsAt(fileName, start, end, errorCodes).flatMap(
+        (d) => d.data?.fixes ?? []
+      );
+      const tsCodes = errorCodes.filter((c) => FIXABLE_TS_CODES.has(c));
+      const text = tsCodes.length > 0 ? readOriginalFile(fileName) : undefined;
+      if (text !== undefined) {
+        // The pipeline's program: it holds the project's own files as this
+        // package's TypeScript, not the editor's, parsed them.
+        const program = getPipeline().getProgram();
+        const written = parseWritten(fileName, text);
+        for (const code of tsCodes) found.push(...tsErrorFixes(code, start, written, program));
+      }
+      // A macro's hand-written suggestion is offered below.
+      const listed = new Set(suggestionCache.get(fileName)?.map((s) => s.description));
+      const fixes = found.filter((fix) => !listed.has(fix.description));
+      return fixes.map((fix) => {
+        const files = [...new Set(fix.edits.map((e) => e.file))];
+        return {
+          fixName: "typesugar-fix",
+          description: fix.description,
+          changes: files.map((file) => ({
+            fileName: file,
+            textChanges: fix.edits
+              .filter((e) => e.file === file)
+              .map((e) => ({
+                span: { start: e.start, length: e.end - e.start },
+                newText: e.newText,
+              })),
+          })),
+        };
+      });
+    }
+
     proxy.getCodeFixesAtPosition = (
       fileName: string,
       start: number,
@@ -972,13 +1029,19 @@ function init(modules: { typescript: typeof ts }) {
       // the span goes in mapped, and the fixes' edits come back mapped (a fix
       // that would edit macro-generated code is not offered).
       const original: ts.CodeFixAction[] = [];
+      // Not for a macro's code: TypeScript has unrelated errors with some of the
+      // same numbers (TS9009), and its fix for one can crash on other code.
+      const macroCodes = new Set(
+        macroDiagnosticsAt(normalizedFileName, start, end, errorCodes).map((d) => d.code)
+      );
+      const tsOwnCodes = errorCodes.filter((c) => !macroCodes.has(c));
       const range = toTransformedRange(normalizedFileName, { start, length: end - start });
-      if (range) {
+      if (range && tsOwnCodes.length > 0) {
         const tsFixes = oldLS.getCodeFixesAtPosition(
           fileName,
           range.start,
           range.start + range.length,
-          errorCodes,
+          tsOwnCodes,
           formatOptions,
           preferences
         );
@@ -986,9 +1049,13 @@ function init(modules: { typescript: typeof ts }) {
           const changes = toSourceEdits(fix.changes, `Code fix ${fix.fixName}`);
           if (changes) original.push({ ...fix, changes });
         }
-      } else {
+      } else if (!range) {
         log(`getCodeFixesAtPosition: could not map ${start}-${end} in ${fileName}`);
       }
+
+      // The fixes `typesugar fix` has, from the same data: a macro
+      // diagnostic's own, and typesugar's for TypeScript's errors.
+      original.push(...typesugarFixes(normalizedFileName, start, end, errorCodes));
 
       // Check if any of the error codes are in the typesugar range (9001-9999)
       const hasTypesugarCodes = errorCodes.some((c) => c >= 9001 && c <= 9999);

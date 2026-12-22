@@ -81,8 +81,10 @@ bun dist/index.js
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "outDir": "./dist",
+    "rootDir": "./src",
     "plugins": [{ "transform": "@typesugar/transformer", "type": "program" }]
-  }
+  },
+  "include": ["src/**/*"]
 }
 ```
 

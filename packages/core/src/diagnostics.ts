@@ -22,6 +22,7 @@
 
 import type * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { diagnosticDataFromRich, type DiagnosticFix } from "./diagnostic-data.js";
 
 // ============================================================================
 // Diagnostic Categories
@@ -135,6 +136,9 @@ export interface RichDiagnostic {
   /** Machine-applicable code suggestions */
   suggestions: CodeSuggestion[];
 
+  /** Fixes as text edits (diagnostic-data.ts), set by {@link DiagnosticBuilder.fix} */
+  fixes?: DiagnosticFix[];
+
   /** Long-form explanation from the catalog */
   explanation?: string;
 
@@ -246,14 +250,26 @@ export class DiagnosticBuilder {
     return this;
   }
 
+  /** Add a fix as text edits; `undefined` (nothing to offer here) is ignored. */
+  fix(fix: DiagnosticFix | undefined): this {
+    if (fix) (this.diagnostic.fixes ??= []).push(fix);
+    return this;
+  }
+
+  /** Override the descriptor's severity for this diagnostic. */
+  severity(severity: RichDiagnostic["severity"]): this {
+    this.diagnostic.severity = severity;
+    return this;
+  }
+
   /**
-   * Interpolate message template with provided arguments.
+   * Interpolate a catalog template with provided arguments.
    */
-  private interpolateMessage(): string {
+  private interpolate(template: string): string {
     // Single pass with a replacer FUNCTION: values are inserted literally (no
     // `$&`/`$$` replacement patterns) and never re-scanned for placeholders
     // (deep review core #46). Unknown placeholders are left as written.
-    return this.descriptor.messageTemplate.replace(/\{(\w+)\}/g, (m, key: string) =>
+    return template.replace(/\{(\w+)\}/g, (m, key: string) =>
       Object.prototype.hasOwnProperty.call(this.args, key) ? this.args[key] : m
     );
   }
@@ -262,7 +278,11 @@ export class DiagnosticBuilder {
    * Emit the diagnostic via the registered emitter.
    */
   emit(): void {
-    this.diagnostic.message = this.interpolateMessage();
+    this.diagnostic.message = this.interpolate(this.descriptor.messageTemplate);
+    // A package's own descriptor may have no explanation.
+    if (this.diagnostic.explanation !== undefined) {
+      this.diagnostic.explanation = this.interpolate(this.diagnostic.explanation);
+    }
     this.emitter(this.diagnostic);
   }
 }
@@ -549,7 +569,7 @@ To fix:
 
 export const TS9060: DiagnosticDescriptor = {
   code: 9060,
-  severity: "error",
+  severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "Typeclass `{name}` is not in scope",
   explanation: `The typeclass \`{name}\` is used but not imported.
@@ -1780,6 +1800,7 @@ export function richToLegacyDiagnostic(rich: RichDiagnostic): MacroDiagnostic {
     node: rich.primarySpan?.node,
     code: rich.code,
     suggestion: rich.suggestions.length > 0 ? rich.suggestions[0].replacement : undefined,
+    data: diagnosticDataFromRich(rich),
   };
 }
 
