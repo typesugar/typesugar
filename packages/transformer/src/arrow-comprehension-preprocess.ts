@@ -450,7 +450,14 @@ class BlockFinder {
    * is (an object key, a parameter, a statement's own label), until none is.
    */
   private guessBlocks(source: string): { blocks: LabeledBlock[]; sf: ts.SourceFile } {
-    const starts = [...source.matchAll(this.label)].map((match) => match.index);
+    // Not in a comment, as far as its line shows: `// see sum: { …` would be a
+    // block up to the end of the file. If that is wrong, `completed` finds it.
+    const starts = [...source.matchAll(this.label)]
+      .map((match) => match.index)
+      .filter((start) => {
+        const line = source.slice(source.lastIndexOf("\n", start) + 1, start);
+        return !/\/\/|^\s*\*/.test(line);
+      });
     const parsed = new Map<number, LabeledBlock | undefined>();
     for (let round = 0; round < 8; round++) {
       const blocks: LabeledBlock[] = [];
@@ -593,6 +600,10 @@ class BlockFinder {
     let size = FIRST_WINDOW;
     let sf = this.parse(rest.slice(0, size));
     const inner: LabeledBlock[] = [];
+    const enlarge = () => {
+      sf = this.parse(sf.text + rest.slice(size, 2 * size));
+      size *= 2;
+    };
     while (true) {
       const [main, next] = sf.statements;
       if (
@@ -605,14 +616,18 @@ class BlockFinder {
       }
       const continuations = this.syntax.get(main.label.text);
       if (!continuations) return undefined;
+      // Directly after it: the parser skips a stray `,` or `)`, and what comes
+      // after that isn't the block's (`{ k: sum: { … }, scaled: { … } }`).
       const continuation =
-        next && ts.isLabeledStatement(next) && continuations.has(next.label.text)
+        next &&
+        ts.isLabeledStatement(next) &&
+        continuations.has(next.label.text) &&
+        tokenAt(sf.text, main.end).start === next.getStart(sf)
           ? next
           : undefined;
       const last = continuation ?? main;
       if (!fitsWindow(rest, size, last.end)) {
-        sf = this.parse(sf.text + rest.slice(size, 2 * size));
-        size *= 2;
+        enlarge();
         continue;
       }
       let end = last.end;
@@ -633,6 +648,12 @@ class BlockFinder {
       // masked so far are all before the one looked for.
       const found = this.firstBlock(sf.text + rest.slice(size), sf, inner.at(-1)?.start ?? 0, end);
       if (found) {
+        // The recovered parse can close this block too early, with an inner one
+        // that goes on past the window.
+        if (found.end > sf.text.length) {
+          enlarge();
+          continue;
+        }
         inner.push(found);
         sf = this.masked(sf, found);
         continue;
@@ -676,7 +697,9 @@ function shifted<T extends LabeledBlock>(block: T, by: number): T {
   return moved;
 }
 
+/** `block` and the blocks in it, which stay as they are when it does. */
 function withInner(block: PlacedBlock): PlacedBlock[] {
+  if (block.placement.kind === "unsupported") return [block];
   return [block, ...block.inner.flatMap(withInner)];
 }
 
@@ -831,11 +854,17 @@ function maskBlock(text: string, block: LabeledBlock): string {
 function isValue(mask: ts.Identifier, sf: ts.SourceFile): boolean {
   if (ts.isExpressionStatement(mask.parent)) return !!bareReturnBefore(mask.parent, sf);
   if (valuePositionOf(mask, sf) !== mask) return false;
+  let conditional = false;
   for (let n: ts.Node = mask; n.parent; n = n.parent) {
     const { parent } = n;
-    if (ts.isConditionalExpression(parent) && isMissing(parent.colonToken)) return false;
+    if (ts.isConditionalExpression(parent)) {
+      if (isMissing(parent.colonToken)) return false;
+      conditional = true;
+    }
     if (ts.isCaseClause(parent) && parent.expression === n) {
-      return tokenAt(sf.text, n.end).kind === ts.SyntaxKind.ColonToken;
+      // With a conditional in it, a later label's colon can stand in for the
+      // one masked: left to the search one block at a time.
+      return !conditional && tokenAt(sf.text, n.end).kind === ts.SyntaxKind.ColonToken;
     }
   }
   return true;
