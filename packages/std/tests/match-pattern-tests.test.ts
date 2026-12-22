@@ -451,6 +451,88 @@ export const f = (c: Cfg | null) => match(c).case({ version: 1, name }).then(nam
 `);
     expect(lone.errors.join("\n")).toContain("TS9226");
   });
+
+  const RULE = `import { match } from "@typesugar/std";
+import "@typesugar/std/syntax/match";
+type Rule = { kind: "above" | "below"; limit: number } | { kind: "rise" | "fall"; by: number };
+`;
+  const missingOf = (errors: string[]) =>
+    errors.map((e) => /missing (?:variants|a fallback): ([^\n]*)/.exec(e)?.[1] ?? e);
+
+  it("accepts one arm per tag when a variant has several, in all three forms", () => {
+    const code = `${RULE}
+export const fluent = (r: Rule) => match(r)
+  .case({ kind: "above" }).then("a").case({ kind: "below", limit }).then("b" + limit)
+  .case({ kind: "rise" }).then("r").case({ kind: "fall" }).then("f");
+export const handlers = (r: Rule) => match(r, {
+  above: () => "a", below: (x) => "b" + x.limit, rise: () => "r", fall: () => "f",
+});
+export const labelled = (r: Rule): string => {
+  match: switch (r) {
+    case { kind: "above" }: return "a";
+    case { kind: "below", limit }: return "b" + limit;
+    case { kind: "rise" }: return "r";
+    case { kind: "fall" }: return "f";
+  }
+};
+export const narrowed = (r: Rule) => "by" in r ? ""
+  : match(r).case({ kind: "above" }).then("a").case({ kind: "below" }).then("b");
+const assigned: Rule = { kind: "below", limit: 1 };
+export const constant = () => match(assigned)
+  .case({ kind: "above" }).then("a").case({ kind: "below" }).then("b")
+  .case({ kind: "rise" }).then("r").case({ kind: "fall" }).then("f");
+`;
+    for (const strict of [true, false]) {
+      const r = transformAndRun(code, { strict });
+      expect(r.errors).toEqual([]);
+      const m = r.exports as Record<string, Fn>;
+      const rules = [
+        { kind: "above", limit: 1 },
+        { kind: "below", limit: 1 },
+        { kind: "rise", by: 2 },
+        { kind: "fall", by: 2 },
+      ];
+      for (const form of ["fluent", "handlers", "labelled"]) {
+        expect(rules.map((rule) => m[form](rule))).toEqual(["a", "b1", "r", "f"]);
+      }
+      expect(rules.map((rule) => m.narrowed(rule))).toEqual(["a", "b", "", ""]);
+      expect(m.constant()).toBe("b");
+    }
+  });
+
+  it("names the tag with no arm, in all three forms", () => {
+    const r = transformAndRun(`${RULE}
+export const fluent = (r: Rule | null) => match(r)
+  .case({ kind: "above" }).or({ kind: "below" }).then("a").case({ kind: "rise" }).then("r");
+export const handlers = (r: Rule) => match(r, { above: () => "a", below: () => "b", rise: () => "r" });
+export const guarded = (r: Rule) => match(r)
+  .case({ kind: "above" }).then("a").case({ kind: "below", limit }).if(limit > 1).then("b")
+  .case({ kind: "rise" }).then("r").case({ kind: "fall", by: 1 }).then("f");
+type Opt = { kind: "a" | "b"; note?: string } | { kind: "c"; note: string };
+export const optional = (o: Opt) => match(o)
+  .case({ kind: "a" }).then("a").case({ kind: "b", note }).then(note).case({ kind: "c", note }).then(note);
+type Same = { type: "key"; up: number } | { type: "key"; down: number } | { type: "click" };
+export const sharedTag = (e: Same) =>
+  match(e).case({ type: "key", up }).then(up).case({ type: "click" }).then(0);
+`);
+    expect(missingOf(r.errors)).toEqual([
+      `"fall", null (discriminant: "kind")`,
+      `"fall" (discriminant: "kind")`,
+      `"below", "fall" (discriminant: "kind")`,
+      `"b" (discriminant: "kind"); the "b" arm matches only when optional field "note" is present`,
+      expect.stringContaining(`"key" (discriminant: "type")`),
+    ]);
+    const labelled = transformAndRun(`${RULE}
+export const f = (r: Rule): string => {
+  match: switch (r) {
+    case { kind: "above" }: return "a";
+    case { kind: "below" }: return "b";
+    case { kind: "rise" }: return "r";
+  }
+};
+`);
+    expect(missingOf(labelled.errors)).toEqual([`"fall" (discriminant: "kind")`]);
+  });
 });
 
 // `make(...)` handlers leave a `match(x, handlers)` call to the runtime, which

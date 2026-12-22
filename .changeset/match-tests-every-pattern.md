@@ -22,4 +22,5 @@ Four other fixes:
   still gives `last` the type of any element.
 - In watch mode, `match` reports a variant added in another file. It kept using the types of the first build.
 - A union with no property that names each variant (`{ type: "down" | "up" } | { type: "click" }`, or two variants with the
-  same tag) needs no `.else()` when the arms cover every member. This holds for `match: switch` too.
+  same tag) needs no `.else()` when the arms cover every member, and TS9226 names the tags that no arm covers. This holds
+  for `match: switch` too.

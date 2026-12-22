@@ -176,7 +176,7 @@ declared as a discriminated union and narrowed by TypeScript to one variant: a s
 
 A union of object types needs no fallback when object patterns cover each member, even if no single
 property has a different literal in each: with `type Input = { type: "down" | "up"; key: string } | { type: "click"; x: number }`,
-arms for `"down"`, `"up"` and `"click"` cover it.
+arms for `"down"`, `"up"` and `"click"` cover it. TS9226 names the tags with no arm.
 
 **Pattern semantics:**
 

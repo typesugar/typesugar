@@ -918,9 +918,14 @@ export function getScrutineeType(ctx: MacroContext, scrutinee: ts.Expression): t
  * type (read from its symbol, so narrowing doesn't apply) is a discriminated
  * union of two or more object types, and its type here is narrower. Decided
  * through the checker (the declared type's members and their literal-typed
- * fields), not by names.
+ * fields), not by names. `isTagged` says which unions count as discriminated.
  */
-function isNarrowedFromUnion(ctx: MacroContext, scrutinee: ts.Expression, type: ts.Type): boolean {
+function isNarrowedFromUnion(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  type: ts.Type,
+  isTagged = (objects: ts.Type[]) => findDiscriminant(ctx.typeChecker, objects) !== undefined
+): boolean {
   const checker = ctx.typeChecker;
   try {
     const declaredType = declaredTypeOfScrutinee(ctx, scrutinee);
@@ -928,7 +933,7 @@ function isNarrowedFromUnion(ctx: MacroContext, scrutinee: ts.Expression, type: 
     const declared = checker.getNonNullableType(declaredType);
     if (declared === checker.getNonNullableType(type) || !declared.isUnion()) return false;
     const objects = declared.types.filter((t) => (t.flags & ts.TypeFlags.Object) !== 0);
-    return objects.length >= 2 && findDiscriminant(checker, objects) !== undefined;
+    return objects.length >= 2 && isTagged(objects);
   } catch (e) {
     ctx.reportWarning(
       scrutinee,
@@ -1089,10 +1094,9 @@ function readScrutinee(ctx: MacroContext, scrutinee: ts.Expression): ts.Expressi
 
 /**
  * The fields a value is sure to have when its discriminant `field` is the
- * literal `key`: the required fields of the one member of `members` whose
- * `field` can be `key`. Undefined when the tag doesn't pick out one member
- * (two carry it, a member's `field` isn't a literal, or a member has no such
- * field and so could carry anything there).
+ * literal `key`: those that every member of `members` whose `field` can be
+ * `key` requires. Undefined when no member has the tag, or one could have it
+ * without its type saying so (its `field` isn't a literal, or it has none).
  */
 function fieldsTheTagGuarantees(
   checker: ts.TypeChecker,
@@ -1100,7 +1104,7 @@ function fieldsTheTagGuarantees(
   field: string,
   key: string
 ): Set<string> | undefined {
-  let variant: ts.Type | undefined;
+  let present: Set<string> | undefined;
   for (const member of members) {
     if (!isObjectLike(member)) return undefined;
     const prop = checker.getPropertyOfType(member, field);
@@ -1109,13 +1113,12 @@ function fieldsTheTagGuarantees(
     const values = (t.isUnion() ? t.types : [t]).map(getLiteralValueFromType);
     if (values.some((v) => v === undefined)) return undefined;
     if (!values.includes(key)) continue;
-    if (variant) return undefined;
-    variant = member;
-  }
-  if (!variant) return undefined;
-  const present = new Set<string>();
-  for (const prop of checker.getPropertiesOfType(variant)) {
-    if (!(prop.flags & ts.SymbolFlags.Optional)) present.add(prop.getName());
+    const required = checker
+      .getPropertiesOfType(member)
+      .filter((p) => !(p.flags & ts.SymbolFlags.Optional))
+      .map((p) => p.getName());
+    const others = present;
+    present = new Set(others ? required.filter((name) => others.has(name)) : required);
   }
   return present;
 }
@@ -1344,74 +1347,139 @@ export function findMissingCases(
         : { kind: "complete" };
     }
 
-    case "discriminated-union": {
+    case "discriminated-union":
       if (!analysis.variantValues || !analysis.discriminantField) {
         return { kind: "complete", unanalysed: true };
       }
-      const field = analysis.discriminantField;
-      const members = variantMembers(ctx, scrutinee);
-      const required = (key: string): ReadonlySet<string> | undefined => {
-        if (!members) return undefined;
-        try {
-          return fieldsTheTagGuarantees(ctx.typeChecker, members, field, key);
-        } catch (e) {
-          ctx.reportWarning(
-            scrutinee,
-            `match: could not read which fields the ${key} variant requires ` +
-              `(${e instanceof Error ? e.message : String(e)}); its arms are checked by their patterns alone.`
-          );
-          return undefined;
-        }
-      };
-      const optionalBound = new Map<string, Set<string>>();
-      const covered = new Set<string>();
-      for (const p of patterns) {
-        const key = coveredVariantKey(p, field, required, optionalBound);
-        if (key !== undefined) covered.add(key);
-      }
-      const expected = [...analysis.variantValues, ...(analysis.nullishMembers ?? [])];
-      const missing = expected.filter((m) => !covered.has(m));
-      if (missing.length === 0) return { kind: "complete" };
-      // Patterns that test below the discriminant (`{ kind: "slot", value:
-      // Some(v) }` + `{ kind: "slot", value: None }`) cover a variant
-      // together; judge them member by member, recursively (F19).
-      if (nestedObjects && coveredByExtractorTests(ctx, scrutinee, patterns, true)) {
-        return { kind: "complete" };
-      }
-      const notes = missing
-        .filter((m) => optionalBound.has(m))
-        .map((m) => {
-          const names = [...optionalBound.get(m)!].map((n) => `"${n}"`).join(", ");
-          return (
-            `the ${m} arm matches only when optional field${optionalBound.get(m)!.size > 1 ? "s" : ""} ` +
-            `${names} ${optionalBound.get(m)!.size > 1 ? "are" : "is"} present`
-          );
-        });
-      return {
-        kind: "missing",
-        what: "variants",
-        missing:
-          `${missing.join(", ")} (discriminant: "${field}")` +
-          (notes.length > 0 ? `; ${notes.join("; ")}` : ""),
-      };
-    }
+      return variantCoverage(
+        ctx,
+        scrutinee,
+        patterns,
+        analysis.discriminantField,
+        [...analysis.variantValues, ...(analysis.nullishMembers ?? [])],
+        nestedObjects
+      );
 
-    case "non-enumerable":
-      // Several object types that no one field tells apart (a variant's tag is
-      // itself a union, two variants share a tag) have no list of variants,
-      // but the patterns can still cover them member by member.
+    case "non-enumerable": {
+      // Several object types that no one field tells apart: a variant's tag is
+      // itself a union, or two variants share a tag. The patterns can cover
+      // them member by member, or tag by tag.
+      const type = getScrutineeType(ctx, scrutinee);
+      const members = variantMembers(ctx, scrutinee);
+      if (!nestedObjects || !type || !members) return { kind: "not-enumerable" };
+      const tagOf = (objects: ts.Type[]) => testedTag(ctx.typeChecker, objects, patterns);
       if (
-        nestedObjects &&
-        (variantMembers(ctx, scrutinee)?.length ?? 0) >= 2 &&
-        coveredByExtractorTests(ctx, scrutinee, patterns, true)
+        members.length < 2 &&
+        !isNarrowedFromUnion(ctx, scrutinee, type, (objects) => tagOf(objects) !== undefined)
       ) {
-        return { kind: "complete" };
+        return { kind: "not-enumerable" };
       }
-      return { kind: "not-enumerable" };
+      const tag = tagOf(members);
+      if (tag) {
+        const nullish = (type.isUnion() ? type.types : [type]).flatMap(
+          (t) => nullishKeyOfType(t) ?? []
+        );
+        const tags = [...tag.values, ...nullish];
+        return variantCoverage(ctx, scrutinee, patterns, tag.field, tags, true);
+      }
+      return coveredByExtractorTests(ctx, scrutinee, patterns, true)
+        ? { kind: "complete" }
+        : { kind: "not-enumerable" };
+    }
 
     case "unknown":
       return { kind: "complete", unanalysed: true };
   }
+}
+
+/**
+ * The field the patterns test for a literal, when every value of `members` has
+ * one of a known list of literals there: `kind`, for a variant with the tag
+ * `"above" | "below"` and one with `"rise" | "fall"`. The field most patterns
+ * test, if there are several. The members' types decide, read through the checker.
+ */
+function testedTag(
+  checker: ts.TypeChecker,
+  members: readonly ts.Type[],
+  patterns: readonly PatternInfo[]
+): { field: string; values: Set<string> } | undefined {
+  if (members.length === 0 || !members.every(isObjectLike)) return undefined;
+  const uses = new Map<string, number>();
+  for (const p of patterns) {
+    if (p.kind !== "object") continue;
+    for (const prop of p.properties) {
+      if (prop.isRest || prop.pattern.kind !== "literal") continue;
+      uses.set(prop.key, (uses.get(prop.key) ?? 0) + 1);
+    }
+  }
+  const byUse = [...uses.keys()].sort((a, b) => uses.get(b)! - uses.get(a)!);
+  for (const field of byUse) {
+    const values = members.flatMap((member): (string | undefined)[] => {
+      const prop = checker.getPropertyOfType(member, field);
+      if (!prop || prop.flags & ts.SymbolFlags.Optional) return [undefined];
+      const t = checker.getTypeOfSymbol(prop);
+      return (t.isUnion() ? t.types : [t]).map(getLiteralValueFromType);
+    });
+    const known = values.filter((v) => v !== undefined);
+    if (known.length === values.length) return { field, values: new Set(known) };
+  }
+  return undefined;
+}
+
+/** Which of `tags`, the values of the discriminant `field` and the nullish members, no pattern covers. */
+function variantCoverage(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  patterns: readonly PatternInfo[],
+  field: string,
+  tags: readonly string[],
+  /** See {@link findMissingCases}. */
+  nestedObjects: boolean
+): MatchCoverage {
+  const members = variantMembers(ctx, scrutinee);
+  const required = (key: string): ReadonlySet<string> | undefined => {
+    if (!members) return undefined;
+    try {
+      return fieldsTheTagGuarantees(ctx.typeChecker, members, field, key);
+    } catch (e) {
+      ctx.reportWarning(
+        scrutinee,
+        `match: could not read which fields the ${key} variant requires ` +
+          `(${e instanceof Error ? e.message : String(e)}); its arms are checked by their patterns alone.`
+      );
+      return undefined;
+    }
+  };
+  const optionalBound = new Map<string, Set<string>>();
+  const covered = new Set<string>();
+  for (const p of patterns) {
+    const key = coveredVariantKey(p, field, required, optionalBound);
+    if (key !== undefined) covered.add(key);
+  }
+  const missing = tags.filter((m) => !covered.has(m));
+  if (missing.length === 0) return { kind: "complete" };
+  // Patterns that test below the discriminant (`{ kind: "slot", value:
+  // Some(v) }` + `{ kind: "slot", value: None }`) cover a variant
+  // together; judge them member by member, recursively (F19).
+  if (nestedObjects && coveredByExtractorTests(ctx, scrutinee, patterns, true)) {
+    return { kind: "complete" };
+  }
+  const notes = missing
+    .filter((m) => optionalBound.has(m))
+    .map((m) => {
+      const names = [...optionalBound.get(m)!].map((n) => `"${n}"`).join(", ");
+      return (
+        `the ${m} arm matches only when optional field${optionalBound.get(m)!.size > 1 ? "s" : ""} ` +
+        `${names} ${optionalBound.get(m)!.size > 1 ? "are" : "is"} present`
+      );
+    });
+  return {
+    kind: "missing",
+    what: "variants",
+    missing:
+      `${missing.join(", ")} (discriminant: "${field}")` +
+      (notes.length > 0 ? `; ${notes.join("; ")}` : ""),
+  };
 }
 
 /**
