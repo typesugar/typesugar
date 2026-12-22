@@ -2,7 +2,7 @@
 "@typesugar/fusion": patch
 ---
 
-`fused(chain)` behaves as the chain in more cases, warns when it can't build a loop, and runs faster:
+`fused(chain)` behaves as the chain in more cases, and warns when it can't build a loop:
 
 - A chain with `?.` is left as written. `fused(groups[key]?.map(f).reduce(g, 0))` threw where the chain gives `undefined`.
 - The source is evaluated before the arguments of the steps, as in the chain: `lazy(q.splice(0, 2)).take(q.length)` took too many items.

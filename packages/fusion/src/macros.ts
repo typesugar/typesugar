@@ -321,8 +321,8 @@ interface Plan {
  *     })()
  *
  * The callbacks are consts so that each is created once, as the chain creates
- * it: creating them in the loop costs several times the loop itself, and
- * gives a function that keeps state on itself a new self per element.
+ * it: one created in the loop is a new function per element, so a function
+ * that keeps state on itself would lose it.
  */
 function emitFusedLoop(ctx: MacroContext, plan: Plan): ts.Expression | Unfusable {
   const f = ts.factory;
