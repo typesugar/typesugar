@@ -33,6 +33,8 @@ function inferDiscriminant(
   handlers: Record<string, any>
 ): string | undefined {
   for (const name of DISCRIMINANT_NAMES) {
+    // Every function has a `name`, which is not a tag.
+    if (name === "name" && typeof value === "function") continue;
     if (name in value) {
       const tag = value[name];
       if (["string", "number", "boolean", "bigint"].includes(typeof tag)) {
@@ -259,8 +261,8 @@ export function match(value: any, handlers?: Record<string, any>, discriminant?:
     );
   }
 
-  // Object value: discriminated union matching
-  if (typeof value === "object" && value !== null) {
+  // Object value, or a function that carries a tag: discriminated union matching
+  if ((typeof value === "object" && value !== null) || typeof value === "function") {
     const key = discriminant ?? inferDiscriminant(value, handlers);
     if (key === undefined) {
       if (hasOwn(handlers, "_")) return handlers._(value);
