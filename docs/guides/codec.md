@@ -16,7 +16,7 @@ Serialization formats evolve. Fields get added, removed, renamed. Old data store
 npm install @typesugar/codec
 ```
 
-Requires `@typesugar/core` as a peer dependency and the TypeSugar transformer for compile-time macro expansion.
+The schema builder and codecs are plain runtime code. Only the `@codec` macro needs the typesugar transformer.
 
 ```typescript
 import { schema } from "@typesugar/codec";
@@ -57,18 +57,18 @@ Validation runs when the schema is built, at runtime: break a rule and `buildCod
 
 ```typescript
 const codec = schema("Config", 3)
-  .field("host", "string") // v1
+  .field("endpoint", "string", { renamed: { version: 3, oldName: "host" } }) // v1, renamed in v3
   .field("port", "number", { since: 1, defaultValue: 8080 }) // v1
   .field("tls", "boolean", { since: 2, defaultValue: false }) // added in v2
   .field("timeout", "number", { since: 3, defaultValue: 30 }) // added in v3
   .field("debug", "boolean", { removed: 2, optional: true }) // removed in v2
-  .field("endpoint", "string", {
-    since: 3,
-    renamed: { version: 3, oldName: "host" }, // renamed in v3
-    defaultValue: "localhost",
-  })
   .buildCodec();
+
+codec.decodeAny('{"__v": 1, "host": "db.local", "port": 5432, "debug": true}');
+// { endpoint: "db.local", port: 5432, tls: false, timeout: 30 }
 ```
+
+List a renamed field once, under its new name. A version can reuse a name the version before it had: two fields can swap names, and a removed field can be replaced by a new one of the same name (one entry with `removed: 3`, one with `since: 3`).
 
 ## JSON Codec
 
@@ -101,6 +101,18 @@ so a mutable default like `[]` is never shared between decoded records.
 `__v` is reserved for the version tag; a schema with a field of that name is
 rejected.
 
+Only a field's own `Date` or `bigint` is converted. Everything else is written as `JSON.stringify` writes it, so these don't come back as they went in:
+
+| Field value                        | After decoding           |
+| ---------------------------------- | ------------------------ |
+| `Set`, `Map`                       | `{}`                     |
+| `Uint8Array`                       | an object of byte values |
+| `Date` inside an array or object   | an ISO string            |
+| `bigint` inside an array or object | encoding throws          |
+| `NaN`, `Infinity`                  | `null`                   |
+
+Decoding doesn't check that the other fields are present or have the declared type. Use [`@typesugar/validate`](/guides/validate) on the result for that.
+
 ## Binary Codec
 
 For performance-critical paths. Fixed-layout encoding with explicit field offsets:
@@ -128,6 +140,8 @@ Supported field types: `uint8`, `uint16`, `uint32`, `int8`, `int16`, `int32`, `f
 - A `string` field holds a 2-byte length plus `size - 2` bytes of UTF-8; a
   longer string is truncated on a character boundary (never mid-character).
 - `decode` / `decodeAny` reject buffers shorter than the layout.
+- The layout itself is not checked. Overlapping fields, or a `size` that doesn't match its `type`, corrupt the data.
+- There is no checksum: damaged bytes decode as wrong values.
 
 ### Old versions need their own layout
 
@@ -147,9 +161,9 @@ const codec = createBinaryCodec<PointV2>(pointSchemaV2, v2Layout, {
 
 Migrations are generated automatically from field annotations. Each version step:
 
-1. Renames fields whose `renamed.version` matches the target
-2. Adds new fields (from `since`) with their default values
-3. Removes fields whose `removed` version matches
+1. Drops fields whose `removed` version matches, and the old names of renamed fields
+2. Sets each field whose `renamed.version` matches to the value its old name had
+3. Adds new fields (from `since`) with their default values
 
 For v1-to-v3 data, the chain runs v1->v2 then v2->v3. No manual migration functions needed.
 
@@ -158,12 +172,12 @@ import { defineSchema, generateMigrations, fieldsAtVersion } from "@typesugar/co
 
 const s = defineSchema("Foo", { version: 3, fields: [...] });
 const history = generateMigrations(s);  // full migration chain
-const v1Fields = fieldsAtVersion(s, 1); // which fields existed at v1
+const v1Fields = fieldsAtVersion(s, 1); // the fields at v1, under their v1 names
 ```
 
 ## Validation
 
-The schema validator catches mistakes before they reach production:
+`validateSchema` returns the rules a schema breaks:
 
 ```typescript
 import { defineSchema, validateSchema } from "@typesugar/codec";
@@ -174,11 +188,12 @@ const errors = validateSchema(mySchema);
 
 It checks for:
 
-- Fields with `since` greater than the current version
-- `removed` before `since` (can't remove a field before it was added)
+- `since`, `removed` or a rename's `version` greater than the current version
+- `since` less than 1
+- `removed` not after `since`
 - Non-optional fields added after v1 without a `defaultValue`
-- Duplicate field names
-- Invalid type strings
+
+It doesn't check for duplicate field names or unknown `type` strings.
 
 ## Schema Builder vs. Raw API
 
@@ -193,7 +208,7 @@ const history = generateMigrations(s); // VersionHistory with migration chain
 const v1Fields = fieldsAtVersion(s, 1); // fields active at v1
 ```
 
-## Macro Support (Phase 2)
+## The `@codec` Macro
 
 The `@codec` decorator supports field-level decorators (`@since`, `@removed`,
 `@renamed`, `@defaultValue`) for schema evolution. Use a class: TypeScript
