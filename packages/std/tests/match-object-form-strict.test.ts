@@ -77,6 +77,21 @@ export const label = match(ev, { click: () => "click", key: () => "key" }, "type
     });
   });
 
+  it("handlers given by name: none, some and possibly undefined", () => {
+    const { strict, out } = strictRun(`
+import { match } from "@typesugar/std";
+type Ev = { type: "click"; x: number } | { type: "key"; key: string };
+const ev = { type: "click", x: 3 } as Ev;
+const zero = () => "zero";
+const x = (e: { x: number }) => e.x;
+const maybe = (Math.random() < 2 ? () => "maybe" : undefined) as (() => string) | undefined;
+export const byName = match(ev, { click: x, key: zero });
+export const optional = match(ev, { click: maybe, key: zero });
+`);
+    expect(strict).toEqual([]);
+    expect(out).toEqual({ byName: 3, optional: "maybe" });
+  });
+
   it("legacy { Ok, Err } handlers over a tag-discriminated union (start #8)", () => {
     const { strict, out } = strictRun(`
 import { match } from "@typesugar/std";

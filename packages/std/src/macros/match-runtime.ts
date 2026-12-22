@@ -23,7 +23,8 @@ const DISCRIMINANT_NAMES = [
   "state",
   "name",
   "nodeType",
-];
+] as const;
+type DiscriminantName = (typeof DISCRIMINANT_NAMES)[number];
 
 const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -34,7 +35,7 @@ function inferDiscriminant(
   for (const name of DISCRIMINANT_NAMES) {
     if (name in value) {
       const tag = value[name];
-      if (typeof tag === "string" || typeof tag === "number" || typeof tag === "boolean") {
+      if (["string", "number", "boolean", "bigint"].includes(typeof tag)) {
         if (findHandler(handlers, String(tag))) return name;
       }
     }
@@ -121,6 +122,87 @@ export type FluentMatchArms<T, R> = [R] extends [never]
   ? FluentMatch<T, never>
   : (NonNullable<R> & FluentMatch<T, R>) | Extract<R, null | undefined>;
 
+// ============================================================================
+// Types of the handler form
+// ============================================================================
+
+type Primitive = string | number | boolean | bigint | null | undefined;
+type KeyOfUnion<T> = T extends unknown ? keyof T : never;
+type OrKey = `${string}|${string}`;
+
+/** `String(value)`. `${number}` leaves out the three that aren't numerals. */
+type KeyOfValue<V extends Primitive> =
+  | `${V}`
+  | (number extends V ? "NaN" | "Infinity" | "-Infinity" : never);
+
+/** The keys of a tag's literal values. `string` when it has others, so that any key is accepted. */
+type KeyOfTag<Tag> = unknown extends Tag
+  ? string
+  : Tag extends string | number | boolean | bigint
+    ? KeyOfValue<Tag>
+    : never;
+type LiteralKeyOfTag<Tag> = string extends KeyOfTag<Tag> ? never : KeyOfTag<Tag>;
+
+type ListedIn<V> = DiscriminantName & keyof V;
+type ListedLiteralKey<V> = { [N in ListedIn<V>]-?: LiteralKeyOfTag<V[N]> }[ListedIn<V>];
+type ListedKey<V> = { [N in ListedIn<V>]-?: KeyOfTag<V[N]> }[ListedIn<V>];
+type BooleanKey<V> = { [N in keyof V]-?: V[N] extends boolean ? `${V[N]}` : never }[keyof V];
+
+/**
+ * The handler keys for the object type `V` in a call that names no property:
+ * the literal values of the ones `match` looks for. Any key when those are
+ * plain strings. `true` and `false` for a value it matches on a boolean
+ * property of another name.
+ */
+type InferredKey<V> = [ListedLiteralKey<V>] extends [never]
+  ? ListedKey<V> | BooleanKey<V>
+  : ListedLiteralKey<V> | BooleanKey<V>;
+
+/**
+ * The handler key for a value of type `V` tagged by `D`, spelled as
+ * `String(tag)`. `D` is every listed name when the call names no property.
+ */
+type HandlerKey<V, D> = V extends Primitive
+  ? KeyOfValue<V>
+  : [DiscriminantName] extends [D]
+    ? InferredKey<V>
+    : D extends keyof V
+      ? V[D] extends infer Tag
+        ? Tag extends Primitive
+          ? KeyOfValue<Tag>
+          : never
+        : never
+      : "undefined";
+
+/** The members of `V` that the handler `K` gets. */
+type HandledBy<V, D, K> = V extends unknown
+  ? [HandlerKey<V, D>] extends [never]
+    ? never
+    : K extends HandlerKey<V, D>
+      ? V
+      : HandlerKey<V, D> extends K
+        ? V
+        : never
+  : never;
+
+/** Method syntax: a tag that itself contains `|` has a narrower handler than `T`. */
+type OrHandler<T, R> = { handler(value: T): R }["handler"];
+
+type Handlers<T, D, K extends PropertyKey, R> = {
+  [P in K]?: (value: HandledBy<T, D, P>) => R;
+} & { [P in OrKey]?: OrHandler<T, R> } & { _?: (value: T) => R };
+
+/** `Handlers`, with a result type per handler. */
+type HandlersWithResults<T, D, Results> = {
+  [P in keyof Results]: P extends "_"
+    ? (value: T) => Results[P]
+    : P extends HandlerKey<T, D>
+      ? (value: HandledBy<T, D, P>) => Results[P]
+      : P extends OrKey
+        ? OrHandler<T, Results[P]>
+        : never;
+};
+
 /**
  * Pattern matching.
  *
@@ -137,21 +219,25 @@ export type FluentMatchArms<T, R> = [R] extends [never]
  *
  * @see https://typesugar.org/guides/pattern-matching
  */
-// Overload: discriminated union with `kind` property
-export function match<T extends { kind: string }, R>(
+// Overload: handlers by variant or literal. `K` is there to infer `R` from every handler.
+// `string &` is what lets TypeScript type the handlers' parameters while `D` is still open.
+export function match<
+  T,
+  R,
+  D extends PropertyKey = DiscriminantName,
+  K extends string & HandlerKey<T, D> = string & HandlerKey<T, D>,
+>(value: T, handlers: Handlers<T, D, K, R>, discriminant?: D & KeyOfUnion<T>): R;
+// Overload: the same, with handlers that return different types: the result is their union
+export function match<T, Results, D extends PropertyKey = DiscriminantName>(
   value: T,
-  handlers: { [K in T["kind"]]?: (value: Extract<T, { kind: K }>) => R } & { _?: (value: T) => R }
-): R;
-// Overload: discriminated union with explicit discriminant
+  handlers: HandlersWithResults<T, D, Results>,
+  discriminant?: D & KeyOfUnion<T>
+): Results[keyof Results];
+// Overload: explicit discriminant, handlers of the whole union (any keys)
 export function match<T extends object, K extends keyof T & string, R>(
   value: T,
   handlers: Record<string, (value: T) => R>,
   discriminant: K
-): R;
-// Overload: literal dispatch
-export function match<T extends string | number, R>(
-  value: T,
-  handlers: Partial<Record<string & T, (value: T) => R>> & { _?: (value: T) => R }
 ): R;
 // Overload: fluent chain (macro-only; typed for tools that read unexpanded source)
 export function match<T>(value: T): FluentMatch<T>;
@@ -169,7 +255,10 @@ export function match(value: any, handlers?: Record<string, any>, discriminant?:
   // Object value: discriminated union matching
   if (typeof value === "object" && value !== null) {
     const key = discriminant ?? inferDiscriminant(value, handlers);
-    if (!key) throw new Error("Non-exhaustive match: cannot infer discriminant property");
+    if (!key) {
+      if (hasOwn(handlers, "_")) return handlers._(value);
+      throw new Error("Non-exhaustive match: cannot infer discriminant property");
+    }
     const tag = String(value[key]);
     const handler = findHandler(handlers, tag);
     if (handler) return handler(value);

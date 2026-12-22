@@ -25,8 +25,8 @@ const message = match(result, {
 
 - **Type narrowing** — each handler receives the exact variant
 - **Default case** — `_` catches every variant without its own handler
-- **Compiles to a conditional chain** — the transformer inlines the dispatch; without it,
-  `match` runs as an ordinary function with the same behaviour
+- **Compiles to a conditional chain** — where the types show that every value is matched on the same
+  property. Otherwise the call stays as written, and `match` runs as an ordinary function
 
 A variant with no handler is a compile error, unless there is a `_` handler
 ([TS9226](../errors/TS9226.md)):
@@ -36,20 +36,27 @@ match(result, { Ok: ({ value }) => `Got ${value}` });
 // error TS9226: Non-exhaustive match — missing variants: "Err" (discriminant: "kind")
 ```
 
-The check covers every literal in the type of the value or of its discriminant, and `null` and
-`undefined` (handlers named `null` and `undefined`). It can't cover a type with no list of values: a
-`string`, a `number`, `any`, a type parameter, or a mix of objects and primitives. There, a value
-with no handler throws `Non-exhaustive match: no handler for '…'` at run time, so add a `_` handler.
+The check covers every literal in the type of the value or of its discriminant, and a value that can be
+`null` or `undefined` (handlers named `null` and `undefined`). There is no check, and a value with no
+handler throws at run time, for:
 
-The inlined dispatch reads the discriminant once (`const _k = _m.kind`), calls a handler
+- a type with no list of values: a `string`, a `number` or `any`
+- a mix of objects and primitives, or an object type with an index signature
+- a value whose type is a type parameter, in the places where TypeScript keeps it as one
+- a discriminant that isn't known at compile time (a third argument that is a union or a `string`)
+
+Add a `_` handler there.
+
+The conditional chain reads the discriminant once (`const _k = _m.kind`), calls a handler
 with no parameters without an argument, and type-checks under `strict: true`
-(expanded-output type checking).
+(expanded-output type checking). It needs handlers that are functions written in place or the names of
+functions; a call that builds a handler (`{ a: make("a") }`) also stays as written.
 
 ## Usage
 
 ### Basic Pattern Matching
 
-Handlers are typed from a `kind` discriminant:
+Each handler receives its variant, and the result is the union of what the handlers return:
 
 ```typescript
 type Shape =
@@ -66,14 +73,33 @@ const area = match(shape, {
 
 ### Other discriminant names
 
-For a union tagged by another property, pass its name as the third argument. In this
-form each handler receives the whole union, not the narrowed variant:
+`match` finds the discriminant itself when it has a common name. For each value it takes the first
+of `kind`, `_tag`, `type`, `ok`, `status`, `tag`, `variant`, `action`, `event`, `case`, `state`, `name` and
+`nodeType` whose value has a handler, and a `_` handler counts for any value:
 
 ```typescript
 type Event = { type: "click"; x: number } | { type: "key"; key: string };
 
-const label = match(event, { click: () => "click", key: () => "key" }, "type");
+const label = match(event, { click: (e) => `at ${e.x}`, key: (e) => e.key });
 ```
+
+Pass the property's name as the third argument when:
+
+- it has another name. Without it only a `_` handler can run (a warning), and with no `_` handler the
+  call is a compile error:
+
+  ```typescript
+  type Op = { op: "add"; by: number } | { op: "reset" };
+
+  const next = match(op, { add: (o) => n + o.by, reset: () => 0 }, "op");
+  ```
+
+- the tag can be missing or null, and `undefined` or `null` has a handler:
+  `match(value, { a: f, undefined: g }, "kind")`
+- there is a `_` handler, and an earlier property in the list isn't the discriminant (a warning says so)
+
+With only the handlers `true` and `false`, and none of the listed properties matching, `match` takes the
+value's first boolean property.
 
 ### Default Case
 
