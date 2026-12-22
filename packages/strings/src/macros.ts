@@ -141,10 +141,10 @@ function unrenderableType(ctx: MacroContext, expr: ts.Expression): string | unde
   if (isSyntheticNode(expr)) return undefined;
   const type = ctx.typeChecker.getTypeAtLocation(expr);
   if (isTextType(ctx.typeChecker, type)) return undefined;
-  return (
-    `html can't print a value of type '${ctx.typeChecker.typeToString(type)}': ` +
-    `pass a string, a number or a bigint, for example with ?? "" or String(...)`
-  );
+  const hint = ctx.typeChecker.isArrayLikeType(type)
+    ? `use .join("")`
+    : `pass a string, a number or a bigint, for example with ?? "", a ? b : "" or String(...)`;
+  return `html can't print a value of type '${ctx.typeChecker.typeToString(type)}': ${hint}`;
 }
 
 function isTextType(checker: ts.TypeChecker, type: ts.Type): boolean {

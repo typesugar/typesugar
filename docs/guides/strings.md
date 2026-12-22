@@ -94,7 +94,11 @@ html`<a onclick="go('${name}')"></a>`;
 
 "Anywhere else" includes scripts, styles, comments, tag and attribute names, every attribute of elements that load something
 (`<script>`, `<iframe>`, `<link>` and others), and attributes `html` doesn't know. It also includes positions that browsers
-don't always read the same way, such as after a `<noscript>` or `<style>` that contains markup.
+don't always read the same way, such as after a `<noscript>` or `<style>` that contains markup, and tags the template doesn't
+close.
+
+For a harmless value in a refused position, such as `rel`, a form's `action`, a `nonce` or an optional `selected`, build that tag
+outside the template and check the value yourself.
 
 A URL is one value, or literal text followed by values: `href="${url}"`, `href="${base}/orders/${id}"` and
 `href="/orders/${id}"` work, and `href="${scheme}:${rest}"` is an error.
@@ -103,16 +107,18 @@ A URL is one value, or literal text followed by values: `href="${url}"`, `href="
 value or a URL. It can't add an element, an attribute, a script or a style. These are outside it:
 
 - **The literal markup.** It isn't validated, and its own scripts run.
-- **The start of the template.** `html` assumes the result is inserted as element content. Inside an attribute, a script or a
+- **What surrounds the template.** `html` assumes the result is inserted as element content. Inside an attribute, a script or a
   comment, the result isn't safe.
-- **Where a URL leads.** The scheme is checked, not the host.
+- **Where a URL leads.** The scheme is checked, not the host, and values aren't URL-encoded: use `encodeURIComponent` for a
+  part of a path or query.
+- **Names.** An `id` or `name` can hide a global variable of the same name from the page's own scripts.
 - **Scripts that treat text as code**, such as a client-side template library that reads `{{ }}` or a `data-` attribute.
 
 #### Values it accepts
 
-A value must be a string, a number or a bigint. Anything else is a compile error, because it would print as `undefined`,
+A value must be a string, a number or a bigint. Any other type is a compile error, because it would print as `undefined`,
 `[object Object]` or a comma-separated list: use `name ?? ""`, `String(date)` or `rows.join("")`. A value of type `any` isn't
-checked.
+checked. `null` and `undefined` are found only with TypeScript's `strictNullChecks` (part of `strict`).
 
 ### fmt — String Formatting
 

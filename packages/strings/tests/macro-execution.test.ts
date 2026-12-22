@@ -13,7 +13,10 @@ import { TransformationPipeline } from "@typesugar/transformer";
 const here = path.dirname(fileURLToPath(import.meta.url));
 let counter = 0;
 
-function transformAndRun(code: string): {
+function transformAndRun(
+  code: string,
+  options: ts.CompilerOptions = {}
+): {
   code: string;
   errors: string[];
   exports: Record<string, unknown>;
@@ -28,6 +31,7 @@ function transformAndRun(code: string): {
       strict: true,
       skipLibCheck: true,
       lib: ["lib.es2023.d.ts"],
+      ...options,
     },
     [fileName],
     {
@@ -228,7 +232,16 @@ describe("html`` checks where a value lands and what it is", () => {
     );
     expect(errors).toHaveLength(10);
     for (const e of errors) expect(e).toMatch(/html can't print a value of type/);
+    expect(errors[0]).toContain('use .join("")');
     expect(errors[4]).toContain("string | undefined");
+  });
+
+  it("finds null and undefined only with strictNullChecks", () => {
+    const code =
+      'import { html } from "@typesugar/strings";\n' +
+      "export const f = (v: string | undefined) => html`<p>${v}</p>`;\n";
+    expect(transformAndRun(code).errors).toHaveLength(1);
+    expect(transformAndRun(code, { strictNullChecks: false }).errors).toEqual([]);
   });
 
   it("accepts strings, numbers, bigints, enums, brands and any", () => {

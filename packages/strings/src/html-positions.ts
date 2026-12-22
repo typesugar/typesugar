@@ -63,12 +63,12 @@ const TEXT_ATTRIBUTES = new Set(
   ).split(" ")
 );
 
-const URL_ATTRIBUTES: Record<string, ReadonlySet<string>> = {
-  href: new Set(["a", "area"]),
-  src: new Set(["img", "audio", "video", "source", "track", "input"]),
-  poster: new Set(["video"]),
-  cite: new Set(["blockquote", "q", "ins", "del"]),
-};
+const URL_ATTRIBUTES = new Map([
+  ["href", new Set(["a", "area"])],
+  ["src", new Set(["img", "audio", "video", "source", "track", "input"])],
+  ["poster", new Set(["video"])],
+  ["cite", new Set(["blockquote", "q", "ins", "del"])],
+]);
 
 const TEXT: ValuePosition = { kind: "text" };
 const error = (reason: string): ValuePosition => ({ kind: "error", reason });
@@ -136,11 +136,18 @@ export function valuePositions(parts: readonly string[]): ValuePosition[] {
     }
     const tag = s.slice(nameStart, i).toLowerCase();
 
+    const firstInTag = out.length;
+    // Text added after the template could still change an unfinished tag.
+    const unfinished = (): ValuePosition[] => {
+      const reason = `in <${tag}>, which has no closing '>' in this template`;
+      return out.map((p, at) => (at < firstInTag || p.kind === "error" ? p : error(reason)));
+    };
+
     let refresh = false;
     const contentValues: number[] = [];
     for (;;) {
       while (i < s.length && (SPACE.test(s[i]) || s[i] === "/")) i++;
-      if (i >= s.length) return out;
+      if (i >= s.length) return unfinished();
       if (s[i] === ">") {
         i++;
         break;
@@ -176,7 +183,7 @@ export function valuePositions(parts: readonly string[]): ValuePosition[] {
         if (tag === "meta" && attr === "content") contentValues.push(out.length);
         out.push(...found);
       }
-      if (close < 0) return out;
+      if (close < 0) return unfinished();
       i = close + 1;
     }
     // `<meta http-equiv="refresh" content="...">` navigates.
@@ -223,7 +230,7 @@ function attributePositions(tag: string, attr: string, text: string): ValuePosit
   const all = (p: ValuePosition) => literals.slice(1).map(() => p);
 
   if (NO_VALUES.has(tag)) return all(error(`in an attribute of <${tag}>`));
-  if (URL_ATTRIBUTES[attr]?.has(tag)) return urlPositions(attr, literals);
+  if (URL_ATTRIBUTES.get(attr)?.has(tag)) return urlPositions(attr, literals);
   if (isTextAttribute(attr)) return all(TEXT);
   if (/^on/.test(attr)) return all(error(`in the event handler '${attr}', which runs as script`));
   if (attr === "style") return all(error("in a style attribute, which is read as CSS"));
@@ -246,6 +253,6 @@ function urlPositions(attr: string, literals: string[]): ValuePosition[] {
   }
   const reason =
     `in '${attr}' where the value could change the URL's scheme: pass the whole URL as one value, ` +
-    `or write its start as text`;
+    `or start it with text such as 'https://', '/' or './'`;
   return literals.slice(1).map(() => error(reason));
 }

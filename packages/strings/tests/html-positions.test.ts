@@ -75,6 +75,10 @@ describe("positions html refuses", () => {
     ["scheme before a colon", at`<a href="${V}:x">`, /scheme/],
     ["scheme behind a character reference", at`<a href="&#106;${V}">`, /scheme/],
     ["scheme in the literal text", at`<a href="javascript:${V}">`, /scheme/],
+    ["names of object members", at`<p constructor="${V}">`, /'constructor' of <p>/],
+    ["prototype", at`<p __proto__="${V}">`, /'__proto__' of <p>/],
+    ["unfinished tag", at`<meta http-equiv="refresh" content="${V}"`, /no closing '>'/],
+    ["unfinished attribute", at`<p title="${V}`, /no closing '>'/],
     ["after CDATA", at`<svg><![CDATA[ x ]]><p>${V}`, /CDATA/],
     ["after <plaintext>", at`<plaintext>${V}`, /plaintext/],
   ];
