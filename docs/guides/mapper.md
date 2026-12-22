@@ -212,7 +212,7 @@ const flat = transformInto<Customer, CityOnly>(customer, {
 // { city: "Oslo" }
 ```
 
-TypeScript doesn't check the paths, but the macro does: a path that doesn't exist fails the build. If a parent on the source path is optional and absent, a target field that accepts `undefined` gets `undefined`.
+TypeScript doesn't check the paths, but the macro does: a path that doesn't exist fails the build. If a parent on the source path is optional and absent, a target field that accepts `undefined` gets `undefined`; for any other field, the read throws at run time.
 
 `nested`, `collections` and `renamePaths` are experimental: their options may change.
 
@@ -243,7 +243,7 @@ const dto = transformInto<From, To>(getUser());
 
 ## What the Build Checks
 
-- **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`.
+- **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`. When `rename` gives a `nested` or `collections` field another source, `compute` in those rules receives `any`.
 - **The macro** checks each copied field. It reports a target field with no source, a source type that doesn't fit, and an optional source field for a target that doesn't accept `undefined`.
 
 Write the config inline in the call. The macro reads it at compile time, so a config in a variable, a spread or a computed key is an error. To reuse a mapping, wrap the call in a function:
@@ -278,7 +278,7 @@ An optional source field that is absent still creates the key, with the value `u
 | `ignore.target` | An array of target fields to leave out                    |
 | `ignore.source` | An array of source fields. It has no effect               |
 
-When a field has more than one rule, `ignore.target` wins, then `const`, then `compute`.
+When a field has more than one rule, the first of these applies: `ignore.target`, `const`, `compute`, `collections`, `nested`, `renamePaths`, `rename`. A `nested` or `collections` rule still reads the source field that `rename` names, and paths in a rule that doesn't apply aren't checked.
 
 ## Alternatives
 

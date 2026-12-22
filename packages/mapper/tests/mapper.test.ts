@@ -3,8 +3,13 @@ import { transformInto, transformArrayInto } from "../src/index.js";
 import { source, run } from "./mapper-project.js";
 
 /** The source type-checks, expands without errors, and running it satisfies `check`. */
-function maps(name: string, body: string, check: (out: Record<string, any>) => unknown): void {
-  const expand = source(body);
+function maps(
+  name: string,
+  body: string,
+  check: (out: Record<string, any>) => unknown,
+  options?: { strict: boolean }
+): void {
+  const expand = source(body, options);
   it(name, async () => {
     const e = expand();
     expect(e.errors).toEqual([]);
@@ -126,6 +131,15 @@ export const d = transformInto<S, D>(s);`,
     "accepts an optional field for a target that allows undefined",
     `
 interface S { a?: number } interface D { a: number | undefined }
+const s: S = {};
+export const d = transformInto<S, D>(s);`,
+    (out) => expect(out.d).toStrictEqual({ a: undefined })
+  );
+
+  maps(
+    "accepts an optional field for a target of type unknown",
+    `
+interface S { a?: number } interface D { a: unknown }
 const s: S = {};
 export const d = transformInto<S, D>(s);`,
     (out) => expect(out.d).toStrictEqual({ a: undefined })
@@ -270,6 +284,15 @@ export const d = transformInto<S, D>(s, { const: { b: 2 }, ignore: { target: ["b
     (out) => expect(out.d).toStrictEqual({ a: 1 })
   );
 
+  maps(
+    "ignore.source is accepted and changes nothing",
+    `
+interface S { a: number; b: number } interface D { a: number }
+const s: S = { a: 1, b: 2 };
+export const d = transformInto<S, D>(s, { ignore: { source: ["a", "b"] } });`,
+    (out) => expect(out.d).toStrictEqual({ a: 1 })
+  );
+
   typeRejects(
     "compute does not type-check with the wrong return type",
     `
@@ -326,6 +349,27 @@ export const absent = f({});`,
       expect(out.present).toEqual({ address: { location: "Paris" } });
       expect(out.absent.address).toBeUndefined();
     }
+  );
+
+  maps(
+    "passes undefined through without strict",
+    `
+interface S { address?: { city: string } } interface D { address?: { location: string } }
+const s: S = {};
+export const d = transformInto<S, D>(s, { nested: { address: { rename: { location: "city" } } } });`,
+    (out) => expect(out.d.address).toBeUndefined(),
+    { strict: false }
+  );
+
+  maps(
+    "applies nested rules inside nested rules",
+    `
+interface S { a: { b: { c: number } } } interface D { a: { b: { x: number } } }
+const s: S = { a: { b: { c: 1 } } };
+export const d = transformInto<S, D>(s, {
+  nested: { a: { nested: { b: { rename: { x: "c" } } } } },
+});`,
+    (out) => expect(out.d).toEqual({ a: { b: { x: 1 } } })
   );
 
   maps(
@@ -423,6 +467,26 @@ declare const s: S;
 export const d = transformInto<S, D>(s, { collections: { items: { rename: { itemId: "nope" } } } });`,
     /"nope"/
   );
+
+  typeRejects(
+    "compute sees that an element may be null",
+    `
+interface S { items: ({ x: number } | null)[] } interface D { items: { y: number }[] }
+declare const s: S;
+export const d = transformInto<S, D>(s, {
+  collections: { items: { compute: { y: (e) => e.x } } },
+});`,
+    /'e' is possibly 'null'/
+  );
+
+  typeRejects(
+    "does not type-check when the source field is not an array",
+    `
+interface S { items: Set<{ x: number }> } interface D { items: { x: number }[] }
+declare const s: S;
+export const d = transformInto<S, D>(s, { collections: { items: {} } });`,
+    /not assignable to type 'undefined'/
+  );
 });
 
 describe("renamePaths", () => {
@@ -482,6 +546,26 @@ export const absent = f({});`,
       expect(out.present).toEqual({ address: { location: "Oslo", zip: "0150" } });
       expect(out.absent.address).toBeUndefined();
     }
+  );
+
+  maps(
+    "accepts a field keyed by a symbol beside a rename",
+    `
+const k = Symbol();
+interface S { a: { c: number; [k]?: string } } interface D { a: { x: number; [k]?: string } }
+const s: S = { a: { c: 1 } };
+export const d = transformInto<S, D>(s, { renamePaths: { "a.x": "a.c" } });`,
+    (out) => expect(out.d.a.x).toBe(1)
+  );
+
+  maps(
+    "passes an absent parent through at a deeper level",
+    `
+interface S { a?: { b?: { c: number; z: number } } }
+interface D { a: { b?: { x: number; z: number } } }
+const f = (s: S) => transformInto<S, D>(s, { renamePaths: { "a.b.x": "a.b.c" } });
+export const out = [f({}), f({ a: {} }), f({ a: { b: { c: 1, z: 2 } } })];`,
+    (out) => expect(out.out).toEqual([{ a: {} }, { a: {} }, { a: { b: { x: 1, z: 2 } } }])
   );
 
   maps(

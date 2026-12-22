@@ -180,13 +180,22 @@ function nullishKinds(ctx: MacroContext, sym: ts.Symbol): { null: boolean; undef
   };
 }
 
+/** Whether `undefined` can be stored in a target field. */
+function acceptsUndefined(ctx: MacroContext, toSym: ts.Symbol): boolean {
+  const anything = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+  return (
+    nullishKinds(ctx, toSym).undefined ||
+    (ctx.typeChecker.getTypeOfSymbol(toSym).flags & anything) !== 0
+  );
+}
+
 function label(prefix: string, name: string): string {
   return prefix ? `${prefix}.${name}` : name;
 }
 
 /**
- * Report an error when a source field cannot be stored in a target field
- *. Returns true when the mapping is acceptable.
+ * Report an error when a source field cannot be stored in a target field. Returns true when the
+ * mapping is acceptable.
  */
 function checkFieldAssignable(
   ctx: MacroContext,
@@ -196,7 +205,7 @@ function checkFieldAssignable(
   fromSym: ts.Symbol,
   toSym: ts.Symbol
 ): boolean {
-  if (isOptionalSymbol(fromSym) && !nullishKinds(ctx, toSym).undefined) {
+  if (isOptionalSymbol(fromSym) && !acceptsUndefined(ctx, toSym)) {
     ctx.reportError(
       reportNode,
       `Cannot map field '${targetLabel}': source field '${sourceLabel}' is optional but the target field is required.`
@@ -516,6 +525,31 @@ function pathKey(path: readonly string[]): string {
 }
 
 /**
+ * Read a path that exists, with `?.` below each parent that may be null or undefined. `mayMiss` is
+ * true when there is such a parent.
+ */
+function readPath(
+  root: PathRoot,
+  path: readonly string[]
+): { access: ts.Expression; mayMiss: boolean } {
+  const { ctx } = root;
+  let access = root.source;
+  let type = root.fromType;
+  let nullable = false;
+  let mayMiss = false;
+  path.forEach((part, i) => {
+    mayMiss ||= nullable;
+    access = createPropertyAccess(ctx, access, part, nullable);
+    const symbol = ctx.typeChecker.getPropertyOfType(type, part);
+    if (!symbol) return;
+    const field = fieldType(ctx, symbol);
+    type = field.type;
+    nullable = field.nullable && !root.guarded.has(pathKey(path.slice(0, i + 1)));
+  });
+  return { access, mayMiss };
+}
+
+/**
  * Walk a source path from its root, reporting a missing segment. A parent that may be null or
  * undefined is read with `?.` when the target field accepts the resulting `undefined`.
  */
@@ -525,14 +559,18 @@ function resolveSourcePath(
   toSym: ts.Symbol
 ): { access: ts.Expression; symbol: ts.Symbol } | undefined {
   const { ctx } = root;
-  const acceptsUndefined = nullishKinds(ctx, toSym).undefined;
+  const optional = acceptsUndefined(ctx, toSym);
   let access: ts.Expression = root.source;
   let type: ts.Type | undefined = root.fromType;
   let symbol: ts.Symbol | undefined;
   let nullable = false;
   for (let i = 0; i < path.length; i++) {
     const part = path[i];
-    symbol = type ? ctx.typeChecker.getPropertyOfType(type, part) : undefined;
+    // The property list also has fields keyed by a symbol, which a lookup by name misses.
+    symbol =
+      type &&
+      (ctx.typeChecker.getPropertyOfType(type, part) ??
+        ctx.getPropertiesOfType(type).find((p) => p.name === part));
     if (!symbol) {
       ctx.reportError(
         root.callExpr,
@@ -540,7 +578,7 @@ function resolveSourcePath(
       );
       return undefined;
     }
-    access = createPropertyAccess(ctx, access, part, nullable && acceptsUndefined);
+    access = createPropertyAccess(ctx, access, part, nullable && optional);
     const field = fieldType(ctx, symbol);
     type = field.type;
     nullable = field.nullable && !root.guarded.has(pathKey(path.slice(0, i + 1)));
@@ -563,7 +601,9 @@ function buildRenamePathsField(
 ): ts.Expression {
   const { ctx } = root;
   const toType = fieldType(ctx, toProp).type;
-  const from = fromSym && nullishKinds(ctx, fromSym);
+  const { access, mayMiss } = readPath(root, levelPath);
+  const kinds = fromSym && nullishKinds(ctx, fromSym);
+  const from = kinds && { null: kinds.null, undefined: kinds.undefined || mayMiss };
   const to = nullishKinds(ctx, toProp);
   const fromType = fromSym && fieldType(ctx, fromSym).type;
 
@@ -581,8 +621,9 @@ function buildRenamePathsField(
   if (!passesThrough) {
     return buildRenamePathsLevel(root, levelPath, fromType, toType, entries, targetLabel);
   }
-  const guarded = new Set(root.guarded).add(pathKey(levelPath));
-  const access = levelPath.reduce((e, part) => createPropertyAccess(ctx, e, part), root.source);
+  // A present object has present parents.
+  const guarded = new Set(root.guarded);
+  levelPath.forEach((_, i) => guarded.add(pathKey(levelPath.slice(0, i + 1))));
   return guardNullish(
     ctx,
     access,

@@ -2,15 +2,14 @@ import type { PathOf } from "./path-types.js";
 
 export type { PathOf } from "./path-types.js";
 
-/** The element type of an array (mutable, readonly or tuple), without `null` and `undefined`. */
-type ElementOf<T> = NonNullable<T> extends readonly (infer E)[] ? NonNullable<E> : never;
+/** The element type of an array: mutable, readonly or tuple. */
+type ElementOf<T> = T extends readonly unknown[] ? T[number] : never;
 
 /**
  * What target field `K` is read from. A field the source doesn't have is mapped by `rename`, whose
  * value isn't part of the type: `any` here, and the macro checks the fields.
  */
 type SourceOf<From, K> = K extends keyof From ? NonNullable<From[K]> : any;
-type SourceElementOf<From, K> = K extends keyof From ? ElementOf<From[K]> : any;
 
 /**
  * Config for array-valued fields: the target field name, and the rules for its elements.
@@ -25,8 +24,11 @@ type SourceElementOf<From, K> = K extends keyof From ? ElementOf<From[K]> : any;
  * ```
  */
 export type CollectionConfig<From, To> = {
-  [K in keyof To]?: NonNullable<To[K]> extends readonly unknown[]
-    ? TransformConfig<SourceElementOf<From, K>, ElementOf<To[K]>>
+  [K in keyof To]?: [SourceOf<From, K>, NonNullable<To[K]>] extends [
+    readonly unknown[],
+    readonly unknown[],
+  ]
+    ? TransformConfig<ElementOf<SourceOf<From, K>>, NonNullable<ElementOf<NonNullable<To[K]>>>>
     : never;
 };
 

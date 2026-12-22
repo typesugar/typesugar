@@ -1,8 +1,9 @@
 /**
  * Expands small source files through the real transformer pipeline.
  *
- * Every case registered while the test file is being collected goes into ONE strict program, built
- * when the first case is read: a program costs far more than a case.
+ * Every case registered while the test file is being collected goes into ONE program (a second one for
+ * the cases without `strict`), built when its first case is read: a program costs far more than a
+ * case.
  */
 import * as path from "path";
 import * as ts from "typescript";
@@ -21,14 +22,18 @@ export interface Expanded {
   typeErrors: string[];
 }
 
-const sources = new Map<string, string>();
-const results = new Map<string, Expanded>();
-let pipeline: any;
+interface Project {
+  sources: Map<string, string>;
+  pipeline?: any;
+}
+const strictProject: Project = { sources: new Map() };
+const looseProject: Project = { sources: new Map() };
 
-function getPipeline(): any {
-  pipeline ??= new TransformationPipeline(
+function getPipeline(project: Project): any {
+  const { sources } = project;
+  project.pipeline ??= new TransformationPipeline(
     {
-      strict: true,
+      strict: project === strictProject,
       noEmit: true,
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.ESNext,
@@ -45,19 +50,21 @@ function getPipeline(): any {
       fileExists: (f: string) => sources.has(f) || ts.sys.fileExists(f),
     }
   );
-  return pipeline;
+  return project.pipeline;
 }
 
 /** Register a source file; the returned function expands it. Call it inside a test. */
-export function source(body: string): () => Expanded {
-  if (pipeline) throw new Error("register every case before the first test runs");
-  const file = path.join(PACKAGE_DIR, `__case_${sources.size}.ts`);
-  sources.set(file, HEAD + body);
+export function source(body: string, options = { strict: true }): () => Expanded {
+  const project = options.strict ? strictProject : looseProject;
+  if (project.pipeline) throw new Error("register every case before the first test runs");
+  const file = path.join(PACKAGE_DIR, `__case_${project.sources.size}.ts`);
+  project.sources.set(file, HEAD + body);
+  let result: Expanded | undefined;
   return () => {
-    let result = results.get(file);
     if (!result) {
-      const r = getPipeline().transform(file);
-      const program: ts.Program = getPipeline().getProgram();
+      const pipeline = getPipeline(project);
+      const r = pipeline.transform(file);
+      const program: ts.Program = pipeline.getProgram();
       result = {
         code: r.code,
         errors: (r.diagnostics ?? [])
@@ -67,7 +74,6 @@ export function source(body: string): () => Expanded {
           .getSemanticDiagnostics(program.getSourceFile(file))
           .map((d) => ts.flattenDiagnosticMessageText(d.messageText, " ")),
       };
-      results.set(file, result);
     }
     return result;
   };
