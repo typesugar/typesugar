@@ -184,6 +184,25 @@ describe("fieldsAtVersion with renames and boundaries", () => {
     expect(fieldsAtVersion(s, 2).map((f) => f.name)).toEqual(["displayName"]);
   });
 
+  it("lists a name that is removed later than it is first used", () => {
+    const s = defineSchema("T", {
+      version: 4,
+      fields: [
+        { name: "a", type: "string", since: 3, removed: 4, defaultValue: "" },
+        { name: "b", type: "string", renamed: { version: 4, oldName: "a" } },
+      ],
+    });
+    expect(fieldsAtVersion(s, 1).map((f) => f.name)).toEqual(["a"]);
+  });
+
+  it("keeps the declared name for a rename the schema has not reached", () => {
+    const s = defineSchema("T", {
+      version: 1,
+      fields: [{ name: "email", type: "string", renamed: { version: 2, oldName: "mail" } }],
+    });
+    expect(fieldsAtVersion(s, 1).map((f) => f.name)).toEqual(["email"]);
+  });
+
   it("includes a field only from since up to removed", () => {
     const s = defineSchema("Ephemeral", {
       version: 5,

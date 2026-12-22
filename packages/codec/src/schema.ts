@@ -90,17 +90,44 @@ export function fieldsAtVersion(schema: Schema, version: number): FieldMeta[] {
   for (const f of schema.fields) {
     if (version < (f.since ?? 1)) continue;
     if (f.removed !== undefined && version >= f.removed) continue;
-    if (f.renamed === undefined || version >= f.renamed.version) {
+    const name = nameAtVersion(schema, f, version);
+    if (name === f.name) {
       fields.push(f);
       continue;
     }
     // A schema may also list the old name as a field removed by the rename.
-    const { version: renamedAt, oldName } = f.renamed;
-    if (!schema.fields.some((other) => other.name === oldName && other.removed === renamedAt)) {
-      fields.push({ ...f, name: oldName });
-    }
+    const listed = schema.fields.some(
+      (other) =>
+        other.name === name && other.removed === f.renamed!.version && version >= (other.since ?? 1)
+    );
+    if (!listed) fields.push({ ...f, name });
   }
   return fields;
+}
+
+/**
+ * A field's name at a version. A rename later than the schema's version, or
+ * than the field's removal, never happens.
+ */
+function nameAtVersion(schema: Schema, field: FieldMeta, version: number): string {
+  const { renamed, removed } = field;
+  return renamed &&
+    version < renamed.version &&
+    renamed.version <= schema.version &&
+    (removed === undefined || renamed.version <= removed)
+    ? renamed.oldName
+    : field.name;
+}
+
+/**
+ * Whether a field added at `version` and renamed later can already be in the
+ * data under its final name: no other field has that name before the rename.
+ */
+function mayHaveFinalName(schema: Schema, field: FieldMeta, version: number): boolean {
+  for (let v = version; nameAtVersion(schema, field, v) !== field.name; v++) {
+    if (fieldsAtVersion(schema, v).some((f) => f.name === field.name)) return false;
+  }
+  return true;
 }
 
 /**
@@ -109,7 +136,8 @@ export function fieldsAtVersion(schema: Schema, version: number): FieldMeta[] {
  * Each step migrates from version N to N+1 by:
  * - Dropping fields removed in N+1, and the old names of fields renamed in N+1
  * - Setting each renamed field to the value its old name had at version N
- * - Adding fields introduced in N+1 (with their default values)
+ * - Adding fields introduced in N+1 (with their default values), under the
+ *   name they had then
  */
 export function generateMigrations(schema: Schema): VersionHistory {
   const versions: number[] = [];
@@ -140,12 +168,17 @@ export function generateMigrations(schema: Schema): VersionHistory {
       }
 
       for (const f of fieldsAdded) {
-        if (!Object.hasOwn(result, f.name)) {
+        const name = nameAtVersion(schema, f, to);
+        // Data without a version tag counts as v1, but can have the current names.
+        const present =
+          Object.hasOwn(result, name) ||
+          (Object.hasOwn(result, f.name) && mayHaveFinalName(schema, f, to));
+        if (!present) {
           if (f.defaultValue !== undefined) {
-            result[f.name] = cloneDefault(f.defaultValue);
+            result[name] = cloneDefault(f.defaultValue);
           } else if (!f.optional) {
             // validateSchema() rejects this shape; keep the field present.
-            result[f.name] = null;
+            result[name] = null;
           }
           // optional without a default: leave it absent
         }
@@ -192,6 +225,6 @@ export function assertNotNewer(schema: Schema, version: number): void {
  * Copy a default value so a mutable default (`[]`, `{}`) is never shared
  * between decoded records.
  */
-function cloneDefault<T>(value: T): T {
+export function cloneDefault<T>(value: T): T {
   return value === null || typeof value !== "object" ? value : structuredClone(value);
 }

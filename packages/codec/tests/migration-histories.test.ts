@@ -67,6 +67,70 @@ describe("a name the previous version used", () => {
   });
 });
 
+describe("a field added after version 1 and renamed later", () => {
+  const renamed = (name: string, oldName: string, meta: Partial<FieldMeta> = {}) =>
+    text(name, { renamed: { version: 3, oldName }, ...meta });
+  const added = { since: 2, defaultValue: "D" };
+
+  it.each<[string, FieldMeta[], Record<string, unknown>, Record<string, unknown>]>([
+    [
+      "onto a removed name",
+      [text("c", { removed: 3 }), renamed("c", "b", added)],
+      { c: "old" },
+      { c: "D" },
+    ],
+    ["in a swap", [renamed("b", "a"), renamed("a", "b", added)], { a: "A" }, { b: "A", a: "D" }],
+    ["in a shift", [renamed("d", "c"), renamed("c", "b", added)], { c: "C" }, { d: "C", c: "D" }],
+    [
+      "beside an absent field",
+      [renamed("n", "o", added), renamed("m", "n", { optional: true })],
+      {},
+      { n: "D" },
+    ],
+  ])("gets its default under its old name first, %s", (_, fields, data, expected) => {
+    const schema = defineSchema("T", { version: 3, fields });
+    expect(validateSchema(schema)).toEqual([]);
+    expect(createJsonCodec(schema).decodeAny(JSON.stringify(data))).toEqual(expected);
+  });
+});
+
+describe("untagged data that already has the current names", () => {
+  const nickname = text("nickname", {
+    since: 2,
+    defaultValue: "D",
+    renamed: { version: 3, oldName: "nick" },
+  });
+  const decode = (fields: FieldMeta[], data: object) => {
+    const schema = defineSchema("T", { version: 3, fields });
+    expect(validateSchema(schema)).toEqual([]);
+    return createJsonCodec(schema).decodeAny(JSON.stringify(data));
+  };
+
+  it("keeps the value of a field renamed after it was added", () => {
+    expect(decode([nickname], { nickname: "Al" })).toEqual({ nickname: "Al" });
+  });
+
+  it("does not mistake another field's value for it", () => {
+    const earlier = text("nickname", { removed: 3 });
+    expect(decode([earlier, nickname], { nickname: "old" })).toEqual({ nickname: "D" });
+  });
+});
+
+it("does not bring back a field whose rename comes after its removal", () => {
+  const schema = defineSchema("T", {
+    version: 4,
+    fields: [
+      text("b", {
+        since: 2,
+        defaultValue: "D",
+        removed: 3,
+        renamed: { version: 4, oldName: "a" },
+      }),
+    ],
+  });
+  expect(createJsonCodec(schema).decodeAny("{}")).toEqual({});
+});
+
 it("drops a field renamed and removed in the same version", () => {
   const schema = defineSchema("T", {
     version: 2,
@@ -114,8 +178,24 @@ it("agrees with a model on 2,000 random histories", () => {
         const at = entries.findLastIndex((e) => e.id === id);
         entries[at] = { id, field: { ...entries[at].field, removed: v } };
       };
+      const rename = (field: { id: number; name: string }, name: string) => {
+        touched.add(field.id);
+        live = live.map((f) => (f === field ? { ...f, name } : f));
+        const renamed = { version: v, oldName: field.name };
+        const at = entries.findLastIndex((e) => e.id === field.id);
+        // One entry holds one rename, so a second rename needs a new entry.
+        if (!entries[at].field.renamed && next() < 0.7) {
+          entries[at] = { id: field.id, field: { ...entries[at].field, name, renamed } };
+        } else {
+          endEntry(field.id);
+          entries.push({
+            id: field.id,
+            field: text(name, { since: v, defaultValue: "lost", renamed }),
+          });
+        }
+      };
       for (let ops = upTo(3); ops > 0; ops--) {
-        const op = pick(["add", "remove", "rename"]);
+        const op = pick(["add", "remove", "rename", "swap"]);
         const free = names.filter((name) => !live.some((f) => f.name === name));
         const target = live.length > 0 ? pick(live) : undefined;
         if (op === "add" && free.length > 0) {
@@ -131,25 +211,22 @@ it("agrees with a model on 2,000 random histories", () => {
           live = live.filter((f) => f !== target);
           endEntry(target.id);
         } else if (op === "rename" && target && !touched.has(target.id) && free.length > 0) {
-          touched.add(target.id);
-          const name = pick(free);
-          live = live.map((f) => (f === target ? { ...f, name } : f));
-          endEntry(target.id);
-          entries.push({
-            id: target.id,
-            field: text(name, {
-              since: v,
-              defaultValue: "lost",
-              renamed: { version: v, oldName: target.name },
-            }),
-          });
+          rename(target, pick(free));
+        } else if (op === "swap") {
+          const other = live.find((f) => f !== target && !touched.has(f.id));
+          if (!target || !other || touched.has(target.id)) continue;
+          const [first, second] = [target.name, other.name];
+          rename(target, second);
+          rename(other, first);
         }
       }
       liveAt.push(live);
     }
 
     const fields = entries.map((e) => e.field);
-    const codec = createJsonCodec(defineSchema("T", { version, fields }));
+    const schema = defineSchema("T", { version, fields });
+    expect(validateSchema(schema), JSON.stringify(fields)).toEqual([]);
+    const codec = createJsonCodec(schema);
     for (let v = 1; v <= version; v++) {
       const written = liveAt[v - 1];
       const data = Object.fromEntries(written.map((f) => [f.name, `value ${f.id}`]));

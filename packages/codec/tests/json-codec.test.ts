@@ -285,6 +285,19 @@ describe("hostile and malformed input", () => {
     expect(({} as any).polluted).toBeUndefined();
   });
 
+  it("does not let a __proto__ key change any prototype during migration", () => {
+    const migrating = createJsonCodec<{ b: string }>(
+      defineSchema("T", {
+        version: 2,
+        fields: [{ name: "b", type: "string", renamed: { version: 2, oldName: "a" } }],
+      })
+    );
+    const decoded = migrating.decodeAny('{"a":"x","__proto__":{"polluted":true}}');
+    expect(decoded.b).toBe("x");
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+    expect(({} as any).polluted).toBeUndefined();
+  });
+
   it("does not let a constructor key reach Object.prototype", () => {
     const decoded = codec.decode('{"__v":1,"data":"x","constructor":{"prototype":{"evil":true}}}');
     expect(decoded.data).toBe("x");

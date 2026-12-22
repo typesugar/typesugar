@@ -1,5 +1,5 @@
 import type { Codec, FieldMeta, Schema } from "./types.js";
-import { fieldsAtVersion, generateMigrations, migrateToCurrent } from "./schema.js";
+import { cloneDefault, fieldsAtVersion, generateMigrations, migrateToCurrent } from "./schema.js";
 
 /** Version field embedded in JSON payloads. */
 const VERSION_KEY = "__v";
@@ -71,7 +71,7 @@ function encodeJson(
     if (v !== undefined) {
       output[field.name] = encodeField(field, v);
     } else if (field.defaultValue !== undefined) {
-      output[field.name] = encodeField(field, field.defaultValue);
+      output[field.name] = encodeField(field, cloneDefault(field.defaultValue));
     }
     // An absent field (optional or not) stays absent.
   }

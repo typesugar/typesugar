@@ -68,7 +68,7 @@ codec.decodeAny('{"__v": 1, "host": "db.local", "port": 5432, "debug": true}');
 // { endpoint: "db.local", port: 5432, tls: false, timeout: 30 }
 ```
 
-List a renamed field once, under its new name. A version can reuse a name the version before it had: two fields can swap names, and a removed field can be replaced by a new one of the same name (one entry with `removed: 3`, one with `since: 3`).
+List a renamed field once, under its new name. A field renamed twice needs an entry per name: `b` renamed from `a` in version 2 with `removed: 3`, and `c`, renamed from `b` in version 3. A version can reuse a name the version before it had: two fields can swap names, and a removed field can be replaced by a new one of the same name (one entry with `removed: 3`, one with `since: 3`).
 
 ## JSON Codec
 
@@ -190,7 +190,7 @@ It checks for:
 
 - `since`, `removed` or a rename's `version` greater than the current version
 - `since` less than 1
-- `removed` not after `since`
+- `removed` not after `since`, when the field has a `since`
 - Non-optional fields added after v1 without a `defaultValue`
 
 It doesn't check for duplicate field names or unknown `type` strings.
