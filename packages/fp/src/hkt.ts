@@ -41,7 +41,7 @@
  *
  * ```typescript
  * interface EitherF<E> { _: Either<E, this["__kind__"]> }
- * // Kind<EitherF<string>, number> → Either<string, number>
+ * // Apply<EitherF<string>, number> → Either<string, number>
  * ```
  */
 
@@ -100,7 +100,7 @@ export type { ValidatedF } from "./data/validated.js";
  *
  * @example
  * ```typescript
- * type CounterState<A> = Kind<StateF<number>, A>; // → State<number, A>
+ * type CounterState<A> = Apply<StateF<number>, A>; // → State<number, A>
  * ```
  */
 export interface StateF<S> extends TypeFunction {
@@ -113,7 +113,7 @@ export interface StateF<S> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type ConfigReader<A> = Kind<ReaderF<Config>, A>; // → Reader<Config, A>
+ * type ConfigReader<A> = Apply<ReaderF<Config>, A>; // → Reader<Config, A>
  * ```
  */
 export interface ReaderF<R> extends TypeFunction {
@@ -126,7 +126,7 @@ export interface ReaderF<R> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type LogWriter<A> = Kind<WriterF<string[]>, A>; // → Writer<string[], A>
+ * type LogWriter<A> = Apply<WriterF<string[]>, A>; // → Writer<string[], A>
  * ```
  */
 export interface WriterF<W> extends TypeFunction {
@@ -139,7 +139,7 @@ export interface WriterF<W> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type IOAction = Kind<IOF, string>; // → IO<string>
+ * type IOAction = Apply<IOF, string>; // → IO<string>
  * ```
  */
 export interface IOF extends TypeFunction {
@@ -152,7 +152,7 @@ export interface IOF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type Identity = Kind<IdF, number>; // → Id<number>
+ * type Identity = Apply<IdF, number>; // → Id<number>
  * ```
  */
 export interface IdF extends TypeFunction {
@@ -165,7 +165,7 @@ export interface IdF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type ResourceHandle = Kind<ResourceF, FileHandle>; // → Resource<FileHandle>
+ * type ResourceHandle = Apply<ResourceF, FileHandle>; // → Resource<FileHandle>
  * ```
  */
 export interface ResourceF extends TypeFunction {

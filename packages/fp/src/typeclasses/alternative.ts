@@ -80,8 +80,8 @@ export function combineAllOptionK<F>(F: MonoidK<F>): <A>(fas: Kind<F, A>[]) => K
 }
 
 /**
- * Combine every inner value of every structure:
- * `unite({ ...arrayMonoidK, ...arrayMonad })([[[1], [2]], [[3]]])` is `[1, 2, 3]`.
+ * Combine every inner value of every structure. For arrays, given both
+ * `arrayMonoidK` and `arrayMonad`, `[[[1], [2]], [[3]]]` becomes `[1, 2, 3]`.
  */
 export function unite<F>(
   F: MonoidK<F> & Pick<FlatMap<F>, "flatMap">
@@ -110,9 +110,7 @@ export function guard<F>(F: Alternative<F>): (b: boolean) => Kind<F, void> {
 
 /**
  * Keep only elements satisfying predicate.
- * Requires the Alternative to also support flatMap (i.e., be a Monad).
- * Falls back to a map-based approximation if flatMap is not available,
- * which may not filter correctly for all types.
+ * The Alternative must also have `flatMap` (be a Monad): without it, this throws.
  */
 export function filterA<F>(
   F: Alternative<F> & {

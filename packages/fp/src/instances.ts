@@ -54,9 +54,6 @@ import type {
   Apply as Applied,
 } from "./hkt.js";
 import type { Applicative } from "./typeclasses/applicative.js";
-import type { Traverse } from "./typeclasses/traverse.js";
-import type { MonadError } from "./typeclasses/monad-error.js";
-import type { SemigroupK, MonoidK, Alternative } from "./typeclasses/alternative.js";
 
 import type { Option } from "./data/option.js";
 // Note: With null-based Option, isSome(opt) = opt !== null, isNone(opt) = opt === null
