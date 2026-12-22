@@ -2813,7 +2813,7 @@ export function tryInlineDerivedInstanceCall(
   if (!reexpressed) return undefined;
   temps?.declarations.push(...pending);
 
-  const result = recursivelyInlineInstanceCalls(ctx, reexpressed, 0, location);
+  const result = recursivelyInlineInstanceCalls(ctx, reexpressed, [method], location);
   recordInlinedCallSite(location ?? node);
 
   // Strip comments from the inlined output — the method template can carry
@@ -3015,14 +3015,18 @@ function isEffectFreeSyntax(e: ts.Expression): boolean {
  * nested receivers are synthetic copies; they are resolved by name at the
  * original call site (`location`), which `methodFreeNamesResolveSameAt` has
  * already verified binds them to the same declarations the method body saw.
+ *
+ * `inlining` holds the methods whose bodies `node` is inside, outermost first.
+ * A call to one of them is recursion (a list's `Show` showing its tail) and
+ * stays a call.
  */
 function recursivelyInlineInstanceCalls(
   ctx: MacroContextImpl,
   node: ts.Expression,
-  depth: number,
+  inlining: readonly DictMethod[],
   location: ts.Node | undefined
 ): ts.Expression {
-  if (depth >= MAX_RECURSIVE_INLINE_DEPTH) return node;
+  if (inlining.length > MAX_RECURSIVE_INLINE_DEPTH) return node;
 
   function visit(n: ts.Node): ts.Node {
     if (
@@ -3033,21 +3037,34 @@ function recursivelyInlineInstanceCalls(
       const methName = n.expression.name.text;
       const methodMap = resolveDictForIdentifier(ctx, n.expression.expression, location, true);
       const method = methodMap?.methods.get(methName);
-      if (method && methodFreeNamesResolveSameAt(ctx, method, location)) {
-        const inlined = inlineMethod(ctx, method, Array.from(n.arguments));
+      // The arguments are the caller's code, not the method's: visited here, so
+      // `add(add(a, b), c)` inlines both.
+      const args = n.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
+      if (
+        method &&
+        !inlining.some((m) => isSameMethod(m, method)) &&
+        methodFreeNamesResolveSameAt(ctx, method, location)
+      ) {
+        const inlined = inlineMethod(ctx, method, args);
         const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, n);
         const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
         if (reexpressed) {
-          const deeper = recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location);
-          return ts.visitEachChild(deeper, visit, ctx.transformContext);
+          return recursivelyInlineInstanceCalls(ctx, reexpressed, [...inlining, method], location);
         }
       }
+      return ctx.factory.updateCallExpression(n, n.expression, n.typeArguments, args);
     }
 
     return ts.visitEachChild(n, visit, ctx.transformContext);
   }
 
   return ts.visitNode(node, visit) as ts.Expression;
+}
+
+/** By the method's source node: extracting an instance twice gives two objects. */
+function isSameMethod(a: DictMethod, b: DictMethod): boolean {
+  const source = (m: DictMethod) => ts.getOriginalNode(m.declaration ?? m.node);
+  return a === b || (source(a) !== undefined && source(a) === source(b));
 }
 
 // ---------------------------------------------------------------------------

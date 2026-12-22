@@ -1,0 +1,164 @@
+/**
+ * An instance method that calls itself (a list's `Show`, a tree's `Eq`) is
+ * inlined once at each call; the self-call left in the inlined body stays a
+ * call. Every case is one file of a shared on-disk program; the outputs are
+ * transpiled and executed.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as ts from "typescript";
+import * as path from "path";
+import * as fs from "fs";
+import * as os from "os";
+import { fileURLToPath } from "url";
+
+import { transformCode } from "../src/transform.js";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+const TYPES = `import type { Eq, Show } from "@typesugar/std";
+interface List { v: number; next: List | null }
+interface Tree { v: number; l: Tree | null; r: Tree | null }
+const list = (...vs: number[]): List | null =>
+  vs.length === 0 ? null : { v: vs[0], next: list(...vs.slice(1)) };
+`;
+const SHOW_LIST = `/** @impl Show<List> */
+export const showList: Show<List> = {
+  show: (l) => (l.next ? l.v + "," + showList.show(l.next) : String(l.v)),
+};
+`;
+
+interface Case {
+  source: string;
+  result: unknown;
+  /** The self-call the output keeps. */
+  keeps?: string;
+  /** Calls the output must not contain. */
+  inlined?: string[];
+}
+
+const cases: Record<string, Case> = {
+  "only the declaration": {
+    source: `${SHOW_LIST}export const result = typeof showList.show;`,
+    result: "function",
+    keeps: "showList.show(",
+  },
+  "a call": {
+    source: `${SHOW_LIST}export const result = showList.show(list(1, 2, 3, 4)!);`,
+    result: "1,2,3,4",
+    keeps: "showList.show(",
+  },
+  "a call through a function that takes the instance": {
+    source: `${SHOW_LIST}const f = <A>(a: A, S: Show<A>): string => S.show(a);
+      export const result = f(list(1, 2, 3)!, showList);`,
+    result: "1,2,3",
+  },
+  "two self-calls, with a block body": {
+    source: `/** @impl Eq<Tree | null> */
+      const eqTree: Eq<Tree | null> = {
+        equals: (a, b) => {
+          if (a === null || b === null) return a === b;
+          return a.v === b.v && eqTree.equals(a.l, b.l) && eqTree.equals(a.r, b.r);
+        },
+        notEquals: (a, b) => !eqTree.equals(a, b),
+      };
+      const t = (r: number): Tree => ({ v: 1, l: { v: 2, l: null, r: null }, r: { v: r, l: null, r: null } });
+      export const result = [eqTree.equals(t(3), t(3)), eqTree.equals(t(3), t(4)), eqTree.notEquals(t(3), t(4))];`,
+    result: [true, false, true],
+    keeps: "eqTree.equals(",
+  },
+  "an operator": {
+    source: `import "@typesugar/std/syntax/eq/ops";
+      /** @impl Eq<List> */
+      const eqList: Eq<List> = {
+        equals: (a, b) =>
+          a.v === b.v &&
+          (a.next !== null && b.next !== null ? eqList.equals(a.next, b.next) : a.next == null && b.next == null),
+        notEquals: (a, b) => !eqList.equals(a, b),
+      };
+      const x = list(1, 2, 3)!, same = list(1, 2, 3)!, other = list(1, 2, 4)!;
+      export const result = [x === same, x === other, x !== other];`,
+    result: [true, false, true],
+  },
+  "a self-call in a callback": {
+    source: `interface Rose { v: number; kids: Rose[] }
+      /** @impl Show<Rose> */
+      const showRose: Show<Rose> = {
+        show: (t) => t.v + "[" + t.kids.map((k) => showRose.show(k)).join() + "]",
+      };
+      export const result = showRose.show({ v: 1, kids: [{ v: 2, kids: [{ v: 3, kids: [] }] }] });`,
+    result: "1[2[3[]]]",
+  },
+  "two instances that call each other": {
+    source: `interface Even { e: Odd | null }
+      interface Odd { o: Even | null }
+      /** @impl Show<Even> */
+      const showEven: Show<Even> = { show: (x) => "e" + (x.e ? showOdd.show(x.e) : "") };
+      /** @impl Show<Odd> */
+      const showOdd: Show<Odd> = { show: (x) => "o" + (x.o ? showEven.show(x.o) : "") };
+      export const result = showEven.show({ e: { o: { e: { o: null } } } });`,
+    result: "eoeo",
+  },
+  // Not recursion: the inner call is an argument, evaluated before the outer one.
+  "nested calls of one method in another's body": {
+    source: `interface Add<A> { add(a: A, b: A): A }
+      interface Sum3<A> { sum(a: A, b: A, c: A): A }
+      /** @impl Add<number> */
+      const addNumber: Add<number> = { add: (a, b) => a + b };
+      /** @impl Sum3<number> */
+      const sumNumber: Sum3<number> = { sum: (a, b, c) => addNumber.add(addNumber.add(a, b), c) };
+      export const result = sumNumber.sum(1, 2, 3);`,
+    result: 6,
+    inlined: ["addNumber.add(", "sumNumber.sum("],
+  },
+};
+
+let dir: string;
+let program: ts.Program;
+const fileOf = (name: string): string => path.join(dir, `c${Object.keys(cases).indexOf(name)}.ts`);
+
+beforeAll(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "recursive-instance-")));
+  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
+  for (const [name, { source }] of Object.entries(cases)) {
+    fs.writeFileSync(fileOf(name), TYPES + source);
+  }
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+    types: [],
+  };
+  program = ts.createProgram(
+    Object.keys(cases).map(fileOf),
+    options,
+    ts.createCompilerHost(options, true)
+  );
+});
+
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe("an instance method that calls itself", () => {
+  it.each(Object.keys(cases))("%s", (name) => {
+    const { result, keeps, inlined } = cases[name];
+    const fileName = fileOf(name);
+    const { code, diagnostics } = transformCode(program.getSourceFile(fileName)!.text, {
+      program,
+      fileName,
+    });
+    expect(diagnostics.filter((d) => d.severity === "error").map((d) => d.message)).toEqual([]);
+
+    const js = ts.transpileModule(code, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const exports: Record<string, unknown> = {};
+    new Function("exports", "require", js)(exports, () => ({}));
+    expect(exports.result, code).toEqual(result);
+    if (keeps) expect(code).toContain(keeps);
+    const use = code.slice(code.indexOf("const result"));
+    for (const call of inlined ?? []) expect(use).not.toContain(call);
+  });
+});
