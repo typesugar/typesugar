@@ -94,15 +94,11 @@ export const viaNamespace = Option.map(Some(10), (n) => n + 1);
 
 const five = Some(5);
 const pair = Some([1, 2]);
-const mixed: Option<string | number> = Some("ab");
 const twice: Option<(n: number) => number> = Some((n: number) => n * 2);
 export const methods = [
-  five.toEither(() => "none").right,
-  none.toEither(() => "none").left,
   five.zipWith(Some(2), (a, b) => a * b),
   Some(five).flatten(),
   twice.ap(five),
-  mixed.filter((x): x is string => typeof x === "string").map((x) => x.length),
 ];
 export const narrowed: unknown[] = [];
 if (isSome(five)) narrowed.push(five.map((n) => n + 1), five.getOrElse(() => 0));
@@ -139,7 +135,7 @@ describe("fp through the real transformer", () => {
   });
   it("Option's functions come from the package root, as methods too", () => {
     expect(out.viaNamespace).toBe(11);
-    expect(out.methods).toEqual([5, "none", 10, 5, 10, 2]);
+    expect(out.methods).toEqual([10, 5, 10]);
   });
   it("an Option keeps its methods after isSome", () => {
     expect(out.narrowed).toEqual([6, 5, 2]);

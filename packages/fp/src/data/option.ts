@@ -94,7 +94,6 @@ export interface Option<A> {
   getOrElseStrict(defaultValue: A): A;
   getOrThrow(message?: string): A;
   orElse(fallback: () => Option<A>): Option<A>;
-  filter<B extends A>(predicate: (a: A) => a is B): Option<B>;
   filter(predicate: (a: A) => boolean): Option<A>;
   filterNot(predicate: (a: A) => boolean): Option<A>;
   exists(predicate: (a: A) => boolean): boolean;
@@ -106,7 +105,6 @@ export interface Option<A> {
   toUndefined(): A | undefined;
   zip<B>(optB: Option<B>): Option<[A, B]>;
   zipWith<B, C>(optB: Option<B>, f: (a: A, b: B) => C): Option<C>;
-  toEither<E>(left: () => E): Either<E, A>;
   flatten<B>(this: Option<Option<B>>): Option<B>;
   ap<B, C>(this: Option<(b: B) => C>, optB: Option<B>): Option<C>;
 }
@@ -323,8 +321,6 @@ export function orElse<A>(opt: Option<A>, fallback: () => Option<A>): Option<A> 
 /**
  * Filter the Option value
  */
-export function filter<A, B extends A>(opt: Option<A>, predicate: (a: A) => a is B): Option<B>;
-export function filter<A>(opt: Option<A>, predicate: (a: A) => boolean): Option<A>;
 export function filter<A>(opt: Option<A>, predicate: (a: A) => boolean): Option<A> {
   const o: any = opt;
   return (o !== null && predicate(o) ? o : null) as any;
