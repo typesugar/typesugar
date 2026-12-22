@@ -381,9 +381,8 @@ export const IO = {
 
   /**
    * Traverse in parallel (for independent IOs). Fails with the first error; the
-   * other programs still run to the end. Cancelling cancels them all. So does
-   * `f` throwing: its error is raised once the programs already started have
-   * run their finalizers.
+   * other programs still run to the end. Cancelling cancels them all and waits
+   * for their finalizers. So does `f` throwing, but its error is raised at once.
    */
   parTraverse<A, B>(arr: A[], f: (a: A) => IO<B>): IO<B[]> {
     return parallel(arr, f);
@@ -981,10 +980,14 @@ function asyncBranches<A>(register: (cb: (result: Either<Error, A>) => void) => 
   return { _tag: "Async", register: start as Async<A>["register"], cancelWaits: true };
 }
 
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  ((typeof value === "object" && value !== null) || typeof value === "function") &&
+  typeof (value as { then?: unknown }).then === "function";
+
 /**
  * Start `f(a)` for every element; the results in order, or the first error.
  * Always resumes on a later turn, so a loop over synchronous programs still
- * lets other work run.
+ * lets other work run. A result that is a promise is awaited, as `runIO` does.
  */
 function parallel<A, B>(arr: readonly A[], f: (a: A) => IO<B>): IO<B[]> {
   return asyncBranches((cb) => {
@@ -996,6 +999,14 @@ function parallel<A, B>(arr: readonly A[], f: (a: A) => IO<B>): IO<B[]> {
     const finished = () => {
       if (--running === 0) schedule(() => cb(Right(results)));
     };
+    const failed = (error: Error) =>
+      schedule(() => {
+        if (!threw) cb(Left(error));
+      });
+    const succeeded = (i: number, value: B) => {
+      results[i] = value;
+      finished();
+    };
     for (let i = 0; i < length; i++) {
       if (!(i in arr)) continue;
       let io: IO<B>;
@@ -1003,19 +1014,20 @@ function parallel<A, B>(arr: readonly A[], f: (a: A) => IO<B>): IO<B[]> {
         io = f(arr[i]);
       } catch (e) {
         threw = true;
-        cancelAll(branches, () => schedule(() => cb(Left(toError(e)))));
+        cancelAll(branches, () => {});
+        schedule(() => cb(Left(toError(e))));
         return branches;
       }
       running++;
       branches.push(
         runBranch(io, (result) => {
-          if (isLeft(result)) {
-            return schedule(() => {
-              if (!threw) cb(Left(result.left!));
-            });
-          }
-          results[i] = result.right;
-          finished();
+          if (isLeft(result)) return failed(result.left!);
+          const value: unknown = result.right;
+          if (!isThenable(value)) return succeeded(i, result.right);
+          Promise.resolve(value).then(
+            (v) => succeeded(i, v as B),
+            (e) => failed(toError(e))
+          );
         })
       );
     }

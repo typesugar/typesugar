@@ -504,7 +504,28 @@ describe("both, parTraverse and parSequence", () => {
       return n === 1 ? IO.raiseError(new Error("branch 1")) : slowFinalizer;
     });
     await expect(runIO(program as IO<never[]>)).rejects.toThrow("no program for 3");
+    await wait(10);
     expect(log).toEqual(["finalized"]);
+  });
+
+  it("parTraverse: the function's error doesn't wait for a program that can't be cancelled", async () => {
+    const stuck = IO.bracket(
+      IO.never,
+      () => IO.unit,
+      () => IO.unit
+    );
+    const program = IO.parTraverse([1, 2], (n) => {
+      if (n === 2) throw new Error("no program for 2");
+      return stuck;
+    });
+    await expect(runIO(program)).rejects.toThrow("no program for 2");
+  });
+
+  it("wait for a result that is a promise", async () => {
+    const late = IO.delay(() => Promise.resolve(1));
+    expect(await runIO(IO.both(late, IO.pure(2)))).toEqual([1, 2]);
+    const failing = IO.delay(() => Promise.reject(new Error("late")));
+    await expect(runIO(IO.parSequence([failing, late]))).rejects.toThrow("late");
   });
 
   it("parTraverse visits only the elements the array had at the start", async () => {
