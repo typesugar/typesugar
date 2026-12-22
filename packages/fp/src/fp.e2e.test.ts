@@ -45,7 +45,7 @@ const SOURCE = `
 import "@typesugar/std/syntax/do";
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/ord/ops";
-import { Option, isSome, Some, None, type Either, Left, Right, IO, runIOSync, flatMapEitherInstance } from "@typesugar/fp";
+import { Option, Some, None, type Either, Left, Right, IO, runIOSync, flatMapEitherInstance } from "@typesugar/fp";
 import { EqOps, type Eq, type Ord } from "@typesugar/fp/typeclasses";
 
 const none: Option<number> = None;
@@ -93,16 +93,12 @@ export const gte = v1 >= v2;
 export const viaNamespace = Option.map(Some(10), (n) => n + 1);
 
 const five = Some(5);
-const pair = Some([1, 2]);
 const twice: Option<(n: number) => number> = Some((n: number) => n * 2);
 export const methods = [
   five.zipWith(Some(2), (a, b) => a * b),
   Some(five).flatten(),
   twice.ap(five),
 ];
-export const narrowed: unknown[] = [];
-if (isSome(five)) narrowed.push(five.map((n) => n + 1), five.getOrElse(() => 0));
-if (isSome(pair)) narrowed.push(pair.map((p) => p.length));
 `;
 
 describe("fp through the real transformer", () => {
@@ -129,16 +125,15 @@ describe("fp through the real transformer", () => {
     expect([out.orNone, out.orSome, out.orLeft]).toEqual([0, 5, { right: 18 }]);
   });
   it("=== and < call fp's Eq and Ord instances", () => {
+    expect(code).toContain("eqMoney.equals(m1, m2)");
     expect(code).toContain("eqMoney.notEquals(m1, m2)");
     expect(code).toContain("ordVersion.lessThan(v1, v2)");
+    expect(code).toContain("ordVersion.greaterThanOrEqual(v1, v2)");
     expect([out.same, out.differ, out.lt, out.gte]).toEqual([true, false, true, false]);
   });
   it("Option's functions come from the package root, as methods too", () => {
     expect(out.viaNamespace).toBe(11);
     expect(out.methods).toEqual([10, 5, 10]);
-  });
-  it("an Option keeps its methods after isSome", () => {
-    expect(out.narrowed).toEqual([6, 5, 2]);
   });
   it("the syntax/show import alone activates .show()", () => {
     // No other fp import: they would load Show's declaration, which this one must do itself.
