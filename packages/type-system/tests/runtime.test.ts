@@ -100,6 +100,19 @@ export const w: Vec<number, 2> = Vec.from([1, 2], 2);
     expect(errs).toEqual([]);
   });
 
+  it("a generic call does not take the length from the type it is later given", () => {
+    const errs = typeErrors(`import { Vec } from "@typesugar/type-system";
+const mk = <T extends number[]>(t: T) => Vec.from(t);
+const pair = <T extends readonly [number, number]>(t: T) => Vec.from(t);
+declare const t: [number, number];
+export const v: Vec<number, 2> = mk(t);
+export const w: Vec<number, 2> = pair(t);
+export const any: Vec<number, number> = mk(t);
+`);
+    expect(errs).toHaveLength(2);
+    expect(errs.join("\n")).toMatch(/Vec<number, number>/);
+  });
+
   it("a mutable tuple's type does not give the length: push changes it", () => {
     const errs = typeErrors(`import { Vec } from "@typesugar/type-system";
 const t: [number, number] = [1, 2];

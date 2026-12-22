@@ -53,6 +53,20 @@ export type Full = Refined<Box, "Full">;
 const full = refinement<Box, "Full">((b) => b.n > 0, "Full");
 export function peek(b: Full): number { requires: { b.n > 0; } return b.n; }
 export function emptied() { const b = full.refine(Object.freeze(new Box())); b.empty(); return peek(b); }
+class Cell { accessor n = 1; }
+/**
+ * @refinement $.n > 0
+ * @frozen
+ */
+export type FullCell = Refined<Readonly<Cell>, "FullCell">;
+const fullCell = refinement<Readonly<Cell>, "FullCell">((c) => c.n > 0, "FullCell");
+export function look(c: FullCell): number { requires: { c.n > 0; } return c.n; }
+export function reset() {
+  const cell = new Cell();
+  const c = fullCell.refine(Object.freeze(cell));
+  cell.n = -5;
+  return look(c);
+}
 `,
   "frozen-order.ts": `${HEADER}
 type Texts = { readonly lo: string; readonly hi: string };
@@ -91,6 +105,62 @@ class Overloaded {
 }
 export const viaOverload = () => new Overloaded().f(-5);
 `,
+  // One object literal in each place where its type says that `write` takes any number.
+  "literals.ts": `${HEADER}
+interface Sink { write(n: number): number }
+type Write = Sink["write"];
+const open = (o: { sink?: Sink }) => o.sink!.write(-5);
+export const optionalProperty = () =>
+  open({ sink: { write(n: Positive): number { requires: { n > 0; } return n; } } });
+const send = (s?: Sink) => s!.write(-5);
+export const optionalParameter = () =>
+  send({ write(n: Positive): number { requires: { n > 0; } return n; } });
+export const nullable = () => {
+  const s: { sink: Sink | null } = { sink: { write(n: Positive): number { requires: { n > 0; } return n; } } };
+  return s.sink!.write(-5);
+};
+const either = (): Sink | string => ({ write(n: Positive): number { requires: { n > 0; } return n; } });
+export const unionWithAPrimitive = () => (either() as Sink).write(-5);
+const target = (t: Sink | { path: string }) => ("write" in t ? t.write(-5) : 0);
+export const unionWithAnother = () =>
+  target({ write(n: Positive): number { requires: { n > 0; } return n; } });
+const register = <T extends Sink>(s: T): number => (s as Sink).write(-5);
+export const generic = () =>
+  register({ write(n: Positive): number { requires: { n > 0; } return n; } });
+const registerAll = <T extends Record<string, Sink>>(s: T): number => (s as Record<string, Sink>).a.write(-5);
+export const genericRecord = () =>
+  registerAll({ a: { write(n: Positive): number { requires: { n > 0; } return n; } } });
+const handle = (handlers: Record<string, Write>) => handlers.a(-5);
+export const record = () =>
+  handle({ a(n: Positive): number { requires: { n > 0; } return n; } });
+`,
+  "members.ts": `${HEADER}
+interface Sink { write(n: number): number }
+class Open { [key: string]: Sink["write"] }
+class Closed extends Open { write(n: Positive): number { requires: { n > 0; } return n; } }
+const key: string = "write";
+export const inheritedIndex = () => new Closed()[key](-5);
+class Own { [key: string]: Sink["write"]; write(n: Positive): number { requires: { n > 0; } return n; } }
+export const ownIndex = () => new Own()[key](-5);
+class Log { write(n: Positive): number { requires: { n > 0; } return n; } }
+interface Log extends Sink {}
+const log: Sink = new Log();
+export const mergedInterface = () => log.write(-5);
+const put: unique symbol = Symbol("put");
+class Store { [put](n: number): number { return n; } }
+class Strict extends Store { override [put](n: Positive): number { requires: { n > 0; } return n; } }
+const store: Store = new Strict();
+export const symbolNamed = () => store[put](-5);
+
+const one = refinement<number, "Positive">((n) => n > 0, "Positive").refine(1) as Positive;
+function defaulted(x: Positive = one): number { requires: { x > 0; } return x; }
+const thunk: () => number = defaulted;
+export const defaultedParameter = () => [-5].map(thunk)[0];
+interface Repo { list(): number }
+class Rows implements Repo { list(limit: Positive = one): number { requires: { limit > 0; } return limit; } }
+const repo: Repo = new Rows();
+export const defaultedMethod = () => [-5].map(repo.list)[0];
+`,
   "result-name.ts": `${HEADER}
 export const result = 200;
 export function status(ok: boolean): number { ensures: { result >= 200; } return ok ? 200 : 0; }
@@ -118,8 +188,15 @@ interface Named { name(): string }
 class Square extends Shape implements Named {
   override scale(by: Positive): number { requires: { by > 0; } return by * by; }
   grow(by: Positive): number { requires(by > 0); return by; }
-  name(prefix: Positive = Checked.refine(1)): string { requires: { prefix > 0; } return "square"; }
+  name(): string { return "square"; }
 }
+interface Grower { grow(by: Positive): number }
+const growers: { first: Grower; second?: Grower | null; all: Record<string, Grower["grow"]> } = {
+  first: { grow(by: Positive): number { requires: { by > 0; } return by; } },
+  second: { grow(by: Positive): number { requires: { by > 0; } return by; } },
+  all: { grow(by: Positive): number { requires: { by > 0; } return by; } },
+};
+export const plain = { grow(by: Positive): number { requires: { by > 0; } return by; } };
 const LIMIT = 10;
 export function constant(n: number): number { ensures: { LIMIT > 5; } return n; }
 `,
@@ -148,7 +225,7 @@ afterAll(() => {
 const { PreconditionError, PostconditionError } = contracts;
 
 describe("@frozen gives facts only about properties that hold primitives", () => {
-  it.each(["movedStart", "cleared", "emptied"])("%s: the check stays", (name) => {
+  it.each(["movedStart", "cleared", "emptied", "reset"])("%s: the check stays", (name) => {
     expect(() => project.load("frozen.ts")[name]()).toThrow(PreconditionError);
   });
 
@@ -171,6 +248,30 @@ describe("a parameter that can be passed a value its type excludes", () => {
       expect(() => project.load("receivers.ts")[name]()).toThrow(PreconditionError);
     }
   );
+
+  it.each([
+    "optionalProperty",
+    "optionalParameter",
+    "nullable",
+    "unionWithAPrimitive",
+    "unionWithAnother",
+    "generic",
+    "genericRecord",
+    "record",
+  ])("an object literal's method, %s: the check stays", (name) => {
+    expect(() => project.load("literals.ts")[name]()).toThrow(PreconditionError);
+  });
+
+  it.each([
+    "inheritedIndex",
+    "ownIndex",
+    "mergedInterface",
+    "symbolNamed",
+    "defaultedParameter",
+    "defaultedMethod",
+  ])("%s: the check stays", (name) => {
+    expect(() => project.load("members.ts")[name]()).toThrow(PreconditionError);
+  });
 
   it("without strictFunctionTypes that is every parameter", () => {
     expect(() => bivariant.load("callback.ts").viaCallback()).toThrow(PreconditionError);

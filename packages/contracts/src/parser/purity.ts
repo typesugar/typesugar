@@ -27,6 +27,7 @@ import {
   hasJsDocTag,
   isConstVariable,
   isOwnTarget,
+  isStructuredClone,
   isSyntheticNode,
   type MacroContext,
 } from "@typesugar/core";
@@ -296,6 +297,10 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
       const callee = unwrap(call.expression);
       return ts.isPropertyAccessExpression(callee) && isStateless(callee.expression);
     }
+    if (needs === "new-iterator-receiver") {
+      const callee = unwrap(call.expression);
+      return ts.isPropertyAccessExpression(callee) && isNewIterator(callee.expression);
+    }
     if (first === undefined) return true;
     if (needs === "reusable-iterable") return !mayUseUp(first);
     // A literal is a new object each time, so its position is nobody else's.
@@ -320,6 +325,9 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
       return isPure(callee.left, call) && isPure(callee.right, call); // `a ?? b`
     }
     if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) return true; // walked
+    if (isStructuredClone(program, callee)) {
+      return call?.arguments.length === 1; // its options can take a buffer from the value
+    }
     // `@pure` may be written on any overload, on the implementation, or on the
     // variable or property that holds the function.
     const symbols = named(callee);
