@@ -117,13 +117,20 @@ The same check runs on `@refinement` predicates, which the prover treats as fact
 Removing a check trusts everything the proof used. Today the trust is implicit. Each fact gets a
 `source`, carried through `ProofStep.usedFacts` (`prover/certificate.ts`):
 
-| Source                    | Trusted to hold because                                        | Fails when                                                                                         |
-| ------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `refined-parameter`       | the value was built by a checked constructor or `unsafeRefine` | an `unsafeRefine` site is wrong, a generic `as T` hides the type, or a JavaScript caller passes it |
-| `body` (Wave 3)           | control flow or a check that ran                               | never, if the prover is right                                                                      |
-| `callee-ensures` (Wave 4) | the callee's check is emitted or proven                        | the callee's build stripped it (`mode`), or the `.d.ts` lies                                       |
-| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                            | the rule is unsound                                                                                |
-| `plugin:<name>`           | a `registerProverPlugin` prover                                | the plugin is unsound                                                                              |
+| Source                                  | Trusted to hold because                                              | Fails when                                                                                         |
+| --------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `refined-parameter`                     | the value was built by a checked constructor or `unsafeRefine`       | an `unsafeRefine` site is wrong, a generic `as T` hides the type, or a JavaScript caller passes it |
+| `refined-parameter` of a `@frozen` type | the constructor froze the value, so its own properties cannot change | a constructor of the type does not freeze (the tag is the type author's promise)                   |
+| `body` (Wave 3)                         | control flow or a check that ran                                     | never, if the prover is right                                                                      |
+| `callee-ensures` (Wave 4)               | the callee's check is emitted or proven                              | the callee's build stripped it (`mode`), or the `.d.ts` lies                                       |
+| `custom-rule:<name>`                    | a rule from `registerAlgebraicRule`                                  | the rule is unsound                                                                                |
+| `plugin:<name>`                         | a `registerProverPlugin` prover                                      | the plugin is unsound                                                                              |
+
+**Mutation.** A refined type describes the value when it was checked. A primitive cannot change
+afterwards; an object or array can, with no cast (`xs.pop()` on a `NonEmptyArray`). So a refinement
+of a mutable value gives no facts at all, unless its type says `@frozen`: every constructor freezes
+its values, as `Vec`'s do. Freezing is shallow, so such a type gives only the facts about the
+value's own properties (`$.length`, not `$.items.length`).
 
 Outputs:
 

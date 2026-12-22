@@ -265,7 +265,10 @@ proven condition has its runtime check removed, the prover is deliberately
 conservative: it only reasons about comparisons between variables and numeric
 literals (plus two-term sums/differences, with IEEE floating-point–aware
 rules), treats facts from refined parameter types as holding at function
-entry, and for postconditions ignores facts about parameters that are
+entry, and takes none from a parameter whose value can change after it was
+refined (an array or object, unless its type is
+[`@frozen`](/guides/contracts-refined#values-that-can-change)) or that can be
+`undefined`. For postconditions it also ignores facts about parameters that are
 reassigned in the body, are not of a primitive type, or are shadowed by the
 result name. Anything else falls back to a runtime check. A fuzz test in the
 package checks that no proven goal is falsified by values satisfying the facts.

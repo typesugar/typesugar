@@ -29,14 +29,14 @@ Proof elision is opt-in: set `contracts.proveAtCompileTime: true` (or `TYPESUGAR
 
 ## Built-in Refined Types
 
-The refined types in `@typesugar/type-system` carry their facts in the package's published declarations:
+The refined types in `@typesugar/type-system` carry their facts in the package's published declarations. The array types are the exception: they are mutable, so the prover takes no facts from them ([why](#values-that-can-change)).
 
-| Category      | Types                                                                                                           |
-| ------------- | --------------------------------------------------------------------------------------------------------------- |
-| **Numeric**   | `Positive`, `NonNegative`, `Negative`, `NonZero`, `ValidDivisor`, `Int`, `Byte`, `Port`, `Percentage`, `Finite` |
-| **String**    | `NonEmpty`, `Trimmed`, `Lowercase`, `Uppercase`, `Email`, `Url`, `Uuid`                                         |
-| **Array**     | `NonEmptyArray`, `MaxLength<T, N>`, `MinLength<T, N>`                                                           |
-| **Dependent** | `Vec<T, N>` (length-indexed vectors)                                                                            |
+| Category                      | Types                                                                                                           |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Numeric**                   | `Positive`, `NonNegative`, `Negative`, `NonZero`, `ValidDivisor`, `Int`, `Byte`, `Port`, `Percentage`, `Finite` |
+| **String**                    | `NonEmpty`, `Trimmed`, `Lowercase`, `Uppercase`, `Email`, `Url`, `Uuid`                                         |
+| **Array** (mutable: no facts) | `NonEmptyArray`, `MaxLength<T, N>`, `MinLength<T, N>`                                                           |
+| **Dependent**                 | `Vec<T, N>` (length-indexed, frozen vectors)                                                                    |
 
 Widening (`@widens`) between them, which also gives the prover the wider type's facts:
 
@@ -73,12 +73,41 @@ function half(n: PositiveEven): number {
 | Tag                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@refinement <predicate>`       | What every value satisfies, as one JavaScript expression. The free identifier `$` is the value; `${N}` is the alias's type parameter `N`, filled in when the argument is a literal (`@refinement $.length === ${N}` on `Vec<T, N>`).                                                                                                                                                                                                                            |
+| `@frozen`                       | Every constructor of the type freezes its values. Needed for a refinement of an array or object to give facts (see [Values that can change](#values-that-can-change)).                                                                                                                                                                                                                                                                                          |
 | `@widens A, B`                  | The type is a subtype of the refined types `A` and `B`, named as they are in scope at the declaration (imports included). Their facts hold too, transitively. A name must resolve to a refined type (an alias with `@refinement` or `@widens`, or an alias of one).                                                                                                                                                                                             |
 | `@decidable <level> [strategy]` | `compile-time`, `decidable`, `runtime` or `undecidable`, and optionally `constant`, `type`, `algebra` or `linear`. A `compile-time` type makes the prover warn when a fact it states falls back to a runtime check (see [Decidability Warnings](/guides/contracts#decidability-warnings)). The decorator form `@decidable("compile-time", "constant")` on the alias (imported from `@typesugar/contracts`) says the same, and the macro turns it into this tag. |
+
+A predicate may name only `$`, `${N}` and standard globals (`Number`, `Math`, `Infinity`, ...). Any other name could mean something else where the type is used: with `@refinement $ <= MAX`, the prover would compare your `MAX` with the caller's. Such a predicate is reported and gives no facts, so write the value out (`$ <= 100`), or leave `@refinement` off and let the check run. A standard global that the caller's file shadows gives no fact there either.
 
 The predicate is parsed and substituted on its syntax tree, never as text: only a free `$` is the value. A `$` inside a string, regular expression or template literal (`$.startsWith("$")`, `/^\$\d+$/.test($)`), a property named `$` (`$.$`), or a parameter `$` of a nested function (`$.every(($) => $ > 0)`) keeps its meaning. `${N}` is read only where `$` is directly followed by `{` in code; inside a template literal `${...}` is the template's own substitution, so write `` `${${N}}` `` to put the argument there. A predicate that is not a single expression, or a `${X}` naming no type parameter, is reported and gives no facts.
 
 Facts belong to the declaration, not to the brand string: two packages that each declare a `Positive` keep their own facts, and `Refined<number, "Positive">` written inline (with no alias declaration) gives none. A malformed tag, or a `@widens` name that resolves to no refined type (`@widens Lowercase` with nothing imported binds TypeScript's intrinsic `Lowercase<S>`, which is not one), is reported as a warning on the first parameter that uses the type, when the prover runs.
+
+### Values that can change
+
+A refined type describes a value when it was checked. A number or a string cannot change afterwards, but an array or object can: `xs.pop()` is legal on a `NonEmptyArray`. So a refinement of an array or object gives the prover no facts, and its conditions are checked at runtime:
+
+```typescript
+import type { NonEmptyArray, Vec } from "@typesugar/type-system";
+
+function first(xs: NonEmptyArray<number>): number {
+  requires: {
+    xs.length > 0;
+  } // Checked: xs may have been emptied since it was refined
+  return xs[0];
+}
+
+function last(v: Vec<number, 3>): number {
+  requires: {
+    v.length === 3;
+  } // Elided with proveAtCompileTime: a Vec is frozen
+  return v[2];
+}
+```
+
+If every constructor of your type freezes its values, say so with `@frozen`. Freezing an object fixes its own properties and not what they refer to, so only predicates about those give facts: `$.length > 0` does, `$.items.length > 0` does not (it is reported).
+
+A parameter also gives no facts when it can be `undefined` or `null`: when it is optional, or when `strictNullChecks` is off.
 
 ## Runtime helpers: `@typesugar/contracts/refined`
 

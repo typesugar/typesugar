@@ -159,7 +159,7 @@ export function tryProve(
  */
 function tryProveRuntime(goal: string, facts: TypeFact[]): ProofResult {
   // Layer 1: Constant evaluation (simple cases)
-  const trimmed = goal.trim().toLowerCase();
+  const trimmed = goal.trim(); // `TRUE` is an identifier, not `true`
   if (trimmed === "true") {
     return { proven: true, method: "constant", reason: "statically true" };
   }

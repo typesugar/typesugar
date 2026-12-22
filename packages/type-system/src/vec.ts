@@ -203,7 +203,9 @@ type SubtractionTable = {
  * The length is tracked at the type level via the brand.
  *
  * The prover reads the fact below for a literal `N` (`Vec<number, 3>`).
+ * Every constructor freezes the array, so the length cannot change.
  * @refinement $.length === ${N}
+ * @frozen
  * @decidable compile-time constant
  */
 export type Vec<T, N extends number> = Refined<readonly T[], `Vec<${N}>`> & {

@@ -261,340 +261,341 @@
       <aside id="panel" aria-live="polite"></aside>
     </main>
     <script>
-      const N = [
-        {
-          id: "src",
-          x: 300,
-          y: 20,
-          w: 260,
-          h: 54,
-          fill: "--today",
-          title: "Function with contract blocks",
-          tag: "requires: / ensures: / @invariant",
-          wave: "Input",
-          today:
-            "<code>requires:</code>, <code>ensures:</code>, inline <code>requires()</code> and <code>@invariant</code> conditions, written as JavaScript expressions.",
-          prop: "Adds <code>assert:</code> blocks (Wave 3) and <code>forall</code> / <code>exists</code> / <code>range</code> (Wave 5).",
-          inputs:
-            "User source; the file imports <code>@typesugar/contracts/syntax</code> for the labels.",
-          outputs: "Parsed conditions (<code>parser/contract-block.ts</code>).",
-          decisions: "D1 (decided): the label is <code>assert:</code>.",
-          checks: "Statement shape only today: each statement must be an expression.",
-        },
-        {
-          id: "pure",
-          x: 300,
-          y: 110,
-          w: 260,
-          h: 54,
-          fill: "--w1",
-          title: "Purity check",
-          tag: "Wave 1",
-          wave: "Wave 1 (S)",
-          today: "None. Any expression is accepted, including assignments and calls with effects.",
-          prop: "Rejects assignments, <code>++</code>/<code>--</code>, <code>delete</code>, <code>new</code>, <code>await</code>, and calls unless the callee resolves by declaration to <code>@pure</code>, a listed built-in, or <code>old</code>/<code>forall</code>/<code>exists</code>. Also runs on <code>@refinement</code> predicates.",
-          inputs: "Each condition's AST; the checker to resolve callees.",
-          outputs: "Diagnostics; only pure conditions go on.",
-          decisions: "D2 (decided): errors; unannotated getters warn.",
-          checks: "A condition's result is the same whether it runs, is proven, or is stripped.",
-        },
-        {
-          id: "param",
-          x: 36,
-          y: 230,
-          w: 180,
-          h: 64,
-          fill: "--today",
-          title: "Parameter types",
-          tag: "today",
-          wave: "Today, unchanged",
-          today:
-            "The only source. <code>extractTypeFacts</code> reads each parameter's refined type (<code>@refinement</code>, <code>@widens</code>) through the checker.",
-          prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted.",
-          inputs: "Parameter type annotations.",
-          outputs: "Facts at function entry.",
-          decisions:
-            "D5 (decided): casts to refined types and <code>any</code> flowing into them are errors; use <code>.refine</code> or <code>unsafeRefine</code>.",
-          checks:
-            "Holds only if values came from checked constructors; casts and JavaScript callers break it.",
-        },
-        {
-          id: "body",
-          x: 236,
-          y: 230,
-          w: 180,
-          h: 64,
-          fill: "--w3",
-          title: "Body facts",
-          tag: "Wave 3",
-          wave: "Wave 3 (M)",
-          today:
-            "None. An <code>if</code> guard, an early return or a check that already ran is not a fact.",
-          prop: "Facts from branches, early exits, ternaries, emitted or proven <code>requires</code>, <code>const</code> literals and <code>assert:</code> blocks. Postconditions proved at every <code>return</code> with <code>result === e</code>.",
-          inputs: "The function body, walked top-down once.",
-          outputs: "A fact set per program point, tagged <code>body</code>.",
-          decisions: "D1 (label name).",
-          checks:
-            "Stability: <code>let</code> facts end at assignment; property paths end at any call, <code>await</code>, <code>yield</code> or property write; no flow into nested functions.",
-        },
-        {
-          id: "callee",
-          x: 436,
-          y: 230,
-          w: 180,
-          h: 64,
-          fill: "--w4",
-          title: "Callee ensures",
-          tag: "Wave 4",
-          wave: "Wave 4 (M)",
-          today: "None. A caller cannot use what a called function promises.",
-          prop: "At <code>const y = f(a, b)</code> with stable arguments, <code>f</code>'s summary (ensures about <code>result</code> and stable primitive parameters) is a fact about <code>y</code>. Functions and static methods only.",
-          inputs:
-            "The callee's declaration, resolved through the checker; its summary cached per program by declaration; or <code>@ensures</code> tags in a <code>.d.ts</code>.",
-          outputs: "Facts tagged <code>callee-ensures</code>.",
-          decisions: "D3 (decided): a stripped callee check gives no fact.",
-          checks:
-            "Only when the callee's check is emitted or proven in its build (<code>@ensuresStatus</code>).",
-        },
-        {
-          id: "quant",
-          x: 636,
-          y: 230,
-          w: 186,
-          h: 64,
-          fill: "--w5",
-          title: "Quantifier facts",
-          tag: "Wave 5",
-          wave: "Wave 5 (M)",
-          today: "None; no quantifiers.",
-          prop: "<code>forall(xs, p)</code> gives <code>p(e)</code> for a <code>for…of</code> binding or <code>xs[i]</code> with <code>i</code> proven in bounds. Recognised by symbol, stored as a quantifier node.",
-          inputs:
-            "Conditions using <code>forall</code> / <code>exists</code>; element-type refinements.",
-          outputs: "Element facts; quantifier goals.",
-          decisions: "D6: wave order.",
-          checks: "Ends where a fact about <code>xs</code> ends (Wave 3 rules).",
-        },
-        {
-          id: "prover",
-          x: 300,
-          y: 340,
-          w: 260,
-          h: 54,
-          fill: "--today",
-          title: "Prover layers",
-          tag: "constant, type, algebraic, linear, plugins",
-          wave: "Today, extended",
-          today:
-            "Constant evaluation, type facts, algebraic rules, Fourier-Motzkin linear arithmetic, then plugins. Facts are strings parsed by <code>prover/expr.ts</code>.",
-          prop: "Same layers; facts carry a <code>source</code>; adds quantifier nodes and per-return goals.",
-          inputs: "A goal and the facts at its program point.",
-          outputs: "Proven or not, with a certificate listing used facts.",
-          decisions: "D4 (decided): report only, no new gate on rules and plugins.",
-          checks:
-            "<code>tests/prover-soundness.test.ts</code> fuzz, extended each wave with <code>NaN</code>, <code>±Infinity</code>, <code>-0</code>.",
-        },
-        {
-          id: "removed",
-          x: 120,
-          y: 440,
-          w: 260,
-          h: 60,
-          fill: "--w2",
-          title: "Check removed",
-          tag: "assumptions recorded (Wave 2)",
-          wave: "Wave 2 (S)",
-          today: "The check disappears with no record of what the proof trusted.",
-          prop: "Each removal records its fact sources: <code>refined-parameter</code>, <code>body</code>, <code>callee-ensures</code>, <code>custom-rule:…</code>, <code>plugin:…</code>.",
-          inputs: "Proof certificate.",
-          outputs: "Report rows; nothing in the emitted JavaScript.",
-          decisions: "D4 and D5 (decided).",
-          checks: "Every removal is visible in the report.",
-        },
-        {
-          id: "emitted",
-          x: 480,
-          y: 440,
-          w: 260,
-          h: 60,
-          fill: "--today",
-          title: "Runtime check emitted",
-          tag: "becomes a body fact (Wave 3)",
-          wave: "Today, extended",
-          today:
-            "<code>if (!(c)) throw new PreconditionError(…)</code>; nothing downstream uses it.",
-          prop: "After an emitted <code>requires</code> or <code>assert:</code> check, its condition is a body fact. <code>assert:</code> throws <code>AssertionError</code>.",
-          inputs: "An unproven condition.",
-          outputs: "A check in the JavaScript, and a fact for later goals.",
-          decisions: "D1.",
-          checks: "A stripped check (<code>mode</code>) gives no fact.",
-        },
-        {
-          id: "js",
-          x: 310,
-          y: 560,
-          w: 240,
-          h: 54,
-          fill: "--today",
-          title: "Emitted JavaScript",
-          tag: "callers in this program",
-          wave: "Output",
-          today: "The function with its remaining checks.",
-          prop: "Fewer checks where body facts, callee ensures or quantifier facts prove them.",
-          inputs: "Removed and emitted checks.",
-          outputs: "Runs in the user's app.",
-          decisions: "None.",
-          checks:
-            "Behaviour changes only where a check is newly proven or a condition is rejected as impure.",
-        },
-        {
-          id: "dts",
-          x: 584,
-          y: 560,
-          w: 240,
-          h: 54,
-          fill: "--w4",
-          title: ".d.ts with @ensures",
-          tag: "downstream packages",
-          wave: "Wave 4 (M)",
-          today:
-            "The <code>ensures</code> block lives in the body, so the <code>.d.ts</code> loses it.",
-          prop: "<code>@ensures &lt;predicate&gt;</code> and <code>@ensuresStatus checked|proven|stripped</code> merged into the declaration's JSDoc.",
-          inputs: "The callee summary and the build's <code>mode</code>.",
-          outputs: "Facts for consumers in other packages.",
-          decisions:
-            "D3 (decided): <code>stripped</code> gives consumers no fact; <code>checked</code> and <code>proven</code> do.",
-          checks:
-            "Consumers trust <code>.d.ts</code> tags as they trust its types; the report names them.",
-        },
-        {
-          id: "report",
-          x: 36,
-          y: 560,
-          w: 240,
-          h: 54,
-          fill: "--w2",
-          title: "Contracts report",
-          tag: "CI and reviewers",
-          wave: "Wave 2 (S)",
-          today: "None.",
-          prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus casts to refined types. Guide section "What a removed check trusts".',
-          inputs: "Recorded assumptions.",
-          outputs: "A list a reviewer or CI job can read.",
-          decisions: "D4 and D5 (decided).",
-          checks: "Body-only proofs counted, not listed, unless <code>--verbose</code>.",
-        },
-        {
-          id: "callsite",
-          x: 596,
-          y: 340,
-          w: 226,
-          h: 54,
-          fill: "--w6",
-          title: "Call-site requires",
-          tag: "Wave 6: error when violated",
-          wave: "Wave 6 (S)",
-          today:
-            "A <code>requires</code> runs only inside the callee. <code>clamp(x, 100, 0)</code> compiles and throws at run time.",
-          prop: "Each call substitutes its arguments into the callee's <code>requires</code> summary. If the caller's facts prove the condition false, the call is a compile error. Proven or unknown: nothing changes, and the callee's check still runs.",
-          inputs:
-            "The callee's <code>requires</code> summary (same restrictions as Wave 4; <code>@requires</code> in <code>.d.ts</code>); the caller's facts (literals, <code>const</code>, refined types, Wave 3 body facts).",
-          outputs:
-            "Compile errors; call-site counts in the report; an optional warning for unproven calls.",
-          decisions:
-            "None open. Skipping the callee's check at proven call sites is a follow-up PEP.",
-          checks: "Only adds errors, never removes a check. An error names the facts it used.",
-        },
-      ];
-      const E = [
-        ["src", "pure"],
-        ["pure", "param"],
-        ["pure", "body"],
-        ["pure", "callee"],
-        ["pure", "quant"],
-        ["param", "prover"],
-        ["body", "prover"],
-        ["callee", "prover"],
-        ["callee", "callsite"],
-        ["quant", "prover"],
-        ["prover", "removed", "proven"],
-        ["prover", "emitted", "not proven"],
-        ["removed", "report"],
-        ["removed", "js"],
-        ["emitted", "js"],
-        ["emitted", "dts", "status"],
-      ];
-      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
-      const ns = "http://www.w3.org/2000/svg";
-      const edges = document.getElementById("edges"),
-        nodes = document.getElementById("nodes");
-      function el(tag, attrs, parent) {
-        const e = document.createElementNS(ns, tag);
-        for (const k in attrs) e.setAttribute(k, attrs[k]);
-        parent.appendChild(e);
-        return e;
-      }
-      function bottomOf(n) {
-        return [n.x + n.w / 2, n.y + n.h];
-      }
-      function topOf(n) {
-        return [n.x + n.w / 2, n.y];
-      }
-      for (const [a, b, label, dashed] of E) {
-        const A = byId[a],
-          B = byId[b];
-        let d;
-        {
-          const s = bottomOf(A),
-            t = topOf(B);
-          const my = (s[1] + t[1]) / 2;
-          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
-          if (label)
-            el(
-              "text",
-              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
-              edges
-            ).textContent = label;
+        const N = [
+          {
+            id: "src",
+            x: 300,
+            y: 20,
+            w: 260,
+            h: 54,
+            fill: "--today",
+            title: "Function with contract blocks",
+            tag: "requires: / ensures: / @invariant",
+            wave: "Input",
+            today:
+              "<code>requires:</code>, <code>ensures:</code>, inline <code>requires()</code> and <code>@invariant</code> conditions, written as JavaScript expressions.",
+            prop: "Adds <code>assert:</code> blocks (Wave 3) and <code>forall</code> / <code>exists</code> / <code>range</code> (Wave 5).",
+            inputs:
+              "User source; the file imports <code>@typesugar/contracts/syntax</code> for the labels.",
+            outputs: "Parsed conditions (<code>parser/contract-block.ts</code>).",
+            decisions: "D1 (decided): the label is <code>assert:</code>.",
+            checks: "Statement shape only today: each statement must be an expression.",
+          },
+          {
+            id: "pure",
+            x: 300,
+            y: 110,
+            w: 260,
+            h: 54,
+            fill: "--w1",
+            title: "Purity check",
+            tag: "Wave 1",
+            wave: "Wave 1 (S)",
+            today: "None. Any expression is accepted, including assignments and calls with effects.",
+            prop: "Rejects assignments, <code>++</code>/<code>--</code>, <code>delete</code>, <code>new</code>, <code>await</code>, and calls unless the callee resolves by declaration to <code>@pure</code>, a listed built-in, or <code>old</code>/<code>forall</code>/<code>exists</code>. Also runs on <code>@refinement</code> predicates.",
+            inputs: "Each condition's AST; the checker to resolve callees.",
+            outputs: "Diagnostics; only pure conditions go on.",
+            decisions: "D2 (decided): errors; unannotated getters warn.",
+            checks: "A condition's result is the same whether it runs, is proven, or is stripped.",
+          },
+          {
+            id: "param",
+            x: 36,
+            y: 230,
+            w: 180,
+            h: 64,
+            fill: "--today",
+            title: "Parameter types",
+            tag: "today",
+            wave: "Today, unchanged",
+            today:
+              "The only source. <code>extractTypeFacts</code> reads each parameter's refined type (<code>@refinement</code>, <code>@widens</code>) through the checker.",
+            prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted.",
+            inputs: "Parameter type annotations.",
+            outputs: "Facts at function entry.",
+            decisions:
+              "D5 (decided): casts to refined types and <code>any</code> flowing into them are errors; use <code>.refine</code> or <code>unsafeRefine</code>.",
+            checks:
+              "Holds only if values came from checked constructors; casts and JavaScript callers break it.",
+              "Mutable values give no facts: an array or object can change after it was refined. Only a type marked <code>@frozen</code> (<code>Vec</code>) keeps facts, about its own properties.",
+          },
+          {
+            id: "body",
+            x: 236,
+            y: 230,
+            w: 180,
+            h: 64,
+            fill: "--w3",
+            title: "Body facts",
+            tag: "Wave 3",
+            wave: "Wave 3 (M)",
+            today:
+              "None. An <code>if</code> guard, an early return or a check that already ran is not a fact.",
+            prop: "Facts from branches, early exits, ternaries, emitted or proven <code>requires</code>, <code>const</code> literals and <code>assert:</code> blocks. Postconditions proved at every <code>return</code> with <code>result === e</code>.",
+            inputs: "The function body, walked top-down once.",
+            outputs: "A fact set per program point, tagged <code>body</code>.",
+            decisions: "D1 (label name).",
+            checks:
+              "Stability: <code>let</code> facts end at assignment; property paths end at any call, <code>await</code>, <code>yield</code> or property write; no flow into nested functions.",
+          },
+          {
+            id: "callee",
+            x: 436,
+            y: 230,
+            w: 180,
+            h: 64,
+            fill: "--w4",
+            title: "Callee ensures",
+            tag: "Wave 4",
+            wave: "Wave 4 (M)",
+            today: "None. A caller cannot use what a called function promises.",
+            prop: "At <code>const y = f(a, b)</code> with stable arguments, <code>f</code>'s summary (ensures about <code>result</code> and stable primitive parameters) is a fact about <code>y</code>. Functions and static methods only.",
+            inputs:
+              "The callee's declaration, resolved through the checker; its summary cached per program by declaration; or <code>@ensures</code> tags in a <code>.d.ts</code>.",
+            outputs: "Facts tagged <code>callee-ensures</code>.",
+            decisions: "D3 (decided): a stripped callee check gives no fact.",
+            checks:
+              "Only when the callee's check is emitted or proven in its build (<code>@ensuresStatus</code>).",
+          },
+          {
+            id: "quant",
+            x: 636,
+            y: 230,
+            w: 186,
+            h: 64,
+            fill: "--w5",
+            title: "Quantifier facts",
+            tag: "Wave 5",
+            wave: "Wave 5 (M)",
+            today: "None; no quantifiers.",
+            prop: "<code>forall(xs, p)</code> gives <code>p(e)</code> for a <code>for…of</code> binding or <code>xs[i]</code> with <code>i</code> proven in bounds. Recognised by symbol, stored as a quantifier node.",
+            inputs:
+              "Conditions using <code>forall</code> / <code>exists</code>; element-type refinements.",
+            outputs: "Element facts; quantifier goals.",
+            decisions: "D6: wave order.",
+            checks: "Ends where a fact about <code>xs</code> ends (Wave 3 rules).",
+          },
+          {
+            id: "prover",
+            x: 300,
+            y: 340,
+            w: 260,
+            h: 54,
+            fill: "--today",
+            title: "Prover layers",
+            tag: "constant, type, algebraic, linear, plugins",
+            wave: "Today, extended",
+            today:
+              "Constant evaluation, type facts, algebraic rules, Fourier-Motzkin linear arithmetic, then plugins. Facts are strings parsed by <code>prover/expr.ts</code>.",
+            prop: "Same layers; facts carry a <code>source</code>; adds quantifier nodes and per-return goals.",
+            inputs: "A goal and the facts at its program point.",
+            outputs: "Proven or not, with a certificate listing used facts.",
+            decisions: "D4 (decided): report only, no new gate on rules and plugins.",
+            checks:
+              "<code>tests/prover-soundness.test.ts</code> fuzz, extended each wave with <code>NaN</code>, <code>±Infinity</code>, <code>-0</code>.",
+          },
+          {
+            id: "removed",
+            x: 120,
+            y: 440,
+            w: 260,
+            h: 60,
+            fill: "--w2",
+            title: "Check removed",
+            tag: "assumptions recorded (Wave 2)",
+            wave: "Wave 2 (S)",
+            today: "The check disappears with no record of what the proof trusted.",
+            prop: "Each removal records its fact sources: <code>refined-parameter</code>, <code>body</code>, <code>callee-ensures</code>, <code>custom-rule:…</code>, <code>plugin:…</code>.",
+            inputs: "Proof certificate.",
+            outputs: "Report rows; nothing in the emitted JavaScript.",
+            decisions: "D4 and D5 (decided).",
+            checks: "Every removal is visible in the report.",
+          },
+          {
+            id: "emitted",
+            x: 480,
+            y: 440,
+            w: 260,
+            h: 60,
+            fill: "--today",
+            title: "Runtime check emitted",
+            tag: "becomes a body fact (Wave 3)",
+            wave: "Today, extended",
+            today:
+              "<code>if (!(c)) throw new PreconditionError(…)</code>; nothing downstream uses it.",
+            prop: "After an emitted <code>requires</code> or <code>assert:</code> check, its condition is a body fact. <code>assert:</code> throws <code>AssertionError</code>.",
+            inputs: "An unproven condition.",
+            outputs: "A check in the JavaScript, and a fact for later goals.",
+            decisions: "D1.",
+            checks: "A stripped check (<code>mode</code>) gives no fact.",
+          },
+          {
+            id: "js",
+            x: 310,
+            y: 560,
+            w: 240,
+            h: 54,
+            fill: "--today",
+            title: "Emitted JavaScript",
+            tag: "callers in this program",
+            wave: "Output",
+            today: "The function with its remaining checks.",
+            prop: "Fewer checks where body facts, callee ensures or quantifier facts prove them.",
+            inputs: "Removed and emitted checks.",
+            outputs: "Runs in the user's app.",
+            decisions: "None.",
+            checks:
+              "Behaviour changes only where a check is newly proven or a condition is rejected as impure.",
+          },
+          {
+            id: "dts",
+            x: 584,
+            y: 560,
+            w: 240,
+            h: 54,
+            fill: "--w4",
+            title: ".d.ts with @ensures",
+            tag: "downstream packages",
+            wave: "Wave 4 (M)",
+            today:
+              "The <code>ensures</code> block lives in the body, so the <code>.d.ts</code> loses it.",
+            prop: "<code>@ensures &lt;predicate&gt;</code> and <code>@ensuresStatus checked|proven|stripped</code> merged into the declaration's JSDoc.",
+            inputs: "The callee summary and the build's <code>mode</code>.",
+            outputs: "Facts for consumers in other packages.",
+            decisions:
+              "D3 (decided): <code>stripped</code> gives consumers no fact; <code>checked</code> and <code>proven</code> do.",
+            checks:
+              "Consumers trust <code>.d.ts</code> tags as they trust its types; the report names them.",
+          },
+          {
+            id: "report",
+            x: 36,
+            y: 560,
+            w: 240,
+            h: 54,
+            fill: "--w2",
+            title: "Contracts report",
+            tag: "CI and reviewers",
+            wave: "Wave 2 (S)",
+            today: "None.",
+            prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus casts to refined types. Guide section "What a removed check trusts".',
+            inputs: "Recorded assumptions.",
+            outputs: "A list a reviewer or CI job can read.",
+            decisions: "D4 and D5 (decided).",
+            checks: "Body-only proofs counted, not listed, unless <code>--verbose</code>.",
+          },
+          {
+            id: "callsite",
+            x: 596,
+            y: 340,
+            w: 226,
+            h: 54,
+            fill: "--w6",
+            title: "Call-site requires",
+            tag: "Wave 6: error when violated",
+            wave: "Wave 6 (S)",
+            today:
+              "A <code>requires</code> runs only inside the callee. <code>clamp(x, 100, 0)</code> compiles and throws at run time.",
+            prop: "Each call substitutes its arguments into the callee's <code>requires</code> summary. If the caller's facts prove the condition false, the call is a compile error. Proven or unknown: nothing changes, and the callee's check still runs.",
+            inputs:
+              "The callee's <code>requires</code> summary (same restrictions as Wave 4; <code>@requires</code> in <code>.d.ts</code>); the caller's facts (literals, <code>const</code>, refined types, Wave 3 body facts).",
+            outputs:
+              "Compile errors; call-site counts in the report; an optional warning for unproven calls.",
+            decisions:
+              "None open. Skipping the callee's check at proven call sites is a follow-up PEP.",
+            checks: "Only adds errors, never removes a check. An error names the facts it used.",
+          },
+        ];
+        const E = [
+          ["src", "pure"],
+          ["pure", "param"],
+          ["pure", "body"],
+          ["pure", "callee"],
+          ["pure", "quant"],
+          ["param", "prover"],
+          ["body", "prover"],
+          ["callee", "prover"],
+          ["callee", "callsite"],
+          ["quant", "prover"],
+          ["prover", "removed", "proven"],
+          ["prover", "emitted", "not proven"],
+          ["removed", "report"],
+          ["removed", "js"],
+          ["emitted", "js"],
+          ["emitted", "dts", "status"],
+        ];
+        const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+        const ns = "http://www.w3.org/2000/svg";
+        const edges = document.getElementById("edges"),
+          nodes = document.getElementById("nodes");
+        function el(tag, attrs, parent) {
+          const e = document.createElementNS(ns, tag);
+          for (const k in attrs) e.setAttribute(k, attrs[k]);
+          parent.appendChild(e);
+          return e;
         }
-        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
-      }
-      const panel = document.getElementById("panel");
-      function show(id) {
-        const n = byId[id];
-        document
-          .querySelectorAll(".node")
-          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
-        panel.innerHTML = `<h2>${n.title}</h2><div class="wave">${n.wave}</div>
-    <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
-    <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
-    <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
-      }
-      for (const n of N) {
-        const g = el(
-          "g",
-          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
-          nodes
-        );
-        g.dataset.id = n.id;
-        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
-        el(
-          "text",
-          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
-          g
-        ).textContent = n.title;
-        el(
-          "text",
-          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
-          g
-        ).textContent = n.tag;
-        g.addEventListener("click", () => show(n.id));
-        g.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            show(n.id);
+        function bottomOf(n) {
+          return [n.x + n.w / 2, n.y + n.h];
+        }
+        function topOf(n) {
+          return [n.x + n.w / 2, n.y];
+        }
+        for (const [a, b, label, dashed] of E) {
+          const A = byId[a],
+            B = byId[b];
+          let d;
+          {
+            const s = bottomOf(A),
+              t = topOf(B);
+            const my = (s[1] + t[1]) / 2;
+            d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+            if (label)
+              el(
+                "text",
+                { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+                edges
+              ).textContent = label;
           }
-        });
-      }
-      show("body");
+          el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+        }
+        const panel = document.getElementById("panel");
+        function show(id) {
+          const n = byId[id];
+          document
+            .querySelectorAll(".node")
+            .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+          panel.innerHTML = `<h2>${n.title}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+        }
+        for (const n of N) {
+          const g = el(
+            "g",
+            { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+            nodes
+          );
+          g.dataset.id = n.id;
+          el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+          el(
+            "text",
+            { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+            g
+          ).textContent = n.title;
+          el(
+            "text",
+            { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+            g
+          ).textContent = n.tag;
+          g.addEventListener("click", () => show(n.id));
+          g.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              show(n.id);
+            }
+          });
+        }
+        show("body");
     </script>
   </body>
 </html>

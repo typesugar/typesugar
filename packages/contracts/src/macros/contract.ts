@@ -34,6 +34,7 @@ import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { tryProve } from "../prover/index.js";
+import { isImmutablePrimitive } from "../prover/stability.js";
 import type { ContractCondition } from "../parser/predicate.js";
 
 export const contractAttribute = defineAttributeMacro({
@@ -352,18 +353,6 @@ function collectUnstableParams(
   };
   if (fn.body) visit(fn.body);
   return names;
-}
-
-function isImmutablePrimitive(type: ts.Type): boolean {
-  const PRIMITIVE =
-    ts.TypeFlags.NumberLike |
-    ts.TypeFlags.StringLike |
-    ts.TypeFlags.BigIntLike |
-    ts.TypeFlags.BooleanLike;
-  if (type.flags & PRIMITIVE) return true;
-  // Refined<number, B> = number & { [brand] }: primitive if a member is.
-  if (type.isIntersection()) return type.types.some((t) => (t.flags & PRIMITIVE) !== 0);
-  return false;
 }
 
 globalRegistry.register(contractAttribute);
