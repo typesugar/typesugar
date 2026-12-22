@@ -2,7 +2,7 @@
 
 > 📖 **Full documentation:** [Package reference](https://typesugar.org/reference/packages). The microsite is the canonical reference; this README is a quickstart.
 
-> Status: experimental — API may change before 1.0.
+> 🧊 **Frozen.** Fixes only; no new features are planned.
 
 > Collection typeclasses and hash-based data structures.
 
@@ -120,7 +120,24 @@ tags.add("typescript"); // duplicate under ciEq, not added
 tags.size; // 1
 ```
 
-Keep the law in mind: values that are equal under `Eq` must have the same `Hash`.
+Two rules for keys:
+
+- Keys that are equal under `Eq` must have the same `Hash`.
+- Don't change a key's fields while it is in a collection: it can no longer be found.
+
+**Iteration** follows insertion order, and you may add or delete while iterating, as with native `Set` and `Map`.
+
+**`NaN`** is one key, as in native `Set` and `Map`. A key object that _holds_ `NaN`, such as `{ x: NaN, y: 0 }`, is found by
+that same object, but a copy of it is a different key: `eqPoint` compares with `===`, and `NaN !== NaN`. To make copies
+equal, compare the fields with `ordNumber.equals` from `@typesugar/std`, which treats `NaN` as equal to itself:
+
+```typescript
+import { makeEq, ordNumber } from "@typesugar/std";
+
+const eqPointNaN = makeEq<Point>(
+  (a, b) => ordNumber.equals(a.x, b.x) && ordNumber.equals(a.y, b.y)
+);
+```
 
 ---
 
