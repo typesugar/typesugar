@@ -7,7 +7,7 @@ A functional programming toolkit (inspired by Scala's Cats): typeclasses (Functo
 ## Installation
 
 ```bash
-npm install @typesugar/fp
+npm install typesugar @typesugar/fp
 ```
 
 ## Quick Start
