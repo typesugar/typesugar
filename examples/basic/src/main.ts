@@ -11,6 +11,7 @@
 
 // Import from the typesugar umbrella package
 // Callable macros are exported directly, namespaces also available
+import "typesugar/required";
 import {
   comptime,
   pipe,

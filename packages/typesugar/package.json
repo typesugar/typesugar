@@ -34,6 +34,14 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./required": {
+      "import": {
+        "types": "./required.d.ts"
+      },
+      "require": {
+        "types": "./required.d.cts"
+      }
+    },
     "./core": {
       "import": {
         "types": "./dist/core.d.ts",
@@ -155,7 +163,9 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "required.d.ts",
+    "required.d.cts"
   ],
   "sideEffects": [
     "./dist/register.js",

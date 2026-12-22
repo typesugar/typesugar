@@ -226,7 +226,13 @@ function buildConsumer(library: string, files: Record<string, string>) {
   dirs.push(dir);
   linkModules(dir, { "geo-lib": library });
   write(dir, {
-    "package.json": JSON.stringify({ name: "geo-app", private: true, type: "module" }),
+    "package.json": JSON.stringify({
+      name: "geo-app",
+      private: true,
+      type: "module",
+      // The app has no `import "typesugar/required"`; TS9705 is not under test.
+      typesugar: { requiredGuard: "off" },
+    }),
     "tsconfig.json": TSCONFIG({ outDir: "dist" }),
     ...files,
   });

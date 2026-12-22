@@ -1,6 +1,7 @@
 //! Pattern Matching
 //! Fluent .case().then().else() with exhaustiveness checking
 
+import "typesugar/required";
 import { match } from "@typesugar/std";
 
 // ============================================================

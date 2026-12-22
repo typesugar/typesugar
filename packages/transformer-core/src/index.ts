@@ -65,6 +65,13 @@ export {
   type ExpansionRecord,
 } from "@typesugar/core";
 
+// The `import "typesugar/required"` guard
+export {
+  REQUIRED_GUARD_MODULE,
+  isCoveredByRequiredGuard,
+  isRequiredGuardModule,
+} from "./required-guard.js";
+
 // MacroTransformer class - the core transformation engine
 export { MacroTransformer } from "./transformer.js";
 

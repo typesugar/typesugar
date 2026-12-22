@@ -55,7 +55,13 @@ function makeProject(
   );
   fs.writeFileSync(
     path.join(dir, "package.json"),
-    JSON.stringify({ name: "fixture", private: true, type: "module" })
+    JSON.stringify({
+      name: "fixture",
+      private: true,
+      type: "module",
+      // The fixtures have no `import "typesugar/required"`; TS9705 is not under test.
+      typesugar: { requiredGuard: "off" },
+    })
   );
   for (const [rel, content] of Object.entries(files)) {
     const p = path.join(dir, rel);

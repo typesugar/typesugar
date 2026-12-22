@@ -20,13 +20,14 @@ import {
   profiler,
   PROFILING_ENABLED,
   type FileTimings,
-  config,
+  config as typesugarConfig,
   type ConfigSnapshot,
   assertSupportedTypeScript,
   opaqueTypesAsUnderlying,
   opaqueTypesAsUnderlyingServed,
   forEachDescendant,
   TS9704,
+  TS9705,
   TS9224,
   isInOptedOutScope,
   registerProgramHost,
@@ -34,6 +35,8 @@ import {
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
   MacroTransformer,
+  REQUIRED_GUARD_MODULE,
+  isCoveredByRequiredGuard,
   checkExpandedProgram,
   ensureTypeRewriteProviders,
   macroOriginOf,
@@ -111,6 +114,14 @@ export interface MacroTransformerConfig {
    * them in `result.diagnostics` as well.
    */
   onDiagnostic?: (diagnostic: ts.Diagnostic) => void;
+
+  /**
+   * Warn (TS9705) about a file the transformer changes that no
+   * `import "typesugar/required"` guard covers, unless the project's config
+   * says `requiredGuard: "off"`. The hosts that build or edit a project set
+   * it; it is off by default for programmatic use.
+   */
+  warnMissingGuard?: boolean;
 }
 
 /**
@@ -325,6 +336,24 @@ function detachScratchArrowTokens(root: ts.Node): void {
   });
 }
 
+/** TS9705 on the first line of the file's first import (or first statement). */
+function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
+  const at = sourceFile.statements.find(ts.isImportDeclaration) ?? sourceFile.statements[0];
+  const start = at.getStart(sourceFile);
+  const lineEnd = sourceFile.text.indexOf("\n", start);
+  return {
+    file: sourceFile,
+    start,
+    length: Math.min(at.end, lineEnd === -1 ? at.end : lineEnd) - start,
+    messageText:
+      `[typesugar] [TS${TS9705.code}] ${TS9705.messageTemplate}\n` +
+      `  = help: Add \`import "${REQUIRED_GUARD_MODULE}";\` as the file's first import.`,
+    category: ts.DiagnosticCategory.Warning,
+    code: TS9705.code,
+    source: "typesugar",
+  };
+}
+
 /**
  * Create the TypeScript transformer factory backed by transformer-core's
  * shared MacroTransformer class. This is the entry point called by ts-patch,
@@ -468,6 +497,31 @@ export function macroTransformerFactory(
       const transformer = new MacroTransformer(ctx, verbose, expansionTracker, expansionCache);
 
       const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));
+
+      if (
+        config?.warnMissingGuard &&
+        result !== sourceFile &&
+        typesugarConfig.get("requiredGuard") !== "off" &&
+        !isCoveredByRequiredGuard(sourceFile, program)
+      ) {
+        const warning = missingGuardWarning(sourceFile);
+        if (tsPatchExtras) {
+          // tsc exits non-zero on any diagnostic, warnings included, and this
+          // one is about builds that don't expand macros: print it instead.
+          console.warn(
+            ts.formatDiagnostic(warning, {
+              getCanonicalFileName: (f) => f,
+              getCurrentDirectory: () => program.getCurrentDirectory(),
+              getNewLine: () => "\n",
+            })
+          );
+        } else {
+          (
+            context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
+          ).addDiagnostic?.(warning);
+          reportDiagnostic(warning);
+        }
+      }
 
       // Report diagnostics through the TS diagnostic pipeline
       const macroDiagnostics = ctx.getDiagnostics();
@@ -1227,6 +1281,16 @@ export class TransformationPipeline {
           compilerOptions,
           cfgConfig: this.transformerConfig.cfgConfig,
           kind: "expanded-ts",
+          // Entries carry their diagnostics, TS9705 among them.
+          extra: {
+            missingGuard:
+              !!this.transformerConfig.warnMissingGuard &&
+              (options.config
+                ? typesugarConfig.runWith(options.config, () =>
+                    typesugarConfig.get("requiredGuard")
+                  )
+                : typesugarConfig.get("requiredGuard")) !== "off",
+          },
         }),
       });
       if (this.verbose) {
@@ -1263,7 +1327,7 @@ export class TransformationPipeline {
   /** Run `fn` with this pipeline's project config current (see `PipelineOptions.config`). */
   private withProjectConfig<T>(fn: () => T): T {
     const snapshot = this.options.config;
-    return snapshot ? config.runWith(snapshot, fn) : fn();
+    return snapshot ? typesugarConfig.runWith(snapshot, fn) : fn();
   }
 
   /**
@@ -2301,8 +2365,11 @@ export class TransformationPipeline {
       dependencyHashes,
     });
 
-    // Write to disk cache if enabled and this is a fresh transform
-    if (writeToDisk && this.diskCache) {
+    // Write to disk cache if enabled and this is a fresh transform. Not a
+    // result with TS9705: a guard added to a file it loads only indirectly,
+    // which an entry's dependencies don't list, makes the warning stale.
+    const missingGuard = result.diagnostics.some((d) => d.code === TS9705.code);
+    if (writeToDisk && this.diskCache && !missingGuard) {
       const depHashRecord: Record<string, string> = {};
       for (const [dep, hash] of dependencyHashes) {
         depHashRecord[dep] = hash;
@@ -2510,12 +2577,12 @@ export function createPipeline(
   // Load the project's typesugar config (typesugar.config.*, package.json
   // "typesugar") searching from the tsconfig's directory, not process.cwd():
   // a bundler/IDE host's cwd is often not the project.
-  config.load({ searchFrom: path.dirname(path.resolve(tsconfigPath)) });
+  typesugarConfig.load({ searchFrom: path.dirname(path.resolve(tsconfigPath)) });
 
   // This project's config stays with its pipeline (one process may build
   // several: the Node loader keeps one per tsconfig).
   return new TransformationPipeline(parsed.options, parsed.fileNames, {
-    config: config.capture(),
+    config: typesugarConfig.capture(),
     ...options,
   });
 }

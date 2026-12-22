@@ -39,6 +39,7 @@ export default {
 ### 2. Use macros in your code
 
 ```typescript
+import "typesugar/required"; // fails the build if the transformer didn't run on this file
 import { comptime, derive, pipe, Eq, Debug, Clone } from "typesugar";
 
 // Compile-time evaluation

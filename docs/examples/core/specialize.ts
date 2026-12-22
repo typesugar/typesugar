@@ -1,6 +1,7 @@
 //! specialize
 //! Eliminate typeclass dictionaries at compile time
 
+import "typesugar/required";
 import type { Monoid } from "@typesugar/std";
 
 // A generic fold that works with any Monoid dictionary.

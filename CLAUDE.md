@@ -105,6 +105,15 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   for any config-file shape it doesn't recognize — see the file for the
   exact cases.
 
+## Guard every file the transformer must run on
+
+A file whose build relies on the transformer starts with `import "typesugar/required";`
+(`"@typesugar/core/required"` in a package `typesugar` depends on, such as
+`@typesugar/std`). Only leaves need it: a file that loads another guarded source file is
+covered. TS9705 reports a file that isn't covered; treat it as an error here. This covers
+package sources, `examples/`, `docs/examples/` and the templates. A package built without
+the transformer must not have it: the import has no JavaScript, so its build would fail.
+
 ## Resolving things a macro just generated
 
 When a macro synthesizes a new declaration, instance, or binding during a

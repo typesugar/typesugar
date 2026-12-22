@@ -6,6 +6,7 @@
  * doing this work at runtime.
  */
 
+import "typesugar/required";
 import { comptime, derive } from "typesugar";
 import { Eq, Debug, match } from "@typesugar/std";
 
