@@ -476,7 +476,7 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
       if (this.displayOffset !== 0) {
         // Subtracting the offset leaves an error of a few of its last binary
         // digits, whatever the size of the result.
-        const noise = Math.abs(this.displayOffset / this.displayFactor) * 8 * Number.EPSILON;
+        const noise = Math.abs(this.displayOffset / this.displayFactor) * 2 * Number.EPSILON;
         const decimals = Math.floor(-Math.log10(noise));
         shown = Number(shown.toFixed(Math.min(100, Math.max(0, decimals))));
       }
@@ -489,14 +489,17 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
 
 /**
  * A unit's size and zero in SI units, measured by calling its constructor, so a
- * caller's own constructor works without display arguments. With an offset,
- * `unit(1) - unit(0)` carries float noise, so the declared factor is preferred.
+ * caller's own constructor works without display arguments. An offset adds float
+ * noise to the measured factor, so a declared one is preferred and the
+ * measurement takes a large step.
  */
 function scaleOf(unit: (v: number) => Unit<any>): { factor: number; offset: number } {
   const offset = unit(0).value;
   const one = unit(1);
-  const declared = offset !== 0 && one.displayOffset === offset;
-  return { factor: declared ? one.displayFactor : one.value - offset, offset };
+  if (offset === 0) return { factor: one.value, offset };
+  if (one.displayOffset === offset) return { factor: one.displayFactor, offset };
+  const step = 2 ** 20;
+  return { factor: (unit(step).value - offset) / step, offset };
 }
 
 // ============================================================================

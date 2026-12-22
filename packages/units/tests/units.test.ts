@@ -569,6 +569,12 @@ describe(".in() conversion", () => {
     expect(kilowatts(11).mul(minutes(45)).in(kilojoules)).toBe(29700);
   });
 
+  it("measures an offset unit that declares no display arguments", () => {
+    const bare = (v: number) =>
+      new Unit(((v - 32) * 5) / 9 + 273.15, "°F") as ReturnType<typeof celsius>;
+    expect(Math.abs(bare(-193.1).in(bare) + 193.1)).toBeLessThan(5e-13);
+  });
+
   it("round-trips through every constructor", () => {
     for (const [unit] of DEFINITIONS) expect(unit(12.5).in(unit)).toBeCloseTo(12.5, 10);
   });
@@ -715,6 +721,8 @@ describe("toString", () => {
   it("keeps the digits of a caller's own unit with an offset", () => {
     const gauge = (v: number) => new Unit(v * 1e6 + 101325, "MPa(g)", 1e6, 101325);
     expect(gauge(1.2345678e-6).toString()).toBe("0.0000012345678 MPa(g)");
+    const sinceEpoch = (v: number) => new Unit(v + 1.7e9, "s", 1, 1.7e9);
+    expect(sinceEpoch(0.451037).toString()).toBe("0.451037 s");
   });
 
   it("arithmetic keeps the left operand's display unit", () => {
