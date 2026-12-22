@@ -474,40 +474,70 @@ export const lazy = <A>(thunk: () => A): Lazy<A> => Lazy.of(thunk);
 // ============================================================================
 
 /**
- * Cache key for `memoize`: JSON with every leaf tagged by type, so values
- * plain JSON conflates (`undefined`/`null`/`NaN`/`Infinity`, `-0`/`0`, the
- * number 1 vs the string "1") get distinct keys. Objects are still keyed
- * structurally; functions and symbols by `String(value)` — use
- * `memoizeWith` / `memoize1` for identity keys.
+const objectIds = new WeakMap<object, number>();
+const symbolIds = new Map<symbol, number>();
+let nextId = 0;
+
+function idIn<K>(
+  ids: { get(k: K): number | undefined; set(k: K, id: number): unknown },
+  key: K
+): number {
+  let id = ids.get(key);
+  if (id === undefined) ids.set(key, (id = nextId++));
+  return id;
+}
+
+ * Cache key for `memoize`. Different values never share a key, except objects
+ * that differ only in private or non-enumerable state changed in place.
+ *
+ * Plain objects, arrays and Dates are keyed by content. Functions and symbols
+ * are keyed by identity. Any other object is keyed by identity and content:
+ * identity because its private state can't be read, content so that a change
+ * in place gives a new key.
  */
-function memoKey(args: unknown[]): string {
-  return JSON.stringify(args, function (this: unknown, _k: string, v: unknown) {
-    switch (typeof v) {
-      case "string":
-        return "s" + v;
-      case "number":
-        return Object.is(v, -0) ? "n-0" : "n" + String(v);
-      case "undefined":
-        return "u";
-      case "bigint":
-        return "b" + v.toString();
-      case "boolean":
-        return v ? "T" : "F";
-      case "function":
-      case "symbol":
-        return "f" + String(v);
-      default:
-        return v === null ? "N" : v;
-    }
-  });
+function memoKey(value: unknown, enclosing: readonly object[] = []): string {
+  switch (typeof value) {
+    case "string":
+      return JSON.stringify(value);
+    case "number":
+      return Object.is(value, -0) ? "-0" : String(value);
+    case "bigint":
+      return `${value}n`;
+    case "symbol":
+      return `symbol#${idIn(symbolIds, value)}`;
+    case "function":
+      return `function#${idIn(objectIds, value)}`;
+    case "object":
+      break;
+    default:
+      return String(value); // undefined and booleans
+  }
+  if (value === null) return "null";
+  const cycle = enclosing.indexOf(value);
+  if (cycle >= 0) return `^${cycle}`;
+
+  const inside = [...enclosing, value];
+  const key = (v: unknown) => memoKey(v, inside);
+  const fields = Reflect.ownKeys(value)
+    .filter((k) => Object.prototype.propertyIsEnumerable.call(value, k))
+    .map((k) => `${key(k)}:${key((value as Record<PropertyKey, unknown>)[k])}`);
+  const content = `{${fields.join()}}`;
+
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto === Object.prototype) return content;
+  if (proto === Array.prototype) return `array(${(value as unknown[]).length})${content}`;
+  if (proto === Date.prototype) return `date(${(value as Date).getTime()})${content}`;
+  const items = value instanceof Map || value instanceof Set ? key([...value]) : "";
+  return `object#${idIn(objectIds, value)}${items}${content}`;
 }
 
 /**
  * Memoize a function (cache results).
  *
- * Arguments are keyed structurally (see `memoKey`). The cache is unbounded
- * unless `options.maxSize` is given, in which case the oldest entry is
- * evicted first.
+ * Equal plain objects, arrays, Dates and primitives share a result. Functions,
+ * Maps, class instances and other objects share one only with themselves. Use
+ * `memoizeWith` to choose the key. The cache is unbounded unless
+ * `options.maxSize` is given, in which case the oldest entry is evicted first.
  */
 export function memoize<A extends unknown[], B>(
   f: (...args: A) => B,
