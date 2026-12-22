@@ -381,8 +381,9 @@ export const IO = {
 
   /**
    * Traverse in parallel (for independent IOs). Fails with the first error; the
-   * other programs still run to the end. Cancelling cancels them all, and so
-   * does `f` throwing.
+   * other programs still run to the end. Cancelling cancels them all. So does
+   * `f` throwing: its error is raised once the programs already started have
+   * run their finalizers.
    */
   parTraverse<A, B>(arr: A[], f: (a: A) => IO<B>): IO<B[]> {
     return parallel(arr, f);
@@ -492,9 +493,9 @@ export const IO = {
    *
    * Only `use` can be cancelled. A cancel that arrives during `acquire` waits
    * for it, then skips `use` and runs `release`; one that arrives during
-   * `release` waits for it. So an `acquire` that can wait for ever (a lock, a
-   * queue) can't be cancelled while it waits: use `Semaphore.withPermit` for a
-   * semaphore, or give the wait an `IO.timeout`.
+   * `release` waits for it. So an `acquire` that waits (for a lock, a queue)
+   * holds up the cancel, and every enclosing `release`, until it completes. The
+   * waits of `Semaphore.withPermit` and `ResourcePool.borrow` can be cancelled.
    */
   bracket<R, A>(acquire: IO<R>, use: (r: R) => IO<A>, release: (r: R) => IO<void>): IO<A> {
     return uncancelable(
@@ -987,25 +988,32 @@ function asyncBranches<A>(register: (cb: (result: Either<Error, A>) => void) => 
  */
 function parallel<A, B>(arr: readonly A[], f: (a: A) => IO<B>): IO<B[]> {
   return asyncBranches((cb) => {
-    const results = new Array<B>(arr.length).fill(undefined as B);
+    const { length } = arr; // `f` may append to it
+    const results = new Array<B>(length).fill(undefined as B);
     const branches: Branch[] = [];
     let running = 1; // this loop
+    let threw = false;
     const finished = () => {
       if (--running === 0) schedule(() => cb(Right(results)));
     };
-    for (let i = 0; i < arr.length; i++) {
+    for (let i = 0; i < length; i++) {
       if (!(i in arr)) continue;
       let io: IO<B>;
       try {
         io = f(arr[i]);
       } catch (e) {
+        threw = true;
         cancelAll(branches, () => schedule(() => cb(Left(toError(e)))));
         return branches;
       }
       running++;
       branches.push(
         runBranch(io, (result) => {
-          if (isLeft(result)) return schedule(() => cb(Left(result.left!)));
+          if (isLeft(result)) {
+            return schedule(() => {
+              if (!threw) cb(Left(result.left!));
+            });
+          }
           results[i] = result.right;
           finished();
         })

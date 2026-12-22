@@ -493,6 +493,29 @@ describe("both, parTraverse and parSequence", () => {
     expect(log).toEqual(["finalized"]);
   });
 
+  it("parTraverse: the function's error wins over that of a program already started", async () => {
+    const log: string[] = [];
+    const slowFinalizer = IO.guarantee(
+      IO.never,
+      IO.tap(IO.sleep(5), () => IO.delay(() => void log.push("finalized")))
+    );
+    const program = IO.parTraverse([1, 2, 3], (n) => {
+      if (n === 3) throw new Error("no program for 3");
+      return n === 1 ? IO.raiseError(new Error("branch 1")) : slowFinalizer;
+    });
+    await expect(runIO(program as IO<never[]>)).rejects.toThrow("no program for 3");
+    expect(log).toEqual(["finalized"]);
+  });
+
+  it("parTraverse visits only the elements the array had at the start", async () => {
+    const queue = [1, 2];
+    const visit = (n: number) => {
+      if (queue.length < 8) queue.push(n);
+      return IO.pure(n);
+    };
+    expect(await runIO(IO.parTraverse(queue, visit))).toEqual([1, 2]);
+  });
+
   it("parTraverse starts each program before it asks for the next", async () => {
     const cache = new Set<string>();
     const look = (key: string) =>
