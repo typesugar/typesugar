@@ -116,7 +116,7 @@ describe("Unit Constructors", () => {
   });
 
   it("covers every constructor the package exports", () => {
-    const { Unit: _u, units: _t, assertSameDimensions: _a, ...constructors } = unitsModule as any;
+    const { Unit: _u, units: _t, ...constructors } = unitsModule as any;
     expect(Object.values(constructors).filter((c) => typeof c === "function").length).toBe(
       DEFINITIONS.length
     );

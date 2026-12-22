@@ -34,115 +34,8 @@ export * from "./types.js";
 // Fallback units function for non-macro usage
 // ============================================================================
 
-import {
-  Unit,
-  dimensionless,
-  DimExp,
-  Dimensions,
-  meters,
-  kilometers,
-  centimeters,
-  millimeters,
-  feet,
-  inches,
-  miles,
-  kilograms,
-  grams,
-  milligrams,
-  pounds,
-  seconds,
-  minutes,
-  hours,
-  days,
-  milliseconds,
-  metersPerSecond,
-  kilometersPerHour,
-  milesPerHour,
-  metersPerSecondSquared,
-  newtons,
-  joules,
-  kilojoules,
-  calories,
-  kilocalories,
-  watts,
-  kilowatts,
-  kelvin,
-  celsius,
-  fahrenheit,
-  hertz,
-  kilohertz,
-  megahertz,
-  gigahertz,
-  volts,
-  millivolts,
-  kilovolts,
-  ohms,
-  kilohms,
-  megohms,
-  pascals,
-  kilopascals,
-  atmospheres,
-} from "./types.js";
-import { UNIT_ALIASES, lookupUnitAlias } from "./unit-aliases.js";
-
-// Map from constructor name to runtime function
-const CONSTRUCTORS_BY_NAME: Record<
-  string,
-  (v: number) => Unit<Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>>
-> = {
-  meters,
-  kilometers,
-  centimeters,
-  millimeters,
-  feet,
-  inches,
-  miles,
-  kilograms,
-  grams,
-  milligrams,
-  pounds,
-  seconds,
-  minutes,
-  hours,
-  days,
-  milliseconds,
-  metersPerSecond,
-  kilometersPerHour,
-  milesPerHour,
-  metersPerSecondSquared,
-  newtons,
-  joules,
-  kilojoules,
-  calories,
-  kilocalories,
-  watts,
-  kilowatts,
-  kelvin,
-  celsius,
-  fahrenheit,
-  hertz,
-  kilohertz,
-  megahertz,
-  gigahertz,
-  volts,
-  millivolts,
-  kilovolts,
-  ohms,
-  kilohms,
-  megohms,
-  pascals,
-  kilopascals,
-  atmospheres,
-};
-
-// Build UNIT_CONSTRUCTORS from the shared alias map
-const UNIT_CONSTRUCTORS: Record<
-  string,
-  (v: number) => Unit<Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>>
-> = {};
-for (const [alias, fnName] of Object.entries(UNIT_ALIASES)) {
-  UNIT_CONSTRUCTORS[alias] = CONSTRUCTORS_BY_NAME[fnName];
-}
+import * as constructors from "./types.js";
+import { lookupUnitAlias } from "./unit-aliases.js";
 
 /**
  * Tagged template function for units - fallback when macro transform isn't applied.
@@ -162,7 +55,7 @@ export function units(
   // `Unit<Length>` etc.; `any` keeps `const d: Unit<Length> = units\`5 m\``
   // compiling, at the cost of no dimension checking on this fallback's result.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): Unit<any> {
+): constructors.Unit<any> {
   const text = strings[0].trim();
   const match = text.match(/^(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(.+)?$/i);
 
@@ -175,16 +68,13 @@ export function units(
 
   if (!unitStr) {
     // Return dimensionless
-    return dimensionless(value);
+    return constructors.dimensionless(value);
   }
 
-  // Own-key lookup only: `UNIT_CONSTRUCTORS[unitStr]` would also resolve
-  // inherited Object.prototype members such as "toString" (MU-21).
-  const fnName = lookupUnitAlias(unitStr);
-  const constructor = fnName !== undefined ? UNIT_CONSTRUCTORS[unitStr] : undefined;
-  if (!constructor) {
+  const name = lookupUnitAlias(unitStr);
+  if (!name) {
     throw new Error(`Unknown unit: ${unitStr}`);
   }
 
-  return constructor(value);
+  return constructors[name](value);
 }

@@ -600,13 +600,3 @@ export type SameDimensions<
   D1 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
   D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
 > = D1 extends D2 ? (D2 extends D1 ? true : false) : false;
-
-/**
- * Assert at compile time that dimensions are equal
- */
-export function assertSameDimensions<
-  D1 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
-  D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
->(_a: Unit<D1>, _b: Unit<D2>): SameDimensions<D1, D2> {
-  return true as SameDimensions<D1, D2>;
-}
