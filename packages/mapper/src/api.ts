@@ -24,10 +24,9 @@ type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[k
  * ```
  */
 export type CollectionConfig<From, To> = {
-  [K in keyof To as NonNullable<To[K]> extends readonly unknown[] ? K : never]?: TransformConfig<
-    SourceElementOf<From, K>,
-    ElementOf<To[K]>
-  >;
+  [K in keyof To]?: NonNullable<To[K]> extends readonly unknown[]
+    ? TransformConfig<SourceElementOf<From, K>, ElementOf<To[K]>>
+    : never;
 };
 
 /**
@@ -35,11 +34,11 @@ export type CollectionConfig<From, To> = {
  * in `collections`.
  */
 export type NestedTransformConfig<From, To> = {
-  [K in keyof To as NonNullable<To[K]> extends readonly unknown[]
+  [K in keyof To]?: NonNullable<To[K]> extends readonly unknown[]
     ? never
     : NonNullable<To[K]> extends object
-      ? K
-      : never]?: TransformConfig<SourceOf<From, K>, NonNullable<To[K]>>;
+      ? TransformConfig<SourceOf<From, K>, NonNullable<To[K]>>
+      : never;
 };
 
 /**

@@ -526,7 +526,7 @@ export const d = transformInto<S, D>(s, { nested: { address: { rename: { locatio
 interface S { items: { x: number }[] }
 declare const s: S;
 export const d = transformInto<S, S>(s, { nested: { items: {} } });`,
-    /'items' does not exist/
+    /not assignable to type 'undefined'/
   );
 
   rejects(
