@@ -1029,7 +1029,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   ts-patch is dropped from `init` and the docs at 1.0 unless the Engine lands first.
 - **D4. TypeScript strategy.** _Recommended:_ typesugar owns a pinned JS TS 6.x and
   expands source-to-source; widen to `<7` now with a TS 7 guard; freeze MacroContext v1 on
-  the 5.x/6.x API; open a separate PEP for TS 7 (it is [PEP-071](PEP-071-typescript-7.md)).
+  the 5.x/6.x API; open a separate PEP for TS 7 (it is [PEP-071](PEP-071-typescript-7.md);
+  its D4 proposes TypeScript 6.0 only for the engine, which drops 5.9).
 - **D5. Editor engine — the reviewers disagree.** The engine reviewer recommends the
   **tsserver plugin** (workspace TS version, project references, multi-project, works in
   every tsserver-based editor; the LSP is single-project with no references or file

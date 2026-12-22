@@ -19,13 +19,13 @@ process.on("exit", () => {
   log.nodeCpu = +(utime + stime).toFixed(2); log.tsgoCpu = +cpu().toFixed(2); log.cpu = +(log.nodeCpu + log.tsgoCpu).toFixed(2); log.load = +require("node:os").loadavg()[0].toFixed(0);
   if (process.env.B_LOG) fs.appendFileSync(process.env.B_LOG, JSON.stringify(log) + "\n");
 });
-if (log.engine !== "ts7") return;
+if (log.engine !== "ts7" && !process.env.B_ENGINE_TS) return;
 const cp = require("node:child_process"), spawn = cp.spawn; cp.spawn = (...a) => { const c = spawn(...a); children.push(c.pid); return c; }; require("node:module").syncBuiltinESMExports();
 const { API } = require("typescript/sync"), { createFileSystemLayer } = require("typescript/fs");
 // Policy 4: directives are applied to the text as written, so tsc must not see the printed copies. Same length keeps every offset.
 const noDirectives = (t) => t.replaceAll("@ts-expect-error", "@ts_expect-error").replaceAll("@ts-ignore", "@ts_ignore").replaceAll("@ts-nocheck", "@ts-nocheck");
 const createProgram = (roots, options, host, reuse) => {
-  if (!reuse || !new Error().stack.includes("checkExpandedProgram")) return ts.createProgram(roots, options, host, reuse);
+  if (log.engine !== "ts7" || !reuse || !new Error().stack.includes("checkExpandedProgram")) return ts.createProgram(roots, options, host, reuse);
   const texts = new Map(), expanded = new Set(); // file name -> the text B is served, where it differs from the disk
   const add = (f) => { const t = host.readFile(f), disk = ts.sys.readFile(f); if (t === undefined || t === disk) return false; const p = ts.normalizePath?.(f) ?? f; texts.set(p, f.endsWith(".d.ts") ? t : noDirectives(t)); expanded.add(p); return true; };
   ms(() => { for (const sf of reuse.getSourceFiles()) if (!reuse.isSourceFileDefaultLibrary(sf)) add(sf.fileName); }, "layerMs");

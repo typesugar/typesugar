@@ -1,7 +1,7 @@
 # PEP-071: TypeScript 7 and Newer Language Features
 
 **Status:** Draft (decisions D1–D6 pending)
-**Date:** 2026-12-22
+**Date:** 2026-12-23
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-060](PEP-060-architecture-for-1.0.md) (item 3, checking the expanded program; D4 and D5, the TypeScript strategy),
 [PEP-047](PEP-047-remove-sts.md) (`.sts` removed), [PEP-055](PEP-055-macro-package-discovery.md) (macro approval),
@@ -13,72 +13,80 @@
 ## Summary
 
 typesugar can support TypeScript 7.1 projects, on plain `.ts` files. Macros keep running on typesugar's own copy of TypeScript 6. The
-project's TypeScript 7.1 then checks the expanded text and writes the JavaScript and `.d.ts`. A prototype does this today for all six dry-run
-examples: the same errors, at the same places in the source, and programs that print the same output.
+project's TypeScript 7.1 then checks the expanded text (what the macros produced) and writes the JavaScript and `.d.ts`. A prototype does this for the
+six projects in `examples/dry-runs`: the same errors as today, at the same places in the source, and programs that print the same output.
 
-- **It needs a new decision on the editor.** PEP-060 D5 chose content mappers for TypeScript 7. They can't be used on `.ts` files: 7.1 refuses to
-  register that extension. The replacement proposed here is a language server that sits in front of TypeScript's own.
-- **It is about compatibility, not speed.** CPU time is 1-16% below today's `check --strict`, because most of the work is still TypeScript 6
-  answering the macros' questions.
-- **It is urgent for new users.** `typescript@latest` is 7.1.2, and `npm i typescript typesugar` fails.
+- **The editor needs a new decision.** PEP-060 D5 chose content mappers, TypeScript 7.1's way for a tool to supply the text of a file. They can't be used on `.ts`
+  files: 7.1 refuses to register that extension. The replacement proposed here is a language server of ours in front of TypeScript's own.
+- **It is about compatibility, not speed.** CPU time is 0-19% below today's `check --strict` (the check of the expanded text), and still above the default `check` on small projects, because most of the work is still
+  TypeScript 6 answering the macros' questions.
+- **It has a limit.** A file that uses a macro can't use syntax newer than TypeScript 6.0, because TypeScript 6 has to parse it. Only moving the macros to 7.1 removes that.
+- **There is a workaround today, but the plain install fails.** `npm i typescript typesugar` stops with ERESOLVE, because `latest` is 7.1.2. Installing TypeScript 6 as `typescript`, and 7
+  under another name, works.
 
-Of the newer language features, two need work now (`using` in comprehensions, and `erasableSyntaxOnly`, which breaks `@derive`). The rest are not
-ready in Node or don't replace anything typesugar does.
+Of the newer language features, two need work now: `await using` in comprehensions, and `erasableSyntaxOnly`, which breaks `@derive`. The rest are not
+ready in Node, or don't replace anything typesugar does.
+
+7.1 also has two WebAssembly features. Its WebAssembly build of the compiler uses more CPU than TypeScript 6, so typesugar shouldn't use it. Its `import source` doesn't check a `.wasm` file's
+exports; a macro can, and that check belongs to PEP-061 ([below](#webassembly)).
 
 ## Three ways to support TypeScript 7
 
-|                                         | A. Content mapper                                  | **B. Check the expanded text**                                | C. Macros on the 7.1 API                                 |
-| --------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------- |
-| How it works                            | `tsc` asks typesugar for each file's expansion     | typesugar expands with TypeScript 6 and hands the text to 7.1 | typesugar drops TypeScript 6, and macros query 7.1       |
-| Plain `.ts` files                       | **No.** Needs an extension such as `.sts`          | Yes                                                           | Yes                                                      |
-| Errors in the right place (21 expected) | 17                                                 | 20, as today                                                  | Not built                                                |
-| A macro error                           | Hides every other error in the project             | Reported beside the others, as today                          | Not built                                                |
-| JavaScript output                       | None for mapped files                              | Yes, same behaviour as today's                                | Not built                                                |
-| Editor                                  | Works; stale when another file has unsaved changes | Works through a language server of our own                    | The same language server                                 |
-| CPU against `check --strict` today      | Not measured                                       | 1-16% less                                                    | At most about 2.5 times less (estimate from one profile) |
-| Size                                    | L, plus setup in every tool a project uses         | M for the command line, L for the editor                      | XL                                                       |
-| **Verdict**                             | **No**                                             | **Do this**                                                   | **Later, if a trial passes**                             |
+The check corpus is the repository's set of test files with 21 errors marked in place.
 
-**Why C isn't first.** It works: three macros rewritten for the 7.1 API gave identical output, and used less CPU than on TypeScript 6 once their
-questions were batched. Asked one at a time, as every macro does now, they used 2 to 3 times more. So C means changing how every macro asks for types.
-It also needs a layer over 7.1's node factory, where 40 of the functions typesugar uses take different parameters. B is needed for C anyway, because
-C's output goes through the same check.
+|                                       | A. Content mapper                                  | **B. Check the expanded text**                                | C. Macros on the 7.1 API                                 |
+| ------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------- |
+| How it works                          | `tsc` asks typesugar for each file's expansion     | typesugar expands with TypeScript 6 and hands the text to 7.1 | typesugar drops TypeScript 6, and macros query 7.1       |
+| Plain `.ts` files                     | **No.** Needs an extension such as `.sts`          | Yes                                                           | Yes                                                      |
+| Corpus errors at the marked place     | 17 of 21, and 15 false errors                      | 20 of 21, and 2 false errors; the same as today               | Not built                                                |
+| A macro error                         | Hides every other error in the project             | Reported beside the others                                    | Not built                                                |
+| JavaScript output                     | None for mapped files                              | Yes                                                           | Not built                                                |
+| Syntax newer than 6.0 in a macro file | No, if macros still run on 6                       | No                                                            | Yes                                                      |
+| Editor                                | Works; stale when another file has unsaved changes | A language server of ours                                     | The same language server                                 |
+| CPU against `check --strict` today    | Not measured                                       | 0-19% less                                                    | At most about 2.5 times less (estimate from one profile) |
+| Size                                  | L, plus setup in every tool a project uses         | M for the command line, L for the editor                      | XL                                                       |
+| **Verdict**                           | **No**                                             | **Do this**                                                   | **Later, after a trial**                                 |
+
+**Why C isn't first.** It looks possible: three macros rewritten for the 7.1 API gave identical output. When their questions were sent in batches they used less CPU than on
+TypeScript 6. Sent one at a time, as every macro does now, they used 2 to 3 times more than on TypeScript 6, and about 10 times more through 7.1's WebAssembly build. So C means changing how
+every macro asks for types.
+It also needs a layer over 7.1's node factory, where 40 of the functions typesugar uses take different parameters. B isn't wasted if C follows: C's output goes
+through the same check.
 
 ## How it works
 
-1. **Expand.** The engine reads the project with its own TypeScript 6.0.x, runs the macros, and prints each changed file with a map back to the source.
-   Which macro packages may run is decided here, as today (PEP-055).
-2. **Check.** `checkExpandedProgram` (PEP-060 item 3) gives the expanded text to the project's TypeScript. On 7.1 that is a snapshot with a file-system layer: the
-   expanded files replace the ones on disk, and nothing is written. On 5.9 and 6.0 it is `ts.createProgram`, as today.
-3. **Report.** The errors go through the same eight rules as today (mapping, generated code, `@ts-expect-error` and so on), so the project's
-   TypeScript version doesn't change what typesugar reports.
+1. **Expand.** The engine (the part of typesugar that runs macros) reads the project with its own TypeScript 6.0.x, runs the macros, and prints each changed file with a
+   map back to the source. Which macro packages may run is decided here, as today (PEP-055).
+2. **Check.** `checkExpandedProgram` (PEP-060 item 3) gives the expanded text to the project's TypeScript. On 7.1 it lays the expanded files over the ones on disk,
+   in memory. On 6.0 it calls `ts.createProgram`, as today.
+3. **Report.** The errors go through the same eight rules as today (mapping, generated code, `@ts-expect-error` and so on), whichever TypeScript found them.
 4. **Write.** The JavaScript and `.d.ts` come from the program that was checked.
 
-Bundlers and the ESLint plugin use only step 1, so they need nothing from 7.1 (the bundler plugin's `strict` option adds steps 2 and 3). In the editor, a `typesugar lsp` command starts `tsc --lsp`, gives it the expanded text
-of each open file, and maps positions both ways.
+Bundlers and the ESLint plugin use only step 1, so they need nothing from 7.1 (the bundler plugin's `strict` option adds steps 2 and 3). In the editor, `typesugar lsp`
+starts `tsc --lsp`, gives it the expanded text of each file, applies step 3 to its errors, and maps positions both ways.
 
 ## Decisions
 
-| #      | Question                                                  | Recommendation                                                                                                                                                                    | Alternative, and why not                                                                                                                                                                     |
-| ------ | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **D1** | How typesugar supports TypeScript 7                       | B: expand on TypeScript 6, check and write on the project's 7.1.                                                                                                                  | Wait for C, and stay on TypeScript 6 until then. Less to build, but new projects can't install typesugar meanwhile.                                                                          |
-| **D2** | The editor on TypeScript 7 (replaces PEP-060 D5's answer) | `typesugar lsp`, a language server in front of `tsc --lsp`, for plain `.ts`. The tsserver plugin stays for TypeScript 5.9 and 6.                                                  | No editor support on 7: users keep their editor on TypeScript 6 while they build with 7. That costs nothing and may be enough for a first release, but the two versions can disagree.        |
-| **D3** | Bring back a typesugar file extension                     | No. See [the trade-off](#d3-the-trade-off-on-a-file-extension).                                                                                                                   | `.sts` with a content mapper. `tsc --noEmit` and any 7.1 editor would then work with no language server of ours.                                                                             |
-| **D4** | Which TypeScript the engine runs on                       | Its own 6.0.x, installed with typesugar, whatever the project has. Projects can then use 6.0 or 7.1. 5.9 stays supported if Wave 1 shows the same results with the engine on 6.0. | The project's own when it is 5.9 or 6.0, and ours only on 7. No second compiler for those projects, but two setups to test, and an ordinary `import "typescript"` can't choose between them. |
-| **D5** | Before or after 1.0                                       | Waves 1 and 2 before 1.0, the editor (Wave 3) in the first release after. A 1.0 that can't be installed beside `typescript@latest` would look broken.                             | All after 1.0. It keeps 1.0 smaller, and the peer range could still be widened later without a breaking change.                                                                              |
-| **D6** | Which language features to build                          | `using` steps in comprehensions, and `@derive` under `erasableSyntaxOnly`. See [the table](#newer-language-features).                                                             | Only the `erasableSyntaxOnly` fix, which is a defect. `using` steps are new syntax to document and support.                                                                                  |
+| #      | Question                                                  | Recommendation                                                                                                                                                                                                                                                                                  | Alternative, and why not                                                                                                                                                                                                                              |
+| ------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **D1** | How typesugar supports TypeScript 7                       | B: expand on TypeScript 6, check and write on the project's 7.1.                                                                                                                                                                                                                                | Keep today's workaround until C is ready: TypeScript 6 as `typescript`, 7 under another name. It costs nothing and works now. But every project has to know the trick, and tools that need 7 under its own name, such as ts-loader 10, can't be used. |
+| **D2** | The editor on TypeScript 7 (replaces PEP-060 D5's answer) | One server, `typesugar lsp`, for plain `.ts`. Editors that speak the language server protocol start it directly. In VS Code, our extension swaps its answers in through `registerLspMiddleware`, a hook 7.1 provides for this.                                                                  | No editor support on 7: users install TypeScript 6 as well and point their editor at it (not tested). Fine as the answer until Wave 3, but the editor and the build can then disagree.                                                                |
+| **D3** | Bring back a typesugar file extension                     | No. See [the trade-off](#d3-the-trade-off-on-a-file-extension).                                                                                                                                                                                                                                 | `.sts` with a content mapper. `tsc --noEmit` would work, and editors would need no server of ours.                                                                                                                                                    |
+| **D4** | Which TypeScript the engine runs on                       | Its own 6.0.x. Projects can be on 6.0 or 7.1, and **5.9 is dropped**. 5.9 numbers 64 type flags differently from 6.0, so a macro package or editor on 5.9 would misread the engine's types without an error. 6.0 also changed the default options: a small 5.9 project went from 0 errors to 3. | The project's own when it is 5.9 or 6.0, and ours on 7. It keeps 5.9, but every package that imports `typescript` would have to ask typesugar for it instead, including other people's macro packages.                                                |
+| **D5** | Before or after 1.0                                       | Wave 1 before 1.0: it drops 5.9 and moves `typescript` out of the peer dependencies, which are breaking changes. Waves 2 and 3 after 1.0, in minor releases: no API changes, though a newer checker can report errors the old one missed.                                                       | All after 1.0. 1.0 would then need the workaround beside `typescript@latest`, and the breaking changes would wait for 2.0.                                                                                                                            |
+| **D6** | Which language features to build                          | `await using` steps in comprehensions, and `@derive` under `erasableSyntaxOnly`. See [the table](#newer-language-features).                                                                                                                                                                     | Only the `erasableSyntaxOnly` fix, which is a defect. `await using` steps are new syntax to document and support.                                                                                                                                     |
 
 ### D3: the trade-off on a file extension
 
-PEP-047 removed `.sts` so that source files are ordinary TypeScript. A content mapper is the one thing that would now make an extension worth more than it was.
+PEP-047 removed `.sts` so that source files are ordinary TypeScript. Content mappers are a new reason to want an extension, so the question is open again.
 
 |                              | Plain `.ts` (recommended)                    | `.sts` with a content mapper                                                                                                     |
 | ---------------------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `tsc --noEmit` on the source | Reports errors in code that macros change    | Works, with `--runExternalCode`                                                                                                  |
-| Editors                      | Need `typesugar lsp`                         | Any 7.1 editor that allows mappers to run                                                                                        |
+| Editors                      | Need `typesugar lsp`                         | Any 7.1 editor that allows mappers to run, but stale while another file has unsaved changes                                      |
 | Other tools                  | Read `.ts` as always                         | Node, tsx, esbuild, Vite and Prettier fail until configured. oxlint and Biome don't check the file, and ESLint skips it silently |
 | Imports                      | As always                                    | Must say `./file.sts`                                                                                                            |
-| Errors                       | typesugar's rules apply                      | They don't: 4 of 21 expected errors are lost or moved, 15 false ones appear, and one macro error hides the rest                  |
+| Errors                       | typesugar's eight rules apply                | They don't: 4 of 21 corpus errors are lost or moved, 15 false ones appear, and one macro error hides the rest                    |
 | JavaScript                   | From `typesugar build` or the bundler plugin | The same: `tsc` writes none for `.sts`                                                                                           |
 | Moving existing code         | Nothing to do                                | Rename every file that uses a macro, and its imports                                                                             |
 
@@ -86,39 +94,40 @@ PEP-047 removed `.sts` so that source files are ordinary TypeScript. A content m
 
 Each wave is one pull request into `main` with a changeset, and updates the docs, examples and templates it affects.
 
-| Wave                                          | Size       | What                                                                                                                                                                                                                                                                                                                        | Done when                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **1. Install beside TypeScript 7**            | M          | The packages that run macros depend on `"typescript": "npm:@typescript/typescript6@…"` instead of a peer. The project's `typescript` becomes an optional peer, `>=5.9 <8`. The version guard tests the engine's copy. `doctor`, `init`, the templates and the TypeScript 7 docs change with it. Checking still runs on 6.0. | A new project on 7.1.2 installs with npm, pnpm and yarn, and `check`, `build` and the Vite plugin work. There is one 6.x compiler in `node_modules`. A macro package from outside the repository works. The check corpus gives the same results on 5.9 projects as before; if it doesn't, 5.9 is dropped (D4). The tsserver plugin works when the editor's TypeScript isn't the engine's. |
-| **2. Check and write with the project's 7.1** | M          | `checkExpandedProgram` takes program B from either API. `check`, `build` and `watch` use the project's compiler. Starts after PEP-060 item 3 W3, which makes `build` write from program B.                                                                                                                                  | The corpus and examples give the same errors on 5.9, 6.0 and 7.1, except for listed differences. The built programs print the same output. `watch` reuses the snapshot, and a one-file edit costs no more CPU than on 6.0. CI runs it on Linux and Windows. One of the case-study forks passes its own tests.                                                                             |
-| **3. Editor on 7.1**                          | L          | `typesugar lsp`. Start with how VS Code launches it, above all on Windows, where it must be an `.exe`. Rename refuses an edit that isn't on text the user wrote, and handles names that `let:` and `match` bind.                                                                                                            | The editor integration suite passes against it. It works in VS Code and one other editor, with two projects in one workspace. No macro package runs that the user hasn't approved, or in a workspace VS Code doesn't trust.                                                                                                                                                               |
-| **4. Language features**                      | S, S, M    | Three separate pull requests: the `erasableSyntaxOnly` fix, the wrong TS9602 reason, and `using` steps. Independent of Waves 1-3.                                                                                                                                                                                           | See [the table](#newer-language-features).                                                                                                                                                                                                                                                                                                                                                |
-| **5. Trial of macros on 7.1**                 | M, then XL | Move the macros that ask most (extension methods, operators) to batched questions, behind functions with TypeScript 6's signatures, with program A on 7.1. Measure on a large project. Only if Wave 2's users find `check` too slow.                                                                                        | Go on only if the trial cuts CPU for a whole `check` by at least half, with the same output on the corpus. Otherwise stop, and record why.                                                                                                                                                                                                                                                |
+| Wave                                          | Size       | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Done when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **1. Install beside TypeScript 7**            | M          | Packages that run macros depend on `"typescript": "npm:@typescript/typescript6@…"` and declare **no** `typescript` peer: with both, pnpm gives the engine the project's 7.1. typesugar finds the project's compiler from the folder of its `tsconfig.json`. Options newer than 6.0, such as `"target": "es2026"`, are translated for the engine instead of stopping it. Macro authors get a documented way to depend on the same copy. The version guard, `doctor`, `init`, templates and docs change with it. Checking still runs on 6.0. | A new project on 7.1.2 installs with npm, pnpm and yarn; `check`, `build` and the Vite plugin work; `node_modules` has one 6.x compiler. With `"target": "es2026"` it still works: a method new in ES2026 type-checks, and the output isn't lowered. A macro package from outside the repository works. The tsserver plugin works with an editor on 6.0, in a pnpm project whose own `typescript` is 7.1.2. A project on 5.9 gets a message that says what to do.                                                        |
+| **2. Check and write with the project's 7.1** | M          | `checkExpandedProgram` takes the expanded program from either API, for `check`, `build` and `watch`. For a file with no macros, syntax errors come from 7.1, so it can use newer syntax. Starts after PEP-060 item 3 W6, which makes the expanded check the only one; in 1.0 it all runs on 6.0. `watch` needs its own path, because 7.1's API has no builder program.                                                                                                                                                                     | The corpus and examples give the same errors on 6.0 and 7.1, except for listed differences. The built programs print the same output, and source maps point at the source. A string that contains `// @ts-ignore` is written unchanged (the prototype changes it). A macro-free file with `import source` passes, and so does a macro in another file that derives from a type it exports. CI runs it on Linux and Windows. One of the ported libraries (Turf, neverthrow, dinero or remeda) passes its own tests on it. |
+| **3. Editor on 7.1**                          | L          | `typesugar lsp`, with the eight rules applied to its errors, and the VS Code route. Rename refuses an edit that isn't on text the user wrote, and handles names that `let:` and `match` bind.                                                                                                                                                                                                                                                                                                                                              | PEP-060 W5's corpus test (the editor reports what `check` reports) and the editor integration suite pass, through the server and through the VS Code route. It works in VS Code and one other editor, with two projects in one workspace. No macro package runs that the user hasn't approved, or in a workspace VS Code doesn't trust.                                                                                                                                                                                  |
+| **4. Language features**                      | S, S, M    | Three separate pull requests, independent of the other waves: the `erasableSyntaxOnly` fix; a correct reason when a function isn't specialised because it has `using` (today TS9602 blames a "mutable variable"); `await using` steps.                                                                                                                                                                                                                                                                                                     | See [the two sections below the table](#newer-language-features).                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **5. Trial of macros on 7.1**                 | M, then XL | Move the macros that ask most (extension methods, operators) to batched questions, behind functions with TypeScript 6's signatures. Start when any of these is true: TypeScript 6 stops getting fixes, users need newer syntax in files with macros, or `check` is too slow.                                                                                                                                                                                                                                                               | The trial gives the same output on the corpus, and a whole `check` of a large project uses no more CPU than Wave 2. If speed was the only reason to start, it uses at least a third less. Otherwise stop, and record why.                                                                                                                                                                                                                                                                                                |
 
-A CI job should run the check corpus against `typescript@next` from Wave 2 on, because the API is new.
+From Wave 2 on, a CI job should run the check corpus against `typescript@next`, because the API is new.
 
 ## Newer language features
 
-What each runtime supports was tested, not taken from release notes; the [report](reviews/2026-12-ts71/report.md#newer-language-features) has the full table.
+Runtime support is from tests on Node 22 and 26, Chrome, Firefox and WebKit; the [report](reviews/2026-12-ts71/report.md#newer-language-features) has the full table.
 
 | Feature                                | Verdict            | Why                                                                                                                                                                                                                                                                       |
 | -------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `using`, `await using`                 | **Extend**         | Runs in Node 26 and the browsers tested, not Node 22; bundlers can lower it. It already works inside contracts, `match` and generic functions. A comprehension has no way to close what it opens ([below](#using-steps-in-comprehensions)).                               |
-| `erasableSyntaxOnly`                   | **Fix a conflict** | A project with this option on gets TS1294 at every `@derive` under `check --strict`, because the companion is a `namespace`. PEP-060 item 3 makes that check the default ([below](#derive-under-erasablesyntaxonly)).                                                     |
+| `using`, `await using`                 | **Extend**         | Runs in Node 26 and the browsers, not Node 22; esbuild can lower it. It already works inside contracts, `match` and generic functions. A comprehension has no way to close what it opens ([below](#await-using-steps-in-comprehensions)).                                 |
+| `erasableSyntaxOnly`                   | **Fix a conflict** | A project with this option on gets TS1294 at `@derive` and `@impl` under `check --strict`, because the companion is a `namespace`. PEP-060 item 3 makes that check the default ([below](#derive-under-erasablesyntaxonly)).                                               |
 | Import attributes for macro activation | Ignore             | Node throws on an attribute it doesn't know. PEP-064 rejected it for the same reason.                                                                                                                                                                                     |
 | Text, bytes and JSON imports           | Ignore for now     | Text doesn't work in Node or Firefox, and bytes only in bundlers. `includeStr` and `includeBytes` work everywhere, because they leave nothing to load. JSON works everywhere but still widens `"admin"` to `string`, so typing a file's contents stays a job for PEP-067. |
-| `import source` for WebAssembly        | Adopt in PEP-061   | Node 26 only. TypeScript types the module but doesn't check its exports, so PEP-061's build-time check is still worth having. Generated code should use it only when the target is Node 26.                                                                               |
+| `import source` for WebAssembly        | Not yet            | Node 24 and later (tested on 26), and no browser. TypeScript 6 can neither parse nor generate it, so it has to wait for Wave 5 in files with macros. It doesn't check the module's exports ([below](#typed-imports-of-wasm-files)).                                       |
 | `Promise.allKeyed`                     | Wait               | No runtime tested has it. When Node does, `std`'s `props` helper can go, and `par:` could use it.                                                                                                                                                                         |
 | `Iterator.zip`                         | Wait               | In the browsers but not in Node. `std`'s array `zip` stays.                                                                                                                                                                                                               |
 | `import defer`                         | Ignore             | Only WebKit runs it.                                                                                                                                                                                                                                                      |
 | `isolatedDeclarations`                 | Nothing found      | No conflict in the examples, which export little. Wave 2 should run it on `std`.                                                                                                                                                                                          |
 | Node's type stripping                  | Nothing to do      | Source with macros has to be expanded first, which typesugar's Node loader does.                                                                                                                                                                                          |
 
-**Retire from `std`** (S, in PEP-070's removal wave), because Node 22 and the language already have them: `createDeferred` (`Promise.withResolvers`), `groupBy`
+**Retire from `std`** (S, in PEP-070's removal wave), because Node 22 already has them: `createDeferred` (`Promise.withResolvers`), `groupBy`
 (`Object.groupBy`) and the seven set functions such as `setUnion` (`Set.prototype.union`).
 
-### `using` steps in comprehensions
+### `await using` steps in comprehensions
 
-A step that opens a connection has no way to close it when a later step fails. Today `let:` rejects a `using` step with an error. Proposed, with PEP-070's label:
+A comprehension that opens a connection can't close it when a later step fails. Today `let:` rejects a `using` step with an error. Proposed, with the `seq:` label that PEP-070
+recommends:
 
 ```typescript
 const count = seq: {
@@ -137,12 +146,18 @@ const count = connect("db").then(async (conn) => {
 });
 ```
 
-That output runs correctly on Node 26 and type-checks on 7.1; the macro isn't written. A lazy type such as Effect or `IO` would close the connection before
-the work runs, so the step must be an error for a type that has no typeclass instance saying how to do it. **Done when** a failing step still
-closes the resource, two resources close in reverse order, and `Effect` without an instance is a compile error that names Effect's own `Scope`.
+That output runs correctly on Node 26 and type-checks on 7.1; the macro isn't written.
 
-`@derive(Disposable)`, which would write a class's `[Symbol.dispose]` from its fields, was considered. By hand it is one `using` line per field, so it isn't
-worth a macro.
+The first version is for `Promise` in `seq:` only. Everything else is a compile error:
+
+| Form                             | Why not                                                                                                   |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `using` instead of `await using` | Not needed: `await using` also closes objects that have only `Symbol.dispose`                             |
+| `par:`                           | If one of two opens fails, the one that succeeded is never closed                                         |
+| `Option`, arrays                 | `await using` needs an async function, and these are not async                                            |
+| `Effect`, `IO`                   | The connection would close before the work runs. The error names Effect's own `Scope`, or fp's `Resource` |
+
+**Done when** the resource is still open while later steps and the `yield` run, a failing step still closes it, two resources close in reverse order, and each form in the table reports its error.
 
 ### `@derive` under `erasableSyntaxOnly`
 
@@ -155,23 +170,63 @@ interface Point {
 // check --strict: error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
 ```
 
-The option asks people not to write such syntax. The user didn't. So TS1294 inside generated code should be dropped, and still reported for a `namespace` or `enum`
-the user wrote. **Done when** both cases are in the check corpus.
+The option asks people not to write such syntax, and the user didn't. So TS1294 on code a macro generated should be dropped, and still reported on code the user
+wrote. **Done when** the check corpus covers `@derive`, `@impl`, a `namespace` and an `enum` the user wrote, and a constructor with `public x: number` in a class that has a `@derive`.
 
-The larger change, a `const` for an interface and a static member for a class, would make expanded code run in Node without a build. It isn't needed
-for the fix, and nobody has asked for it.
+## WebAssembly
+
+### The compiler as WebAssembly
+
+7.1 has an experimental WebAssembly build, which Microsoft publishes as `@typescript/typescript-wasip1-wasm`. It runs inside the Node process or a browser worker, so a question doesn't
+have to go to another process. That turned out slower, not faster:
+
+|                                                        | TypeScript 6 | 7.1, native | 7.1, WebAssembly |
+| ------------------------------------------------------ | ------------ | ----------- | ---------------- |
+| CPU, 1,000 macro calls that ask one question at a time | 0.2-0.4 s    | 0.6-1.0 s   | 2.9-3.2 s        |
+| CPU, full check of 60 expanded files                   | 12.4 s       | 0.65 s      | 17.3 s           |
+| Memory in that check                                   | 0.35 GB      | 0.14 GB     | 0.86 GB          |
+
+**The playground** compiles and checks on a server today, so it doesn't need this build: native 7.1 there is the cheaper way, once Wave 2 is done. In a browser the WebAssembly build
+could do the checking, but not the macros, which need TypeScript 6. It is a 13.6 MB download, and a check that takes about a second in Chrome and WebKit took over 40 seconds in Firefox.
+
+### Typed imports of `.wasm` files
+
+This is use case 2 of PEP-061 (build-time binding checks), and stays there. A prototype macro reads the file's imports and exports when the project builds, and checks an interface the user wrote:
+
+```typescript
+interface Physics {
+  add(a: number, b: number): number;
+}
+const physics = await wasmModule<Physics>("./physics.wasm")({ env });
+
+physics.ad(1, 2); // error TS2339, in the editor and in check
+physics.add("1", 2); // error TS2345
+```
+
+If the interface itself is wrong, the error is on its line: `./physics.wasm has no export "ad". It exports memory, add, …`. What the prototype adds to PEP-061:
+
+- **Check an interface, don't infer one.** The macro can also take the types from the file. But then the default `check` and the editor accept all three test mistakes, and only `check --strict` reports them.
+- **Load it with `new URL("./physics.wasm", import.meta.url)`.** That runs on Node 22 and 26, in Chrome, Firefox and WebKit, and after Vite and webpack. With esbuild and rollup the user has to copy the
+  file. A plain `import` of a `.wasm` file needs Node 22.19 and fails in all three browsers.
+- **`using` can free a handle**, also on Node 22 once lowered. wasm-bindgen already generates what it needs, so use case 4 still adds little.
+- **Only numbers and references are typed.** A core WebAssembly signature has nothing else (`i64` is a `bigint`). Branded number types in the interface keep handles apart. Strings and records need
+  wasm-bindgen's `.d.ts`, or the WIT description of a WebAssembly component.
+- **It helps where TypeScript is written by hand against a module.** wasm-bindgen already ships exact declarations: the prototype's reader agreed with all 900 in Rapier's package.
+
+PEP-061's order stands: Rapier first, SIMD kernels second. 7.1 changes neither the speed of WebAssembly nor the cost of calling it. The check is now a small step (S) of the Rapier experiment.
 
 ## Risks
 
-- **The 7.1 API is new.** 7.0 had only an unstable one, and a minor release could change it. typesugar uses a small part (snapshots, diagnostics, emit), in one file.
-- **Two compilers can disagree.** Macros see types as 6.0 computes them, and the check uses 7.1. No case was found in the corpus or the examples, but they are small. The
+- **Newer syntax.** Each TypeScript 7 release can add syntax and options that TypeScript 6 doesn't know. Waves 1 and 2 cover options, and files without macros. Files with macros stay
+  at 6.0's syntax until Wave 5.
+- **TypeScript 6 won't be maintained for ever**, and B depends on it. That is a reason to run the Wave 5 trial even if speed is fine.
+- **Two compilers can disagree.** Macros see types as 6.0 computes them, and the check uses 7.1. The corpus and the examples showed no such case, but they are small. The
   check is on the final text, so a disagreement shows as an error or a poorer expansion, not as unchecked code.
-- **TypeScript 6 won't be maintained for ever.** B depends on it for as long as macros run on it. That is the main reason to do the Wave 5 trial even if speed
-  is fine.
-- **Macro authors import `typescript` too.** Their packages need the same 6.x copy, or nodes come from two compilers. Wave 1 has to settle how a macro package declares it.
-- **Editor work could grow.** The prototype handled four files and a scripted client. Large projects, project references and unsaved edits across files are the unknowns.
+- **The 7.1 API is new.** 7.0 had only an unstable one, and a minor release could change it. typesugar uses a small part (snapshots, diagnostics, emit), in one file.
+- **Editor work could grow.** The prototype handled four files with a scripted client, and it doesn't apply the eight rules yet: it showed two false errors and put one in the wrong
+  place. In VS Code, rename can't start where TypeScript's own server refuses it ([microsoft/TypeScript#64700](https://github.com/microsoft/TypeScript/issues/64700), open).
+- **Project references** aren't supported today. 7.1 has a build API that accepts substituted text, which could make them possible later.
 
 ## Not covered
 
 - What was not tested is listed [in the report](reviews/2026-12-ts71/report.md#not-tested): real projects, `.tsx`, `--watch` on 7.1, Windows, VS Code itself.
-- The playground. 7.1's WebAssembly build runs in process, but used 4 to 16 times the CPU of the native one and up to 1.1 GB, so the playground stays on TypeScript 6.

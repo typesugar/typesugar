@@ -384,7 +384,7 @@
         {
           id: "b",
           label: "Program B",
-          sub: "the project's 5.9, 6 or 7.1",
+          sub: "the project's 6.0 or 7.1",
           x: 626,
           y: 250,
           kind: "prop",
@@ -473,7 +473,7 @@
         },
         {
           id: "ed6",
-          label: "Editor on 5.9 or 6",
+          label: "Editor on TypeScript 6",
           sub: "tsserver plugin",
           x: 828,
           y: 540,
@@ -507,16 +507,16 @@
           kind: "npm, pnpm or yarn",
           today:
             "<p>Every typesugar package accepts <code>typescript</code> 5.9 to 6. With 7.1.2, the current <code>latest</code>, <code>npm install</code> fails with ERESOLVE and installs nothing.</p>",
-          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. The project keeps whatever version it has.</p>",
+          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. Those packages stop declaring a <code>typescript</code> peer, because pnpm would then give them the project's 7.1. The project's compiler is found from the folder of its <code>tsconfig.json</code>.</p>",
           inputs: [
             "The project's <code>typescript</code>, if any",
             "<code>@typescript/typescript6</code>",
           ],
           outputs: ["One 6.x compiler that every typesugar package shares"],
-          decisions: ["D4: always our own copy, or only when the project is on 7"],
+          decisions: ["D4: our own 6.0.x for every project, which drops 5.9"],
           checks: [
-            "Tested with npm and three stand-in packages: one shared instance, one copy",
-            "Wave 1: npm, pnpm, yarn, and a macro package from outside the repository",
+            "npm and pnpm: the engine loads 6.0.3 beside a project on 7.1.2",
+            "Wave 1: the same with yarn, and with a macro package from outside the repository",
           ],
         },
         src: {
@@ -545,10 +545,13 @@
           kind: "The program macros query",
           today:
             "<p>Built with the project's TypeScript, 5.9 or 6. A macro asks it for types one call at a time: 367 to 4,959 calls for one example project.</p>",
-          prop: "<p>Built with typesugar's own 6.0.x, for every project. The macros don't change.</p>",
+          prop: "<p>Built with typesugar's own 6.0.x, for every project. The macros don't change. TypeScript 6 has to parse the source, so a file with macros can't use syntax newer than 6.0. Newer options are translated.</p>",
           inputs: ["Source text", "The project's compiler options"],
           outputs: ["Answers for macros", "Syntax errors"],
-          decisions: ["D1: stay on TypeScript 6 for macros"],
+          decisions: [
+            "D1: stay on TypeScript 6 for macros",
+            "D4: 5.9 is dropped, because it numbers 64 type flags differently from 6.0",
+          ],
           checks: [
             "The check corpus gives the same errors with the engine on 5.9.3 and 6.0.3",
             "About 60% of the CPU left after this change is spent here",
@@ -569,18 +572,20 @@
         },
         trial: {
           title: "Macros on the 7.1 API",
-          kind: "A trial, only if speed matters",
+          kind: "A later trial",
           today: "<p>Doesn't exist.</p>",
           prop: "<p>Program A would move to 7.1 too, so TypeScript 6 could go. Each question to 7.1 is a round trip to another process, so macros would have to ask in batches.</p>",
           inputs: ["Program A's questions"],
           outputs: ["The same expansion"],
           decisions: [
             "D1: not the first step",
-            "Go on only if a whole <code>check</code> uses at most half the CPU",
+            "Start when TypeScript 6 stops getting fixes, when users need newer syntax in files with macros, or when <code>check</code> is too slow",
+            "Go on if the output is the same and a whole <code>check</code> uses no more CPU, or at least a third less if speed was the only reason to start",
           ],
           checks: [
             "1,000 sites of three rewritten macros: 155-203 ms of CPU batched, 573-950 ms one at a time, 232-350 ms on TypeScript 6",
             "Output identical in all three",
+            "7.1's WebAssembly build runs in the same process but costs about 10 times TypeScript 6 for the same questions",
           ],
         },
         b6: {
@@ -606,6 +611,7 @@
           checks: [
             "Check corpus: the same 22 errors on 5.9 and 7.1; one is reported on the name instead of the whole import",
             "Six example projects: same errors, and the built programs print the same output",
+            "Source maps still have to be joined with typesugar's, so that they point at the source",
             "7.1's own process uses 0.2-0.8 s of CPU",
           ],
         },
@@ -658,15 +664,17 @@
           title: "typesugar lsp",
           kind: "A language server",
           today: "<p>Doesn't exist.</p>",
-          prop: "<p>Starts the project's <code>tsc --lsp</code>, gives it expanded text instead of what is in the editor, and maps positions both ways.</p>",
+          prop: "<p>Starts the project's <code>tsc --lsp</code>, gives it expanded text instead of what is in the editor, applies the eight rules to its errors, and maps positions both ways.</p>",
           inputs: ["Editor requests", "Expanded text and maps, from unsaved buffers too"],
           outputs: ["Errors, hover, definition, completion, rename"],
           decisions: [
             "D2: this, instead of the content mappers PEP-060 D5 chose",
-            "How VS Code starts it on Windows, where it needs an <code>.exe</code>",
+            "In VS Code, our extension swaps its answers in through <code>registerLspMiddleware</code>",
           ],
           checks: [
-            "Prototype on four files with a scripted client: everything worked except renaming a name that <code>let:</code> or <code>match</code> binds",
+            "Prototype on four files with a scripted client: hover, completion and most renames worked",
+            "It doesn't apply the eight rules yet: two false errors, one in the wrong place",
+            "Renaming a name that <code>let:</code> or <code>match</code> binds does nothing",
             "Not yet run inside VS Code",
           ],
         },
@@ -678,8 +686,8 @@
           prop: "<p>Works in a project on 7.1 from Wave 1 (checking with 6.0), and with the project's 7.1 from Wave 2.</p>",
           inputs: ["All outputs"],
           outputs: [],
-          decisions: ["D5: Waves 1 and 2 before 1.0"],
-          checks: ["CPU 1-16% below today's <code>check --strict</code>"],
+          decisions: ["D5: Wave 1 before 1.0, Wave 2 after"],
+          checks: ["CPU 0-19% below today's <code>check --strict</code>"],
         },
         bundlers: {
           title: "Bundlers",
@@ -706,21 +714,21 @@
           title: "Editor on TypeScript 7.1",
           kind: "Host",
           today: "<p>No support. TypeScript 7 has no tsserver plugins.</p>",
-          prop: "<p>Uses <code>typesugar lsp</code>. In VS Code, the TypeScript extension would start it through <code>js/ts.tsdk.path</code>.</p>",
+          prop: "<p>Uses <code>typesugar lsp</code>: directly where the editor speaks the language server protocol, and through our extension in VS Code.</p>",
           inputs: ["<code>typesugar lsp</code>"],
           outputs: [],
           decisions: ["D2: build this, or keep editors on TypeScript 6"],
           checks: ["Wave 3: the editor integration suite passes against it"],
         },
         ed6: {
-          title: "Editor on TypeScript 5.9 or 6",
+          title: "Editor on TypeScript 6",
           kind: "Host",
-          today: "<p>The tsserver plugin.</p>",
-          prop: "<p>The same plugin. Its macros run on typesugar's 6.0 while the editor may run another version, which Wave 1 has to test.</p>",
+          today: "<p>The tsserver plugin, on 5.9 or 6.</p>",
+          prop: "<p>The same plugin, on 6.0. The editor has to run 6.0 too, so that both read type flags the same way.</p>",
           inputs: ["The plugin's own expansion"],
           outputs: [],
           decisions: [],
-          checks: ["Wave 1: the plugin works when the two versions differ"],
+          checks: ["Wave 1: the plugin works with an editor on 6.0"],
         },
       };
 

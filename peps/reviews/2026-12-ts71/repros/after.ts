@@ -12,5 +12,8 @@ interface Point { x: number; y: number }
 const Point = { Eq: { equals: (a: Point, b: Point): boolean => a.x === b.x && a.y === b.y } } as const;
 // on a class: a static member
 class Money { static readonly Eq = { equals: (a: Money, b: Money): boolean => a.cents === b.cents }; cents: number; constructor(c: number) { this.cents = c; } }
+const two = await connect("a").then(async (a) => { await using _a = a; return await connect("b").then(async (b) => { await using _b = b; throw new Error("step failed"); }); }).catch((e) => e.message);
+const par = await Promise.all([connect("c"), Promise.reject(new Error("open failed"))]).then(async ([c]) => { await using _c = c; }).catch((e) => e.message + ", c closed: " + log.includes("close c"));
+console.log(two, "|", log.splice(0).join(", "), "|", par);
 console.log(await rows(), await failing().catch((e) => e.message)); { using s = new Session(); log.push("id " + s.id); }
 console.log(log.join(" | ")); console.log(Point.Eq.equals({ x: 1, y: 2 }, { x: 1, y: 2 }), Money.Eq.equals(new Money(1), new Money(2)));
