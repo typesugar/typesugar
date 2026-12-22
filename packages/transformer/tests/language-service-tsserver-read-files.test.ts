@@ -62,9 +62,10 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  const errors = async () =>
+    (await server.semanticDiagnostics(main)).filter((d) => d.category === "error");
+
   it("is seen by the next request, however soon it comes", async () => {
-    const errors = async () =>
-      (await server.semanticDiagnostics(main)).filter((d) => d.category === "error");
     expect(await errors()).toEqual([]);
     for (let i = 0; i < 10; i++) {
       write("src/mode.txt", `two${i}`);
@@ -73,6 +74,19 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
       ]);
       write("src/mode.txt", "one");
       expect(await errors()).toEqual([]);
+    }
+  }, 120_000);
+
+  // The save can land after the plugin read the file and before the program is
+  // rebuilt from it.
+  it("is seen when it lands while a request is being answered", async () => {
+    for (let delay = 0; delay < 200; delay += 10) {
+      write("src/mode.txt", "during");
+      const answering = errors();
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      write("src/mode.txt", "one");
+      await answering;
+      expect(await errors(), `saved ${delay} ms into a request`).toEqual([]);
     }
   }, 120_000);
 });
