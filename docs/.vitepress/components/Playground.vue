@@ -7,8 +7,9 @@ import ErrorBoundary from "./ErrorBoundary.vue";
 import { EXAMPLE_GROUPS, DEFAULT_CODE } from "./playground-examples";
 import type { ExamplePreset } from "./playground-examples";
 import { TSServerClient } from "./playground-server-client";
-import { PlaygroundLanguageAdapter } from "./playground-language-adapter";
+import { PlaygroundLanguageAdapter, type TypeProblem } from "./playground-language-adapter";
 import { CompileClient, describeProblems } from "./playground-compile-client";
+import { disableBuiltInDiagnostics } from "./playground-monaco";
 import { registerMonacoTypes } from "./playground-package-types";
 
 interface TransformResult {
@@ -87,8 +88,15 @@ const sidebarCollapsed = ref(false);
 
 const fileName = computed(() => `input${fileType.value}`);
 
-const problemCount = computed(() => lastResult.value?.diagnostics.length ?? 0);
+/** Reported by the compile. */
 const problems = computed(() => describeProblems(lastResult.value?.diagnostics ?? []));
+/** Reported by the type checker, which answers after the compile. */
+const typeProblems = shallowRef<TypeProblem[]>([]);
+const listedProblems = computed(() => [
+  ...(lastResult.value?.diagnostics ?? []),
+  ...typeProblems.value,
+]);
+const listed = computed(() => describeProblems(listedProblems.value));
 
 const statusText = computed(() => {
   if (isLoading.value) return "Loading...";
@@ -175,6 +183,8 @@ function registerTypesugarTypes(monacoInstance: typeof Monaco) {
     emitDecoratorMetadata: true,
   });
 
+  disableBuiltInDiagnostics(monacoInstance);
+
   // Register real .d.ts types from packages/*/dist/ (replaces hand-written stubs)
   registerMonacoTypes(monacoInstance);
 }
@@ -238,6 +248,20 @@ const TS_LIB_FILES = [
 
 const LIB_CACHE_KEY = `typesugar-ts-libs-${TS_VERSION}`;
 
+/** In one call: Monaco goes over the open editors again after each change to its libs. */
+function registerLibs(monacoInstance: typeof Monaco, libs: Record<string, string>) {
+  const defaults = monacoInstance.languages.typescript.typescriptDefaults;
+  const added = Object.entries(libs).map(([fileName, content]) => ({
+    filePath: `file:///node_modules/typescript/lib/${fileName}`,
+    content,
+  }));
+  const present = Object.entries(defaults.getExtraLibs()).map(([filePath, { content }]) => ({
+    filePath,
+    content,
+  }));
+  defaults.setExtraLibs([...present, ...added]);
+}
+
 async function loadTypeScriptLibs(monacoInstance: typeof Monaco): Promise<void> {
   if (typeof window === "undefined" || typeof sessionStorage === "undefined") return;
 
@@ -249,12 +273,7 @@ async function loadTypeScriptLibs(monacoInstance: typeof Monaco): Promise<void> 
       cachedLibs = JSON.parse(cached);
       // If we have all libs cached, register them immediately
       if (Object.keys(cachedLibs).length === TS_LIB_FILES.length) {
-        for (const [fileName, content] of Object.entries(cachedLibs)) {
-          monacoInstance.languages.typescript.typescriptDefaults.addExtraLib(
-            content,
-            `file:///node_modules/typescript/lib/${fileName}`
-          );
-        }
+        registerLibs(monacoInstance, cachedLibs);
         console.log(`[Playground] Loaded ${TS_LIB_FILES.length} TS lib files from cache`);
         return;
       }
@@ -289,15 +308,13 @@ async function loadTypeScriptLibs(monacoInstance: typeof Monaco): Promise<void> 
       if (result.status === "fulfilled") {
         const { fileName, content } = result.value;
         allLibs[fileName] = content;
-        monacoInstance.languages.typescript.typescriptDefaults.addExtraLib(
-          content,
-          `file:///node_modules/typescript/lib/${fileName}`
-        );
       } else {
         console.warn(`[Playground] Failed to load lib file:`, result.reason);
       }
     }
   }
+
+  registerLibs(monacoInstance, allLibs);
 
   // Cache in sessionStorage
   try {
@@ -662,6 +679,7 @@ function loadFromStorage(): boolean {
 
 function loadPreset(preset: ExamplePreset) {
   inputEditor.value?.setValue(preset.code);
+  languageAdapter.value?.clear();
   selectedPreset.value = preset.name;
   doTransform();
 }
@@ -789,7 +807,9 @@ async function initMonaco() {
     const inputModel = inputEditor.value?.getModel();
     if (inputModel) {
       try {
-        const adapter = new PlaygroundLanguageAdapter(new TSServerClient());
+        const adapter = new PlaygroundLanguageAdapter(new TSServerClient(), (found) => {
+          typeProblems.value = found;
+        });
         adapter.register(monacoInstance, inputModel);
         adapter.markReady();
         languageAdapter.value = adapter;
@@ -1010,11 +1030,11 @@ onUnmounted(() => {
                   >
                     Problems
                     <span
-                      v-if="problemCount > 0"
+                      v-if="listedProblems.length > 0"
                       class="error-badge"
-                      :class="problems.level"
-                      :aria-label="problems.text"
-                      >{{ problemCount }}</span
+                      :class="listed.level"
+                      :aria-label="listed.text"
+                      >{{ listedProblems.length }}</span
                     >
                   </button>
                 </div>
@@ -1039,10 +1059,12 @@ onUnmounted(() => {
                 role="tabpanel"
                 aria-labelledby="output-errors-tab"
               >
-                <div v-if="problemCount === 0" class="no-errors" role="status">No problems</div>
+                <div v-if="listedProblems.length === 0" class="no-errors" role="status">
+                  No problems
+                </div>
                 <div v-else class="error-list" role="list" aria-label="Problems found">
                   <button
-                    v-for="(diag, i) in lastResult?.diagnostics"
+                    v-for="(diag, i) in listedProblems"
                     :key="i"
                     class="error-item"
                     :class="diag.severity"
@@ -1134,7 +1156,8 @@ onUnmounted(() => {
 /* Skip link for keyboard navigation */
 .skip-link {
   position: absolute;
-  top: -40px;
+  /* Off the page: the site header is above this container. */
+  top: -9999px;
   left: 0;
   background: var(--vp-c-brand-1);
   color: white;

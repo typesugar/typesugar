@@ -23,6 +23,13 @@ interface RawSourceMap {
   mappings: string;
 }
 
+/** An error or warning from the type checker, at a line of the source. */
+export interface TypeProblem {
+  message: string;
+  severity: "error" | "warning";
+  line: number;
+}
+
 const INPUT_FILE = "input.ts";
 
 // ---------------------------------------------------------------------------
@@ -40,7 +47,11 @@ export class PlaygroundLanguageAdapter {
   /** Incremented on each updateTransformedCode to discard stale responses */
   private _version = 0;
 
-  constructor(client: TSServerClient) {
+  /** `onProblems` gets the whole list each time the underlines change. */
+  constructor(
+    client: TSServerClient,
+    private readonly onProblems: (problems: TypeProblem[]) => void = () => {}
+  ) {
     this.client = client;
     this._readyPromise = new Promise((resolve) => {
       this._resolveReady = resolve;
@@ -54,12 +65,6 @@ export class PlaygroundLanguageAdapter {
 
   register(monacoInstance: typeof Monaco, inputModel: Monaco.editor.ITextModel) {
     this.monaco = monacoInstance;
-
-    // Disable Monaco's built-in TS diagnostics — we provide our own
-    monacoInstance.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
-      noSemanticValidation: true,
-      noSyntacticValidation: true,
-    });
 
     // Completion provider
     this.disposables.push(
@@ -184,7 +189,7 @@ export class PlaygroundLanguageAdapter {
     this.mapper = null;
     if (this._diagTimer) clearTimeout(this._diagTimer);
     if (this.monaco && this._inputModel) {
-      this.monaco.editor.setModelMarkers(this._inputModel, "typesugar-ls", []);
+      this._showMarkers(this.monaco, this._inputModel, []);
     }
   }
 
@@ -212,7 +217,25 @@ export class PlaygroundLanguageAdapter {
       .map((d) => this._mapDiag(d, model))
       .filter((m): m is Monaco.editor.IMarkerData => m !== null);
 
-    this.monaco!.editor.setModelMarkers(model, "typesugar-ls", markers);
+    this._showMarkers(this.monaco, model, markers);
+  }
+
+  private _showMarkers(
+    monaco: typeof Monaco,
+    model: Monaco.editor.ITextModel,
+    markers: Monaco.editor.IMarkerData[]
+  ) {
+    monaco.editor.setModelMarkers(model, "typesugar-ls", markers);
+    const { Error, Warning } = monaco.MarkerSeverity;
+    this.onProblems(
+      markers
+        .filter((m) => m.severity === Error || m.severity === Warning)
+        .map((m) => ({
+          message: m.message,
+          severity: m.severity === Error ? "error" : "warning",
+          line: m.startLineNumber,
+        }))
+    );
   }
 
   private _mapDiag(

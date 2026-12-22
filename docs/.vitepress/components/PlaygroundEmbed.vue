@@ -3,6 +3,7 @@ import { ref, onMounted, onUnmounted, watch, shallowRef, computed } from "vue";
 import type * as Monaco from "monaco-editor";
 import { compressToEncodedURIComponent } from "lz-string";
 import { CompileClient, describeProblems } from "./playground-compile-client";
+import { disableBuiltInDiagnostics } from "./playground-monaco";
 
 interface TransformResult {
   original: string;
@@ -180,6 +181,7 @@ async function initMonaco() {
     monaco.value = monacoInstance;
 
     registerTypesugarThemes(monacoInstance);
+    disableBuiltInDiagnostics(monacoInstance);
 
     const isDark = document.documentElement.classList.contains("dark");
     const theme = isDark ? "typesugar-dark" : "typesugar-light";
