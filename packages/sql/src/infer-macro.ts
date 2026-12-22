@@ -210,7 +210,10 @@ export const sql$Macro = defineExpressionMacro({
 
     // Handle call with template: sql$(`...`)
     if (ts.isTemplateExpression(template) || ts.isNoSubstitutionTemplateLiteral(template)) {
-      return expandTemplate(ctx, template, explicitResultType);
+      // The transformer hands a tagged template over in place of the call.
+      const node: ts.Node = callExpr;
+      const tag = ts.isTaggedTemplateExpression(node) ? node.tag : callExpr.expression;
+      return expandTemplate(ctx, template, tag, explicitResultType);
     }
 
     ctx.reportError(
@@ -241,7 +244,7 @@ function expandTaggedTemplate(
   }
 
   if (ts.isTemplateExpression(template)) {
-    return expandTemplate(ctx, template, explicitResultType);
+    return expandTemplate(ctx, template, node.tag, explicitResultType);
   }
 
   return node;
@@ -253,6 +256,7 @@ function expandTaggedTemplate(
 function expandTemplate(
   ctx: MacroContext,
   template: ts.TemplateExpression | ts.NoSubstitutionTemplateLiteral,
+  tag: ts.Expression,
   explicitResultType: ts.TypeNode | undefined
 ): ts.Expression {
   const factory = ctx.factory;
@@ -282,7 +286,7 @@ function expandTemplate(
       paramTypes.push({ kind: "value", type: undefined });
     } else {
       paramTypes.push(
-        classifyInterpolation(typeChecker, typeChecker.getTypeAtLocation(span.expression))
+        classifyInterpolation(typeChecker, typeChecker.getTypeAtLocation(span.expression), tag)
       );
     }
   }
@@ -321,13 +325,39 @@ type ParamSlot =
   | { kind: "value"; type: ts.Type | undefined }
   | { kind: "spread"; params: ts.Type | undefined };
 
-function classifyInterpolation(checker: ts.TypeChecker, type: ts.Type): ParamSlot {
-  const name = type.getSymbol()?.getName();
-  if (name === "TypedFragment") {
+/**
+ * The `Fragment` and `TypedFragment` classes, as symbols: the exports of the
+ * module that declares the `sql$` the user wrote (aliases followed). Compared by
+ * identity, so a user class of the same name is an ordinary value.
+ */
+function fragmentClasses(
+  checker: ts.TypeChecker,
+  tag: ts.Expression
+): { fragment?: ts.Symbol; typedFragment?: ts.Symbol } {
+  if (isSyntheticNode(tag)) return {};
+  const follow = (s: ts.Symbol | undefined) =>
+    s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
+  const file = follow(checker.getSymbolAtLocation(tag))?.declarations?.[0]?.getSourceFile();
+  const module = file && checker.getSymbolAtLocation(file);
+  if (!module) return {};
+  return {
+    fragment: follow(checker.tryGetMemberInModuleExports("Fragment", module)),
+    typedFragment: follow(checker.tryGetMemberInModuleExports("TypedFragment", module)),
+  };
+}
+
+function classifyInterpolation(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  tag: ts.Expression
+): ParamSlot {
+  const symbol = type.getSymbol();
+  const classes = symbol ? fragmentClasses(checker, tag) : {};
+  if (symbol && symbol === classes.typedFragment) {
     const args = checker.getTypeArguments(type as ts.TypeReference);
     return { kind: "spread", params: args[0] };
   }
-  if (name === "Fragment") return { kind: "spread", params: undefined };
+  if (symbol && symbol === classes.fragment) return { kind: "spread", params: undefined };
   // Widen literal types: `${0}` binds a number, not the literal `0` — a
   // literal param type would make andTyped/orTyped over fragments built from
   // different literals (`${0}` and `${1}`) fail to type-check.
