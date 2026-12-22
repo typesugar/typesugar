@@ -373,6 +373,18 @@ export const d = transformInto<S, D>(s, {
   );
 
   maps(
+    "takes rules for a renamed source when the source also has a field of that name",
+    `
+interface S { a: { p: number }; b: { x: number } } interface D { a: { y: number; z: number } }
+const s: S = { a: { p: 1 }, b: { x: 2 } };
+export const d = transformInto<S, D>(s, {
+  rename: { a: "b" },
+  nested: { a: { rename: { y: "x" as never }, compute: { z: (v: any) => v.x + 1 } } },
+});`,
+    (out) => expect(out.d).toEqual({ a: { y: 2, z: 3 } })
+  );
+
+  maps(
     "combines with rename of the field itself",
     `
 interface S { addr: { city: string } } interface D { address: { location: string } }
@@ -479,6 +491,26 @@ export const d = transformInto<S, D>(s, {
     /'e' is possibly 'null'/
   );
 
+  rejects(
+    "reports rules for a renamed source that is not an array",
+    `
+interface S { ids: Set<{ p: number }> } interface D { t: { q: number }[] }
+declare const s: S;
+export const d = transformInto<S, D>(s, {
+  rename: { t: "ids" }, collections: { t: { rename: { q: "p" } } },
+});`,
+    /both 'ids' and the target field must be arrays/
+  );
+
+  rejects(
+    "reports rules for a source of type any",
+    `
+interface S { t: any } interface D { t: { q: number }[] }
+declare const s: S;
+export const d = transformInto<S, D>(s, { collections: { t: { rename: { q: "p" } } } });`,
+    /both 't' and the target field must be arrays/
+  );
+
   typeRejects(
     "does not type-check when the source field is not an array",
     `
@@ -556,6 +588,15 @@ interface S { a: { c: number; [k]?: string } } interface D { a: { x: number; [k]
 const s: S = { a: { c: 1 } };
 export const d = transformInto<S, D>(s, { renamePaths: { "a.x": "a.c" } });`,
     (out) => expect(out.d.a.x).toBe(1)
+  );
+
+  maps(
+    "passes null through below an optional parent",
+    `
+interface S { a?: { b: { c: number } | null } } interface D { a: { b: { x: number } | null } }
+const s: S = { a: { b: null } };
+export const d = transformInto<S, D>(s, { renamePaths: { "a.b.x": "a.b.c" } });`,
+    (out) => expect(out.d).toEqual({ a: { b: null } })
   );
 
   maps(

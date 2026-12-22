@@ -341,7 +341,10 @@ function buildObjectLiteral(
       const sourceArrayAccess = createPropertyAccess(ctx, sourceIdent, sourceName);
       const from = fieldType(ctx, fromSym);
       const to = fieldType(ctx, toProp);
-      const fromElemType = getArrayElementType(ctx, from.type);
+      // `Set` and `Map` have an element type too, but no `.map()`.
+      const fromElemType = ctx.typeChecker.isArrayLikeType(from.type)
+        ? getArrayElementType(ctx, from.type)
+        : undefined;
       const toElemType = getArrayElementType(ctx, to.type);
 
       if (fromElemType && toElemType) {
@@ -370,7 +373,16 @@ function buildObjectLiteral(
         continue;
       }
 
-      // Fallback: just copy the array (only when it is actually compatible)
+      const rules = unwrap(config.collections.get(name)!);
+      if (ts.isObjectLiteralExpression(rules) && rules.properties.length > 0) {
+        ctx.reportError(
+          callExpr,
+          `Cannot map collection field '${targetLabel}': both '${sourceLabel}' and the target field must be arrays.`
+        );
+        continue;
+      }
+
+      // Without rules, copy the array when it is compatible.
       checkFieldAssignable(ctx, callExpr, targetLabel, sourceLabel, fromSym, toProp);
       resultProperties.push(
         f.createPropertyAssignment(createPropName(ctx, name), sourceArrayAccess)
@@ -525,12 +537,13 @@ function pathKey(path: readonly string[]): string {
 }
 
 /**
- * Read a path that exists, with `?.` below each parent that may be null or undefined. `mayMiss` is
- * true when there is such a parent.
+ * Read a path that exists. `mayMiss` is true when a parent on it may be null or undefined; with
+ * `optional`, the read then gives `undefined`.
  */
 function readPath(
   root: PathRoot,
-  path: readonly string[]
+  path: readonly string[],
+  optional: boolean
 ): { access: ts.Expression; mayMiss: boolean } {
   const { ctx } = root;
   let access = root.source;
@@ -539,7 +552,7 @@ function readPath(
   let mayMiss = false;
   path.forEach((part, i) => {
     mayMiss ||= nullable;
-    access = createPropertyAccess(ctx, access, part, nullable);
+    access = createPropertyAccess(ctx, access, part, nullable && optional);
     const symbol = ctx.typeChecker.getPropertyOfType(type, part);
     if (!symbol) return;
     const field = fieldType(ctx, symbol);
@@ -601,17 +614,16 @@ function buildRenamePathsField(
 ): ts.Expression {
   const { ctx } = root;
   const toType = fieldType(ctx, toProp).type;
-  const { access, mayMiss } = readPath(root, levelPath);
-  const kinds = fromSym && nullishKinds(ctx, fromSym);
-  const from = kinds && { null: kinds.null, undefined: kinds.undefined || mayMiss };
+  const from = fromSym && nullishKinds(ctx, fromSym);
   const to = nullishKinds(ctx, toProp);
+  const { access, mayMiss } = readPath(root, levelPath, to.undefined);
   const fromType = fromSym && fieldType(ctx, fromSym).type;
 
   // When the whole object comes from one source object that may be absent, and the target accepts
   // that, the absent value is passed through instead of an object full of `undefined`.
   const passesThrough =
     from !== undefined &&
-    (from.null || from.undefined) &&
+    (from.null || from.undefined || (mayMiss && to.undefined)) &&
     (!from.null || to.null) &&
     (!from.undefined || to.undefined) &&
     entries.every(
