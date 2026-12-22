@@ -144,12 +144,12 @@ function dataToExpression(factory: ts.NodeFactory, value: unknown): ts.Expressio
   throw new Error(`@typesugar/testing: cannot emit ${typeof value} as a literal`);
 }
 
-/** Whether `node` contains an `await` that belongs to ITS function (not a nested one). */
-function containsOwnAwait(node: ts.Node): boolean {
+/** Whether `node` contains a node matching `test` that belongs to ITS function (not a nested one). */
+function containsOwn(node: ts.Node, test: (n: ts.Node) => boolean): boolean {
   let found = false;
   const visit = (n: ts.Node): void => {
     if (found) return;
-    if (ts.isAwaitExpression(n)) {
+    if (test(n)) {
       found = true;
       return;
     }
@@ -163,9 +163,6 @@ function containsOwnAwait(node: ts.Node): boolean {
 // ============================================================================
 // powerAssert() — Power Assertions with Sub-Expression Capture
 // ============================================================================
-
-/** The tree diagram shows "  assert(<expr>)", so values are offset by 9 columns. */
-const ASSERT_PREFIX_LEN = 9; // "  assert(".length
 
 function isSelfExplanatoryLiteral(n: ts.Expression): boolean {
   return (
@@ -191,8 +188,9 @@ function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
  *
  * Positions that must stay un-wrapped for the program to mean the same thing
  * are left alone: assignment / `++`/`--` targets, method-call callees (wrapping
- * would lose `this`), the inner links of an optional chain (wrapping would end
- * the chain early), `super`, and `import(...)`.
+ * would lose `this`, also through parentheses and `!`), the inner links of an
+ * optional chain (wrapping would end the chain early), `super`, `import(...)`,
+ * and the `#x` of `#x in obj`, which is not an expression.
  */
 function instrumentAssertion(
   factory: ts.NodeFactory,
@@ -229,20 +227,56 @@ function instrumentAssertion(
     );
   };
 
-  // Column where this sub-expression's value indicator appears in the diagram:
-  // at the property name for property access, the operator for binary ops,
-  // otherwise the start. Read from the source node (see sourceOf).
+  // Offset in the assertion's source where this sub-expression's value
+  // appears in the diagram: at the property name for property access and
+  // method calls, the bracket for element access, the operator for binary
+  // and conditional expressions, otherwise the start. Read from the source
+  // node (see sourceOf).
   const displayOffset = (n: ts.Expression): number => {
     const src = sourceOf(n) ?? n;
     if (ts.isPropertyAccessExpression(src)) return src.name.getStart(sourceFile) - exprStart;
+    if (ts.isElementAccessExpression(src)) return src.expression.getEnd() - exprStart;
+    if (ts.isCallExpression(src)) {
+      let callee = src.expression;
+      while (ts.isParenthesizedExpression(callee) || ts.isNonNullExpression(callee)) {
+        callee = callee.expression;
+      }
+      if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
+        return displayOffset(callee);
+      }
+    }
     if (ts.isBinaryExpression(src)) return src.operatorToken.getStart(sourceFile) - exprStart;
+    if (ts.isConditionalExpression(src)) return src.questionToken.getStart(sourceFile) - exprStart;
     return src.getStart(sourceFile) - exprStart;
   };
 
   const inChain = (n: ts.Node): boolean => (n.flags & ts.NodeFlags.OptionalChain) !== 0;
 
+  // Under `!`, a function, object or array literal passed to a call stays bare:
+  // recorded, it loses the contextual type its parameters and literals need.
+  let nonNullDepth = 0;
+  const visitArgument = (arg: ts.Expression): ts.Expression =>
+    nonNullDepth > 0 &&
+    (ts.isFunctionLike(arg) ||
+      ts.isObjectLiteralExpression(arg) ||
+      ts.isArrayLiteralExpression(arg))
+      ? arg
+      : visit(arg, true);
+
   const visit = (n: ts.Expression, wantRecord: boolean): ts.Expression => {
-    if (isSelfExplanatoryLiteral(n) || n.kind === ts.SyntaxKind.SuperKeyword) return n;
+    if (
+      isSelfExplanatoryLiteral(n) ||
+      n.kind === ts.SyntaxKind.SuperKeyword ||
+      ts.isPrivateIdentifier(n)
+    ) {
+      return n;
+    }
+    if (ts.isNonNullExpression(n)) {
+      nonNullDepth++;
+      const operand = visit(n.expression, wantRecord);
+      nonNullDepth--;
+      return factory.updateNonNullExpression(n, operand);
+    }
     const record = wantRecord && hasColumn(n);
 
     // Allocate the index before visiting children: pre-order, matching the
@@ -251,7 +285,7 @@ function instrumentAssertion(
     if (record) {
       drawn.add(sourceOf(n)!);
       index = positions.length;
-      positions.push(displayOffset(n) + ASSERT_PREFIX_LEN);
+      positions.push(displayOffset(n));
     }
 
     let rebuilt: ts.Expression = n;
@@ -270,21 +304,13 @@ function instrumentAssertion(
       );
     } else if (ts.isCallExpression(n)) {
       const callee = n.expression;
-      const isMethodCall =
-        ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee);
-      const keepCallee =
-        isMethodCall ||
-        callee.kind === ts.SyntaxKind.ImportKeyword ||
-        callee.kind === ts.SyntaxKind.SuperKeyword ||
-        (inChain(n) && inChain(callee));
-      const newCallee =
-        callee.kind === ts.SyntaxKind.ImportKeyword || callee.kind === ts.SyntaxKind.SuperKeyword
-          ? callee
-          : visit(callee, !keepCallee);
+      // The callee is never recorded: a function's value says nothing in the
+      // diagram, and wrapping a method reference would lose its `this`.
+      const newCallee = callee.kind === ts.SyntaxKind.ImportKeyword ? callee : visit(callee, false);
       const newArgs = n.arguments.map((arg) =>
         ts.isSpreadElement(arg)
           ? factory.updateSpreadElement(arg, visit(arg.expression, true))
-          : visit(arg, true)
+          : visitArgument(arg)
       );
       rebuilt = factory.updateCallExpression(n, newCallee, n.typeArguments, newArgs);
     } else if (ts.isPrefixUnaryExpression(n)) {
@@ -294,7 +320,7 @@ function instrumentAssertion(
         rebuilt = factory.updatePrefixUnaryExpression(n, visit(n.operand, true));
       }
     } else if (ts.isParenthesizedExpression(n)) {
-      rebuilt = factory.updateParenthesizedExpression(n, visit(n.expression, true));
+      rebuilt = factory.updateParenthesizedExpression(n, visit(n.expression, wantRecord));
     } else if (ts.isConditionalExpression(n)) {
       rebuilt = factory.updateConditionalExpression(
         n,
@@ -349,6 +375,12 @@ export const assertMacro = defineExpressionMacro({
     const factory = ctx.factory;
     const sourceFile = ctx.sourceFile;
     const fail = runtimeRef(ctx, "__powerAssertFail");
+    // Everything else on the line of the failing call is generated, so without
+    // this the source map has nothing for it and a test runner reports the
+    // failure at the line number of the expanded code.
+    if (!isSyntheticNode(callExpr)) {
+      ts.setSourceMapRange(fail, { pos: callExpr.getStart(sourceFile), end: callExpr.getEnd() });
+    }
     const values = ctx.generateUniqueName("pa_vals");
 
     // Generates:
@@ -387,6 +419,24 @@ export const assertMacro = defineExpressionMacro({
       exprSource = source.getText(sourceFile);
     }
 
+    const isYield = (n: ts.Node) => ts.isYieldExpression(n);
+    if (containsOwn(expr, isYield) || (customMessage && containsOwn(customMessage, isYield))) {
+      // A `yield` can't move into the function the instrumented form needs:
+      // `<expr> || __powerAssertFail("<expr source>", [], [], <message>)`.
+      ctx.reportWarning(
+        callExpr,
+        "assert(): the argument contains `yield`, so the failure message will not include a sub-expression diagram"
+      );
+      const plain = [
+        factory.createStringLiteral(exprSource),
+        factory.createArrayLiteralExpression([]),
+        factory.createArrayLiteralExpression([]),
+        ...(customMessage ? [customMessage] : []),
+      ];
+      return factory.createLogicalOr(expr, factory.createCallExpression(fail, undefined, plain));
+    }
+
+    const isAwait = (n: ts.Node) => ts.isAwaitExpression(n);
     const failArgs: ts.Expression[] = [
       factory.createStringLiteral(exprSource),
       factory.createArrayLiteralExpression(positions.map((p) => factory.createNumericLiteral(p))),
@@ -411,7 +461,8 @@ export const assertMacro = defineExpressionMacro({
           factory.createExpressionStatement(factory.createCallExpression(fail, undefined, failArgs))
         ),
       ],
-      containsOwnAwait(expr) || (customMessage !== undefined && containsOwnAwait(customMessage))
+      containsOwn(expr, isAwait) ||
+        (customMessage !== undefined && containsOwn(customMessage, isAwait))
     );
   },
 });
@@ -969,167 +1020,19 @@ export const typeAssertMacro = defineExpressionMacro({
 });
 
 // ============================================================================
-// forAll() — Property-Based Test Runner (Expression Macro)
+// forAll() — Property-Based Test Runner
 // ============================================================================
 
+/**
+ * `forAll` is an ordinary function (index.ts): the call is left as written.
+ * The name stays registered because the playground's compile endpoint refuses
+ * to start when a macro it expects is missing.
+ */
 export const forAllMacro = defineExpressionMacro({
   name: "forAll",
   module: "@typesugar/testing",
-  description:
-    "Run a property-based test with auto-generated values. Uses @derive(Arbitrary) generators.",
-
-  expand(
-    ctx: MacroContext,
-    callExpr: ts.CallExpression,
-    args: readonly ts.Expression[]
-  ): ts.Expression {
-    if (args.length < 2 || args.length > 3) {
-      ctx.reportError(
-        callExpr,
-        "forAll expects 2-3 arguments: forAll(generator, property) or forAll(generator, count, property)"
-      );
-      return callExpr;
-    }
-
-    const f = ctx.factory;
-    const generatorArg = args[0];
-    const countArg = args.length === 3 ? args[1] : f.createNumericLiteral(100);
-    const propertyArg = args.length === 3 ? args[2] : args[1];
-
-    const gen = ctx.generateUniqueName("fa_gen");
-    const count = ctx.generateUniqueName("fa_count");
-    const prop = ctx.generateUniqueName("fa_prop");
-    const i = ctx.generateUniqueName("fa_i");
-    const value = ctx.generateUniqueName("fa_value");
-    const e = ctx.generateUniqueName("fa_e");
-    const err = ctx.generateUniqueName("fa_err");
-    const str = (s: string) => f.createStringLiteral(s);
-    const plus = (a: ts.Expression, b: ts.Expression) =>
-      f.createBinaryExpression(a, ts.SyntaxKind.PlusToken, b);
-
-    // (function <T>(<gen>: (seed: number) => T, <count>: number, <prop>: (value: T) => void): void {
-    //   for (let <i> = 0; <i> < <count>; <i>++) {
-    //     const <value> = <gen>(<i>);
-    //     try { <prop>(<value>); }
-    //     catch (<e>) {
-    //       const <err> = <e> instanceof Error ? <e>.message : String(<e>);
-    //       throw new Error("Property failed after " + (<i> + 1) + " tests.\n" +
-    //         "Failing input: " + JSON.stringify(<value>) + "\n" + "Error: " + <err>);
-    //     }
-    //   }
-    // })(<generator>, <count>, <property>)  (each evaluated once, in order)
-    const loop = f.createForStatement(
-      f.createVariableDeclarationList(
-        [f.createVariableDeclaration(i, undefined, undefined, f.createNumericLiteral(0))],
-        ts.NodeFlags.Let
-      ),
-      f.createBinaryExpression(i, ts.SyntaxKind.LessThanToken, count),
-      f.createPostfixUnaryExpression(i, ts.SyntaxKind.PlusPlusToken),
-      f.createBlock(
-        [
-          constStatement(f, value, f.createCallExpression(gen, undefined, [i])),
-          f.createTryStatement(
-            f.createBlock([
-              f.createExpressionStatement(f.createCallExpression(prop, undefined, [value])),
-            ]),
-            f.createCatchClause(
-              e,
-              f.createBlock(
-                [
-                  constStatement(
-                    f,
-                    err,
-                    f.createConditionalExpression(
-                      f.createBinaryExpression(
-                        e,
-                        ts.SyntaxKind.InstanceOfKeyword,
-                        f.createIdentifier("Error")
-                      ),
-                      f.createToken(ts.SyntaxKind.QuestionToken),
-                      f.createPropertyAccessExpression(e, "message"),
-                      f.createToken(ts.SyntaxKind.ColonToken),
-                      f.createCallExpression(f.createIdentifier("String"), undefined, [e])
-                    )
-                  ),
-                  f.createThrowStatement(
-                    f.createNewExpression(f.createIdentifier("Error"), undefined, [
-                      plus(
-                        plus(
-                          plus(
-                            plus(
-                              plus(
-                                plus(
-                                  str("Property failed after "),
-                                  f.createParenthesizedExpression(
-                                    plus(i, f.createNumericLiteral(1))
-                                  )
-                                ),
-                                str(" tests.\n")
-                              ),
-                              str("Failing input: ")
-                            ),
-                            f.createCallExpression(
-                              f.createPropertyAccessExpression(
-                                f.createIdentifier("JSON"),
-                                "stringify"
-                              ),
-                              undefined,
-                              [value]
-                            )
-                          ),
-                          str("\nError: ")
-                        ),
-                        err
-                      ),
-                    ])
-                  ),
-                ],
-                true
-              )
-            ),
-            undefined
-          ),
-        ],
-        true
-      )
-    );
-
-    // The arguments are passed to a generic function typed like forAll's
-    // own signature, `<T>(gen: (seed: number) => T, count: number, prop:
-    // (value: T) => void)`, rather than bound to consts: that evaluates each
-    // once, in order, as before, and keeps the contextual types the call
-    // gave unannotated parameters (`(seed) => …`, `(value) => …`), which a
-    // const loses — TS7006 under `typesugar check --strict` (turf case
-    // study, round 2). A function expression, not an arrow: `<T>(…) =>`
-    // reads as JSX in a .tsx file.
-    const tRef = () => f.createTypeReferenceNode("T");
-    const param = (name: ts.Identifier, type: ts.TypeNode) =>
-      f.createParameterDeclaration(undefined, undefined, name, undefined, type);
-    const fnType = (paramName: string, paramType: ts.TypeNode, result: ts.TypeNode) =>
-      f.createFunctionTypeNode(
-        undefined,
-        [f.createParameterDeclaration(undefined, undefined, paramName, undefined, paramType)],
-        result
-      );
-    const runner = f.createFunctionExpression(
-      undefined,
-      undefined,
-      undefined,
-      [f.createTypeParameterDeclaration(undefined, "T")],
-      [
-        param(gen, fnType("seed", f.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword), tRef())),
-        param(count, f.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword)),
-        param(prop, fnType("value", tRef(), f.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword))),
-      ],
-      f.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-      f.createBlock([loop], true)
-    );
-    return f.createCallExpression(f.createParenthesizedExpression(runner), undefined, [
-      generatorArg,
-      countArg,
-      propertyArg,
-    ]);
-  },
+  description: "Run a property-based test over generated values (an ordinary function call)",
+  expand: (_ctx, callExpr) => callExpr,
 });
 
 // ============================================================================
@@ -1379,6 +1282,11 @@ export const mockAttribute = defineAttributeMacro({
     const type = ctx.typeChecker.getTypeAtLocation(target);
     const methodNames = methodNamesOf(ctx.typeChecker, type, target);
 
+    // One mock stands for every instantiation of a generic type.
+    const typeArgs = target.typeParameters?.map(() =>
+      f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
+    );
+
     let mockVarName = `mock${typeName}`;
     if (args.length > 0 && ts.isStringLiteral(args[0])) {
       mockVarName = args[0].text;
@@ -1389,7 +1297,7 @@ export const mockAttribute = defineAttributeMacro({
       constStatement(
         f,
         mockVarName,
-        createMockObjectCall(ctx, f.createTypeReferenceNode(typeName), methodNames)
+        createMockObjectCall(ctx, f.createTypeReferenceNode(typeName, typeArgs), methodNames)
       ),
     ];
   },

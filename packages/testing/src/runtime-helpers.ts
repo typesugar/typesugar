@@ -17,17 +17,105 @@ import { createMockFn, type MockOf } from "./mock-fn.js";
 // assert() — power-assertion failure diagram
 // ============================================================================
 
-function formatValue(v: unknown): string {
-  if (typeof v === "function") return `[Function${v.name ? " " + v.name : ""}]`;
-  if (typeof v === "bigint") return `${v}n`;
-  if (typeof v === "symbol") return v.toString();
+/** Values longer than this are cut, so one large array can't bury the diagram. */
+const MAX_VALUE_LENGTH = 200;
+
+/**
+ * Text of a recorded value: JSON where JSON can say it, `util.inspect`-like
+ * where it can't (NaN, Map, Set, Error, class instances, cycles).
+ */
+function formatValue(value: unknown): string {
+  let out = "";
+  const ancestors: unknown[] = [];
+  const full = () => out.length > MAX_VALUE_LENGTH;
+
+  const list = (open: string, items: Iterable<unknown>, write: (item: unknown) => void) => {
+    out += open;
+    let first = true;
+    for (const item of items) {
+      if (full()) break;
+      if (!first) out += ",";
+      first = false;
+      write(item);
+    }
+    out += open.endsWith("[") ? "]" : "}";
+  };
+
+  const write = (v: unknown): void => {
+    if (typeof v === "string") {
+      out += JSON.stringify(v.length > MAX_VALUE_LENGTH ? v.slice(0, MAX_VALUE_LENGTH + 1) : v);
+    } else if (typeof v === "function") {
+      out += `[Function${v.name ? " " + v.name : ""}]`;
+    } else if (typeof v === "bigint") {
+      out += `${v}n`;
+    } else if (typeof v !== "object" || v === null) {
+      out += Object.is(v, -0) ? "-0" : String(v);
+    } else if (ancestors.includes(v)) {
+      out += "[Circular]";
+    } else {
+      ancestors.push(v);
+      writeObject(v);
+      ancestors.pop();
+    }
+  };
+
+  const writeObject = (v: object, useToJSON = true): void => {
+    if (v instanceof Error) {
+      out += `[${v.name}: ${v.message.split("\n").join("\\n")}]`;
+      return;
+    }
+    if (v instanceof RegExp) {
+      out += String(v);
+      return;
+    }
+    if (v instanceof Map) {
+      list(`Map(${v.size}) {`, v as Map<unknown, unknown>, (entry) => {
+        const [key, item] = entry as [unknown, unknown];
+        write(key);
+        out += " => ";
+        write(item);
+      });
+      return;
+    }
+    if (v instanceof Set) {
+      list(`Set(${v.size}) {`, v, write);
+      return;
+    }
+    if (v instanceof Date && Number.isNaN(v.getTime())) {
+      out += "Invalid Date";
+      return;
+    }
+    if (useToJSON && typeof (v as { toJSON?: unknown }).toJSON === "function") {
+      // Once: the result may be `v` again, or a copy that still has toJSON.
+      const json = (v as { toJSON(): unknown }).toJSON();
+      if (typeof json === "object" && json !== null) writeObject(json, false);
+      else write(json);
+      return;
+    }
+    const className = (v.constructor as Function | undefined)?.name;
+    if (Array.isArray(v)) {
+      list("[", v, write);
+      return;
+    }
+    if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
+      list(`${className} [`, v as unknown as Iterable<unknown>, write);
+      return;
+    }
+    list(className && className !== "Object" ? `${className} {` : "{", Object.keys(v), (key) => {
+      out += JSON.stringify(key) + ":";
+      write((v as Record<string, unknown>)[key as string]);
+    });
+  };
+
   try {
-    const s = JSON.stringify(v);
-    // JSON.stringify(undefined) returns undefined, not a string.
-    return typeof s === "string" ? s : String(v);
+    write(value);
   } catch {
-    return String(v);
+    // A getter, a Proxy trap or toJSON threw: the assertion failure matters more.
+    return `[${typeof value}]`;
   }
+  if (!full()) return out;
+  const size = Array.isArray(value) || typeof value === "string" ? ` (length ${value.length})` : "";
+  return out.slice(0, MAX_VALUE_LENGTH) + "…" + size;
 }
 
 function renderRow(values: Array<[number, string]>, pipes: number[]): string {
@@ -47,11 +135,42 @@ function renderRow(values: Array<[number, string]>, pipes: number[]): string {
   return s;
 }
 
+/** The rows under one source line: pipes, then values, shortest first. */
+function renderValues(items: Array<[number, string]>): string {
+  if (items.length === 0) return "";
+  let remaining = items.slice().sort((a, b) => a[1].length - b[1].length || a[0] - b[0]);
+  let rows =
+    renderRow(
+      [],
+      remaining.map((x) => x[0])
+    ) + "\n";
+  while (remaining.length > 0) {
+    const row: Array<[number, string]> = [];
+    const next: Array<[number, string]> = [];
+    let lastEnd = -Infinity;
+    for (const item of remaining) {
+      if (item[0] >= lastEnd + 1) {
+        row.push(item);
+        lastEnd = item[0] + item[1].length;
+      } else {
+        next.push(item);
+      }
+    }
+    rows +=
+      renderRow(
+        row,
+        next.map((x) => x[0])
+      ) + "\n";
+    remaining = next;
+  }
+  return rows;
+}
+
 /**
  * Throw the power-assert failure diagram.
  *
  * @param source - the asserted expression's source text
- * @param positions - display column of each recorded sub-expression
+ * @param positions - offset in `source` where each recorded value is drawn
  * @param values - recorded sub-expression values, by index. A sparse array:
  *   an index that is absent was never evaluated (short-circuit), and is
  *   omitted from the diagram rather than evaluated a second time.
@@ -69,41 +188,35 @@ export function __powerAssertFail(
     if (!(i in values)) continue;
     items.push([positions[i], formatValue(values[i])]);
   }
-  items.sort((a, b) => a[1].length - b[1].length || a[0] - b[0]);
 
-  let diagram =
-    "\n\nPower Assert Failed" +
-    (message ? ": " + String(message) : "") +
-    "\n\n  assert(" +
-    source +
-    ")\n";
-  diagram +=
-    renderRow(
-      [],
-      items.map((x) => x[0])
-    ) + "\n";
+  let diagram = "\n\nPower Assert Failed" + (message ? ": " + String(message) : "") + "\n\n";
 
-  let remaining = items.slice();
-  while (remaining.length > 0) {
-    const row: Array<[number, string]> = [];
-    const next: Array<[number, string]> = [];
-    let lastEnd = -Infinity;
-    for (const item of remaining) {
-      if (item[0] >= lastEnd + 1) {
-        row.push(item);
-        lastEnd = item[0] + item[1].length;
-      } else {
-        next.push(item);
-      }
-    }
-    diagram +=
-      renderRow(
-        row,
-        next.map((x) => x[0])
-      ) + "\n";
-    remaining = next;
-  }
-  throw new Error(diagram);
+  // Each source line is followed by the values that belong to it. Lines after
+  // the first keep their relative indentation, not the file's.
+  const lines = source.split("\n");
+  const indents = lines.slice(1).filter((l) => l.trim() !== "");
+  const dedent = Math.min(...indents.map((l) => l.length - l.trimStart().length));
+  let offset = 0;
+  lines.forEach((line, i) => {
+    const prefix = i === 0 ? "  assert(" : "    ";
+    const cut = i === 0 ? 0 : Math.min(dedent, line.length);
+    // A tab as one space: the rows below pad with one space per character.
+    const text = line.slice(cut).trimEnd().split("\t").join(" ");
+    diagram += prefix + text + (i === lines.length - 1 ? ")" : "") + "\n";
+    const here = items.filter(([pos]) => pos >= offset && pos <= offset + line.length);
+    diagram += renderValues(
+      here.map(([pos, value]) => [pos - offset - cut + prefix.length, value])
+    );
+    offset += line.length + 1;
+  });
+
+  const error = new Error(diagram);
+  // The top frame should be the assertion, not this helper.
+  (Error as { captureStackTrace?: (e: Error, below: Function) => void }).captureStackTrace?.(
+    error,
+    __powerAssertFail
+  );
+  throw error;
 }
 
 // ============================================================================
@@ -278,16 +391,17 @@ export function createMockObject<T>(
   const defs = (defaults ?? {}) as Record<string, unknown>;
   const calls: Record<string, unknown[][]> = {};
   const mockObj: Record<string, unknown> = { _calls: calls };
+  const resets: (() => void)[] = [];
 
   for (const name of methodNames) {
     const inner = createMockFn<(...args: any[]) => any>();
     const own: unknown[][] = [];
     calls[name] = own;
 
-    const tracked = ((...args: any[]) => {
+    const tracked = function (this: unknown, ...args: any[]) {
       own.push(args);
-      return inner(...args);
-    }) as any;
+      return inner.apply(this, args);
+    } as any;
     // Forward the MockFn API; chainable methods return the tracked function.
     for (const key of Object.keys(inner)) {
       const member = (inner as any)[key];
@@ -307,6 +421,7 @@ export function createMockObject<T>(
     const def = Object.prototype.hasOwnProperty.call(defs, name) ? defs[name] : undefined;
     if (typeof def === "function") inner.mockImplementation(def as (...args: any[]) => any);
     mockObj[name] = tracked;
+    resets.push(() => tracked.mockReset());
   }
 
   // Everything else in the defaults (plain values, or keys that are not methods)
@@ -318,10 +433,9 @@ export function createMockObject<T>(
   }
 
   mockObj._reset = () => {
-    for (const name of methodNames) {
-      calls[name].length = 0;
-      (mockObj[name] as any).mockReset();
-    }
+    // Not through `mockObj`: a default or the test may have replaced a method.
+    for (const name of methodNames) calls[name].length = 0;
+    for (const reset of resets) reset();
   };
 
   return mockObj as unknown as MockOf<T>;

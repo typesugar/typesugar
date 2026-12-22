@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect } from "vitest";
+import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { transformCode } from "@typesugar/transformer";
 import * as runtime from "../src/index.js";
@@ -85,6 +86,47 @@ function duplicateTopLevelNames(code: string): string[] {
   return [...seen].filter(([, c]) => c > 1).map(([n]) => n);
 }
 
+/** Type errors of the expanded code under `strict`, except its imports of other packages. */
+function strictErrors(code: string): string[] {
+  const fileName = "/virtual/expanded.ts";
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    noEmit: true,
+    types: [],
+    paths: { "@typesugar/testing": [fileURLToPath(new URL("../src/index.ts", import.meta.url))] },
+  };
+  const host = ts.createCompilerHost(options);
+  const read = host.getSourceFile.bind(host);
+  host.getSourceFile = (f, v, ...rest) =>
+    f === fileName ? ts.createSourceFile(f, code, v, true) : read(f, v, ...rest);
+  const program = ts.createProgram([fileName], options, host);
+  return ts
+    .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
+    .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`)
+    .filter((m) => !m.startsWith("TS2307"));
+}
+
+/** The message `fn` throws. */
+function messageOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    return (e as Error).message;
+  }
+  throw new Error("expected a throw");
+}
+
+/** `message` without its leading heading: the assertion and the rows under it. */
+const diagramOf = (message: string) =>
+  message
+    .slice(message.indexOf("  assert("))
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .join("\n");
+
 describe("mock<T>() — executes (finding #9)", () => {
   it("imports its runtime helper and produces a working, tracked mock", () => {
     const { code, diagnostics } = compile(
@@ -128,6 +170,36 @@ describe("mock<T>() — executes (finding #9)", () => {
     expect(s.get("abc")).toBe(9);
     s.get.mockReset();
     expect(s.get("abc")).toBeUndefined();
+  });
+
+  it("runs defaults with the mock as `this`, and _reset() survives a replaced method", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { mock } from "@typesugar/testing";`,
+        `interface Repo { size: number; get(): number }`,
+        `export const own = mock<Repo>({ size: 7, get() { return (this as Repo).size; } });`,
+        `export const absent = mock<Repo>({ size: 7, get: undefined });`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    const { own, absent } = run(code).exports;
+    expect(own.get()).toBe(7);
+    expect(absent.get).toBeUndefined();
+    expect(() => absent._reset()).not.toThrow();
+  });
+
+  it("@mock on a generic interface type-checks", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { mock } from "@typesugar/testing";`,
+        `@mock`,
+        `interface Store<T, K extends string> { get(k: K): T }`,
+        `export { mockStore };`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    expect(strictErrors(code)).toEqual([]);
+    expect(run(code).exports.mockStore.get("a")).toBeUndefined();
   });
 
   it("reports an error for more than one argument", () => {
@@ -181,6 +253,8 @@ describe("@derive(Arbitrary) — two derives in one file (finding #12)", () => {
     expect(typeof b.y).toBe("string");
     expect(b.y.length).toBeGreaterThan(0);
     expect(exports.arbitraryBMany(4, 1)).toHaveLength(4);
+    const optionals = exports.arbitraryBMany(200, 1).map((v: any) => typeof v["weird-key"]);
+    expect(new Set(optionals)).toEqual(new Set(["number", "undefined"]));
   });
 });
 
@@ -426,6 +500,250 @@ describe("assert() — evaluates each sub-expression once (finding #17)", () => 
   });
 });
 
+describe("assert() — code that must mean the same inside it", () => {
+  it("a method called through `!` or parentheses keeps its `this`", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `class Box { v = 2; get?() { return this.v; } always() { return this.v; } }`,
+        `const box = new Box();`,
+        `const maybe: { b?: { c?: Box } } = { b: { c: box } };`,
+        `const none: { b?: { c?: Box } } = {};`,
+        `export function bang() { assert(box.get!() === 2); }`,
+        `export function parens() { assert((box.always)() === 2); }`,
+        `export function element() { assert(box["always"]!() === 2); }`,
+        `export function chain() { assert(maybe.b?.c!.get!() === 2); }`,
+        `export function brokenChain() { assert(none.b?.c!.always() === undefined); }`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    const { exports } = run(code);
+    for (const name of ["bang", "parens", "element", "chain", "brokenChain"]) {
+      expect(() => exports[name](), name).not.toThrow();
+    }
+  });
+
+  it("`#x in obj` is a brand check, not a value", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `export class P { #x = 1; static check(o: object) { assert(#x in o); } }`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    const { P } = run(code).exports;
+    expect(() => P.check(new P())).not.toThrow();
+    expect(() => P.check({})).toThrow(/Power Assert Failed/);
+  });
+
+  it("`yield` stays in its generator; the failure has no diagram, and a warning says so", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `export function* gen(): Generator<string, void, number> {`,
+        `  assert((yield "first") === 5);`,
+        `  assert(1 > 2, yield* message());`,
+        `}`,
+        `function* message(): Generator<string, string, number> { yield "asked"; return "late"; }`,
+        `export function nested() {`,
+        `  assert([...(function* () { yield 1; })()].length === 1);`,
+        `}`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([
+      expect.stringContaining("contains `yield`"),
+      expect.stringContaining("contains `yield`"),
+    ]);
+    const { exports } = run(code);
+    const passing = exports.gen();
+    expect(passing.next().value).toBe("first");
+    expect(passing.next(5).value).toBe("asked");
+    expect(() => passing.next()).toThrow(/Power Assert Failed: late/);
+    const failing = exports.gen();
+    failing.next();
+    expect(() => failing.next(4)).toThrow(/assert\(\(yield "first"\) === 5\)/);
+    expect(() => exports.nested()).not.toThrow();
+  });
+});
+
+describe("assert() — the diagram", () => {
+  it("names values JSON can't, and cuts long ones", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `export function same(a: unknown) { assert(a === 1); }`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    const { same } = run(code).exports;
+    const shown = (v: unknown) => {
+      const lines = messageOf(() => same(v)).split("\n");
+      return lines.map((l) => l.replace(/^ {9}/, "").replace(/ *(false)?$/, "")).filter(Boolean);
+    };
+    const cycle: Record<string, unknown> = { a: 1 };
+    cycle.self = cycle;
+    const cases: Array<[unknown, string]> = [
+      [NaN, "NaN"],
+      [-Infinity, "-Infinity"],
+      [-0, "-0"],
+      [new Map([["k", new Set([1, 2])]]), 'Map(1) {"k" => Set(2) {1,2}}'],
+      [new TypeError("boom\nbang"), "[TypeError: boom\\nbang]"],
+      [Object.assign({ a: 1 }, { toJSON: () => ({ b: 2, toJSON: () => 3 }) }), '{"b":2,"toJSON"'],
+      [{ a: undefined, b: 1n, c: [null] }, '{"a":undefined,"b":1n,"c":[null]}'],
+      [cycle, '{"a":1,"self":[Circular]}'],
+      [
+        new (class Point {
+          x = 1;
+        })(),
+        'Point {"x":1}',
+      ],
+      [new Date(0), '"1970-01-01T00:00:00.000Z"'],
+      [Object.create(null), "{}"],
+      [
+        {
+          get x() {
+            throw new Error("no");
+          },
+        },
+        "[object]",
+      ],
+    ];
+    for (const [value, text] of cases) expect(shown(value).join("\n")).toContain(text);
+    const long = messageOf(() => same(Array.from({ length: 5000 }, (_, i) => i)));
+    expect(long.length).toBeLessThan(600);
+    expect(long).toContain("… (length 5000)");
+    expect(messageOf(() => same("x".repeat(5000)))).toContain("… (length 5000)");
+  });
+
+  it("draws each value at its own place, and each source line with its own values", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `const f = (n: number) => n * 2;`,
+        `const xs = [1, 2];`,
+        `export function call() { assert(f(3) === 7); }`,
+        `export function method() { assert(xs.includes(xs[0] + 2)); }`,
+        `export function lines() {`,
+        `  assert(`,
+        `    xs.length === 2 &&`,
+        `      f(1) === 3`,
+        `  );`,
+        `}`,
+        `export function tabs() {`,
+        `\tassert(xs.length === 2 &&`,
+        `\t\t\tf(1) === 3 &&`,
+        `\t\t\t\tf(1) === 2);`,
+        `}`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    const { exports } = run(code);
+    expect(diagramOf(messageOf(() => exports.call()))).toBe(
+      ["  assert(f(3) === 7)", "         |    |", "         6    false", ""].join("\n")
+    );
+    expect(diagramOf(messageOf(() => exports.method()))).toBe(
+      [
+        "  assert(xs.includes(xs[0] + 2))",
+        "         |  |        | |   |",
+        "         |  |        | 1   3",
+        "         |  false    [1,2]",
+        "         [1,2]",
+        "",
+      ].join("\n")
+    );
+    expect(diagramOf(messageOf(() => exports.lines()))).toBe(
+      [
+        "  assert(xs.length === 2 &&",
+        "         |  |      |     |",
+        "         |  2      true  false",
+        "         [1,2]",
+        "    f(1) === 3)",
+        "    |    |",
+        "    2    false",
+        "",
+      ].join("\n")
+    );
+    expect(diagramOf(messageOf(() => exports.tabs()))).toContain(
+      ["    f(1) === 3 &&", "    |    |     |", "    2    false false", "     f(1) === 2)"].join(
+        "\n"
+      )
+    );
+  });
+
+  it("literal arguments under `!` keep their contextual type", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `const us = [{ id: 1, name: "a" }];`,
+        `const pick = (o: { kind: "a" | "b" }): { ok: boolean } | undefined => ({ ok: o.kind === "a" });`,
+        `assert(us.find((u) => u.id === 1)!.name === "a");`,
+        `assert(pick({ kind: "a" })!.ok);`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    expect(strictErrors(code)).toEqual([]);
+    run(code);
+  });
+
+  it("the failing call maps to the assertion's own line, and is the top stack frame", () => {
+    const source = [
+      `import { assert } from "@typesugar/testing";`,
+      `const a = 1;`,
+      `assert(a === 1);`,
+      `const b = 2;`,
+      `export function go() {`,
+      `  assert(b === 3);`,
+      `}`,
+    ].join("\n");
+    const { code, mapper } = transformCode(source, { fileName: "/virtual/project/x.test.ts" });
+    const lines = [...code.matchAll(/__powerAssertFail\(/g)].map((call) => {
+      const original = mapper.toOriginal(call.index);
+      return original === null ? null : source.slice(0, original).split("\n").length;
+    });
+    expect(lines).toEqual([3, 6]);
+
+    let stack = "";
+    try {
+      run(code).exports.go();
+    } catch (e) {
+      stack = (e as Error).stack!;
+    }
+    expect(stack.slice(stack.indexOf("\n    at "))).not.toContain("__powerAssertFail");
+  });
+});
+
+describe("typeAssert<T>() — a condition that doesn't hold fails the build", () => {
+  it("reports false and non-boolean conditions, and accepts true", () => {
+    const { diagnostics } = compile(
+      [
+        `import { typeAssert } from "@typesugar/testing";`,
+        `type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;`,
+        `typeAssert<Same<1, 1>>();`,
+        `typeAssert<Same<1, 2>>();`,
+        `typeAssert<never>();`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([
+      expect.stringContaining("typeAssert<Same<1, 2>> resolved to false"),
+      expect.stringContaining("typeAssert<never> resolved to never"),
+    ]);
+  });
+});
+
+describe("staticAssert() imported from @typesugar/testing", () => {
+  it("fails the build on a false condition and leaves nothing behind on a true one", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { staticAssert } from "@typesugar/testing";`,
+        `staticAssert(1 + 1 === 2, "holds");`,
+        `staticAssert(1 + 1 === 3, "does not hold");`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([expect.stringContaining("does not hold")]);
+    expect(code).not.toContain("staticAssert(");
+  });
+});
+
 describe("assertSnapshot() — stable snapshot key (finding #13)", () => {
   it("uses a project-relative path and no line number", () => {
     const fileName = `${process.cwd()}/some/dir/snap.test.ts`;
@@ -467,12 +785,8 @@ describe("forAll() — executes", () => {
   });
 });
 
-describe("forAll() — the expansion type-checks", () => {
+describe("forAll() — the transformed file type-checks", () => {
   it("unannotated generator and property parameters stay typed (check --strict)", () => {
-    // The expansion bound the arguments to consts (`const gen = (seed) =>
-    // seed * 2`), which lost the contextual type forAll's signature gave
-    // them: TS7006 for every unannotated `seed` / `value` under
-    // `typesugar check --strict` (testing.test.ts).
     const { code, diagnostics } = compile(
       [
         `import { forAll } from "@typesugar/testing";`,
@@ -481,26 +795,7 @@ describe("forAll() — the expansion type-checks", () => {
       ].join("\n")
     );
     expect(diagnostics).toEqual([]);
-    const fileName = "/virtual/forall-typecheck.ts";
-    const options: ts.CompilerOptions = {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: true,
-      noEmit: true,
-      types: [],
-    };
-    const host = ts.createCompilerHost(options);
-    const read = host.getSourceFile.bind(host);
-    host.getSourceFile = (f, v, ...rest) =>
-      f === fileName ? ts.createSourceFile(f, code, v, true) : read(f, v, ...rest);
-    const program = ts.createProgram([fileName], options, host);
-    const errors = ts
-      .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
-      .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`)
-      // The test file's own import (no such module in this virtual program).
-      .filter((m) => !m.startsWith("TS2307"));
-    expect(errors).toEqual([]);
+    expect(strictErrors(code)).toEqual([]);
     const { exports } = run(code);
     exports.ok();
     expect(exports.seen).toEqual([0, 1, 2]);
