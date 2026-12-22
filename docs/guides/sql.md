@@ -592,7 +592,8 @@ interface User {
 // Using @derive (requires the transformer) — generates ReadUser, WriteUser, CodecUser,
 // each exactly once. `@derive(Codec)` alone generates all three as well.
 // Field types: string, number, boolean, bigint, Date, Buffer, arrays, `T | null`,
-// `T | undefined`, string/number literal unions and enums. camelCase fields map to
+// `T | undefined`, string/number literal unions and enums. A generic type can't be derived
+// unless every type parameter has a default. camelCase fields map to
 // snake_case columns; override with a JSDoc tag: `/** @column("created") */`.
 /** @derive(Read, Write, Codec) */
 interface User { ... }

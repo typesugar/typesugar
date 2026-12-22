@@ -65,29 +65,13 @@ import type { MacroContext, DeriveTypeInfo } from "@typesugar/core";
 import {
   buildReadMake,
   buildWriteMake,
+  checkProduct,
   collectMappings,
   exportConst,
   runtimeRef,
 } from "./derive-common.js";
 
 type DeriveTarget = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
-
-function checkProduct(
-  ctx: MacroContext,
-  name: string,
-  target: DeriveTarget,
-  typeInfo: DeriveTypeInfo
-): boolean {
-  if (typeInfo.kind !== "product") {
-    ctx.reportError(target, `@derive(${name}) only supports product types (interfaces/classes)`);
-    return false;
-  }
-  if (!typeInfo.fields || typeInfo.fields.length === 0) {
-    ctx.reportError(target, `@derive(${name}) requires at least one field`);
-    return false;
-  }
-  return true;
-}
 
 /**
  * Instances already emitted for a derive target in the current transform.
