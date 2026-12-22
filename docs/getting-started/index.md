@@ -145,7 +145,6 @@ This checks:
 - `skipLibCheck` and macro registration
 - ts-patch and its `prepare` script (skipped when `unplugin-typesugar` is a
   dependency; they only matter if you build with a patched `tsc`)
-- Package version consistency
 - Bundler plugin setup
 
 ## What's Next?

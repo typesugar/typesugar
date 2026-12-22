@@ -13,9 +13,12 @@ import * as os from "os";
 import * as path from "path";
 import {
   checkPrepareScript,
+  checkTransformerPackage,
   checkTransformerPlugin,
   checkTsPatch,
   checkTsPatchActive,
+  checkTypeScript,
+  checkUnplugin,
 } from "../src/doctor.js";
 
 function writeTypescriptJs(tmpDir: string, content: string): void {
@@ -133,5 +136,92 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     expect(checkTransformerPlugin(tmpDir).status).toBe("fail");
     expect(checkTsPatch(tmpDir).status).toBe("pass");
     expect(checkPrepareScript(tmpDir).status).toBe("pass");
+  });
+
+  it.each([
+    [
+      "unplugin-typesugar",
+      { "unplugin-typesugar": "^1.0.0" },
+      `import typesugar from "unplugin-typesugar/vite";\nexport default { plugins: [typesugar()] };`,
+    ],
+    [
+      "typesugar/vite",
+      {},
+      `import typesugar from "typesugar/vite";\nexport default { plugins: [typesugar()] };`,
+    ],
+  ])("ts-patch beside the bundler plugin from %s: all skipped", (_, plugin, viteConfig) => {
+    write({
+      "package.json": {
+        scripts: { build: "tsc --noEmit && vite build" },
+        devDependencies: { ...plugin, "ts-patch": "^3.0.0", typescript: "^5.9.0", vite: "^6.0.0" },
+      },
+      "tsconfig.json": { compilerOptions: {} },
+    });
+    fs.writeFileSync(path.join(tmpDir, "vite.config.ts"), viteConfig);
+    expect(checkTransformerPlugin(tmpDir).status).toBe("skip");
+    expect(checkTsPatchActive(tmpDir).status).toBe("skip");
+    expect(checkPrepareScript(tmpDir).status).toBe("skip");
+    expect(checkUnplugin(tmpDir).status).toBe("pass");
+  });
+
+  it("a bundler plugin beside a tspc build still needs the transform plugin", () => {
+    write({
+      "package.json": {
+        scripts: { build: "tspc -p ." },
+        devDependencies: { "unplugin-typesugar": "^1.0.0", "ts-patch": "^3.0.0" },
+      },
+      "tsconfig.json": { compilerOptions: {} },
+    });
+    expect(checkTransformerPlugin(tmpDir).status).toBe("fail");
+  });
+});
+
+/** A workspace often declares and installs its tools at the root only. */
+describe("a workspace package that relies on the root's node_modules", () => {
+  let root: string;
+  let pkg: string;
+  const write = (file: string, content: unknown) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), JSON.stringify(content));
+  };
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-doctor-ws-"));
+    pkg = path.join(root, "packages", "a");
+    write("package.json", {
+      workspaces: ["packages/*"],
+      scripts: { prepare: "ts-patch install -s" },
+      devDependencies: { typescript: "^5.9.0", "ts-patch": "^3.0.0", typesugar: "^1.0.0" },
+    });
+    write("packages/a/package.json", { scripts: { build: "tsc -p ." } });
+    write("packages/a/tsconfig.json", {
+      compilerOptions: { plugins: [{ transform: "@typesugar/transformer" }] },
+    });
+    write("node_modules/ts-patch/package.json", { version: "3.3.0" });
+    write("node_modules/typesugar/package.json", { version: "1.0.0" });
+    write("node_modules/typescript/package.json", { version: "5.9.3" });
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("passes when the root's TypeScript is supported and patched", () => {
+    writeTypescriptJs(root, "/// tsp-module: {}\n");
+    for (const check of [
+      checkTypeScript,
+      checkTransformerPackage,
+      checkTsPatch,
+      checkTsPatchActive,
+      checkPrepareScript,
+    ]) {
+      const result = check(pkg);
+      expect(result.status, `${result.name}: ${result.message}`).toBe("pass");
+    }
+  });
+
+  it("still fails when the root's TypeScript is not patched", () => {
+    writeTypescriptJs(root, "var ts = {};\n");
+    expect(checkTsPatchActive(pkg).status).toBe("fail");
   });
 });
