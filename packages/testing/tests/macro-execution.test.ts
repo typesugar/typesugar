@@ -15,8 +15,8 @@ import { transformCode } from "@typesugar/transformer";
 import * as runtime from "../src/index.js";
 import { createMockFn } from "../src/index.js";
 
-// Registers the testing macros.
-import "../src/macro.js";
+// Loading the module registers the testing macros.
+import { createMacroTestContext, typeAssertMacro } from "../src/macro.js";
 
 interface Compiled {
   code: string;
@@ -784,6 +784,65 @@ describe("assert() — the diagram", () => {
     `);
   });
 
+  it("shows an operand the expansion reads in a branch that ran, whichever it was", () => {
+    // The instance's body is inlined, so `p` and `q` are each read more than once.
+    const bodies = {
+      conditional: "strict ? a.x === b.x : a.y === b.y",
+      or: "(strict && a.x === b.x) || a.y === b.y",
+      both: "(!strict && a.x === b.x) && a.y === b.y",
+    };
+    for (const [name, body] of Object.entries(bodies)) {
+      const { code, diagnostics } = compile(
+        [
+          `import { assert } from "@typesugar/testing";`,
+          `/** @typeclass */`,
+          `interface Same<A> {`,
+          `  /** @op === */ same(a: A, b: A): boolean;`,
+          `}`,
+          `interface P { x: number; y: number }`,
+          `const strict = false;`,
+          `/** @impl Same<P> */`,
+          `const sameP: Same<P> = { same: (a, b) => ${body} };`,
+          `const p: P = { x: 1, y: 1 }, q: P = { x: 1, y: 2 };`,
+          `export function go() { assert(p === q); }`,
+        ].join("\n")
+      );
+      expect(diagnostics, name).toEqual([]);
+      expect(diagramOf(messageOf(run(code).exports.go)), name).toBe(
+        [
+          "  assert(p === q)",
+          "         |     |",
+          '         {"x":1,"y":1}',
+          '               {"x":1,"y":2}',
+          "",
+        ].join("\n")
+      );
+    }
+  });
+
+  it("does not show a value at parentheses the expansion added", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { assert } from "@typesugar/testing";`,
+        `import { Some } from "@typesugar/fp";`,
+        `const n = 3;`,
+        `export function go() { assert(-Some(n + 1) === 9); }`,
+      ].join("\n"),
+      // In the repo, so `@typesugar/fp` resolves.
+      `${process.cwd()}/__power_assert_parentheses__.test.ts`
+    );
+    expect(diagnostics).toEqual([]);
+    expect(diagramOf(messageOf(run(code).exports.go))).toBe(
+      [
+        "  assert(-Some(n + 1) === 9)",
+        "         |     | |    |",
+        "         |     3 4    false",
+        "         -4",
+        "",
+      ].join("\n")
+    );
+  });
+
   it("shows the value of `(…)!` when the operand is not a plain read", async () => {
     const { code, diagnostics } = compile(
       [
@@ -859,6 +918,23 @@ describe("typeAssert<T>() — a condition that doesn't hold fails the build", ()
       expect.stringContaining("typeAssert<Same<1, 2>> resolved to false"),
       expect.stringContaining("typeAssert<never> resolved to never"),
     ]);
+  });
+
+  it("names the resolved type when the type argument was generated", () => {
+    const ctx = createMacroTestContext(
+      `type Differ = 1 extends 2 ? true : false;\ntypeAssert<Differ>();`
+    );
+    const call = (ctx.sourceFile.statements[1] as ts.ExpressionStatement)
+      .expression as ts.CallExpression;
+    const typeArg = ts.setOriginalNode(
+      ts.factory.createTypeReferenceNode("Differ"),
+      call.typeArguments![0]
+    );
+    const generated = ts.factory.updateCallExpression(call, call.expression, [typeArg], []);
+    const errors: string[] = [];
+    const reportError = (_: ts.Node, message: string) => void errors.push(message);
+    typeAssertMacro.expand({ ...ctx, reportError }, generated, []);
+    expect(errors).toEqual(["Type assertion failed: typeAssert<false> resolved to false"]);
   });
 });
 

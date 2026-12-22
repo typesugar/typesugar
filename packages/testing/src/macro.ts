@@ -23,6 +23,7 @@ import {
   defineDeriveMacro,
   defineAttributeMacro,
   globalRegistry,
+  hasSourceText,
   isSyntheticNode,
   type MacroContext,
   type DeriveTypeInfo,
@@ -179,6 +180,18 @@ function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 }
 
+/** Whether the right operand may not run. */
+function isShortCircuitOperator(kind: ts.SyntaxKind): boolean {
+  return (
+    kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+    kind === ts.SyntaxKind.BarBarToken ||
+    kind === ts.SyntaxKind.QuestionQuestionToken ||
+    kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken ||
+    kind === ts.SyntaxKind.BarBarEqualsToken ||
+    kind === ts.SyntaxKind.QuestionQuestionEqualsToken
+  );
+}
+
 /**
  * Rebuild `expr` so every meaningful sub-expression records its value into
  * `values[i]` AS IT IS EVALUATED — `(values[i] = <sub>)` — so on failure the
@@ -211,9 +224,7 @@ function instrumentAssertion(
   // at that source node's column; anything else synthetic is not recorded,
   // but its children are still visited by the same rules. A source node from
   // outside the assertion (reused by an expansion) has no column in this
-  // diagram either. One source node is drawn once: an expansion that reads an
-  // operand twice (`c === p || (c != null && ...)`) records the first read,
-  // which is always evaluated.
+  // diagram either.
   //
   // The original is preferred even when `n` has a position: a node rebuilt
   // around an expanded child (`xs.uniq()[0]`) keeps its position, but the child
@@ -223,11 +234,29 @@ function instrumentAssertion(
     if (!isSyntheticNode(original)) return original;
     return isSyntheticNode(n) ? undefined : n;
   };
-  const drawn = new Set<ts.Node>();
+
+  // An expansion can read one source operand several times. All its reads share
+  // one slot. A read is recorded unless an earlier one always runs before it:
+  // in `c === p || (c != null && ...)` only the first `c` is, while in
+  // `s ? f(c) : g(c)` both are, because either may be the one that runs.
+  const slots = new Map<ts.Node, number>();
+  let alreadyRead = new Set<ts.Node>();
+  const visitMaybeSkipped = (n: ts.Expression): ts.Expression => {
+    const before = new Set(alreadyRead);
+    const visited = visit(n, true);
+    alreadyRead = before;
+    return visited;
+  };
   const hasColumn = (n: ts.Expression): boolean => {
     const src = sourceOf(n);
     return (
-      !!src && !drawn.has(src) && src.getStart(sourceFile) >= exprStart && src.getEnd() <= exprEnd
+      !!src &&
+      !alreadyRead.has(src) &&
+      // The factory adds parentheses where precedence needs them, and gives
+      // them the position of what they wrap.
+      !(ts.isParenthesizedExpression(src) && !hasSourceText(src)) &&
+      src.getStart(sourceFile) >= exprStart &&
+      src.getEnd() <= exprEnd
     );
   };
 
@@ -293,15 +322,22 @@ function instrumentAssertion(
     // left-to-right reading order of the diagram.
     let index = -1;
     if (record) {
-      drawn.add(sourceOf(n)!);
-      index = positions.length;
-      positions.push(displayOffset(n));
+      const src = sourceOf(n)!;
+      alreadyRead.add(src);
+      index = slots.get(src) ?? positions.length;
+      if (index === positions.length) {
+        slots.set(src, index);
+        positions.push(displayOffset(n));
+      }
     }
 
     let rebuilt: ts.Expression = n;
     if (ts.isBinaryExpression(n)) {
       const left = isAssignmentOperator(n.operatorToken.kind) ? n.left : visit(n.left, true);
-      rebuilt = factory.updateBinaryExpression(n, left, n.operatorToken, visit(n.right, true));
+      const right = isShortCircuitOperator(n.operatorToken.kind)
+        ? visitMaybeSkipped(n.right)
+        : visit(n.right, true);
+      rebuilt = factory.updateBinaryExpression(n, left, n.operatorToken, right);
     } else if (ts.isPropertyAccessExpression(n)) {
       const chainLink = inChain(n) && inChain(n.expression);
       rebuilt = factory.updatePropertyAccessExpression(n, visit(n.expression, !chainLink), n.name);
@@ -336,9 +372,9 @@ function instrumentAssertion(
         n,
         visit(n.condition, true),
         n.questionToken,
-        visit(n.whenTrue, true),
+        visitMaybeSkipped(n.whenTrue),
         n.colonToken,
-        visit(n.whenFalse, true)
+        visitMaybeSkipped(n.whenFalse)
       );
     }
 
