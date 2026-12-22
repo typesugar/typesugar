@@ -230,6 +230,11 @@ describe("Fragment", () => {
       expect(frag.toString()).toContain("Fragment");
       expect(frag.toString()).toContain("42");
     });
+
+    it("Query and Update toString show the statement", () => {
+      expect(sql`SELECT 1`.toQuery().toString()).toBe("Query(SELECT 1)");
+      expect(sql`DELETE FROM users`.toUpdate().toString()).toBe("Update(DELETE FROM users)");
+    });
   });
 });
 
