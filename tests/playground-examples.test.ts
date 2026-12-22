@@ -163,7 +163,16 @@ function warningsOf(result: { diagnostics: Diagnostic[] }) {
  * - Ambient declarations injected (same as api/compile.ts)
  * - All macro packages loaded (same as api/compile.ts)
  */
+const transformed = new Map<string, ReturnType<typeof transformOnce>>();
+
+/** Every tier below reads the same result: one compile is seconds of type checking. */
 function transform(ex: Example) {
+  let result = transformed.get(ex.relPath);
+  if (!result) transformed.set(ex.relPath, (result = transformOnce(ex)));
+  return result;
+}
+
+function transformOnce(ex: Example) {
   const result = transformCode(ex.code, {
     fileName: ex.fullPath,
     extraRootFiles: [AMBIENT_FILE],
