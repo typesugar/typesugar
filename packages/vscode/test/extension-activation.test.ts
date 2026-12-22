@@ -128,16 +128,6 @@ describe("extension activate()", () => {
     expect(shown).toHaveBeenCalled();
   });
 
-  it("Expand Macro says so when the plugin finds no expansion", async () => {
-    const { activate } = await import("../src/extension.js");
-    await activate(makeContext());
-    withActiveEditor(`const x = 1;\n`, "/proj/src/b.ts", 3);
-    tsserverReply = () => ({ type: "response", success: true });
-    const info = vi.spyOn(vscode.window, "showInformationMessage");
-    await registered.get("typesugar.expandMacro")!();
-    expect(String(info.mock.calls[0]?.[0])).toMatch(/No macro expansion/);
-  });
-
   it("Show Transformed opens a diff of the plugin's transformed text", async () => {
     const { activate, SHOW_TRANSFORMED_REQUEST } = await import("../src/extension.js");
     await activate(makeContext());
@@ -230,7 +220,10 @@ describe("extension activate()", () => {
   });
 
   describe("when the plugin gives no answer", () => {
-    async function messages(reply: () => unknown, command = "typesugar.expandMacro") {
+    async function messages(
+      reply: (command: string) => unknown,
+      command = "typesugar.expandMacro"
+    ) {
       const { activate } = await import("../src/extension.js");
       await activate(makeContext());
       withActiveEditor("", "/p/a.ts", 0);
@@ -254,6 +247,20 @@ describe("extension activate()", () => {
         expect(error).toEqual([]);
       }
     );
+
+    it("says typesugar is off when no project has the file", async () => {
+      const { info } = await messages(() => ({ success: true }));
+      expect(info).toEqual([expect.stringMatching(/isn't active for this file/)]);
+    });
+
+    it("says there is no macro at the cursor when typesugar is on for the file", async () => {
+      const { info } = await messages((command) =>
+        command === "_typesugar.showTransformed"
+          ? { body: { original: "", transformed: "", changed: false } }
+          : { success: true }
+      );
+      expect(info).toEqual([expect.stringMatching(/No macro expansion found/)]);
+    });
 
     it("says nothing when the request was cancelled", async () => {
       const { info, error } = await messages(() => ({ type: "cancelled", reason: "x" }));

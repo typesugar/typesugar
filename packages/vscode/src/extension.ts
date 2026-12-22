@@ -208,6 +208,11 @@ async function expandMacro(outputChannel: vscode.OutputChannel): Promise<void> {
       position,
     });
     if (!result) {
+      // An empty reply also means that no project with typesugar has the file.
+      // Show Transformed has an answer for every file typesugar is on for.
+      if (!(await tsserverRequest<ShowTransformedResponse>(SHOW_TRANSFORMED_REQUEST, { file }))) {
+        throw new NoAnswer(PLUGIN_OFF);
+      }
       void vscode.window.showInformationMessage("No macro expansion found at the cursor.");
       return;
     }
