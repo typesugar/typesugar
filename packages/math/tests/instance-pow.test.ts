@@ -42,6 +42,7 @@ describe("pow", () => {
     expect(pow(intervalPoint(2), intervalPoint(-1))).toEqual({ lo: 0.5, hi: 0.5 });
     expect(() => pow(intervalPoint(2), interval(0, 10))).toThrow("single point");
     expect(isIntervalEmpty(pow(intervalPoint(2), empty))).toBe(true);
+    expect(pow(empty, intervalPoint(2))).toEqual(empty);
   });
 
   it("intervalPow: a fractional power drops the negative part, as sqrt does", () => {
@@ -144,7 +145,7 @@ describe("rationalRoots", () => {
     expect(rationalRoots(polynomial([5]))).toEqual([]);
   });
 
-  it("handles end coefficients with many divisors", () => {
+  it("finds roots among many candidates", () => {
     // (720720x - 1)(x - 720720)
     const roots = rationalRoots(polynomial([720720, -(720720 ** 2) - 1, 720720]));
     expect(roots).toEqual([1 / 720720, 720720]);

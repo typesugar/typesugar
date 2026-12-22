@@ -23,7 +23,6 @@
  */
 
 import type { Numeric, Fractional } from "@typesugar/std";
-import { gcd } from "./modular.js";
 
 // ============================================================================
 // Type Definition
@@ -405,18 +404,33 @@ export function rationalRoots(p: Polynomial<number>): number[] {
 
   const lowest = coeffs.findIndex((c) => c !== 0);
   const reduced = coeffs.slice(lowest).map(BigInt); // divided by x^lowest
+  const residues = coeffs.slice(lowest).map((c) => c % PRIME);
   const roots = new Set<number>(lowest > 0 ? [0] : []);
 
   const denominators = factors(Math.abs(coeffs[coeffs.length - 1]));
   for (const num of factors(Math.abs(coeffs[lowest]))) {
     for (const den of denominators) {
-      if (gcd(num, den) !== 1) continue; // the same candidate in lowest terms comes up too
       for (const n of [num, -num]) {
-        if (isRoot(reduced, BigInt(n), BigInt(den))) roots.add(n / den);
+        if (isRootMod(residues, n % PRIME, den % PRIME) && isRoot(reduced, BigInt(n), BigInt(den)))
+          roots.add(n / den);
       }
     }
   }
   return [...roots].sort((a, b) => a - b);
+}
+
+/** Small enough that a product of two residues, plus another, is a safe integer. */
+const PRIME = 32749;
+
+/** `isRoot` modulo PRIME: false means n/d is not a root. Rules out most candidates without bigint. */
+function isRootMod(coeffs: readonly number[], n: number, d: number): boolean {
+  let sum = 0;
+  let power = 1;
+  for (let i = coeffs.length - 1; i >= 0; i--) {
+    sum = (sum * n + coeffs[i] * power) % PRIME;
+    power = (power * d) % PRIME;
+  }
+  return sum === 0;
 }
 
 /** Whether n/d is a root: Horner on Σ cᵢ·nⁱ·d^(degree−i). */

@@ -69,7 +69,7 @@ function getScaleFactor(scale: number): bigint {
  * @example
  * ```typescript
  * fixed(12.34, 2);     // 1234n as FixedDecimal<2>
- * fixed("12.345", 2);  // 1235n as FixedDecimal<2> (rounded)
+ * fixed("12.345", 2);  // 1234n as FixedDecimal<2> (a tie, rounded to even)
  * fixed(1234n, 2);     // 1234n as FixedDecimal<2> (assumes already scaled)
  * ```
  */

@@ -164,6 +164,9 @@ export function roundNumber(
   places: number,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): number {
+  if (!Number.isInteger(places)) {
+    throw new RangeError(`roundNumber: places must be an integer, got ${places}`);
+  }
   if (!Number.isFinite(value)) {
     return value;
   }

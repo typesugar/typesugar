@@ -89,6 +89,7 @@ describe("numbers become exact decimals", () => {
     expect(roundNumber(1250, -2)).toBe(1200);
     expect(roundNumber(1.5, 309)).toBe(1.5);
     expect(roundNumber(Infinity, 2)).toBe(Infinity);
+    expect(() => roundNumber(1.5, 1.5)).toThrow("places");
   });
 
   it("moneyScale, moneyPercentage, moneyConvert and moneyDivide", () => {

@@ -372,7 +372,7 @@ export function sqrt(i: Interval): Interval {
  */
 export function pow(i: Interval, n: number): Interval {
   if (n === 0) return point(1);
-  if (n === 1) return i;
+  if (n === 1 || isEmpty(i)) return i;
   if (n === 2) return square(i);
 
   if (Number.isInteger(n)) {
