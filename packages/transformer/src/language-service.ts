@@ -22,6 +22,7 @@
 import type * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
+import { installSourceMethods, isToolingProject, sourceHostOf } from "./language-service-source.js";
 import {
   TransformationPipeline,
   type TransformResult,
@@ -264,9 +265,10 @@ function init(modules: { typescript: typeof ts }) {
     // 1. InferredProjects (virtual projects for files without tsconfig, e.g. macro-generated virtual files)
     // 2. Build infrastructure packages (don't use typesugar macros)
     // Processing these wastes TS server resources and causes multi-minute hangs.
-    const infraPattern =
-      /packages[\\/](transformer|core|macros|preprocessor|ts-plugin|eslint-plugin|prettier-plugin)[\\/]/;
-    if (projectName.includes("/dev/null/inferredProject") || infraPattern.test(projectName)) {
+    if (
+      projectName.includes("/dev/null/inferredProject") ||
+      isToolingProject(projectName, tsModule.sys)
+    ) {
       log(`Skipping typesugar plugin for non-user project: ${projectName}`);
       return info.languageService;
     }
@@ -737,16 +739,19 @@ function init(modules: { typescript: typeof ts }) {
     const proxy = Object.create(null) as ts.LanguageService;
     const oldLS = info.languageService;
 
-    // Copy all methods from the original language service
-    // These are fallbacks for operations we don't explicitly handle
-    for (const k of Object.keys(oldLS)) {
-      const prop = (oldLS as unknown as Record<string, unknown>)[k];
-      if (typeof prop === "function") {
-        (proxy as unknown as Record<string, unknown>)[k] = (...args: unknown[]): unknown => {
-          return (prop as Function).apply(oldLS, args);
-        };
-      }
-    }
+    // Every method; the overrides below replace those they map.
+    installSourceMethods(proxy, {
+      tsModule,
+      expanded: oldLS,
+      sourceHost: sourceHostOf(originalHost, {
+        getScriptSnapshot: boundGetScriptSnapshot,
+        getScriptVersion: boundGetScriptVersion,
+      }),
+      expandedResult,
+      hasExpandedFile: () => info.project.getFileNames().some((f) => expandedResult(f) !== null),
+      toSourceSpan,
+      toExpandedSpan: toTransformedRange,
+    });
 
     // ---------------------------------------------------------------------------
     // Override: Diagnostic methods (map positions back to original)
@@ -1181,17 +1186,16 @@ function init(modules: { typescript: typeof ts }) {
 
       const result = oldLS.getCompletionsAtPosition(fileName, transformedPosition, options);
 
-      // Map replacement spans back to original coordinates
+      // Accepting an entry replaces its span, so one that isn't the user's own
+      // text can't be offered.
       const mappedEntries =
-        result?.entries.map((entry) => {
-          if (entry.replacementSpan) {
-            const mappedSpan = mapTextSpanToOriginal(entry.replacementSpan, mapper);
-            if (mappedSpan) {
-              return { ...entry, replacementSpan: mappedSpan };
-            }
-          }
-          return entry;
+        result?.entries.flatMap((entry) => {
+          if (!entry.replacementSpan) return [entry];
+          const replacementSpan = toSourceSpan(fileName, entry.replacementSpan);
+          return replacementSpan ? [{ ...entry, replacementSpan }] : [];
         }) ?? [];
+      const optionalReplacementSpan =
+        result?.optionalReplacementSpan && toSourceSpan(fileName, result.optionalReplacementSpan);
 
       // Try to add extension method completions
       try {
@@ -1243,6 +1247,7 @@ function init(modules: { typescript: typeof ts }) {
         isGlobalCompletion: result?.isGlobalCompletion ?? false,
         isMemberCompletion: result?.isMemberCompletion ?? true,
         isNewIdentifierLocation: result?.isNewIdentifierLocation ?? false,
+        optionalReplacementSpan: optionalReplacementSpan ?? undefined,
         entries: mappedEntries,
       } as ts.WithMetadata<ts.CompletionInfo>;
     };
@@ -1916,7 +1921,7 @@ function init(modules: { typescript: typeof ts }) {
         return undefined;
       }
 
-      return oldLS.getCompletionEntryDetails(
+      const details = oldLS.getCompletionEntryDetails(
         fileName,
         transformedPosition,
         entryName,
@@ -1925,6 +1930,12 @@ function init(modules: { typescript: typeof ts }) {
         preferences,
         data
       );
+      // The edits that come with the entry, such as its import.
+      const codeActions = details?.codeActions?.flatMap((action) => {
+        const changes = toSourceEdits(action.changes, `Completion ${entryName}`);
+        return changes ? [{ ...action, changes }] : [];
+      });
+      return details && { ...details, codeActions };
     };
 
     // ---------------------------------------------------------------------------
