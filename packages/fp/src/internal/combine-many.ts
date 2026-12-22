@@ -31,7 +31,9 @@ export const concatArrays: Combine<unknown[]> = withCombineMany(
   (x, y) => [...x, ...y],
   (xs) => {
     const out: unknown[] = [];
-    for (const x of xs) for (const a of x) out.push(a);
+    xs.forEach((x) => {
+      for (const a of x) out.push(a);
+    });
     return out;
   }
 );

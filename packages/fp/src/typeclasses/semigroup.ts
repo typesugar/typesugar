@@ -45,7 +45,7 @@ export function combineAll<A>(S: Semigroup<A>): (as: A[]) => A | undefined {
  * Combine all elements using the Monoid (returns empty for empty array)
  */
 export function combineAllMonoid<A>(M: Monoid<A>): (as: A[]) => A {
-  return (as) => combineMany(M, [M.empty(), ...as]);
+  return (as) => combineMany(M, [M.empty()].concat(as));
 }
 
 /**

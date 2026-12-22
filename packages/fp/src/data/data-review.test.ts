@@ -270,12 +270,24 @@ describe("accumulating n logs or errors copies each element a constant number of
   }
 
   it("List and NonEmptyList logs, which share their tail", () => {
-    // One at a time from the left, this copies 200 million cells of each and times out.
+    // Plain cells can't be counted, so this is timed: about 20 ms, against over
+    // ten seconds when combining from the left copies 200 million cells of each.
     const size = 20_000;
     const lists = Array.from({ length: size }, (_, i) => List.of(i));
-    expect(List.length(combineAll(List.getSemigroup<number>())(lists)!)).toBe(size);
     const nels = Array.from({ length: size }, (_, i) => NEL.of(i));
-    expect(NEL.length(combineAll(NEL.getSemigroup<number>())(nels)!)).toBe(size);
+    const start = performance.now();
+    const list = combineAll(List.getSemigroup<number>())(lists)!;
+    const nel = combineAll(NEL.getSemigroup<number>())(nels)!;
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect([List.length(list), NEL.length(nel)]).toEqual([size, size]);
+  });
+
+  it("combineAllMonoid skips holes, as reduce does", () => {
+    const sparse: number[][] = [];
+    sparse[0] = [1];
+    sparse[2] = [2];
+    expect(combineAllMonoid(logMonoid)(sparse)).toEqual([1, 2]);
+    expect(combineAll(logMonoid)(sparse)).toEqual([1, 2]);
   });
 
   it("keeps the order, and any other combine function", () => {
