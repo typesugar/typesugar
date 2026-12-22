@@ -268,6 +268,19 @@ describe("sepBy", () => {
   });
 });
 
+describe("sepBy and sepBy1 when separator and item can match nothing", () => {
+  const item = optional(char("a"));
+  const sep = optional(char(","));
+  for (const [name, list] of [
+    ["sepBy", sepBy(item, sep)],
+    ["sepBy1", sepBy1(item, sep)],
+  ] as const) {
+    it(`${name} stops`, () => {
+      expect(list.parse("a,b")).toEqual({ ok: true, value: ["a", null], pos: 2 });
+    });
+  }
+});
+
 describe("sepBy1", () => {
   it("fails on zero items", () => {
     const p = sepBy1(integer(), char(","));
