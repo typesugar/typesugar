@@ -521,6 +521,25 @@ describe("recordMacroImport + cleanupMacroImports", () => {
     expect(importsLeft(written, "Clone")).toEqual([written]);
   });
 
+  it("leaves `import type` when the macro was the default import", () => {
+    const { typeChecker, files } = buildProgram({
+      "/main.ts": `import Foo, { type Bar } from "./mod";\nFoo();\nexport type B = Bar;\n`,
+      "/mod.ts": `export default function Foo() {}\nexport type Bar = 1;\n`,
+    });
+    const main = files.get("/main.ts")!;
+    const tracked = new Map<
+      ts.ImportDeclaration,
+      Set<ts.ImportSpecifier | "namespace" | "default">
+    >();
+    recordMacroImport(tracked, typeChecker.getSymbolAtLocation(getIdentifier(main, "Foo"))!);
+    // The Foo() call expanded away.
+    const expanded = main.statements.filter((s) => !ts.isExpressionStatement(s));
+    const [decl] = cleanupMacroImports(ts.factory, tracked, expanded, false);
+    expect(ts.createPrinter().printNode(ts.EmitHint.Unspecified, decl, main)).toBe(
+      `import type { Bar } from "./mod";`
+    );
+  });
+
   it("drops a namespace import only a tag named", () => {
     expect(importsLeft(`import * as std from "typesugar";\n`, "std")).toEqual([]);
     const used = `import * as std from "typesugar";`;

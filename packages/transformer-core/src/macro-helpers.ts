@@ -43,10 +43,9 @@ import {
   TS9104,
   isJSDocTagAtLineStart,
   deriveTagNames,
+  jsDocTagSpelledNames,
   isJSDocDeriveActive,
   fileImportsModule,
-  parseTypeInstantiation,
-  splitTopLevelTypeArgs,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -181,33 +180,6 @@ export interface JSDocExpansionOut {
   appliedTagNames?: readonly string[];
 }
 
-/**
- * The names a tag refers to by spelling them: its macro (`@tailrec`), the
- * derives it lists (`@derive(Eq, Clone)`), the typeclass of an instance
- * and the type it is for (`@impl Eq<Option<Point>>`). They are text in a
- * comment, so no walk of the AST finds them.
- */
-function namesInTag(source: AttributeSource): string[] {
-  const names = [source.macroName];
-  for (const arg of source.args) {
-    if (ts.isIdentifier(arg)) names.push(arg.text);
-    else if (
-      ts.isStringLiteral(arg) &&
-      (source.macroName === "impl" || source.macroName === "instance")
-    ) {
-      names.push(...namesInType(arg.text));
-    }
-  }
-  return names;
-}
-
-/** `Eq`, `Option` and `Point` in `Eq<Option<Point>>`; `std` for `std.Eq`. */
-function namesInType(text: string): string[] {
-  const type = parseTypeInstantiation(text);
-  const [root] = (type?.base ?? text).trim().split(".");
-  return [root, ...(type ? splitTopLevelTypeArgs(type.args).flatMap(namesInType) : [])];
-}
-
 export function tryExpandJSDocMacros(
   ctx: MacroContextImpl,
   verbose: boolean,
@@ -217,7 +189,7 @@ export function tryExpandJSDocMacros(
   /**
    * Receives the extra statements macros returned (not derive output), which
    * the caller visits so macros inside them expand, as for a decorator, and
-   * the names the applied tags spelled ({@link namesInTag}).
+   * the names the applied tags spelled (`jsDocTagSpelledNames`).
    */
   out?: JSDocExpansionOut
 ): ts.Node | ts.Node[] | undefined {
@@ -246,6 +218,8 @@ export function tryExpandJSDocMacros(
   // The tags, as sources for the shared dispatcher (attribute-dispatch.ts).
   const sources: AttributeSource[] = [];
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
+  // A derive that did not apply used no import.
+  const inactiveDerives = new Set<string>();
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
@@ -263,6 +237,7 @@ export function tryExpandJSDocMacros(
         (a) => !ts.isIdentifier(a) || isJSDocDeriveActive(ctx.sourceFile, a.text)
       );
       const inactive = tagArgs.filter((a) => !args.includes(a));
+      for (const a of inactive) if (ts.isIdentifier(a)) inactiveDerives.add(a.text);
       prose = isDeriveProse(tag);
       if (
         inactive.length > 0 &&
@@ -338,7 +313,8 @@ export function tryExpandJSDocMacros(
     out.visitExtras = expansion.visitExtras;
     out.appliedTagNames = sources
       .filter((source) => !expansion.unhandled.includes(source))
-      .flatMap(namesInTag);
+      .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
+      .filter((name) => !inactiveDerives.has(name));
   }
   const wasExpanded = currentNode !== targetDecl || results.length > 0;
   if (!wasExpanded) {

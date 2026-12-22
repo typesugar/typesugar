@@ -226,6 +226,7 @@ export {
   appliedDeriveTagNames,
   fileImportsModule,
 } from "./derive-activation.js";
+export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
 
 // Receiver vs. an extension function's first parameter (transformer + suppression)
 export {

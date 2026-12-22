@@ -36,8 +36,7 @@ import {
   globalRegistry,
   isInOptedOutScope,
   appliedDeriveTagNames,
-  deriveTagNames,
-  isJSDocTagAtLineStart,
+  isImportUsedByJSDocTag,
   packageNameOfFile,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
@@ -1411,7 +1410,7 @@ export function createMacroDecoratorRule(): DiagnosticSuppressionRule {
 }
 
 // ===========================================================================
-// JSDocDeriveImport — an import a JSDoc @derive tag uses is not unused
+// JSDocDeriveImport — an import a JSDoc macro tag uses is not unused
 // ===========================================================================
 
 /**
@@ -1428,9 +1427,11 @@ const UNUSED_IMPORT_CODES: readonly number[] = [6133, 6192, 6196];
  * (audit/FABLE-AUDIT-2026-11.md F23), but TypeScript doesn't count a JSDoc
  * tag as a use, so under `noUnusedLocals` that import is reported unused —
  * the moment the user writes what typesugar asks for. The macro does use it:
- * the import is what activates the derive. Suppressed only when every name
- * the reported import (or specifier) binds is named by an `@derive` /
- * `@deriving` tag in the same file.
+ * the import is what activates the derive. The same goes for the typeclass and
+ * the types an `@impl` / `@instance` tag spells (`@impl Show<Option<P>>`) and
+ * for a macro imported for its tag (`import { tailrec }`, `/** @tailrec *\/`).
+ * Suppressed only when a tag in the same file uses every name the reported
+ * import (or specifier) binds.
  */
 export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
   return {
@@ -1443,53 +1444,11 @@ export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
       sourceFile: ts.SourceFile
     ): boolean {
       if (diagnostic.start === undefined) return false;
-      const names = jsDocDeriveNamesOf(sourceFile);
-      if (names.size === 0) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       const reported = node ? reportedImportBindings(node) : [];
-      return reported.length > 0 && reported.every((b) => isDeriveTagBinding(b, names));
+      return reported.length > 0 && reported.every(isImportUsedByJSDocTag);
     },
   };
-}
-
-const derivedNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
-/** {@link jsDocDeriveNames}, cached per file (they read the file as written). */
-function jsDocDeriveNamesOf(sourceFile: ts.SourceFile): ReadonlySet<string> {
-  let names = derivedNamesByFile.get(sourceFile);
-  if (!names) derivedNamesByFile.set(sourceFile, (names = jsDocDeriveNames(sourceFile)));
-  return names;
-}
-
-/** Is the import binding `b` a name a `@derive` tag lists (a namespace import never is)? */
-function isDeriveTagBinding(b: ts.Identifier, names: ReadonlySet<string>): boolean {
-  return !ts.isNamespaceImport(b.parent) && names.has(b.text);
-}
-
-/**
- * The names the file's `@derive` / `@deriving` JSDoc tags list, in both
- * spellings (`@derive Eq, Clone` and `@derive(Eq, Clone)`), on declarations at
- * the top level or inside namespaces.
- */
-function jsDocDeriveNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
-  const names = new Set<string>();
-  const visit = (statements: readonly ts.Statement[]): void => {
-    for (const stmt of statements) {
-      if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
-        visit(stmt.body.statements);
-        continue;
-      }
-      for (const tag of ts.getJSDocTags(stmt)) {
-        const tagName = tag.tagName.text;
-        if (tagName !== "derive" && tagName !== "deriving") continue;
-        // The shared parser, at a real tag position only (prose or a fenced
-        // example mentioning `@derive Eq` doesn't make an import used). Not
-        // the activation gate: the import is what activates the tag.
-        if (isJSDocTagAtLineStart(tag)) for (const n of deriveTagNames(tag)) names.add(n);
-      }
-    }
-  };
-  visit(sourceFile.statements);
-  return names;
 }
 
 // ===========================================================================
@@ -1507,8 +1466,8 @@ function jsDocDeriveNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
  * EVERY binding the diagnostic reports serves at least one extension call in
  * the file, decided per call by the rewrite's own decision
  * (`extensionImportUses` → `findImportedExtensionMatches`), or is a name a
- * JSDoc `@derive` tag lists (the JSDocDeriveImport case, so a declaration
- * whose bindings are split between the two is covered).
+ * JSDoc macro tag uses (the JSDocDeriveImport case, so a declaration whose
+ * bindings are split between the two is covered).
  */
 export function createExtensionImportRule(): DiagnosticSuppressionRule {
   // Per checker, then per file: a watch rebuild can reuse a SourceFile in a
@@ -1547,12 +1506,11 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
         perFile.set(sourceFile, uses);
       }
       const used = uses;
-      // A binding a `@derive` tag uses counts too: TypeScript reports one
+      // A binding a JSDoc macro tag uses counts too: TypeScript reports one
       // TS6192 over `import { Eq, clamp }` when `Eq` serves only a tag and
       // `clamp` only an extension call, and neither rule alone covers both.
-      const deriveNames = jsDocDeriveNamesOf(sourceFile);
       return reported.every(
-        (b) => used.asMember.has(b) || used.asFunction.has(b) || isDeriveTagBinding(b, deriveNames)
+        (b) => used.asMember.has(b) || used.asFunction.has(b) || isImportUsedByJSDocTag(b)
       );
     },
   };

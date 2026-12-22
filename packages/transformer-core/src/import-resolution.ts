@@ -352,12 +352,16 @@ export function cleanupMacroImports(
               !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text))
         );
 
-        if (remainingSpecifiers.length === namedBindings.elements.length) {
+        const trimmed = remainingSpecifiers.length < namedBindings.elements.length;
+        // `import { type A }` still runs the module under `verbatimModuleSyntax`,
+        // which only the removed names asked for. `import type { A }` does not.
+        onlyTypesLeft =
+          !keepDefault &&
+          (trimmed || hasDefaultImport) &&
+          remainingSpecifiers.every((spec) => spec.isTypeOnly);
+        if (!trimmed && !onlyTypesLeft) {
           newNamedBindings = namedBindings;
         } else if (remainingSpecifiers.length > 0) {
-          // `import { type A }` still runs the module under `verbatimModuleSyntax`,
-          // which only the removed names asked for. `import type { A }` does not.
-          onlyTypesLeft = !keepDefault && remainingSpecifiers.every((spec) => spec.isTypeOnly);
           newNamedBindings = factory.updateNamedImports(
             namedBindings,
             onlyTypesLeft

@@ -22,7 +22,7 @@ const OPTS: ts.CompilerOptions = {
 };
 
 const SRC = `import { tailrec, Eq, Clone, Debug, Ord } from "typesugar";
-import { Show, Option } from "@typesugar/std";
+import { Show, Option, Range, Ord as O, Semigroup } from "@typesugar/std";
 
 /** @tailrec */
 export function sum(n: number, acc: number): number {
@@ -43,6 +43,12 @@ export const showPoint = { show: (p: Point) => String(p.x) };
 
 /** @impl Show<Option<Point>> */
 export const showMaybe = { show: (p: Point | null) => String(p?.x) };
+
+/** @impl Show<Option<Point>[]> renders a list */
+export const showList = { show: (ps: (Point | null)[]) => String(ps.length) };
+
+/** @impl Show<[Range<number>, "O"] | { Semigroup: Point }> */
+export const showPair = { show: (_: unknown) => "pair" };
 
 export type PointEq = Eq<Point>;
 `;
@@ -88,6 +94,8 @@ describe("an import used only by a JSDoc macro tag", () => {
         .map((s) => s.trim())
         .sort()
     ).toEqual(["Debug", "Eq", "Ord"]);
-    expect(js).not.toMatch(/@typesugar\/std/);
+    // Every name the `@impl` types spell is gone too. `Semigroup` is there
+    // only a property and `O` a string, so no tag used those imports.
+    expect(js).toMatch(/^import \{ Ord as O, Semigroup \} from "@typesugar\/std";$/m);
   }, 30_000);
 });
