@@ -1,168 +1,68 @@
 /**
- * @typesugar/strings Showcase
+ * @typesugar/strings showcase: each macro on a small real job, with its output asserted.
  *
- * Self-documenting examples of compile-time validated string macros:
- * tagged template literals for regex, HTML, formatting, and raw strings.
- *
- * Type assertions used:
- *   typeAssert<Equal<A, B>>()        - A and B are the same type
- *   typeAssert<Extends<A, B>>()      - A is assignable to B
- *
- * Run:   typesugar run examples/showcase.ts
- * Build: npx tspc && node dist/examples/showcase.js
+ * Run: typesugar run examples/showcase.ts
  */
 
-import { assert, typeAssert, type Equal, type Extends } from "@typesugar/testing";
-
-import { __typesugar_escapeHtml } from "../src/index.js";
-
-// ============================================================================
-// 1. HTML ESCAPING - XSS Protection Runtime Helper
-// ============================================================================
-
-// The html`` tagged template macro wraps interpolations in __typesugar_escapeHtml()
-// at compile time. Here we verify the runtime helper directly.
-
-const safe = __typesugar_escapeHtml("<script>alert('xss')</script>");
-assert(
-  safe === "&lt;script&gt;alert(&#039;xss&#039;)&lt;/script&gt;",
-  "script tags are escaped"
-);
-
-const ampersands = __typesugar_escapeHtml("Tom & Jerry");
-assert(ampersands === "Tom &amp; Jerry", "ampersands escaped");
-
-const quotes = __typesugar_escapeHtml('She said "hello"');
-assert(quotes === "She said &quot;hello&quot;", "double quotes escaped");
-
-const singleQuotes = __typesugar_escapeHtml("It's fine");
-assert(singleQuotes === "It&#039;s fine", "single quotes escaped");
-
-const angles = __typesugar_escapeHtml("a < b > c");
-assert(angles === "a &lt; b &gt; c", "angle brackets escaped");
-
-// Non-string values are coerced
-assert(__typesugar_escapeHtml(42) === "42", "numbers pass through as strings");
-assert(__typesugar_escapeHtml(null) === "null", "null coerced to string");
-assert(__typesugar_escapeHtml(undefined) === "undefined", "undefined coerced to string");
-
-typeAssert<Equal<ReturnType<typeof __typesugar_escapeHtml>, string>>();
+import { assert, typeAssert, type Equal } from "@typesugar/testing";
+import { fmt, html, raw, regex } from "@typesugar/strings";
 
 // ============================================================================
-// 2. REGEX MACRO - Compile-Time Validated Regular Expressions
+// html: an order email, with every value escaped for text and quoted attributes
 // ============================================================================
 
-// The regex`` tagged template validates the pattern at compile time.
-// At runtime without the transformer, we demonstrate the intent:
-
-const emailPattern = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-assert(emailPattern.test("user@example.com"), "valid email matches");
-assert(!emailPattern.test("not-an-email"), "invalid email rejected");
-typeAssert<Equal<typeof emailPattern, RegExp>>();
-
-const phonePattern = /^\+?[1-9]\d{1,14}$/;
-assert(phonePattern.test("+12025551234"), "E.164 phone matches");
-assert(!phonePattern.test("abc"), "non-phone rejected");
-
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-assert(
-  uuidPattern.test("550e8400-e29b-41d4-a716-446655440000"),
-  "valid UUID matches"
-);
-assert(!uuidPattern.test("not-a-uuid"), "invalid UUID rejected");
-
-// ============================================================================
-// 3. FMT MACRO - Printf-Style Formatting
-// ============================================================================
-
-// The fmt`` tagged template converts interpolations to String() calls
-// at compile time, building a concatenated string.
-
-// Runtime equivalent of what fmt`` produces:
-const name = "Alice";
-const age = 30;
-const greeting = "Hello, " + String(name) + "! You are " + String(age) + " years old.";
-assert(
-  greeting === "Hello, Alice! You are 30 years old.",
-  "fmt-style string concatenation"
-);
-
-const count = 1000;
-const duration = 2.5;
-const stats = "Processed " + String(count) + " items in " + String(duration) + " seconds";
-assert(
-  stats === "Processed 1000 items in 2.5 seconds",
-  "fmt with numeric interpolations"
-);
-
-// ============================================================================
-// 4. RAW STRINGS - Escape Preservation
-// ============================================================================
-
-// The raw`` tagged template preserves escape sequences.
-// Without the transformer, we use String.raw for equivalent behavior.
-
-const windowsPath = String.raw`C:\Users\name\Documents\file.txt`;
-assert(windowsPath.includes("\\Users\\"), "backslashes preserved in raw string");
-assert(!windowsPath.includes("\n"), "no newline interpretation");
-
-const regexSource = String.raw`\d+\.\d+\.\d+`;
-assert(regexSource === "\\d+\\.\\d+\\.\\d+", "regex special chars preserved");
-
-const multiEscape = String.raw`\n\t\r\0`;
-assert(multiEscape === "\\n\\t\\r\\0", "all escape sequences preserved");
-
-// Raw strings with interpolations still evaluate the expression
-const version = "3.2.1";
-const rawWithInterp = String.raw`Version: ${version} (path: C:\builds)`;
-assert(rawWithInterp.includes("3.2.1"), "interpolation evaluated in raw string");
-assert(rawWithInterp.includes("C:\\builds"), "escapes preserved around interpolation");
-
-// ============================================================================
-// 5. HTML ESCAPING - Comprehensive Edge Cases
-// ============================================================================
-
-// Empty string
-assert(__typesugar_escapeHtml("") === "", "empty string unchanged");
-
-// No special characters
-assert(
-  __typesugar_escapeHtml("Hello World 123") === "Hello World 123",
-  "plain text unchanged"
-);
-
-// All special characters combined
-const allSpecial = __typesugar_escapeHtml(`<div class="test">&'`);
-assert(
-  allSpecial === "&lt;div class=&quot;test&quot;&gt;&amp;&#039;",
-  "all HTML special chars escaped"
-);
-
-// Nested HTML
-const nested = __typesugar_escapeHtml("<b><i>bold italic</i></b>");
-assert(
-  nested === "&lt;b&gt;&lt;i&gt;bold italic&lt;/i&gt;&lt;/b&gt;",
-  "nested HTML fully escaped"
-);
-
-// ============================================================================
-// 6. REAL-WORLD EXAMPLE - Template-Based Code Generation
-// ============================================================================
-
-// Building safe HTML from user data using the escape helper
-function renderUserCard(user: { name: string; bio: string; url: string }): string {
-  const safeName = __typesugar_escapeHtml(user.name);
-  const safeBio = __typesugar_escapeHtml(user.bio);
-  const safeUrl = __typesugar_escapeHtml(user.url);
-  return `<div class="card"><h2>${safeName}</h2><p>${safeBio}</p><a href="${safeUrl}">Profile</a></div>`;
+interface Order {
+  id: string;
+  customer: string;
+  items: { name: string; qty: number }[];
 }
 
-const card = renderUserCard({
-  name: 'Alice "The Coder"',
-  bio: "Loves <TypeScript> & Rust",
-  url: "https://example.com?user=alice&tab=1",
-});
+function orderEmail(order: Order): string {
+  // `html` returns a string, so join parts outside the template; inside, they would be escaped again.
+  const rows = order.items.map((i) => html`<li>${i.qty} x ${i.name}</li>`);
+  const greeting = html`<p title="Order ${order.id}">Thanks, ${order.customer}!</p>`;
+  return greeting + "<ul>" + rows.join("") + "</ul>";
+}
 
-assert(card.includes("Alice &quot;The Coder&quot;"), "user name escaped in card");
-assert(card.includes("&lt;TypeScript&gt;"), "bio HTML escaped in card");
-assert(card.includes("user=alice&amp;tab=1"), "URL ampersand escaped in card");
+const email = orderEmail({
+  id: "A-1",
+  customer: "Tom & <b>Jerry</b>",
+  items: [
+    { name: '12" pan', qty: 2 },
+    { name: "Lid", qty: 1 },
+  ],
+});
+assert(
+  email ===
+    '<p title="Order A-1">Thanks, Tom &amp; &lt;b&gt;Jerry&lt;/b&gt;!</p>' +
+      "<ul><li>2 x 12&quot; pan</li><li>1 x Lid</li></ul>",
+  "names can't add markup"
+);
+
+// ============================================================================
+// regex: a pattern checked when the file compiles
+// ============================================================================
+
+const isoDate = regex`^(\d{4})-(\d{2})-(\d{2})$`;
+typeAssert<Equal<typeof isoDate, RegExp>>();
+assert(isoDate.test("2026-12-23"), "an ISO date matches");
+assert(!isoDate.test("23/12/2026"), "another format doesn't");
+// regex`^(\d{4}-` is a compile error: Unterminated group
+
+// ============================================================================
+// fmt: a specifier directly before a value formats it
+// ============================================================================
+
+const line = { name: "Widget", price: 9.5, count: 3 };
+assert(
+  fmt`%s${line.name}: $%.2f${line.price} (${line.count} left, 100%% new)` ===
+    "Widget: $9.50 (3 left, 100% new)",
+  "prices keep two decimals"
+);
+assert(fmt`#%x${255}%x${170}%x${17}` === "#ffaa11", "hexadecimal colour");
+
+// ============================================================================
+// raw: backslashes stay as written
+// ============================================================================
+
+assert(raw`C:\Users\new\table` === "C:\\Users\\new\\table", "\\n and \\t are not escapes here");
