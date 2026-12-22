@@ -78,6 +78,31 @@ describe("typesugar syntax", () => {
     expect(scopesOf("_ << log(1);")).toContainEqual(discard);
   });
 
+  it("colours labels in expression position", () => {
+    expect(scopesOf("const r = let: {\n  x << a;\n}\npure: { x }")).toEqual([
+      ["let", LET],
+      ["x", BIND_NAME],
+      ["<<", BIND],
+      ["pure", YIELD],
+    ]);
+    expect(scopesOf("const f = () => par: { x << a }")[0][0]).toBe("par");
+    expect(scopesOf("function f() {\n  return all: { x << a }\n}")[0][0]).toBe("all");
+  });
+
+  it("colours labels in a function inside an object literal or a class", () => {
+    const body = "{\n    let: {\n      x << a;\n    }\n    yield: { x }\n  }";
+    for (const code of [
+      `const o = {\n  run() ${body},\n};`,
+      `const o = {\n  run: () => ${body},\n};`,
+      `class A {\n  run() ${body}\n}`,
+    ]) {
+      expect(
+        scopesOf(code).map(([text]) => text),
+        code
+      ).toEqual(["let", "x", "<<", "yield"]);
+    }
+  });
+
   it("colours yield: on the closing brace's line and before parentheses", () => {
     expect(scopesOf("let: { x << a } yield: { x }").at(-1)).toEqual(["yield", YIELD]);
     expect(scopesOf("let: {\n  x << a;\n}\nyield: ({ x });").at(-1)).toEqual(["yield", YIELD]);
@@ -130,12 +155,21 @@ describe("ordinary TypeScript stays as it was", () => {
     ["a template literal", "const s = `pipe(x) << y`;"],
     ["an ordinary doc comment", "/** Calls pipe(x). @param x the value */"],
     ["a generator", "function* g() { yield 1; }"],
-    ["an object key", "const o = { match: { x: 1 }, yield: 2 };"],
+    ["object keys", "const o = { match: { x: 1 }, yield: 2 };"],
+    ["object keys before a block", "const o = { all: { a: 1 }, pure: { a: 1 } };"],
+    ["object keys on their own line", "const o = {\n  yield: { a: 1 },\n  pure: (a) => [a],\n};"],
+    [
+      "object keys in a function",
+      "function f() {\n  return {\n    let: { a: 1 },\n    pure: (a) => [a],\n  };\n}",
+    ],
+    ["interface members", "interface M {\n  pure: (a: number) => number;\n  all: { a: 1 };\n}"],
+    ["type members", "type M = {\n  pure: (a: number) => number;\n};"],
+    ["class fields", "class M {\n  pure: (a: number) => number;\n}"],
+    ["parameters", "function f(\n  all: { a: number }\n) {}"],
+    ["destructuring", "const {\n  all: { a },\n} = o;"],
+    ["a string inside a template literal", 'const s = `a ${log("pipe(x)")}`;'],
+    ["shifts by a number", "const mask = (flag << 4) | (1 << 2);"],
   ])("%s", (_what, code) => {
     expect(scopesOf(code)).toEqual([]);
-  });
-
-  it("a shifted number is not a bound name", () => {
-    expect(scopesOf("const mask = 1 << 4;").map(([text]) => text)).not.toContain("1");
   });
 });

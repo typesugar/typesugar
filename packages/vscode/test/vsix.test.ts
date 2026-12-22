@@ -83,8 +83,16 @@ describe("the packaged extension", () => {
       fs.symlinkSync(path.join(PACKAGES, pkg), path.join(modules, "@typesugar", pkg));
     }
 
+    // The plugin falls back to an engine in the `node_modules` that holds
+    // TypeScript. A copy outside the repository leaves only the packaged one.
+    const typescript = path.join(dir, "typescript/lib");
+    fs.cpSync(path.dirname(require_.resolve("typescript/lib/tsserver.js")), typescript, {
+      recursive: true,
+      dereference: true,
+    });
+
     server = new TsServerClient({
-      tsserverPath: require_.resolve("typescript/lib/tsserver.js"),
+      tsserverPath: path.join(typescript, "tsserver.js"),
       cwd: path.join(dir, "project"),
       globalPlugins: ["@typesugar/ts-plugin"],
       pluginProbeLocations: [path.join(dir, "vsix/extension")],
@@ -109,6 +117,7 @@ describe("the packaged extension", () => {
       "extension/package.json",
       "extension/readme.md",
       "extension/syntaxes/typesugar-jsdoc.tmLanguage.json",
+      "extension/syntaxes/typesugar-labels.tmLanguage.json",
       "extension/syntaxes/typesugar-units.tmLanguage.json",
       "extension/syntaxes/typesugar.tmLanguage.json",
     ]);

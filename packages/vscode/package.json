@@ -55,6 +55,14 @@
         ]
       },
       {
+        "scopeName": "source.ts.typesugar.labels",
+        "path": "./syntaxes/typesugar-labels.tmLanguage.json",
+        "injectTo": [
+          "source.ts",
+          "source.tsx"
+        ]
+      },
+      {
         "scopeName": "source.ts.typesugar.jsdoc",
         "path": "./syntaxes/typesugar-jsdoc.tmLanguage.json",
         "injectTo": [
