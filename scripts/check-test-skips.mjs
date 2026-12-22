@@ -2,10 +2,11 @@
 /**
  * check-test-skips — enforce the AGENTS.md "no naked skips" policy.
  *
- * Every disabled test (`describe/it/test.skip|todo|fails`, `xit`, `xdescribe`)
- * must carry a tracking reference — an issue (`#123`), a PEP (`PEP-049`), or an
- * `issues/…` URL — within 3 lines above or 2 lines below the skip token (the
- * "below" allowance covers multi-line calls whose title carries the reference).
+ * Every disabled test (`describe/it/test.skip|todo|fails`, `xit`, `xdescribe`, a
+ * `{ skip: true }` option) must carry a tracking reference — an issue (`#123`), a
+ * PEP (`PEP-049`), or an `issues/…` URL — within 3 lines above or 2 lines below the
+ * skip token (the "below" allowance covers multi-line calls whose title carries the
+ * reference).
  *
  * Exemptions:
  *  - Conditional gates (`skipIf(...)`, `runIf(...)`) are self-documenting runtime
@@ -24,10 +25,11 @@ const TEST_RE = /\.(test|spec)\.tsx?$/;
 
 // A disabled test: `.skip`, `.todo` or `.fails` anywhere in the chain (`it.skip.each`,
 // `it.concurrent.skip`). `skipIf`/`runIf` are deliberately excluded (conditional
-// gates). A `{ skip: true }` option isn't seen here: compare-test-runs.mjs catches
-// what this misses, because it reads which tests CI skipped.
+// gates).
 const SKIP_CALL = String.raw`\b(?:(?:describe|it|test)(?:\.\w+)*?\.(?:skip|todo|fails)\b(?:\.\w+)*|xit|xdescribe)`;
 const SKIP_RE = new RegExp(SKIP_CALL + String.raw`(?:\s*\(|\s*<|(?<=\.each)\`)`);
+// The same as an option on the call's own line: `it("…", { skip: true }, …)`.
+const SKIP_OPTION_RE = /,\s*\{[^{}]*\b(?:skip|todo|fails):\s*true\b/;
 // Title present on the skip's own line, e.g. `it.skip("foo", …)` or `it.skip.each([1])("foo", …)`.
 const INLINE_TITLE_RE = new RegExp(SKIP_CALL + String.raw`(?:.*\))?\s*\(\s*["'\`]`);
 const REF_RE = /#\d+|PEP-\d+|issues\//i;
@@ -51,7 +53,7 @@ for (const file of files) {
   const lines = readFileSync(file, "utf8").split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!SKIP_RE.test(line)) continue;
+    if (!SKIP_RE.test(line) && !SKIP_OPTION_RE.test(line)) continue;
     if (EMPTY_BODY_RE.test(line)) continue; // gated placeholder, not a disabled test
     const windowLines = [line, lines[i - 1] ?? "", lines[i - 2] ?? "", lines[i - 3] ?? ""];
     // Only consult lines below when the title is NOT on the skip line itself —

@@ -40,8 +40,7 @@ const ALLOWLIST = new Set([
   "unplugin-typesugar", // bundler plugin (Vite/Rollup/Webpack/esbuild) — build-time
 ]);
 
-const TS_IMPORT_RE =
-  /(?:from\s*["']typescript["']|import\s*["']typescript["']|(?:require|import)\(\s*["']typescript["']\s*\))/;
+const TS_IMPORT_RE = /(?:from\s*|import\s*|(?:require|import)\(\s*)["']typescript(?:\/[^"']*)?["']/;
 
 /** The entry's code plus that of every sibling chunk it reaches through relative imports. */
 function bundledCode(entry, seen = new Set()) {
