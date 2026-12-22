@@ -195,6 +195,18 @@ describe("Rollup", () => {
     const source = output[0].map.sources.findIndex((s: string) => s.endsWith("add.ts"));
     expect(output[0].map.sourcesContent[source]).toBe(fs.readFileSync(file("src/add.ts"), "utf8"));
   });
+
+  it("strict adds nothing to the error of a build that has failed", async () => {
+    const { dir } = project({
+      "src/index.ts": `import { nope } from "./missing.ts";\nexport const x: number = nope;\n`,
+    });
+    const error: Error = await bundle(dir, { strict: true }).then(
+      () => new Error("built"),
+      (e) => e
+    );
+    expect(error.message).toMatch(/Could not resolve/);
+    expect(error.message).not.toMatch(/Strict mode/);
+  });
 });
 
 describe("Vite", () => {

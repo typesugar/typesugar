@@ -579,7 +579,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     },
 
     // Cleanup at end of build: save caches, print profiling report, run strict typecheck
-    buildEnd() {
+    buildEnd(buildError?: unknown) {
       const pipeline = views[0]?.pipeline;
       if (!pipeline) return;
       let strictErrors: string | undefined;
@@ -589,7 +589,8 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         // gate built on `strict: true` passed with type errors). It checks the
         // first view only: in tsdown's declaration-only step another view holds
         // stubs, and checking it would report the stubs' missing exports.
-        if (options?.strict) {
+        // Rollup and Vite pass the error of a build that failed already.
+        if (options?.strict && !buildError) {
           const diagnostics = pipeline
             .strictTypecheck()
             .filter((d) => d.category === ts.DiagnosticCategory.Error);
