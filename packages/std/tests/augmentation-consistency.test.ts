@@ -75,7 +75,7 @@ type Functions = Record<string, unknown>;
 const EXTENSIONS: Record<string, { module: Functions; ext: Functions }> = {
   Number: { module: numbers, ext: numbers.NumberExt },
   String: { module: strings, ext: strings.StringExt },
-  Array: { module: arrays, ext: arrays.ArrayExt },
+  ArrayExtensions: { module: arrays, ext: arrays.ArrayExt },
   Boolean: { module: booleans, ext: booleans.BooleanExt },
   Date: { module: dates, ext: dates.DateExt },
   Map: { module: maps, ext: maps.MapExt },
@@ -98,7 +98,7 @@ describe("global augmentation consistency", () => {
   for (const [iface, { module, ext }] of Object.entries(EXTENSIONS)) {
     const methods = [...augmented.get(iface)!];
 
-    it(`every ${iface} method is a function of its module and of ${iface}Ext`, () => {
+    it(`every ${iface} method is a function of its module and of its *Ext object`, () => {
       expect(methods.filter((m) => typeof module[m] !== "function")).toEqual([]);
       expect(methods.filter((m) => ext[m] !== module[m])).toEqual([]);
     });

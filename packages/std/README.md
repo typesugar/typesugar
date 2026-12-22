@@ -50,7 +50,7 @@ import { abs, ceil, floor, sqrt, sin, cos } from "@typesugar/std";
 
 **How it works:** `@typesugar/std` declares `declare global { interface Number { clamp(min: number, max: number): number; ... } }` so TypeScript sees the methods. The transformer rewrites `(42).clamp(0, 100)` → `clamp(42, 0, 100)` — no prototype mutation, no runtime cost.
 
-**Augmented types:** Number, String, Array, Map, Promise, Date, Boolean. A method the type already has natively (`[1, 2].map(...)`) is never rewritten.
+**Augmented types:** Number, String, Array, ReadonlyArray, Map, Promise, Date, Boolean. A method the type already has natively (`[1, 2].map(...)`) is never rewritten.
 **Not augmented (intentionally):** Set (conflicts with ES2025 Set methods), Object, Function (too broad).
 
 ### Ranges (Scala/Kotlin-style)
@@ -292,17 +292,17 @@ Rich extension methods for every basic type. Import the functions you call
 `@extension` tag on the import (`/** @extension */ import { NumberExt } from "@typesugar/std"`);
 an imported object supplies extension methods only when its import opts in (PEP-064):
 
-| Type            | Methods                                                            |
-| --------------- | ------------------------------------------------------------------ |
-| **NumberExt**   | 45+ methods: `clamp`, `toHex`, `isPrime`, `times`, `abs`, ...      |
-| **StringExt**   | 50+ methods: `capitalize`, `toSnakeCase`, `truncate`, `words`, ... |
-| **ArrayExt**    | 50+ methods: `chunk`, `unique`, `groupBy`, `partition`, `zip`, ... |
-| **ObjectExt**   | 30+ methods: `pick`, `omit`, `mapValues`, `deepMerge`, ...         |
-| **BooleanExt**  | 20+ methods: `toInt`, `and`, `or`, `implies`, ...                  |
-| **DateExt**     | 40+ methods: `addDays`, `startOfMonth`, `format`, `isWeekend`, ... |
-| **MapExt**      | 15+ methods: `getOrDefault`, `mapMapValues`, `mergeMap`, ...       |
-| **PromiseExt**  | 20+ methods: `tap`, `timeout`, `retry`, `mapError`, ...            |
-| **FunctionExt** | 25+ methods: `memoize`, `debounce`, `throttle`, `compose`, ...     |
+| Type            | Methods                                                                |
+| --------------- | ---------------------------------------------------------------------- |
+| **NumberExt**   | 45+ methods: `clamp`, `toHex`, `isPrime`, `times`, `abs`, ...          |
+| **StringExt**   | 50+ methods: `capitalize`, `snakeCase`, `truncate`, `words`, ...       |
+| **ArrayExt**    | 50+ methods: `chunk`, `unique`, `groupBy`, `partition`, `zip`, ...     |
+| **ObjectExt**   | 30+ methods: `pick`, `omit`, `mapValues`, `deepMerge`, ...             |
+| **BooleanExt**  | 20+ methods: `toInt`, `and`, `or`, `implies`, ...                      |
+| **DateExt**     | 40+ methods: `addDays`, `startOfMonth`, `formatDate`, `isWeekend`, ... |
+| **MapExt**      | 15+ methods: `getOrDefault`, `mapMapValues`, `mergeMap`, ...           |
+| **PromiseExt**  | 20+ methods: `tap`, `timeout`, `tapError`, ...                         |
+| **FunctionExt** | 25+ functions, called directly: `memoize(fn)`, `debounce(fn, 100)`     |
 
 ## Pattern Matching
 

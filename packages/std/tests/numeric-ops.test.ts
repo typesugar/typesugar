@@ -6,7 +6,15 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { gcdWith, lcmWith, pow, powFrac, sum, productWith } from "../src/typeclasses/numeric-ops.js";
+import {
+  fromInteger,
+  gcdWith,
+  lcmWith,
+  pow,
+  powFrac,
+  sum,
+  productWith,
+} from "../src/typeclasses/numeric-ops.js";
 import {
   numericNumber,
   numericBigInt,
@@ -205,5 +213,24 @@ describe("sum / productWith (sanity)", () => {
   it("works for bigint", () => {
     expect(sum([1n, 2n, 3n], numericBigInt)).toBe(6n);
     expect(productWith([1n, 2n, 3n, 4n], numericBigInt)).toBe(24n);
+  });
+});
+
+describe("pow and fromInteger beyond 32 bits", () => {
+  it("pow rejects an exponent that is not an integer", () => {
+    for (const e of [0.5, 1.5, NaN, Infinity]) {
+      expect(() => pow(2, e, numericNumber)).toThrow(RangeError);
+    }
+  });
+
+  it("pow uses every bit of the exponent", () => {
+    expect(pow(1.0000001, 2 ** 32, numericNumber) / 1.0000001 ** (2 ** 32)).toBeCloseTo(1, 5);
+  });
+
+  it("fromInteger keeps every digit that the type can hold", () => {
+    for (const n of [0n, 7n, 2n ** 53n + 1n, 2n ** 64n + 1n, -(3n ** 90n)]) {
+      expect(fromInteger(n, numericBigInt)).toBe(n);
+      expect(fromInteger(n, numericNumber)).toBe(Number(n));
+    }
   });
 });

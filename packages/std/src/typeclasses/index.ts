@@ -121,11 +121,14 @@ export function eqArray<A>(E: Eq<A>): Eq<A[]> {
   return {
     equals: (xs, ys) => {
       if (xs.length !== ys.length) return false;
-      return xs.every((x, i) => E.equals(x, ys[i]));
+      // Not `every`, which skips holes: [, 1] would equal [0, 1].
+      for (let i = 0; i < xs.length; i++) if (!E.equals(xs[i], ys[i])) return false;
+      return true;
     },
     notEquals: (xs, ys) => {
       if (xs.length !== ys.length) return true;
-      return xs.some((x, i) => E.notEquals(x, ys[i]));
+      for (let i = 0; i < xs.length; i++) if (E.notEquals(xs[i], ys[i])) return true;
+      return false;
     },
   };
 }
@@ -407,19 +410,8 @@ export const ordBoolean: Ord<boolean> = {
   greaterThanOrEqual: (a, b) => a || !b,
 };
 
-export const ordDate: Ord<Date> = {
-  equals: (a, b) => a.getTime() === b.getTime(),
-  notEquals: (a, b) => a.getTime() !== b.getTime(),
-  compare: (a, b) => {
-    const ta = a.getTime();
-    const tb = b.getTime();
-    return ta < tb ? LT : ta > tb ? GT : EQ_ORD;
-  },
-  lessThan: (a, b) => a.getTime() < b.getTime(),
-  lessThanOrEqual: (a, b) => a.getTime() <= b.getTime(),
-  greaterThan: (a, b) => a.getTime() > b.getTime(),
-  greaterThanOrEqual: (a, b) => a.getTime() >= b.getTime(),
-};
+/** Ord by time. An invalid date sorts after every other, and equals another invalid one, as NaN does in `ordNumber`. */
+export const ordDate: Ord<Date> = makeOrd((a, b) => compareNumber(a.getTime(), b.getTime()));
 
 /**
  * Create an Ord instance from a compare function.
@@ -785,10 +777,15 @@ export interface Integral<A> {
 
 export const integralNumber: Integral<number> = {
   div: (a, b) => Math.floor(a / b),
-  mod: (a, b) => ((a % b) + b) % b,
+  mod: (a, b) => {
+    const r = a % b;
+    // Adding `b` only when the signs differ keeps the rest exact. `+ 0` turns -0 into 0.
+    return r !== 0 && r < 0 !== b < 0 ? r + b : r + 0;
+  },
   divMod: (a, b) => {
-    const d = Math.floor(a / b);
-    return [d, a - d * b];
+    const m = integralNumber.mod(a, b);
+    const q = (a - m) / b;
+    return [Number.isFinite(q) ? Math.round(q) + 0 : Math.floor(a / b), m];
   },
   quot: (a, b) => Math.trunc(a / b),
   rem: (a, b) => a % b,
@@ -1016,8 +1013,11 @@ export const debugBigInt: Debug<bigint> = {
   debug: (a) => `${a}n`,
 };
 
+/** toISOString throws for an invalid date. */
+const isoDate = (d: Date): string => (Number.isNaN(d.getTime()) ? "Invalid Date" : d.toISOString());
+
 export const debugDate: Debug<Date> = {
-  debug: (a) => `Date(${JSON.stringify(a.toISOString())})`,
+  debug: (a) => `Date(${JSON.stringify(isoDate(a))})`,
 };
 
 /**
@@ -1078,7 +1078,7 @@ export const showNull: Show<null> = {
 };
 
 export const showDate: Show<Date> = {
-  show: (d) => `Date(${d.toISOString()})`,
+  show: (d) => `Date(${isoDate(d)})`,
 };
 
 export const showSymbol: Show<symbol> = {

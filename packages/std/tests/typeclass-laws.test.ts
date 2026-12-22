@@ -14,6 +14,7 @@ import {
   eqArray,
   eqBy,
   eqDate,
+  eqStrict,
   eqSet,
   eqMap,
   eqRecord,
@@ -28,6 +29,10 @@ import {
   hashRecord,
   type Eq,
   type Hash,
+  debugDate,
+  showDate,
+  integralNumber,
+  ordDate,
   // Ord
   ordNumber,
   ordString,
@@ -44,6 +49,10 @@ import {
   monoidBigInt,
   monoidArray,
 } from "../src/typeclasses/index.js";
+import { ordRange } from "../src/data/range.js";
+import { flatMapArray } from "../src/typeclasses/flatmap-instances.js";
+import { parCombineArray, parCombineIterable } from "../src/typeclasses/par-combine-instances.js";
+import { arrayMap } from "../src/specialize/index.js";
 
 describe("Eq laws", () => {
   describe("eqNumber", () => {
@@ -576,5 +585,66 @@ describe("Eq and Hash for collections", () => {
     };
     expect(eqSet(counting).equals(new Set(xs), new Set(xs.slice().reverse()))).toBe(true);
     expect(calls).toBeLessThan(100_000);
+  });
+});
+
+describe("instances at the edges of their types", () => {
+  const bad = new Date(NaN);
+
+  it("ordDate sorts an invalid date after every other", () => {
+    const at = (ms: number) => new Date(ms);
+    expect([ordDate.compare(at(0), bad), ordDate.compare(bad, at(0))]).toEqual([-1, 1]);
+    expect([ordDate.compare(bad, new Date(NaN)), ordDate.lessThan(at(0), bad)]).toEqual([0, true]);
+    const sorted = [at(3), bad, at(1), at(2)].sort(ordDate.compare).map((d) => d.getTime());
+    expect(sorted).toEqual([1, 2, 3, NaN]);
+  });
+
+  it("ordRange sorts a NaN bound after every other", () => {
+    const from = (start: number) => ({ start, end: 5, stride: 1, inclusive: true });
+    expect(ordRange.compare(from(1), from(NaN))).toBe(-1);
+    expect([from(3), from(NaN), from(1)].sort(ordRange.compare).map((r) => r.start)).toEqual([
+      1,
+      3,
+      NaN,
+    ]);
+  });
+
+  it("debugDate and showDate take an invalid date", () => {
+    expect([debugDate.debug(bad), showDate.show(bad)]).toEqual([
+      'Date("Invalid Date")',
+      "Date(Invalid Date)",
+    ]);
+  });
+
+  it("eqArray compares a hole as undefined, both ways round", () => {
+    const E = eqArray(eqStrict<number | undefined>());
+    const hole = [, 1] as (number | undefined)[]; // eslint-disable-line no-sparse-arrays
+    expect([E.equals(hole, [0, 1]), E.equals([0, 1], hole)]).toEqual([false, false]);
+    expect([E.notEquals(hole, [0, 1]), E.equals(hole, [undefined, 1])]).toEqual([true, true]);
+  });
+
+  it("integralNumber.mod is exact, has the divisor's sign and agrees with divMod", () => {
+    const { mod, divMod } = integralNumber;
+    expect(divMod(5, 0)).toEqual([Infinity, NaN]);
+    expect(divMod(-5, 0)).toEqual([-Infinity, NaN]);
+    expect([mod(-7, 3), mod(7, -3), mod(-6, 3), mod(5, Infinity)]).toEqual([2, -2, 0, 5]);
+    expect(mod(2, Number.MAX_SAFE_INTEGER)).toBe(2);
+    for (const a of [-7, -1, 0, 2, 9]) {
+      for (const b of [-4, -1, 1, 3, Number.MAX_SAFE_INTEGER]) {
+        const [d, m] = divMod(a, b);
+        expect(m).toBe(mod(a, b));
+        expect(d).toBe(integralNumber.div(a, b) + 0);
+        expect(d * b + m).toBe(a);
+      }
+    }
+  });
+
+  it("flatMapArray calls back with the element alone", () => {
+    expect(flatMapArray.map(["1", "2", "3"], parseInt)).toEqual([1, 2, 3]);
+    expect(arrayMap(["1", "2", "3"], parseInt)).toEqual([1, 2, 3]);
+    const args: unknown[][] = [];
+    parCombineArray.map([[1], [2]], (...a: unknown[]) => args.push(a));
+    parCombineIterable.map([[3]], (...a: unknown[]) => args.push(a));
+    expect(args).toEqual([[[1]], [[2]], [[3]]]);
   });
 });

@@ -150,24 +150,38 @@ export function remap(
   return lerp(toMin, toMax, t);
 }
 
+/** `n` with its decimal point moved, which `n * 10 ** places` gets wrong: 1.1 * 100 is 110.00000000000001. */
+function movePoint(n: number, places: number): number {
+  const [digits, exponent = "0"] = String(n).split("e");
+  return Number(`${digits}e${Number(exponent) + places}`);
+}
+
+function atDecimals(round: (n: number) => number, n: number, decimals: number): number {
+  if (!Number.isFinite(n)) return n;
+  const places = Math.trunc(decimals);
+  const [digits, exponent = "0"] = String(n).split("e");
+  const printed = (digits.split(".")[1]?.length ?? 0) - Number(exponent);
+  // Shifting can lose the last digit of a long number, and overflow for a large one.
+  if (printed <= places) return n;
+  return movePoint(round(movePoint(n, places)), -places);
+}
+
+// roundTo/ceilTo/floorTo/truncTo round the number as it is printed, so a number
+// that already has that many decimals doesn't change: ceilTo(1.1, 2) is 1.1.
 export function roundTo(n: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.round(n * factor) / factor;
+  return atDecimals(Math.round, n, decimals);
 }
 
 export function ceilTo(n: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.ceil(n * factor) / factor;
+  return atDecimals(Math.ceil, n, decimals);
 }
 
 export function floorTo(n: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.floor(n * factor) / factor;
+  return atDecimals(Math.floor, n, decimals);
 }
 
 export function truncTo(n: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.trunc(n * factor) / factor;
+  return atDecimals(Math.trunc, n, decimals);
 }
 
 export function snap(n: number, step: number): number {
@@ -183,7 +197,7 @@ export function isEven(n: number): boolean {
 }
 
 export function isOdd(n: number): boolean {
-  return n % 2 !== 0;
+  return Math.abs(n % 2) === 1;
 }
 
 export function isPositive(n: number): boolean {
@@ -229,9 +243,7 @@ export function isPrime(n: number): boolean {
 }
 
 export function isPerfectSquare(n: number): boolean {
-  if (n < 0) return false;
-  const s = Math.sqrt(n);
-  return s === Math.floor(s);
+  return Number.isInteger(n) && n >= 0 && isqrt(n) ** 2 === n;
 }
 
 /** True for 1, 2, 4, 8, ... (any integer power of two, not limited to 32 bits). */
@@ -255,19 +267,24 @@ export function gcd(a: number, b: number): number {
 }
 
 export function lcm(a: number, b: number): number {
-  return a === 0 || b === 0 ? 0 : Math.abs(a * b) / gcd(a, b);
+  return a === 0 || b === 0 ? 0 : Math.abs((a / gcd(a, b)) * b);
 }
 
+/** Infinity from 171 up, where the result is too large for a number. */
 export function factorial(n: number): number {
   if (n < 0) throw new RangeError("factorial of negative number");
-  if (n <= 1) return 1;
+  if (!Number.isInteger(n)) throw new RangeError("factorial requires an integer");
+  if (n > 170) return Infinity;
   let result = 1;
   for (let i = 2; i <= n; i++) result *= i;
   return result;
 }
 
+/** Infinity from 1477 up, where the result is too large for a number. */
 export function fibonacci(n: number): number {
   if (n < 0) throw new RangeError("fibonacci of negative number");
+  if (!Number.isInteger(n)) throw new RangeError("fibonacci requires an integer");
+  if (n > 1476) return Infinity;
   let [a, b] = [0, 1];
   for (let i = 0; i < n; i++) [a, b] = [b, a + b];
   return a;
@@ -293,7 +310,9 @@ export function nPr(n: number, r: number): number {
 
 export function isqrt(n: number): number {
   if (n < 0) throw new RangeError("isqrt of negative number");
-  return Math.floor(Math.sqrt(n));
+  const s = Math.floor(Math.sqrt(n));
+  // Math.sqrt rounds, which can carry it up to the next integer.
+  return s * s > n ? s - 1 : s;
 }
 
 export function digits(n: number, base: number = 10): number[] {
@@ -315,6 +334,7 @@ export function digitSum(n: number): number {
 }
 
 export function divisors(n: number): number[] {
+  if (!Number.isInteger(n)) throw new RangeError("divisors requires an integer");
   n = Math.abs(n);
   if (n === 0) return [];
   const result: number[] = [];
@@ -356,6 +376,7 @@ export function toOrdinal(n: number): string {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
+/** The integer part of `n` in English. Throws beyond `Number.MAX_SAFE_INTEGER`, where the digits aren't exact. */
 export function toWords(n: number): string {
   if (n === 0) return "zero";
   if (!Number.isFinite(n)) return String(n);
@@ -399,6 +420,7 @@ export function toWords(n: number): string {
   // toWords(-0.5) is "zero".
   n = Math.trunc(n);
   if (n === 0) return "zero";
+  if (!Number.isSafeInteger(n)) throw new RangeError("toWords requires a safe integer");
   const negative = n < 0;
   n = Math.abs(n);
 
@@ -415,7 +437,7 @@ export function toWords(n: number): string {
       (n % 100 ? " and " + toWords(n % 100) : "")
     );
 
-  const scales = ["", "thousand", "million", "billion", "trillion"];
+  const scales = ["", "thousand", "million", "billion", "trillion", "quadrillion"];
   const parts: string[] = [];
   let scaleIdx = 0;
   while (n > 0) {
@@ -460,27 +482,31 @@ export function toFileSize(bytes: number, decimals: number = 2): string {
   const sizes = ["B", "KB", "MB", "GB", "TB", "PB"];
   const abs = Math.abs(bytes);
   // Values below 1 B stay in bytes; beyond PB stay in PB.
-  const i = abs < 1 ? 0 : Math.min(sizes.length - 1, Math.floor(Math.log(abs) / Math.log(k)));
-  return parseFloat((bytes / k ** i).toFixed(decimals)) + " " + sizes[i];
+  let i = abs < 1 ? 0 : Math.min(sizes.length - 1, Math.floor(Math.log(abs) / Math.log(k)));
+  const inUnit = (): number => parseFloat((bytes / k ** i).toFixed(decimals));
+  // Rounding can reach the next unit: 1024 KB is 1 MB.
+  if (Math.abs(inUnit()) >= k && i < sizes.length - 1) i++;
+  return inUnit() + " " + sizes[i];
 }
 
 export function toDuration(ms: number): string {
-  const abs = Math.abs(ms);
-  if (abs < 1000) return `${ms}ms`;
-  if (abs < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (abs < 3_600_000) return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.floor((ms % 3_600_000) / 60_000);
-  return `${h}h ${m}m`;
+  if (ms < 0) return `-${toDuration(-ms)}`;
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = (ms / 1000).toFixed(1);
+  if (seconds !== "60.0" && ms < 60_000) return `${seconds}s`;
+  const total = Math.max(60, Math.floor(ms / 1000));
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
 }
 
 export function toCompact(n: number): string {
   const abs = Math.abs(n);
-  if (abs >= 1e12) return (n / 1e12).toFixed(1) + "T";
-  if (abs >= 1e9) return (n / 1e9).toFixed(1) + "B";
-  if (abs >= 1e6) return (n / 1e6).toFixed(1) + "M";
-  if (abs >= 1e3) return (n / 1e3).toFixed(1) + "K";
-  return String(n);
+  if (abs < 1e3 || !Number.isFinite(n)) return String(n);
+  const units = ["K", "M", "B", "T"];
+  // Take the next unit when rounding reaches it: 999,999 is 1.0M, not 1000.0K.
+  const i = units.findIndex((_, u) => Number((abs / 1000 ** (u + 1)).toFixed(1)) < 1000);
+  const unit = i === -1 ? units.length - 1 : i;
+  return (n / 1000 ** (unit + 1)).toFixed(1) + units[unit];
 }
 
 // ============================================================================
@@ -561,14 +587,14 @@ export function rangeUntil(start: number, end: number, step?: number): number[] 
 // Saturating & Wrapping Arithmetic (Rust)
 // ============================================================================
 
+/** `a + b`, held at `max` and at `Number.MIN_SAFE_INTEGER`. */
 export function saturatingAdd(a: number, b: number, max: number = Number.MAX_SAFE_INTEGER): number {
-  const result = a + b;
-  return result > max ? max : result;
+  return clamp(a + b, Number.MIN_SAFE_INTEGER, max);
 }
 
+/** `a - b`, held at `min` and at `Number.MAX_SAFE_INTEGER`. */
 export function saturatingSub(a: number, b: number, min: number = Number.MIN_SAFE_INTEGER): number {
-  const result = a - b;
-  return result < min ? min : result;
+  return clamp(a - b, min, Number.MAX_SAFE_INTEGER);
 }
 
 export function wrappingAdd(a: number, b: number, bits: number = 32): number {

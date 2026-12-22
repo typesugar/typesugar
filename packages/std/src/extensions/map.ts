@@ -14,6 +14,8 @@
  * - Most-requested JS/TS: getOrDefault, groupBy, invert, merge, toObject
  */
 
+import { setOwn } from "./own-property";
+
 // ============================================================================
 // Map Extensions
 // ============================================================================
@@ -114,7 +116,7 @@ export function groupMapBy<K, V, G>(
 
 export function mapToObject<V>(map: Map<string, V>): Record<string, V> {
   const result: Record<string, V> = {};
-  for (const [k, v] of map) result[k] = v;
+  for (const [k, v] of map) setOwn(result, k, v);
   return result;
 }
 
@@ -200,8 +202,10 @@ export function setToArray<A>(set: Set<A>): A[] {
   return [...set];
 }
 
+/** Every subset: 2 ** size of them. Throws above 24 elements, the most a Set can hold. */
 export function powerSet<A>(set: Set<A>): Set<Set<A>> {
   const arr = [...set];
+  if (arr.length > 24) throw new RangeError("powerSet of more than 24 elements");
   const result = new Set<Set<A>>();
   const total = 1 << arr.length;
   for (let mask = 0; mask < total; mask++) {
