@@ -238,7 +238,7 @@ In a `const` or `export default`, the output is the chain itself (`const r = p.t
 - After `?` or `:` of a conditional, `let: {` is ordinary JavaScript, so add parentheses: `ok ? (let: { … } yield: …) : none`.
 - `yield: <expr>` takes everything up to the next comma or closing bracket. To use the result as an operand, write the braces or add parentheses: `(let: { … } yield: x).length`.
 
-All positions except a `const` or a statement on its own are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => let: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead.
+All positions except a `const` or a statement on its own are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => let: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead. The in-browser `@typesugar/playground` package can't either.
 
 ### Type Checking
 

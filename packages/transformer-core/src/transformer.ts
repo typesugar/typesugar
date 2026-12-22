@@ -1111,7 +1111,7 @@ class MacroTransformer {
                 .withArgs({ label: labelName })
                 .help(
                   `Assign it (const result = ${form}), ` +
-                    `or return it from an arrow function (\`=>\` then ${labelName}: on the next line).`
+                    `return it, or use it where the value is needed (f(${form})).`
                 )
                 .emit();
             }

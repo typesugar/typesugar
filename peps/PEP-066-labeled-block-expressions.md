@@ -1,6 +1,6 @@
 # PEP-066: Labeled-Block Macros in Expression Position
 
-**Status:** Accepted (D1–D4 decided); Waves 0–2 implemented
+**Status:** Accepted (D1–D4 decided); Waves 0–3 implemented
 **Date:** 2026-11-15
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-052](PEP-052-import-scoped-macro-activation.md) (`@syntax-labels` activation),
