@@ -358,7 +358,7 @@ Some values pass because TypeScript's types allow them:
 ## Current Limitations
 
 - **Object types need an object**: TypeScript lets `"abc"` be a `{ length: number }` and `5` be a `{}`; the check rejects both.
-- **Index patterns** can have one `string` or `number` placeholder. Keys matching any other pattern are not checked, and the macro reports a warning.
+- **Index patterns** can have one `string` or `number` placeholder. Keys matching any other pattern are not checked, and the macro reports a warning. It does the same for a pattern signature whose value type it can't check.
 - **Properties of a function type** (`{ (): void; tag: string }`) are not checked.
 - **Cyclic values** of a recursive type overflow the stack. `JSON.parse` never produces one.
 - **Symbol-keyed and `#private` members are skipped**: they cannot be read off

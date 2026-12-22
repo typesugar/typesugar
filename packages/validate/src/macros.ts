@@ -388,7 +388,11 @@ interface IndexCheck {
 function indexChecks(g: Gen, type: ts.Type): IndexCheck[] {
   const f = g.ctx.factory;
   const out: IndexCheck[] = [];
-  for (const info of g.ctx.typeChecker.getIndexInfosOfType(type)) {
+  const infos = g.ctx.typeChecker.getIndexInfosOfType(type);
+  const main =
+    infos.find((i) => i.keyType.flags & ts.TypeFlags.String) ??
+    infos.find((i) => i.keyType.flags & ts.TypeFlags.Number);
+  for (const info of infos) {
     // `Record<UserId, V>` with `UserId = string & Brand`: the brand has no
     // runtime value, so the primitive parts decide.
     const keys = info.keyType.isIntersection()
@@ -398,7 +402,15 @@ function indexChecks(g: Gen, type: ts.Type): IndexCheck[] {
     const narrowing = keys.filter((t) => !(t.flags & ts.TypeFlags.String));
     const tests = narrowing.map((t) => keyTest(g, t)).filter((t) => t !== undefined);
     if (tests.length < narrowing.length) {
-      uncheckedPattern(g, type, info.keyType);
+      uncheckedKeys(
+        g,
+        type,
+        info.keyType,
+        "only patterns with one `string` or `number` placeholder are supported"
+      );
+    } else if (info !== main && !canCheck(g, info.type)) {
+      const why = `the macro cannot check a value of type '${typeStr(g, info.type)}'`;
+      uncheckedKeys(g, type, info.keyType, why);
     } else if (tests.length === 0) {
       out.push({ type: info.type });
     } else {
@@ -442,10 +454,40 @@ function keyTest(g: Gen, key: ts.Type): KeyTest | undefined {
     );
 }
 
-function uncheckedPattern(g: Gen, type: ts.Type, key: ts.Type): void {
+/** Whether a check can be generated for `type` and everything in it. */
+function canCheck(g: Gen, type: ts.Type, depth = 0, seen = new Set<ts.Type>()): boolean {
+  if (seen.has(type)) return true;
+  if (depth > MAX_DEPTH) return false;
+  seen.add(type);
+  const all = (types: readonly ts.Type[]) => types.every((t) => canCheck(g, t, depth + 1, seen));
+  const checker = g.ctx.typeChecker;
+  const kind = classify(g, type);
+  switch (kind.k) {
+    case "unsupported":
+      return false;
+    case "union":
+    case "intersection-prim":
+      return all(kind.members);
+    case "array":
+      return all([kind.elem]);
+    case "tuple":
+      return !("why" in tupleInfo(g, kind.ref)) && all(checker.getTypeArguments(kind.ref));
+    case "object":
+      return all([
+        ...checkableProperties(g, type).map((p) =>
+          checker.getTypeOfSymbolAtLocation(p, g.callExpr)
+        ),
+        ...checker.getIndexInfosOfType(type).map((i) => i.type),
+      ]);
+    default:
+      return true;
+  }
+}
+
+function uncheckedKeys(g: Gen, type: ts.Type, key: ts.Type, why: string): void {
   const message =
     `${g.macroName}<...>(): keys matching ${typeStr(g, key)} in '${typeStr(g, type)}' are not ` +
-    `checked. Only patterns with one \`string\` or \`number\` placeholder are supported.`;
+    `checked: ${why}.`;
   if (g.warned.has(message)) return;
   g.warned.add(message);
   g.ctx.reportWarning(g.callExpr, message);

@@ -214,6 +214,10 @@ const cases = {
   uncheckedPattern: `
     export const twoPlaceholders = is<{ [k: \`\${string}-\${string}\`]: number }>();
     export const mapped = is<Record<Uppercase<string>, number>>();
+    export const value = is<{ [k: \`data-\${string}\`]: { v: \`v\${string}\` } }>();
+    export const besideString = is<{ [k: string]: string; [k: number]: \`x\${string}\` }>();
+    interface Nested { [k: \`n\${string}\`]: Nested | \`x\${string}\` }
+    export const recursive = is<Nested>();
   `,
   validated: `
     interface U { name: string; age: number }
@@ -348,10 +352,16 @@ describe("compile-time diagnostics", () => {
     );
   });
 
-  it("an index pattern that can't be checked is reported once", () => {
-    expect(expand("uncheckedPattern").warnings).toEqual([
+  it("an index signature that can't be checked is reported once, as a warning", () => {
+    const e = expand("uncheckedPattern");
+    expect(e.errors).toEqual([]);
+    expect(run(e.code).besideString({ a: 1 })).toBe(false);
+    expect(e.warnings).toEqual([
       expect.stringContaining("keys matching `${string}-${string}`"),
       expect.stringContaining("keys matching Uppercase<string>"),
+      expect.stringContaining("keys matching `data-${string}`"),
+      expect.stringContaining("keys matching number"),
+      expect.stringContaining("keys matching `n${string}`"),
     ]);
   });
 });
