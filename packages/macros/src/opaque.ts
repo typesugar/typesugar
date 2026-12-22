@@ -34,8 +34,10 @@ import {
   hasTypeRewriteProviders,
   isJSDocTagAtLineStart,
   isSyntheticNode,
-  readsRepresentation,
-  signatureProvesIdentity,
+  OPAQUE_IDENTITY_TAG,
+  returnsItsParameter,
+  valueAccessorOf,
+  withoutCasts,
 } from "@typesugar/core";
 import {
   type TypeRewriteEntry,
@@ -201,9 +203,7 @@ function findFunctionConstructors(
   exported: readonly ExportedValue[],
   checker: ts.TypeChecker,
   typeSymbol: ts.Symbol,
-  methodNames: Set<string>,
-  opaque: ts.InterfaceDeclaration,
-  underlyingTypeText: string
+  methodNames: Set<string>
 ): Map<string, ConstructorRewrite> {
   const constructors = new Map<string, ConstructorRewrite>();
 
@@ -217,7 +217,7 @@ function findFunctionConstructors(
 
     if (
       typeIsOpaqueType(checker.getReturnTypeOfSignature(sig), typeSymbol) &&
-      returnsItsParameter(declaration, checker, opaque, underlyingTypeText)
+      isIdentityConstructor(declaration, checker)
     ) {
       constructors.set(name, { kind: "identity" });
     }
@@ -227,78 +227,48 @@ function findFunctionConstructors(
 }
 
 /**
- * Does the function do nothing but return its parameter, casts aside? A call
- * can be replaced by its argument only then: one that validates (`if (n < 0)
- * throw …`), converts (`parseFloat(s) as unknown as Meters`) or has a default
- * has work to do. With no body to read, its signature has to prove it.
+ * Does a call of the function give its argument as it is? Read from its body.
+ * With none to read (`declare function`), its author has to say so, on every
+ * declaration of it.
  */
-function returnsItsParameter(
-  fn: ts.FunctionDeclaration,
-  checker: ts.TypeChecker,
-  opaque: ts.InterfaceDeclaration,
-  underlyingTypeText: string
-): boolean {
-  const symbol = fn.name && checker.getSymbolAtLocation(fn.name);
-  const declarations = (symbol?.declarations ?? [fn]).filter(ts.isFunctionDeclaration);
+function isIdentityConstructor(fn: ts.FunctionDeclaration, checker: ts.TypeChecker): boolean {
+  const declarations = functionDeclarationsOf(fn, checker);
   // Of overloads, the one with the body.
   const implementation = declarations.find((d) => d.body);
-  if (!implementation?.body) {
-    return signatureProvesIdentity(declarations, opaque, underlyingTypeText, checker);
-  }
-  const [parameter, ...others] = implementation.parameters;
-  const [statement, ...more] = implementation.body.statements;
-  if (!parameter || others.length > 0 || !statement || more.length > 0) return false;
-  if (!ts.isIdentifier(parameter.name) || parameter.dotDotDotToken || parameter.initializer) {
-    return false;
-  }
-  if (implementation.asteriskToken || !ts.isReturnStatement(statement) || !statement.expression) {
-    return false;
-  }
-  const value = withoutCasts(statement.expression);
-  return (
-    ts.isIdentifier(value) &&
-    checker.getSymbolAtLocation(value) === checker.getSymbolAtLocation(parameter.name)
-  );
+  return implementation
+    ? returnsItsParameter(implementation, checker)
+    : declarations.every(hasIdentityMark);
 }
 
-/** `e` without the parentheses and type assertions around it. */
-function withoutCasts(e: ts.Expression): ts.Expression {
-  while (
-    ts.isParenthesizedExpression(e) ||
-    ts.isAssertionExpression(e) ||
-    ts.isSatisfiesExpression(e) ||
-    ts.isNonNullExpression(e)
-  ) {
-    e = e.expression;
-  }
-  return e;
+function functionDeclarationsOf(
+  fn: ts.FunctionDeclaration,
+  checker: ts.TypeChecker
+): ts.FunctionDeclaration[] {
+  const symbol = fn.name && checker.getSymbolAtLocation(fn.name);
+  return (symbol?.declarations ?? [fn]).filter(ts.isFunctionDeclaration);
+}
+
+function hasIdentityMark(fn: ts.FunctionDeclaration): boolean {
+  return ts
+    .getJSDocTags(fn)
+    .some((tag) => tag.tagName.text === OPAQUE_IDENTITY_TAG && isJSDocTagAtLineStart(tag));
 }
 
 /**
- * The accessors an `@opaque` interface declares: a property named `value`,
- * declared with the type of the representation, is the identity accessor
- * (`m.value` erases to `m`). One of another type (`value: number` on `{ value:
- * number; unit: string }`) is a member of the representation, or an error.
- * Other properties get no rewrite. Shared by the source provider and the
- * published-`.d.ts` provider, which reads the same interface.
+ * The accessors an `@opaque` interface has: a property named `value` that
+ * reads the representation, its own or inherited (`m.value` erases to `m`).
+ * See core's `valueAccessorOf`. Other properties get no rewrite. Shared by the
+ * source provider and the published-`.d.ts` provider, which reads the same
+ * interface.
  */
 export function collectInterfaceAccessors(
   iface: ts.InterfaceDeclaration,
   underlyingTypeText: string,
   checker: ts.TypeChecker
 ): Map<string, AccessorRewrite> {
-  const accessors = new Map<string, AccessorRewrite>();
-  for (const member of iface.members) {
-    if (
-      ts.isPropertySignature(member) &&
-      ts.isIdentifier(member.name) &&
-      member.name.text === "value" &&
-      readsRepresentation(member, iface, underlyingTypeText, checker)
-    ) {
-      accessors.set("value", { kind: "identity" });
-    }
-  }
-  return accessors;
+  return valueAccessorOf(iface, underlyingTypeText, checker) === "identity"
+    ? new Map([["value", { kind: "identity" }]])
+    : new Map();
 }
 
 // ============================================================================
@@ -336,7 +306,9 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
       ctx.reportError(target, "@opaque can only be applied to interface declarations");
       return target;
     }
-    if (!extractOpaqueTag(target)) {
+    const underlying = extractOpaqueTag(target);
+    if (underlying && !isSyntheticNode(target)) reportUnreadableValue(ctx, target, underlying);
+    if (!underlying) {
       ctx.reportError(target, missingUnderlyingMessage(target.name.text));
     } else if (
       hasTypeRewriteProviders() &&
@@ -358,6 +330,28 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
     return target;
   },
 });
+
+/**
+ * A `value` that isn't erased and may not be there: reads of it give
+ * `undefined`. Reported where it is declared, in every host.
+ */
+function reportUnreadableValue(
+  ctx: MacroContext,
+  target: ts.InterfaceDeclaration,
+  underlying: string
+): void {
+  const value = valueAccessorOf(target, underlying, ctx.typeChecker);
+  if (value !== "mismatch" && value !== "unknown") return;
+  const name = target.name.text;
+  const at = target.members.find((m) => m.name && m.name.getText() === "value") ?? target.name;
+  const [type] = underlying.split("\n");
+  ctx.reportError(
+    at,
+    value === "mismatch"
+      ? `'value' of @opaque type '${name}' can't be its representation, '${type}': the types have no value in common. Reads of it are left as written and give undefined. Declare 'value' with the type in the @opaque tag.`
+      : `Can't tell whether 'value' of @opaque type '${name}' reads the representation, '${type}', or a member of it, so reads of it are left as written. Declare 'value' with the type written as in the @opaque tag.`
+  );
+}
 
 function missingUnderlyingMessage(typeName: string): string {
   return (
@@ -408,14 +402,7 @@ export function deriveOpaqueInterfaceRewrite(
   }
 
   // 5. Find constructors (PascalCase functions/constants that return the type)
-  const fnConstructors = findFunctionConstructors(
-    exported,
-    checker,
-    typeSymbol,
-    methodNameSet,
-    target,
-    underlyingTypeText
-  );
+  const fnConstructors = findFunctionConstructors(exported, checker, typeSymbol, methodNameSet);
   const constConstructors = findConstantConstructors(exported, checker, typeSymbol, methodNameSet);
   const constructors = new Map<string, ConstructorRewrite>([
     ...fnConstructors,
@@ -440,7 +427,90 @@ export function deriveOpaqueInterfaceRewrite(
 }
 
 // ============================================================================
+// @opaque-identity — attribute macro
+// ============================================================================
+
+/**
+ * `@opaque-identity` on a constructor of an `@opaque` type: a call gives the
+ * argument as it is, so a consumer of the published `.d.ts`, which has no body
+ * to read, may erase it.
+ *
+ * ```typescript
+ * /** @opaque-identity *\/
+ * export function Some<A>(a: A): Option<A> { return a as unknown as Option<A>; }
+ * ```
+ *
+ * It changes nothing here: in source the body decides. The macro checks the
+ * mark against that body, in every host. A library that is built without
+ * typesugar isn't checked: there the mark is its author's promise, as the
+ * `@opaque` tag itself is.
+ */
+export const opaqueIdentityAttribute: AttributeMacro = defineAttributeMacro({
+  name: OPAQUE_IDENTITY_TAG,
+  module: "typesugar",
+  cacheable: false,
+  description: "Say that a constructor of an @opaque type returns its argument as it is",
+  validTargets: ["function"],
+
+  expand(
+    ctx: MacroContext,
+    _decorator: ts.Decorator,
+    target: ts.Declaration,
+    _args: readonly ts.Expression[]
+  ): ts.Node | ts.Node[] {
+    const problem = isSyntheticNode(target) ? undefined : identityMarkProblem(ctx, target);
+    if (problem) ctx.reportError(target, `@${OPAQUE_IDENTITY_TAG} ${problem}`);
+    return target;
+  },
+});
+
+/** Why the mark on `target` isn't true, or has no effect. */
+function identityMarkProblem(ctx: MacroContext, target: ts.Declaration): string | undefined {
+  if (!ts.isFunctionDeclaration(target)) {
+    return "only applies to a function declaration: a call of anything else (an arrow function in a const, a let) is never erased.";
+  }
+  const checker = ctx.typeChecker;
+  const declarations = functionDeclarationsOf(target, checker);
+  const implementation = declarations.find((d) => d.body);
+  if (implementation && !returnsItsParameter(implementation, checker)) {
+    return "isn't true of this function: its body has to be one return of its only parameter, with no default. Consumers would skip what it does.";
+  }
+  // The implementation of an overloaded function isn't in the .d.ts.
+  const published =
+    declarations.length > 1 ? declarations.filter((d) => d !== implementation) : declarations;
+  if (!published.every(hasIdentityMark)) {
+    return "has to be on every overload: without it on one, consumers call the function.";
+  }
+  const signature = checker.getSignatureFromDeclaration(published[0]!);
+  if (!signature || !isOpaqueInstance(checker.getReturnTypeOfSignature(signature))) {
+    return "has no effect here: the function doesn't return an @opaque type.";
+  }
+  const isExported = exportedValues(target.getSourceFile(), checker).some(
+    ({ name, declaration }) =>
+      ts.isFunctionDeclaration(declaration) &&
+      declarations.includes(declaration) &&
+      isConstructorLike(name)
+  );
+  return isExported
+    ? undefined
+    : "has no effect here: a constructor is exported, under a PascalCase name.";
+}
+
+/** Is `type` an `@opaque` type, or a union with one? By its declaration's tag. */
+function isOpaqueInstance(type: ts.Type): boolean {
+  if (type.isUnion() && type.types.some(isOpaqueInstance)) return true;
+  return [type.aliasSymbol, type.getSymbol()].some((symbol) =>
+    symbol?.declarations?.some(
+      (d) =>
+        (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d)) &&
+        ts.getJSDocTags(d).some((tag) => tag.tagName.text === "opaque")
+    )
+  );
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
 globalRegistry.register(opaqueAttribute);
+globalRegistry.register(opaqueIdentityAttribute);

@@ -28,20 +28,28 @@ export function underlyingTypeOf(entry: TypeRewriteEntry): ts.TypeNode | undefin
   return node ?? undefined;
 }
 
-/** `text` as one type node with no positions; undefined when it isn't a single type. */
+/**
+ * `text` as one type node with no positions; undefined when it doesn't start
+ * with a type. A description may follow, as in any JSDoc tag: on another line,
+ * or after a dash or an opening parenthesis (`@opaque number - in metres`).
+ */
 export function parseTypeText(text: string): ts.TypeNode | undefined {
+  const before = "type __U = ";
   const source = ts.createSourceFile(
     "underlying.ts",
-    `type __U = ${text};`,
+    `${before}${text};`,
     ts.ScriptTarget.Latest,
     false,
     ts.ScriptKind.TS
   );
-  const diagnostics = (source as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics;
-  if (diagnostics && diagnostics.length > 0) return undefined;
   const [statement] = source.statements;
-  if (source.statements.length !== 1 || !statement || !ts.isTypeAliasDeclaration(statement)) {
-    return undefined;
-  }
-  return statement.type;
+  if (!statement || !ts.isTypeAliasDeclaration(statement)) return undefined;
+  const { end } = statement.type;
+  const { parseDiagnostics } = source as unknown as {
+    parseDiagnostics?: readonly { start?: number }[];
+  };
+  if (parseDiagnostics?.some((d) => (d.start ?? 0) < end)) return undefined;
+  const rest = source.text.slice(end);
+  const isWhole = source.statements.length === 1 && !parseDiagnostics?.length;
+  return isWhole || /^[ \t]*(\r?\n|[-\u2013\u2014(])/.test(rest) ? statement.type : undefined;
 }

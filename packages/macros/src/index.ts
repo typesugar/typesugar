@@ -410,6 +410,7 @@ export {
 // --- Opaque type macro (PEP-012) ---
 export {
   opaqueAttribute,
+  opaqueIdentityAttribute,
   deriveOpaqueInterfaceRewrite,
   collectInterfaceAccessors,
 } from "./opaque.js";

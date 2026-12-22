@@ -408,6 +408,79 @@ describe.skipIf(!hasBuild)("check corpus: the expanded-program check (--check=ex
     }, 180_000);
   });
 
+  // TypeScript's watch re-emits a file only when a declaration it uses changed.
+  it("watch emits the users of a constructor or a constant again when its body changes", async () => {
+    const types = (body: string, five: number) => `import "typesugar";
+/** @opaque number */
+export interface Num { readonly value: number }
+export function Num(n: number): Num { ${body} }
+export const Five = ${five} as unknown as Num;
+`;
+    const erased = "return n as unknown as Num;";
+    const d = makeProject({
+      "src/types.ts": types(erased, 5),
+      "src/barrel.ts": `export * from "./types.js";\n`,
+      "src/use.ts": `import { Num, Five } from "./barrel.js";\nexport const r = [Num(500).value, Five.value];\n`,
+    });
+    const child = spawn(process.execPath, [cliPath, "watch"], { cwd: d, stdio: "pipe" });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    const emits = async (values: string) => {
+      const file = path.join(d, "out", "use.js");
+      for (let i = 0; i < 300; i++) {
+        if (fs.existsSync(file) && fs.readFileSync(file, "utf-8").includes(values)) return;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      const js = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "nothing";
+      throw new Error(`expected ${values} in:\n${js}\n${output}`);
+    };
+    const save = (text: string) => fs.writeFileSync(path.join(d, "src", "types.ts"), text);
+    try {
+      await emits("r = [500, 5]");
+      save(types(`if (n > 100) throw new RangeError(); ${erased}`, 5));
+      await emits("r = [Num(500), 5]");
+      save(types(erased, 6));
+      await emits("r = [500, 6]");
+    } finally {
+      child.kill();
+    }
+  }, 240_000);
+
+  it("reports the methods of a library's type that no import specifier reaches", () => {
+    const d = makeProject(
+      {
+        "src/main.ts": `import "typesugar";
+import { Num } from "deep";
+export const total = (a: Num, b: Num) => a.plus(b).value;
+export const four = Num(4).value;
+`,
+      },
+      {
+        deep: {
+          "package.json": JSON.stringify({
+            name: "deep",
+            type: "module",
+            exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+          }),
+          "index.d.ts": `export { Num } from "./num.js";\n`,
+          "index.js": `export { Num } from "./num.js";\n`,
+          "num.d.ts": `/** @opaque number */
+export interface Num { readonly value: number; plus(o: Num): Num }
+/** @opaque-identity */
+export declare function Num(n: number): Num;
+export declare function plus(a: Num, b: Num): Num;
+`,
+          "num.js": `export const Num = (n) => n, plus = (a, b) => a + b;\n`,
+        },
+      }
+    );
+    const r = cli(d, "build", "--check=expanded");
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS9228@3:44"]);
+    // Its `value` needs no import, so it is erased all the same.
+    expect(cli(d, "expand", "src/main.ts").output).toContain("four = Num(4);");
+  }, 180_000);
+
   it("build --check=expanded reports what check --check=expanded reports", () => {
     const build = cli(dir, "build", "--check=expanded");
     const key = (d: SetsDiagnostic) => `${d.file}:TS${d.code}@${d.line}:${d.column}`;
@@ -634,6 +707,7 @@ require("@typesugar/macros").registerResultAlgebra({
           "package.json": JSON.stringify({ name: "maybe", type: "module", types: "index.d.ts" }),
           "index.d.ts": `/** @opaque A | undefined */
 export interface Maybe<A> { readonly value: A | undefined }
+/** @opaque-identity */
 export declare function Some<A>(a: A): Maybe<A>;
 export declare const None: Maybe<never>;
 `,

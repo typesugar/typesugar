@@ -133,4 +133,13 @@ holder.b = holder.b;
 export { q, never };`)
     ).toEqual(["4:5 prefer-const", "7:12 no-self-assign"]);
   });
+
+  it("tells variables of one name apart", () => {
+    expect(
+      lintErased(`export function a() { let q = Box(1); return q.value; }
+export function b() { let q = Box(1); q.value = 5; return q.value; }
+export function c() { let same = 3; return same; }
+export function d() { let same = Box(2); same.value += 1; return same.value; }`)
+    ).toEqual(["3:27 prefer-const", "5:27 prefer-const"]);
+  });
 });

@@ -387,6 +387,8 @@ function transformTailRecursion(
         continue;
       }
       const temp = factory.createIdentifier(slot.next.text);
+      const carriedType = (): ts.TypeNode =>
+        factory.createTypeQueryNode(factory.createIdentifier(slot.carried.text));
       stmts.push(
         factory.createVariableStatement(
           undefined,
@@ -395,8 +397,14 @@ function transformTailRecursion(
               factory.createVariableDeclaration(
                 temp,
                 undefined,
-                // `typeof _a` keeps contextual typing for lambdas/literals.
-                factory.createTypeQueryNode(factory.createIdentifier(slot.carried.text)),
+                // `typeof _a` keeps contextual typing for lambdas/literals. It is
+                // `_a` as narrowed here, without the `undefined` it may be given.
+                slot.mayBeUndefined
+                  ? factory.createUnionTypeNode([
+                      carriedType(),
+                      factory.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
+                    ])
+                  : carriedType(),
                 arg
               ),
             ],

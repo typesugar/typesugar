@@ -48,6 +48,7 @@ import {
 import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
 import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
 import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
+import { collectModuleSpecifiers } from "./module-graph.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
@@ -2532,51 +2533,6 @@ export class TransformationPipeline {
       ],
     };
   }
-}
-
-/**
- * Every module specifier a file depends on: import/export-from declarations,
- * `import x = require("...")`, and `import("...")`/`require("...")` calls
- * anywhere in the file.
- */
-function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
-  const specs: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      specs.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isImportEqualsDeclaration(node) &&
-      ts.isExternalModuleReference(node.moduleReference) &&
-      ts.isStringLiteral(node.moduleReference.expression)
-    ) {
-      specs.push(node.moduleReference.expression.text);
-    } else if (
-      ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === "require")) &&
-      node.arguments.length > 0 &&
-      ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      specs.push(node.arguments[0].text);
-    }
-  };
-  // Explicit stack, not recursion: a deeply nested expression (e.g. a
-  // 10k-term `1 + 1 + ...` chain) would overflow the call stack.
-  const stack: ts.Node[] = [sf];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    visit(node);
-    const children: ts.Node[] = [];
-    ts.forEachChild(node, (child) => {
-      children.push(child);
-    });
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
-  }
-  return specs;
 }
 
 /**

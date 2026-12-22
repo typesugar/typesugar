@@ -31,6 +31,7 @@ import {
 import { VirtualCompilerHost } from "./virtual-host.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
+import { filesToEmitAgain } from "./module-graph.js";
 import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
@@ -1237,8 +1238,11 @@ function watch(options: CliOptions): void {
   const expandedMode = options.check === "expanded";
   // The macro transformer of the current program (the expanded check runs it).
   let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
+  // Files whose JavaScript a change made out of date, until they are emitted.
+  const toEmitAgain = new Set<string>();
   /** A `before` transformer, ahead of the macros: a re-emitted file's last expansion is gone. */
   const forgetExpansion: ts.TransformerFactory<ts.SourceFile> = () => (sourceFile) => {
+    toEmitAgain.delete(sourceFile.fileName);
     expandedSources.delete(path.resolve(sourceFile.fileName));
     return sourceFile;
   };
@@ -1427,6 +1431,7 @@ function watch(options: CliOptions): void {
   const origAfterProgramCreate = host.afterProgramCreate;
   host.afterProgramCreate = (builderProgram) => {
     const program = builderProgram.getProgram();
+    for (const { fileName } of filesToEmitAgain(currentProgram, program)) toEmitAgain.add(fileName);
     currentProgram = program;
     // Reuse transformer state across rebuilds for efficiency
     const transformerFactory = macroTransformerFactory(
@@ -1447,7 +1452,7 @@ function watch(options: CliOptions): void {
       emitOnlyDtsFiles,
       customTransformers
     ) => {
-      const result = origEmit(targetSourceFile, writeFile, cancellationToken, emitOnlyDtsFiles, {
+      const transformers: ts.CustomTransformers = {
         ...customTransformers,
         before: [
           forgetExpansion,
@@ -1458,7 +1463,24 @@ function watch(options: CliOptions): void {
           keepMacroReferencedImports(program),
           ...(customTransformers?.before ?? []),
         ],
-      });
+      };
+      const result = origEmit(
+        targetSourceFile,
+        writeFile,
+        cancellationToken,
+        emitOnlyDtsFiles,
+        transformers
+      );
+      // Those that TypeScript didn't pick (module-graph.ts).
+      if (!targetSourceFile && !emitOnlyDtsFiles && !result.emitSkipped) {
+        for (const fileName of [...toEmitAgain]) {
+          const sourceFile = program.getSourceFile(fileName);
+          if (sourceFile) {
+            program.emit(sourceFile, writeFile, cancellationToken, false, transformers);
+          }
+          toEmitAgain.delete(fileName);
+        }
+      }
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the

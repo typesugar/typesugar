@@ -268,9 +268,18 @@ export function transformCode(
       }
     }
 
+    // Unchanged code too: a member an erasure missed (TS9228) can be the only
+    // error in the file.
+    const checkOutput = (done: TransformCodeResult): TransformCodeResult => {
+      if (!options.strictOutput) return done;
+      const output = done.checked ?? { code: done.code };
+      const errors = typecheckOutputCode(output, fileName, compilerOptions, program);
+      return errors.length > 0 ? { ...done, diagnostics: [...done.diagnostics, ...errors] } : done;
+    };
+
     if (transformedSourceFile === sourceFile) {
       result.dispose();
-      return createUnchangedResult(code, fileName, diagnostics);
+      return checkOutput(createUnchangedResult(code, fileName, diagnostics));
     }
 
     // Print once, recording a source map from the printer itself, so the
@@ -330,21 +339,7 @@ export function transformCode(
       expansions,
     };
 
-    // Unchanged code too: a member an erasure missed (TS9228) can be the only
-    // one in the file.
-    if (options.strictOutput) {
-      const outputDiags = typecheckOutputCode(
-        coreResult.checked ?? { code: transformedCode },
-        fileName,
-        compilerOptions,
-        program
-      );
-      if (outputDiags.length > 0) {
-        coreResult.diagnostics = [...coreResult.diagnostics, ...outputDiags];
-      }
-    }
-
-    return coreResult;
+    return checkOutput(coreResult);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     globalExpansionTracker.clear();

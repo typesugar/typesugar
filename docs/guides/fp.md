@@ -36,11 +36,6 @@ const opt: Option<number> = fromNullable(nullable);
 const back: number | null = toNullable(opt);
 ```
 
-Known issue: because `Some(42)` compiles to `42` while `Option<…>` annotations stay in the
-output, expanded-output type checking (`strict: true`) reports errors such as `Type 'number' is
-not assignable to type 'Option<number>'` in code that uses Option. The emitted JavaScript is
-correct.
-
 ### Methods (Dot Syntax)
 
 ```typescript
@@ -203,7 +198,19 @@ export interface Option<A> {
 
 ### Publishing @opaque Types in Libraries
 
-When you publish a library that uses `@opaque` types, run `typesugar-dts-transform` on your `dist/` directory as a post-build step. This rewrites opaque interfaces in `.d.ts` files to type aliases:
+Publish the `.d.ts` files as TypeScript or typesugar writes them. A consumer's transformer reads the `@opaque` tag there and rewrites dot syntax to your companion functions:
+
+```typescript
+import { findUser } from "my-lib";
+const name: Option<string> = findUser("1").map((u) => u.name);
+// Compiled: const name = map(findUser("1"), (u) => u.name)
+```
+
+[Shipping runtime library code](./authoring-libraries.md#case-2--shipping-runtime-library-code) has the rules, and [what is erased](./authoring-libraries.md#what-is-erased) says when a constructor call goes too.
+
+#### For plain TypeScript consumers only
+
+If none of your consumers use typesugar, `typesugar-dts-transform` can show them the representation instead. Run on `dist/` after the build, it rewrites opaque interfaces in `.d.ts` files to type aliases:
 
 ```typescript
 // Before (tsc output):
@@ -217,9 +224,7 @@ export interface Option<A> {
 export type Option<A> = A | null;
 ```
 
-The `@opaque` JSDoc annotation is preserved. This enables two consumer experiences:
-
-**Plain TypeScript consumers** see `A | null` and use standard null checks:
+Consumers see `A | null` and use standard null checks:
 
 ```typescript
 import { findUser } from "my-lib";
@@ -227,13 +232,17 @@ const user = findUser("1"); // User | null
 if (user !== null) console.log(user.name);
 ```
 
-**TypeSugar consumers** get automatic discovery — the transformer reads the `@opaque` annotation from the imported `.d.ts`, registers the type rewrite, and enables dot syntax:
+Don't run it if any consumer uses typesugar: the alias has no methods, so `findUser("1").map(f)` is a type error there and throws at run time.
 
-```typescript
-import { findUser, map } from "my-lib";
-const name: Option<string> = findUser("1").map((u) => u.name);
-// Compiled: const name = map(findUser("1"), u => u.name)
+```json
+{
+  "scripts": {
+    "postbuild": "typesugar-dts-transform dist/"
+  }
+}
 ```
+
+#### How annotations are treated
 
 Type annotations are kept as written, in every position (variables, parameters, returns,
 properties, type arguments), for library and same-project opaque types alike. An opaque type is
@@ -247,16 +256,6 @@ Converting between an opaque type and its representation is explicit:
 `fromNullable(x)` and `toNullable(o)` for `Option`, or `x as unknown as Option<number>`.
 `const o: Option<number> = maybeNull` is an error under `--check=expanded`, the 1.0 default;
 today's default check still accepts it.
-
-Add to your library's `package.json`:
-
-```json
-{
-  "scripts": {
-    "postbuild": "typesugar-dts-transform dist/"
-  }
-}
-```
 
 ## Eq and Ord
 
