@@ -2271,9 +2271,17 @@ function enclosingEnsures(
       const block = n.parent;
       return ts.isBlock(block) && block.parent && ts.isFunctionLike(block.parent) ? n : undefined;
     }
-    if (ts.isFunctionLike(n) && !ts.isArrowFunction(n)) return undefined;
+    // A callback in the condition is passed on the way up; any other function
+    // has contract blocks of its own.
+    if (ts.isFunctionLike(n) && !isInlineFunction(n)) return undefined;
   }
   return undefined;
+}
+
+type InlineFunction = ts.ArrowFunction | ts.FunctionExpression;
+
+function isInlineFunction(node: ts.Node): node is InlineFunction {
+  return ts.isArrowFunction(node) || ts.isFunctionExpression(node);
 }
 
 /**
@@ -2289,6 +2297,47 @@ function ensuresArrow(statement: ts.Statement): ts.ArrowFunction | undefined {
   return ts.isExpressionStatement(stmt) && ts.isArrowFunction(stmt.expression)
     ? stmt.expression
     : undefined;
+}
+
+/**
+ * Does the type of `param`, in the condition of an `ensures:` block, come from
+ * the returned value once the macro has bound that? `arrow` is the block's
+ * {@link ensuresArrow}. It does for the arrow's own parameter, and for one of a
+ * callback given to a method of the value, or of something read from it:
+ * `result.every((r) => r > 0)`, `result.rows.every((row) => row.every((x) => x > 0))`.
+ */
+function isTypedByResult(
+  checker: ts.TypeChecker,
+  param: ts.ParameterDeclaration,
+  arrow: ts.ArrowFunction | undefined
+): boolean {
+  if (param.type) return false;
+  const fn = param.parent;
+  if (fn === arrow) return arrow.parameters.length === 1;
+  if (!isInlineFunction(fn)) return false;
+  const argument = enclosingLiteralArgument(fn);
+  const call = argument.parent;
+  if (!ts.isCallExpression(call) || !call.arguments.includes(argument)) return false;
+  let from: ts.Expression = call.expression;
+  if (!ts.isPropertyAccessExpression(from) && !ts.isElementAccessExpression(from)) return false;
+  while (
+    ts.isPropertyAccessExpression(from) ||
+    ts.isElementAccessExpression(from) ||
+    ts.isCallExpression(from) ||
+    ts.isNonNullExpression(from) ||
+    ts.isParenthesizedExpression(from)
+  ) {
+    from = from.expression;
+  }
+  if (!ts.isIdentifier(from)) return false;
+  // What the name is declared as, unless the macro's own `result` hides that.
+  const declaration = checker.getSymbolAtLocation(from)?.valueDeclaration;
+  let holder: ts.Node | undefined = declaration;
+  while (holder && ts.isBindingElement(holder)) holder = holder.parent.parent;
+  if (holder && ts.isParameter(holder) && isInlineFunction(holder.parent)) {
+    return isTypedByResult(checker, holder, arrow);
+  }
+  return !arrow && from.text === "result";
 }
 
 /** "Left side of comma operator is unused and has no side effects." */
@@ -2342,9 +2391,12 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
  *   the function, is a real error.
  * - TS2448 and TS2454 (used before its declaration, or before it is assigned)
  *   for the same `result`, where the body declares a variable of that name.
- * - TS7006 "Parameter implicitly has an 'any' type" for the arrow form's
- *   parameter written without a type (`ensures: (result) => { ... }`): the
- *   macro binds it to the return value.
+ * - TS7006 "Parameter implicitly has an 'any' type", and TS7031, the same for a
+ *   name taken out of one, for a parameter written without a type: that of the
+ *   arrow form (`ensures: (result) => { ... }`), which the macro binds to the
+ *   return value, and that of a callback the value's own methods are given
+ *   (`result.every((r) => r > 0)`), which has its type once `result` has one.
+ *   If it still has none then, the check of the expanded code says so.
  * - TS2695 "Left side of comma operator is unused" for a condition with a
  *   message (`requires: { (n > 0, "n must be positive"); }`), in any contract
  *   block: the macro turns it into a check and its error.
@@ -2355,9 +2407,9 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
 export function createContractBlockRule(): DiagnosticSuppressionRule {
   return {
     name: "ContractBlock",
-    errorCodes: [2304, 2448, 2454, 7006, TS_UNUSED_COMMA_LEFT],
+    errorCodes: [2304, 2448, 2454, 7006, 7031, TS_UNUSED_COMMA_LEFT],
 
-    shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
+    shouldSuppress(diagnostic, checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       if (!node || isSyntheticNode(node)) return false;
@@ -2374,22 +2426,12 @@ export function createContractBlockRule(): DiagnosticSuppressionRule {
       const ensures = enclosingEnsures(node, labels);
       if (!ensures) return false;
       const arrow = ensuresArrow(ensures.statement);
-      if (diagnostic.code === 7006) {
-        const param = node.parent;
-        if (
-          !arrow ||
-          arrow.parameters.length !== 1 ||
-          !ts.isParameter(param) ||
-          param !== arrow.parameters[0] ||
-          param.name !== node ||
-          param.type
-        ) {
-          return false;
-        }
-      } else if (arrow || node.text !== "result") {
-        return false;
+      if (diagnostic.code === 7006 || diagnostic.code === 7031) {
+        let holder: ts.Node = node.parent;
+        while (ts.isBindingElement(holder)) holder = holder.parent.parent;
+        return ts.isParameter(holder) && isTypedByResult(checker, holder, arrow);
       }
-      return true;
+      return !arrow && node.text === "result";
     },
   };
 }

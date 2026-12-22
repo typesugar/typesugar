@@ -907,7 +907,7 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
     const sf = program.getSourceFile(fileName)!;
     const diags = program
       .getSemanticDiagnostics(sf)
-      .filter((d) => [2304, 2448, 2454, 7006, 2695].includes(d.code));
+      .filter((d) => [2304, 2448, 2454, 7006, 7031, 2695].includes(d.code));
     return { program, sf, checker: program.getTypeChecker(), diags };
   }
 
@@ -957,6 +957,45 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
       { text: "missing", suppressed: false },
       { text: "result", suppressed: false },
     ]);
+  });
+
+  it("suppresses an untyped parameter that gets its type from the result, and no other", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `interface Row { readonly cells: number[]; readonly size: number }`,
+        `declare function call(f: unknown): boolean;`,
+        `declare const loose: any;`,
+        `export function f(): Row[] {`,
+        `  ensures: { result.every((own) => own.size > 0); }`,
+        `  ensures: { result.every((outer) => outer.cells.every((inner, at) => inner >= at)); }`,
+        `  ensures: { result.every(({ size }) => size > 0); }`,
+        `  ensures: { result[0]!.cells.slice(1).every(function (sliced) { return sliced > 0; }); }`,
+        `  ensures: (r) => { r.every((ofArrow) => ofArrow.size > 0); }`,
+        `  ensures: { call((passed) => passed); }`,
+        `  ensures: { loose.every((elsewhere) => elsewhere.cells.every((within) => within)); }`,
+        `  requires: { loose.every((required) => required); }`,
+        `  return loose.map((later) => later);`,
+        `}`,
+        `export function g(): Row[] {`,
+        `  ensures: (r) => { result.every((notBound) => notBound); }`,
+        `  return [];`,
+        `}`,
+      ].join("\n"),
+      "contract-callbacks"
+    );
+    const flagged = diags
+      .filter((d) => d.code === 7006 || d.code === 7031)
+      .map((d) => [
+        sf.text.slice(d.start!, d.start! + d.length!),
+        rule.shouldSuppress(d, checker, sf, { program }),
+      ]);
+    const ofResult = ["own", "outer", "inner", "at", "size", "sliced", "r", "ofArrow"];
+    const others = ["passed", "elsewhere", "within", "required", "later", "notBound"];
+    expect(Object.fromEntries(flagged)).toEqual({
+      ...Object.fromEntries(ofResult.map((name) => [name, true])),
+      ...Object.fromEntries(others.map((name) => [name, false])),
+    });
   });
 
   it("suppresses a use of result before the body declares its own, and of no other name", () => {
