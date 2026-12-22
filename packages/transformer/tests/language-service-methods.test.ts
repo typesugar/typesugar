@@ -653,10 +653,17 @@ export const extra = 1;
     "Rect>(), after",
     "fieldNames<Rect>(), after",
     "ax + bx",
-  ])("a macro replaced %s, which can't be renamed as the name beside it", (name) => {
-    expect(proxy.getRenameInfo(MAIN, at(name), {}).canRename).toBe(false);
-    expect(proxy.findRenameLocations(MAIN, at(name), false, false, {})).toBeUndefined();
+  ])("a macro replaced %s, whose definition isn't that of the name beside it", (name) => {
     expect(proxy.getDefinitionAtPosition(MAIN, at(name))).toBeUndefined();
+    expect(proxy.getRenameInfo(MAIN, at(name), {})).toEqual(
+      plain.getRenameInfo(MAIN, at(name), {})
+    );
+    const starts = (service: ts.LanguageService) =>
+      service
+        .findRenameLocations(MAIN, at(name), false, false, {})
+        ?.map((location) => location.textSpan.start)
+        .sort((a, b) => a - b);
+    expect(starts(proxy)).toEqual(starts(plain));
   });
 
   it.each([
@@ -737,22 +744,130 @@ ${rest}`;
     plain: ts.createLanguageService(createHost(sources(source))),
   });
 
-  it.each([
-    ["export const sum = p + q;\nexport const n = 1;\n"],
-    ["const sum = p + q;\nconst extra = 1, yes = 2;\n"],
-    ["export function f(l: V, r: V) { return l + r; }\nexport const k = f(p, q);\n"],
-  ])("a rename changes no other word: %s", (rest) => {
-    const source = vector(rest);
-    const { proxy, plain } = services(source);
-    for (const name of ["x: number", "y: number", "p = new", "q = new"]) {
-      const starts = (service: ts.LanguageService) =>
-        service
-          .findRenameLocations(MAIN, source.indexOf(name), false, false, {})!
-          .map((location) => location.textSpan.start)
-          .sort((a, b) => a - b);
-      expect(starts(proxy), name).toEqual(starts(plain));
+  /** The files after renaming the name at `position` of `file` to NEW. */
+  const renamed = (
+    service: ts.LanguageService,
+    files: Map<string, string>,
+    file: string,
+    position: number,
+    affixes = true,
+    inComments = false
+  ) => {
+    const locations = service.findRenameLocations(file, position, false, inComments, {
+      providePrefixAndSuffixTextForRename: affixes,
+    });
+    return [...files].map(([name, text]) => {
+      const changes = (locations ?? [])
+        .filter((location) => location.fileName === name)
+        .map(({ textSpan, prefixText = "", suffixText = "" }) => ({
+          span: textSpan,
+          newText: `${prefixText}NEW${suffixText}`,
+        }));
+      return apply(text, changes);
+    });
+  };
+
+  /** The start of every name in a file, except those of the typeclass the fixtures share. */
+  const namesIn = (file: string, text: string) => {
+    const starts: number[] = [];
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node)) starts.push(node.getStart(source));
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return starts;
+  };
+
+  const user = path.join(DIR, "use.ts");
+  it.each<[string, string, string?]>([
+    ["export follows", "export const sum = p + q;\nexport const n = 1;\n"],
+    ["const follows", "const sum = p + q;\nconst extra = 1, yes = 2;\n"],
+    ["a function", "export function f(l: V, r: V) { return l + r; }\nexport const k = f(p, q);\n"],
+    [
+      "a local named as a member",
+      "export function add(a: V, b: V) {\n  const sum = a + b;\n  const x = 5;\n  const y = 6;\n  return x + y;\n}\n",
+    ],
+    ["names on one line", "export const all = (x: number, y: number) => [(p + q), x, y];\n"],
+    [
+      "a shorthand after an operator",
+      "export function f(left: V, right: V) {\n  const total =\n    left + right;\n  return { left, right, total };\n}\nexport const t = f(p, q).left;\n",
+    ],
+    ["a value beside a shorthand", "export const o = { r: p + q, q };\n"],
+    ["exports after an operator", "export const r =\n  p + q;\nexport { p, q };\n"],
+    [
+      "a property that a shorthand declares",
+      "export const o = { p, q };\nexport const r = o.p;\nexport const s = p + q;\nexport const { p: { x: deep } } = o;\n",
+    ],
+    ["names outside ASCII", "export function f(é: V, 名: V) { return é + 名; }\n"],
+    [
+      "aliases in two files",
+      "export { q as qq, p as outer, p };\nexport const s = p + q;\n",
+      `import { fieldNames } from "@typesugar/macros";
+import { qq, outer, p as inner, V as Vec } from "./main";
+interface Point { x: number }
+export const names = fieldNames<Point>();
+export const v: Vec = inner, both = [qq, outer];
+`,
+    ],
+    [
+      "an alias of a derived type",
+      `/** @derive(Eq, Clone) */
+export interface Rect { width: number }
+export const s = p + q;
+`,
+      `import { Rect as Q } from "./main";\nexport const r: Q = { width: 1 };\n`,
+    ],
+  ])("renaming any name is plain TypeScript's: %s", (_, rest, use) => {
+    const files = sources(vector(rest));
+    if (use) files.set(user, use);
+    const { proxy, languageService } = createPlugin(files);
+    const plain = ts.createLanguageService(createHost(files));
+    expect(languageService.getProgram()!.getSourceFile(MAIN)!.text).not.toBe(files.get(MAIN));
+    for (const file of use ? [MAIN, user] : [MAIN]) {
+      const text = files.get(file)!;
+      for (const at of namesIn(file, text)) {
+        for (const affixes of [true, false]) {
+          const where = `${path.basename(file)}:${at} ${text.slice(at, at + 12)} ${affixes}`;
+          const rename = (service: ts.LanguageService) =>
+            renamed(service, files, file, at, affixes);
+          expect(rename(proxy), where).toEqual(rename(plain));
+        }
+      }
     }
   });
+
+  it("a comment that has the name doesn't hide the operands", () => {
+    const files = sources(vector("// pp is a vector\nconst pp = p;\nexport const s = pp + q;\n"));
+    const at = files.get(MAIN)!.indexOf("pp = p");
+    const rename = (service: ts.LanguageService) =>
+      renamed(service, files, MAIN, at, true, true)[0];
+    expect(rename(createPlugin(files).proxy)).toContain(
+      "// NEW is a vector\nconst NEW = p;\nexport const s = NEW + q;"
+    );
+  });
+
+  it.each([
+    [true, "const { NEW: x } = s;\nexport const twice = x + (p + q).NEW + s.NEW;"],
+    [false, "const { NEW } = s;\nexport const twice = NEW + (p + q).NEW + s.NEW;"],
+  ])(
+    "a rename reaches a member whose object a macro computes (affixes: %s)",
+    (affixes, expected) => {
+      const files = sources(
+        vector(
+          "const s = p + q;\nconst { x } = s;\nexport const twice = x + (p + q).x + s.x;\nexport const other = (x: number) => x;\n"
+        )
+      );
+      const { proxy } = createPlugin(files);
+      const source = files.get(MAIN)!;
+      for (const name of ["x: number, public", "x + s.x", "x;\nexport const other"]) {
+        const [text] = renamed(proxy, files, MAIN, source.indexOf(name), affixes);
+        expect(text, name).toContain("constructor(public NEW: number, public y: number)");
+        expect(text, name).toContain(expected);
+        expect(text, name).toContain("other = (x: number) => x;");
+      }
+    }
+  );
 
   it.each([
     [
@@ -765,6 +880,7 @@ export class W { static names = fieldNames<Point>();
     ],
     ["both", vector("export const both = p + q;\nexport const n = 1;\n")],
     ["add", vector("export class W { add() { return p + q; }\n  z() { return 1; } }\n")],
+    ["cell", vector('export class W { ["cell"] = 1; }\nexport const s = p + q;\n')],
   ])("a search finds %s, whose value a macro wrote", (name, source) => {
     const { proxy, plain } = services(source);
     const spans = (service: ts.LanguageService) =>

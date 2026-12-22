@@ -377,9 +377,20 @@ function wordsIn(text: string, word: string): number[] {
   return found;
 }
 
+const WORD = /^[\p{ID_Continue}$]+$/u;
+const WORD_BEFORE = /[\p{ID_Continue}$]*$/u;
+const WORD_AFTER = /^[\p{ID_Continue}$]*/u;
+
+export const isWord = (text: string): boolean => WORD.test(text);
+
 /** Does a word go on before or after these characters? */
 export function isInsideWord(text: string, start: number, length: number): boolean {
-  return /[\w$]/.test((text[start - 1] ?? "") + (text[start + length] ?? ""));
+  const end = start + length;
+  // Two units each way, for a character outside the first plane.
+  return (
+    WORD_BEFORE.exec(text.slice(Math.max(start - 2, 0), start))![0] !== "" ||
+    WORD_AFTER.exec(text.slice(end, end + 2))![0] !== ""
+  );
 }
 
 interface Documented {
@@ -480,14 +491,16 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
   function nameOf(node: ts.Node): ts.Node | undefined {
     if (tsModule.isVariableStatement(node)) return nameOf(node.declarationList);
     if (tsModule.isVariableDeclarationList(node)) return nameOf(node.declarations[0]);
-    return (node as ts.NamedDeclaration).name;
+    const { name } = node as ts.NamedDeclaration;
+    return name && tsModule.isComputedPropertyName(name) ? name.expression : name;
   }
 
   /**
    * Where each use of `name` in the source is in the expanded code. A macro's
    * code can map onto a name too, so of several places the one that declares
    * the same kind of thing is taken, then the one the mapper gives. A companion
-   * is not a use of the name in the tag it comes from.
+   * is not a use of the name in the tag it comes from, and the `x` of a
+   * generated `a.x` is not a use of a variable `x`.
    */
   function placesOf(fileName: string, result: ExpandedFile, name: string): Map<number, number> {
     let byName = namePlaces.get(result);
@@ -503,6 +516,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     for (const at of wordsIn(result.code, name)) {
       const start = toSourceSpan(fileName, { start: at, length })?.start;
       if (start === undefined) continue;
+      if (isMember(expandedFile, at, length) && !isMember(sourceFile, start, length)) continue;
       const kind = declarationKindOf(expandedFile, at, length);
       const declares = kind !== undefined && kind === declarationKindOf(sourceFile, start, length);
       if (kind !== undefined && !declares && !inExpression(sourceFile, start, length)) continue;
@@ -533,8 +547,8 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const result = expandedResult(fileName);
     if (!result) return position;
     const { original, mapper } = result;
-    const before = /[\w$]*$/.exec(original.slice(0, position))![0].length;
-    const after = /^[\w$]*/.exec(original.slice(position))![0].length;
+    const before = WORD_BEFORE.exec(original.slice(0, position))![0].length;
+    const after = WORD_AFTER.exec(original.slice(position))![0].length;
     if (before + after === 0) return mapper.toTransformed(position);
     const start = position - before;
     const name = original.slice(start, position + after);
@@ -571,43 +585,176 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const mapped = toSourceSpan(fileName, span);
     if (!result || !mapped) return mapped;
     const name = result.code.slice(span.start, span.start + span.length);
-    if (!/^[\w$]+$/.test(name)) return mapped;
+    if (!isWord(name)) return mapped;
     return placesOf(fileName, result, name).get(mapped.start) === span.start ? mapped : null;
   }
 
-  /**
-   * The uses of a renamed name that a macro replaced, such as the operands of a
-   * rewritten operator. TypeScript doesn't see them in the expanded code, so
-   * they come from a program of the sources, built only when there are any.
-   */
-  function replacedRenameLocations(
-    locations: readonly ts.RenameLocation[],
-    ask: (service: ts.LanguageService, at: ts.RenameLocation) => readonly ts.RenameLocation[]
-  ): ts.RenameLocation[] {
-    const [first] = locations;
-    const text = first && ctx.sourceHost.getScriptSnapshot(first.fileName);
-    if (!text) return [];
-    const { start, length } = first.textSpan;
-    const name = text.getText(start, start + length);
-    const isReplaced = (fileName: string, at: number, result: ExpandedFile): boolean =>
-      !placesOf(fileName, result, name).has(at) &&
-      isIdentifierAt(fileName, result, at, name.length);
-    const anyReplaced = ctx.sourceHost.getScriptFileNames().some((fileName) => {
-      const result = expandedResult(fileName);
-      return (
-        result && wordsIn(result.original, name).some((at) => isReplaced(fileName, at, result))
-      );
-    });
-    if (!anyReplaced) return [];
-    const service = tsModule.createLanguageService(ctx.sourceHost);
-    try {
-      return ask(service, first).filter(({ fileName, textSpan }) => {
-        const result = expandedResult(fileName);
-        return result && isReplaced(fileName, textSpan.start, result);
-      });
-    } finally {
-      service.dispose();
+  // Weakly held: a project's second program is large, and renames are rare.
+  let heldSourceService: WeakRef<ts.LanguageService> | undefined;
+  function sourceService(): ts.LanguageService {
+    let service = heldSourceService?.deref();
+    if (!service) {
+      service = tsModule.createLanguageService(ctx.sourceHost);
+      heldSourceService = new WeakRef(service);
     }
+    return service;
+  }
+
+  /** Does an expanded file mention any of these words? If not, TypeScript's own answer is right. */
+  const isInExpandedFile = (words: Set<string>): boolean =>
+    ctx.sourceHost.getScriptFileNames().some((fileName) => {
+      const original = expandedResult(fileName)?.original;
+      return original !== undefined && [...words].some((word) => original.includes(word));
+    });
+
+  /** The source at a span, or the word at a position. */
+  const sourceText = (fileName: string, at: ts.TextSpan | number): string => {
+    const snapshot = ctx.sourceHost.getScriptSnapshot(fileName);
+    if (!snapshot) return "";
+    if (typeof at !== "number") return snapshot.getText(at.start, at.start + at.length);
+    const text = snapshot.getText(0, snapshot.getLength());
+    return WORD_BEFORE.exec(text.slice(0, at))![0] + WORD_AFTER.exec(text.slice(at))![0];
+  };
+
+  /**
+   * The places a rename changes. A program of the sources knows every use the
+   * user wrote, also those a macro replaced, and which name a shorthand or an
+   * alias stands for. It can't resolve a name whose type a macro gives, such as
+   * `x` in `(p + q).x`, so those come from the expanded code.
+   */
+  function renameLocations(
+    fileName: string,
+    position: number,
+    locate: (
+      service: ts.LanguageService,
+      fileName: string,
+      position: number
+    ) => readonly ts.RenameLocation[] | undefined
+  ): readonly ts.RenameLocation[] | undefined {
+    const at = toExpandedName(fileName, position);
+    const atCursor = at === null ? undefined : locate(expanded, fileName, at);
+    const words = new Set([sourceText(fileName, position)]);
+    for (const { fileName: file, textSpan } of atCursor ?? []) {
+      if (!expandedResult(file)) words.add(sourceText(file, textSpan));
+    }
+    const touchesExpanded = atCursor?.some((location) => expandedResult(location.fileName));
+    if (!touchesExpanded && !isInExpandedFile(words)) return atCursor;
+
+    const service = sourceService();
+    const found = new Map<string, ts.RenameLocation>();
+    const keyOf = (file: string, start: number) => `${start} ${file}`;
+    const add = (locations: readonly ts.RenameLocation[] | undefined) => {
+      for (const location of locations ?? []) {
+        const key = keyOf(location.fileName, location.textSpan.start);
+        if (!found.has(key)) found.set(key, location);
+      }
+    };
+    /** Where the source declares the name at a place in the expanded code. */
+    const definitions = (file: string, start: number): ts.DocumentSpan[] => {
+      if (!expanded.getProgram()?.getSourceFile(file)) return [];
+      return (expanded.getDefinitionAtPosition(file, start) ?? []).flatMap((definition) => {
+        const textSpan = nameSpan(definition.fileName, definition.textSpan);
+        return textSpan ? [{ fileName: definition.fileName, textSpan }] : [];
+      });
+    };
+
+    // The two programs can hold different files: macros remove and add imports.
+    const addFromSource = (file: string, start: number) => {
+      if (service.getProgram()?.getSourceFile(file)) add(locate(service, file, start));
+    };
+
+    addFromSource(fileName, position);
+    if (found.size === 0 && at !== null && atCursor) {
+      for (const definition of definitions(fileName, at)) {
+        addFromSource(definition.fileName, definition.textSpan.start);
+      }
+    }
+
+    let inExpanded = atCursor;
+    if (found.size > 0) {
+      const isSameName = (file: string, start: number) =>
+        definitions(file, start).some((definition) =>
+          found.has(keyOf(definition.fileName, definition.textSpan.start))
+        );
+      if (at === null || !isSameName(fileName, at)) {
+        inExpanded = undefined;
+        for (const location of found.values()) {
+          // One with a prefix or suffix is two names in one place.
+          if (location.prefixText || location.suffixText) continue;
+          const start = toExpandedName(location.fileName, location.textSpan.start);
+          if (start === null || !isSameName(location.fileName, start)) continue;
+          inExpanded = locate(expanded, location.fileName, start);
+          break;
+        }
+      }
+    }
+    for (const location of inExpanded ?? []) {
+      const textSpan = nameSpan(location.fileName, location.textSpan);
+      if (!textSpan || found.has(keyOf(location.fileName, textSpan.start))) continue;
+      const unresolved = unresolvedName(service, location.fileName, textSpan);
+      if (!unresolved) continue;
+      const contextSpan =
+        location.contextSpan && declarationSpan(location.fileName, location.contextSpan);
+      add([{ ...location, textSpan, contextSpan: contextSpan ?? undefined }]);
+      // Without a prefix, the variable that `{ x }` declares is renamed too.
+      if (unresolved === "binding" && !location.prefixText && !location.suffixText) {
+        addFromSource(location.fileName, textSpan.start);
+      }
+    }
+    return found.size > 0 ? [...found.values()] : undefined;
+  }
+
+  /** Is this a name that a program of the sources finds no declaration for? */
+  function unresolvedName(
+    service: ts.LanguageService,
+    fileName: string,
+    { start, length }: ts.TextSpan
+  ): "name" | "binding" | undefined {
+    const program = service.getProgram();
+    const file = program?.getSourceFile(fileName);
+    const [parent, node] = file ? nodesAround(file, start, start + length).slice(-2) : [];
+    if (!program || !node) return undefined;
+    const isString = tsModule.isStringLiteralLike(node);
+    if (isString ? !tsModule.isElementAccessExpression(parent) : !tsModule.isIdentifier(node)) {
+      return undefined;
+    }
+    const checker = program.getTypeChecker();
+    if (!checker.getSymbolAtLocation(node)?.declarations?.length) return "name";
+    // In `const { x } = p + q`, `x` is also the name of a property. When that
+    // isn't known, TypeScript makes one up from the pattern, undeclared.
+    return tsModule.isBindingElement(parent) &&
+      parent.name === node &&
+      !parent.propertyName &&
+      !parent.dotDotDotToken &&
+      tsModule.isObjectBindingPattern(parent.parent) &&
+      !checker.getTypeAtLocation(parent.parent).getProperty((node as ts.Identifier).text)
+        ?.declarations?.length
+      ? "binding"
+      : undefined;
+  }
+
+  /** As `renameLocations`: the source answers, or the expanded code for a name only it resolves. */
+  function renameInfo(
+    fileName: string,
+    position: number,
+    options: ts.RenameInfoOptions | undefined
+  ): ts.RenameInfo {
+    if (!expandedResult(fileName)) return expanded.getRenameInfo(fileName, position, options);
+    const inSource = sourceService().getRenameInfo(fileName, position, options);
+    const at = inSource.canRename ? null : toExpandedName(fileName, position);
+    if (at === null) return inSource;
+    const inExpanded = expanded.getRenameInfo(fileName, at, options);
+    if (!inExpanded.canRename) return inExpanded;
+    const triggerSpan = nameSpan(fileName, inExpanded.triggerSpan);
+    return triggerSpan ? { ...inExpanded, triggerSpan } : inSource;
+  }
+
+  /** Is this the `x` of an `a.x`? */
+  function isMember(file: ts.SourceFile, start: number, length: number): boolean {
+    const [parent, node] = nodesAround(file, start, start + length).slice(-2);
+    return (
+      node !== undefined && tsModule.isPropertyAccessExpression(parent) && parent.name === node
+    );
   }
 
   /** The kind of the declaration that the name at `start` declares. */
@@ -619,6 +766,17 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const [parent, node] = nodesAround(file, start, start + length).slice(-2);
     if (!node || tsModule.isPropertyAccessExpression(parent)) return undefined;
     return (parent as ts.NamedDeclaration).name === node ? parent.kind : undefined;
+  }
+
+  /** One entry for each place: a name in two merged declarations is listed for each. */
+  function withoutRepeats<T extends Partial<ts.ReferencedSymbolEntry>>(entries: T[]): T[] {
+    const places = new Map<string, T>();
+    for (const entry of entries) {
+      const place = `${entry.fileName}:${entry.textSpan!.start}+${entry.textSpan!.length}`;
+      const known = places.get(place);
+      if (!known || (!known.contextSpan && entry.contextSpan)) places.set(place, entry);
+    }
+    return [...places.values()];
   }
 
   /** The targets of `{@link}`. One in generated code becomes plain text. */
@@ -738,7 +896,9 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     declarationSpan,
     toExpandedName,
     nameSpan,
-    replacedRenameLocations,
+    renameLocations,
+    renameInfo,
+    withoutRepeats,
     documentation,
     relatedInformation,
     isImported,
@@ -752,11 +912,19 @@ export function sourceHostOf(
   host: ts.LanguageServiceHost,
   source: Pick<ts.LanguageServiceHost, "getScriptSnapshot" | "getScriptVersion">
 ): ts.LanguageServiceHost {
+  const { useSourceOfProjectReferenceRedirect: redirects } = host as {
+    useSourceOfProjectReferenceRedirect?(): boolean;
+  };
   return {
     ...source,
     getCompilationSettings: () => host.getCompilationSettings(),
     getScriptFileNames: () => host.getScriptFileNames(),
     getScriptKind: host.getScriptKind && ((fileName) => host.getScriptKind!(fileName)),
+    getProjectReferences: host.getProjectReferences && (() => host.getProjectReferences!()),
+    getParsedCommandLine:
+      host.getParsedCommandLine && ((fileName) => host.getParsedCommandLine!(fileName)),
+    // Internal in TypeScript: a referenced project's sources, not its declarations.
+    ...(redirects && { useSourceOfProjectReferenceRedirect: () => redirects.call(host) }),
     getCurrentDirectory: () => host.getCurrentDirectory(),
     getDefaultLibFileName: (options) => host.getDefaultLibFileName(options),
     getNewLine: host.getNewLine && (() => host.getNewLine!()),

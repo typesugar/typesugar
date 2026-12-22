@@ -47,6 +47,7 @@ import {
   installSourceMethods,
   isToolingProject,
   isInsideWord,
+  isWord,
   sourceAnswers,
   sourceHostOf,
   type SourceMethodsContext,
@@ -577,9 +578,8 @@ function init(modules: { typescript: typeof ts }) {
       const { original, code } = result;
       const mapped = mapSourceSpanToOriginal(span, result.mapper, { original, transformed: code });
       // Generated code can map onto a part of a word that happens to match it.
-      const isWord = /^[\w$]+$/.test(code.slice(span.start, span.start + span.length));
       return mapped &&
-        isWord &&
+        isWord(code.slice(span.start, span.start + span.length)) &&
         isInsideWord(original, mapped.start, mapped.length) &&
         !isInsideWord(code, span.start, span.length)
         ? null
@@ -1509,7 +1509,7 @@ function init(modules: { typescript: typeof ts }) {
         mapped.push(result);
       }
 
-      return mapped;
+      return inSource.withoutRepeats(mapped);
     };
 
     proxy.findReferences = (
@@ -1568,7 +1568,7 @@ function init(modules: { typescript: typeof ts }) {
               textSpan: definedAt.textSpan,
               contextSpan: contextSpan ?? undefined,
             },
-            references: mappedReferences,
+            references: inSource.withoutRepeats(mappedReferences),
           },
         ];
       });
@@ -1606,35 +1606,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number,
       options?: ts.RenameInfoOptions
-    ): ts.RenameInfo => {
-      const mapper = getMapper(fileName);
-      const transformedPosition = inSource.toExpandedName(fileName, position);
-
-      if (transformedPosition === null) {
-        return {
-          canRename: false,
-          localizedErrorMessage: "Cannot rename in macro-generated code",
-        };
-      }
-
-      const result = oldLS.getRenameInfo(fileName, transformedPosition, options);
-
-      if (!result.canRename) return result;
-
-      const mappedTriggerSpan = mapTextSpanToOriginal(result.triggerSpan, mapper);
-
-      if (!mappedTriggerSpan) {
-        return {
-          canRename: false,
-          localizedErrorMessage: "Cannot rename macro-generated identifier",
-        };
-      }
-
-      return {
-        ...result,
-        triggerSpan: mappedTriggerSpan,
-      };
-    };
+    ): ts.RenameInfo => inSource.renameInfo(fileName, position, options);
 
     proxy.findRenameLocations = (
       fileName: string,
@@ -1642,65 +1614,16 @@ function init(modules: { typescript: typeof ts }) {
       findInStrings: boolean,
       findInComments: boolean,
       preferences?: boolean | ts.UserPreferences
-    ): readonly ts.RenameLocation[] | undefined => {
-      const mapper = getMapper(fileName);
-      const transformedPosition = inSource.toExpandedName(fileName, position);
-
-      if (transformedPosition === null) {
-        return undefined;
-      }
-
-      const locate = (service: ts.LanguageService, file: string, at: number) =>
+    ): readonly ts.RenameLocation[] | undefined =>
+      inSource.renameLocations(fileName, position, (service, file, at) =>
         service.findRenameLocations(
           file,
           at,
           findInStrings,
           findInComments,
           preferences as ts.UserPreferences
-        );
-      const locations = locate(oldLS, fileName, transformedPosition);
-
-      if (!locations) return locations;
-
-      const mapped: ts.RenameLocation[] = [];
-      let generatedLocations = 0;
-      for (const loc of locations) {
-        // Rename edits the user's text: a location in macro-generated code
-        // (e.g. a @derive companion naming the type, which the source map
-        // attributes to the @derive tag) is dropped, not mapped onto the tag.
-        const mappedSpan = inSource.nameSpan(loc.fileName, loc.textSpan);
-
-        if (!mappedSpan) {
-          generatedLocations++;
-          continue;
-        }
-
-        const result: ts.RenameLocation = {
-          ...loc,
-          textSpan: mappedSpan,
-        };
-
-        if (loc.contextSpan) {
-          result.contextSpan = inSource.declarationSpan(loc.fileName, loc.contextSpan) ?? undefined;
-        }
-
-        mapped.push(result);
-      }
-
-      if (generatedLocations > 0) {
-        log(
-          `Rename: skipped ${generatedLocations} location(s) in macro-generated code ` +
-            `(${path.basename(fileName)})`
-        );
-      }
-      return [
-        ...mapped,
-        ...inSource.replacedRenameLocations(
-          mapped,
-          (service, at) => locate(service, at.fileName, at.textSpan.start) ?? []
-        ),
-      ];
-    };
+        )
+      );
 
     proxy.getDocumentHighlights = (
       fileName: string,
@@ -1739,7 +1662,7 @@ function init(modules: { typescript: typeof ts }) {
 
         return {
           fileName: docHighlight.fileName,
-          highlightSpans: mappedSpans,
+          highlightSpans: inSource.withoutRepeats(mappedSpans),
         };
       });
     };
