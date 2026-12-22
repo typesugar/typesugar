@@ -18,12 +18,16 @@
       "require": "./dist/macros/index.cjs"
     }
   },
+  "typesugar": {
+    "macros": "./macros"
+  },
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
+    "example": "typesugar run examples/usage.ts",
     "prepare": "ts-patch install -s"
   },
   "files": [
@@ -35,19 +39,19 @@
     "macro",
     "typescript"
   ],
-  "dependencies": {
-    "@typesugar/core": "^0.1.0"
-  },
   "devDependencies": {
-    "@typesugar/transformer": "^0.1.0",
-    "@typesugar/testing": "^0.1.0",
+    "@typesugar/core": "workspace:^",
+    "@typesugar/derive": "workspace:^",
+    "@typesugar/macros": "workspace:^",
+    "@typesugar/transformer": "workspace:^",
     "ts-patch": "^3.3.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
-    "@typesugar/transformer": ">=0.1.0",
+    "@typesugar/core": "workspace:^",
+    "@typesugar/macros": "workspace:^",
     "typescript": ">=5.9.0 <7.0.0"
   }
 }

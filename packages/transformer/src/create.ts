@@ -9,6 +9,12 @@ import * as path from "path";
 import * as readline from "readline";
 import { findAiDir, scaffoldAiContext } from "./ai-context.js";
 
+/**
+ * The version of every published typesugar package when this CLI was built
+ * (`define` in tsup.config.ts), for the templates' `workspace:^` ranges.
+ */
+declare const TYPESUGAR_PACKAGE_VERSIONS: Record<string, string>;
+
 const AVAILABLE_TEMPLATES = ["app", "library", "macro-plugin"] as const;
 type TemplateName = (typeof AVAILABLE_TEMPLATES)[number];
 
@@ -72,7 +78,8 @@ function copyDir(src: string, dest: string, verbose: boolean): void {
 
   for (const entry of entries) {
     const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
+    // npm leaves a `.gitignore` out of a published package, so it ships without the dot.
+    const destPath = path.join(dest, entry.name === "gitignore" ? ".gitignore" : entry.name);
 
     if (entry.isDirectory()) {
       if (entry.name === "node_modules") {
@@ -100,6 +107,14 @@ function updatePackageJson(projectDir: string, projectName: string): void {
 
   pkg.name = projectName;
   pkg.version = "1.0.0";
+  for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+    for (const [dep, range] of Object.entries(pkg[field] ?? {})) {
+      if (range !== "workspace:^") continue;
+      const version = TYPESUGAR_PACKAGE_VERSIONS[dep];
+      if (!version) throw new Error(`The template needs ${dep}, which this CLI has no version for`);
+      pkg[field][dep] = `^${version}`;
+    }
+  }
 
   fs.writeFileSync(packageJsonPath, JSON.stringify(pkg, null, 2) + "\n");
 }
