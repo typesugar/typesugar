@@ -87,7 +87,7 @@ Facts belong to the declaration, not to the brand string: two packages that each
 
 ### Values that can change
 
-A refined type describes a value when it was checked. A number or a string cannot change afterwards, but an array or object can: `xs.pop()` is legal on a `NonEmptyArray`. So a refinement of an array or object gives the prover no facts, and its conditions are checked at runtime:
+A refined type describes a value when it was checked. A number or a string cannot change afterwards, but an array or object can: `xs.pop()` is legal on a `NonEmptyArray`. So a refinement of an array or object gives the prover no facts, and its conditions are checked at runtime. (An array _of_ refined values does say something about each element, until something runs that could change one: see [What a `forall` says of an element](/guides/contracts#what-a-forall-says-of-an-element).)
 
 ```typescript
 import type { NonEmptyArray, Vec } from "@typesugar/type-system";
