@@ -45,6 +45,7 @@ import {
   deriveTagNames,
   isJSDocDeriveActive,
   fileImportsModule,
+  parseTypeInstantiation,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -55,7 +56,7 @@ export { isJSDocTagAtLineStart };
 import { safeGetNodeText, isPrimitiveType, type VisitFn } from "./transformer-utils.js";
 import {
   lookupMacroByName,
-  isMacroModuleSpecifier,
+  isMacroModuleImport,
   isMacroNameRegistered,
 } from "./import-resolution.js";
 
@@ -172,6 +173,34 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 // JSDoc macro expansion
 // ---------------------------------------------------------------------------
 
+export interface JSDocExpansionOut {
+  /** Statements to visit: macros in them have not expanded yet. */
+  visitExtras?: ReadonlySet<ts.Statement>;
+  /** File-local names the applied tags spelled, for cleanupMacroImports. */
+  appliedTagNames?: readonly string[];
+}
+
+/**
+ * The names a tag refers to by spelling them: its macro (`@tailrec`), the
+ * derives it lists (`@derive(Eq, Clone)`), the typeclass of an instance
+ * (`@impl Eq<Point>`). They are text in a comment, so no walk of the AST
+ * finds them.
+ */
+function namesInTag(source: AttributeSource): string[] {
+  const names = [source.macroName];
+  for (const arg of source.args) {
+    if (ts.isIdentifier(arg)) names.push(arg.text);
+    else if (
+      ts.isStringLiteral(arg) &&
+      (source.macroName === "impl" || source.macroName === "instance")
+    ) {
+      const typeclass = parseTypeInstantiation(arg.text)?.base;
+      if (typeclass) names.push(typeclass);
+    }
+  }
+  return names;
+}
+
 export function tryExpandJSDocMacros(
   ctx: MacroContextImpl,
   verbose: boolean,
@@ -180,9 +209,10 @@ export function tryExpandJSDocMacros(
   recordExpansion?: AttributeDispatchHooks["recordExpansion"],
   /**
    * Receives the extra statements macros returned (not derive output), which
-   * the caller visits so macros inside them expand, as for a decorator.
+   * the caller visits so macros inside them expand, as for a decorator, and
+   * the names the applied tags spelled ({@link namesInTag}).
    */
-  out?: { visitExtras?: ReadonlySet<ts.Statement> }
+  out?: JSDocExpansionOut
 ): ts.Node | ts.Node[] | undefined {
   if (isInOptedOutScope(ctx.sourceFile, node, globalResolutionScope, "macros")) {
     return undefined;
@@ -297,7 +327,12 @@ export function tryExpandJSDocMacros(
 
   const currentNode = expansion.target as ts.Declaration;
   const results = expansion.extras;
-  if (out) out.visitExtras = expansion.visitExtras;
+  if (out) {
+    out.visitExtras = expansion.visitExtras;
+    out.appliedTagNames = sources
+      .filter((source) => !expansion.unhandled.includes(source))
+      .flatMap(namesInTag);
+  }
   const wasExpanded = currentNode !== targetDecl || results.length > 0;
   if (!wasExpanded) {
     return undefined;
@@ -320,12 +355,7 @@ export function tryExpandJSDocMacros(
 /** Does `sourceFile` import typesugar or another registered macro package? */
 function importsMacroModule(sourceFile: ts.SourceFile): boolean {
   return sourceFile.statements.some(
-    (stmt) =>
-      ts.isImportDeclaration(stmt) &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      (stmt.moduleSpecifier.text === "typesugar" ||
-        stmt.moduleSpecifier.text.startsWith("typesugar/") ||
-        isMacroModuleSpecifier(stmt.moduleSpecifier.text))
+    (stmt) => ts.isImportDeclaration(stmt) && isMacroModuleImport(stmt)
   );
 }
 

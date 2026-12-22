@@ -488,6 +488,32 @@ describe("recordMacroImport + cleanupMacroImports", () => {
     expect(named.elements.map((e) => e.name.text)).toEqual(["Clone"]);
   });
 
+  // `/** @derive(Clone) */` names Clone in a comment, so no reference walk sees it.
+  it("drops a specifier only an applied JSDoc tag named, from a macro module", () => {
+    const { files } = buildProgram({
+      "/main.ts":
+        `import { Eq, Clone, Ord, type Hash } from "typesugar";\n` +
+        `import { Mine } from "./mine";\n` +
+        `export interface P { eq: Eq<number>; }\n`,
+    });
+    const main = files.get("/main.ts")!;
+    const cleaned = cleanupMacroImports(
+      ts.factory,
+      new Map(),
+      [...main.statements],
+      false,
+      new Set(["derive", "Eq", "Clone", "Hash", "Mine"])
+    );
+    const kept = cleaned
+      .filter(ts.isImportDeclaration)
+      .map((d) =>
+        (d.importClause!.namedBindings as ts.NamedImports).elements.map((e) => e.name.text)
+      );
+    // Eq is still used, Ord is in no tag, Hash is type-only, and Mine's module
+    // is the user's own: it may be imported for its side effects.
+    expect(kept).toEqual([["Eq", "Ord", "Hash"], ["Mine"]]);
+  });
+
   it("is a no-op when the tracked map is empty", () => {
     const { files } = buildProgram({
       "/main.ts": `import { Foo } from "./mod";\nFoo();\n`,
