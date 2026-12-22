@@ -90,7 +90,6 @@ Systematic adversarial testing of typesugar to find edge cases, type safety hole
 | `red-team-hkt.test.ts`                | 22    | HKT encoding, phantom types, unsound instances |
 | `red-team-contracts.test.ts`          | 42    | Prover, linear arithmetic, runtime checks      |
 | `red-team-comptime.test.ts`           | 68    | Value serialization, sandbox security          |
-| `red-team-fusion.test.ts`             | 48    | LazyPipeline, Vec, range edge cases            |
 | `red-team-fp.test.ts`                 | 49    | Option/Either edge cases, conversions          |
 | `red-team-contracts-refined.test.ts`  | 89    | Refined type predicates, subtyping             |
 | `red-team-core.test.ts`               | 67    | Registry, config, capabilities, hygiene        |

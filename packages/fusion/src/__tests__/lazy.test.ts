@@ -36,6 +36,26 @@ describe("LazyPipeline — single operations", () => {
     ).toEqual([2, 4, 6]);
   });
 
+  it("map gets each source element itself", () => {
+    const items = [{ value: 1 }, { value: 2 }];
+    const seen = lazy(items)
+      .map((x) => x)
+      .toArray();
+    expect(seen[0]).toBe(items[0]);
+    expect(seen[1]).toBe(items[1]);
+  });
+
+  it("filter calls its predicate once per element", () => {
+    const seen: number[] = [];
+    lazy([1, 2, 3, 4])
+      .filter((x) => {
+        seen.push(x);
+        return x % 2 === 0;
+      })
+      .toArray();
+    expect(seen).toEqual([1, 2, 3, 4]);
+  });
+
   it("filter keeps matching elements", () => {
     expect(
       lazy([1, 2, 3, 4, 5])
@@ -285,6 +305,10 @@ describe("LazyPipeline — aggregations", () => {
     expect(lazy([3, 1, 4, 1, 5]).max()).toBe(5);
   });
 
+  it("min with custom comparator", () => {
+    expect(lazy(["ccc", "z", "bb"]).min((a, b) => a.length - b.length)).toBe("z");
+  });
+
   it("max with custom comparator", () => {
     expect(lazy(["a", "ccc", "bb"]).max((a, b) => a.length - b.length)).toBe("ccc");
   });
@@ -480,6 +504,26 @@ describe("LazyPipeline — edge cases", () => {
     ).toEqual([]);
   });
 
+  it("two flatMap steps keep the order", () => {
+    expect(
+      lazy([
+        [1, 2],
+        [3, 4],
+      ])
+        .flatMap((xs) => xs)
+        .flatMap((x) => [x, x * 10])
+        .toArray()
+    ).toEqual([1, 10, 2, 20, 3, 30, 4, 40]);
+  });
+
+  it("flatMap goes on after an empty iterable", () => {
+    expect(
+      lazy([1, 2, 3])
+        .flatMap((x) => (x === 2 ? [] : [x, x]))
+        .toArray()
+    ).toEqual([1, 1, 3, 3]);
+  });
+
   it("every on empty is true (vacuous truth)", () => {
     expect(lazy([]).every(() => false)).toBe(true);
   });
@@ -490,6 +534,10 @@ describe("LazyPipeline — edge cases", () => {
 
   it("count of empty is 0", () => {
     expect(lazy([]).count()).toBe(0);
+  });
+
+  it("reduce of empty is the initial value", () => {
+    expect(lazy([] as number[]).reduce((acc, x) => acc + x, 100)).toBe(100);
   });
 
   it("works with Set as source", () => {
