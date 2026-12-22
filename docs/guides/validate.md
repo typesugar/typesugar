@@ -1,6 +1,6 @@
 # Validation
 
-Zero-cost validation macros and a library-agnostic `Schema` typeclass for typesugar. Compile-time type guards, assertions, and validation with rich error accumulation.
+Macros that turn a TypeScript type into a run-time check for data you don't trust: a type guard (`is`), an assertion (`assert`), or a validator that reports every problem (`validate`). The package also has a `Schema` typeclass for writing code that works with any validation library.
 
 ## Quick Start
 
@@ -176,9 +176,11 @@ const isUser = is<User>();
 // Parse or throw
 const user = nativeSchema.parse(isUser, data);
 
-// Parse with error accumulation
+// Parse to a ValidatedNel
 const result = nativeSchema.safeParse(isUser, data);
 ```
+
+A type guard only answers yes or no, so an invalid value gives one error, `{ path: "$", message: "Validation failed" }`. Use `validate<T>()` to get an error for each problem.
 
 ### Library-Agnostic Validation
 
@@ -263,20 +265,22 @@ const myNativeSchema = makeNativeSchema(
 
 ## Zero-Cost
 
-All validation logic is generated at compile time. The generated code is the same as if you wrote the checks by hand:
+The checks are generated at compile time as plain JavaScript; no schema object or validation library runs. `is<User>()` compiles to:
 
 ```typescript
-// Generated code for is<User>()
 const isUser = (value: unknown): value is User => {
   return (
     typeof value === "object" &&
     value !== null &&
-    typeof value.name === "string" &&
-    typeof value.age === "number" &&
-    (value.email === undefined || typeof value.email === "string")
+    typeof (value as Record<string, unknown>).name === "string" &&
+    typeof (value as Record<string, unknown>).age === "number" &&
+    ((value as Record<string, unknown>).email === undefined ||
+      typeof (value as Record<string, unknown>).email === "string")
   );
 };
 ```
+
+(Parentheses trimmed.) A type that is recursive, or used in several places, becomes one function that each use calls, so the output doesn't repeat its checks.
 
 A `Schema` instance passed to a generic function such as `processBody` above
 is specialized (the dictionary is eliminated and `parse` is inlined) only when
@@ -314,38 +318,48 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 ### Functions
 
-| Function                             | Description                                     |
-| ------------------------------------ | ----------------------------------------------- |
-| `nativeSchema`                       | Pre-built Schema instance for native validators |
-| `makeSchema<F>(parse, safeParse)`    | Create a Schema instance                        |
-| `makeNativeSchema(parse, safeParse)` | Create a NativeSchema instance                  |
-| `parseOrElse(S)`                     | Parse with fallback value                       |
-| `parseMap(S)`                        | Parse and transform result                      |
-| `parseChain(S)`                      | Chain two parsers                               |
-| `parseAll(S)`                        | Parse array of values                           |
-| `safeParseAll(S)`                    | Parse array with error accumulation             |
+| Function                                                                                  | Description                                     |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `nativeSchema`                                                                            | Pre-built Schema instance for native validators |
+| `makeSchema<F>(parse, safeParse)`                                                         | Create a Schema instance                        |
+| `makeNativeSchema(parse, safeParse)`                                                      | Create a NativeSchema instance                  |
+| `parseOrElse(S)`                                                                          | Parse with fallback value                       |
+| `parseMap(S)`                                                                             | Parse and transform result                      |
+| `parseChain(S)`                                                                           | Chain two parsers                               |
+| `parseAll(S)`                                                                             | Parse array of values                           |
+| `safeParseAll(S)`                                                                         | Parse array with error accumulation             |
+| `nativeParseOrElse(S)`, `nativeParseMap(S)`, `nativeParseAll(S)`, `nativeSafeParseAll(S)` | The same operations for a `NativeSchema`        |
 
 ## What gets checked
 
-| Type                                              | Runtime check                                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `string`, `number`, `boolean`, `bigint`, `symbol` | `typeof`                                                                             |
-| literals, enums, `null`, `undefined`              | `===` against each allowed value                                                     |
-| unions (incl. discriminated unions, `T \| null`)  | any member matches                                                                   |
-| objects / interfaces                              | non-null object, then every property (optional ones may be absent), index signatures |
-| methods / function types                          | `typeof === "function"`                                                              |
-| arrays, tuples                                    | `Array.isArray`, tuple length, every element                                         |
-| `Date`, `Map`, `Set`, `RegExp`, typed arrays, ... | `instanceof`                                                                         |
-| recursive types                                   | a hoisted named helper per recursive type                                            |
-| branded primitives (`string & { __brand: "X" }`)  | the primitive part only (brands have no runtime value)                               |
+| Type                                              | Runtime check                                                                                                                    |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `string`, `number`, `boolean`, `bigint`, `symbol` | `typeof`                                                                                                                         |
+| literals, enums, `null`, `undefined`              | `===` against each allowed value                                                                                                 |
+| unions (incl. discriminated unions, `T \| null`)  | any member matches                                                                                                               |
+| objects / interfaces                              | non-null object, then every property (optional ones may be absent)                                                               |
+| index signatures                                  | every own enumerable key the signature covers: all keys, numeric keys, or keys matching a pattern such as `` `data-${string}` `` |
+| functions, methods, constructors                  | `typeof === "function"`, then any properties the type declares on the function                                                   |
+| arrays, tuples                                    | `Array.isArray`, tuple length, every element                                                                                     |
+| `Date`, `Map`, `Set`, `RegExp`, typed arrays, ... | `instanceof`                                                                                                                     |
+| recursive types                                   | one generated function per type; error paths point inside it                                                                     |
+| branded primitives (`string & { __brand: "X" }`)  | the primitive part only (brands have no runtime value)                                                                           |
 
 Types that cannot be checked precisely — type parameters, template literal
 types, `unique symbol`, variadic tuples, and similar — are a **compile-time
 error**. The generated check for them rejects every value, so an ignored
 error fails closed rather than accepting anything.
 
+Some values pass because TypeScript's types allow them:
+
+- `NaN` and `Infinity` are `number`s, and an invalid date is a `Date`.
+- Extra properties are accepted and kept.
+
 ## Current Limitations
 
+- **Object types need an object**: TypeScript lets `"abc"` be a `{ length: number }` and `5` be a `{}`; the check rejects both.
+- **Index patterns** can have one `string` or `number` placeholder. Keys matching any other pattern are not checked, and the macro reports a warning.
+- **Cyclic values** of a recursive type overflow the stack. `JSON.parse` never produces one.
 - **Symbol-keyed and `#private` members are skipped**: they cannot be read off
   arbitrary input.
 - **Class instances are checked structurally**: `is<MyClass>()` checks the

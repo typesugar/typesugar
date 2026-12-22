@@ -1,17 +1,29 @@
 /**
  * @typesugar/validate — end-to-end tests through the REAL transformer.
  *
- * Each test runs `transformCode` over a source file, then executes the
- * emitted validators against real values (no grepping of output text).
+ * Every case is a module of ONE program (building a program per case is what
+ * makes such a file slow); a test transforms its module and executes the
+ * output against real values.
  */
 import { describe, it, expect } from "vitest";
 import * as path from "path";
+import { inspect } from "util";
 import * as ts from "typescript";
+import { isInvalid, isValid } from "@typesugar/fp";
 import "../macros.js";
+import * as runtime from "../index.js";
 // @ts-ignore -- load the transformer's built pipeline directly
 import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
 
-const FILE = path.resolve(__dirname, "../../__validate_e2e_input.ts");
+const DIR = path.resolve(__dirname, "../..");
+const OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  types: [],
+};
 
 interface Expanded {
   code: string;
@@ -19,235 +31,183 @@ interface Expanded {
   warnings: string[];
 }
 
-/** Run the real pipeline (like `transformCode`, but with configurable strictness). */
-function expand(body: string, strict = true): Expanded {
-  const src = `import { is, assert, assertType, validate } from "@typesugar/validate";\n${body}`;
-  const pipeline = new TransformationPipeline(
-    {
-      target: ts.ScriptTarget.Latest,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict,
-      skipLibCheck: true,
-    },
-    [FILE],
-    {
-      readFile: (f: string) => (f === FILE ? src : ts.sys.readFile(f)),
-      fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
-    }
-  );
-  const r = pipeline.transform(FILE);
-  const diags: any[] = r.diagnostics ?? [];
-  const msg = (d: any) => String(d.message ?? d.messageText);
-  return {
-    code: r.code,
-    errors: diags.filter((d) => d.severity === "error").map(msg),
-    warnings: diags.filter((d) => d.severity === "warning").map(msg),
+/** One program over `sources` (module name -> body); returns the expansion of one module. */
+function program<K extends string>(
+  sources: Record<K, string>,
+  options: ts.CompilerOptions = {}
+): (name: K) => Expanded {
+  const files = new Map<string, string>();
+  const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
+  for (const [name, body] of Object.entries<string>(sources)) {
+    files.set(
+      fileOf(name),
+      `import { is, assert, assertType, validate } from "@typesugar/validate";\n${body}`
+    );
+  }
+  let pipeline: InstanceType<typeof TransformationPipeline> | undefined;
+  return (name) => {
+    pipeline ??= new TransformationPipeline({ ...OPTIONS, ...options }, [...files.keys()], {
+      readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
+      fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
+    });
+    const r = pipeline.transform(fileOf(name));
+    const messages = (severity: string) =>
+      (r.diagnostics ?? [])
+        .filter((d: any) => d.severity === severity)
+        .map((d: any) => String(d.message ?? d.messageText));
+    return { code: r.code, errors: messages("error"), warnings: messages("warning") };
   };
 }
 
 function run(code: string): Record<string, any> {
   const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const mod = { exports: {} as Record<string, any> };
   const req = (id: string) => {
-    if (id === "@typesugar/validate") return {};
+    if (id === "@typesugar/validate") return runtime;
     throw new Error("unexpected require: " + id);
   };
   new Function("require", "module", "exports", js)(req, mod, mod.exports);
   return mod.exports;
 }
 
-function build(body: string, strict = true): Record<string, any> {
-  const e = expand(body, strict);
-  expect(e.errors).toEqual([]);
-  return run(e.code);
-}
-
-describe("#17 unions, literals, bigint, enums", () => {
-  it("string | number union", () => {
-    const m = build(`export const g = is<string | number>();`);
-    expect(m.g("a")).toBe(true);
-    expect(m.g(1)).toBe(true);
-    expect(m.g({})).toBe(false);
-    expect(m.g(null)).toBe(false);
-  });
-  it("single string literal", () => {
-    const m = build(`export const g = is<"admin">();`);
-    expect(m.g("admin")).toBe(true);
-    expect(m.g("root")).toBe(false);
-  });
-  it("numeric literal union", () => {
-    const m = build(`export const g = is<1 | 2 | 3>();`);
-    expect(m.g(2)).toBe(true);
-    expect(m.g(99)).toBe(false);
-    expect(m.g("2")).toBe(false);
-  });
-  it("bigint", () => {
-    const m = build(`export const g = is<bigint>();`);
-    expect(m.g(1n)).toBe(true);
-    expect(m.g("x")).toBe(false);
-  });
-  it("enums (numeric and string)", () => {
-    const m = build(`
-      enum Color { Red, Green }
-      enum Dir { Up = "UP", Down = "DOWN" }
-      export const c = is<Color>();
-      export const d = is<Dir>();
-    `);
-    expect(m.c(0)).toBe(true);
-    expect(m.c(1)).toBe(true);
-    expect(m.c(5)).toBe(false);
-    expect(m.d("UP")).toBe(true);
-    expect(m.d("LEFT")).toBe(false);
-  });
-  it("discriminated union of objects", () => {
-    const m = build(`
-      type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
-      export const g = is<Shape>();
-    `);
-    expect(m.g({ kind: "circle", r: 1 })).toBe(true);
-    expect(m.g({ kind: "square", side: 1 })).toBe(true);
-    expect(m.g({ kind: "circle", side: 1 })).toBe(false);
-    expect(m.g({ kind: "tri" })).toBe(false);
-  });
-  it("union inside validate<T>() reports an error", () => {
-    const m = build(`export const v = validate<{ id: string | number }>();`);
-    expect(m.v({ id: true }).error).toBeDefined();
-    expect(m.v({ id: 1 }).value).toEqual({ id: 1 });
-  });
-  it("unsupported types are a compile-time error, not an always-true check", () => {
-    const e = expand(`
-      export function f<T>() { return is<T>(); }
-    `);
-    expect(e.errors.length).toBeGreaterThan(0);
-  });
-});
-
-describe("#18 null input, nullable fields, methods, array-field misclassification", () => {
-  it("null input does not crash validate/assert", () => {
-    const m = build(`
-      interface U { name: string }
-      export const v = validate<U>();
-      export const a = assert<U>();
-      export const g = is<U>();
-    `);
-    expect(() => m.v(null)).not.toThrow(TypeError);
-    expect(m.v(null).error).toBeDefined();
-    expect(() => m.a(undefined)).toThrow(/Validation failed/);
-    expect(m.g(null)).toBe(false);
-  });
-  it("required T | null accepts null", () => {
-    const m = build(`export const g = is<{ x: string | null }>();`);
-    expect(m.g({ x: null })).toBe(true);
-    expect(m.g({ x: "a" })).toBe(true);
-    expect(m.g({ x: 1 })).toBe(false);
-    expect(m.g({})).toBe(false);
-  });
-  it("required T | null accepts null without strictNullChecks too", () => {
-    const m = build(
-      `export const g = is<{ x: string | null }>(); export const t = is<number | null>();`,
-      false
-    );
-    expect(m.g({ x: null })).toBe(true);
-    expect(m.g({ x: 1 })).toBe(false);
-    expect(m.t(null)).toBe(true);
-    expect(m.t("1")).toBe(false);
-  });
-  it("methods are validated as functions", () => {
-    const m = build(`export const g = is<{ run(): void; n: number }>();`);
-    expect(m.g({ run: () => {}, n: 1 })).toBe(true);
-    expect(m.g({ run: {}, n: 1 })).toBe(false);
-  });
-  it("object with an array field is not treated as an array", () => {
-    const m = build(`export const g = is<{ tags: string[] }>();`);
-    expect(m.g({ tags: [] })).toBe(true);
-    expect(m.g({ tags: ["a"] })).toBe(true);
-    expect(m.g({ tags: [1] })).toBe(false);
-    expect(m.g([])).toBe(false);
-  });
-});
-
-describe("#19 property keys, tuples, Date, recursive types", () => {
-  it("quoted / non-identifier keys", () => {
-    const m = build(`export const g = is<{ "first-name": string; 0: number }>();`);
-    expect(m.g({ "first-name": "a", 0: 1 })).toBe(true);
-    expect(m.g({ "first-name": 1, 0: 1 })).toBe(false);
-  });
-  it("tuples", () => {
-    const m = build(`export const g = is<[string, number]>();`);
-    expect(m.g(["a", 1])).toBe(true);
-    expect(m.g([1, "a"])).toBe(false);
-    expect(m.g(["a"])).toBe(false);
-  });
-  it("Date fields", () => {
-    const m = build(`export const g = is<{ at: Date }>();`);
-    expect(m.g({ at: new Date() })).toBe(true);
-    expect(m.g({ at: "2020" })).toBe(false);
-  });
-  it("recursive types", () => {
-    const m = build(`
-      interface Tree { value: number; children: Tree[] }
-      export const g = is<Tree>();
-      export const v = validate<Tree>();
-    `);
-    expect(m.g({ value: 1, children: [{ value: 2, children: [] }] })).toBe(true);
-    expect(m.g({ value: 1, children: [{ value: "x", children: [] }] })).toBe(false);
-    expect(m.v({ value: 1, children: [{ value: "x", children: [] }] }).error).toBeDefined();
-  });
-});
-
-describe("#32 validate<T>() returns fp ValidatedNel", () => {
-  it("Valid is { value }, Invalid is { error: NonEmptyList }", async () => {
-    const { isValid, isInvalid } = await import("@typesugar/fp");
-    const m = build(`
-      interface U { name: string; age: number }
-      export const v = validate<U>();
-    `);
-    const ok = m.v({ name: "a", age: 1 });
-    expect(isValid(ok)).toBe(true);
-    expect(ok.value).toEqual({ name: "a", age: 1 });
-    const bad = m.v({ name: 1, age: "x" });
-    expect(isInvalid(bad)).toBe(true);
-    expect(bad.error.head).toEqual({ path: "$.name", message: "expected string" });
-    expect(bad.error.tail.head).toEqual({ path: "$.age", message: "expected number" });
-    expect(bad.error.tail.tail).toBe(null);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Docs review r3 (guides-c #6, start #7): the generated code must type-check.
-// strictOutput reported TS2339 "Property 'name' does not exist on type
-// 'object'" for every member read; type-check the emitted code here.
-// ---------------------------------------------------------------------------
-
-function typecheckOutput(code: string): string[] {
-  const file = path.resolve(__dirname, "../../__validate_typecheck_input.ts");
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-    skipLibCheck: true,
-    types: [],
-  };
-  const host = ts.createCompilerHost(options);
-  const origGet = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lang, ...rest) =>
-    f === file ? ts.createSourceFile(f, code, lang, true) : origGet(f, lang, ...rest);
-  const origExists = host.fileExists.bind(host);
-  host.fileExists = (f) => f === file || origExists(f);
-  const program = ts.createProgram([file], options, host);
-  const sf = program.getSourceFile(file)!;
-  return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
-    (d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
+/** Type errors of generated modules, checked together in one program. */
+function typecheckOutput(codes: Record<string, string>): string[] {
+  const files = new Map(
+    Object.entries(codes).map(([name, code]) => [path.join(DIR, `__e2e_out_${name}.ts`), code])
   );
+  const options = { ...OPTIONS, noEmit: true };
+  const host = ts.createCompilerHost(options);
+  const { getSourceFile, fileExists } = host;
+  host.getSourceFile = (f, lang, ...rest) =>
+    files.has(f)
+      ? ts.createSourceFile(f, files.get(f)!, lang, true)
+      : getSourceFile.call(host, f, lang, ...rest);
+  host.fileExists = (f) => files.has(f) || fileExists.call(host, f);
+  const p = ts.createProgram([...files.keys()], options, host);
+  return [...files.keys()].flatMap((f) => {
+    const sf = p.getSourceFile(f)!;
+    return [...p.getSyntacticDiagnostics(sf), ...p.getSemanticDiagnostics(sf)].map(
+      (d) =>
+        `${path.basename(f)} TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
+    );
+  });
 }
 
-describe("r3: generated validators type-check", () => {
-  const body = `
+// ---------------------------------------------------------------------------
+// What each type accepts. `is`, `validate` and `assert` must agree on every value.
+// ---------------------------------------------------------------------------
+
+const DECLARATIONS = `
+  export enum Color { Red, Green }
+  export enum Dir { Up = "UP", Down = "DOWN" }
+  export type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
+  export interface Tree { value: number; children: Tree[] }
+  export interface Even { odd?: Odd } export interface Odd { n: number; even?: Even }
+  export interface Address { street: string; city: string; zip: string; country: string }
+  export interface Order { from: Address; to: Address; via: Address[] }
+  export interface Tagged { (a: number): string; tag: string }
+  export class Point { static origin = 0; constructor(public x: number) {} }
+  export type UserId = string & { readonly __brand: "UserId" };
+  declare global { interface Date { addedByTheProgram(): Date } }
+`;
+
+const tagged = Object.assign((a: number) => String(a), { tag: "t" });
+class Point {
+  static origin = 0;
+  constructor(public x: number) {}
+}
+const address = { street: "s", city: "c", zip: "z", country: "AU" };
+
+const TYPES: [type: string, accepts: unknown[], rejects: unknown[]][] = [
+  ["string | number", ["a", 1], [{}, null]],
+  [`"admin"`, ["admin"], ["root"]],
+  ["1 | 2 | 3", [2], [99, "2"]],
+  ["bigint", [1n], ["x"]],
+  ["Color", [0, 1], [5]],
+  ["Dir", ["UP"], ["LEFT"]],
+  [
+    "Shape",
+    [
+      { kind: "circle", r: 1 },
+      { kind: "square", side: 1 },
+    ],
+    [{ kind: "circle", side: 1 }, { kind: "tri" }],
+  ],
+  ["{ id: string | number }", [{ id: 1 }], [{ id: true }]],
+  ["{ name: string }", [{ name: "a" }], [null, undefined, {}]],
+  ["{ x: string | null }", [{ x: null }, { x: "a" }], [{ x: 1 }, {}]],
+  ["{ run(): void; n: number }", [{ run: () => {}, n: 1 }], [{ run: {}, n: 1 }]],
+  ["{ tags: string[] }", [{ tags: [] }, { tags: ["a"] }], [{ tags: [1] }, []]],
+  [
+    `{ "first-name": string; 0: number }`,
+    [{ "first-name": "a", 0: 1 }],
+    [{ "first-name": 1, 0: 1 }],
+  ],
+  ["[string, number]", [["a", 1]], [[1, "a"], ["a"], ["a", 1, 2]]],
+  ["[string, number?]", [["a"], ["a", 1]], [["a", "b"], []]],
+  ["[number, ...string[]]", [[1], [1, "a"]], [[1, 2], []]],
+  // Real dates lack the method this program adds to Date with `declare global`.
+  ["{ at: Date }", [{ at: new Date() }], [{ at: "2020" }]],
+  [
+    "Tree",
+    [{ value: 1, children: [{ value: 2, children: [] }] }],
+    [{ value: 1, children: [{ value: "x", children: [] }] }],
+  ],
+  [
+    "Even",
+    [{}, { odd: { n: 1, even: { odd: { n: 2 } } } }],
+    [{ odd: { n: 1, even: { odd: {} } } }],
+  ],
+  [
+    "Order",
+    [{ from: address, to: address, via: [address] }],
+    [
+      { from: address, to: {}, via: [] },
+      { from: address, to: address, via: [{ ...address, zip: 1 }] },
+    ],
+  ],
+
+  ["Record<string, number>", [{}, { a: 1 }], [{ a: "x" }, null]],
+  ["{ [k: number]: string; name: number }", [{ 0: "a", name: 5 }], [{ 0: 1, name: 5 }, { 0: "a" }]],
+  [
+    "{ [k: string]: string | number; [k: number]: string }",
+    [{ a: 1, 0: "x" }],
+    [{ 0: 5 }, { a: true }],
+  ],
+  [
+    "{ [k: `data-${string}`]: string }",
+    [{ "data-a": "x", other: 1 }, { dat: 1 }],
+    [{ "data-a": 1 }, { "data-": 1 }],
+  ],
+  [
+    "{ [k: `x${number}px`]: number }",
+    [{ x1px: 1, xpx: "a", xapx: "a", x1: "a" }],
+    [{ x1px: "a" }, { "x-1.5px": "a" }],
+  ],
+  ["Record<UserId, number>", [{ u1: 1 }], [{ u1: "x" }]],
+
+  ["Tagged", [tagged], [(a: number) => String(a), { tag: "t" }]],
+  ["(() => void) & { a: number }", [Object.assign(() => {}, { a: 1 })], [() => {}, { a: 1 }]],
+  ["typeof Point", [Point], [() => 1, {}]],
+  ["{ cb: Function }", [{ cb: () => 1 }, { cb: Point }], [{ cb: {} }, {}]],
+];
+
+const cases = {
+  types: `${DECLARATIONS}\n${TYPES.map(
+    ([type], i) =>
+      `type T${i} = ${type};
+       export const t${i} = { is: is<T${i}>(), validate: validate<T${i}>(), assert: assert<T${i}>() };`
+  ).join("\n")}`,
+  typeParameter: `export function f<T>() { return is<T>(); }`,
+  tooManyArguments: `export const r = is<number>(1, 2);`,
+  uncheckedPattern: "export const g = is<{ [k: `${string}-${string}`]: number }>();",
+  validated: `
+    interface U { name: string; age: number }
+    export const v = validate<U>();
+  `,
+  paths: `
     interface Addr { city: string; "zip-code"?: string }
     interface User {
       name: string;
@@ -261,12 +221,146 @@ describe("r3: generated validators type-check", () => {
     export const isUser = is<User>();
     export const checkUser = validate<User>();
     export const assertUser = assert<User>();
-  `;
-  it("is/validate/assert output has no type errors and still runs", () => {
-    const e = expand(body);
-    expect(e.errors).toEqual([]);
-    expect(typecheckOutput(e.code)).toEqual([]);
-    const m = run(e.code);
+  `,
+  recursivePaths: `
+    interface Tree { value: number; children: Tree[] }
+    export const v = validate<Tree>();
+  `,
+  immediate: `
+    interface U { a: number }
+    export const yes = is<U>({ a: 1 });
+    export const no = is<U>({ a: "x" });
+    export const asserted = assert<U>({ a: 2 });
+    export const valid = validate<U>({ a: 4 });
+    export const invalid = validate<U>({ a: "y" });
+    export function narrow(x: unknown): number { return is<U>(x) ? x.a : -1; }
+    export function bad(): U { return assert<U>({ a: "z" }); }
+    let calls = 0;
+    function next(): unknown { calls++; return { a: calls }; }
+    export const once = is<U>(next());
+    export const count = () => calls;
+  `,
+  viaAssert: `interface U { a: number; b?: string[] }\nexport const f = assert<U>();`,
+  viaAlias: `interface U { a: number; b?: string[] }\nexport const f = assertType<U>();`,
+  // In a function, because the CommonJS prologue of the module itself needs `Object`.
+  shadowedGlobals: `
+    interface T { at: Date; tags: string[]; extra: { [k: string]: number } }
+    export function make() {
+      class Date { own = 1 }
+      class Array { own = 1 }
+      class Error { own = 1 }
+      interface Record { own: 1 }
+      const Object = 1, JSON = 2;
+      const own: Record = { own: 1 };
+      return {
+        own: [Date, Array, Error, Object, JSON, own],
+        isT: is<T>(),
+        checkT: validate<T>(),
+        assertT: assert<T>(),
+      };
+    }
+  `,
+  repeated: `
+    ${Array.from({ length: 10 }, (_, i) => `interface T${i} { a: T${i + 1}; b: T${i + 1} }`).join("\n")}
+    interface T10 { x: number }
+    export const g = is<T0>();
+    export const v = validate<T0>();
+  `,
+};
+const expand = program(cases);
+
+function build(name: keyof typeof cases): Record<string, any> {
+  const e = expand(name);
+  expect(e.errors).toEqual([]);
+  return run(e.code);
+}
+
+describe("what each type accepts", () => {
+  let built: Record<string, any> | undefined;
+  it.each(TYPES.map(([type, accepts, rejects], i) => ({ type, accepts, rejects, i })))(
+    "$type",
+    ({ accepts, rejects, i }) => {
+      built ??= build("types");
+      const t = built[`t${i}`];
+      const verdicts = (value: unknown) => ({
+        is: t.is(value),
+        validate: isValid(t.validate(value)),
+        assert: (() => {
+          try {
+            return t.assert(value) === value;
+          } catch (e) {
+            if (!/Validation failed/.test(String(e))) throw e;
+            return false;
+          }
+        })(),
+      });
+      for (const v of accepts)
+        expect(verdicts(v), inspect(v)).toEqual({
+          is: true,
+          validate: true,
+          assert: true,
+        });
+      for (const v of rejects)
+        expect(verdicts(v), inspect(v)).toEqual({
+          is: false,
+          validate: false,
+          assert: false,
+        });
+    }
+  );
+
+  it("without strictNullChecks, a written `null` is still accepted", () => {
+    const loose = program(
+      {
+        nulls: `export const g = is<{ x: string | null }>(); export const t = is<number | null>();`,
+      },
+      { strict: false }
+    )("nulls");
+    expect(loose.errors).toEqual([]);
+    const m = run(loose.code);
+    expect(m.g({ x: null })).toBe(true);
+    expect(m.g({ x: 1 })).toBe(false);
+    expect(m.t(null)).toBe(true);
+    expect(m.t("1")).toBe(false);
+  });
+});
+
+describe("compile-time diagnostics", () => {
+  it("a type that can't be checked is an error, not an always-true check", () => {
+    expect(expand("typeParameter").errors.length).toBeGreaterThan(0);
+  });
+
+  it("more than one argument is an error, not silently ignored", () => {
+    expect(expand("tooManyArguments").errors.join("\n")).toMatch(
+      /is<T>\(\) takes no arguments or one value/
+    );
+  });
+
+  it("an index pattern that can't be checked is reported once", () => {
+    expect(expand("uncheckedPattern").warnings).toEqual([
+      expect.stringContaining("keys matching `${string}-${string}`"),
+    ]);
+  });
+});
+
+describe("validate<T>() errors", () => {
+  it("Valid is { value }, Invalid is { error: NonEmptyList } with every error", () => {
+    const m = build("validated");
+    const ok = m.v({ name: "a", age: 1 });
+    expect(isValid(ok)).toBe(true);
+    expect(ok).toEqual({ value: { name: "a", age: 1 } });
+    const bad = m.v({ name: 1, age: "x" });
+    expect(isInvalid(bad)).toBe(true);
+    expect(bad).toEqual({
+      error: {
+        head: { path: "$.name", message: "expected string" },
+        tail: { head: { path: "$.age", message: "expected number" }, tail: null },
+      },
+    });
+  });
+
+  it("a path points into arrays, optional objects and index signatures", () => {
+    const m = build("paths");
     const good = {
       name: "a",
       age: 1,
@@ -276,87 +370,91 @@ describe("r3: generated validators type-check", () => {
       addr: { city: "c", "zip-code": "z" },
       extra: { a: 1 },
     };
-    expect(m.isUser(good)).toBe(true);
-    expect(m.isUser({ ...good, addr: { city: 1 } })).toBe(false);
-    expect(m.isUser({ ...good, extra: { a: "x" } })).toBe(false);
+    const firstPath = (v: unknown) => m.checkUser(v).error.head.path;
     expect(m.checkUser(good)).toEqual({ value: good });
-    expect(m.checkUser({ ...good, tags: [1] }).error.head.path).toBe("$.tags[0]");
-    expect(m.assertUser(good).name).toBe("a");
+    expect(firstPath({ ...good, tags: [1] })).toBe("$.tags[0]");
+    expect(firstPath({ ...good, addr: { city: "c", "zip-code": 1 } })).toBe(`$.addr["zip-code"]`);
+    expect(firstPath({ ...good, extra: { "a b": "x" } })).toBe(`$.extra["a b"]`);
     expect(() => m.assertUser({ ...good, rest: ["no"] })).toThrow(/Validation failed/);
+  });
+
+  it("a path points inside a recursive type", () => {
+    const m = build("recursivePaths");
+    const leaf = { value: "x", children: [] };
+    const bad = m.v({ value: 1, children: [{ value: 2, children: [leaf, leaf] }] });
+    expect(bad).toEqual({
+      error: {
+        head: { path: "$.children[0].children[0].value", message: "expected number" },
+        tail: {
+          head: { path: "$.children[0].children[1].value", message: "expected number" },
+          tail: null,
+        },
+      },
+    });
   });
 });
 
-// ---------------------------------------------------------------------------
-// is<T>(value) / assert<T>(value) / validate<T>(value): the immediate form
-// (typia's `is<T>(input)` shape). An argument used to be silently dropped:
-// `is<U>({ a: 1 })` returned the guard FUNCTION, which is always truthy.
-// ---------------------------------------------------------------------------
-
 describe("immediate form: a value argument checks it on the spot", () => {
-  const body = `
-    interface U { a: number }
-    export const yes = is<U>({ a: 1 });
-    export const no = is<U>({ a: "x" });
-    export const asserted = assert<U>({ a: 2 });
-    export const assertedType = assertType<U>({ a: 3 });
-    export const valid = validate<U>({ a: 4 });
-    export const invalid = validate<U>({ a: "y" });
-    export function narrow(x: unknown): number { return is<U>(x) ? x.a : -1; }
-    export function bad(): U { return assert<U>({ a: "z" }); }
-  `;
-  it("returns a boolean / the value / a Validated, and type-checks", () => {
-    const e = expand(body);
-    expect(e.errors).toEqual([]);
-    expect(typecheckOutput(e.code)).toEqual([]);
-    const m = run(e.code);
+  it("returns a boolean / the value / a Validated, evaluating the argument once", () => {
+    const m = build("immediate");
     expect(m.yes).toBe(true);
     expect(m.no).toBe(false);
     expect(m.asserted).toEqual({ a: 2 });
-    expect(m.assertedType).toEqual({ a: 3 });
     expect(m.valid).toEqual({ value: { a: 4 } });
     expect(m.invalid.error.head).toEqual({ path: "$.a", message: "expected number" });
     expect(m.narrow({ a: 5 })).toBe(5);
     expect(m.narrow({})).toBe(-1);
     expect(() => m.bad()).toThrow(/Validation failed/);
-  });
-
-  it("evaluates the argument exactly once", () => {
-    const m = build(`
-      interface U { a: number }
-      let calls = 0;
-      function next(): unknown { calls++; return { a: calls }; }
-      export const r = is<U>(next());
-      export const count = () => calls;
-    `);
-    expect(m.r).toBe(true);
+    expect(m.once).toBe(true);
     expect(m.count()).toBe(1);
-  });
-
-  it("more than one argument is a compile-time error, not silently ignored", () => {
-    const e = expand(`export const r = is<number>(1, 2);`);
-    expect(e.errors.join("\n")).toMatch(/is<T>\(\) takes no arguments or one value/);
   });
 });
 
-// ---------------------------------------------------------------------------
-// assertType<T>(): first-class alias of assert<T>() (typescript-is / typia v2
-// naming), so a file can also import @typesugar/testing's `assert`.
-// ---------------------------------------------------------------------------
-
 describe("assertType<T>() is an alias of assert<T>()", () => {
   it("expands to the same code and behaves the same", () => {
-    const viaAssert = expand(
-      `interface U { a: number; b?: string[] }\nexport const f = assert<U>();`
-    );
-    const viaAlias = expand(
-      `interface U { a: number; b?: string[] }\nexport const f = assertType<U>();`
-    );
-    expect(viaAlias.errors).toEqual([]);
     // The harness imports all four names; only the unused-import line differs.
     const body = (code: string) => code.split("\n").filter((l) => !l.startsWith("import "));
-    expect(body(viaAlias.code)).toEqual(body(viaAssert.code));
-    const m = run(viaAlias.code);
+    expect(body(expand("viaAlias").code)).toEqual(body(expand("viaAssert").code));
+    const m = build("viaAlias");
     expect(m.f({ a: 1 })).toEqual({ a: 1 });
     expect(() => m.f({ a: 1, b: [2] })).toThrow(/Validation failed/);
+  });
+});
+
+describe("generated code", () => {
+  it("type-checks", () => {
+    const names = [
+      "types",
+      "paths",
+      "recursivePaths",
+      "immediate",
+      "shadowedGlobals",
+      "repeated",
+    ] as const;
+    expect(typecheckOutput(Object.fromEntries(names.map((n) => [n, expand(n).code])))).toEqual([]);
+  });
+
+  it("uses the real globals in a file that has its own Date, Array, Error, ...", () => {
+    const m = build("shadowedGlobals").make();
+    const good = { at: new Date(), tags: ["a"], extra: { a: 1 } };
+    expect(m.isT(good)).toBe(true);
+    expect(m.isT({ ...good, at: { own: 1 } })).toBe(false);
+    expect(m.checkT({ ...good, extra: { a: "x" } }).error.head.path).toBe(`$.extra["a"]`);
+    expect(() => m.assertT({ ...good, tags: [1] })).toThrow(/Validation failed/);
+  });
+
+  it("emits a repeated type once, so size doesn't double at each level", () => {
+    expect(expand("repeated").code.length).toBeLessThan(20_000);
+    const m = build("repeated");
+    let value: unknown = { x: 1 };
+    let wrong: unknown = { x: "1" };
+    for (let i = 0; i < 10; i++) {
+      wrong = { a: value, b: wrong };
+      value = { a: value, b: value };
+    }
+    expect(m.g(value)).toBe(true);
+    expect(m.g(wrong)).toBe(false);
+    expect(m.v(value)).toEqual({ value });
+    expect(m.v(wrong).error.head.path).toBe("$" + ".b".repeat(10) + ".x");
   });
 });
