@@ -194,7 +194,8 @@ function remainingValueReferences(
 /**
  * The names JSX in `sourceFile` still needs once it is lowered to calls:
  * the root of the JSX factory and of the fragment factory (a pragma's, an
- * option's, or `React`). No identifier in the tree says so. Empty without JSX.
+ * option's, or `React`). No identifier in the tree says so. Empty without JSX,
+ * and under the automatic runtime, which brings its own import.
  */
 function jsxFactoryRoots(
   sourceFile: ts.SourceFile,
@@ -208,6 +209,13 @@ function jsxFactoryRoots(
     ts.isJsxFragment(node) ||
     (ts.forEachChild(node, hasJsx) ?? false);
   if (!hasJsx(sourceFile)) return [];
+  // Internal to TypeScript; it reads the file's pragmas as well as the options.
+  const automatic = (
+    ts as unknown as {
+      getJSXImplicitImportBase?(o: ts.CompilerOptions, f: ts.SourceFile): string | undefined;
+    }
+  ).getJSXImplicitImportBase?.(options, written);
+  if (automatic) return [];
   const root = (name: ts.EntityName): string =>
     ts.isIdentifier(name) ? name.text : root(name.left);
   const factory = resolver.getJsxFactoryEntity?.(written);
@@ -238,6 +246,7 @@ function jsxFactoryRoots(
 function withoutRebuiltTypeOnlySyntax(
   sourceFile: ts.SourceFile,
   factory: ts.NodeFactory,
+  resolver: EmitResolverLike,
   options: ts.CompilerOptions
 ): ts.SourceFile {
   const rebuilt = sourceFile.statements.filter(
@@ -256,15 +265,13 @@ function withoutRebuiltTypeOnlySyntax(
   }
   // Under emitDecoratorMetadata a type annotation can be a run-time
   // reference, so any reference keeps a binding (TypeScript still drops an
-  // unreferenced one). The classic JSX factory (`React`, or jsxFactory's
-  // root) has no identifier before JSX is lowered: kept.
+  // unreferenced one).
   const values = verbatim
     ? undefined
     : remainingValueReferences(sourceFile, bound, !!options.emitDecoratorMetadata);
-  if (values && options.jsx === ts.JsxEmit.React) {
-    for (const factory of [options.jsxFactory ?? "React", options.jsxFragmentFactory]) {
-      if (factory) values.add(factory.split(".")[0]);
-    }
+  if (values) {
+    const written = ts.getParseTreeNode(sourceFile, ts.isSourceFile) ?? sourceFile;
+    for (const name of jsxFactoryRoots(sourceFile, written, resolver, options)) values.add(name);
   }
   const used = (name: ts.Identifier) => !values || values.has(name.text);
 
@@ -355,6 +362,7 @@ export function keepMacroReferencedImports(
     sourceFile = withoutRebuiltTypeOnlySyntax(
       sourceFile,
       context.factory,
+      resolver,
       context.getCompilerOptions()
     );
     // Nothing is elided under verbatimModuleSyntax. A file the macros left

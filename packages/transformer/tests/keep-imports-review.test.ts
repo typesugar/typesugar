@@ -95,6 +95,33 @@ export const el = ${jsx};
     expect(js).toContain(importLine);
   });
 
+  it("still drops it under the automatic runtime", () => {
+    const js = emitJs(
+      {
+        "main.tsx": view(`import * as React from "./react";`, "React.version", "<b />"),
+        "react.d.ts": react,
+      },
+      { jsx: ts.JsxEmit.ReactJSX }
+    );
+    expect(js).not.toContain("./react");
+  });
+
+  it("keeps a @jsx pragma's root in an import the macros rebuilt", () => {
+    const js = emitJs(
+      {
+        "main.tsx": `/** @jsx quote */
+import { cfg, quote } from "@typesugar/macros";
+declare global { namespace JSX { interface IntrinsicElements { b: {} } } }
+export const version = cfg("a_condition_nobody_sets", 1, "none");
+export const el = <b />;
+`,
+      },
+      { jsx: ts.JsxEmit.React }
+    );
+    expect(js).toContain(`quote("b"`);
+    expect(js).toMatch(/import \{ quote \} from "@typesugar\/macros"/);
+  });
+
   it("still drops it when the expansion has no JSX", () => {
     const js = emitJs(
       {
