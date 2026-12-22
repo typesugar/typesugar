@@ -307,7 +307,8 @@ comments included, is left as it is.
 If a round adds an error, `fix` takes back the fixes that touched the file with the new
 error (all of the round's, if none did) and carries on without them. It prints each as
 `Taken back`, with the error; `--json` lists them in `rolledBack`. An error counts as new
-when its place had none with that code, even if another error went away. The check can't see
+when its place had none with that code, even if another error went away. So a correct import
+is taken back too when it reveals an error the missing name had hidden. The check can't see
 a change in what the program does, so run your tests after `fix`.
 
 | Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                   |
@@ -344,8 +345,8 @@ typesugar fix --code TS9705
   `const showA = derived<Show<A>>()`, a `summon<Show<B>>()` in reach uses `showA` too if
   `A` and `B` accept each other's values, and prints `A(x = 1)` for a `B`. An optional field
   is enough of a difference to matter: an `Eq<A>` ignores it.
-- **A name with another meaning.** If a project file, or a package that one imports or
-  re-exports from, exports the name too, each module is offered. So is a name found only
+- **A name with another meaning.** If a project file (a `.d.ts` counts), or a package that one
+  imports or re-exports from, exports the name too, each module is offered. So is a name found only
   in a typesugar package the program already loads (`isValid`), since it could be any word.
 - **An operator already used natively.** `value + "text"` and `value += "text"` change
   meaning when `+` becomes a typeclass operator. An operand of type `any` or `unknown`, or

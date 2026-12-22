@@ -715,6 +715,9 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
         "src/exported-b.cts": `export import m = require("./exported.cjs");\n${early}`,
         "src/call.cts": main("call-b"),
         "src/call-b.cts": `const m = require("./call.cjs");\n${early}`,
+        "src/js.cts": main("js-b"),
+        "src/js-b.cjs": `const m = require("./js.cjs");\nexports.b = m.text({ x: 1 });\n`,
+        "src/js-b.d.cts": `export declare const b: string;\n`,
         // Loaded when b() runs, after both files.
         "src/dynamic.cts": main("dynamic-b"),
         "src/dynamic-b.cts": `export const b = () => import("./dynamic.cjs");\n`,
@@ -727,6 +730,7 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
       ["src/call.cts", [false]],
       ["src/equals.cts", [false]],
       ["src/exported.cts", [false]],
+      ["src/js.cts", [false]],
     ]);
   });
 
@@ -742,16 +746,21 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
       expect(fixes.filter((f) => f.safe || f.preferred)).toEqual([]);
       return fixes.map((f) => /from "(.*)"/.exec(f.description)![1]);
     };
-    const [named, star, own] = await Promise.all([
+    const [named, star, own, declared] = await Promise.all([
       offers({ "src/prelude.ts": `export { Either, Option } from "effect";\n` }),
       offers({ "src/prelude.ts": `export * from "effect";\n` }),
       offers({
         "src/main.ts": `import { Effect } from "effect";\nexport const e = Effect.void;\n`,
       }),
+      offers({
+        "src/types.d.ts": `export type Either<A, B> = { a: A } | { b: B };\nexport type Id = string;\n`,
+        "src/use.ts": `import type { Id } from "./types.js";\nexport type U = Id;\n`,
+      }),
     ]);
     expect(named).toEqual(["@typesugar/fp", "./prelude", "effect"]);
     expect(star).toEqual(named);
     expect(own).toEqual(["@typesugar/fp", "effect"]);
+    expect(declared).toEqual(["@typesugar/fp", "./types.js"]);
   });
 
   it("imports a type-only name alike under Bundler and NodeNext (TS2304)", async () => {
