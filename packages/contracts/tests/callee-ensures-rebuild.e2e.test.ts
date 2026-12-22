@@ -123,6 +123,17 @@ describe("a pipeline expands a caller again", () => {
     expect(appIn(pipeline)).toBe(true);
   });
 
+  it("when an edit it was first expanded with is undone", () => {
+    const pipeline = pipelineOf();
+    pipeline.transform(at("src/floor.ts"));
+    edit("src/floor.ts", "result >= 0", "result >= -1");
+    expect(appIn(pipeline)).toBe(true);
+    edit("src/floor.ts", "result >= -1", "result >= 0");
+    expect(appIn(pipeline)).toBe(false);
+    edit("src/floor.ts", "result >= 0", "result >= -1");
+    expect(appIn(pipeline)).toBe(true);
+  });
+
   it("from the disk cache only under the same settings and the same callee", () => {
     const diskCache = at("cache");
     const build = (settings: Parameters<typeof contracts.setContractConfig>[0]): boolean => {
@@ -130,7 +141,7 @@ describe("a pipeline expands a caller again", () => {
       const pipeline = pipelineOf({ diskCache });
       for (const rel of Object.keys(SOURCES)) pipeline.transform(at(rel));
       const checked = appIn(pipeline);
-      pipeline.saveDiskCache?.();
+      pipeline.cleanup();
       return checked;
     };
     const FULL = { mode: "full", proveAtCompileTime: true } as const;
@@ -172,6 +183,17 @@ describe("a pipeline follows a package's declarations", () => {
     expect(dependencies).toContain(at("src/node_modules/lib/floor.d.ts"));
     install(files);
     expect(appIn(pipeline)).toBe(true);
+  });
+
+  it("and no others", () => {
+    write({
+      "src/app.ts": `import "other";\n${APP.replace("./floor", "lib")}`,
+      "src/node_modules/other/package.json": JSON.stringify({ name: "other", types: "index.d.ts" }),
+      "src/node_modules/other/index.d.ts": "export {};\n",
+    });
+    const { dependencies } = pipelineOf().transform(at("src/app.ts"));
+    expect(dependencies).toContain(at("src/node_modules/lib/floor.d.ts"));
+    expect(dependencies).not.toContain(at("src/node_modules/other/index.d.ts"));
   });
 
   it("when they changed before the caller was first expanded", () => {

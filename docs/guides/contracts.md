@@ -577,6 +577,9 @@ A condition of `f` is used when all of these hold. Otherwise the caller's check 
 - **The check of `f` ran or was proven.** One that `mode` or `strip` dropped is not used, so a check in the caller
   still catches a wrong result.
 - **`f` doesn't lead back to the caller.** A proof about a recursive function doesn't use what the function itself promises.
+- **In the function's own file, no argument is an object that could be a typeclass instance**: a `const` holding an object
+  literal, or an object read from a property or a call without arguments. typesugar may replace such a call with a
+  copy of the function that has no checks.
 
 A function has no promises for its callers when its file activates or declares a typeclass with operators, or
 contains the text `no typesugar`, or when it is a generator or has another macro or decorator on it.
@@ -744,8 +747,8 @@ A function that is given, or gives, what its type excludes:
 A function other than the one whose promise was used:
 
 - **A function replaced while the program runs**: a module mock (`vi.mock`), or a static method overwritten from a
-  third file or by `Object.assign` through another name for the class. The prover looks for assignments only in the
-  function's file and the caller's.
+  third file, through another name for the class or for `Object.assign`, or by a function that is given the class.
+  The prover looks for assignments only in the function's file and the caller's.
 - **A file that is not the one TypeScript read**: a bundler alias, or a `.d.ts` from another version of the package or
   written by hand.
 - **A file the build leaves alone**: one in the plugin's `exclude`, whose `ensures:` is then never checked. Put
@@ -761,6 +764,8 @@ A type that claims more than was checked:
   assigned, or `(shape as Circle).radius` when the shape is a square, with no `radius`.
 - **A property that the value's type didn't mention.** With `const mid: { a: number } = raw`, where `raw` also has
   `p: -5`, `mid` is accepted as an `{ a: number; p?: Positive }`.
+- **A `number` that holds a string**: `const n: number = JSON.parse(text)`. JavaScript compares two strings as text,
+  so `a > b` and `b >= 6` are both true for `"6"` and `"50"`, and the prover concludes `a > 6`.
 - **`never`**: `-5 as never` goes anywhere.
 - `// @ts-ignore`, `// @ts-expect-error`, a file with `"use no typesugar"`, a wrong declaration file, and
   JavaScript.

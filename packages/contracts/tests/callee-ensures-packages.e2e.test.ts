@@ -354,3 +354,43 @@ describe("tags in a .d.ts", () => {
     }
   );
 });
+
+describe("a function its own file replaces", () => {
+  const K = `export class K { static m(n: number): number { ensures: { result >= 0; } return Math.abs(n); } }`;
+  it.each([
+    ["a static method", `${K}\nK.m = () => -1;`],
+    ["by Object.assign", `${K}\nObject.assign(K, { m: () => -1 });`],
+    ["in a static block", K.replace(/}$/, "static { this.m = () => -1; } }")],
+    [
+      "in a static block of a class with no name",
+      K.replace("class K", "default class").replace(/}$/, "static { this.m = () => -1; } }"),
+    ],
+    ["a method named by a string", `${K.replace("static m", 'static "m"')}\nK.m = () => -1;`],
+    [
+      "a function",
+      `export function g(n: number): number { ensures: { result >= 0; } return Math.abs(n); }\n(g as any) = () => -1;`,
+    ],
+  ])("has no tags: %s", (_, text) => {
+    contracts.setContractConfig(FULL);
+    const source = newProject({ "index.ts": `import "@typesugar/contracts/syntax";\n${text}\n` });
+    expect(source.transform("index.ts").errors).toEqual([]);
+    expect(source.build()["index.d.ts"]).not.toContain("@contract");
+  });
+});
+
+describe("another package's source in the program", () => {
+  it("gives nothing: its own build decides whether its checks run", () => {
+    contracts.setContractConfig(FULL);
+    const project = newProject({
+      "lib/package.json": `{ "name": "lib", "type": "module" }`,
+      "lib/index.ts": GEOMETRY,
+      "app.ts": `import "@typesugar/contracts/syntax";
+import { level } from "./lib/index.js";
+export function f(n: number): number { const v = level(n); assert: { v >= 0; } return v; }
+`,
+    });
+    expect(project.transform("app.ts").errors).toEqual([]);
+    const { conditions } = contractsReportFor(project.program);
+    expect(conditions.filter((c) => c.owner === "f").map((c) => c.outcome)).toEqual(["kept"]);
+  });
+});

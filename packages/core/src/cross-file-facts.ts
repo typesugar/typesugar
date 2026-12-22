@@ -19,8 +19,8 @@ import { sharedAcrossBuilds } from "./shared-state.js";
 
 interface CrossFileFacts {
   followed: boolean;
-  /** By name of the expanded file: is one of the files its facts came from a declaration file? */
-  readonly users: Map<string, { fromDeclarations: boolean }>;
+  /** By name of the expanded file, the declaration files its facts came from. */
+  readonly users: Map<string, Set<string>>;
 }
 
 const byProgram = sharedAcrossBuilds("crossFileFacts@1", () => {
@@ -56,15 +56,18 @@ export function recordCrossFileFact(
 ): void {
   if (user === source) return;
   const { users } = factsOf(program);
-  const known = users.get(user.fileName);
-  const fromDeclarations = source.isDeclarationFile || known?.fromDeclarations === true;
-  users.set(user.fileName, { fromDeclarations });
+  const declarations = users.get(user.fileName) ?? new Set();
+  if (source.isDeclarationFile) declarations.add(source.fileName);
+  users.set(user.fileName, declarations);
 }
 
-/** What `file` was expanded with from other files; undefined for nothing. */
+/**
+ * The declaration files that `file` was expanded with facts from; empty when all
+ * came from sources, undefined when there were none.
+ */
 export function crossFileFactsUsedIn(
   program: ts.Program,
   file: ts.SourceFile
-): { readonly fromDeclarations: boolean } | undefined {
+): ReadonlySet<string> | undefined {
   return byProgram.get(program)?.users.get(file.fileName);
 }

@@ -26,7 +26,6 @@ import {
   canUseCrossFileFacts,
   declaredExportOf,
   globalRegistry,
-  hasJsDocTag,
   isJSDocTagAtLineStart,
   packageNameOfFile,
   scanImportsForScope,
@@ -36,7 +35,7 @@ import { isLibSymbol } from "./builtin-calls.js";
 import { parseExpressionText } from "./expression-text.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
 import { COMPARED, isReadOperator } from "./terms.js";
-import { kindOf, unwrap, type Kind } from "./values.js";
+import { isPrimitive, kindOf, unwrap, type Kind } from "./values.js";
 import { FunctionVariables, variableOf } from "./variables.js";
 
 /** A function whose summary can be read: not an instance method, which a subclass may override. */
@@ -260,6 +259,17 @@ function isMemberWritten(
 // Summaries
 // ---------------------------------------------------------------------------
 
+/** Does the file that declares `fn` put another function in its place, as far as can be told? */
+export function isReplacedInItsFile(program: ts.Program, fn: SummarisedFunction): boolean {
+  const { names, members, anyMember, usesEval } = fileFacts(program, fn.getSourceFile());
+  const own = ts.isClassDeclaration(fn.parent) ? fn.parent : fn;
+  const ownName = own.name && ts.isIdentifier(own.name) ? own.name.text : "";
+  if (usesEval || names.has(ownName)) return true;
+  if (own === fn) return false;
+  const isNamed = fn.name && (ts.isIdentifier(fn.name) || ts.isStringLiteralLike(fn.name));
+  return !isNamed || members.has(fn.name.text) || anyMember.has(ownName) || anyMember.has("this");
+}
+
 /** The summary of `declaration`, or undefined when it promises nothing a caller can use. */
 export function summaryOf(
   program: ts.Program,
@@ -283,14 +293,15 @@ export function summaryOf(
 export function usableSummary(
   program: ts.Program,
   declaration: SummarisedFunction,
-  caller: ts.SourceFile,
+  call: ts.CallExpression,
   areEnsuresChecked: () => boolean
 ): CalleeSummary | undefined {
+  const caller = call.getSourceFile();
   const isOwnFile = declaration.getSourceFile() === caller;
   if (!isOwnFile && !canUseCrossFileFacts(program)) return undefined;
   const summary = summaryOf(program, declaration);
   if (!summary || summary.published) return summary;
-  if (isOwnFile && takesDictionary(program, declaration)) return undefined;
+  if (isOwnFile && mayBeCopied(program, declaration, call)) return undefined;
   const packageOf = (file: ts.SourceFile): string | undefined => packageNameOfFile(file.fileName);
   return packageOf(declaration.getSourceFile()) === packageOf(caller) && areEnsuresChecked()
     ? summary
@@ -298,18 +309,48 @@ export function usableSummary(
 }
 
 /**
- * Does `fn` take a typeclass instance? A call in its own file may then be
- * replaced by a specialized copy of its body, without its checks. (#210 makes
- * that a call again; then this can go.)
+ * May `call`, in the file of `fn`, be replaced by a specialized copy of `fn`'s
+ * body, which has no checks? The transformer makes one when it can read an
+ * argument, or what `= implicit()` fills in, as an instance. That goes by the
+ * argument alone: any `const` with a generic type may be one, and the parameter
+ * may have any type. This says yes to more than the transformer does
+ * (`tryExtractInstanceFromSource` in `@typesugar/macros`), which costs a fact.
+ * (#210 makes such a copy a call again; then this can go.)
  */
-function takesDictionary(program: ts.Program, fn: SummarisedFunction): boolean {
+function mayBeCopied(
+  program: ts.Program,
+  fn: SummarisedFunction,
+  call: ts.CallExpression
+): boolean {
   const checker = program.getTypeChecker();
-  return fn.parameters.some((p) =>
-    (checker.getTypeAtLocation(p).symbol?.declarations ?? []).some(
-      (d) =>
-        ts.isInterfaceDeclaration(d) && (hasJsDocTag(d, "typeclass") || decoratorsOf(d).length > 0)
-    )
+  return (
+    fn.parameters.some((p) => p.initializer && ts.isCallExpression(unwrap(p.initializer))) ||
+    call.arguments.some((argument) => mayNameInstance(checker, argument, new Set()))
   );
+}
+
+/** Is `expression` a name for an object literal, or can that not be told from here? */
+function mayNameInstance(
+  checker: ts.TypeChecker,
+  expression: ts.Expression,
+  seen: Set<ts.Node>
+): boolean {
+  const node = unwrap(expression);
+  // `ns.instance`, a companion's `Point.Eq`, and `makeInstance()`.
+  const isOpaque =
+    ts.isPropertyAccessExpression(node) ||
+    (ts.isCallExpression(node) && node.arguments.length === 0);
+  if (isOpaque) return !isPrimitive(checker.getTypeAtLocation(node));
+  if (!ts.isIdentifier(node)) return false;
+  const declarations = variableOf(checker, node)?.declarations ?? [];
+  return declarations.some((d) => {
+    if (seen.has(d) || !ts.isVariableDeclaration(d) || !d.initializer) return false;
+    seen.add(d);
+    return (
+      ts.isObjectLiteralExpression(unwrap(d.initializer)) ||
+      mayNameInstance(checker, d.initializer, seen)
+    );
+  });
 }
 
 /** From the `ensures:` blocks of a function in this program. */

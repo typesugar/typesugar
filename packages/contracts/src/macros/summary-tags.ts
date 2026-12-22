@@ -22,6 +22,7 @@ import { isSyntheticNode, trustedCallee, type MacroContext } from "@typesugar/co
 import {
   ENSURES_TAG,
   STATUS_TAG,
+  isReplacedInItsFile,
   summaryOf,
   tagTextOf,
   type SummarisedFunction,
@@ -39,7 +40,7 @@ export function summaryTags(
   if (outcomes.size === 0 || !written || isSyntheticNode(written) || written.body !== fn.body) {
     return [];
   }
-  if (!isExported(ctx.typeChecker, written)) return [];
+  if (!isExported(ctx.typeChecker, written) || isReplacedInItsFile(ctx.program, written)) return [];
   const conditions = summaryOf(ctx.program, written)?.conditions.flatMap((condition) => {
     const text = tagTextOf(condition);
     return text === undefined ? [] : [`@${ENSURES_TAG} ${text}`];

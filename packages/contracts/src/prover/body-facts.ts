@@ -576,7 +576,7 @@ export class BodyFacts {
     const callee = resolveCallee(program, unwrap(call.expression));
     const { sourceFile } = this.ctx;
     const summary =
-      callee && usableSummary(program, callee, sourceFile, () => this.hooks.areEnsuresChecked());
+      callee && usableSummary(program, callee, call, () => this.hooks.areEnsuresChecked());
     if (!summary || summary.isAwaited !== isAwaited) return [];
     if (callsBack(program, summary.declaration, this.body.parent as ContractFunction)) return [];
 

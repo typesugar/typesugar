@@ -457,6 +457,22 @@ const KEPT: Record<string, Case> = {
   },
 };
 
+/**
+ * `[parameter, argument]` of calls that the transformer replaces by a copy of the
+ * callee, because it can read the argument as an instance. The parameter's type says nothing about it.
+ */
+const COPIED: ReadonlyArray<readonly [parameter: string, argument: string]> = [
+  ["S: Scale<number>", "scaleNumber"],
+  ["S: Readonly<Scale<number>>", "scaleNumber"],
+  ["S: Scale<number> & { x?: 1 }", "scaleNumber"],
+  ["S: { scale(a: number): number }", "scaleNumber"],
+  ["S: { scale(a: number): number }", "inferred"],
+  ["S: any", "hidden"],
+  ["S: Plain<number>", "plain"],
+  ["S: Plain<number>", "ns.other"],
+  ["S: Plain<number>", "makePlain()"],
+];
+
 const files: Record<string, string> = {
   "lib.ts": LIB,
   "scale.ts": `/** @typeclass */ export interface Scale<A> { scale(a: A): number }
@@ -469,6 +485,26 @@ function scaled<A>(a: A, n: number, S: Scale<A> = implicit()): number { ensures:
 export function f(n: number): number { const v = scaled(1, n); assert: { v >= n; } return v; }
 export function g(n: number): number { const v = scaled(1, n, scaleNumber); assert: { v >= n; } return v; }
 `,
+  "other.ts": `import { type Plain } from "./plain.js";
+export const other: Plain<number> = { scale: (a) => a };
+`,
+  "plain.ts": `export interface Plain<A> { scale(a: A): number }`,
+  ...Object.fromEntries(
+    COPIED.map(([parameter, argument], i) => [
+      `copied${i}.ts`,
+      `import "@typesugar/contracts/syntax";
+import { type Scale, scaleNumber } from "./scale.js";
+import { type Plain } from "./plain.js";
+import * as ns from "./other.js";
+/** @impl Scale<number> */ const inferred = { scale: (a: number): number => a };
+const hidden: object = scaleNumber;
+const plain: Plain<number> = { scale: (a) => a };
+const makePlain = (): Plain<number> => ({ scale: (a) => a });
+function scaled(n: number, ${parameter}): number { ensures: (r) => { r >= n; }; return S.scale(1); }
+export function f(n: number): number { const v = scaled(n, ${argument}); assert: { v >= n; } return v; }
+`,
+    ])
+  ),
   "barrel.ts": `export { abs as again } from "./lib.js";`,
 };
 const fileOf = new Map<string, string>();
@@ -567,5 +603,12 @@ describe("the report names the callee", () => {
     expect(callees("a promise that rests on another function's")).toEqual([
       { name: "twice", status: "proven", assumes: ["callee-ensures"] },
     ]);
+  });
+});
+
+describe("a call that becomes a copy of the callee without its checks", () => {
+  it.each(COPIED.map((c, i) => [...c, i] as const))("(%s) given %s", (_, __, i) => {
+    expect(project.transform(`copied${i}.ts`).errors).toEqual([]);
+    expect(() => project.load(`copied${i}.ts`).f(5)).toThrow(contracts.ContractError);
   });
 });
