@@ -1,5 +1,5 @@
 /**
- * Exact, strict decimal parsing shared by FixedDecimal, BigDecimal and Money (MU-9, MU-10, MU-19).
+ * Exact, strict decimal parsing shared by FixedDecimal, BigDecimal and Money.
  *
  * Accepts `[+-]digits[.digits][e[+-]digits]` (also `.5` and `5.`), and nothing
  * else: no empty string, no hex/octal/binary prefixes (which `BigInt()` would

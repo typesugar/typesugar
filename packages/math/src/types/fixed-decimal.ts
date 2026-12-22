@@ -78,6 +78,7 @@ export function fixed<N extends number>(
   scale: N,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): FixedDecimal<N> {
+  getScaleFactor(scale); // throws for a negative or fractional scale
   if (typeof value === "bigint") {
     // Assume already at correct scale
     return value as FixedDecimal<N>;

@@ -23,6 +23,7 @@
  */
 
 import type { Numeric, Fractional } from "@typesugar/std";
+import { gcd } from "./modular.js";
 
 // ============================================================================
 // Type Definition
@@ -409,6 +410,7 @@ export function rationalRoots(p: Polynomial<number>): number[] {
   const denominators = factors(Math.abs(coeffs[coeffs.length - 1]));
   for (const num of factors(Math.abs(coeffs[lowest]))) {
     for (const den of denominators) {
+      if (gcd(num, den) !== 1) continue; // the same candidate in lowest terms comes up too
       for (const n of [num, -num]) {
         if (isRoot(reduced, BigInt(n), BigInt(den))) roots.add(n / den);
       }
@@ -484,13 +486,14 @@ export function numericPolynomial<F>(N: Numeric<F>): Numeric<Polynomial<F>> {
 
 /**
  * Check if two polynomials are equal. `number` coefficients may differ by up to
- * 1e-10; every other coefficient type is compared exactly.
+ * 1e-10; every other coefficient type is compared exactly, including `Complex`.
  */
 export function equals<F>(a: Polynomial<F>, b: Polynomial<F>, N: Numeric<F>): boolean {
   const ca = polynomial([...a.coeffs], N).coeffs;
   const cb = polynomial([...b.coeffs], N).coeffs;
   if (ca.length !== cb.length) return false;
   return ca.every((c, i) => {
+    if (structurallyEqual(c, cb[i])) return true; // `c - c` is not zero for an interval
     const diff = N.sub(c, cb[i]);
     return typeof diff === "number" ? Math.abs(diff) <= 1e-10 : isZeroCoeffWith(diff, N);
   });
@@ -500,7 +503,8 @@ export function equals<F>(a: Polynomial<F>, b: Polynomial<F>, N: Numeric<F>): bo
  * Pretty-print a polynomial.
  *
  * @param show - How to print a coefficient, for example `rationalToString`.
- *   The default prints `N.toNumber(c)`, which throws for a complex coefficient.
+ *   The default prints `N.toNumber(c)`, which throws for a coefficient
+ *   with an imaginary part.
  *   Text other than a plain number is put in parentheses.
  */
 export function toString<F>(

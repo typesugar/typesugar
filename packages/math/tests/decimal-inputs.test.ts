@@ -22,6 +22,7 @@ import {
   roundNumber,
   EUR,
   JPY,
+  KWD,
   USD,
   type RoundingMode,
 } from "../src/index.js";
@@ -47,6 +48,8 @@ function property(seed: number, check: (rand: () => number, mode: RoundingMode) 
   }
 }
 const int = (rand: () => number, max: number) => Math.floor(rand() * max);
+/** Half of them negative. */
+const signed = (rand: () => number, max: number) => int(rand, max) * (rand() < 0.5 ? -1 : 1);
 
 describe("numbers become exact decimals", () => {
   it("keeps whole cents in every mode", () => {
@@ -64,7 +67,7 @@ describe("numbers become exact decimals", () => {
       return [fixed(x, 2, mode), exact(x, 2, mode), x];
     });
     property(22, (rand, mode) => {
-      const x = int(rand, 1e15) / 100;
+      const x = signed(rand, 1e15) / 100;
       return [moneyFromMajor(x, USD, mode), exact(x, 2, mode), x];
     });
   });
@@ -73,11 +76,13 @@ describe("numbers become exact decimals", () => {
     expect(fixedToString(fixed(1.1, 18), 18)).toBe("1.100000000000000000");
     expect(fixed(1e300, 2)).toBe(10n ** 302n);
     expect(() => fixed(NaN, 2)).toThrow(RangeError);
+    expect(() => fixed(1234, -2)).toThrow(RangeError);
+    expect(() => fixed(1234n, 1.5)).toThrow(RangeError);
   });
 
   it("roundNumber", () => {
     property(23, (rand, mode) => {
-      const x = int(rand, 1e8) / 1000;
+      const x = signed(rand, 1e8) / 1000;
       return [roundNumber(x, 2, mode), Number(exact(x, 2, mode)) / 100, x];
     });
     expect(roundNumber(1.005, 2, "HALF_UP")).toBe(1.01);
@@ -88,21 +93,30 @@ describe("numbers become exact decimals", () => {
 
   it("moneyScale, moneyPercentage, moneyConvert and moneyDivide", () => {
     property(24, (rand, mode) => {
-      const [m, f] = [BigInt(int(rand, 1e7)), int(rand, 1000) / 100];
+      const [m, f] = [BigInt(signed(rand, 1e7)), signed(rand, 1000) / 100];
       return [moneyScale(money(m, USD), f, USD, mode), exact(f, 0, mode, m), m, f];
     });
     property(25, (rand, mode) => {
-      const [m, p] = [BigInt(int(rand, 1e7)), int(rand, 400) / 4];
+      const [m, p] = [BigInt(signed(rand, 1e7)), signed(rand, 400) / 4];
       return [moneyPercentage(money(m, USD), p, USD, mode), exact(p, -2, mode, m), m, p];
     });
     property(26, (rand, mode) => {
-      const [m, r] = [BigInt(int(rand, 1e7)), int(rand, 1e6) / 1e4];
+      const [m, r] = [BigInt(signed(rand, 1e7)), int(rand, 1e6) / 1e4];
       return [moneyConvert(money(m, USD), r, USD, JPY, mode), exact(r, -2, mode, m), m, r];
     });
     property(27, (rand, mode) => {
-      const [m, d] = [BigInt(int(rand, 1e7)), int(rand, 1000) + 1];
+      const [m, d] = [BigInt(signed(rand, 1e7)), int(rand, 1000) + 1];
       const want = refRoundDiv(m * 100n, BigInt(d), mode);
       return [moneyDivide(money(m, USD), d / 100, USD, mode), want, m, d];
+    });
+    property(29, (rand, mode) => {
+      const [m, d] = [BigInt(signed(rand, 1e7)), -(int(rand, 1000) + 1)];
+      const want = refRoundDiv(m * 100n, BigInt(d), mode);
+      return [moneyDivide(money(m, USD), d / 100, USD, mode), want, m, d];
+    });
+    property(30, (rand, mode) => {
+      const [m, r] = [BigInt(signed(rand, 1e12)), signed(rand, 1000) / 1e10]; // often printed as 1e-7
+      return [moneyConvert(money(m, KWD), r, KWD, USD, mode), exact(r, -1, mode, m), m, r];
     });
     const big = money(2n ** 60n + 1n, USD);
     expect(moneyScale(big, 1, USD)).toBe(big);
@@ -114,7 +128,7 @@ describe("numbers become exact decimals", () => {
   it("fixedScale uses every place of the multiplier", () => {
     expect(fixedToString(fixedScale(fixed(100, 2), 0.0825, 2), 2)).toBe("8.25");
     property(28, (rand, mode) => {
-      const [v, f] = [BigInt(int(rand, 1e6)), int(rand, 1e5) / 1e4];
+      const [v, f] = [BigInt(signed(rand, 1e6)), signed(rand, 1e5) / 1e4];
       return [fixedScale(fixed(v, 2), f, 2, mode), exact(f, 0, mode, v), v, f];
     });
   });

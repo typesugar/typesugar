@@ -102,6 +102,15 @@ describe("polynomials with object coefficients", () => {
     expect(polyEquals(polynomial([0.1 + 0.2]), polynomial([0.3]), numericNumber)).toBe(true);
   });
 
+  it("a polynomial equals itself, also over intervals and with infinite coefficients", () => {
+    const p = polynomial([interval(1, 2)], numericInterval);
+    expect(polyEquals(p, p, numericInterval)).toBe(true);
+    const inf = polynomial([Infinity, 1]);
+    expect(polyEquals(inf, inf, numericNumber)).toBe(true);
+    const [one, longer] = [bigDecimal("1.0"), bigDecimal("1.00")];
+    expect(polyEquals(polynomial([one]), polynomial([longer]), numericBigDecimal)).toBe(true);
+  });
+
   it("toString prints every coefficient in full", () => {
     const show = (c: number[]) => polyToString(polynomial(c), numericNumber);
     expect(show([1, 2, 3])).toBe("3x^2 + 2x + 1");
@@ -133,6 +142,12 @@ describe("rationalRoots", () => {
     expect(rationalRoots(polynomial([0, 0, 1]))).toEqual([0]);
     expect(rationalRoots(polynomial([1, -2, 1]))).toEqual([1]);
     expect(rationalRoots(polynomial([5]))).toEqual([]);
+  });
+
+  it("handles end coefficients with many divisors", () => {
+    // (720720x - 1)(x - 720720)
+    const roots = rationalRoots(polynomial([720720, -(720720 ** 2) - 1, 720720]));
+    expect(roots).toEqual([1 / 720720, 720720]);
   });
 
   it("rejects coefficients that are not integers", () => {
