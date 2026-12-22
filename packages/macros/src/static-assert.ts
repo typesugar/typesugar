@@ -86,13 +86,6 @@ export const staticAssertMacro = defineExpressionMacro({
     const result = ctx.evaluate(conditionArg);
 
     if (result.kind === "error") {
-      if (conditionArg.kind === ts.SyntaxKind.FalseKeyword) {
-        ctx.diagnostic(TS9217).at(callExpr).withArgs({ message }).emit();
-        return createRemoveExpression(ctx.factory, failedComment);
-      } else if (conditionArg.kind === ts.SyntaxKind.TrueKeyword) {
-        // Assertion passes — remove the call
-        return createRemoveExpression(ctx.factory, comment);
-      }
       ctx.diagnostic(TS9219).at(callExpr).note(`Original message: ${message}`).emit();
       return createRemoveExpression(ctx.factory, unverifiedComment);
     }
