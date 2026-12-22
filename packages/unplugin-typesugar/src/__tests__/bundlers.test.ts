@@ -30,6 +30,9 @@ const TSCONFIG = {
     strict: true,
     skipLibCheck: true,
     types: [],
+    // The fixtures import "./user.ts": Rollup looks for the name as written.
+    allowImportingTsExtensions: true,
+    noEmit: true,
   },
   include: ["src"],
 };
@@ -221,8 +224,6 @@ describe("Rollup", () => {
   it("gives later plugins a file's types, and Rollup the import paths as written", async () => {
     const compilerOptions = {
       ...TSCONFIG.compilerOptions,
-      allowImportingTsExtensions: true,
-      noEmit: true,
       rewriteRelativeImportExtensions: true,
     };
     const { dir } = project({
