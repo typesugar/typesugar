@@ -59,7 +59,7 @@ assert(
     "Widget: $9.50 (3 left, 100% new)",
   "prices keep two decimals"
 );
-assert(fmt`#%x${255}%x${170}%x${17}` === "#ffaa11", "hexadecimal colour");
+assert(fmt`0x%x${255}` === "0xff", "hexadecimal");
 
 // ============================================================================
 // raw: backslashes stay as written

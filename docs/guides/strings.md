@@ -42,7 +42,7 @@ const bad = regex`[invalid`;
 ```
 
 `regex` takes no flags and no interpolations. The pattern is checked without flags, by the Node version that runs the build. A
-pattern that needs a flag is therefore accepted and matches the wrong thing: `` regex`^\p{L}+$` `` never matches a letter.
+pattern that needs a flag is either refused or, like `` regex`^\p{L}+$` ``, accepted and never matches a letter.
 For those, use a regex literal such as `/^\p{L}+$/u`, which TypeScript checks itself.
 
 ### html — Escaped Values
@@ -83,17 +83,19 @@ Join the parts outside the template, as `orderEmail` does. `null`, `undefined` a
 
 It does **not** protect these positions, and reports nothing when you use them:
 
-| Position                 | Example                           | A value that gets through              |
-| ------------------------ | --------------------------------- | -------------------------------------- |
-| Unquoted attribute       | `<a title=${v}>`                  | `x onmouseover=alert(1)`               |
-| Tag or attribute name    | `<${v}>`, `<img ${v}>`            | `src=x onerror=alert(1)`               |
-| URL attribute            | `<a href="${v}">`                 | `javascript:alert(1)`                  |
-| Event handler            | `<a onclick="go('${v}')">`        | `');alert(1)//`                        |
-| `srcdoc`                 | `<iframe srcdoc="${v}">`          | `<script>alert(1)</script>`            |
-| Script                   | `<script>const a = ${v}</script>` | `alert(1)`                             |
-| Style element, attribute | `<style>a{color:${v}}</style>`    | `red}*{background:url(//evil.example)` |
+| Position                                        | Example                           | A value that gets through              |
+| ----------------------------------------------- | --------------------------------- | -------------------------------------- |
+| Unquoted attribute                              | `<a title=${v}>`                  | `x onmouseover=alert(1)`               |
+| Tag name                                        | `<${v}>`                          | `img src=x onerror=alert(1)`           |
+| Attribute name                                  | `<img ${v}>`                      | `src=x onerror=alert(1)`               |
+| URL (`href`, `src`, `action`, `<meta>` refresh) | `<a href="${v}">`                 | `javascript:alert(1)`                  |
+| Event handler                                   | `<a onclick="go('${v}')">`        | `');alert(1)//`                        |
+| `srcdoc`                                        | `<iframe srcdoc="${v}">`          | `<script>alert(1)</script>`            |
+| Script                                          | `<script>const a = ${v}</script>` | `alert(1)`                             |
+| Style element, attribute                        | `<style>a{color:${v}}</style>`    | `red}*{background:url(//evil.example)` |
 
-Don't put a value you don't control in any of them.
+Don't put a value you don't control in any of them. For a URL, check the scheme and the host yourself: an ordinary `https:`
+address in the `src` of a script or iframe is enough to run someone else's code.
 
 ### fmt — String Formatting
 

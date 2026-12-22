@@ -1,6 +1,6 @@
 # Tagged Templates
 
-typesugar provides type-safe tagged templates for SQL, regex, HTML, and more.
+typesugar provides tagged templates for SQL, regex, HTML, and more.
 
 ## SQL
 
@@ -85,8 +85,8 @@ const bad = regex`[a-z`;
 `regex` takes no flags and no interpolations (`${...}` in the template is a
 compile error: "regex does not support interpolations"). For flags or a
 dynamic pattern, use a regex literal or `new RegExp(pattern, flags)`. The pattern is
-checked without flags, so one that needs a flag, such as `\p{L}`, is accepted but matches
-the wrong text.
+checked without flags, so one that needs a flag is refused or, like `\p{L}`, accepted and
+matches the wrong text.
 
 ## HTML
 
@@ -189,7 +189,7 @@ const query = sql$`SELECT * FROM users WHERE id = ${42} AND name = ${"Alice"}`;
 
 - Use `sql` for all database queries
 - Use `regex` for patterns (compile-time validation)
-- Use `html` for user-generated content in text and quoted attributes
+- Use `html` for user-generated content in text and plain-text quoted attributes, not in URLs, handlers or styles
 
 ### Don't
 

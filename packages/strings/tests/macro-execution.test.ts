@@ -121,6 +121,11 @@ describe("fmt`` and raw`` run", () => {
         "export const radix = fmt`%x${255} %o${8} %b${5} end`;",
         "export const percent = fmt`%d${50}%% of ${name}`;",
         "export const percentOnly = fmt`100%% done`;",
+        "export const negative = fmt`%d${-1.5}`;",
+        'export const notNumber = fmt`%d${"abc"}`;',
+        "export const width = fmt`[%5d${3}]`;",
+        "export const loose = fmt`%d and ${1} %s`;",
+        "export const noValues = fmt`100%done`;",
         "export const adjacent = fmt`${1}${2}`;",
         "export const operators = fmt`<${1 + 2}|${name ? 1 : 2}>`;",
         "export const rawOnly = raw`C:\\Users\\new\\table`;",
@@ -144,6 +149,14 @@ describe("fmt`` and raw`` run", () => {
     expect(v.integer).toBe("[2] [7]");
     expect(v.float).toBe("[1.5] [1234.57] [1235]");
     expect(v.radix).toBe("ff 10 101 end");
+  });
+
+  it("fmt converts without checking, and leaves what it can't apply", () => {
+    expect(v.negative).toBe("-2");
+    expect(v.notNumber).toBe("NaN");
+    expect(v.width).toBe("[%5d3]");
+    expect(v.loose).toBe("%d and 1 %s");
+    expect(v.noValues).toBe("100one");
   });
 
   it("fmt prints %% as a percent sign", () => {
