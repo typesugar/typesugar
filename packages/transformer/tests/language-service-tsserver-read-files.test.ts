@@ -8,7 +8,7 @@
  * Build first: `pnpm --filter @typesugar/transformer build`.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -54,7 +54,22 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
       `import { includeStr } from "@typesugar/macros";\n` +
         `const mode = includeStr("./mode.txt");\nexport const check: "one" = mode;\n`
     );
+    // Changes mode.txt between the macro's read of it and whatever comes next.
+    const hook = write(
+      "hook.cjs",
+      `const fs = require("fs"), path = require("path"), read = fs.readFileSync;
+       const at = (name) => path.join(${JSON.stringify(root)}, name), mode = at("src/mode.txt");
+       fs.readFileSync = function (file, ...rest) {
+         const text = read.call(this, file, ...rest);
+         if (String(file) !== mode) return text;
+         if (fs.existsSync(at("replacement"))) fs.renameSync(at("replacement"), mode);
+         if (fs.existsSync(at("delete"))) { fs.unlinkSync(at("delete")); fs.unlinkSync(mode); }
+         return text;
+       };`
+    );
+    vi.stubEnv("NODE_OPTIONS", `--require ${JSON.stringify(hook)}`);
     server = new TsServer(root, writePluginProbe(root));
+    vi.unstubAllEnvs();
     server.open(main);
   });
   afterAll(async () => {
@@ -89,4 +104,53 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
       expect(await errors(), `saved ${delay} ms into a request`).toEqual([]);
     }
   }, 120_000);
+
+  it("is seen when an older file replaces it just after the macro read it", async () => {
+    const replacement = write("replacement", "one");
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(replacement, old, old);
+    write("src/mode.txt", "during");
+    await errors();
+    expect(fs.existsSync(replacement)).toBe(false);
+    expect(await errors()).toEqual([]);
+  }, 60_000);
+
+  it("is missed when it is deleted just after the macro read it", async () => {
+    write("delete", "");
+    write("src/mode.txt", "one");
+    // Different text, so that the macro reads it again.
+    write("src/mode.txt", "during");
+    await errors();
+    expect(fs.existsSync(path.join(root, "delete"))).toBe(false);
+    expect((await errors()).map((e) => e.text).join()).toMatch(/mode\.txt/);
+    write("src/mode.txt", "one");
+    expect(await errors()).toEqual([]);
+  }, 60_000);
+
+  it("doesn't rebuild the project on every request once a reader of it is gone", async () => {
+    const other = write(
+      "src/other.ts",
+      `import { includeStr } from "@typesugar/macros";\nexport const o = includeStr("./mode.txt");\n`
+    );
+    const updates = () => server.log().match(/Starting updateGraphWorker/g)?.length ?? 0;
+    // tsserver notices a new or deleted file a moment later.
+    const settled = async (what: () => boolean) => {
+      await vi.waitFor(async () => {
+        await errors();
+        expect(what()).toBe(true);
+      }, 20_000);
+    };
+    let before = updates();
+    await settled(() => updates() > before);
+    before = updates();
+    fs.rmSync(other);
+    await settled(() => updates() > before);
+    write("src/mode.txt", "two");
+    expect(await errors()).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await errors();
+    before = updates();
+    for (let i = 0; i < 5; i++) await errors();
+    expect(updates()).toBe(before);
+  }, 60_000);
 });
