@@ -298,13 +298,16 @@ function packageOf(moduleName: string): string {
 }
 
 /**
- * Where an editor running the project's own TypeScript can't find `plugin`:
- * the directory to install it in. tsserver looks in the `node_modules` holding
+ * When an editor running the project's own TypeScript can't find `plugin`: how
+ * to fix it. tsserver looks in the `node_modules` holding
  * the real TypeScript and in those above it, never from the project. pnpm keeps
- * the real one in the workspace root's store. Undefined when the plugin is
- * found, or when the project's TypeScript isn't.
+ * the real one in the workspace root's store, or in a store shared by every
+ * project. Undefined when the plugin is found, or when the project's
+ * TypeScript isn't.
  */
-function editorPluginMissingFrom(cwd: string, plugin: string): string | undefined {
+function fixForUnfindableEditorPlugin(cwd: string, plugin: string): string | undefined {
+  // Yarn Plug'n'Play has no node_modules to look in.
+  if (process.versions.pnp) return undefined;
   let typescriptDir: string;
   try {
     const manifest = createRequire(path.join(cwd, "package.json")).resolve(
@@ -314,16 +317,22 @@ function editorPluginMissingFrom(cwd: string, plugin: string): string | undefine
   } catch {
     return undefined;
   }
+  const name = packageOf(plugin);
   let installDir = cwd;
   for (let dir = path.dirname(typescriptDir); ; dir = path.dirname(dir)) {
     if (path.basename(dir) === "node_modules") {
-      if (fs.existsSync(path.join(dir, packageOf(plugin), "package.json"))) return undefined;
+      if (fs.existsSync(path.join(dir, name, "package.json"))) return undefined;
       installDir = path.dirname(dir);
-    } else if (fs.existsSync(path.join(dir, "node_modules", packageOf(plugin), "package.json"))) {
+    } else if (fs.existsSync(path.join(dir, "node_modules", name, "package.json"))) {
       return undefined;
     }
-    if (dir === path.dirname(dir)) return installDir;
+    if (dir === path.dirname(dir)) break;
   }
+  const fromInstallDir = path.relative(installDir, fs.realpathSync(cwd));
+  const inProject = !path.isAbsolute(fromInstallDir) && fromInstallDir.split(path.sep)[0] !== "..";
+  return inProject
+    ? `Install ${name} as a devDependency in ${installDir}`
+    : `Give the editor the plugin's location, ${cwd}: https://typesugar.org/getting-started/editor-setup#other-editors`;
 }
 
 export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
@@ -371,17 +380,13 @@ export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
       };
     }
 
-    const missing = listed.map((plugin) => ({
-      plugin,
-      installDir: editorPluginMissingFrom(cwd, plugin),
-    }));
-    const [first] = missing;
-    if (missing.every((m) => m.installDir !== undefined)) {
+    const fixes = listed.map((plugin) => fixForUnfindableEditorPlugin(cwd, plugin));
+    if (fixes.every((fix) => fix !== undefined)) {
       return {
         name: "Language service plugin configured",
         status: "warn",
-        message: `tsconfig.json lists "${first.plugin}", but editors that run the project's TypeScript won't find it (the VS Code extension has its own copy)`,
-        fix: `Install ${packageOf(first.plugin)} as a devDependency in ${first.installDir}`,
+        message: `tsconfig.json lists "${listed[0]}", but editors that run the project's TypeScript won't find it (the VS Code extension has its own copy)`,
+        fix: fixes[0],
       };
     }
 

@@ -64,6 +64,17 @@ describe("checkLanguageServicePlugin", () => {
     expect(checkLanguageServicePlugin(cwd).status).toBe("pass");
   });
 
+  it("never suggests installing into a store outside the project", () => {
+    pkg("store/links/typescript/node_modules/typescript", "typescript");
+    const cwd = project("app");
+    link("store/links/typescript/node_modules/typescript", "app/node_modules/typescript");
+    pkg("app/node_modules/@typesugar/transformer", "@typesugar/transformer");
+    const check = checkLanguageServicePlugin(cwd);
+    expect(check.status).toBe("warn");
+    expect(check.fix).not.toContain("store");
+    expect(check.fix).toContain(cwd);
+  });
+
   it("passes when TypeScript isn't installed: another check reports that", () => {
     expect(checkLanguageServicePlugin(project("app")).status).toBe("pass");
   });
