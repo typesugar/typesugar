@@ -229,7 +229,6 @@ export function matMul<R extends number, K extends number, C extends number>(
   const k = cols(a);
   const c = cols(b);
 
-  // Runtime dimension check (type system handles static check)
   if (k !== rows(b)) {
     throw new RangeError(`Matrix multiplication dimension mismatch: ${r}x${k} * ${rows(b)}x${c}`);
   }

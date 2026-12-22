@@ -188,6 +188,8 @@ describe("Mod", () => {
     it("gcd and totient reject non-finite numbers", () => {
       expect(() => gcd(Infinity, 3)).toThrow(RangeError);
       expect(() => gcd(3, NaN)).toThrow(RangeError);
+      expect(() => gcd(3, Infinity)).toThrow(RangeError);
+      expect(gcd(Infinity, 0)).toBe(Infinity);
       expect(() => totient(Infinity)).toThrow(RangeError);
     });
 

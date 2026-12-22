@@ -227,7 +227,7 @@ N2.add(price, rate); // 1242n
 // N2.add(price, fixed("1", 4)); // Type error: FixedDecimal<4> is not FixedDecimal<2>
 ```
 
-Only the `fixedNumeric` methods reject a second scale. `fixedAdd(fixed("1", 2), fixed("1", 4))` compiles, and adds 100
+Only the instance methods reject a second scale. `fixedAdd(fixed("1", 2), fixed("1", 4))` compiles, and adds 100
 to 10000.
 
 Pass amounts as strings: `fixed("0.07", 2)` is read exactly. A `bigint` is taken as already scaled, so
@@ -236,7 +236,8 @@ Pass amounts as strings: `fixed("0.07", 2)` is read exactly. A `bigint` is taken
 ### Rounding Modes
 
 The `fixed*` and `money*` functions that round, and the conversions to those types, take a mode as their last argument.
-The default is `HALF_EVEN`.
+The default is `HALF_EVEN`. Two don't: `money(2.5, USD)` rounds half up, and `moneyNumeric(USD)` truncates in `mul` and
+`div`.
 
 | Mode         | 2.5 | 3.5 | −2.5 | 2.1 | −2.1 |
 | ------------ | --- | --- | ---- | --- | ---- |
