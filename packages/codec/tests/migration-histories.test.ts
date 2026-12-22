@@ -128,7 +128,9 @@ it("does not bring back a field whose rename comes after its removal", () => {
       }),
     ],
   });
-  expect(createJsonCodec(schema).decodeAny("{}")).toEqual({});
+  // A codec refuses this schema, so run its steps.
+  const steps = generateMigrations(schema).migrations;
+  expect(steps.reduce((value, step) => step.migrate(value), {})).toEqual({});
 });
 
 it("drops a field renamed and removed in the same version", () => {

@@ -33,4 +33,4 @@ const bob = userCodec.decodeAny('{"__v": 1, "name": "Bob"}');
 ## Documentation
 
 - [Versioned Codecs guide](https://typesugar.org/guides/codec) -- full reference
-- [`@typesugar/validate`](https://typesugar.org/guides/validate) -- check decoded data: decoding doesn't check field types
+- [`@typesugar/validate`](https://typesugar.org/guides/validate) -- check decoded data: decoding refuses a missing field but doesn't check field types

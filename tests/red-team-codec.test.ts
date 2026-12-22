@@ -581,6 +581,7 @@ describe("Codec Edge Cases", () => {
         version: 2,
         fields: [
           { name: "existing", type: "string" },
+          { name: "old", type: "string", removed: 2 },
           { name: "renamed", type: "string", since: 2, renamed: { version: 2, oldName: "old" } },
         ],
       });
