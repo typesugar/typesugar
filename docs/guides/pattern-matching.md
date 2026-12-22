@@ -556,7 +556,8 @@ switch (geom.type) {
   `case { k: "b", extra }:` covers the `b` variant. The fluent form tests that it is present.
 - Several names, rest and nesting go in one declaration: `case { kind: "rect", w, h, style: { fill } }:`
   becomes `const { w, h, style: { fill } } = s;`, and `{ kind: "circle", ...rest }` binds the
-  properties other than `kind`.
+  properties the pattern doesn't name (`{ kind: "circle", id: _, ...rest }` leaves out `id` too). A
+  key can be quoted: `{ "content-type": "json", body }`.
 - Bindings are scoped to their case. A case that binds names must have its own statements
   (one that falls through with no body would never see them).
 - A scrutinee that isn't an identifier or `this` is read once into a `const` first

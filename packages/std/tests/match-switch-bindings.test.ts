@@ -229,4 +229,72 @@ export function guard(t: { xs: number[] }): unknown {
     expect(param(k, "arg")).toEqual(["arg", { y: 3 }]);
     expect([guard({ xs: [5, 6, 2] }), guard({ xs: [5, 6, 7] })]).toEqual([[5, [6]], "other"]);
   });
+
+  it("reads quoted keys, and leaves every named key out of a rest", () => {
+    const { direct, one, tested, ignored, nested } = run(`
+type T = { "x-k": "a"; "y-v": number; w: number } | { "x-k": "b" };
+type K = { kind: "a"; y: number; w: { z: number; u: number } } | { kind: "b" };
+export function direct(t: T): unknown {
+  match: switch (t) {
+    case { "x-k": "a", "y-v": y, ...more }: return [y, more];
+    case { "x-k": "b" }: return "b";
+  }
+}
+export function one(t: T): unknown {
+  match: switch (t) {
+    case { "x-k": "a", "y-v": y }: return y;
+    case { "x-k": "b" }: return "b";
+  }
+}
+export function tested(t: T): unknown {
+  match: switch (t) {
+    case { "x-k": "a", "y-v": y, w } && y > 1: return y + w;
+    case { "x-k": "a", ...more }: return more;
+    case { "x-k": "b" }: return "b";
+  }
+}
+export function ignored(k: K): unknown {
+  match: switch (k) {
+    case { kind: "a", y: _, ...more }: return more;
+    case { kind: "b" }: return "b";
+  }
+}
+export function nested(k: K): unknown {
+  match: switch (k) {
+    case { kind: "a", w: { z: _, ...more } }: return more;
+    case { kind: "b" }: return "b";
+  }
+}
+`);
+    const [a, b] = [{ "x-k": "a", "y-v": 1, w: 2 }, { "x-k": "b" }];
+    expect([direct(a), direct(b)]).toEqual([[1, { w: 2 }], "b"]);
+    expect([one(a), one(b)]).toEqual([1, "b"]);
+    expect([tested(a), tested({ ...a, "y-v": 5 }), tested(b)]).toEqual([
+      { "y-v": 1, w: 2 },
+      7,
+      "b",
+    ]);
+    const k = { kind: "a", y: 1, w: { z: 2, u: 3 } };
+    expect([ignored(k), nested(k)]).toEqual([{ w: { z: 2, u: 3 } }, { u: 3 }]);
+  });
+
+  it("a case for a null the type doesn't show is reached after the object cases", () => {
+    const { f } = run(`
+type T = { kind: "a"; y: number } | { kind: "b" };
+export function f(ts: T[]): unknown {
+  match: switch (ts[0]) {
+    case { kind: "a", y }: return y;
+    case { kind: "b" }: return "b";
+    case null: return "null";
+    case undefined: return "none";
+  }
+}
+`);
+    expect([f([{ kind: "a", y: 1 }]), f([{ kind: "b" }]), f([null]), f([])]).toEqual([
+      1,
+      "b",
+      "null",
+      "none",
+    ]);
+  });
 });

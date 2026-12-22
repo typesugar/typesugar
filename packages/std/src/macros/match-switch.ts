@@ -396,7 +396,8 @@ function keyToLiteral(key: string): ts.Expression {
  * (binds nothing), or `false` when it would need a runtime test (a literal,
  * an extractor or a type test below the top level).
  */
-function toBinding(f: ts.NodeFactory, p: PatternInfo): ts.BindingName | undefined | false {
+function toBinding(ctx: MacroContext, p: PatternInfo): ts.BindingName | undefined | false {
+  const f = ctx.factory;
   switch (p.kind) {
     case "wildcard":
       return undefined;
@@ -407,7 +408,7 @@ function toBinding(f: ts.NodeFactory, p: PatternInfo): ts.BindingName | undefine
       if (restBeforeEnd(p)) return false;
       const elements: ts.ArrayBindingElement[] = [];
       for (const el of p.elements) {
-        const b = toBinding(f, el.pattern);
+        const b = toBinding(ctx, el.pattern);
         if (b === false) return false;
         if (b === undefined) {
           if (!el.isRest) elements.push(f.createOmittedExpression());
@@ -429,6 +430,7 @@ function toBinding(f: ts.NodeFactory, p: PatternInfo): ts.BindingName | undefine
     }
     case "object": {
       const elements: ts.BindingElement[] = [];
+      const hasRest = p.properties.some((prop) => prop.isRest);
       for (const prop of p.properties) {
         if (prop.isRest) {
           if (prop.pattern.kind !== "variable") return false;
@@ -441,11 +443,17 @@ function toBinding(f: ts.NodeFactory, p: PatternInfo): ts.BindingName | undefine
           );
           continue;
         }
-        const b = toBinding(f, prop.pattern);
+        const b = toBinding(ctx, prop.pattern);
         if (b === false) return false;
-        if (b === undefined) continue;
+        if (b === undefined) {
+          // `{ y: _, ...more }` names `y`, so `more` doesn't have it.
+          if (hasRest) elements.push(leftOut(ctx, prop.key));
+          continue;
+        }
         const shorthand = ts.isIdentifier(b) && b.text === prop.key;
-        elements.push(f.createBindingElement(undefined, shorthand ? undefined : prop.key, b));
+        elements.push(
+          f.createBindingElement(undefined, shorthand ? undefined : propertyName(f, prop.key), b)
+        );
       }
       return f.createObjectBindingPattern(elements);
     }
@@ -554,8 +562,26 @@ function collectPaths(
   }
 }
 
+/** `key: _excl_key`, which keeps `key` out of the rest beside it. */
+function leftOut(ctx: MacroContext, key: string): ts.BindingElement {
+  const f = ctx.factory;
+  const plain = IDENTIFIER.test(key);
+  const name = plain ? `_excl_${key}` : "_excl";
+  return f.createBindingElement(
+    undefined,
+    propertyName(f, key),
+    // A name that no key makes unique, or that the file uses, gets a unique one.
+    plain && !isWordInFile(ctx, name) ? f.createIdentifier(name) : ctx.generateUniqueName(name)
+  );
+}
+
 /** A property key that can be written `.key`. */
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/** `key`, or `"key"` when it is not an identifier. */
+function propertyName(f: ts.NodeFactory, key: string): ts.PropertyName {
+  return IDENTIFIER.test(key) ? f.createIdentifier(key) : f.createStringLiteral(key);
+}
 
 /** `base.key`, or `base["key"]` when the key is not an identifier. */
 function fieldAccess(f: ts.NodeFactory, base: ts.Expression, key: string): ts.Expression {
@@ -981,11 +1007,7 @@ function pathConsts(ctx: MacroContext, paths: BindingPaths): ts.Statement[] {
       constDecl(
         f,
         f.createObjectBindingPattern([
-          ...keys.map((k) =>
-            IDENTIFIER.test(k)
-              ? f.createBindingElement(undefined, k, tempName(ctx, `_excl_${k}`))
-              : f.createBindingElement(undefined, f.createStringLiteral(k), tempName(ctx, "_excl"))
-          ),
+          ...keys.map((k) => leftOut(ctx, k)),
           f.createBindingElement(
             f.createToken(ts.SyntaxKind.DotDotDotToken),
             undefined,
@@ -1060,22 +1082,14 @@ function analyzeCase(
       }
       if (!restProp && named.length === 1) {
         // `{ type: "Point", coordinates: [x, y] }` → `const [x, y] = geom.coordinates;`
-        const b = toBinding(f, named[0].pattern) as ts.BindingName;
-        return [constDecl(f, b, f.createPropertyAccessExpression(s(), named[0].key))];
+        const b = toBinding(ctx, named[0].pattern) as ts.BindingName;
+        return [constDecl(f, b, fieldAccess(f, s(), named[0].key))];
       }
       if (!restProp && named.length === 0) return [];
       // A rest binding is the properties the pattern doesn't name, tested ones included.
       const elements: ts.BindingElement[] = [];
-      for (const lit of literals) {
-        if (restProp) {
-          const excluded = `_excl_${lit.key}`;
-          const name = isWordInFile(ctx, excluded)
-            ? ctx.generateUniqueName(excluded)
-            : f.createIdentifier(excluded);
-          elements.push(f.createBindingElement(undefined, lit.key, name));
-        }
-      }
-      const obj = toBinding(f, {
+      if (restProp) elements.push(...literals.map((lit) => leftOut(ctx, lit.key)));
+      const obj = toBinding(ctx, {
         kind: "object",
         properties: bindingProps,
         hasRest: !!restProp,
@@ -1110,7 +1124,7 @@ function analyzeCase(
         );
       }
       for (const lit of literals) {
-        parts.push(literalCheck(f, f.createPropertyAccessExpression(s(), lit.key), lit.node));
+        parts.push(literalCheck(f, fieldAccess(f, s(), lit.key), lit.node));
       }
       for (const prop of tested) {
         switchTests(f, prop.pattern, () => fieldAccess(f, s(), prop.key), parts);
@@ -1228,7 +1242,7 @@ function analyzeCase(
     }
     const bindings: { field: string; name: ts.BindingName }[] = [];
     for (let i = 0; i < pattern.bindings.length; i++) {
-      const b = toBinding(f, pattern.bindings[i]) as ts.BindingName | undefined;
+      const b = toBinding(ctx, pattern.bindings[i]) as ts.BindingName | undefined;
       if (b !== undefined && fields[i] !== undefined) bindings.push({ field: fields[i], name: b });
     }
     const discValue = def.discriminantValue;
@@ -1438,7 +1452,7 @@ function analyzeCustomCase(
   const f = ctx.factory;
   const bindings: (ts.BindingName | undefined)[] = [];
   for (const b of pattern.bindings) {
-    const name = toBinding(f, b);
+    const name = toBinding(ctx, b);
     if (name === false) {
       ctx.reportError(
         clause.expression,
@@ -1706,7 +1720,7 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
     // switch (geom.type) { case "Point": { const [x, y] = geom.coordinates; ... } }
     const anyBinds = all.some((pc) => pc.bindsNames);
     if (anyBinds && !rereadable) hoist();
-    const discriminantExpr = f.createPropertyAccessExpression(anyBinds ? ref() : scrutinee, field);
+    const discriminantExpr = fieldAccess(f, anyBinds ? ref() : scrutinee, field);
     const newClauses = sw.caseBlock.clauses.map((clause) => {
       if (ts.isDefaultClause(clause)) return defaultClauseOf(clause);
       const pc = cases.get(clause)!;
@@ -1722,7 +1736,12 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
   // chain with switch semantics, so break / fallthrough / continue mean what
   // they say, and a failing guard goes on to the next case.
   if (!rereadable) hoist();
-  const guardNullish = !isGuaranteedObject(ctx, scrutinee);
+  // A case for `null` says the value may be one, also when its type doesn't
+  // (no strictNullChecks, or `xs[0]`).
+  const testsNullish = clauses.some(
+    (c) => c.kind === "value" && ["null", "undefined"].includes(valueKey(ctx, c.label) ?? "")
+  );
+  const guardNullish = testsNullish || !isGuaranteedObject(ctx, scrutinee);
   const tests = new Map<ts.CaseClause, ts.Expression>();
   for (const clause of sw.caseBlock.clauses) {
     if (ts.isDefaultClause(clause)) continue;
