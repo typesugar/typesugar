@@ -243,52 +243,61 @@ way.
 ### Installation
 
 ```bash
-npm install --save-dev @typesugar/eslint-plugin
+npm install --save-dev eslint typescript-eslint @typesugar/eslint-plugin
 ```
 
 ### Configuration (eslint.config.js)
 
-For the modern flat config format:
-
 ```javascript
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
-  // Use the recommended config (lightweight, fast)
+  // The TypeScript parser and rules
+  ...tseslint.configs.recommended,
+
+  // Lets ESLint read macro syntax, and stops --fix from deleting it
   typesugar.configs.recommended,
 
   // Your other configs...
 ];
 ```
 
+typesugar's config doesn't set a parser. Without typescript-eslint, ESLint parses TypeScript
+as JavaScript and stops at the first type annotation.
+
 ### Full Transformer Mode
 
-For maximum accuracy, use the full processor that runs the actual transformer:
+To lint the expanded code instead, use the full processor, which runs the transformer:
 
 ```javascript
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
+  ...tseslint.configs.recommended,
   typesugar.configs.full,
   // Your other configs...
 ];
 ```
 
-The full mode is slower but catches more edge cases.
+It is slower and also reports problems in generated code. Use it only when you need to lint
+`const r = let: { … }`, which the recommended config can't parse.
 
-Each `configs.*` entry is a single flat-config object, so put it in the array as is
-(spreading it with `...` throws "is not iterable"). The plugin needs ESLint 9 or
+Each typesugar `configs.*` entry is a single flat-config object, so put it in the array as
+is (spreading it with `...` throws "is not iterable"). The plugin needs ESLint 9 or
 later; legacy `.eslintrc` configs are not supported.
 
 ### What the Plugin Does
 
-The ESLint plugin solves a key problem: ESLint sees your source code before macro expansion. Without the plugin, you'd get false positives like:
+ESLint sees your source before macro expansion. Without the plugin:
 
-- "`Eq` is not defined" (in `@derive(Eq)`)
-- "`comptime` is not a function"
-- "Expected 0 arguments, but got 1"
+- "Decorators are not valid here" stops ESLint on `@derive(Eq)` above an interface.
+- `requires:`, `let:` and `match:` are unused labels, and `eslint --fix` deletes them.
+- Imports that only a macro uses are unused.
 
-The plugin preprocesses your code so ESLint sees the expanded output.
+[The plugin's README](https://github.com/typesugar/typesugar/tree/main/packages/eslint-plugin#readme)
+lists what each config changes.
 
 ## Prettier
 
