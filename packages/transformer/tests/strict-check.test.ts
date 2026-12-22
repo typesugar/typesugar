@@ -134,6 +134,7 @@ export const bad: string = 1;
               skipLibCheck: true,
               types: [],
               outDir: "out",
+              rootDir: "src",
             },
             include: ["src"],
           })

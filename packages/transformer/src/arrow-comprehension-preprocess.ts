@@ -43,6 +43,7 @@
  * the comprehension to a `const` explicitly and await that.
  */
 
+import type { DiagnosticData } from "@typesugar/core";
 import * as ts from "typescript";
 import MagicString from "magic-string";
 import type { RawSourceMap } from "@typesugar/core";
@@ -59,6 +60,8 @@ export interface PreprocessDiagnostic {
   length: number;
   message: string;
   severity: "error" | "warning";
+  /** Notes, help and fixes, positioned like `start`. */
+  data?: DiagnosticData;
 }
 
 export interface PreprocessResult {

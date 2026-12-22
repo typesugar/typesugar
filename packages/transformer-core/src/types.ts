@@ -6,6 +6,7 @@
 
 import type { RawSourceMap, ExpansionRecord } from "@typesugar/core";
 import type { PositionMapper } from "./position-mapper.js";
+import type { DiagnosticData } from "@typesugar/core";
 
 /**
  * Diagnostic from macro expansion
@@ -25,6 +26,8 @@ export interface TransformDiagnostic {
     length: number;
     replacement: string;
   };
+  /** Notes, help and fixes, as the macro reported them */
+  data?: DiagnosticData;
 }
 
 /**
