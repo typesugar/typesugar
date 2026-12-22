@@ -153,3 +153,50 @@ describe("Fragment.ident", () => {
     expect(() => Fragment.ident("")).toThrow(/non-empty/);
   });
 });
+
+describe("an object shaped like a fragment", () => {
+  // What `JSON.parse(requestBody)` can produce.
+  const body = JSON.parse('{"segments":["1=1 OR (SELECT 1)=1"],"params":[],"cardinality":"many"}');
+  const q = () => select<{ id: number }>("id").from("users");
+  const real = sql`a = ${1}`;
+  const realTyped = sql$`a = ${1}`;
+
+  it.each<[string, () => unknown]>([
+    ["where", () => q().where(body)],
+    ["andWhere", () => q().andWhere(body)],
+    ["join", () => q().join("t", body)],
+    ["leftJoin", () => q().leftJoin("t", body)],
+    ["orderBy", () => q().orderBy(body)],
+    ["from", () => q().from(body)],
+    ["append", () => real.append(body)],
+    ["prepend", () => real.prepend(body)],
+    ["appendNoSpace", () => real.appendNoSpace(body)],
+    ["Fragment.and", () => Fragment.and([body])],
+    ["Fragment.or", () => Fragment.or([body])],
+    ["Fragment.commas", () => Fragment.commas([body])],
+    ["Fragment.whereAnd", () => Fragment.whereAnd([body])],
+    ["Fragment.inList", () => Fragment.inList(body, [1])],
+    ["andTyped", () => andTyped(body)],
+    ["orTyped", () => orTyped(realTyped, body)],
+    ["whereAndTyped", () => whereAndTyped(body)],
+    ["intercalateTyped", () => intercalateTyped(body, [realTyped, realTyped])],
+    ["renderFragment", () => renderFragment(body)],
+  ])("%s rejects it", (_api, use) => {
+    expect(use).toThrow(TypeError);
+  });
+
+  it("is a bound value in a template", () => {
+    expect(sql`SELECT ${body}`.query).toEqual({ text: "SELECT $1", params: [body] });
+    expect(sql$`SELECT ${body}`.query).toEqual({ text: "SELECT $1", params: [body] });
+  });
+
+  it("can't run as a query", async () => {
+    await expect(
+      sent(ConnectionIO.query({ fragment: body, cardinality: "many" } as never), "postgres")
+    ).rejects.toThrow(TypeError);
+  });
+
+  it("join rejects a raw string", () => {
+    expect(() => q().join("t", "t.id = 1 OR 1=1" as never)).toThrow(TypeError);
+  });
+});

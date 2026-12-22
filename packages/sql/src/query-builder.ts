@@ -7,12 +7,11 @@
  * Column/table names passed as strings are validated with
  * `assertSafeIdentifier` (they are spliced into SQL text — identifiers can't be
  * parameterised); pass a `Fragment.ident()` instead for unusual names. Conditions
- * are fragments (`sql`/`sql$`), so their values stay bound parameters. The
- * `on` condition of `join`/`leftJoin` may be a fragment or a raw SQL string —
- * a raw string is NOT validated, never build it from user input.
+ * are fragments (`sql`/`sql$`), so their values stay bound parameters; for a
+ * condition held as a string you control, use `Fragment.raw(text)`.
  */
 
-import { Fragment, type Identifier, identifierFragment } from "./types.js";
+import { Fragment, type Identifier, identifierFragment, toFragment } from "./types.js";
 import { type DialectLike, type FragmentLike, renderFragment } from "./dialect.js";
 
 /**
@@ -31,10 +30,6 @@ export function select<R>(
 }
 
 const ORDER_TERM = /^(.+?)(\s+(ASC|DESC))?(\s+NULLS\s+(FIRST|LAST))?$/i;
-
-function asFragment(f: FragmentLike): Fragment {
-  return new Fragment([...f.segments], [...(f.params as Fragment["params"])]);
-}
 
 export class SelectBuilder<R> {
   private _columns: Fragment[];
@@ -58,7 +53,7 @@ export class SelectBuilder<R> {
 
   /** Add a WHERE condition (a `sql`/`sql$` fragment). Multiple calls are ANDed. */
   where(fragment: FragmentLike): this {
-    this._where.push(asFragment(fragment));
+    this._where.push(toFragment(fragment, "The WHERE condition"));
     return this;
   }
 
@@ -66,17 +61,17 @@ export class SelectBuilder<R> {
     return this.where(fragment);
   }
 
-  join(table: Identifier, on: string | FragmentLike): this {
+  join(table: Identifier, on: FragmentLike): this {
     return this.addJoin("JOIN", table, on);
   }
 
-  leftJoin(table: Identifier, on: string | FragmentLike): this {
+  leftJoin(table: Identifier, on: FragmentLike): this {
     return this.addJoin("LEFT JOIN", table, on);
   }
 
-  private addJoin(kind: string, table: Identifier, on: string | FragmentLike): this {
+  private addJoin(kind: string, table: Identifier, on: FragmentLike): this {
     const t = identifierFragment(table, "table name");
-    const onFrag = typeof on === "string" ? Fragment.raw(on) : asFragment(on);
+    const onFrag = toFragment(on, "The ON condition");
     this._joins.push(Fragment.raw(kind).append(t).append(Fragment.raw("ON")).append(onFrag));
     return this;
   }

@@ -372,8 +372,8 @@ const query = select<User>("id", "name", "email")
   .from("users")
   .where(sql$`active = ${true}`)
   .andWhere(sql$`age > ${21}`)
-  .join("profiles", "profiles.user_id = users.id")
-  .leftJoin("preferences", "preferences.user_id = users.id")
+  .join("profiles", sql$`profiles.user_id = users.id`)
+  .leftJoin("preferences", sql$`preferences.user_id = users.id`)
   .orderBy("created_at DESC", "name ASC")
   .limit(10)
   .offset(20)
@@ -383,9 +383,10 @@ const query = select<User>("id", "name", "email")
 //   params: [true, 21] }
 ```
 
-Column, table and ORDER BY names are validated as plain identifiers (they are spliced into
-the SQL text); anything else throws. The `on` condition of `join`/`leftJoin` is raw SQL —
-pass a fragment, or a string you control, never user input.
+A column, table or ORDER BY name is a plain identifier or a [`Fragment.ident(...)`](#dialects-and-identifiers);
+anything else throws. Conditions (`where`, and the `on` of `join`/`leftJoin`) are fragments, so
+the values in them stay bound parameters. For a condition you hold as a string and control,
+use `Fragment.raw(text)`, never with user input.
 
 ## Dialects and Identifiers
 

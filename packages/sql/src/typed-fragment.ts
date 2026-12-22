@@ -50,6 +50,7 @@ import {
   type DialectLike,
   FRAGMENT_BRAND,
   type FragmentLike,
+  assertFragment,
   assertSafeIdentifier,
   renderFragment,
 } from "./dialect.js";
@@ -343,6 +344,8 @@ export function intercalateTyped<P extends readonly unknown[], R>(
   sep: TypedFragment<Empty, Unit>,
   fragments: readonly TypedFragment<P, R>[]
 ): TypedFragment<P[], R> {
+  assertFragment(sep, "The separator");
+  for (const f of fragments) assertFragment(f, "Each fragment to join");
   if (fragments.length === 0) {
     return emptyTyped as unknown as TypedFragment<P[], R>;
   }
@@ -557,7 +560,7 @@ export function whereAndTyped<
   Cs extends readonly (TypedFragment<readonly unknown[], Unit> | null | undefined | false)[],
 >(...conditions: Cs): TypedFragment<ConcatParams<Cs>, Unit> {
   const validConditions = conditions.filter(
-    (c): c is TypedFragment<readonly unknown[], Unit> => c instanceof TypedFragment
+    (c): c is TypedFragment<readonly unknown[], Unit> => !!c
   );
 
   if (validConditions.length === 0) {

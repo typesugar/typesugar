@@ -32,8 +32,8 @@ import {
   DialectText,
   type FragmentLike,
   FRAGMENT_BRAND,
+  assertFragment,
   assertSafeIdentifier,
-  isFragmentLike,
   quoteIdent,
   renderFragment,
 } from "./dialect.js";
@@ -121,6 +121,7 @@ export class Fragment {
 
   /** Concatenate without adding a space */
   appendNoSpace(other: Fragment): Fragment {
+    assertFragment(other, "The fragment to append");
     // Merge the last segment of `this` with the first segment of `other`
     const newSegments = [
       ...this.segments.slice(0, -1),
@@ -146,6 +147,7 @@ export class Fragment {
 
   /** Join fragments with a separator */
   static intercalate(sep: Fragment, fragments: Fragment[]): Fragment {
+    for (const f of fragments) assertFragment(f, "Each fragment to join");
     if (fragments.length === 0) return Fragment.empty;
     let result = fragments[0];
     for (let i = 1; i < fragments.length; i++) {
@@ -161,6 +163,8 @@ export class Fragment {
 
   /** Concatenate two fragments with a space */
   static concat(a: Fragment, b: Fragment): Fragment {
+    assertFragment(a, "The fragment to append to");
+    assertFragment(b, "The fragment to append");
     // Join with a space between the last segment of a and first segment of b
     const newSegments = [
       ...a.segments.slice(0, -1),
@@ -249,6 +253,7 @@ export class Fragment {
    * Only non-empty fragments are included, joined with AND.
    */
   static whereAnd(fragments: Fragment[]): Fragment {
+    for (const f of fragments) assertFragment(f, "Each condition");
     const nonEmpty = fragments.filter(
       (f) => f.params.length > 0 || f.segments.join("").trim() !== ""
     );
@@ -291,11 +296,16 @@ export class Fragment {
  */
 export type Identifier = string | FragmentLike;
 
+/** A copy of any fragment as a plain `Fragment`; throws if `f` is not a fragment. */
+export function toFragment(f: FragmentLike, what: string): Fragment {
+  assertFragment(f, what);
+  return new Fragment([...f.segments], [...(f.params as SqlParam[])]);
+}
+
 /** The SQL for a name, or a TypeError/Error if it is neither a plain identifier nor a fragment. */
 export function identifierFragment(name: Identifier, what: string): Fragment {
-  return isFragmentLike(name)
-    ? new Fragment([...name.segments], [...(name.params as SqlParam[])])
-    : Fragment.raw(assertSafeIdentifier(name as string, what));
+  if (typeof name === "string") return Fragment.raw(assertSafeIdentifier(name, what));
+  return toFragment(name, `The ${what}`);
 }
 
 /** `statement` with `RETURNING <columns>` appended, unless it already has a RETURNING clause. */
@@ -306,7 +316,7 @@ export function withReturning(
   const names = columns.map((c) => identifierFragment(c, "RETURNING column"));
   // On the rendered SQL, so that a RETURNING inside a nested fragment counts.
   if (/\bRETURNING\b/i.test(renderFragment(statement).text)) return statement;
-  return new Fragment([...statement.segments], [...(statement.params as SqlParam[])]).append(
+  return toFragment(statement, "The statement").append(
     Fragment.raw("RETURNING").append(Fragment.commas(names))
   );
 }

@@ -122,14 +122,19 @@ export function assertSafeIdentifier(name: string, what = "identifier"): string 
   return name;
 }
 
+/** Brand on Fragment / TypedFragment. A symbol, so no parsed request body can carry it. */
+export const FRAGMENT_BRAND: unique symbol = Symbol.for("@typesugar/sql/fragment");
+
 /**
- * Anything with the segments/params shape (`Fragment`, `TypedFragment`).
+ * A `Fragment` or `TypedFragment`, by its brand: its segments are SQL text, so an
+ * object that only has the same shape is not one.
  * `segments.length === params.length + 1`; a param that is itself fragment-like
  * is inlined (its SQL spliced in, its params renumbered) when rendered, and a
  * {@link DialectText} is written out for the dialect. So `params` can hold more
  * than the bound values; those are what `render()` returns.
  */
 export interface FragmentLike {
+  readonly [FRAGMENT_BRAND]: true;
   readonly segments: readonly string[];
   readonly params: readonly unknown[];
 }
@@ -153,13 +158,20 @@ function isDialectText(v: unknown): v is DialectText {
   );
 }
 
-/** Brand set on Fragment / TypedFragment prototypes so the renderer can recognise them. */
-export const FRAGMENT_BRAND: unique symbol = Symbol.for("@typesugar/sql/fragment");
-
 export function isFragmentLike(v: unknown): v is FragmentLike {
   return (
     typeof v === "object" && v !== null && (v as Record<symbol, unknown>)[FRAGMENT_BRAND] === true
   );
+}
+
+/** Throw unless `v` is a fragment. Every API that splices `v`'s segments into SQL calls this first. */
+export function assertFragment(v: unknown, what: string): asserts v is FragmentLike {
+  if (!isFragmentLike(v)) {
+    throw new TypeError(
+      `${what} must be a fragment, got ${v === null ? "null" : typeof v}: write it as ` +
+        "sql`...`, or as Fragment.raw(text) for SQL text you control"
+    );
+  }
 }
 
 /**
@@ -173,6 +185,7 @@ export function renderFragment(
   frag: FragmentLike,
   dialect?: DialectLike
 ): { text: string; params: unknown[] } {
+  assertFragment(frag, "The SQL to render");
   const d = resolveDialect(dialect);
   const out: string[] = [];
   const params: unknown[] = [];
