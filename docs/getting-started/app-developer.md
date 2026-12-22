@@ -4,6 +4,13 @@ You want to use typesugar features directly in your application or library. This
 
 ## Quick Setup
 
+You need Node.js 22.12 or later and TypeScript 5.9 or 6.x. `typescript@latest` is 7.x, which
+[doesn't work](./troubleshooting.md#typescript-7):
+
+```bash
+npm install --save-dev typescript@6
+```
+
 Run the setup wizard:
 
 ```bash
@@ -29,8 +36,8 @@ npm install @typesugar/reflect       # Type reflection
 npm install @typesugar/sql           # Type-safe SQL
 ```
 
-Or install the umbrella package (core, macros, derive, reflect, typeclass,
-type-system, the transformer and the bundler plugin) plus the standard library:
+Or install the umbrella package, which brings the transformer and the bundler plugin, plus
+the standard library:
 
 ```bash
 npm install typesugar @typesugar/std
@@ -38,7 +45,8 @@ npm install typesugar @typesugar/std
 
 ### Step 2: Configure tsconfig.json
 
-Add the transformer plugin:
+The project needs a `tsconfig.json`; without one, the bundler plugin stops with "Could not
+find tsconfig.json". Add the transformer plugin to it:
 
 ```json
 {
@@ -151,7 +159,7 @@ const COMPUTED = 5050;
 `@derive()` auto-generates common implementations:
 
 ```typescript
-import { derive, Eq, Clone, Debug, Json } from "@typesugar/derive";
+import { derive, Eq, Clone, Debug, Json } from "typesugar";
 // Method syntax is opt-in per file (PEP-052) — without these imports the
 // calls below are left alone and fail at runtime ("user.clone is not a function")
 import "@typesugar/std/syntax/eq"; // .equals()
@@ -210,7 +218,7 @@ console.log(query.params); // [42, "active"]
 Get type information at compile time:
 
 ```typescript
-import { typeInfo, fieldNames, validator } from "@typesugar/reflect";
+import { typeInfo, fieldNames, validator } from "typesugar";
 
 interface User {
   id: number;
