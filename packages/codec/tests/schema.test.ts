@@ -159,6 +159,45 @@ describe("fieldsAtVersion", () => {
   });
 });
 
+describe("fieldsAtVersion with renames and boundaries", () => {
+  it("gives a renamed field its old name before the rename", () => {
+    const s = defineSchema("User", {
+      version: 3,
+      fields: [
+        { name: "displayName", type: "string", renamed: { version: 2, oldName: "name" } },
+        { name: "id", type: "number" },
+      ],
+    });
+    expect(fieldsAtVersion(s, 1).map((f) => f.name)).toEqual(["name", "id"]);
+    expect(fieldsAtVersion(s, 2).map((f) => f.name)).toEqual(["displayName", "id"]);
+  });
+
+  it("lists the old name once when it also has its own removed entry", () => {
+    const s = defineSchema("User", {
+      version: 2,
+      fields: [
+        { name: "name", type: "string", removed: 2 },
+        { name: "displayName", type: "string", renamed: { version: 2, oldName: "name" } },
+      ],
+    });
+    expect(fieldsAtVersion(s, 1).map((f) => f.name)).toEqual(["name"]);
+    expect(fieldsAtVersion(s, 2).map((f) => f.name)).toEqual(["displayName"]);
+  });
+
+  it("includes a field only from since up to removed", () => {
+    const s = defineSchema("Ephemeral", {
+      version: 5,
+      fields: [{ name: "shortLived", type: "string", since: 2, removed: 4, defaultValue: "" }],
+    });
+    expect([0, 1, 2, 3, 4, 5].map((v) => fieldsAtVersion(s, v).length)).toEqual([0, 0, 1, 1, 0, 0]);
+  });
+
+  it("has no fields at version 0", () => {
+    const s = defineSchema("T", { version: 2, fields: [{ name: "field", type: "string" }] });
+    expect(fieldsAtVersion(s, 0)).toEqual([]);
+  });
+});
+
 describe("generateMigrations", () => {
   it("generates correct number of migration steps", () => {
     const s = defineSchema("User", {
@@ -221,6 +260,39 @@ describe("generateMigrations", () => {
     const history = generateMigrations(s);
     const result = history.migrations[0].migrate({ name: "Alice" });
     expect(result).toEqual({ displayName: "Alice" });
+  });
+
+  it("follows a renamed field to its removal", () => {
+    const s = defineSchema("RenameRemove", {
+      version: 4,
+      fields: [
+        { name: "id", type: "number" },
+        {
+          name: "newName",
+          type: "string",
+          since: 2,
+          renamed: { version: 2, oldName: "oldName" },
+          removed: 4,
+        },
+      ],
+    });
+    let record: Record<string, unknown> = { id: 1, oldName: "value" };
+    const seen = generateMigrations(s).migrations.map(({ migrate }) => (record = migrate(record)));
+    expect(seen).toEqual([{ id: 1, newName: "value" }, { id: 1, newName: "value" }, { id: 1 }]);
+  });
+
+  it("renames several fields in one version", () => {
+    const s = defineSchema("MultiRename", {
+      version: 2,
+      fields: [
+        { name: "firstName", type: "string", renamed: { version: 2, oldName: "fname" } },
+        { name: "lastName", type: "string", renamed: { version: 2, oldName: "lname" } },
+      ],
+    });
+    expect(generateMigrations(s).migrations[0].migrate({ fname: "John", lname: "Doe" })).toEqual({
+      firstName: "John",
+      lastName: "Doe",
+    });
   });
 
   it("handles multi-step migration", () => {
