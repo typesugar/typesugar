@@ -46,6 +46,7 @@ describe("VSIX Packaging Smoke Tests", () => {
     it(".vscodeignore excludes test directories", () => {
       const content = fs.readFileSync(path.join(VSCODE_PKG_PATH, ".vscodeignore"), "utf-8");
       expect(content).toContain("test/**");
+      expect(content).toContain("out/**");
       expect(content).toContain("test-fixtures/**");
     });
 

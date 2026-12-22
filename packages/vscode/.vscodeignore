@@ -10,6 +10,7 @@ tsup.config.ts
 
 # Test files
 test/**
+out/**
 test-fixtures/**
 .vscode-test.mjs
 vitest.config.ts
