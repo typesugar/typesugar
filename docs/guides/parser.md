@@ -48,6 +48,15 @@ The `grammar` tagged template accepts PEG (Parsing Expression Grammar) syntax. T
 
 PEG alternation is **ordered**: `a | b` tries `a` first. If it matches, `b` is never tried, so a grammar is never ambiguous. Put the longer alternative first: `"<" | "<="` never matches `<=`.
 
+**Strings.** The escapes are ``\n \r \t \b \f \v \0 \\ \" \' \` \$ \/ \xHH \uHHHH \u{H…}``, and any other is an
+error. Write them once in a template: `'\''` is a quote and `"\\"` is one backslash.
+
+**Ranges** have one character on each side. A character above U+FFFF, such as an emoji, counts as two, and
+can't be the end of a range.
+
+**Lines.** A rule's expression may start on the line after `=`. After that a newline ends it, except inside
+parentheses or before a `|`. Defining a rule twice is an error.
+
 ### What a parse returns
 
 A grammar has no actions, so a parse returns the matched text in nested arrays, typed `unknown`:
@@ -170,8 +179,8 @@ value.parseAll('{ "name": "Alice", "scores": [1, 2.5] }'); // { name: "Alice", s
 `lazy()` lets `value` refer to `array` and `object` before they are defined. A recursive parser needs
 its type written out, because TypeScript can't infer a type that refers to itself.
 
-`quotedString()` decodes `\"`, `\\`, `\/`, `\n`, `\r` and `\t`. Of any other escape it keeps the character
-after the backslash, so it doesn't read every JSON string.
+`quotedString()` reads every JSON string. It is laxer than JSON in one way: it accepts control characters,
+such as a line break, that JSON requires to be escaped.
 
 ## Error Handling
 

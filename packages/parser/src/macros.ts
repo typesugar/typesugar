@@ -66,7 +66,7 @@ export const grammarMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
     // Validate/parse the grammar at compile time
     let rules: Map<string, GrammarRule>;
     try {
-      rules = parseGrammarDef(template.text);
+      rules = parseGrammarDef(rawTemplateText(template));
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       ctx.reportError(node, `Invalid grammar: ${msg}`);
@@ -90,6 +90,14 @@ export const grammarMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
     );
   },
 });
+
+/** What `strings.raw[0]` would be at run time, which is what the runtime tag reads. */
+function rawTemplateText(template: ts.NoSubstitutionTemplateLiteral): string {
+  // JavaScript reads a CRLF or CR in a template as LF, in the raw text too.
+  if (template.rawText !== undefined) return template.rawText.replace(/\r\n?/g, "\n");
+  // A template another macro built from its cooked text alone: the raw text it would print as.
+  return template.text.replace(/\\|`|\$\{/g, "\\$&");
+}
 
 /**
  * The type of the `grammar` call `node` as a type node valid where it is:
