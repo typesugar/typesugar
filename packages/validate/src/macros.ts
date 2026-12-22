@@ -174,9 +174,9 @@ function baseTypes(g: Gen, type: ts.Type): readonly ts.Type[] {
 
 /** Whether a class or interface extends a type TypeScript could not resolve. */
 function hasUnresolvedBase(g: Gen, type: ts.Type): boolean {
-  const declarations = type.isIntersection() ? [] : (type.getSymbol()?.declarations ?? []);
+  if (type.isIntersection()) return type.types.some((t) => hasUnresolvedBase(g, t));
   return (
-    declarations.some((d) => {
+    (type.getSymbol()?.declarations ?? []).some((d) => {
       if (!ts.isInterfaceDeclaration(d) && !ts.isClassLike(d)) return false;
       const bases = d.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
       // A class extends a value, which may legitimately be `any`.
@@ -209,10 +209,19 @@ function objectKind(g: Gen, type: ts.Type): Kind {
   return hasMembers ? { k: "object", callable: true } : { k: "function" };
 }
 
-function classify(g: Gen, type: ts.Type): Kind {
+/** `optional`: `type` is the type of an optional property or tuple element. */
+function classify(g: Gen, type: ts.Type, optional = false): Kind {
   const f = g.ctx.factory;
   const checker = g.ctx.typeChecker;
   const flags = type.flags;
+  // With exactOptionalPropertyTypes, an optional property's type carries a
+  // marker for "absent": an `undefined` that isn't the written `undefined`.
+  const isAbsentMarker = (t: ts.Type) =>
+    optional &&
+    g.exactOptional &&
+    (t.flags & ts.TypeFlags.Undefined) !== 0 &&
+    t !== checker.getUndefinedType();
+  if (isAbsentMarker(type)) return { k: "never" };
 
   if (isUnresolved(type)) {
     return { k: "unsupported", why: "the type could not be resolved (is its import missing?)" };
@@ -255,12 +264,6 @@ function classify(g: Gen, type: ts.Type): Kind {
     };
   }
   if (type.isUnion()) {
-    // With exactOptionalPropertyTypes, an optional property's type carries a
-    // marker for "absent": an `undefined` that isn't the written `undefined`.
-    const isAbsentMarker = (t: ts.Type) =>
-      g.exactOptional &&
-      (t.flags & ts.TypeFlags.Undefined) !== 0 &&
-      t !== checker.getUndefinedType();
     return { k: "union", members: type.types.filter((t) => !isAbsentMarker(t)) };
   }
   // A non-union enum type (e.g. an enum with computed members) — its values are numbers.
@@ -694,10 +697,16 @@ function sanitize(s: string): string {
 // Predicate layer
 // ============================================================================
 
-function pred(g: Gen, type: ts.Type, x: ts.Expression, label: string): ts.Expression {
+function pred(
+  g: Gen,
+  type: ts.Type,
+  x: ts.Expression,
+  label: string,
+  optional = false
+): ts.Expression {
   const f = g.ctx.factory;
   if (g.depth > MAX_DEPTH) return unsupported(g, type, label, "type is nested too deeply");
-  const kind = classify(g, type);
+  const kind = classify(g, type, optional);
   switch (kind.k) {
     case "any":
       return f.createTrue();
@@ -833,9 +842,16 @@ function structuralPred(
   }
 }
 
-/** Whether `type` has values for arbitrary string keys, as a record does. */
+/**
+ * Whether `type` has values for arbitrary string keys and is nothing else: an
+ * `interface E extends Error { [k: string]: unknown }` holds errors.
+ */
 function isRecord(g: Gen, type: ts.Type): boolean {
-  return indexChecks(g, type).some((c) => !c.covers);
+  const parts = type.isIntersection() ? type.types : [type];
+  return (
+    indexChecks(g, type).some((c) => !c.covers) &&
+    parts.every((t) => classify(g, t).k === "object" && baseTypes(g, t).length === 0)
+  );
 }
 
 /**
@@ -969,7 +985,7 @@ function structuralBody(
     }
     t.fixed.forEach((el, i) => {
       const ex = f.createElementAccessExpression(asArray(f, x), f.createNumericLiteral(i));
-      const p = pred(g, el.type, ex, `${label}[${i}]`);
+      const p = pred(g, el.type, ex, `${label}[${i}]`, el.optional);
       parts.push(el.optional ? or(f, [optionalElementSkip(g, x, ex, i), p]) : p);
     });
     if (t.rest) {
@@ -1016,9 +1032,10 @@ function structuralBody(
   for (const prop of checkableProperties(g, type)) {
     const propType = checker.getTypeOfSymbolAtLocation(prop, g.callExpr);
     const acc = memberAccess(g, source, prop.name);
-    const p = pred(g, propType, acc, label + memberLabel(prop.name));
+    const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
+    const p = pred(g, propType, acc, label + memberLabel(prop.name), optional);
     const extra = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
-    if (prop.flags & ts.SymbolFlags.Optional) extra.unshift(optionalSkip(g, source, prop.name));
+    if (optional) extra.unshift(optionalSkip(g, source, prop.name));
     const value = extra.length > 0 ? or(f, [...extra, p]) : p;
     parts.push(
       needsKeyTest(g, prop, propType) ? and(f, [hasKey(g, source, prop.name), value]) : value
@@ -1099,12 +1116,13 @@ function predCheck(
   type: ts.Type,
   x: ts.Expression,
   pathExpr: ts.Expression,
-  label: string
+  label: string,
+  optional = false
 ): ts.Statement[] {
   const f = g.ctx.factory;
-  const p = pred(g, type, x, label);
+  const p = pred(g, type, x, label, optional);
   if (p.kind === ts.SyntaxKind.TrueKeyword) return [];
-  const kind = classify(g, type);
+  const kind = classify(g, type, optional);
   const message = kind.k === "typeof" ? `expected ${kind.tag}` : `expected ${typeStr(g, type)}`;
   return [f.createIfStatement(not(f, p), f.createBlock([errorPush(f, pathExpr, message)], true))];
 }
@@ -1114,10 +1132,11 @@ function checks(
   type: ts.Type,
   x: ts.Expression,
   pathExpr: ts.Expression,
-  label: string
+  label: string,
+  optional = false
 ): ts.Statement[] {
   const f = g.ctx.factory;
-  const kind = classify(g, type);
+  const kind = classify(g, type, optional);
 
   // `T | undefined` / `T | null` with a single structural `T`: report T's
   // detailed errors when the value is present.
@@ -1146,11 +1165,11 @@ function checks(
         ];
       }
     }
-    return predCheck(g, type, x, pathExpr, label);
+    return predCheck(g, type, x, pathExpr, label, optional);
   }
 
   if (!isStructural(kind) || kind.k === "collection" || g.depth > MAX_DEPTH) {
-    return predCheck(g, type, x, pathExpr, label);
+    return predCheck(g, type, x, pathExpr, label, optional);
   }
   g.depth++;
   try {
@@ -1274,7 +1293,8 @@ function structuralChecks(
         el.type,
         ex,
         appendPath(f, pathExpr, f.createStringLiteral(`[${idx}]`)),
-        `${label}[${idx}]`
+        `${label}[${idx}]`,
+        el.optional
       );
       if (c.length === 0) return;
       inner.push(
@@ -1319,15 +1339,17 @@ function structuralChecks(
   for (const prop of checkableProperties(g, type)) {
     const propType = g.ctx.typeChecker.getTypeOfSymbolAtLocation(prop, g.callExpr);
     const acc = memberAccess(g, source, prop.name);
+    const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
     const c = checks(
       g,
       propType,
       acc,
       appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name))),
-      label + memberLabel(prop.name)
+      label + memberLabel(prop.name),
+      optional
     );
     const skip = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
-    if (prop.flags & ts.SymbolFlags.Optional) skip.unshift(optionalSkip(g, source, prop.name));
+    if (optional) skip.unshift(optionalSkip(g, source, prop.name));
     const value =
       skip.length > 0 && c.length > 0
         ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))]

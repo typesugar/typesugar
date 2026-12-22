@@ -109,6 +109,7 @@ const DECLARATIONS = `
   export interface Address { street: string; city: string; zip: string; country: string }
   export interface Order { from: Address; to: Address; via: Address[] }
   export interface Tagged { (a: number): string; tag: string }
+  export interface AppError extends Error { [k: string]: unknown }
   export interface Command extends Function { tag: string }
   export interface TypeOf<T> extends Function { new (...args: any[]): T }
   const AnyBase: any = Object;
@@ -221,6 +222,11 @@ const TYPES: [type: string, accepts: unknown[], rejects: unknown[]][] = [
     [[], [1], new Map(), new Date(), null, () => 1],
   ],
 
+  // These say more than "a record".
+  ["AppError", [new Error("a")], [{}, []]],
+  ["Error & { [k: string]: unknown }", [new Error("a")], [{}]],
+  ["Record<string, unknown> & { id: number }", [{ id: 1 }], [{}, Object.assign([], { id: 1 })]],
+
   // A key that may hold undefined must still be there.
   ["{ a: number | undefined }", [{ a: 1 }, { a: undefined }], [{}, { a: "x" }]],
   ["{ a: unknown }", [{ a: 1 }, { a: undefined }], [{}]],
@@ -267,6 +273,9 @@ const cases = {
     interface Extended extends Generated { n: number }
     interface Further extends Extended { m?: number }
     export const extendsUnresolved = is<Further>();
+    type Both = Extended & { m: number };
+    interface Behind extends Both { o: number }
+    export const extendsBehind = is<Behind>();
     export const mappedPattern = is<Record<Uppercase<string>, number>>();
     export const pattern = is<{ [k: \`\${string}-\${string}\`]: number }>();
   `,
@@ -419,7 +428,11 @@ describe("exactOptionalPropertyTypes", () => {
     const e = program(
       {
         exact: `
-          interface T { a?: number; b?: string | undefined; c?: { d: number }; t?: [string, number?] }
+          interface T { a?: number; b?: string | undefined; c?: { d: number }; t?: [string, number?]; n?: [string, never?] }
+          interface Source { a?: number; b: string }
+          type Copied = { [K in "a" | "b"]: Source[K] };
+          export const copied = is<Copied>();
+          export const checkCopied = validate<Copied>();
           export const g = is<T>();
           export const v = validate<T>();
         `,
@@ -428,14 +441,31 @@ describe("exactOptionalPropertyTypes", () => {
     )("exact");
     expect(e.errors).toEqual([]);
     const m = run(e.code);
-    for (const ok of [{}, { a: 1 }, { b: undefined }, { c: { d: 1 } }, { t: ["a"] }]) {
+    for (const ok of [
+      {},
+      { a: 1 },
+      { b: undefined },
+      { c: { d: 1 } },
+      { t: ["a"] },
+      { n: ["a"] },
+    ]) {
       expect(m.g(ok)).toBe(true);
       expect(m.v(ok)).toEqual({ value: ok });
     }
-    for (const bad of [{ a: undefined }, { a: "x" }, { c: undefined }, { t: ["a", undefined] }]) {
+    for (const bad of [
+      { a: undefined },
+      { a: "x" },
+      { c: undefined },
+      { t: ["a", undefined] },
+      { n: ["a", undefined] },
+    ]) {
       expect(m.g(bad)).toBe(false);
       expect(isInvalid(m.v(bad))).toBe(true);
     }
+    // Copying the property type makes `undefined` a value of a required key.
+    expect(m.copied({ a: undefined, b: "x" })).toBe(true);
+    expect(isValid(m.checkCopied({ a: undefined, b: "x" }))).toBe(true);
+    expect(m.copied({ b: "x" })).toBe(false);
     expect(m.v({ c: { d: "x" } }).error.head.path).toBe("$.c.d");
   });
 });
@@ -444,10 +474,22 @@ describe("compile-time diagnostics", () => {
   it("a type that can't be checked is an error, and its check rejects every value it can't vouch for", () => {
     const e = expand("uncheckable");
     const m = run(e.code);
-    const values = [5, "a", null, {}, { a: "x" }, { "a-b": 1 }, { user: 1, n: 1 }, { n: 1 }];
+    const values = [
+      5,
+      "a",
+      null,
+      {},
+      { a: "x" },
+      { "a-b": 1 },
+      { user: 1, n: 1 },
+      { n: 1 },
+      { n: 1, m: 1, o: 1 },
+    ];
     const guards = Object.entries(m).map(([name, g]) => [
       name,
-      /^(unresolved|nested|undeclared|extendsUnresolved|mappedPattern|pattern)$/.test(name)
+      /^(unresolved|nested|undeclared|extendsUnresolved|extendsBehind|mappedPattern|pattern)$/.test(
+        name
+      )
         ? g
         : g(),
     ]);
@@ -459,13 +501,13 @@ describe("compile-time diagnostics", () => {
         /pattern/i.test(name) && name !== "keyPattern" ? [{}] : [],
       ]);
     }
-    expect(e.errors.filter((m) => m.includes("could not be resolved"))).toHaveLength(4);
+    expect(e.errors.filter((m) => m.includes("could not be resolved"))).toHaveLength(5);
     expect(e.errors.filter((m) => m.includes("type parameter"))).toHaveLength(9);
     expect(e.errors.filter((m) => m.includes("cannot check the keys matching"))).toEqual([
       expect.stringContaining("Uppercase<string>"),
       expect.stringContaining("`${string}-${string}`"),
     ]);
-    expect(e.errors).toHaveLength(15);
+    expect(e.errors).toHaveLength(16);
   });
 
   it("a mapped type over known keys, and a written `any`, are fine", () => {
