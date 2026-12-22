@@ -51,7 +51,7 @@ import {
 } from "@typesugar/transformer-core";
 import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
 import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
-import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
+import { VirtualCompilerHost, firstCandidate, type PreprocessedFile } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
 import {
   createPositionMapper,
@@ -1610,7 +1610,9 @@ export class TransformationPipeline {
     if (facts?.size) {
       const behind = this.declarationsBehind(facts, [normalizedFileName, ...dependencies]);
       behind.files.forEach((dep) => dependencies.add(dep));
-      imports.push(...behind.imports);
+      imports.push(
+        ...behind.imports.filter(([file, spec, to]) => canMove(relativeTarget(file, spec), to))
+      );
       const isOutdated =
         behind.imports.some(([from, specifier, to]) => this.leadsTo(from, specifier) !== to) ||
         [...dependencies].some((dep) => this.isOldInProgram(dep));
@@ -2429,10 +2431,8 @@ export class TransformationPipeline {
     // Compute dependency hashes for validation
     const dependencyHashes = new Map<string, string>();
     for (const dep of dependencies) {
-      const hash = this.getContentHash(dep);
-      if (hash) {
-        dependencyHashes.set(dep, hash);
-      }
+      // One that has gone since matches no hash, so the result isn't used again.
+      dependencyHashes.set(dep, this.getContentHash(dep) ?? "");
     }
 
     this.cache.setTransformed(fileName, {
@@ -2473,7 +2473,7 @@ export class TransformationPipeline {
 
     // Compute and cache
     const content = this.customReadFile(fileName);
-    if (!content) return undefined;
+    if (content === undefined) return undefined;
 
     const hash = hashContent(content);
     this.contentHashes.set(fileName, hash);
@@ -2489,7 +2489,8 @@ export class TransformationPipeline {
    * expansion. External files (node_modules) are excluded. (Review finding #7.)
    *
    * `imports` are those that lead to a project file, or would if a file were
-   * added: the result stands only as long as each leads to the same one.
+   * added: the result stands only as long as each leads to the same one. Left
+   * out are those whose file must go before they lead to another.
    * `isMoved`: one leads to another file already than in the Program.
    */
   private extractDependencies(
@@ -2499,33 +2500,39 @@ export class TransformationPipeline {
     const dependencies = new Set<string>();
     const imports: ResolvedImport[] = [];
     let isMoved = false;
+    const resolved = new Map<string, { to: string | null; isProject: boolean }>();
     const queue: Array<{ sf: ts.SourceFile; file: string }> = [
       { sf: sourceFile, file: containingFile },
     ];
     const seen = new Set<string>([containingFile]);
     while (queue.length > 0) {
       const { sf, file } = queue.shift()!;
-      for (const spec of collectModuleSpecifiers(sf)) {
+      for (const { text: spec, target } of collectModuleSpecifiers(sf)) {
         const given = this.host.resolutionGiven(file, spec);
         // A package may be reinstalled, but what one says is no dependency
         // here, unless a fact came from it (declarationsBehind).
-        if (given && !/^[./]/.test(spec) && !isProjectFile(given.module)) continue;
-        const now = this.resolveNow(file, spec);
-        imports.push([file, spec, pathOf(now)]);
-        if (given && pathOf(given.module) !== pathOf(now)) isMoved = true;
-        const resolved = isProjectFile(now) ? pathOf(now) : null;
-        if (!resolved || seen.has(resolved)) continue;
-        seen.add(resolved);
-        dependencies.add(resolved);
+        if (given && target === undefined && !isProjectFile(given.module)) continue;
+        const asked = target ?? `${file}\0${spec}`;
+        let now = resolved.get(asked);
+        if (now === undefined) {
+          const module = this.resolveNow(file, spec);
+          resolved.set(asked, (now = { to: pathOf(module), isProject: isProjectFile(module) }));
+          if (canMove(target, now.to)) imports.push([file, spec, now.to]);
+        }
+        if (given && pathOf(given.module) !== now.to) isMoved = true;
+        const dep = now.isProject ? now.to : null;
+        if (!dep || seen.has(dep)) continue;
+        seen.add(dep);
+        dependencies.add(dep);
         const depSf =
-          this.program?.getSourceFile(resolved) ??
+          this.program?.getSourceFile(dep) ??
           (() => {
-            const text = this.customReadFile(resolved);
+            const text = this.customReadFile(dep);
             return text === undefined
               ? undefined
-              : ts.createSourceFile(resolved, text, ts.ScriptTarget.Latest, false);
+              : ts.createSourceFile(dep, text, ts.ScriptTarget.Latest, false);
           })();
-        if (depSf) queue.push({ sf: depSf, file: resolved });
+        if (depSf) queue.push({ sf: depSf, file: dep });
       }
     }
     return { dependencies, imports, isMoved };
@@ -2578,7 +2585,7 @@ export class TransformationPipeline {
     if (!found) {
       const sf = this.program?.getSourceFile(file);
       const specs = sf ? collectModuleSpecifiers(sf) : [];
-      found = specs.map((spec) => {
+      found = specs.map(({ text: spec }) => {
         const given = this.host.resolutionGiven(file, spec);
         return [file, spec, given ? pathOf(given.module) : this.leadsTo(file, spec)];
       });
@@ -2635,32 +2642,53 @@ const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
   !module.isExternalLibraryImport &&
   !pathOf(module)!.includes("node_modules");
 
+/** What a relative import names, before the extension; undefined for a package or a `paths` entry. */
+const relativeTarget = (file: string, spec: string): string | undefined =>
+  /^[./]/.test(spec) ? path.resolve(path.dirname(file), spec) : undefined;
+
+/**
+ * May the import of `target` lead to another file than `to` while `to` is still
+ * there? If not, looking up the hash of `to` again says all there is to know.
+ */
+const canMove = (target: string | undefined, to: string | null): boolean =>
+  target === undefined || to !== firstCandidate(target);
+
+/** A module specifier, and what it names if it is a relative one. */
+interface Specifier {
+  readonly text: string;
+  readonly target: string | undefined;
+}
+
+const specifiersIn = new WeakMap<ts.SourceFile, readonly Specifier[]>();
+
 /**
  * Every module specifier a file depends on: import/export-from declarations,
  * `import x = require("...")`, and `import("...")`/`require("...")` calls and
  * `import("...").T` types anywhere in the file.
  */
-function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
-  const specs: string[] = [];
+function collectModuleSpecifiers(sf: ts.SourceFile): readonly Specifier[] {
+  const known = specifiersIn.get(sf);
+  if (known) return known;
+  const specs = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
-      specs.push(node.moduleSpecifier.text);
+      specs.add(node.moduleSpecifier.text);
     } else if (
       ts.isImportEqualsDeclaration(node) &&
       ts.isExternalModuleReference(node.moduleReference) &&
       ts.isStringLiteral(node.moduleReference.expression)
     ) {
-      specs.push(node.moduleReference.expression.text);
+      specs.add(node.moduleReference.expression.text);
     } else if (
       ts.isImportTypeNode(node) &&
       ts.isLiteralTypeNode(node.argument) &&
       ts.isStringLiteral(node.argument.literal)
     ) {
-      specs.push(node.argument.literal.text);
+      specs.add(node.argument.literal.text);
     } else if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -2668,7 +2696,7 @@ function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
       node.arguments.length > 0 &&
       ts.isStringLiteralLike(node.arguments[0])
     ) {
-      specs.push(node.arguments[0].text);
+      specs.add(node.arguments[0].text);
     }
   };
   // Explicit stack, not recursion: a deeply nested expression (e.g. a
@@ -2683,7 +2711,9 @@ function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
     });
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
-  return specs;
+  const found = [...specs].map((text) => ({ text, target: relativeTarget(sf.fileName, text) }));
+  specifiersIn.set(sf, found);
+  return found;
 }
 
 /**

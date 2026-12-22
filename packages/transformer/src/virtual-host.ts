@@ -58,6 +58,15 @@ function hashContent(content: string): string {
   return hash.toString(36);
 }
 
+const JS_EXTENSION = /\.(js|mjs|cjs)$/;
+
+/**
+ * The file a relative import of `basePath` leads to whenever it exists: the
+ * first that `resolveRelativeModule` tries.
+ */
+export const firstCandidate = (basePath: string): string =>
+  JS_EXTENSION.test(basePath) ? basePath.replace(JS_EXTENSION, ".d.ts") : `${basePath}.ts`;
+
 /**
  * A CompilerHost wrapper that serves preprocessed content to TypeScript.
  *
@@ -382,7 +391,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     // emitted `.js` itself — otherwise we'd load the typeless JavaScript and the
     // imported types collapse to `any`. (This matters for de-bundled library .d.ts
     // that import siblings with explicit `.js` extensions — PEP-050.)
-    const jsExt = /\.(js|mjs|cjs)$/.exec(basePath);
+    const jsExt = JS_EXTENSION.exec(basePath);
     if (jsExt) {
       const withoutExt = basePath.slice(0, -jsExt[0].length);
       const typeExts = [".d.ts", ".ts", ".tsx", ".d.mts", ".mts", ".d.cts", ".cts"];
