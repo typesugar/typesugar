@@ -15,6 +15,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { plainProgram } from "./shared-pipeline.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(
@@ -24,10 +25,9 @@ const runtimeSource = fs.readFileSync(
 
 /** Plain-tsc diagnostics for `code`, which imports `match` from "./match-runtime". */
 function plainTsc(code: string): { diags: ts.Diagnostic[]; typeOf: (name: string) => string } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "match-plain-tsc-"));
-  fs.writeFileSync(path.join(dir, "match-runtime.ts"), runtimeSource);
+  // Outside the repository, so nothing is resolved from its node_modules.
+  const dir = path.join(os.tmpdir(), "match-plain-tsc");
   const testFile = path.join(dir, "test.ts");
-  fs.writeFileSync(testFile, `import { match } from "./match-runtime";\n${code}`);
   const options: ts.CompilerOptions = {
     strict: true,
     target: ts.ScriptTarget.ES2022,
@@ -37,7 +37,13 @@ function plainTsc(code: string): { diags: ts.Diagnostic[]; typeOf: (name: string
     skipLibCheck: true,
     types: [],
   };
-  const program = ts.createProgram([testFile], options);
+  const program = plainProgram(
+    new Map([
+      [path.join(dir, "match-runtime.ts"), runtimeSource],
+      [testFile, `import { match } from "./match-runtime";\n${code}`],
+    ]),
+    options
+  );
   const sf = program.getSourceFile(testFile)!;
   const checker = program.getTypeChecker();
   const diags = [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)];
