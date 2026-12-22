@@ -139,7 +139,9 @@ describe("finding #7: dependencies are registered with the bundler", () => {
     const webpack = { ...ctx, error: vi.fn(), getNativeBuildContext: () => native };
     plugin.buildStart.call(webpack);
     const file = path.join(dir, "src/a.ts");
-    plugin.transform.call(webpack, fs.readFileSync(file, "utf8"), file);
+    expect(() => plugin.transform.call(webpack, fs.readFileSync(file, "utf8"), file)).toThrow(
+      "Failed to read file"
+    );
     const missing = path.join(dir, "src/later.txt");
     expect(loaderContext.addMissingDependency).toHaveBeenCalledWith(missing);
     expect(ctx.addWatchFile).not.toHaveBeenCalledWith(missing);
