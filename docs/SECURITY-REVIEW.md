@@ -257,7 +257,7 @@ diagnostics, a time budget), and enforce it outside the macro's own realm
 
 > **Status (2026-06-21):** Open; tracked in
 > [#17](https://github.com/typesugar/typesugar/issues/17). No static validation of
-> macro output yet. Partial detection shipped: `typesugar build --strict` and
+> macro output yet. Partial detection shipped: `typesugar build --check=expanded` and
 > `typesugar expand` typecheck/surface expanded output, catching accidental
 > breakage and enabling human audit — but not blocking malicious injected
 > patterns.
@@ -322,6 +322,10 @@ registerStandaloneExtensionEntry({
 ```
 
 The developer would see `obj.toString()` in their source but the compiled output would call a different function entirely.
+
+> **Status (2026-12, PEP-060 D2):** this registry no longer exists. An extension reaches a file only
+> through that file's own imports or its own `@extension` declarations, and a receiver's own callable
+> method (`toString`) is never replaced.
 
 **Recommendation:** Emit an `INFO` diagnostic when extension methods shadow built-in methods. Provide `--typesugar-verbose` flag that shows all rewrites.
 

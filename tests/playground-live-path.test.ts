@@ -19,7 +19,7 @@
 
 import { describe, it, expect } from "vitest";
 import { transformCode } from "@typesugar/transformer";
-import { registerTypeRewrite, type MethodInlinePattern } from "@typesugar/core";
+import { type MethodInlinePattern } from "@typesugar/core";
 import * as fs from "fs";
 import * as path from "path";
 import * as vm from "vm";
@@ -31,6 +31,7 @@ import "@typesugar/macros";
 import "@typesugar/std";
 import "@typesugar/fp";
 import "@typesugar/effect";
+import { provideTypeRewriteForFile } from "./helpers/type-rewrites.js";
 
 // Mirror `api/compile.ts`'s Option type rewrite registration. Without this the
 // zero-cost Some/None inlining doesn't fire and `Some(x).map(...)` leaves
@@ -49,7 +50,7 @@ const OPTION_INLINES: ReadonlyMap<string, MethodInlinePattern> = new Map([
   ["fold", { kind: "fold" }],
 ] as [string, MethodInlinePattern][]);
 
-registerTypeRewrite({
+provideTypeRewriteForFile({
   typeName: "Option",
   underlyingTypeText: "A | null",
   sourceModule: "@typesugar/fp/data/option",

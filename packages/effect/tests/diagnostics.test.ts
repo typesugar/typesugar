@@ -38,7 +38,7 @@ describe("Effect Diagnostic Descriptors", () => {
   it("should have EFFECT003 for ambiguous resolution", () => {
     expect(EFFECT003.code).toBe("EFFECT003");
     expect(EFFECT003.numericCode).toBe(9903);
-    expect(EFFECT003.severity).toBe("warning");
+    expect(EFFECT003.severity).toBe("error");
     expect(EFFECT003.category).toBe(EffectDiagnosticCategory.ServiceResolution);
   });
 

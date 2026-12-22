@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/ts-plugin",
-  "version": "0.1.1",
+  "version": "0.2.1",
   "description": "TypeScript language service plugin for typesugar",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -10,7 +10,7 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "type": "commonjs",
   "main": "./dist/index.js",

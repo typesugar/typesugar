@@ -11,17 +11,15 @@
  * import to add — and stays silent everywhere activating would change nothing.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { clearTypeRewrites, standaloneExtensionRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
-import { resetDtsDiscovery } from "../src/dts-opaque-discovery.js";
 
 /**
  * A typeclass library with binary and unary `@op` tags (one method carrying two,
@@ -50,7 +48,8 @@ const LIB = [
   `};`,
 ].join("\n");
 
-const MARKER = `/** @syntax-operators VecOps */\nexport const __typesugar_syntax_operators_VecOps = true;\n`;
+// The marker re-exports the typeclass its tag names (activation is by declaration).
+const MARKER = `/** @syntax-operators VecOps */\nexport const __typesugar_syntax_operators_VecOps = true;\nexport type { VecOps } from "../lib";\n`;
 
 const PRELUDE = [
   `import { type Vec2, type Plain, vecOps } from "./lib";`,
@@ -96,12 +95,6 @@ function transform(main: string): TransformCodeResult {
 }
 
 const hintsOf = (r: TransformCodeResult) => r.diagnostics.filter((d) => d.code === 9804);
-
-beforeEach(() => {
-  clearTypeRewrites();
-  resetDtsDiscovery();
-  standaloneExtensionRegistry.length = 0;
-});
 
 describe("TS9804: operator syntax not activated", () => {
   it("warns once at a binary operator, naming the marker import", () => {

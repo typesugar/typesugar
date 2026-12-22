@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/typeclass",
-  "version": "0.1.1",
+  "version": "0.3.1",
   "description": "Scala 3-style typeclass macros for typesugar: @typeclass, @impl, summon, derived and implicit parameters",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -14,7 +14,7 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "type": "module",
   "main": "./dist/index.cjs",

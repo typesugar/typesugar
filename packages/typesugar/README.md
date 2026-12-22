@@ -39,6 +39,7 @@ export default {
 ### 2. Use macros in your code
 
 ```typescript
+import "typesugar/required"; // fails the build if the transformer didn't run on this file
 import { comptime, derive, pipe, Eq, Debug, Clone } from "typesugar";
 
 // Compile-time evaluation
@@ -172,7 +173,7 @@ npx typesugar expand src/file.ts
   by `summon`, `= implicit()` and method syntax wherever its module is imported.
 - Derive markers: `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Default`, `Json`, `TypeGuard`,
   `Show`, `Semigroup`, `Monoid`. Each one with a typeclass interface is also that
-  typeclass as a type (`@typesugar/std`'s, and `@typesugar/fp`'s `Show`), so one import
+  typeclass as a type (`@typesugar/std`'s), so one import
   serves both `@derive(Clone)` and `summon<Clone<Point>>()`. `Default` and `TypeGuard`
   are values only.
 - `defineConfig(cfg)` — typed helper for `typesugar.config.ts`.

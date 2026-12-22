@@ -19,8 +19,6 @@ import * as os from "os";
 import {
   createMacroContext,
   globalRegistry,
-  clearTypeRewrites,
-  standaloneExtensionRegistry,
   scanImportsForScope,
   globalResolutionScope,
 } from "@typesugar/core";
@@ -122,9 +120,12 @@ function lastExpressionStatement(sf: ts.SourceFile): ts.CallExpression {
 const noResolveMacroFromSymbol: ResolveMacroFn = () => undefined;
 const noResolveExtensionFromImports: ResolveExtensionFn = () => undefined;
 
+// main.ts declares the typeclass and the derives import it from there, so
+// `@derive(Eq)` names the same declaration the call site activates: a derive's
+// typeclass is resolved by identity, not by name.
 const EQ_TYPECLASS = [
   "/** @typeclass */",
-  "interface Eq<A> {",
+  "export interface Eq<A> {",
   "  equals(a: A, b: A): boolean;",
   "}",
 ];
@@ -171,19 +172,15 @@ function printCall(e: ts.Expression): string {
 }
 
 beforeEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 afterEach(() => {
-  clearTypeRewrites();
-  standaloneExtensionRegistry.length = 0;
   globalRegistry.clear();
 });
 
 const POINT_TS = [
-  'import type { Eq } from "typesugar";',
+  'import type { Eq } from "./main";',
   "/** @derive(Eq) */",
   "export class Point { constructor(public x: number, public y: number) {} }",
 ].join("\n");
@@ -265,7 +262,7 @@ describe("method sugar does not mutate the user's receiver node", () => {
 });
 
 const MODELS_TS = [
-  'import type { Eq } from "typesugar";',
+  'import type { Eq } from "./main";',
   "/** @derive(Eq) */",
   "export class File { constructor(public name: string) {} }",
   'export function loadFile(): File { return new File("a"); }',

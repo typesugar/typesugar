@@ -32,7 +32,7 @@ import "../typeclasses/par-combine.js";
  */
 export const promiseResultAlgebra: ResultAlgebra = {
   name: "Promise",
-  targetTypes: ["Promise"],
+  targetTypes: [{ global: "Promise" }],
   rewriteOk: (ctx, value) =>
     ctx.factory.createCallExpression(
       ctx.factory.createPropertyAccessExpression(
@@ -83,14 +83,17 @@ const STD_SYNTAX_TYPECLASSES: ReadonlyArray<{ path: string; typeclass: string; h
     { path: "fractional", typeclass: "Fractional", hasOps: true },
     { path: "clone", typeclass: "Clone", hasOps: false },
     { path: "debug", typeclass: "Debug", hasOps: false },
+    { path: "show", typeclass: "Show", hasOps: false },
     { path: "default", typeclass: "Default", hasOps: false },
     { path: "json", typeclass: "Json", hasOps: false },
     { path: "type-guard", typeclass: "TypeGuard", hasOps: false },
   ];
 
 for (const { path, typeclass, hasOps } of STD_SYNTAX_TYPECLASSES) {
-  registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}`, { methods: [typeclass] });
+  // std's typeclass, by (module, name): never another module's same-named one.
+  const tc = { module: "@typesugar/std", name: typeclass };
+  registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}`, { methods: [tc] });
   if (hasOps) {
-    registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}/ops`, { operators: [typeclass] });
+    registerSyntaxMarkerFallback(`@typesugar/std/syntax/${path}/ops`, { operators: [tc] });
   }
 }

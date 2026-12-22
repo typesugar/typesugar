@@ -256,7 +256,7 @@ match: switch (geom) {
 With only literal cases the output is the switch itself, label removed (kept when a case uses `break match;`); the macro adds the
 exhaustiveness check (TS9226). See [Pattern Matching → Statement form](./guides/pattern-matching.md#statement-form-match-switch).
 
-**Activation (PEP-052):** label syntax is import-scoped. A matching label only expands in files that import a module carrying a `@syntax-labels <macroName>` marker — `import "@typesugar/std/syntax/do";` for the `let:`/`seq:`/`par:`/`all:` comprehensions, `import "@typesugar/std/syntax/match";` for `match:` switches, `import "@typesugar/contracts/syntax";` for the `requires:`/`ensures:` contract trigger labels. Without the import the label is left as plain JavaScript and the transformer warns (TS9224) with a hint naming the `syntaxModule` import to add. Ordinary loop labels that collide with a macro label produce no warning (a label is a candidate only on the statement its macro expects: a block, or a switch for `match:`). A macro whose `syntaxModule` has nothing to run sets `erasableSyntaxModule: true`, and the transformer removes that side-effect import from its output (`syntax/match` does; `syntax/do` also provides instances, so it stays).
+**Activation (PEP-052):** label syntax is import-scoped. A matching label only expands in files that import a module carrying a `@syntax-labels <macroName>` marker — `import "@typesugar/std/syntax/do";` for the `let:`/`seq:`/`par:`/`all:` comprehensions, `import "@typesugar/std/syntax/match";` for `match:` switches, `import "@typesugar/contracts/syntax";` for the `requires:`/`ensures:` contract trigger labels. Without the import the label is left as plain JavaScript and the transformer warns (TS9224) with a hint naming the `syntaxModule` import to add. Ordinary loop labels that collide with a macro label produce no warning (a label is a candidate only on the statement its macro expects: a block, or a switch for `match:`). A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the transformer removes that side-effect import from its output (`syntax/match` and `syntax/do` do; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
 
 **Registration:**
 
@@ -308,8 +308,8 @@ Applying a type parameter to a type argument (`F<A>`) signals "F is a type const
 **Trigger:** Method call on a type where the method doesn't exist natively but is provided by a typeclass, in a file that has activated that typeclass's method syntax
 
 ```typescript
-import { derive } from "typesugar";
-import "@typesugar/fp/syntax/show"; // activate Show method syntax (PEP-052); enough on its own
+import { derive, Show } from "typesugar";
+import "@typesugar/std/syntax/show"; // activate Show method syntax (PEP-052); enough on its own
 
 @derive(Show)
 interface Point { x: number; y: number; }
@@ -325,8 +325,8 @@ This enables Scala 3-style implicit extension methods. When the transformer sees
 
 **Requirements:**
 
-- Method syntax for the typeclass is active in the file: import its `@syntax-methods` marker module (`@typesugar/std/syntax/eq`, `…/clone`, `…/json`, `@typesugar/fp/syntax/show`, …) or declare the typeclass in the same file. Without it the call is left alone and fails at runtime.
-- For a typeclass from a package other than `@typesugar/std`, the typeclass itself must also be imported (a type-only import is enough), as `Show` is above.
+- Method syntax for the typeclass is active in the file: import its `@syntax-methods` marker module (`@typesugar/std/syntax/eq`, `…/clone`, `…/json`, `…/show`, …) or declare the typeclass in the same file. Without it the call is left alone and fails at runtime.
+- For a typeclass from a package other than `@typesugar/std`, the typeclass itself must also be imported (a type-only import is enough).
 - The type has an instance in scope (`@derive`, an explicit `@impl`/`@instance`, or a `derived<TC<T>>()` const). Instances are never ambient.
 - The method is declared in the typeclass.
 

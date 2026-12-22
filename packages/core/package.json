@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/core",
-  "version": "0.1.1",
+  "version": "0.4.0",
   "description": "Core types and registry for typesugar macro system",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
@@ -14,7 +14,7 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "type": "module",
   "main": "./dist/index.cjs",
@@ -29,6 +29,14 @@
       "require": {
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
+      }
+    },
+    "./required": {
+      "import": {
+        "types": "./required.d.ts"
+      },
+      "require": {
+        "types": "./required.d.cts"
       }
     }
   },
@@ -53,7 +61,9 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "required.d.ts",
+    "required.d.cts"
   ],
   "sideEffects": false
 }

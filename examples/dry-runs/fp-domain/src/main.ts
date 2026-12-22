@@ -13,6 +13,7 @@
 // 1. Core Imports
 // ============================================================================
 
+import "typesugar/required";
 import { comptime, staticAssert, pipe, summon, implicit } from "typesugar";
 import { derive, Eq, Clone, Debug } from "typesugar";
 import { typeInfo, fieldNames } from "typesugar";

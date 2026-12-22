@@ -30,14 +30,6 @@ import {
   intercalateTyped,
   emptyTyped,
 
-  // Instance registries
-  getRegistry,
-  putRegistry,
-  metaRegistry,
-  readRegistry,
-  writeRegistry,
-  codecRegistry,
-
   // Typeclasses
   Get,
   Put,
@@ -374,102 +366,6 @@ describe("intercalateTyped", () => {
     const q = result.query;
     expect(q.text).toBe("a = $1, b = $2, c = $3");
     expect(q.params).toEqual([1, 2, 3]);
-  });
-});
-
-// ============================================================================
-// 8. Instance Registries
-// ============================================================================
-
-describe("Instance Registries", () => {
-  describe("getRegistry", () => {
-    it("has primitive instances pre-registered", () => {
-      expect(getRegistry.has("string")).toBe(true);
-      expect(getRegistry.has("number")).toBe(true);
-      expect(getRegistry.has("boolean")).toBe(true);
-      expect(getRegistry.has("Date")).toBe(true);
-      expect(getRegistry.has("Buffer")).toBe(true);
-      expect(getRegistry.has("json")).toBe(true);
-      expect(getRegistry.has("uuid")).toBe(true);
-    });
-
-    it("returns Get instances that can decode values", () => {
-      const stringGet = getRegistry.get("string") as Get<string>;
-      expect(stringGet).toBeDefined();
-      expect(stringGet._tag).toBe("Get");
-    });
-
-    it("supports set/get/has/delete lifecycle", () => {
-      const customGet: Get<number> = {
-        _tag: "Get",
-        sqlType: "custom_int",
-        get: (v) => Number(v),
-      };
-      getRegistry.set("__test_custom", customGet as Get<unknown>);
-      expect(getRegistry.has("__test_custom")).toBe(true);
-      expect(getRegistry.get("__test_custom")).toBe(customGet);
-      getRegistry.delete("__test_custom");
-      expect(getRegistry.has("__test_custom")).toBe(false);
-    });
-  });
-
-  describe("putRegistry", () => {
-    it("has primitive instances pre-registered", () => {
-      expect(putRegistry.has("string")).toBe(true);
-      expect(putRegistry.has("number")).toBe(true);
-      expect(putRegistry.has("int")).toBe(true);
-      expect(putRegistry.has("bigint")).toBe(true);
-    });
-  });
-
-  describe("metaRegistry", () => {
-    it("has primitive instances pre-registered", () => {
-      expect(metaRegistry.has("string")).toBe(true);
-      expect(metaRegistry.has("number")).toBe(true);
-      expect(metaRegistry.has("boolean")).toBe(true);
-    });
-
-    it("can register and retrieve custom Meta", () => {
-      const customMeta: Meta<string> = {
-        _tag: "Meta",
-        get: { _tag: "Get", sqlType: "text", get: (v) => String(v) },
-        put: { _tag: "Put", sqlType: "text", put: (v) => v },
-        sqlType: "text",
-      };
-      metaRegistry.set("__test_custom_meta", customMeta as Meta<unknown>);
-      expect(metaRegistry.get("__test_custom_meta")).toBe(customMeta);
-      metaRegistry.delete("__test_custom_meta");
-    });
-  });
-
-  describe("readRegistry", () => {
-    it("exists and supports basic operations", () => {
-      expect(readRegistry.has("__nonexistent")).toBe(false);
-      const customRead: Read<{ x: number }> = {
-        _tag: "Read",
-        columns: ["x"],
-        read: (row) => ({ x: Number(row.x) }),
-      };
-      readRegistry.set("__test_read", customRead as Read<unknown>);
-      expect(readRegistry.get("__test_read")).toBe(customRead);
-      readRegistry.delete("__test_read");
-    });
-  });
-
-  describe("writeRegistry", () => {
-    it("exists and supports basic operations", () => {
-      expect(writeRegistry.has("__nonexistent")).toBe(false);
-      const customWrite: Write<{ x: number }> = Write.make(["x"], [(v) => v.x]);
-      writeRegistry.set("__test_write", customWrite as Write<unknown>);
-      expect(writeRegistry.get("__test_write")).toBe(customWrite);
-      writeRegistry.delete("__test_write");
-    });
-  });
-
-  describe("codecRegistry", () => {
-    it("exists and supports basic operations", () => {
-      expect(codecRegistry.has("__nonexistent")).toBe(false);
-    });
   });
 });
 

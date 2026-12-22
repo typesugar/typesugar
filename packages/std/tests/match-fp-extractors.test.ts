@@ -19,7 +19,7 @@ type Fn = (...args: unknown[]) => unknown;
  */
 const instance = (ctor: string, input: string, descriptor: string) => `
 /**
- * @impl Destructure<typeof ${ctor}, ${input}, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof ${ctor}, ${input}, unknown>
  * @destructure ${descriptor}
  */
 const destructure${ctor} = { extract: (v: ${input}): unknown => v };`;

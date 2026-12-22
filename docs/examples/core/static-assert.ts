@@ -1,6 +1,7 @@
 //! staticAssert + comptime
 //! Compile-time proofs that vanish from output
 
+import "typesugar/required";
 import { staticAssert, comptime } from "typesugar";
 
 // staticAssert() checks conditions at COMPILE TIME.

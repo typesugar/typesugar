@@ -4,14 +4,20 @@
  * This tests:
  * - DeriveTypeInfo with sum types (kind: "sum", variants, discriminant)
  * - @derive macros handling sum types
- * - Generic<T> metadata registry
+ * - the GenericMeta shape (structure is read from declarations, never registered by name)
  */
 
 import { describe, it, expect } from "vitest";
 import { assert, typeAssert, type Equal } from "@typesugar/testing";
 import { DeriveTypeInfo, DeriveFieldInfo, DeriveVariantInfo } from "@typesugar/core";
-import { genericDerive, getGenericMeta, registerGenericMeta, GenericMeta } from "@typesugar/macros";
-import { hasGenericDerivation, getGenericDerivation, tryExtractSumType } from "@typesugar/macros";
+import { genericDerive, GenericMeta } from "@typesugar/macros";
+import * as macros from "@typesugar/macros";
+import {
+  hasGenericDerivation,
+  getGenericDerivation,
+  stdTypeclass,
+  tryExtractSumType,
+} from "@typesugar/macros";
 import { globalRegistry } from "@typesugar/core";
 
 // Ensure all macros are registered
@@ -195,49 +201,30 @@ describe("DeriveVariantInfo structure", () => {
 });
 
 // ============================================================================
-// GenericMeta Registry Tests
+// No GenericMeta registry
 // ============================================================================
 
-describe("GenericMeta registry", () => {
-  it("should register and retrieve product type metadata", () => {
-    const meta: GenericMeta = {
-      kind: "product",
-      fieldNames: ["x", "y"],
-      fieldTypes: ["number", "number"],
-    };
-
-    registerGenericMeta("TestPoint", meta);
-    const retrieved = getGenericMeta("TestPoint");
-
-    assert(retrieved !== undefined);
-    assert(retrieved!.kind === "product");
-    assert(retrieved!.fieldNames![0] === "x");
-    assert(retrieved!.fieldNames![1] === "y");
+describe("GenericMeta", () => {
+  it("is not registered or looked up by type name", () => {
+    // The structure of a type is read from its declaration through the
+    // checker (auto-derive's mirror); a name-keyed table would serve a
+    // same-named type from another module.
+    const api = macros as Record<string, unknown>;
+    assert(api.registerGenericMeta === undefined);
+    assert(api.getGenericMeta === undefined);
+    assert(api.registerGeneric === undefined);
+    assert(api.getGeneric === undefined);
   });
 
-  it("should register and retrieve sum type metadata", () => {
-    const meta: GenericMeta = {
+  it("describes a product and a sum", () => {
+    const product: GenericMeta = { kind: "product", fieldNames: ["x"], fieldTypes: ["number"] };
+    const sum: GenericMeta = {
       kind: "sum",
       discriminant: "kind",
-      variants: [
-        { tag: "circle", typeName: "Circle" },
-        { tag: "rectangle", typeName: "Rectangle" },
-      ],
+      variants: [{ tag: "circle", typeName: "Circle" }],
     };
-
-    registerGenericMeta("TestShape", meta);
-    const retrieved = getGenericMeta("TestShape");
-
-    assert(retrieved !== undefined);
-    assert(retrieved!.kind === "sum");
-    assert(retrieved!.discriminant === "kind");
-    assert(retrieved!.variants!.length === 2);
-    assert(retrieved!.variants![0].tag === "circle");
-  });
-
-  it("should return undefined for unregistered types", () => {
-    const retrieved = getGenericMeta("NonExistentType");
-    assert(retrieved === undefined);
+    assert(product.kind === "product");
+    assert(sum.variants![0].tag === "circle");
   });
 });
 
@@ -263,7 +250,7 @@ describe("Generic macro", () => {
 describe("GenericDerivation sum type support", () => {
   for (const name of ["Show", "Eq", "Ord", "Hash"]) {
     it(`${name} derivation should have deriveSum method`, () => {
-      const derivation = getGenericDerivation(name);
+      const derivation = getGenericDerivation(stdTypeclass(name));
       assert(derivation !== undefined);
       assert(typeof derivation!.deriveProduct === "function");
       assert(typeof derivation!.deriveSum === "function");
@@ -282,7 +269,7 @@ describe("derive macro code generation for sum types", () => {
   ];
 
   it("Show derivation has deriveSum via GenericDerivation", () => {
-    const derivation = getGenericDerivation("Show");
+    const derivation = getGenericDerivation(stdTypeclass("Show"));
     assert(derivation !== undefined);
     assert(typeof derivation!.deriveSum === "function");
   });
@@ -291,7 +278,7 @@ describe("derive macro code generation for sum types", () => {
     // Eq is now in GenericDerivation — sum-type output is tested e2e
     // in derive-advanced.test.ts and diagnostics.test.ts
     const { getGenericDerivation } = require("@typesugar/macros");
-    const derivation = getGenericDerivation("Eq");
+    const derivation = getGenericDerivation(stdTypeclass("Eq"));
     assert(derivation !== undefined);
     assert(typeof derivation.deriveSum === "function");
   });
@@ -318,7 +305,7 @@ describe("all typeclasses use GenericDerivation", () => {
     "Monoid",
   ]) {
     it(`${name} is registered via GenericDerivation`, () => {
-      const derivation = getGenericDerivation(name);
+      const derivation = getGenericDerivation(stdTypeclass(name));
       assert(derivation !== undefined);
       assert(typeof derivation!.deriveProduct === "function");
     });
@@ -326,7 +313,7 @@ describe("all typeclasses use GenericDerivation", () => {
 
   it("typeclasses with sum support have deriveSum", () => {
     for (const name of ["Show", "Eq", "Ord", "Hash", "Debug", "Json", "TypeGuard"]) {
-      const derivation = getGenericDerivation(name);
+      const derivation = getGenericDerivation(stdTypeclass(name));
       assert(derivation !== undefined);
       assert(typeof derivation!.deriveSum === "function", `${name} should have deriveSum`);
     }
@@ -340,7 +327,7 @@ describe("all typeclasses use GenericDerivation", () => {
 describe("derive system uses unified @derive attribute macro", () => {
   it("all typeclass derivation strategies are available via GenericDerivation", () => {
     for (const name of ["Eq", "Ord", "Clone", "Debug", "Hash", "Default", "Json", "TypeGuard"]) {
-      assert(hasGenericDerivation(name), `${name} should be registered`);
+      assert(hasGenericDerivation(stdTypeclass(name)), `${name} should be registered`);
     }
   });
 

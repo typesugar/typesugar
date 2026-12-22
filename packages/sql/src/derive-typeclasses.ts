@@ -67,7 +67,6 @@ import {
   buildWriteMake,
   collectMappings,
   exportConst,
-  registerInRegistry,
   runtimeRef,
 } from "./derive-common.js";
 
@@ -129,8 +128,10 @@ function emittedFor(ctx: MacroContext, target: DeriveTarget): Set<string> {
  *
  * ```typescript
  * export const ReadUser: Read<User> = Read.make([...mappings], (fields) => fields as User);
- * readRegistry.set("User", ReadUser);
  * ```
+ *
+ * Code that needs the instance imports `ReadUser` (or summons `Read<User>`);
+ * nothing registers it under the type's name.
  */
 export const deriveReadMacro = defineDeriveMacro({
   name: "Read",
@@ -144,7 +145,6 @@ export const deriveReadMacro = defineDeriveMacro({
     emitted.add("Read");
     return [
       exportConst(ctx, `Read${typeName}`, "Read", typeName, buildReadMake(ctx, typeName, mappings)),
-      registerInRegistry(ctx, "readRegistry", typeName, `Read${typeName}`),
     ];
   },
 });
@@ -175,7 +175,6 @@ export const deriveWriteMacro = defineDeriveMacro({
         typeName,
         buildWriteMake(ctx, typeName, mappings)
       ),
-      registerInRegistry(ctx, "writeRegistry", typeName, `Write${typeName}`),
     ];
   },
 });

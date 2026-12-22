@@ -15,7 +15,7 @@ function findUser(id: number): Option<User> {
   return user ? Some(user) : None;
 }
 
-// Dot syntax — methods resolve via type rewrite registry
+// Dot syntax — methods resolve from the value's @opaque type
 const result = findUser(42)
   .map((user) => user.name)
   .getOrElse(() => "Unknown");
@@ -238,7 +238,7 @@ Type annotations are kept as written, in every position (variables, parameters, 
 properties, type arguments), for library and same-project opaque types alike:
 `const x: Option<number> = Some(42)` → `const x: Option<number> = 42`. Expanded code is written
 against the runtime view of an opaque type (`Option<number>` is `number | null`), which is how
-`typesugar build --strict` and `strictOutput` check it, and the declarations emitted from the
+`typesugar build --check=expanded` and `strictOutput` check it, and the declarations emitted from the
 expanded program keep `Option<number>`. An exported declaration whose type is inferred keeps it
 too: `export const a = Some(3)` is declared `a: Option<number>`, not `a: 3` (see
 [Declarations for a library that uses macros](./authoring-libraries.md#declarations-for-a-library-that-uses-macros)).

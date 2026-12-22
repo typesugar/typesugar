@@ -9,6 +9,10 @@ import {
   isVec,
   opaqueModule,
   MaxLength,
+  registerPure,
+  registerEffect,
+  getEffectAnnotation,
+  checkEffectCall,
 } from "../src/index.js";
 import { typeErrors } from "./helpers.js";
 
@@ -260,5 +264,58 @@ declare const s: NonEmpty;
 export const nn: NonNegative = widen<NonNegative>(s);
 `);
     expect(errs.length).toBeGreaterThan(0);
+  });
+});
+
+describe("runtime effect annotations are keyed by function identity", () => {
+  // Two modules that each export a save: same name, different functions.
+  const moduleA = { save: (x: string) => x.toUpperCase() };
+  const moduleB = { save: (x: string) => x.toLowerCase() };
+  Object.defineProperty(moduleA.save, "name", { value: "save" });
+  Object.defineProperty(moduleB.save, "name", { value: "save" });
+
+  it("keeps same-named functions from different modules apart", () => {
+    const render = (s: string) => s;
+    registerPure(render);
+    registerPure(moduleA.save);
+    registerEffect(moduleB.save, ["io"]);
+    expect(getEffectAnnotation(moduleA.save)?.pure).toBe(true);
+    expect(getEffectAnnotation(moduleB.save)?.effects.has("io")).toBe(true);
+    expect(checkEffectCall(render, moduleA.save)).toBeUndefined();
+    expect(checkEffectCall(render, moduleB.save)).toMatch(
+      /cannot call @effect\("io"\) function 'save'/
+    );
+    expect(moduleA.save("a") + moduleB.save("B")).toBe("Ab");
+  });
+
+  it("finds a function through an alias (a renamed import binds the same value)", () => {
+    const { save: persist } = moduleB;
+    const alias = persist;
+    const caller = () => alias("x");
+    registerPure(caller);
+    expect(getEffectAnnotation(alias)).toBe(getEffectAnnotation(moduleB.save));
+    expect(checkEffectCall(caller, alias)).toMatch(/cannot call/);
+  });
+
+  it("gives the same verdict whichever function is registered first", () => {
+    const verdict = (order: "caller-first" | "callee-first") => {
+      const caller = function caller() {};
+      const callee = function callee() {};
+      if (order === "caller-first") {
+        registerEffect(caller, ["async"]);
+        registerEffect(callee, ["io", "async"]);
+      } else {
+        registerEffect(callee, ["io", "async"]);
+        registerEffect(caller, ["async"]);
+      }
+      return checkEffectCall(caller, callee);
+    };
+    expect(verdict("caller-first")).toBe(verdict("callee-first"));
+    expect(verdict("caller-first")).toMatch(/effects \[io\] not declared in 'caller/);
+  });
+
+  it("does not match an unregistered function by name", () => {
+    const save = () => {};
+    expect(getEffectAnnotation(save)).toBeUndefined();
   });
 });

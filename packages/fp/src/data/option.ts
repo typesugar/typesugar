@@ -154,7 +154,7 @@ export const None: Option<never> = null as any;
 /**
  * `Some(v)` in a pattern: matches a non-null Option and binds its value.
  *
- * @impl Destructure<typeof Some, Option<unknown>, unknown>
+ * @impl import("@typesugar/std").Destructure<typeof Some, Option<unknown>, unknown>
  * @destructure not-null -> self
  */
 export const destructureSome = {
@@ -164,7 +164,7 @@ export const destructureSome = {
 /**
  * `None` in a pattern: matches the empty Option (`null`).
  *
- * @impl Destructure<typeof None, Option<unknown>, []>
+ * @impl import("@typesugar/std").Destructure<typeof None, Option<unknown>, []>
  * @destructure null
  */
 export const destructureNone = {
@@ -571,7 +571,7 @@ export function getSemigroup<A>(S: Semigroup<A>): Semigroup<Option<A>> {
 export function getMonoid<A>(S: Semigroup<A>): Monoid<Option<A>> {
   return {
     ...getSemigroup(S),
-    empty: null as any,
+    empty: () => null as any,
   };
 }
 
@@ -581,7 +581,7 @@ export function getMonoid<A>(S: Semigroup<A>): Monoid<Option<A>> {
 export function getFirstMonoid<A>(): Monoid<Option<A>> {
   return {
     combine: (x: any, y: any) => (x !== null ? x : y),
-    empty: null as any,
+    empty: () => null as any,
   };
 }
 
@@ -591,7 +591,7 @@ export function getFirstMonoid<A>(): Monoid<Option<A>> {
 export function getLastMonoid<A>(): Monoid<Option<A>> {
   return {
     combine: (x: any, y: any) => (y !== null ? y : x),
-    empty: null as any,
+    empty: () => null as any,
   };
 }
 

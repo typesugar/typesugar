@@ -425,7 +425,7 @@ describe("macros-typeclass #6 (pipeline side): derivation caches are cleared per
       out.dispose();
       return text;
     };
-    const header = `import { derive, Eq } from "@typesugar/macros";\n@derive(Eq)\nexport class Point { constructor(`;
+    const header = `import { derive } from "@typesugar/macros";\nimport type { Eq } from "typesugar";\n@derive(Eq)\nexport class Point { constructor(`;
     const first = run(`${header}public x: number) {} }\n`);
     expect(first).toContain("a.x === b.x");
     const second = run(`${header}public x: number, public y: number) {} }\n`);

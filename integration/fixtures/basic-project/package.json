@@ -10,5 +10,8 @@
   "devDependencies": {
     "@typesugar/transformer": "latest",
     "typescript": "^5.9.3"
+  },
+  "typesugar": {
+    "requiredGuard": "off"
   }
 }

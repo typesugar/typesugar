@@ -3,7 +3,9 @@
  *
  * Ensures every example file across the monorepo can be processed by the
  * transformation pipeline without crashing. Files may produce diagnostics
- * (expected for some macros), but must never throw.
+ * (expected for some macros: the in-memory host resolves no packages), but
+ * must never throw, and every `@derive` must derive: a derivation applies to a
+ * typeclass by its declaration, so an example has to import the one it names.
  */
 
 import { describe, it, expect } from "vitest";
@@ -64,13 +66,13 @@ describe("showcase and example files", () => {
 
       // Log diagnostic count for visibility (not a failure)
       if (result!.diagnostics.length > 0) {
-        // Diagnostics are OK (e.g., "Unknown derive: Builder"),
-        // but "Transform failed: TypeError" indicates a crash that
+        // Other diagnostics are OK, but "Transform failed: TypeError" indicates a crash that
         // was caught internally — that IS a bug.
         for (const d of result!.diagnostics) {
           expect(d.message).not.toMatch(
             /Transform failed.*TypeError|Transform failed.*ReferenceError|Transform failed.*Cannot read properties/
           );
+          expect(d.message).not.toMatch(/^(?:\[[^\]]*\]\s*)*Unknown derive|names no typeclass/);
         }
       }
     });

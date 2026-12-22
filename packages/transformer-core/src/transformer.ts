@@ -13,6 +13,7 @@
  */
 
 import * as ts from "typescript";
+import { removeRequiredGuard } from "./required-guard.js";
 
 import {
   hasImplicitParams,
@@ -41,7 +42,7 @@ import {
   isRemoveExpression,
   getRemoveComment,
   TS9222,
-  withStandaloneExtensionFile,
+  rewrittenArgumentCount,
 } from "@typesugar/core";
 
 import {
@@ -96,6 +97,7 @@ import {
   tryExpandTaggedTemplate as tryExpandTaggedTemplateFn,
   tryExpandTypeMacro as tryExpandTypeMacroFn,
   tryRewriteExtensionMethod as tryRewriteExtensionMethodFn,
+  reportUnrewrittenSugaredReceiverCall,
   tryTransformHKTDeclaration as tryTransformHKTDeclarationFn,
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
   tryRewriteTypeclassUnaryOperator as tryRewriteTypeclassUnaryOperatorFn,
@@ -106,8 +108,35 @@ import {
 } from "./rewriting.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import { tagMacroOutput } from "./origin-tags.js";
 
-import { emitExtensionRegistrations as emitExtensionRegistrationsFn } from "./extension-registration.js";
+/**
+ * A short name for the macro invocation `node`, for messages about errors in
+ * its output only (origin-tags.ts): the callee of a call, the tag of a
+ * tagged template, the operator of an operator rewrite, else the kind of
+ * node. Never used to decide what a node is.
+ */
+function invocationName(node: ts.Node): string {
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression;
+    if (ts.isIdentifier(callee)) return callee.text;
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  }
+  if (ts.isTaggedTemplateExpression(node) && ts.isIdentifier(node.tag)) return node.tag.text;
+  if (ts.isBinaryExpression(node)) return ts.tokenToString(node.operatorToken.kind) ?? "operator";
+  if (ts.isPrefixUnaryExpression(node)) return ts.tokenToString(node.operator) ?? "operator";
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isIdentifier(node)) return node.text;
+  const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) : undefined;
+  const first = decorators?.[0]?.expression;
+  if (first) {
+    const callee = ts.isCallExpression(first) ? first.expression : first;
+    if (ts.isIdentifier(callee)) return `@${callee.text}`;
+  }
+  const tag = ts.getJSDocTags(node)[0];
+  if (tag) return `@${tag.tagName.text}`;
+  return ts.SyntaxKind[node.kind] ?? "macro";
+}
 
 /** A directive-prologue statement (`"use strict";`, `"use client";`). */
 function isDirectiveStatement(s: ts.Statement): boolean {
@@ -265,21 +294,49 @@ class MacroTransformer {
     }
   }
 
+  /**
+   * Warn at each import of a marker module whose `@syntax-operators` /
+   * `@syntax-methods` tag names no type in that module: it activates nothing,
+   * since activation is by the typeclass's declaration (PEP-060 item 13).
+   * The scan may have read the program's copy of this file; the warning goes
+   * on this file's import of the same module.
+   */
+  private reportUnresolvedSyntaxMarkers(): void {
+    const sf = this.ctx.sourceFile;
+    for (const u of globalResolutionScope.getUnresolvedSyntaxMarkers(sf.fileName)) {
+      const spec = u.importDeclaration.moduleSpecifier;
+      const text = ts.isStringLiteral(spec) ? spec.text : undefined;
+      const here =
+        u.importDeclaration.getSourceFile() === sf
+          ? u.importDeclaration
+          : sf.statements.find(
+              (st): st is ts.ImportDeclaration =>
+                ts.isImportDeclaration(st) &&
+                ts.isStringLiteral(st.moduleSpecifier) &&
+                st.moduleSpecifier.text === text
+            );
+      this.ctx.reportWarning(
+        here ?? sf,
+        u.reason === "unresolved"
+          ? `The @${u.tag} ${u.name} tag of '${text}' activates nothing: '${u.name}' is not a ` +
+              `type in that module. The module must declare, import or re-export the typeclass ` +
+              `(\`export type { ${u.name} } from "..."\`).`
+          : `The @${u.tag} ${u.name} tag of '${text}' is on an \`export … from\` statement, ` +
+              `which a .d.ts bundler drops comments from: the published marker would activate ` +
+              `nothing. Put the tag on an exported declaration ` +
+              `(\`export const __syntax_${u.name} = true;\`).`
+      );
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Implicit scope management
   // ---------------------------------------------------------------------------
 
   private getCurrentImplicitScope(): ImplicitScope | undefined {
     if (this.implicitScopeStack.length === 0) return undefined;
-
-    const combined = new Map<string, string>();
-    for (const scope of this.implicitScopeStack) {
-      for (const [key, value] of scope.available) {
-        combined.set(key, value);
-      }
-    }
-
-    return { available: combined };
+    // Outermost first, so a lookup from the end finds the innermost parameter.
+    return { entries: this.implicitScopeStack.flatMap((scope) => scope.entries) };
   }
 
   private visitImplicitParamsFunction(node: ts.FunctionLikeDeclaration): ts.Node | ts.Node[] {
@@ -291,12 +348,13 @@ class MacroTransformer {
       console.log(`[typesugar] Entering function with implicit params: ${name ?? "(anonymous)"}`);
     }
 
-    const scope = buildImplicitScopeFromDecl(node);
+    const scope = buildImplicitScopeFromDecl(node, this.ctx.typeChecker);
     this.implicitScopeStack.push(scope);
 
     try {
       const transformed = this.tryTransform(node);
       if (transformed !== undefined) {
+        tagMacroOutput(transformed, node, invocationName(node));
         return transformed;
       }
 
@@ -304,6 +362,74 @@ class MacroTransformer {
     } finally {
       this.implicitScopeStack.pop();
     }
+  }
+
+  /**
+   * Place each module-level alias `ctx.referenceModuleBinding` handed out
+   * (`const __showNumber_ts0__ = showNumber;`, for a reference emitted where
+   * a local shadows `showNumber`) right after the top-level statement that
+   * declares the binding, so it is initialized exactly when the binding is.
+   * Only aliases the output still references; one whose declaration can't be
+   * found in the output is an error at the reference (never a dangling name).
+   */
+  private insertModuleAliases(
+    statements: ts.Statement[],
+    hoistedDecls: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const cache = this.ctx.fileBindingCache;
+    const aliases = cache.getPendingModuleAliases(
+      referencedNames([...statements, ...hoistedDecls])
+    );
+    if (aliases.length === 0) return statements;
+    const f = this.ctx.factory;
+    const after = new Map<number, ts.Statement[]>();
+    for (const { alias, symbol, at } of aliases) {
+      // The top-level statements declaring the binding, as written.
+      const declared = new Set<ts.Node>();
+      for (const d of symbol.declarations ?? []) {
+        let n: ts.Node = d;
+        while (n.parent && !ts.isSourceFile(n.parent)) n = n.parent;
+        if (n.parent === this.ctx.sourceFile) declared.add(n);
+      }
+      let index = -1;
+      statements.forEach((s, i) => {
+        if (declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
+      });
+      if (index < 0) {
+        this.ctx.reportError(
+          at && !isSyntheticNode(at) ? at : this.ctx.sourceFile,
+          `typesugar needs to reference the module-level '${symbol.name}' here, where a ` +
+            `local of the same name shadows it, but could not place an alias for it. ` +
+            `Rename the local.`
+        );
+        continue;
+      }
+      const decl = f.createVariableStatement(
+        undefined,
+        f.createVariableDeclarationList(
+          [
+            f.createVariableDeclaration(
+              alias,
+              undefined,
+              undefined,
+              f.createIdentifier(symbol.name)
+            ),
+          ],
+          ts.NodeFlags.Const
+        )
+      );
+      const list = after.get(index) ?? [];
+      list.push(decl);
+      after.set(index, list);
+    }
+    if (after.size === 0) return statements;
+    const out: ts.Statement[] = [];
+    statements.forEach((s, i) => {
+      out.push(s);
+      const extra = after.get(i);
+      if (extra) out.push(...extra);
+    });
+    return out;
   }
 
   private tryTransformImplicitsCall(node: ts.CallExpression): ts.Expression | undefined {
@@ -363,7 +489,8 @@ class MacroTransformer {
   private resolveExtensionFromImports(
     node: ts.CallExpression,
     methodName: string,
-    receiverType: ts.Type
+    receiverType: ts.Type,
+    scopeAt?: ts.Node
   ): StandaloneExtensionInfo | undefined {
     // The file being transformed, not `node.getSourceFile()`: a call that a
     // macro rebuilt with `factory.update*` (extend()'s fallback, a re-visited
@@ -378,12 +505,23 @@ class MacroTransformer {
       this.importExtensionCache.set(receiverType, methodCache);
     }
 
+    // Keyed by the argument count too: whether an import can take the
+    // rewritten call depends on it (remeda case study F9).
+    const argumentCount = rewrittenArgumentCount(node);
+    const key = `${methodName}/${argumentCount ?? "..."}`;
     let result: StandaloneExtensionInfo | undefined;
-    if (methodCache.has(methodName)) {
-      result = methodCache.get(methodName);
+    if (methodCache.has(key)) {
+      result = methodCache.get(key);
     } else {
-      result = scanImportsForExtension(this.ctx, sourceFile, methodName, receiverType, node);
-      methodCache.set(methodName, result);
+      result = scanImportsForExtension(
+        this.ctx,
+        sourceFile,
+        methodName,
+        receiverType,
+        node,
+        argumentCount
+      );
+      methodCache.set(key, result);
     }
     // Per call site, after the per-type cache: a local that shadows the
     // import here would be what the rewritten call names. Asked at the
@@ -391,7 +529,7 @@ class MacroTransformer {
     // parent chain of its own, and one a macro built from scratch has no
     // parse-tree node, so the file's top level is asked instead.
     if (result) {
-      const location: ts.Node = ts.getParseTreeNode(node) ?? sourceFile;
+      const location: ts.Node = scopeAt ?? ts.getParseTreeNode(node) ?? sourceFile;
       try {
         if (!isImportExtensionInScopeAt(this.ctx.typeChecker, location, result)) return undefined;
       } catch (error) {
@@ -443,12 +581,7 @@ class MacroTransformer {
       return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
     }
 
-    if (ts.isSourceFile(node)) {
-      // Extensions registered during this pass are keyed to this file, and the
-      // file's entries from an earlier pass (watch/LSP re-transform) are dropped.
-      return withStandaloneExtensionFile(node.fileName, () => this.visitStatementContainer(node));
-    }
-    if (ts.isBlock(node) || ts.isModuleBlock(node)) {
+    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
       return this.visitStatementContainer(node);
     }
 
@@ -503,6 +636,7 @@ class MacroTransformer {
       }
       const transformed = this.tryTransform(n);
       if (transformed !== undefined) {
+        tagMacroOutput(transformed, n, invocationName(n));
         bottom = ts.visitNode(n, () => transformed, ts.isExpression)!;
         break;
       }
@@ -537,6 +671,9 @@ class MacroTransformer {
 
     const transformed = this.tryTransform(node);
     if (transformed !== undefined) {
+      // PEP-060 item 3 policy 2: the expanded-program check places an error
+      // only in this output at `node` (origin-tags.ts).
+      tagMacroOutput(transformed, node, invocationName(node));
       return transformed;
     }
 
@@ -931,6 +1068,7 @@ class MacroTransformer {
             }
           }
 
+          const invocationFrom = pendingVarDecl?.stmt;
           try {
             const result = this.ctx.hygiene.withScope(() =>
               macro.expand(this.ctx, stmt, continuation)
@@ -991,6 +1129,7 @@ class MacroTransformer {
                 .emit();
             }
 
+            const firstOut = newStatements.length;
             for (const s of expanded) {
               const visited = ts.visitNode(s, this.visit.bind(this));
               if (visited) {
@@ -1001,6 +1140,12 @@ class MacroTransformer {
                 }
               }
             }
+            // The invocation spans the labeled block, its continuation and a
+            // merged `const x = let` before it (origin-tags.ts).
+            tagMacroOutput(newStatements.slice(firstOut), stmt, `${labelName}:`, {
+              start: (invocationFrom ?? stmt).getStart(),
+              end: (continuation ?? stmt).end,
+            });
 
             if (this.expansionTracker) {
               this.expansionTracker.recordExpansion(
@@ -1105,6 +1250,10 @@ class MacroTransformer {
     let cleanedStatements = ts.isSourceFile(node)
       ? cleanupMacroImports(this.ctx.factory, this.macroImportSpecifiers, collapsed, this.verbose)
       : collapsed;
+    // `import "typesugar/required";` did its job: this file was transformed.
+    if (ts.isSourceFile(node)) {
+      cleanedStatements = removeRequiredGuard(this.ctx.factory, cleanedStatements);
+    }
     // Only in a file that changed anyway (a nested expansion counts): an
     // unchanged file must stay byte-identical, never reprinted.
     if (
@@ -1167,6 +1316,7 @@ class MacroTransformer {
 
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
+      cleanedStatements = this.insertModuleAliases(cleanedStatements, hoistedDecls);
     } else {
       const hoistedDecls = this.specCache.getHoistedDeclarations();
       if (hoistedDecls.length > 0) {
@@ -1207,21 +1357,7 @@ class MacroTransformer {
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
-    }
-
-    // PEP-027: for a "use extension" source file, append registration calls
-    // for each exported function so the compiled dist self-registers its
-    // extensions at module load time.
-    if (ts.isSourceFile(node) && globalResolutionScope.hasUseExtension(node.fileName)) {
-      const regCalls = emitExtensionRegistrationsFn(this.ctx.factory, cleanedStatements);
-      if (regCalls.length > 0) {
-        cleanedStatements = [...cleanedStatements, ...regCalls];
-        if (this.verbose) {
-          console.log(
-            `[typesugar] Emitted ${regCalls.length} extension registration call(s) for ${node.fileName}`
-          );
-        }
-      }
+      this.reportUnresolvedSyntaxMarkers();
     }
 
     // Nothing in this container changed: return the node itself. The
@@ -1424,9 +1560,9 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      // @opaque type-rewrite registry is checked FIRST, before native/extension
-      // methods -- mirrors legacy's tryRewriteExtensionMethod, which checks
-      // its type-rewrite registry before falling back to standalone extensions.
+      // @opaque type rewrites are checked FIRST, before native/extension
+      // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
+      // type rewrites before falling back to standalone extensions.
       const opaqueResult = tryRewriteOpaqueMethodCallFn(
         this.ctx,
         this.verbose,
@@ -1494,6 +1630,12 @@ class MacroTransformer {
         }
         return methodSugarResult;
       }
+
+      reportUnrewrittenSugaredReceiverCall(
+        this.ctx,
+        this.resolveExtensionFromImports.bind(this),
+        node
+      );
     }
 
     // @opaque constructor call erasure -- `Some(x)` -> `x`, `None()` -> `null`.
@@ -1908,18 +2050,36 @@ class MacroTransformer {
    * otherwise never expands, so `shape.match(handlers)` stayed a runtime
    * call to `match` (neverthrow case study F12). The callee is the file's own
    * import binding (the rewrite checks it is in scope here), so the macro is
-   * resolved by the file's imports, as for any synthetic node. Expanded once:
+   * resolved by the file's imports, as for any synthetic node. Through a
+   * namespace import the callee is `ns.name`: the macro is the export of the
+   * module `ns` binds (by symbol, see namespaceMemberMacro). Expanded once:
    * the result is visited as an expansion, never fed back here.
    */
   private expandRewrittenMacroCall(
     result: ts.Expression,
     original: ts.CallExpression
   ): ts.Expression {
-    if (!ts.isCallExpression(result) || !ts.isIdentifier(result.expression)) return result;
-    const macroName = result.expression.text;
-    const macro = this.resolveMacroFromSymbol(result.expression, macroName, "expression") as
-      | ExpressionMacro
-      | undefined;
+    if (!ts.isCallExpression(result)) return result;
+    const callee = result.expression;
+    let macroName: string;
+    let macro: ExpressionMacro | undefined;
+    let recordImport: () => void;
+    if (ts.isIdentifier(callee)) {
+      macroName = callee.text;
+      macro = this.resolveMacroFromSymbol(callee, macroName, "expression") as
+        | ExpressionMacro
+        | undefined;
+      recordImport = () => this.recordImportBindingNamed(macroName);
+    } else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+      macroName = callee.name.text;
+      const found = this.namespaceMemberMacro(callee.expression.text, macroName);
+      macro = found?.macro;
+      recordImport = () => {
+        if (found) this.recordMacroImport(found.namespaceSymbol);
+      };
+    } else {
+      return result;
+    }
     if (!macro || isMacroOptedOut(this.ctx.sourceFile, original, macro)) return result;
     if (this.verbose) {
       console.log(`[typesugar] Expanding expression macro via extension call: ${macroName}`);
@@ -1933,7 +2093,7 @@ class MacroTransformer {
       // path and never recorded the import; record the file's own import
       // binding here so cleanupMacroImports drops it like it does for a
       // direct `name(value, ...)` call.
-      this.recordImportBindingNamed(macroName);
+      recordImport();
       if (this.expansionTracker) {
         const expandedText = this.printNodeSafe(expanded);
         if (expandedText) {
@@ -1954,6 +2114,54 @@ class MacroTransformer {
         `typesugar: expansion of '${macroName}' failed: ${error}`
       );
     }
+  }
+
+  /**
+   * The expression macro `name` exported by the module that this file's
+   * namespace import `qualifier` (`import * as qualifier from "..."`) binds.
+   * Resolved by symbol: the namespace binding is a real node of the program's
+   * source file, its module's export `name` is looked up through the checker,
+   * and that export is resolved to a macro as a direct call's callee is.
+   */
+  private namespaceMemberMacro(
+    qualifier: string,
+    name: string
+  ): { macro: ExpressionMacro; namespaceSymbol: ts.Symbol } | undefined {
+    const checker = this.ctx.typeChecker;
+    for (const stmt of this.ctx.sourceFile.statements) {
+      if (!ts.isImportDeclaration(stmt)) continue;
+      const bindings = stmt.importClause?.namedBindings;
+      if (!bindings || !ts.isNamespaceImport(bindings) || bindings.name.text !== qualifier)
+        continue;
+      if (isSyntheticNode(bindings) || !isNodeInProgram(this.ctx.program, bindings))
+        return undefined;
+      try {
+        const namespaceSymbol = checker.getSymbolAtLocation(bindings.name);
+        if (!namespaceSymbol) return undefined;
+        const moduleSymbol =
+          namespaceSymbol.flags & ts.SymbolFlags.Alias
+            ? checker.getAliasedSymbol(namespaceSymbol)
+            : namespaceSymbol;
+        const exported = checker.tryGetMemberInModuleExports(name, moduleSymbol);
+        if (!exported) return undefined;
+        const macro = resolveSymbolToMacro(
+          checker,
+          this.ctx.sourceFile,
+          exported,
+          name,
+          "expression"
+        );
+        return macro ? { macro: macro as ExpressionMacro, namespaceSymbol } : undefined;
+      } catch (error) {
+        this.ctx.reportWarning(
+          bindings,
+          `typesugar could not check whether '${qualifier}.${name}' is a macro ` +
+            `(${error}); the extension call is left as a run-time call.`
+        );
+        return undefined;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -2008,9 +2216,19 @@ class MacroTransformer {
   // Chain macro expansion (fluent API support, e.g. match(x).case().then().else())
   // ---------------------------------------------------------------------------
 
+  /**
+   * The root call of a fluent chain (`match(x)` in `match(x).case(p).then(r)`):
+   * walk down links, calls whose callee is a property of another call. A
+   * namespace-qualified root (`std.match(x)`, callee a property of an
+   * identifier) is a root, not a link.
+   */
   private findChainRoot(node: ts.CallExpression): ts.CallExpression | undefined {
     let current: ts.Expression = node;
-    while (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression)) {
+    while (
+      ts.isCallExpression(current) &&
+      ts.isPropertyAccessExpression(current.expression) &&
+      ts.isCallExpression(current.expression.expression)
+    ) {
       current = current.expression.expression;
     }
     return ts.isCallExpression(current) ? current : undefined;
@@ -2033,10 +2251,26 @@ class MacroTransformer {
     const rootCall = this.findChainRoot(node);
     if (!rootCall) return undefined;
 
-    if (!ts.isIdentifier(rootCall.expression)) return undefined;
-    const macroName = rootCall.expression.text;
+    // `match(x)…` or, through a namespace import, `std.match(x)…`: resolved
+    // by the callee's symbol either way.
+    const rootCallee = rootCall.expression;
+    let macroName: string;
+    if (ts.isIdentifier(rootCallee)) {
+      macroName = rootCallee.text;
+    } else if (
+      ts.isPropertyAccessExpression(rootCallee) &&
+      ts.isIdentifier(rootCallee.expression)
+    ) {
+      // `value.match(...)` on a value without that member is an extension
+      // call, never a chain root resolved by name (as in
+      // tryExpandExpressionMacro).
+      if (this.isMissingMemberOfValue(rootCallee)) return undefined;
+      macroName = rootCallee.name.text;
+    } else {
+      return undefined;
+    }
 
-    const macro = this.resolveMacroFromSymbol(rootCall.expression, macroName, "expression") as
+    const macro = this.resolveMacroFromSymbol(rootCallee, macroName, "expression") as
       | ExpressionMacro
       | undefined;
     if (!macro?.chainable) return undefined;

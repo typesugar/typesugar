@@ -89,7 +89,8 @@ import { to, until, step, toArray, contains, first, forEach, map, filter } from 
 | `Hash<A>`                      | Hashing for HashMap/HashSet                              |
 | `Ord<A>`                       | Total ordering with `<` / `<=` / `>` / `>=` dispatch     |
 | `Semigroup<A>`                 | Associative combine with `+` dispatch                    |
-| `Monoid<A>`                    | Semigroup with identity element                          |
+| `Monoid<A>`                    | Semigroup with identity element (`empty()`)              |
+| `Show<A>`                      | Programmer-facing string, `a.show()` method syntax       |
 | `Numeric<A>`                   | Arithmetic with `+` / `-` / `*` dispatch                 |
 | `Fractional<A>`, `Integral<A>` | `/` (and `%` for `Integral`) dispatch                    |
 | `FlatMap<F>`                   | Sequencing for do-notation                               |
@@ -127,6 +128,8 @@ Instance resolution is scope-based (PEP-052) — there is no global registry. Th
 
 ```typescript
 // Declare in the using file, or export it and import the module
+import type { FlatMap } from "@typesugar/std";
+
 /** @impl FlatMap<Option> */
 export const flatMapOption = {
   map: (fa, f) => fa.map(f),
@@ -227,6 +230,7 @@ Any type with a `FlatMap` instance in scope works with both macros — declared 
 
 ```typescript
 import "@typesugar/std/syntax/do";
+import type { FlatMap } from "@typesugar/std";
 
 interface Box<A> {
   value: A;
@@ -315,6 +319,12 @@ match: switch (shape.kind) {
 }
 ```
 
+Case labels are literals, constants or patterns (`case { kind: "rect", w, h }:`,
+`case Some(v):`); a value computed at run time is a compile error. A guard is
+`case P && cond:`; when it is false the next case is tried. Literals, extractors, type
+tests (`String(s)`) and regexes test at any depth; other shapes destructure, and
+`[x, y, ...[]]` tests an exact length.
+
 ### Pattern Types
 
 The fluent API supports all structural patterns — literals, variable binding, wildcards, arrays/tuples, objects, discriminated unions, type patterns (`String(s)`, `Date(d)`), OR patterns (`.or()`), AS patterns (`.as()`), regex, nested patterns, and extractors via the `Destructure` typeclass. An extractor (`Some(v)`, `Point(x, y)`) resolves its instance by the constructor's symbol: `@typesugar/fp` ships instances for its constructors, and `@derive(Destructure)` generates them for your own types.
@@ -390,7 +400,9 @@ const r4 = (1).to(5).reversed(); // Range { 5, 4, 3, 2, 1 }
 - `Hash<A>` — Hash codes for hash-based collections
 - `Ord<A>` — Total ordering (`<` / `<=` / `>` / `>=`)
 - `Semigroup<A>` — Associative binary operation (`+`)
-- `Monoid<A>` — Semigroup with identity
+- `Monoid<A>` — Semigroup with identity (`empty()`, a method)
+- `Show<A>` — Programmer-facing string (`show(a)`); `@typesugar/fp` re-exports it
+- `showString`, `showNumber`, `showBoolean`, `showBigInt`, `showDate`, `showNull`, `showUndefined`, `showSymbol` — Primitive Show instances; `makeShow(fn)`, `showArray(S)` — Show combinators
 - `Numeric<A>` — Full arithmetic operations
 - `hashNumber`, `hashString`, `hashBoolean`, `hashBigInt`, `hashDate` — Primitive Hash instances
 - `makeHash(fn)`, `hashBy(f, H)`, `hashArray(H)` — Hash combinators

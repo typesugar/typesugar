@@ -50,19 +50,9 @@ export type {
   StandaloneExtensionInfo,
 } from "./types.js";
 
-// Standalone extension utilities
-export {
-  standaloneExtensionRegistry,
-  registerStandaloneExtensionEntry,
-  findStandaloneExtension,
-  findStandaloneExtensions,
-  withStandaloneExtensionFile,
-  clearStandaloneExtensionsForFile,
-  type StandaloneExtensionEntry,
-  getStandaloneExtensionsForType,
-  getAllStandaloneExtensions,
-  buildStandaloneExtensionCall,
-} from "./registry.js";
+// Standalone extension call builder (which extension a call uses is decided
+// per file, from its imports and its own @extension declarations)
+export { buildStandaloneExtensionCall } from "./registry.js";
 
 // Generic Registry<K, V> abstraction
 export {
@@ -96,6 +86,8 @@ export {
   OPT_OUT_FEATURES,
   type OptOutFeature,
   type FileResolutionScope,
+  resolveMarkerTypeclass,
+  type UnresolvedSyntaxMarker,
 } from "./resolution-scope.js";
 
 // Syntax Marker Fallback (PEP-052 Wave 6)
@@ -110,7 +102,28 @@ export {
   getSyntaxMarkerFallback,
   findSyntaxMarkerSpecifiers,
   type SyntaxMarkerFallbackEntry,
+  type TypeclassKey,
 } from "./syntax-marker-fallback.js";
+
+// Typeclass identity by declaration (PEP-060 item 13)
+export {
+  TypeclassRefSet,
+  sameTypeclassRef,
+  followTypeclassSymbol,
+  typeclassKeyName,
+  typeclassRefOfSymbol,
+  typeclassModuleOf,
+  isDeclaredOnlyInDefaultLib,
+  packageNameOfSourceFile,
+  registerProgramHost,
+  resolveModuleInProgram,
+  unresolvedImportRef,
+  packageNameOfSpecifier,
+  typeclassPackageOfSpecifier,
+  sameTypeclassDeclaration,
+  type PackageJsonHost,
+  type TypeclassRef,
+} from "./typeclass-ref.js";
 
 // Resolution Tracing
 export {
@@ -127,7 +140,6 @@ export {
 
 // Coherence Checking
 export {
-  globalCoherenceChecker,
   CoherenceChecker,
   SOURCE_PRIORITY,
   type InstanceSource,
@@ -205,6 +217,8 @@ export {
   deriveTagNames,
   parseDeriveList,
   opaqueTypesAsUnderlying,
+  opaqueTypesAsUnderlyingServed,
+  type ServedText,
   type JsValueContext,
 } from "./ast-utils.js";
 export {
@@ -214,7 +228,17 @@ export {
 } from "./derive-activation.js";
 
 // Receiver vs. an extension function's first parameter (transformer + suppression)
-export { receiverMatchesFirstParam } from "./extension-receiver.js";
+export {
+  receiverMatchesFirstParam,
+  acceptsArgumentCount,
+  eraseGenericReturnType,
+  rewrittenArgumentCount,
+} from "./extension-receiver.js";
+export {
+  packageNameOfFile,
+  clearPackageIdentityCache,
+  declaredExportOf,
+} from "./package-identity.js";
 
 // Type String Utilities (pure string, no TS dependency)
 export {
@@ -275,17 +299,19 @@ export {
 // Built-in diagnostic suppression rules
 export { createMacroGeneratedRule, type PositionMapFn } from "./diagnostic-suppression-rules.js";
 
-// Type Rewrite Registry (populated by @opaque in PEP-012)
+// Type rewrites (@opaque / @adt, PEP-012): found by declaration identity,
+// through a per-Program index fed by providers (PEP-060 D2).
 export {
-  registerTypeRewrite,
-  getTypeRewrite,
-  hasTypeRewrite,
-  getAllTypeRewrites,
-  clearTypeRewrites,
-  findTypeRewrite,
-  getTypeRewritesByModule,
-  getTypeRewriteBySymbol,
-  typeRewriteEntryCoversFile,
+  registerTypeRewriteProvider,
+  getProgramTypeRewrites,
+  getTypeRewritesDeclaredIn,
+  getTypeRewriteForDeclaration,
+  getTypeRewriteForSymbol,
+  getTypeRewriteForType,
+  getModuleExportSymbols,
+  hasTypeRewriteProviders,
+  type TypeRewriteProvider,
+  type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type ConstructorRewrite,
   type AccessorRewrite,
@@ -311,3 +337,5 @@ export {
   type FileTimings,
   type AggregatedStats,
 } from "./profiling.js";
+
+export { sharedAcrossBuilds } from "./shared-state.js";
