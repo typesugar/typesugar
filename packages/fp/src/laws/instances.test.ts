@@ -184,7 +184,7 @@ describe("traverseArray and sequenceArray take the package's own instances", () 
       fp.validatedApplicative(monoidArray<string>())
     )([
       Invalid<string[], number>(["a"]),
-      Valid<number, string[]>(1),
+      Valid<string[], number>(1),
       Invalid<string[], number>(["b"]),
     ]);
     expect(checked).toEqual({ error: ["a", "b"] });

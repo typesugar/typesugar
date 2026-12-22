@@ -19,7 +19,6 @@ import {
 } from "./validated.js";
 import {
   Failure,
-  Loading,
   Success,
   isFailure,
   isSuccess,
@@ -204,7 +203,7 @@ describe("a variant that carries the other fields as undefined, which the types 
     const success: RemoteData<string, number> = { value: 1, error: undefined };
     expect([isFailure(success), isSuccess(success)]).toEqual([false, true]);
     const loading: RemoteData<string, number> = {
-      ...Loading<string, number>(),
+      _tag: "Loading",
       error: undefined,
       value: undefined,
     };

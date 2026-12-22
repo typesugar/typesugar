@@ -231,9 +231,9 @@ describe("the FlatMap bridge instances are complete FlatMaps (they have Apply's 
 
   it("Validated: stops at the first error, as its flatMap does", () => {
     const F = flatMapValidated<string>();
-    const inc = Valid<(n: number) => number, string>((n) => n + 1);
+    const inc = Valid<string, (n: number) => number>((n) => n + 1);
     const failed = Invalid<string, (n: number) => number>("f");
-    expect(F.ap(inc, Valid<number, string>(2))).toEqual({ value: 3 });
+    expect(F.ap(inc, Valid<string, number>(2))).toEqual({ value: 3 });
     expect(F.ap(failed, Invalid<string, number>("a"))).toEqual({ error: "f" });
     expect(F.ap(inc, Invalid<string, number>("a"))).toEqual({ error: "a" });
   });

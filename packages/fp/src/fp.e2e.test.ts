@@ -32,8 +32,8 @@ function run(code: string): Record<string, any> {
   }).outputText;
   const mod = { exports: {} as Record<string, any> };
   const require = (id: string) => {
-    if (id === "@typesugar/fp" || id === "@typesugar/fp/typeclasses") return req(id);
     if (id === "typesugar" || id.includes("/syntax/")) return {};
+    if (id.startsWith("@typesugar/fp")) return req(id);
     throw new Error("unexpected require: " + id);
   };
   new Function("require", "module", "exports", js)(require, mod, mod.exports);
