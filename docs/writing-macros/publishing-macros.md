@@ -64,13 +64,13 @@ my-macro-package/
   },
   "keywords": ["typesugar", "macro", "typescript"],
   "peerDependencies": {
-    "@typesugar/core": ">=0.1.0",
+    "@typesugar/core": ">=0.4.0",
     "typescript": ">=5.9.0 <7.0.0"
   },
   "devDependencies": {
-    "@typesugar/core": "^0.1.0",
-    "@typesugar/testing": "^0.1.0",
-    "@typesugar/transformer": "^0.1.0",
+    "@typesugar/core": "^0.4.0",
+    "@typesugar/testing": "^0.2.1",
+    "@typesugar/transformer": "^0.4.0",
     "tsup": "^8.0.0",
     "typescript": "^6.0.0",
     "vitest": "^2.0.0"
@@ -427,12 +427,12 @@ placeholders throw at runtime.
 ```json
 // Bad: a regular dependency (duplicate copies, version conflicts)
 "dependencies": {
-  "@typesugar/core": "^0.1.0"
+  "@typesugar/core": "^0.4.0"
 }
 
 // Good: peerDependency (the user's install provides it)
 "peerDependencies": {
-  "@typesugar/core": ">=0.1.0",
+  "@typesugar/core": ">=0.4.0",
   "typescript": ">=5.9.0 <7.0.0"
 }
 ```
