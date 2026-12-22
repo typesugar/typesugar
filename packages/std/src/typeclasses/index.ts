@@ -197,6 +197,11 @@ export function eqRecord<V, K extends string | number = string>(E: Eq<V>): Eq<Re
   });
 }
 
+/** Eq for byte arrays: the same length and the same bytes. */
+export const eqUint8Array: Eq<Uint8Array> = makeEq(
+  (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i])
+);
+
 // ============================================================================
 // Hash — Haskell Hashable, Rust Hash, Scala hashCode, Swift Hashable
 // Types that can produce a hash value for use in hash-based collections.
@@ -312,6 +317,15 @@ export function hashRecord<V, K extends string | number = string>(H: Hash<V>): H
       hashUnordered(Object.entries<V>(r).map(([k, v]) => hashEntry(hashString.hash(k), H.hash(v)))),
   };
 }
+
+/** Hash for byte arrays. Goes with `eqUint8Array`. */
+export const hashUint8Array: Hash<Uint8Array> = {
+  hash: (a) => {
+    let h = 0x811c9dc5 | 0;
+    for (const byte of a) h = Math.imul(h ^ byte, 0x01000193);
+    return h;
+  },
+};
 
 // ============================================================================
 // Ord — Haskell Ord, Rust Ord, Scala Ordering

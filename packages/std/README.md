@@ -131,6 +131,7 @@ alike.
 | `Set<A>`       | `eqSet(E)`      | `hashSet(H)`      | Same size, and equal elements in any order         |
 | `Map<K, V>`    | `eqMap(EK, EV)` | `hashMap(HK, HV)` | Same size, and equal keys and values in any order  |
 | `Record<K, V>` | `eqRecord(E)`   | `hashRecord(H)`   | Same own enumerable string keys, with equal values |
+| `Uint8Array`   | `eqUint8Array`  | `hashUint8Array`  | Same bytes                                         |
 | `Date`         | `eqDate`        | `hashDate`        | Same time in milliseconds                          |
 
 ```typescript
@@ -146,6 +147,8 @@ hashSet(hashDate).hash(a) === hashSet(hashDate).hash(b); // true
   they share no element. `NaN` is unequal to itself under `eqNumber`, so a set that holds it is too, as an array is.
 - The time is linear when equal elements are also the same to `Set` and `Map` (primitives, shared references), and
   quadratic otherwise, as for the dates above.
+- `===` under `syntax/eq/ops` uses `eqUint8Array` for the declared type `Uint8Array`. `new Uint8Array(n)` has the narrower
+  type `Uint8Array<ArrayBuffer>`, and `===` still compares its reference.
 - In a record, a key set to `undefined` is a key, and the prototype and symbol keys don't count.
 
 ## FlatMap Typeclass
@@ -434,7 +437,7 @@ const r4 = (1).to(5).reversed(); // Range { 5, 4, 3, 2, 1 }
 - `Numeric<A>` — Full arithmetic operations
 - `hashNumber`, `hashString`, `hashBoolean`, `hashBigInt`, `hashDate` — Primitive Hash instances
 - `makeHash(fn)`, `hashBy(f, H)`, `hashArray(H)` — Hash combinators
-- `eqSet(E)`, `eqMap(EK, EV)`, `eqRecord(E)`, and `hashSet(H)`, `hashMap(HK, HV)`, `hashRecord(H)` — [Eq and Hash for collections](#eq-and-hash-for-collections)
+- `eqSet(E)`, `eqMap(EK, EV)`, `eqRecord(E)`, `eqUint8Array`, and `hashSet(H)`, `hashMap(HK, HV)`, `hashRecord(H)`, `hashUint8Array` — [Eq and Hash for collections](#eq-and-hash-for-collections)
 - `FlatMap<F>` — Sequencing for type constructors (map, flatMap)
 - `Destructure<Pattern, Input, Output>` — The extractor protocol behind `match` patterns like `Some(v)` (Scala's `unapply`)
 - `flatMapArray`, `flatMapPromise`, `flatMapIterable`, `flatMapAsyncIterable` — Built-in instances (exported by the `@typesugar/std/syntax/do` marker; custom instances are declared with `@impl` JSDoc tags and resolved from scope, PEP-052)

@@ -10,6 +10,7 @@ import {
   // Eq
   eqNumber,
   eqString,
+  eqUint8Array,
   eqBoolean,
   eqArray,
   eqBy,
@@ -24,6 +25,7 @@ import {
   hashDate,
   hashNumber,
   hashString,
+  hashUint8Array,
   hashSet,
   hashMap,
   hashRecord,
@@ -566,6 +568,24 @@ describe("Eq and Hash for collections", () => {
         [{ a: undefined }, { b: undefined }],
         [{ toString: Object.prototype.toString }, { a: 1 }],
       ]
+    );
+  });
+
+  it("Uint8Array: the same bytes", () => {
+    check(
+      eqUint8Array,
+      hashUint8Array,
+      [
+        [new Uint8Array([1, 2]), Uint8Array.of(1, 2)],
+        [new Uint8Array(), new Uint8Array()],
+      ],
+      [
+        [new Uint8Array([1, 2]), new Uint8Array([2, 1])],
+        [new Uint8Array([1]), new Uint8Array([1, 0])],
+      ]
+    );
+    expect(hashUint8Array.hash(new Uint8Array([1, 2]))).not.toBe(
+      hashUint8Array.hash(new Uint8Array([2, 1]))
     );
   });
 
