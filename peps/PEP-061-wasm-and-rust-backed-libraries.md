@@ -68,6 +68,11 @@ could parse the module's export and import sections and fail the build when the
 TypeScript declarations don't match the module (names, arity, value types). It
 could also generate the declarations.
 
+TypeScript 7.1's `import source mod from "./x.wasm"` doesn't cover this. It types
+`mod` as `AbstractModuleSource`, and reading an export that doesn't exist is not
+an error (checked 2026-12-22 on 7.1). It could later replace `includeBytes` as
+the way to load the module.
+
 ### 3. Batching boundary crossings
 
 fusion's expression templates can turn `a * b + c` on WASM-backed vectors into one
