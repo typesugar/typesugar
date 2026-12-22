@@ -1,8 +1,8 @@
 /**
  * Testing a small module with @typesugar/testing and Vitest.
  *
- * Run with: npx vitest run examples/basic.ts
- * (needs the typesugar plugin in vitest.config.ts)
+ * To run it, copy it to a `*.test.ts` file in a project whose vitest.config.ts
+ * has the typesugar plugin, then: npx vitest run
  */
 
 import "typesugar/required";

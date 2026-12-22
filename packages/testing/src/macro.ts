@@ -252,16 +252,18 @@ function instrumentAssertion(
 
   const inChain = (n: ts.Node): boolean => (n.flags & ts.NodeFlags.OptionalChain) !== 0;
 
-  // Under `!`, a function, object or array literal passed to a call stays bare:
-  // recorded, it loses the contextual type its parameters and literals need.
+  // Under `!`, only plain reads and calls are recorded. A literal, function or
+  // `&&` there needs the contextual type or narrowing that recording removes.
   let nonNullDepth = 0;
+  const isRead = (e: ts.Expression): boolean =>
+    ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)
+      ? isRead(e.expression)
+      : ts.isIdentifier(e) ||
+        ts.isPropertyAccessExpression(e) ||
+        ts.isElementAccessExpression(e) ||
+        ts.isCallExpression(e);
   const visitArgument = (arg: ts.Expression): ts.Expression =>
-    nonNullDepth > 0 &&
-    (ts.isFunctionLike(arg) ||
-      ts.isObjectLiteralExpression(arg) ||
-      ts.isArrayLiteralExpression(arg))
-      ? arg
-      : visit(arg, true);
+    nonNullDepth > 0 && !isRead(arg) ? arg : visit(arg, true);
 
   const visit = (n: ts.Expression, wantRecord: boolean): ts.Expression => {
     if (
@@ -272,6 +274,7 @@ function instrumentAssertion(
       return n;
     }
     if (ts.isNonNullExpression(n)) {
+      if (!isRead(n.expression)) return n;
       nonNullDepth++;
       const operand = visit(n.expression, wantRecord);
       nonNullDepth--;
