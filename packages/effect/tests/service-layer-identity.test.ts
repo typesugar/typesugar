@@ -11,15 +11,12 @@
  *   transformed before the files that declare its services and layers gets
  *   the same output.
  *
- * Drives the real pipeline over an on-disk project (one Program), then
- * transpiles and EXECUTES every output against the installed `effect`.
+ * Drives the real pipeline over a project held in memory, then transpiles and EXECUTES every output against the installed `effect`.
  */
 
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
-import * as fs from "fs";
-import * as os from "os";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import { Effect } from "effect";
@@ -85,21 +82,44 @@ export const made = layerMake<UserRepo>(userRepoLive, dbA);
 `,
 };
 
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
-});
+/**
+ * Where the in-memory projects live: in the repository, so `effect` resolves,
+ * but not under `packages/effect`, whose files count as this package's own.
+ */
+const DIR = path.join(repoRoot, "__identity__");
+const OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  types: [],
+};
 
-function makeProject(files: Record<string, string>): string {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "effect-layer-identity-")));
-  dirs.push(dir);
-  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content);
+/** The current project's files, by absolute path. */
+let project = new Map<string, string>();
+const pipelines = new Map<string, any>();
+
+/**
+ * One pipeline for each list of files. Every call gets a new Program, which
+ * reuses the parsed SourceFile of each file whose text is unchanged: the lib,
+ * `effect`, and a project file that an earlier call had at the same path.
+ */
+function pipelineFor(files: Record<string, string>): any {
+  project = new Map(Object.entries(files).map(([rel, text]) => [path.join(DIR, rel), text]));
+  const roots = [...project.keys()];
+  const key = roots.join("\n");
+  let pipeline = pipelines.get(key);
+  if (!pipeline) {
+    pipeline = new TransformationPipeline(OPTIONS, roots, {
+      readFile: (f: string) =>
+        project.get(f) ?? (f.startsWith(DIR) ? undefined : ts.sys.readFile(f)),
+      fileExists: (f: string) => project.has(f) || (!f.startsWith(DIR) && ts.sys.fileExists(f)),
+    });
+    pipelines.set(key, pipeline);
   }
-  return dir;
+  for (const f of roots) pipeline.invalidate(f);
+  return pipeline;
 }
 
 interface Output {
@@ -109,20 +129,27 @@ interface Output {
 
 /** Transform the project's files in `order` (one pipeline, one Program). */
 function transformInOrder(order: string[], files = FILES): Record<string, Output> {
-  const dir = makeProject(files);
-  const roots = Object.keys(files).map((rel) => path.join(dir, rel));
-  const pipeline = new TransformationPipeline(
-    {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: true,
-      skipLibCheck: true,
-      types: [],
-    },
-    roots,
-    {}
+  return transformFiles(pipelineFor(files), DIR, order);
+}
+
+/**
+ * Transform one copy of the project per order. Each copy has its own directory
+ * and Program, so nothing recorded for a path, a SourceFile or a Program in one
+ * order can be found in the next, which would hide a dependence on the order.
+ */
+function transformInOrders(orders: string[][], files = FILES): Record<string, Output>[] {
+  const copies = orders.flatMap((_, i) =>
+    Object.entries(files).map(([rel, text]) => [`copy${i}/${rel}`, text])
   );
+  const pipeline = pipelineFor(Object.fromEntries(copies));
+  return orders.map((order, i) => {
+    const dir = path.join(DIR, `copy${i}`);
+    pipeline.invalidate(path.join(dir, order[0]));
+    return transformFiles(pipeline, dir, order);
+  });
+}
+
+function transformFiles(pipeline: any, dir: string, order: string[]): Record<string, Output> {
   const out: Record<string, Output> = {};
   for (const rel of order) {
     const result = pipeline.transform(path.join(dir, rel));
@@ -171,9 +198,13 @@ const ORDERS: Array<[string, string[]]> = [
 ];
 
 describe("@service / @layer are resolved by declaration identity", () => {
-  for (const [label, order] of ORDERS) {
+  let inEachOrder: Record<string, Output>[] | undefined;
+  const outputsOf = (i: number): Record<string, Output> =>
+    (inEachOrder ??= transformInOrders(ORDERS.map(([, order]) => order)))[i];
+
+  for (const [i, [label]] of ORDERS.entries()) {
     it(`each same-named Database gets its own layer (${label})`, () => {
-      const outputs = transformInOrder(order);
+      const outputs = outputsOf(i);
       for (const [rel, o] of Object.entries(outputs)) expect(o.errors.join("\n"), rel).toBe("");
       const app = run(outputs, "src/app.ts");
       expect(Effect.runSync(Effect.provide(app.prog, app.appLayer))).toBe("a:user 42");
@@ -186,13 +217,10 @@ describe("@service / @layer are resolved by declaration identity", () => {
   }
 
   it("transform order does not change any output", () => {
-    const first = transformInOrder(ORDERS[0][1]);
-    for (const [, order] of ORDERS.slice(1)) {
-      const other = transformInOrder(order);
-      for (const rel of Object.keys(FILES)) {
-        // Temp directories differ; outputs carry no absolute paths.
-        expect(other[rel].code, rel).toBe(first[rel].code);
-      }
+    for (const rel of Object.keys(FILES)) {
+      const first = outputsOf(0)[rel].code;
+      expect(first, rel).not.toContain(repoRoot);
+      for (let i = 1; i < ORDERS.length; i++) expect(outputsOf(i)[rel].code, rel).toBe(first);
     }
   });
 
@@ -215,11 +243,11 @@ export const appLayer = resolveLayer<UserRepo>();
 export const keep = userRepoLive;
 `,
     };
-    for (const order of [
+    const orders = [
       [...DEFINING, "src/app.ts"],
       ["src/app.ts", ...DEFINING],
-    ]) {
-      const outputs = transformInOrder(order, files);
+    ];
+    for (const outputs of transformInOrders(orders, files)) {
       const errors = outputs["src/app.ts"].errors.join("\n");
       expect(errors).toMatch(/\[EFFECT001\] No layer provides `Database`/);
       // Names the provider of a's Database only: b's is a different service.

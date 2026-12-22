@@ -1,7 +1,7 @@
 /**
  * @typesugar/effect — end-to-end tests through the REAL transformer.
  *
- * Each test runs `transformCode` (the same pipeline the build uses) over a
+ * Each test runs `TransformationPipeline` (the pipeline the build uses) over a
  * source file, checks the reported diagnostics, and EXECUTES the emitted code
  * against the installed `effect` package (3.x). Tests that only grep output
  * text cannot catch "the generated call does not exist / has a different
@@ -14,7 +14,7 @@ import { createRequire } from "module";
 import { Effect, Either, Exit, Layer, Context } from "effect";
 import "../src/macros.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
-import { transformCode } from "../../transformer/dist/pipeline.js";
+import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 import { effectEitherMonadError, flatMapEffect, parCombineEffect } from "../src/index.js";
 import {
   testLayer,
@@ -28,6 +28,30 @@ import {
 const FILE = path.resolve(__dirname, "../__effect_e2e_input.ts");
 const req = createRequire(import.meta.url);
 
+let source = "";
+/**
+ * One pipeline for the whole file. Each case replaces the text of the same
+ * input and gets a new Program, which reuses the parsed lib and `effect`
+ * declarations of the one before.
+ */
+const pipeline = new TransformationPipeline(
+  {
+    target: ts.ScriptTarget.Latest,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    esModuleInterop: true,
+    strict: false,
+    noImplicitAny: false,
+    skipLibCheck: true,
+    skipDefaultLibCheck: true,
+  },
+  [FILE],
+  {
+    readFile: (f: string) => (f === FILE ? source : ts.sys.readFile(f)),
+    fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
+  }
+);
+
 interface Expanded {
   code: string;
   errors: string[];
@@ -35,7 +59,9 @@ interface Expanded {
 }
 
 function expand(src: string): Expanded {
-  const r = transformCode(src, { fileName: FILE });
+  source = src;
+  pipeline.invalidate(FILE);
+  const r = pipeline.transform(FILE);
   const diags: any[] = r.diagnostics ?? [];
   const msg = (d: any) => String(d.message ?? d.messageText);
   return {
