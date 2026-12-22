@@ -38,12 +38,18 @@ interface Square { kind: "square"; side: number }
 interface Plain { kind: "plain"; radius: number }
 class Base { level: Positive = Positive.refine(1); }
 class Sub extends Base { extra = 1; }
+interface Row { id: Positive; name: string }
+interface Page { items: Row[] }
+declare function tagged(parts: TemplateStringsArray, x: Positive): void;
+declare const anyStream: AsyncIterable<any>;
+declare const byNumber: { [x: \`d-\${string}\`]: number };
 import { Again } from "./again.js";
 `;
 
 const CAST = /casts to the refined type/;
 const ANY = /has type any, or holds one/;
 const CHANGE = /to one that nothing checks/;
+const BESIDE = /the any beside it/;
 const WIDEN = /does not widen to/;
 const UNDECIDED = /cannot be decided/;
 
@@ -85,12 +91,99 @@ const REJECTED: Record<string, [statement: string, message: RegExp]> = {
     "export const f = (s: [Positive, number]) => s as Positive[];",
     CAST,
   ],
+  // Nothing has tested the tag, so the value may be any member (second review).
+  "a cast to a member whose part is a number in another": [
+    "export const f = (s: Circle | Plain) => (s as Circle).radius;",
+    CAST,
+  ],
+  "a cast to the ok member of a result": [
+    "type R = { ok: true; v: Positive } | { ok: false; v: number }; export const f = (r: R) => (r as { ok: true; v: Positive }).v;",
+    CAST,
+  ],
+  "a cast by an optional tag": [
+    'type R = { err?: undefined; v: Positive } | { err: "x"; v: number }; export const f = (r: R) => (r as { err?: undefined; v: Positive }).v;',
+    CAST,
+  ],
+  "a cast to one brand of two": [
+    "export const f = (x: Positive | Negative) => x as Positive;",
+    CAST,
+  ],
+  "a cast of an async iterable": [
+    "export async function* g() { yield -5; } export const v = g() as AsyncIterable<Positive>;",
+    CAST,
+  ],
+  "a cast of template-literal keys": [
+    "export const v = byNumber as { [x: `d-${string}`]: Positive };",
+    CAST,
+  ],
+  "a cast of number keys": [
+    "export const f = (r: Record<number, number>) => r as Record<number, Positive>;",
+    CAST,
+  ],
+  "a cast of a tuple with a rest in the middle": [
+    "export const f = (t: [string, ...Positive[], number]) => t as [string, Positive];",
+    CAST,
+  ],
   "a cast to a set": ["export const v = new Set([1]) as Set<Positive>;", CAST],
   "a write through a cast": ["(current as number) = -5;", CHANGE],
   "a write through a cast to any": ["(current as any) = -5;", CHANGE],
   "a write to a property through a cast": ["(holder.level as number) = -5;", CHANGE],
   "a compound write through a cast": ["(current as number) -= 5;", CHANGE],
   "a decrement through a cast": ["(current as number)--;", CHANGE],
+  "a destructuring through a cast": ["[(current as number)] = [-5];", CHANGE],
+  "an object destructuring through a cast": ["({ a: (current as number) } = { a: -5 });", CHANGE],
+  "a loop that destructures through a cast": [
+    "for ([current as number] of [[-5]]) take(current);",
+    CHANGE,
+  ],
+  "a write if missing through a cast": [
+    "export let v: Positive | undefined; (v as number | undefined) ??= -5;",
+    CHANGE,
+  ],
+  "a write to an element through a cast": [
+    "export const v = [pos]; (v[0] as number) = -5;",
+    CHANGE,
+  ],
+  "for await over any": [
+    "export const f = async () => { for await (current of anyStream) take(current); };",
+    ANY,
+  ],
+  "for await over promises of any": [
+    "export const f = async () => { for await (current of [Promise.resolve(any)]) take(current); };",
+    ANY,
+  ],
+  "any in a tagged template": ["tagged`a${any}`;", ANY],
+  "any spread through call": ["take.call(null, ...(any as [any]));", ANY],
+  "an async iterable of any": ["export const v: AsyncIterable<Positive> = anyStream;", ANY],
+  "rows of parsed JSON": ["export const v: Row[] = JSON.parse('[]');", ANY],
+  "a cast to rows of parsed JSON": ["export const v = JSON.parse('[]') as Row[];", CAST],
+  "rows returned from an async function": [
+    "export async function f(): Promise<Row[]> { return await any; }",
+    ANY,
+  ],
+  "a page of rows": ["export const v: Page = any;", ANY],
+  "rows mapped from any": ["export const v: Row[] = anys.map((r) => r);", ANY],
+  "rows mapped from any, spread": ["export const v: Row[] = anys.map((r) => ({ ...r }));", ANY],
+  "rows mapped from any, with a number": [
+    "export const v: Row[] = anys.map((r) => ({ ...r, id: -5 }));",
+    BESIDE,
+  ],
+  "rows mapped from any, one of two ways wrong": [
+    'export const v: Row[] = anys.map((r) => { if (r.x) return { id: -5, name: "" }; return { ...r, id: pos }; });',
+    BESIDE,
+  ],
+  "rows mapped from any, by a function elsewhere": [
+    "const f = (r: any) => ({ ...r }); export const v: Row[] = anys.map(f);",
+    ANY,
+  ],
+  "any spread over the refined property": ["export const v: Config = { level: pos, ...any };", ANY],
+  "a number beside any that is spread": ["export const v: Config = { ...any, level: -5 };", BESIDE],
+  "a new array filled with a number": [
+    "export const v: Positive[] = new Array(3).fill(-5);",
+    BESIDE,
+  ],
+  "a new array filled with any": ["export const v: Positive[] = Array(3).fill(any);", ANY],
+  "a new array of what is not a length": ["export const v: Positive[] = new Array(any);", ANY],
   "a loop over numbers through a cast": ["for ((current as number) of [-5]) take(pos);", CHANGE],
   "a loop over any": ["for (current of any) take(current);", ANY],
   "a loop over an array of any": ["for (current of anys) take(current);", ANY],
@@ -107,6 +200,11 @@ const REJECTED: Record<string, [statement: string, message: RegExp]> = {
   "widen taken out of the module": [
     "const { widen: pulled } = TS; export const v = pulled<Positive>(neg);",
     /must be called where/,
+  ],
+  "widen put in an object": ["export const kit = { widen };", /must be called where/],
+  "widen by import equals": [
+    "import other = TS.widen; export const v = other<Positive>(neg);",
+    WIDEN,
   ],
   "widen from a dynamic import": [
     'export const v = async () => (await import("@typesugar/type-system")).widen<Positive>(neg);',
@@ -179,6 +277,22 @@ export function f(x: number): Positive | undefined { return Positive.is(x) ? x :
     "export const f = (p: Positive | undefined) => p as Positive;",
   "a cast of a filtered array":
     "export const f = (ps: (Positive | undefined)[]) => ps.filter((p) => p !== undefined) as Positive[];",
+  "a cast of an array filtered by Boolean":
+    "export const f = (ps: (Positive | undefined)[]) => ps.filter(Boolean) as Positive[];",
+  "a cast that a test of the tag narrowed":
+    "export const f = (s: Circle | Plain) => (s.kind === 'circle' ? (s as Circle).radius : 0);",
+  "parsed JSON with its refined property checked":
+    "export const f = (raw: any): Config => ({ ...raw, level: Positive.refine(raw.level) });",
+  "rows with their refined property checked":
+    "export const v: Row[] = anys.map((r) => ({ ...r, id: Positive.refine(r.id) })); export const w: Row[] = anys.map((r) => { const id = Positive.refine(r.id); return { ...r, id }; });",
+  "a property taken out of any, and tested":
+    "export const f = (raw: any) => { const { level } = raw; if (Positive.is(level)) take(level); };",
+  "a new array":
+    "export const v: Positive[] = new Array(3); export const w: Positive[] = new Array(); export const x: Positive[] = Array(3).fill(pos);",
+  "destructuring of refined values":
+    "[current] = [pos]; ({ level: current } = holder); [(current as Positive)] = [pos];",
+  "a stream of refined values":
+    "export async function f(s: AsyncIterable<Positive>) { for await (current of s) take(current); }",
   "writes of refined values":
     "current = pos; (current as Positive) = pos; for (current of [pos]) take(current); take.call(null, pos);",
   "a write through a cast to what holds none": "let k = 1; (k as any) = 2; for (k of anys) k++;",
@@ -200,6 +314,13 @@ export const x = wider<NonNegative>(Positive.refine(5));`,
   widenTo: "export const v = widenTo(pos, NonNegative); export type W = typeof widen;",
 };
 
+// JSX compares what a component is given in the same way.
+const JSX = `declare global { namespace JSX { interface Element {} interface ElementAttributesProperty { props: {} } } }
+interface Props { size: Positive; label?: string }
+declare function Gauge(p: Props): JSX.Element;
+declare const any: any;
+`;
+
 const slug = (name: string) => name.replace(/[^a-z]+/gi, "-");
 const files: Record<string, string> = {
   "erased.ts": `import { unsafeRefine, widen } from "@typesugar/type-system";
@@ -213,6 +334,12 @@ export const kept: Positive = assume(-1);
   "opted-out.ts": `"use no typesugar";
 import type { Positive } from "@typesugar/type-system";
 export const v = 5 as Positive;
+`,
+  "jsx-any.tsx": `import { Positive } from "@typesugar/type-system";
+${JSX}export const v = <Gauge {...any} />;
+`,
+  "jsx-checked.tsx": `import { Positive } from "@typesugar/type-system";
+${JSX}export const v = <Gauge {...any} size={Positive.refine(1)} />;
 `,
   // No import of the type, or of anything typesugar.
   "far.ts": `import { near } from "./near.js";
@@ -229,7 +356,7 @@ for (const [name, statements] of Object.entries(ACCEPTED)) {
   files[`accept-${slug(name)}.ts`] = `${HEADER}\n${statements}\n`;
 }
 
-const project = new ContractProject(files);
+const project = new ContractProject(files, { jsx: ts.JsxEmit.Preserve });
 
 beforeAll(() => {
   contracts.setContractConfig({ mode: "full", proveAtCompileTime: true });
@@ -250,6 +377,13 @@ describe("a value that nothing checked", () => {
     const { errors } = project.transform("far.ts");
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(ANY);
+  });
+
+  it("is found in what JSX spreads, unless an attribute after it gives the value", () => {
+    const { errors } = project.transform("jsx-any.tsx");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(ANY);
+    expect(project.transform("jsx-checked.tsx").errors).toEqual([]);
   });
 
   it("is named, with the ways to do it instead", () => {
@@ -276,7 +410,9 @@ describe("the programs with no error", () => {
   it("type-check: they are code that someone can write", () => {
     const { program } = project;
     const wrong = Object.keys(files)
-      .filter((file) => file.startsWith("accept-") || file === "erased.ts")
+      .filter(
+        (file) => file.startsWith("accept-") || file.startsWith("jsx-") || file === "erased.ts"
+      )
       .flatMap((file) => program.getSourceFiles().filter((f) => f.fileName.endsWith(`/${file}`)))
       .flatMap((file) => program.getSemanticDiagnostics(file))
       .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));

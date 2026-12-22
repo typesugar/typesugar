@@ -61,6 +61,30 @@ export const loaded = async () => (await import("@typesugar/type-system")).unsaf
 const own = { unsafeRefine: (n: number) => n };
 export const unrelated = own.unsafeRefine(6);
 `,
+  "kit.ts": `import { unsafeRefine } from "@typesugar/type-system";
+export const kit = { unsafeRefine };
+`,
+  "held.ts": `${HEADER}
+import * as Direct from "@typesugar/type-system";
+import { kit } from "./kit.js";
+import equal = Direct.unsafeRefine;
+export const fromObject = kit.unsafeRefine<Port>(1);
+export const byImportEquals = equal<Port>(2);
+const key = "unsafeRefine";
+export const byConst = Direct[key]<Port>(3);
+let assigned!: typeof Direct.unsafeRefine;
+({ unsafeRefine: assigned } = Direct);
+export const byAssignment = assigned<Port>(4);
+`,
+  "vec.ts": `${HEADER}
+const V = Vec;
+const { from } = Vec;
+export const a = Vec["from"]<number, 3>([1, 2, 3]);
+export const b = (Vec.from)<number, 3>([1, 2, 3]);
+export const c = V.from<number, 3>([1, 2, 3]);
+export const d = from<number, 3>([1, 2, 3]);
+export const checked = V.from([1, 2, 3], 3);
+`,
 });
 
 beforeAll(() => {
@@ -176,15 +200,37 @@ describe("conditions that share a place", () => {
     record("x > 0", "removed");
     record("y > 0", "kept");
     record("y > 0", "kept"); // the same file, transformed again
+    record("x > 0", "kept"); // another one with the same text, which was not proved
     const found = contractsReportFor(program).conditions.filter((c) => c.file === file);
     expect(found.map((c) => [c.condition, c.outcome])).toEqual([
       ["x > 0", "removed"],
       ["y > 0", "kept"],
+      ["x > 0", "kept"],
     ]);
   });
 });
 
 describe("the places a refined value is made unchecked", () => {
+  const written = (rel: string) => {
+    expect(project.transform(rel).errors).toEqual([]);
+    return contractsReportFor(project.program)
+      .uncheckedRoutes.filter((r) => r.file.fileName.endsWith(`/${rel}`))
+      .map((r) => r.file.text.slice(r.start, r.start + r.length));
+  };
+
+  it("are found in an object, an import = and a destructuring assignment", () => {
+    expect(written("held.ts")).toEqual([
+      "kit.unsafeRefine",
+      "equal",
+      "Direct[key]",
+      "unsafeRefine: assigned",
+    ]);
+  });
+
+  it("are found for Vec.from by its signature, whatever it is called", () => {
+    expect(written("vec.ts")).toEqual(['Vec["from"]', "(Vec.from)", "V.from", "from"]);
+  });
+
   it("are found by what is called, however the file reaches it", () => {
     expect(project.transform("by-other-ways.ts").errors).toEqual([]);
     const { uncheckedRoutes } = contractsReportFor(project.program);
