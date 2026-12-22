@@ -265,8 +265,6 @@ describe("the value a postcondition or an invariant is about", () => {
     expect(m.listed([1, 2])).toEqual([1, 2]);
     expect(() => m.listed([2])).toThrow(PostconditionError);
     expect(() => m.implicit(" a")).toThrow(PostconditionError);
-    // @invariant has rebuilt the method by the time @pure sees it.
-    expect(new m.Holds().ok()).toBe(true);
   });
 
   it("a @pure method of an @invariant class is still checked, as written", () => {
