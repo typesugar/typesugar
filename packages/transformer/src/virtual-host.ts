@@ -286,6 +286,51 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     options: ts.CompilerOptions,
     _containingSourceFile?: ts.SourceFile
   ): (ts.ResolvedModule | undefined)[] {
+    const resolved = this.resolveNow(moduleNames, containingFile, options, redirectedReference);
+    // Others ask too, for a file of a Program that is already made.
+    if (!this.isBuilding) return resolved;
+    const file = path.normalize(containingFile);
+    let given = this.given.get(file);
+    if (!given) this.given.set(file, (given = new Map()));
+    for (const [i, name] of moduleNames.entries()) given.set(name, resolved[i]);
+    return resolved;
+  }
+
+  private isBuilding = false;
+
+  /** `ts.createProgram`, with what it is told about imports kept for {@link resolutionGiven}. */
+  createProgram(fileNames: readonly string[], oldProgram?: ts.Program): ts.Program {
+    this.isBuilding = true;
+    try {
+      return ts.createProgram(fileNames, this.options.compilerOptions, this, oldProgram);
+    } finally {
+      this.isBuilding = false;
+    }
+  }
+
+  /**
+   * What a Program was last told each import leads to, by file and specifier.
+   * One made from an older Program doesn't ask again about a file whose text is
+   * the same, so this is also what the current Program holds.
+   */
+  private given = new Map<string, Map<string, ts.ResolvedModule | undefined>>();
+
+  /** Where `specifier` in `file` leads in the Program, or undefined if it never asked. */
+  resolutionGiven(
+    file: string,
+    specifier: string
+  ): { readonly module: ts.ResolvedModule | undefined } | undefined {
+    const given = this.given.get(file);
+    return given?.has(specifier) ? { module: given.get(specifier) } : undefined;
+  }
+
+  /** As {@link resolveModuleNames}, but for the caller to know, not for a Program to hold. */
+  resolveNow(
+    moduleNames: readonly string[],
+    containingFile: string,
+    options: ts.CompilerOptions,
+    redirectedReference?: ts.ResolvedProjectReference
+  ): (ts.ResolvedModule | undefined)[] {
     return moduleNames.map((moduleName) => {
       // For relative imports, do explicit resolution with our file system
       if (moduleName.startsWith(".") || moduleName.startsWith("/")) {

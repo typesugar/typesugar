@@ -44,7 +44,12 @@
  */
 
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
+import {
+  isJSDocTagAtLineStart,
+  isSyntheticNode,
+  numberToExpression,
+  recordCrossFileRead,
+} from "@typesugar/core";
 import { predicateImpurity } from "../parser/purity.js";
 import { parsePredicate } from "./expr.js";
 import { parseExpressionText } from "./expression-text.js";
@@ -745,6 +750,17 @@ function literalValue(
 
 const MAX_ALIAS_DEPTH = 16;
 
+/** The file being expanded asked what `declaration` states: its tags are no part of the type. */
+function recordAliasRead(
+  program: ts.Program,
+  declaration: ts.TypeAliasDeclaration,
+  refinement: RefinementDeclaration | undefined
+): void {
+  const file = declaration.getSourceFile();
+  if (program.isSourceFileDefaultLibrary(file)) return;
+  recordCrossFileRead(program, file, refinement ? "used" : "seen");
+}
+
 /**
  * Follow the alias `symbol` applied to `args` to the first declaration that
  * states refinement facts: an untagged alias of another alias (`type P =
@@ -763,6 +779,7 @@ function resolveAlias(
   if (!declaration) return undefined;
 
   const refinement = getRefinementDeclaration(program, declaration);
+  recordAliasRead(program, declaration, refinement);
   if (refinement) {
     const map = new Map<string, LiteralArgument | undefined>();
     refinement.typeParameters.forEach((name, i) => map.set(name, literalValue(checker, args[i])));

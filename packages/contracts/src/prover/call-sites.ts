@@ -24,6 +24,7 @@
 import * as ts from "typescript";
 import {
   isInOptedOutScope,
+  recordCrossFileRead,
   type ContractCallRecord,
   type MacroContext,
   type TrustedFact,
@@ -77,6 +78,10 @@ export function callSitesIn(ctx: MacroContext): readonly CallSite[] {
     if (ts.isCallExpression(node)) {
       const declaration = resolveCallee(program, unwrap(node.expression));
       const requires = declaration && requiresOf(program, declaration);
+      if (declaration) {
+        // Judge the call again when the function requires something else, or starts to.
+        recordCrossFileRead(program, declaration.getSourceFile(), requires ? "used" : "seen");
+      }
       if (requires) {
         const verdicts = requires.conditions.map((condition) => notReached(condition));
         sites.set(node, { call: node, declaration, requires, verdicts });

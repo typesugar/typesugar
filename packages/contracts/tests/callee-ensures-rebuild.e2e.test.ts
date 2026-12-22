@@ -15,9 +15,9 @@ import {
   TransformationPipeline,
   type PipelineOptions,
 } from "../../transformer/src/pipeline.js";
-import { CrossFileEmitter } from "../../transformer/src/cross-file-emit.js";
 import "@typesugar/contracts/macros";
 import * as contracts from "@typesugar/contracts";
+import { WatchProgram } from "./helpers/watch-program.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const LABELS = `import "@typesugar/contracts/syntax";\n`;
@@ -207,94 +207,36 @@ describe("a pipeline follows a package's declarations", () => {
   });
 });
 
-/** `typesugar watch`'s program: a host that keeps the SourceFile of an unchanged file. */
-class Watch {
-  readonly out = new Map<string, string>();
-  private readonly held = new Map<string, ts.SourceFile>();
-  private builder: ts.EmitAndSemanticDiagnosticsBuilderProgram | undefined;
-  private emitter = new CrossFileEmitter();
-  constructor(private readonly options: ts.CompilerOptions = OPTIONS) {}
-
-  /** One cycle; the names of the files it emitted. */
-  cycle(emit?: (program: ts.Program) => ts.CustomTransformers): string[] {
-    const host = ts.createCompilerHost(this.options);
-    const read = host.getSourceFile.bind(host);
-    host.getSourceFile = (name, ...rest) => {
-      const text = host.readFile(name);
-      const held = this.held.get(name);
-      if (held && held.text === text) return held;
-      const file = read(name, ...rest);
-      if (file) {
-        (file as { version?: string }).version = ts.sys.createHash!(file.text);
-        this.held.set(name, file);
-      }
-      return file;
-    };
-    const emitted: string[] = [];
-    const program = (this.builder = ts.createEmitAndSemanticDiagnosticsBuilderProgram(
-      [at("src/app.ts")],
-      this.options,
-      host,
-      this.builder
-    ));
-    const writeFile: ts.WriteFileCallback = (name, text) => {
-      if (!name.endsWith(".js")) return;
-      this.out.set(path.basename(name), text);
-      emitted.push(path.basename(name, ".js"));
-    };
-    if (emit) {
-      program.emit(undefined, writeFile, undefined, false, emit(program.getProgram()));
-      return emitted;
-    }
-    const macros = macroTransformerFactory(program.getProgram());
-    this.emitter.emit(
-      program,
-      (target) =>
-        program.emit(target, writeFile, undefined, false, { before: [this.emitter.note, macros] }),
-      this.options.incremental === true
-    );
-    return emitted;
-  }
-
-  /**
-   * The first cycle, then one after an edit of every file. A builder takes any
-   * first edit of a file for another shape, and emits all that import it.
-   */
-  start(): void {
-    this.cycle();
-    for (const rel of Object.keys(SOURCES)) fs.appendFileSync(at(rel), "// edited\n");
-    this.cycle();
-    expect(this.isAppChecked).toBe(false);
-  }
-
-  /** Go on from what this one left behind, as another process does from `.tsbuildinfo`. */
-  restart(): void {
-    this.emitter = new CrossFileEmitter();
-  }
-
-  get isAppChecked(): boolean {
-    const js = this.out.get("app.js");
-    expect(js).toBeDefined();
-    return isChecked(js!);
-  }
+/**
+ * The first cycle, then one after an edit of every file. A builder takes any
+ * first edit of a file for another shape, and emits all that import it.
+ */
+function start(watch: WatchProgram): void {
+  watch.cycle();
+  for (const rel of Object.keys(SOURCES)) fs.appendFileSync(at(rel), "// edited\n");
+  watch.cycle();
+  expect(isAppChecked(watch)).toBe(false);
 }
+const isAppChecked = (watch: WatchProgram): boolean => isChecked(watch.codeOf("app"));
+const watchApp = (options: ts.CompilerOptions = OPTIONS): WatchProgram =>
+  new WatchProgram([at("src/app.ts")], options);
 
 describe("typesugar watch emits a caller again", () => {
   beforeEach(() => write(SOURCES));
 
   it.each(BREAKING)("when %s", (_, file, from, to) => {
-    const watch = new Watch();
-    watch.start();
+    const watch = watchApp();
+    start(watch);
     expect(watch.cycle()).toEqual([]);
     edit(file, from, to);
     expect(watch.cycle()).toContain("app");
-    expect(watch.isAppChecked).toBe(true);
+    expect(isAppChecked(watch)).toBe(true);
   });
 
-  it("and not one that uses no fact", () => {
-    const watch = new Watch();
-    watch.start();
-    write({ "src/app.ts": APP.replace("const v =", "let v =") });
+  it("and not one that calls nothing there", () => {
+    const watch = watchApp();
+    start(watch);
+    write({ "src/app.ts": APP.replace("floor(x)", "x") });
     expect(watch.cycle()).toEqual(["app"]);
     edit("src/floor.ts", "result >= 0", "result >= -1");
     expect(watch.cycle()).toEqual(["floor"]);
@@ -305,22 +247,22 @@ describe("typesugar watch emits a caller again", () => {
     const named = (text: string): string =>
       text.replace(/ensures: {/g, "ensures: (result: number) => {");
     write(Object.fromEntries(Object.entries(SOURCES).map(([f, text]) => [f, named(text)])));
-    const watch = new Watch({ ...OPTIONS, noEmitOnError: true });
-    watch.start();
+    const watch = watchApp({ ...OPTIONS, noEmitOnError: true });
+    start(watch);
     edit("src/floor.ts", "result >= 0", "result >= missing");
     expect(watch.cycle()).toEqual([]);
     edit("src/floor.ts", "result >= missing", "result >= -1");
     expect(watch.cycle()).toEqual(["floor", "app"]);
-    expect(watch.isAppChecked).toBe(true);
+    expect(isAppChecked(watch)).toBe(true);
   });
 
   it("when the callee changed while it was not running", () => {
-    const watch = new Watch({ ...OPTIONS, incremental: true, outDir: at("out") });
-    watch.start();
+    const watch = watchApp({ ...OPTIONS, incremental: true, outDir: at("out") });
+    start(watch);
     watch.restart();
     edit("src/floor.ts", "result >= 0", "result >= -1");
     watch.cycle();
-    expect(watch.isAppChecked).toBe(true);
+    expect(isAppChecked(watch)).toBe(true);
   });
 });
 
@@ -339,20 +281,20 @@ describe("a patched tsc that keeps its output", () => {
   ])("uses facts from the caller's own file only: %s", (_, extra) => {
     write(SOURCES);
     const options = { ...OPTIONS, ...extra } as ts.CompilerOptions;
-    const across = new Watch(options);
+    const across = watchApp(options);
     across.cycle(patched);
-    expect(across.isAppChecked).toBe(true);
+    expect(isAppChecked(across)).toBe(true);
     write({ "src/app.ts": own });
-    const within = new Watch(options);
+    const within = watchApp(options);
     within.cycle(patched);
-    const js = within.out.get("app.js")!;
+    const js = within.codeOf("app");
     expect(isChecked(js.slice(js.indexOf("function app")))).toBe(false);
   });
 
   it("uses them all when it starts afresh", () => {
     write(SOURCES);
-    const once = new Watch();
+    const once = watchApp();
     once.cycle(patched);
-    expect(once.isAppChecked).toBe(false);
+    expect(isAppChecked(once)).toBe(false);
   });
 });

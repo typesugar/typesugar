@@ -1,0 +1,502 @@
+/**
+ * A file is expanded again when what its expansion read in other files may say
+ * something else (PEP-069): a tag, a mark or a contract block there, which are no
+ * part of a type, and the file that an import leads to. Under a pipeline
+ * (bundlers, the editor) with its caches, and under `typesugar watch`.
+ *
+ * Each case compares the output after an edit with a build that starts afresh.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as ts from "typescript";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { fileURLToPath } from "url";
+import { TransformationPipeline, type PipelineOptions } from "../../transformer/src/pipeline.js";
+import { declaredText } from "../../transformer/src/cross-file-emit.js";
+import "@typesugar/contracts/macros";
+import "@typesugar/type-system/macros";
+import * as contracts from "@typesugar/contracts";
+import { WatchProgram } from "./helpers/watch-program.js";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const LABELS = `import "@typesugar/contracts/syntax";\n`;
+
+const OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  types: [],
+};
+
+let dir: string;
+const at = (rel: string): string => path.join(dir, rel);
+const write = (files: Record<string, string>): void => {
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(at(rel)), { recursive: true });
+    fs.writeFileSync(at(rel), text);
+  }
+};
+const edit = (rel: string, from: string, to: string): void => {
+  const text = fs.readFileSync(at(rel), "utf8");
+  expect(text).toContain(from);
+  fs.writeFileSync(at(rel), text.replace(from, to));
+};
+
+beforeEach(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cross-file-rebuild-")));
+  fs.symlinkSync(path.join(repoRoot, "node_modules"), at("node_modules"), "dir");
+  fs.writeFileSync(at("package.json"), JSON.stringify({ name: "rebuild", type: "module" }));
+  contracts.setContractConfig({ mode: "full", proveAtCompileTime: true });
+});
+afterEach(() => {
+  contracts.setContractConfig({ mode: "full", proveAtCompileTime: false });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const APP = (): string => at("src/app.ts");
+const pipelineOf = (options: PipelineOptions = {}, compiler = OPTIONS): TransformationPipeline =>
+  new TransformationPipeline(compiler, [APP()], { cacheDir: false, ...options });
+/** Does `app` check its postcondition? */
+const isChecked = (code: string): boolean => /PostconditionError/.test(code);
+const appIn = (pipeline: TransformationPipeline): boolean => {
+  const { code, diagnostics } = pipeline.transform(APP());
+  expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+  return isChecked(code);
+};
+
+const floor = (promise: string): string => `${LABELS}export function floor(x: number): number {
+  ensures: { ${promise}; }
+  return Math.max(0, x);
+}
+`;
+const appOf = (from: string): string => `${LABELS}import { floor } from "${from}";
+export function app(x: number): number {
+  ensures: { result >= 0; }
+  const v = floor(x);
+  return v;
+}
+`;
+
+describe("a pipeline notices that an import leads to another file", () => {
+  interface Move {
+    readonly before: Record<string, string>;
+    readonly after: () => void;
+    readonly compiler?: ts.CompilerOptions;
+  }
+  const PACKAGE = JSON.stringify({ name: "lib", types: "index.d.ts", main: "index.js" });
+  const tagged = (condition: string): string =>
+    `/**\n * @contractEnsures ${condition}\n * @contractStatus checked\n */\n` +
+    `export declare function floor(x: number): number;\n`;
+  const link = (version: string): void => {
+    fs.rmSync(at("src/node_modules/lib"), { force: true });
+    fs.symlinkSync(at(`store/${version}`), at("src/node_modules/lib"), "dir");
+  };
+  const MOVES: Record<string, Move> = {
+    "a file beside a folder": {
+      before: { "src/app.ts": appOf("./floor"), "src/floor/index.ts": floor("result >= 0") },
+      after: () => write({ "src/floor.ts": floor("result >= -1") }),
+    },
+    "a folder where the file was": {
+      before: {
+        "src/app.ts": appOf("./floor"),
+        "src/floor.ts": floor("result >= 0"),
+        "src/floor/index.ts": floor("result >= -1"),
+      },
+      after: () => fs.rmSync(at("src/floor.ts")),
+    },
+    "one that a file in between imports": {
+      before: {
+        "src/app.ts": appOf("./lib"),
+        "src/lib.ts": `export * from "./floor";\n`,
+        "src/floor/index.ts": floor("result >= 0"),
+      },
+      after: () => write({ "src/floor.ts": floor("result >= -1") }),
+    },
+    "a `paths` entry's first folder": {
+      before: { "src/app.ts": appOf("@/floor"), "src/base/floor.ts": floor("result >= 0") },
+      after: () => write({ "src/own/floor.ts": floor("result >= -1") }),
+      get compiler() {
+        return { ...OPTIONS, paths: { "@/*": [at("src/own/*"), at("src/base/*")] } };
+      },
+    },
+    "another version of a package": {
+      before: {
+        "src/app.ts": appOf("lib"),
+        "src/node_modules/.keep": "",
+        "store/1/package.json": PACKAGE,
+        "store/1/index.d.ts": tagged("result >= 0"),
+        "store/2/package.json": PACKAGE,
+        "store/2/index.d.ts": tagged("result >= -1"),
+      },
+      after: () => link("2"),
+    },
+  };
+  const each = Object.entries(MOVES).map(([name, move]) => ({ name, move }));
+  const begin = ({ before }: Move): void => {
+    write(before);
+    if (before["store/1/package.json"]) link("1");
+  };
+
+  it.each(each)("$name, in a pipeline that runs", ({ move }) => {
+    begin(move);
+    const pipeline = pipelineOf({}, move.compiler);
+    expect(appIn(pipeline)).toBe(false);
+    expect(appIn(pipeline)).toBe(false);
+    move.after();
+    expect(appIn(pipeline)).toBe(true);
+  });
+
+  it.each(each)("$name, before the file is first expanded", ({ move }) => {
+    begin(move);
+    write({ "src/first.ts": `import { app } from "./app";\nexport const first = app;\n` });
+    const pipeline = new TransformationPipeline(
+      move.compiler ?? OPTIONS,
+      [at("src/first.ts"), APP()],
+      { cacheDir: false }
+    );
+    pipeline.transform(at("src/first.ts"));
+    move.after();
+    expect(appIn(pipeline)).toBe(true);
+  });
+
+  it.each(each)("$name, between two processes that share a disk cache", ({ move }) => {
+    begin(move);
+    const build = (): { checked: boolean; isHit: boolean } => {
+      const pipeline = pipelineOf({ diskCache: at("cache") }, move.compiler);
+      const { stats } = (pipeline as unknown as { diskCache: { stats: { hits: number } } })
+        .diskCache;
+      // The disk cache serves a file only once this process has read its sources.
+      for (const rel of Object.keys(move.before)) {
+        const isSource = /^src\/.*\.ts$/.test(rel) && rel !== "src/app.ts";
+        if (isSource && fs.existsSync(at(rel))) pipeline.transform(at(rel));
+      }
+      const before = stats.hits;
+      const checked = appIn(pipeline);
+      pipeline.cleanup();
+      return { checked, isHit: stats.hits > before };
+    };
+    expect(build()).toEqual({ checked: false, isHit: false });
+    expect(build()).toEqual({ checked: false, isHit: true });
+    move.after();
+    expect(build()).toEqual({ checked: true, isHit: false });
+  });
+
+  it("when the new file is reported", () => {
+    const { move } = each[0];
+    begin(move);
+    const pipeline = pipelineOf();
+    expect(appIn(pipeline)).toBe(false);
+    move.after();
+    pipeline.invalidate(at("src/floor.ts"));
+    expect(appIn(pipeline)).toBe(true);
+  });
+
+  it("and a declaration file of the project that has changed", () => {
+    write({
+      "src/app.ts": appOf("./floor"),
+      "src/floor.ts": floor("result >= 0").replace("): number {", `): import("./amount").Amount {`),
+      "src/amount.d.ts": "export type Amount = number;\n",
+    });
+    const pipeline = pipelineOf();
+    expect(appIn(pipeline)).toBe(false);
+    write({ "src/amount.d.ts": "export type Amount = any;\n" });
+    expect(appIn(pipeline)).toBe(true);
+  });
+});
+
+/** What `app` reads elsewhere, and an edit there that its output has to follow. */
+interface Read {
+  readonly files: Record<string, string>;
+  readonly edit: readonly [file: string, from: string, to: string];
+}
+
+const TYPES = `import type { Refined } from "@typesugar/type-system";\n`;
+const LEVEL = `${TYPES}/** @refinement $ > 0 */
+export type Level = Refined<number, "Level">;
+`;
+const APP_OF_LEVEL = `${LABELS}import type { Level } from "./types";
+export function app(x: Level): number {
+  ensures: { result > 0; }
+  return x;
+}
+`;
+const READS: Record<string, Read> = {
+  "a parameter's @refinement": {
+    files: { "src/app.ts": APP_OF_LEVEL, "src/types.ts": LEVEL },
+    edit: ["src/types.ts", "$ > 0", "$ > -1"],
+  },
+  "a @refinement that goes": {
+    files: { "src/app.ts": APP_OF_LEVEL, "src/types.ts": LEVEL },
+    edit: ["src/types.ts", "@refinement $ > 0", "a level"],
+  },
+  "a @refinement behind two re-exports": {
+    files: {
+      "src/app.ts": APP_OF_LEVEL,
+      "src/types.ts": `export * from "./more";\n`,
+      "src/more.ts": `export type { Level } from "./level";\n`,
+      "src/level.ts": LEVEL,
+    },
+    edit: ["src/level.ts", "$ > 0", "$ > -1"],
+  },
+  "a @refinement behind an alias": {
+    files: {
+      "src/app.ts": APP_OF_LEVEL,
+      "src/types.ts": `import type { Base } from "./level";\nexport type Level = Base;\n`,
+      "src/level.ts": LEVEL.replace("type Level", "type Base"),
+    },
+    edit: ["src/level.ts", "$ > 0", "$ > -1"],
+  },
+  "a @widens": {
+    files: {
+      "src/app.ts": APP_OF_LEVEL,
+      "src/types.ts": `${TYPES}import type { Up } from "./up";
+/** @widens Up */
+export type Level = Refined<number, "Up"> & Refined<number, "Up">;
+export type Other = Up;
+`,
+      "src/up.ts": LEVEL.replace(/Level/g, "Up"),
+    },
+    edit: ["src/types.ts", "@widens Up", "@widens Nothing"],
+  },
+  "the @refinement a @widens leads to": {
+    files: {
+      "src/app.ts": APP_OF_LEVEL,
+      "src/types.ts": `${TYPES}import type { Up } from "./up";
+/** @widens Up */
+export type Level = Refined<number, "Up"> & Refined<number, "Up">;
+export type Other = Up;
+`,
+      "src/up.ts": LEVEL.replace(/Level/g, "Up"),
+    },
+    edit: ["src/up.ts", "$ > 0", "$ > -1"],
+  },
+  "the @refinement of an array's elements": {
+    files: {
+      "src/app.ts": `${LABELS}import type { Level } from "./types";
+export function app(xs: readonly Level[]): number {
+  ensures: { result >= 0; }
+  for (const x of xs) return x;
+  return 0;
+}
+`,
+      "src/types.ts": LEVEL,
+    },
+    edit: ["src/types.ts", "$ > 0", "$ > -1"],
+  },
+  "a @frozen": {
+    files: {
+      "src/app.ts": `${LABELS}import type { Box } from "./types";
+export function app(b: Box): number {
+  ensures: { result > 0; }
+  return b.size;
+}
+`,
+      "src/types.ts": `${TYPES}/**
+ * @refinement $.size > 0
+ * @frozen
+ */
+export type Box = Refined<{ readonly size: number }, "Box">;
+`,
+    },
+    edit: ["src/types.ts", " * @frozen\n", ""],
+  },
+};
+const reads = Object.entries(READS).map(([name, read]) => ({ name, read }));
+
+describe("what a file read in another has changed", () => {
+  it.each(reads)("$name, in a pipeline", ({ read }) => {
+    write(read.files);
+    const pipeline = pipelineOf();
+    expect(isChecked(pipeline.transform(APP()).code)).toBe(false);
+    edit(...read.edit);
+    expect(isChecked(pipeline.transform(APP()).code)).toBe(true);
+  });
+
+  it.each(reads)("$name, in typesugar watch", ({ read }) => {
+    write(read.files);
+    const watch = new WatchProgram([APP()], OPTIONS);
+    watch.cycle();
+    // A builder takes the first edit of a file for another shape of it.
+    const [file, from, to] = read.edit;
+    fs.appendFileSync(at(file), "// edited\n");
+    watch.cycle();
+    expect(isChecked(watch.codeOf("app"))).toBe(false);
+    expect(watch.cycle()).toEqual([]);
+    edit(file, from, to);
+    expect(watch.cycle()).toContain("app");
+    expect(isChecked(watch.codeOf("app"))).toBe(true);
+    edit(file, to === "" ? " */" : to, to === "" ? `${from} */` : from);
+    watch.cycle();
+    expect(isChecked(watch.codeOf("app"))).toBe(false);
+  });
+
+  it("the @pure mark of a function a condition calls, in typesugar watch", () => {
+    write({
+      "src/app.ts": `${LABELS}import { isUp } from "./up";
+export function app(x: number): number {
+  requires: { isUp(x); }
+  return x;
+}
+`,
+      "src/up.ts": `/** @pure */\nexport function isUp(x: number): boolean {\n  return x > 0;\n}\n`,
+    });
+    const watch = new WatchProgram([APP()], OPTIONS);
+    watch.cycle();
+    fs.appendFileSync(at("src/up.ts"), "// edited\n");
+    watch.cycle();
+    expect(watch.reported).toEqual([]);
+    edit("src/up.ts", "@pure", "Is it up?");
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9999"]);
+    edit("src/up.ts", "Is it up?", "@pure");
+    watch.cycle();
+    expect(watch.reported).toEqual([]);
+  });
+});
+
+describe("typesugar watch looks at a call again", () => {
+  const CLAMP = `${LABELS}export function clamp(x: number, lo: number, hi: number): number {
+  return Math.min(Math.max(x, lo), hi);
+}
+`;
+  const REQUIRES = "  requires: { lo <= hi; }\n";
+  const BODY = "  return Math.min";
+  const CALL = `import { clamp } from "./lib";\nexport const level = (x: number): number => clamp(x, 100, 0);\n`;
+  const begin = (files: Record<string, string>): WatchProgram => {
+    write(files);
+    const watch = new WatchProgram([APP()], OPTIONS);
+    watch.cycle();
+    for (const rel of Object.keys(files)) fs.appendFileSync(at(rel), "// edited\n");
+    watch.cycle();
+    expect(watch.reported).toEqual([]);
+    return watch;
+  };
+
+  it.each([
+    ["directly", { "src/lib.ts": CLAMP }, "src/lib.ts"],
+    [
+      "through re-exports",
+      {
+        "src/lib.ts": `export * from "./more";\n`,
+        "src/more.ts": `export { clamp } from "./clamp";\n`,
+        "src/clamp.ts": CLAMP,
+      },
+      "src/clamp.ts",
+    ],
+  ])("when the function gains a requires, or loses it: %s", (_, files, file) => {
+    const watch = begin({ "src/app.ts": CALL, ...(files as Record<string, string>) });
+    edit(file, BODY, REQUIRES + BODY);
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+    edit(file, REQUIRES, "");
+    watch.cycle();
+    expect(watch.reported).toEqual([]);
+  });
+
+  it("when a re-export leads to another function", () => {
+    const watch = begin({
+      "src/app.ts": CALL,
+      "src/lib.ts": `import "./strict";\nexport * from "./more";\n`,
+      "src/more.ts": `export * from "./clamp";\n`,
+      "src/clamp.ts": CLAMP,
+      "src/strict.ts": CLAMP.replace(BODY, REQUIRES + BODY),
+    });
+    edit("src/more.ts", "./clamp", "./strict");
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+
+  it("when a new file is what the import leads to", () => {
+    const watch = begin({ "src/app.ts": CALL, "src/lib/index.ts": CLAMP });
+    write({ "src/lib.ts": CLAMP.replace(BODY, REQUIRES + BODY) });
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+});
+
+describe("typesugar watch emits no more than it needs to", () => {
+  const COUNT = 12;
+  /** `f0` calls `f1`, and so on: each promises what the next one does. */
+  const link = (i: number): string =>
+    i === COUNT - 1
+      ? `${LABELS}export function f${i}(x: number): number {\n  ensures: { result >= 0; }\n  return Math.max(0, x);\n}\n`
+      : `${LABELS}import { f${i + 1} } from "./f${i + 1}";
+export function f${i}(x: number): number {
+  ensures: { result >= 0; }
+  const v = f${i + 1}(x);
+  return v;
+}
+`;
+  const begin = (): WatchProgram => {
+    write(Object.fromEntries(Array.from({ length: COUNT }, (_, i) => [`src/f${i}.ts`, link(i)])));
+    const watch = new WatchProgram([at("src/f0.ts")], OPTIONS);
+    watch.cycle();
+    for (let i = 0; i < COUNT; i++) fs.appendFileSync(at(`src/f${i}.ts`), "// edited\n");
+    watch.cycle();
+    return watch;
+  };
+
+  it("an edit in a body emits the file and those that use its promises", () => {
+    const watch = begin();
+    edit("src/f6.ts", "  return v;", "  const w = v;\n  return w;");
+    expect(watch.cycle().sort()).toEqual(["f5", "f6"]);
+  });
+
+  it("an edit of a promise emits all whose facts could rest on it", () => {
+    const watch = begin();
+    edit("src/f6.ts", "result >= 0", "result >= -1");
+    const emitted = watch.cycle();
+    expect(emitted).toContain("f5");
+    expect(emitted).not.toContain("f7");
+    expect(isChecked(watch.codeOf("f5"))).toBe(true);
+    expect(isChecked(watch.codeOf("f4"))).toBe(false);
+  });
+
+  it("an edit in a body that comes back to the caller", () => {
+    const watch = begin();
+    expect(isChecked(watch.codeOf("f5"))).toBe(false);
+    edit("src/f8.ts", LABELS, `${LABELS}import { f5 } from "./f5";\n`);
+    watch.cycle();
+    expect(isChecked(watch.codeOf("f5"))).toBe(false);
+    edit("src/f8.ts", "  return v;", "  if (v > 9) f5(v);\n  return v;");
+    watch.cycle();
+    expect(isChecked(watch.codeOf("f5"))).toBe(true);
+  });
+});
+
+describe("what a file declares", () => {
+  const of = (text: string): string =>
+    declaredText(ts.createSourceFile("a.ts", text, ts.ScriptTarget.Latest, true));
+  const same = (a: string, b: string): void => expect(of(b)).toBe(of(a));
+  const differ = (a: string, b: string): void => expect(of(b)).not.toBe(of(a));
+
+  it("leaves out the bodies of functions that say what they return", () => {
+    same("function f(): number { return 1; }", "function f(): number { return 2; }");
+    same("class C { m(): number { return 1; } }", "class C { m(): number { return 2; } }");
+    same("const f = (): number => { return 1; };", "const f = (): number => { return 2; };");
+  });
+
+  it("keeps everything else", () => {
+    differ("function f() { return 1; }", "function f() { return 2; }");
+    differ("const f = (): number => 1;", "const f = (): number => 2;");
+    differ(
+      "class C { x; constructor() { this.x = 1; } }",
+      "class C { x; constructor() { this.x = 2; } }"
+    );
+    differ("/** @a */\nfunction f(): void {}", "/** @b */\nfunction f(): void {}");
+    differ("const a = 1;", "const a = 2;");
+    differ("function f(a = 1): void {}", "function f(a = 2): void {}");
+    differ(
+      "function f(): number { requires: { a; } return 1; }",
+      "function f(): number { requires: { b; } return 1; }"
+    );
+    differ(
+      "function f(): void {} const g = 1; function h(): void {}",
+      "function f(): void {} const g = 2; function h(): void {}"
+    );
+  });
+});

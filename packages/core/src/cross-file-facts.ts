@@ -1,35 +1,52 @@
 /**
- * Which files were expanded with facts from another file, and whether a program
- * may do that (PEP-069 Wave 4).
+ * What the expansion of a file read in other files, and whether a program may
+ * use facts from them (PEP-069).
  *
- * A check goes because a function in another file promises something. Edit that
- * file, and the check may have to come back, though TypeScript sees no reason to
- * emit the caller again: an `ensures:` block is not part of a function's type.
- * So a host that keeps output from one program to the next must expand such a
- * file again when anything it was made from has changed, and says that it does
- * with {@link followCrossFileFacts}. Under one that hasn't said so (`tsc
- * --incremental` with ts-patch), a file is expanded without these facts.
+ * A check goes because a function in another file promises something, or a type
+ * there has a `@refinement` tag; a call is an error because the function
+ * requires something. Edit that file, and the output may have to change, though
+ * TypeScript sees no reason to emit the reader again: neither a contract block
+ * nor a JSDoc tag is part of a type. So every read of such a thing is recorded
+ * here, and a host that keeps output from one program to the next expands the
+ * reader again when what it read may say something else.
  *
- * The record is per `ts.Program`, in one store for every build of these
- * packages: the contract macros write it, the transformer reads it.
+ * Two hosts do: the pipeline, whose cached results name the files behind the
+ * facts they used (`pipeline.ts`), and `typesugar watch` (`cross-file-emit.ts`).
+ * They say so with {@link followCrossFileFacts}. Under one that hasn't (`tsc
+ * --incremental` with ts-patch), a caller gets no facts from another file.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): a log, not a
+ * lookup. Nothing decides what a name means from it. Each fact is still derived
+ * from its declaration, and this keeps which declarations were read. It is per
+ * `ts.Program`, in one store for every build of these packages: the contract
+ * macros write it, the transformer reads it.
  */
 
 import type * as ts from "typescript";
 import { sharedAcrossBuilds } from "./shared-state.js";
 
-interface CrossFileFacts {
-  followed: boolean;
-  /** By name of the expanded file, the declaration files its facts came from. */
-  readonly users: Map<string, Set<string>>;
+/** What the expansion of one file read in others, by the names of those files. */
+export interface CrossFileReads {
+  /** They say something the output, or an error, rests on. */
+  readonly used: ReadonlySet<string>;
+  /** They declare something that was looked at, and said nothing so far: a call's function. */
+  readonly seen: ReadonlySet<string>;
 }
 
-const byProgram = sharedAcrossBuilds("crossFileFacts@1", () => {
+interface CrossFileFacts {
+  followed: boolean;
+  /** The file being expanded. A program's files are expanded one at a time. */
+  reader?: ts.SourceFile;
+  readonly byReader: Map<string, { readonly used: Set<string>; readonly seen: Set<string> }>;
+}
+
+const byProgram = sharedAcrossBuilds("crossFileFacts@2", () => {
   return new WeakMap<ts.Program, CrossFileFacts>();
 });
 
 function factsOf(program: ts.Program): CrossFileFacts {
   let facts = byProgram.get(program);
-  if (!facts) byProgram.set(program, (facts = { followed: false, users: new Map() }));
+  if (!facts) byProgram.set(program, (facts = { followed: false, byReader: new Map() }));
   return facts;
 }
 
@@ -48,26 +65,31 @@ export function canUseCrossFileFacts(program: ts.Program): boolean {
   return !keepsOutput || factsOf(program).followed;
 }
 
-/** `user` is being expanded with a fact that `source` states. */
-export function recordCrossFileFact(
-  program: ts.Program,
-  user: ts.SourceFile,
-  source: ts.SourceFile
-): void {
-  if (user === source) return;
-  const { users } = factsOf(program);
-  const declarations = users.get(user.fileName) ?? new Set();
-  if (source.isDeclarationFile) declarations.add(source.fileName);
-  users.set(user.fileName, declarations);
+/** From here on, what is read in other files is read for the expansion of `reader`. */
+export function startCrossFileReads(program: ts.Program, reader: ts.SourceFile): void {
+  factsOf(program).reader = reader;
 }
 
 /**
- * The declaration files that `file` was expanded with facts from; empty when all
- * came from sources, undefined when there were none.
+ * Record that the file being expanded read `source`. "used": it rests on what
+ * `source` says. "seen": something declared there was looked at and says nothing.
  */
-export function crossFileFactsUsedIn(
+export function recordCrossFileRead(
+  program: ts.Program,
+  source: ts.SourceFile,
+  as: keyof CrossFileReads
+): void {
+  const { reader, byReader } = factsOf(program);
+  if (!reader || reader === source) return;
+  let reads = byReader.get(reader.fileName);
+  if (!reads) byReader.set(reader.fileName, (reads = { used: new Set(), seen: new Set() }));
+  reads[as].add(source.fileName);
+}
+
+/** What the expansion of `file` read in other files, or undefined if nothing. */
+export function crossFileReadsOf(
   program: ts.Program,
   file: ts.SourceFile
-): ReadonlySet<string> | undefined {
-  return byProgram.get(program)?.users.get(file.fileName);
+): CrossFileReads | undefined {
+  return byProgram.get(program)?.byReader.get(file.fileName);
 }

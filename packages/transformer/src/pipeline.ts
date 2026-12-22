@@ -33,7 +33,7 @@ import {
   isInOptedOutScope,
   registerProgramHost,
   followCrossFileFacts,
-  crossFileFactsUsedIn,
+  crossFileReadsOf,
   commentDirectives,
   usedDirectivesIn,
 } from "@typesugar/core";
@@ -64,6 +64,7 @@ import {
   DiskTransformCache,
   initHasher,
   computeCacheConfigKey,
+  type ResolvedImport,
 } from "./cache.js";
 import {
   preprocessExpressionComprehensions,
@@ -1264,7 +1265,7 @@ export class TransformationPipeline {
   private cachedTransformerFactory: ts.TransformerFactory<ts.SourceFile> | null = null;
   /** What each file imports itself, for the Program it was read from */
   private imports:
-    | { program: ts.Program | null; byFile: Map<string, readonly string[]> }
+    | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
     | undefined;
   /** Cache for incremental strict typechecking */
   private strictCache: StrictTypecheckCache = {
@@ -1405,12 +1406,19 @@ export class TransformationPipeline {
     // Check disk cache if in-memory missed
     if (this.diskCache) {
       // Read again, as in checkCache: nobody reports an edited declaration file.
-      const diskCached = this.diskCache.get(normalizedFileName, contentHash, (dep) =>
-        this.contentHashes.has(dep) ? this.getContentHash(dep, true) : undefined
+      const diskCached = this.diskCache.get(
+        normalizedFileName,
+        contentHash,
+        (dep) =>
+          this.contentHashes.has(dep) || isDeclarationFile(dep)
+            ? this.getContentHash(dep, true)
+            : undefined,
+        this.leadsTo
       );
       if (diskCached) {
         // Restore dependencies from disk cache
         const dependencies = new Set(diskCached.dependencies);
+        const { imports } = diskCached;
         // Parse source map from JSON string
         const sourceMap: RawSourceMap | null = diskCached.sourceMap
           ? (JSON.parse(diskCached.sourceMap) as RawSourceMap)
@@ -1437,7 +1445,7 @@ export class TransformationPipeline {
         }
 
         // Populate in-memory cache (don't write back to disk)
-        this.cacheResult(normalizedFileName, result, contentHash, dependencies, false);
+        this.cacheResult(normalizedFileName, result, contentHash, dependencies, imports, false);
         if (this.verbose) {
           console.log(`[typesugar] Disk cache hit for ${normalizedFileName}`);
         }
@@ -1579,7 +1587,11 @@ export class TransformationPipeline {
     }
 
     // Extract dependencies from source file
-    const dependencies = this.extractDependencies(sourceFile, normalizedFileName);
+    const { dependencies, imports, isMoved } = this.extractDependencies(
+      sourceFile,
+      normalizedFileName
+    );
+    if (isMoved && !isRetry) return this.transformAfresh(fileName);
 
     // Run macro transformer
     const transformerStart = PROFILING_ENABLED ? performance.now() : 0;
@@ -1594,16 +1606,15 @@ export class TransformationPipeline {
     // Expanded with what a function in another file promises. Look again at what
     // that rests on, declaration files included: an edit nobody reported would
     // leave a check out that is needed now, and be cached as current.
-    const facts = crossFileFactsUsedIn(this.program, sourceFile);
-    if (facts) {
-      for (const dep of this.declarationsBehind(facts, [normalizedFileName, ...dependencies])) {
-        dependencies.add(dep);
-      }
-      if (!isRetry && [...dependencies].some((dep) => this.isOldInProgram(dep))) {
-        this.resetProgram();
-        profiler.end("transform");
-        return this.transformFile(fileName, true);
-      }
+    const facts = crossFileReadsOf(this.program, sourceFile)?.used;
+    if (facts?.size) {
+      const behind = this.declarationsBehind(facts, [normalizedFileName, ...dependencies]);
+      behind.files.forEach((dep) => dependencies.add(dep));
+      imports.push(...behind.imports);
+      const isOutdated =
+        behind.imports.some(([from, specifier, to]) => this.leadsTo(from, specifier) !== to) ||
+        [...dependencies].some((dep) => this.isOldInProgram(dep));
+      if (isOutdated && !isRetry) return this.transformAfresh(fileName);
       // What it was made from is the text on disk now, not when it was last hashed.
       for (const dep of dependencies) this.getContentHash(dep, true);
     }
@@ -1653,7 +1664,7 @@ export class TransformationPipeline {
     }
 
     // Cache the result with dependencies
-    this.cacheResult(normalizedFileName, result, contentHash, dependencies);
+    this.cacheResult(normalizedFileName, result, contentHash, dependencies, imports);
 
     const totalMs = PROFILING_ENABLED ? performance.now() - transformStart : 0;
 
@@ -2094,6 +2105,18 @@ export class TransformationPipeline {
     return isComprehensionSyntaxActivatedIn(scanFile, this.program ?? undefined, this.verbose);
   }
 
+  /**
+   * Transform `fileName` with a Program that shares nothing with the current
+   * one, which holds a file that has changed or an import that now leads to
+   * another file. TypeScript would take over the second from an older Program.
+   */
+  private transformAfresh(fileName: string): TransformResult {
+    this.resetProgram();
+    this.oldProgram = null;
+    profiler.end("transform");
+    return this.transformFile(fileName, true);
+  }
+
   /** Drop the Program (and the factory bound to it); rebuilt lazily. */
   private resetProgram(): void {
     if (this.program) this.oldProgram = this.program;
@@ -2111,12 +2134,7 @@ export class TransformationPipeline {
         );
       }
       // Pass old program for incremental compilation (reuses unchanged ASTs)
-      this.program = ts.createProgram(
-        this.fileNames,
-        this.compilerOptions,
-        this.host,
-        this.oldProgram ?? undefined
-      );
+      this.program = this.host.createProgram(this.fileNames, this.oldProgram ?? undefined);
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
       const elapsed = profiler.end("ensureProgram");
@@ -2365,8 +2383,11 @@ export class TransformationPipeline {
     // taken from `contentHashes`: an edited dependency that nobody reported
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
-    const isValid = this.cache.isTransformedValid(fileName, contentHash, (dep) =>
-      this.getContentHash(dep, true)
+    const isValid = this.cache.isTransformedValid(
+      fileName,
+      contentHash,
+      (dep) => this.getContentHash(dep, true),
+      this.leadsTo
     );
 
     if (!isValid) {
@@ -2402,6 +2423,7 @@ export class TransformationPipeline {
     result: TransformResult,
     contentHash: string,
     dependencies: Set<string>,
+    imports: readonly ResolvedImport[],
     writeToDisk: boolean = true
   ): void {
     // Compute dependency hashes for validation
@@ -2418,6 +2440,7 @@ export class TransformationPipeline {
       contentHash,
       dependencies,
       dependencyHashes,
+      imports,
     });
 
     // Write to disk cache if enabled and this is a fresh transform. Not a
@@ -2437,7 +2460,8 @@ export class TransformationPipeline {
         result.code,
         result.sourceMap,
         result.diagnostics,
-        result.expectedErrors
+        result.expectedErrors,
+        imports
       );
     }
   }
@@ -2462,11 +2486,19 @@ export class TransformationPipeline {
    * `import x = require()`s, resolved with the program's own module
    * resolution (so NodeNext `./a.js` finds `a.ts`), plus -- transitively --
    * their dependencies, since a re-exported or imported type can change the
-   * expansion. External (node_modules) and declaration files are excluded.
-   * (Review finding #7.)
+   * expansion. External files (node_modules) are excluded. (Review finding #7.)
+   *
+   * `imports` are those that lead to a project file, or would if a file were
+   * added: the result stands only as long as each leads to the same one.
+   * `isMoved`: one leads to another file already than in the Program.
    */
-  private extractDependencies(sourceFile: ts.SourceFile, containingFile: string): Set<string> {
+  private extractDependencies(
+    sourceFile: ts.SourceFile,
+    containingFile: string
+  ): { dependencies: Set<string>; imports: ResolvedImport[]; isMoved: boolean } {
     const dependencies = new Set<string>();
+    const imports: ResolvedImport[] = [];
+    let isMoved = false;
     const queue: Array<{ sf: ts.SourceFile; file: string }> = [
       { sf: sourceFile, file: containingFile },
     ];
@@ -2474,7 +2506,14 @@ export class TransformationPipeline {
     while (queue.length > 0) {
       const { sf, file } = queue.shift()!;
       for (const spec of collectModuleSpecifiers(sf)) {
-        const resolved = this.resolveDependency(spec, file, false);
+        const given = this.host.resolutionGiven(file, spec);
+        // A package may be reinstalled, but what one says is no dependency
+        // here, unless a fact came from it (declarationsBehind).
+        if (given && !/^[./]/.test(spec) && !isProjectFile(given.module)) continue;
+        const now = this.resolveNow(file, spec);
+        imports.push([file, spec, pathOf(now)]);
+        if (given && pathOf(given.module) !== pathOf(now)) isMoved = true;
+        const resolved = isProjectFile(now) ? pathOf(now) : null;
         if (!resolved || seen.has(resolved)) continue;
         seen.add(resolved);
         dependencies.add(resolved);
@@ -2489,31 +2528,48 @@ export class TransformationPipeline {
         if (depSf) queue.push({ sf: depSf, file: resolved });
       }
     }
-    return dependencies;
+    return { dependencies, imports, isMoved };
   }
 
   /**
-   * The declaration files `facts` came from, and what can change what they say:
-   * everything behind an import of `files` that leads to one of them. Any other
-   * import has no say in them, and may lead to hundreds of files.
+   * The files `facts` came from, and what can change what they say, where those
+   * are not `files`, the project's own: the ones a chain of imports from `files`
+   * goes through to get there, and everything they import themselves. With the
+   * imports between them. A package's other files have no say in the facts, and
+   * there may be hundreds.
    */
-  private declarationsBehind(facts: ReadonlySet<string>, files: readonly string[]): Set<string> {
-    const wanted = new Set([...facts].map((f) => path.normalize(f)));
-    const behind = new Set(wanted); // one may be reached without an import (`types`)
-    if (wanted.size === 0) return behind;
-    const looked = new Set(files); // the project's own: each one's imports are looked at by themselves
-    for (const start of files.flatMap((f) => this.importsOf(f))) {
-      if (looked.has(start)) continue;
-      looked.add(start);
-      const reached = new Set([start]);
-      for (const f of reached) for (const next of this.importsOf(f)) reached.add(next);
-      if ([...reached].some((f) => wanted.has(f))) reached.forEach((f) => behind.add(f));
+  private declarationsBehind(
+    facts: ReadonlySet<string>,
+    files: readonly string[]
+  ): { files: ReadonlySet<string>; imports: readonly ResolvedImport[] } {
+    const own = new Set(files);
+    const behind = new Set([...facts].map((f) => path.normalize(f)).filter((f) => !own.has(f)));
+    if (behind.size === 0) return { files: behind, imports: [] };
+    const importers = new Map<string, string[]>();
+    const reached = new Set(own);
+    for (const f of reached) {
+      for (const [, , to] of this.importsOf(f)) {
+        if (to === null || own.has(to)) continue;
+        reached.add(to);
+        const from = importers.get(to);
+        if (from) from.push(f);
+        else importers.set(to, [f]);
+      }
     }
-    return behind;
+    const onTheWay = new Set(behind);
+    for (const f of onTheWay) {
+      for (const from of importers.get(f) ?? []) if (!own.has(from)) onTheWay.add(from);
+    }
+    for (const f of behind) for (const [, , to] of this.importsOf(f)) if (to) behind.add(to);
+    onTheWay.forEach((f) => behind.add(f));
+    const imports = [...new Set([...own, ...behind])].flatMap((f) =>
+      this.importsOf(f).filter(([, , to]) => to !== null && behind.has(to) && !own.has(to))
+    );
+    return { files: behind, imports };
   }
 
-  /** The files that `file` of the Program imports itself, each resolved once per Program. */
-  private importsOf(file: string): readonly string[] {
+  /** What `file` of the Program imports itself, as the Program has it; looked up once for each. */
+  private importsOf(file: string): readonly ResolvedImport[] {
     if (this.imports?.program !== this.program) {
       this.imports = { program: this.program, byFile: new Map() };
     }
@@ -2522,7 +2578,10 @@ export class TransformationPipeline {
     if (!found) {
       const sf = this.program?.getSourceFile(file);
       const specs = sf ? collectModuleSpecifiers(sf) : [];
-      found = specs.flatMap((spec) => this.resolveDependency(spec, file, true) ?? []);
+      found = specs.map((spec) => {
+        const given = this.host.resolutionGiven(file, spec);
+        return [file, spec, given ? pathOf(given.module) : this.leadsTo(file, spec)];
+      });
       byFile.set(file, found);
     }
     return found;
@@ -2538,25 +2597,14 @@ export class TransformationPipeline {
     return held !== undefined && now !== undefined && held.text !== now;
   }
 
-  /** Resolve a module specifier to a project source file (or any file), or undefined. */
-  private resolveDependency(
-    spec: string,
-    containingFile: string,
-    declarationsToo: boolean
-  ): string | undefined {
-    const resolved = this.host.resolveModuleNames(
-      [spec],
-      containingFile,
-      undefined,
-      undefined,
-      this.compilerOptions
-    )[0];
-    if (!resolved) return undefined;
-    const file = path.normalize(resolved.resolvedFileName);
-    if (declarationsToo) return file;
-    if (resolved.isExternalLibraryImport || file.includes("node_modules")) return undefined;
-    return isDeclarationFile(file) ? undefined : file;
+  /** What the import of `spec` in `file` leads to with the files there are now. */
+  private resolveNow(file: string, spec: string): ts.ResolvedModule | undefined {
+    return this.host.resolveNow([spec], file, this.compilerOptions)[0];
   }
+
+  /** {@link resolveNow}, as {@link ResolvedImport} has it. */
+  private readonly leadsTo = (file: string, spec: string): string | null =>
+    pathOf(this.resolveNow(file, spec));
 
   private createEmptyResult(fileName: string): TransformResult {
     return {
@@ -2578,10 +2626,19 @@ export class TransformationPipeline {
   }
 }
 
+const pathOf = (module: ts.ResolvedModule | undefined): string | null =>
+  module ? path.normalize(module.resolvedFileName) : null;
+
+/** Is this a file of the project, and not of a package? */
+const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
+  module !== undefined &&
+  !module.isExternalLibraryImport &&
+  !pathOf(module)!.includes("node_modules");
+
 /**
  * Every module specifier a file depends on: import/export-from declarations,
- * `import x = require("...")`, and `import("...")`/`require("...")` calls
- * anywhere in the file.
+ * `import x = require("...")`, and `import("...")`/`require("...")` calls and
+ * `import("...").T` types anywhere in the file.
  */
 function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
   const specs: string[] = [];
@@ -2598,6 +2655,12 @@ function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
       ts.isStringLiteral(node.moduleReference.expression)
     ) {
       specs.push(node.moduleReference.expression.text);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      specs.push(node.argument.literal.text);
     } else if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||

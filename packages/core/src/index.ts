@@ -293,8 +293,10 @@ export {
 export {
   followCrossFileFacts,
   canUseCrossFileFacts,
-  recordCrossFileFact,
-  crossFileFactsUsedIn,
+  startCrossFileReads,
+  recordCrossFileRead,
+  crossFileReadsOf,
+  type CrossFileReads,
 } from "./cross-file-facts.js";
 
 // Receiver vs. an extension function's first parameter (transformer + suppression)

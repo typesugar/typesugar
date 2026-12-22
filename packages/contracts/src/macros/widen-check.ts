@@ -16,6 +16,7 @@ import * as ts from "typescript";
 import {
   ImportedUses,
   refinedBrandOf,
+  recordCrossFileRead,
   registerFileCheck,
   type MacroContext,
 } from "@typesugar/core";
@@ -113,6 +114,9 @@ function usesOf(
       checker.isTypeAssignableTo(candidate.type, type) &&
       checker.isTypeAssignableTo(type, candidate.type)
   );
+  for (const { use } of matches) {
+    recordCrossFileRead(program, use.refinement.declaration.getSourceFile(), "used");
+  }
   return matches.length > 0 ? matches.map((m) => m.use) : undefined;
 }
 
