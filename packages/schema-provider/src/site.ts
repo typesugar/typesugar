@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
@@ -13,6 +14,8 @@ import {
 export interface SchemaFile {
   readonly path: string;
   readonly text: string;
+  /** What `SchemaSite.hash` returns for a file with this text. */
+  readonly hash: string;
 }
 
 /** Source positions in the call site's file. */
@@ -95,7 +98,9 @@ export class SchemaSite {
   read(absolutePath: string): SchemaFile {
     this.ctx.addDependency(absolutePath);
     try {
-      return { path: absolutePath, text: fs.readFileSync(absolutePath, "utf8") };
+      const bytes = fs.readFileSync(absolutePath);
+      const hash = createHash("sha1").update(bytes).digest("hex");
+      return { path: absolutePath, text: bytes.toString("utf8"), hash };
     } catch {
       throw new SchemaError(`Cannot read "${this.displayPath(absolutePath)}".`);
     }

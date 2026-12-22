@@ -9,9 +9,20 @@ export interface TagParts {
 /**
  * Split a tag that a macro can handle: a name, or one member of it, as
  * `tag.member` or `tag["member"]`. Undefined for any other expression.
+ *
+ * `tag.member!` counts too: under `noUncheckedIndexedAccess`, that is how to
+ * write a member that an index signature declares.
  */
-export function tagParts(tag: ts.Expression): TagParts | undefined {
-  if (ts.isIdentifier(tag)) return { base: tag };
+export function tagParts(written: ts.Expression): TagParts | undefined {
+  if (ts.isIdentifier(written)) return { base: written };
+  let tag = written;
+  while (
+    ts.isNonNullExpression(tag) ||
+    ts.isParenthesizedExpression(tag) ||
+    ts.isAsExpression(tag)
+  ) {
+    tag = tag.expression;
+  }
   if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
     return { base: tag.expression, member: { name: tag.name.text, node: tag.name } };
   }

@@ -82,18 +82,18 @@ function findConfig(site: SchemaSite): string {
 const parsedConfigs = new Map<string, { hash: string; projects: readonly Project[] }>();
 
 function readProjects(site: SchemaSite, configPath: string): readonly Project[] {
-  const hash = site.hash(configPath) ?? "";
   const known = parsedConfigs.get(configPath);
-  if (known?.hash === hash) return known.projects;
+  if (known && known.hash === site.hash(configPath)) return known.projects;
+  // Kept under the hash of what is parsed: the file can change after `hash`.
+  const { text, hash } = site.read(configPath);
 
   const invalid = (problem: string) =>
     new SchemaError(`${site.displayPath(configPath)}: ${problem}`);
   let config: unknown;
   try {
     // JSON is YAML too, so one parser reads every supported form.
-    config = parseYaml(site.read(configPath).text);
+    config = parseYaml(text);
   } catch (error) {
-    if (error instanceof SchemaError) throw error;
     throw invalid(error instanceof Error ? error.message : String(error));
   }
   if (!isRecord(config)) throw invalid(`expected a "schema" or "projects" key.`);

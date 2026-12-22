@@ -144,7 +144,14 @@ const Invoices = gql.billing`
 `;
 ```
 
-If your tsconfig sets `noPropertyAccessFromIndexSignature`, write `` gql["billing"]`...` ``.
+Two tsconfig options change how to write the tag:
+
+| Option                               | Write                     |
+| ------------------------------------ | ------------------------- |
+| `noPropertyAccessFromIndexSignature` | `` gql["billing"]`...` `` |
+| `noUncheckedIndexedAccess`           | `` gql.billing!`...` ``   |
+
+A project named after a property every function has, such as `name`, `length` or `call`, can't be named in a tag. Rename the project.
 
 `Scalars` then has one key per project: `github: { ... }; billing: { ... }`.
 
