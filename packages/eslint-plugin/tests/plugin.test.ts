@@ -15,6 +15,10 @@ describe("the plugin object", () => {
   });
 });
 
+it("the showcase's assertions hold", async () => {
+  await import("../examples/showcase.js");
+});
+
 // A flat config object without `files` applies only to files another object
 // selects, so ESLint ignores `.ts` files when a preset is the whole config.
 it("the recommended preset alone lints every TypeScript extension", async () => {
