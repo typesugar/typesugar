@@ -118,11 +118,11 @@ workday.to(minutes).toString(); // "480 min"
 // workday.in(meters);  // ✗ Compile error: can't convert time to length
 ```
 
-> **Warning**: Don't calculate with the result of `.to()`. Its `.value` is the converted number, not the SI value that
-> `add`, `mul`, `equals` and the other methods expect. Do the arithmetic first and convert last.
+> **Warning**: Don't calculate with the result of `.to()`, or compare it. Its `.value` is the converted number, not the SI value that
+> `add`, `mul`, `equals`, `<` and the rest expect. Do the arithmetic first and convert last.
 
 Temperatures convert with their offset: `celsius(0).in(kelvin)` is `273.15`. `sub` on two temperatures gives a difference
-that prints correctly, but `.in()` and `.to()` treat it as a temperature and apply the offset again.
+that prints without the offset, but `.in()` and `.to()` treat it as a temperature and apply the offset again.
 
 ## Available Units
 

@@ -472,14 +472,16 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
   toString(): string {
     let shown = this.value;
     if (this.displayFactor !== 1 || this.displayOffset !== 0) {
-      // Round away the float noise of SI → display (100 / 3.6 * 3.6). Taking an
-      // offset away leaves its noise in fixed decimal places, not significant digits.
       shown = (this.value - this.displayOffset) / this.displayFactor;
-      shown = Number(
-        this.displayOffset !== 0 && Math.abs(shown) < 1000
-          ? shown.toFixed(11)
-          : shown.toPrecision(15)
-      );
+      if (this.displayOffset !== 0) {
+        // Subtracting the offset leaves an error of a few of its last binary
+        // digits, whatever the size of the result.
+        const noise = Math.abs(this.displayOffset / this.displayFactor) * 8 * Number.EPSILON;
+        const decimals = Math.floor(-Math.log10(noise));
+        shown = Number(shown.toFixed(Math.min(100, Math.max(0, decimals))));
+      }
+      // Round away the float noise of SI → display (100 / 3.6 * 3.6).
+      shown = Number(shown.toPrecision(15));
     }
     return this.symbol ? `${shown} ${this.symbol}` : `${shown}`;
   }

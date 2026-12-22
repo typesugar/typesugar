@@ -564,7 +564,7 @@ describe(".in() conversion", () => {
     expect(meters(1500).in(kilometers)).toBe(1.5);
     expect(hours(2).in(minutes)).toBe(120);
     expect(miles(1).in(meters)).toBe(1609.344);
-    expect(celsius(100).in(fahrenheit)).toBeCloseTo(212, 10);
+    expect(celsius(100).in(fahrenheit)).toBeCloseTo(212, 12);
     expect(fahrenheit(32).in(celsius)).toBeCloseTo(0, 10);
     expect(kilowatts(11).mul(minutes(45)).in(kilojoules)).toBe(29700);
   });
@@ -710,6 +710,11 @@ describe("toString", () => {
       }
     }
     expect(wrong).toEqual([]);
+  });
+
+  it("keeps the digits of a caller's own unit with an offset", () => {
+    const gauge = (v: number) => new Unit(v * 1e6 + 101325, "MPa(g)", 1e6, 101325);
+    expect(gauge(1.2345678e-6).toString()).toBe("0.0000012345678 MPa(g)");
   });
 
   it("arithmetic keeps the left operand's display unit", () => {
