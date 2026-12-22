@@ -344,6 +344,20 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
+     * The stamp to keep for a file a macro read in a transform that began at
+     * `started`. If the file was written since, or so close to it that its
+     * timestamp can't tell, the macro may have read the text before that, so
+     * this is a stamp no file has and the next check looks again.
+     */
+    function stampAfterRead(dep: string, started: number): string {
+      const stamp = dependencyVersion(dep, true);
+      const mtimeMs = Number(stamp.split(":")[1]);
+      // A timestamp well in the future says nothing, and would never settle.
+      const recent = mtimeMs > started - 10 && mtimeMs < Date.now() + 1000;
+      return recent ? "file:changed during the transform" : stamp;
+    }
+
+    /**
      * Files macros read, across every cached transform, each with a watcher.
      * A watcher marks the project dirty when one changes, so open files
      * refresh without a keystroke. Recomputed from the live transform cache
@@ -385,8 +399,27 @@ function init(modules: { typescript: typeof ts }) {
         .map((file) => `${file}=${dependencyVersion(file, true)}`)
         .join("|");
     }
-    /** `readFileStamps()` when the project was last updated. */
-    let syncedReadFileStamps = "";
+    /**
+     * Whether a transform in the cache read a file that has changed since.
+     * It compares with what each transform read, not with the stamps at the
+     * last update: a save that lands while the project updates is in those
+     * stamps without being in every transform.
+     */
+    function readFileChanged(): boolean {
+      const current = new Map<string, string>();
+      for (const { depVersions } of transformCache.values()) {
+        for (const [dep, version] of depVersions) {
+          if (!version.startsWith("file:")) continue;
+          let now = current.get(dep);
+          if (now === undefined) current.set(dep, (now = dependencyVersion(dep, true)));
+          if (now !== version) return true;
+        }
+      }
+      return false;
+    }
+    /** Counts transforms, and the count when the project was last updated. */
+    let transforms = 0;
+    let syncedTransforms = 0;
     function closeReadFileWatchers(): void {
       for (const watcher of readFileWatchers.values()) watcher?.close();
       readFileWatchers.clear();
@@ -567,6 +600,8 @@ function init(modules: { typescript: typeof ts }) {
         // The comptime switch is process-global; set it from THIS project's
         // opt-in each time, since another project's plugin may have set it.
         setComptimeEvaluationEnabled(comptimeEnabled());
+        transforms++;
+        const started = Date.now();
         const result = p.transform(normalizedFileName);
 
         if (result.diagnostics.length > 0) {
@@ -589,7 +624,11 @@ function init(modules: { typescript: typeof ts }) {
 
         const depVersions = new Map<string, string>();
         for (const dep of result.dependencies ?? []) {
-          depVersions.set(dep, dependencyVersion(dep, result.readFiles?.has(dep) ?? false));
+          const readByMacro = result.readFiles?.has(dep) ?? false;
+          depVersions.set(
+            dep,
+            readByMacro ? stampAfterRead(dep, started) : dependencyVersion(dep, false)
+          );
         }
         // Cache unchanged results too, so we don't re-transform on every
         // getSemanticDiagnostics call.
@@ -769,11 +808,29 @@ function init(modules: { typescript: typeof ts }) {
     // oldLS re-reads from the host when the version string changes.
     // ---------------------------------------------------------------------------
 
+    // What each file was served as since the program last began to sync.
+    // TypeScript asks for a file's text and its version in separate calls. If a
+    // file a macro reads is saved between them, a transform for each call would
+    // pair the old text with the new version, and the program would keep that
+    // text for good. So both calls get the same transform until the next sync,
+    // which sees that the read file changed.
+    const served = new Map<string, { version: string; result: TransformResult | null }>();
+    let pinServed = false;
+    const servedResult = (normalizedFileName: string): TransformResult | null => {
+      if (!pinServed) return getTransformResult(normalizedFileName);
+      const version = boundGetScriptVersion(normalizedFileName);
+      const pinned = served.get(normalizedFileName);
+      if (pinned?.version === version) return pinned.result;
+      const result = getTransformResult(normalizedFileName);
+      served.set(normalizedFileName, { version, result });
+      return result;
+    };
+
     const wrappedGetScriptSnapshot = (fileName: string): ts.IScriptSnapshot | undefined => {
       const normalizedFileName = path.normalize(fileName);
 
       // Try pipeline transformation first
-      const result = getTransformResult(normalizedFileName);
+      const result = servedResult(normalizedFileName);
       if (result && result.changed) {
         return tsModule.ScriptSnapshot.fromString(result.code);
       }
@@ -784,7 +841,7 @@ function init(modules: { typescript: typeof ts }) {
     const wrappedGetScriptVersion = (fileName: string): string => {
       const normalizedFileName = path.normalize(fileName);
       const baseVersion = boundGetScriptVersion(normalizedFileName);
-      const result = getTransformResult(normalizedFileName);
+      const result = servedResult(normalizedFileName);
       if (result?.changed) {
         // Hash, not length: a re-transform (e.g. after a dependency edit)
         // that produces different code of the same length must still make
@@ -812,19 +869,25 @@ function init(modules: { typescript: typeof ts }) {
     // Either way the next request re-expands the files that read them.
     const syncingHost = originalHost as { updateFromProject?: () => void };
     if (syncingHost.updateFromProject) {
+      pinServed = true;
       const boundUpdateFromProject = syncingHost.updateFromProject.bind(originalHost);
       syncingHost.updateFromProject = (): void => {
-        if (readFileStamps() !== syncedReadFileStamps) {
+        served.clear();
+        // A file transformed since the last update (for its macro diagnostics,
+        // say) has a fresh cache entry that the program hasn't seen.
+        if (transforms !== syncedTransforms || readFileChanged()) {
           (info.project as { markAsDirty?: () => void }).markAsDirty?.();
         }
         boundUpdateFromProject();
-        // Afterwards: the update can change which files are read.
-        syncedReadFileStamps = readFileStamps();
+        syncedTransforms = transforms;
       };
     }
     if (originalHost.getProjectVersion) {
       const boundGetProjectVersion = originalHost.getProjectVersion.bind(originalHost);
+      const syncsByVersion = !syncingHost.updateFromProject;
+      if (syncsByVersion) pinServed = true;
       originalHost.getProjectVersion = (): string => {
+        if (syncsByVersion) served.clear();
         const base = boundGetProjectVersion();
         if (readFileWatchers.size === 0) return base;
         return `${base}-reads-${hashContent(readFileStamps())}`;
@@ -2244,7 +2307,7 @@ function init(modules: { typescript: typeof ts }) {
     } catch (error) {
       log(`Error forcing project refresh: ${error}`);
     }
-    syncedReadFileStamps = readFileStamps();
+    syncedTransforms = transforms;
 
     return proxy;
   }
