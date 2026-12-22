@@ -91,7 +91,12 @@ export const staticAssertMacro = defineExpressionMacro({
         // Assertion passes — remove the call
         return createRemoveExpression(ctx.factory, comment);
       }
-      ctx.diagnostic(TS9219).at(callExpr).note(`Original message: ${message}`).emit();
+      ctx
+        .diagnostic(TS9219)
+        .at(callExpr)
+        .note(result.message)
+        .note(`Original message: ${message}`)
+        .emit();
       return createRemoveExpression(ctx.factory, unverifiedComment);
     }
 

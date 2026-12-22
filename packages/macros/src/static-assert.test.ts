@@ -355,6 +355,15 @@ describe("staticAssertMacro — non-comptime conditions emit TS9219", () => {
     });
   });
 
+  it("the notes say which part isn't known, then give the user's message", () => {
+    withStaticAssert(`someUnknownVar > 1, "too small"`, ({ ctx, callExpr, diagnostics }) => {
+      staticAssertMacro.expand(ctx, callExpr, callExpr.arguments);
+      expect(diagnostics()[0].message).toMatch(
+        /note: .*'someUnknownVar'.*\n.*note: Original message: too small/
+      );
+    });
+  });
+
   it("an unresolved identifier (no value binding) emits TS9219", () => {
     withStaticAssert(`someUnknownVar, "x"`, ({ ctx, callExpr, diagnostics }) => {
       staticAssertMacro.expand(ctx, callExpr, callExpr.arguments);
