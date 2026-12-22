@@ -57,7 +57,6 @@ Attribute macros use decorators to transform declarations.
 
 ```typescript
 import { derive, Eq, Clone, Debug, Json } from "typesugar";
-import { derive, Eq, Clone, Debug, Json } from "typesugar";
 import { reflect } from "@typesugar/reflect";
 
 // @derive — auto-generate typeclass instances
