@@ -179,6 +179,7 @@ export const deriveCodecMacro = defineDeriveMacro({
   // declarations come first and Codec reuses them.
   expandAfter: ["Read", "Write"],
   expand(ctx: MacroContext, target: DeriveTarget, typeInfo: DeriveTypeInfo): ts.Statement[] {
+    if (!checkProduct(ctx, "Codec", target, typeInfo)) return [];
     const factory = ctx.factory;
     const typeName = typeInfo.name;
     const emitted = emittedFor(ctx, target);

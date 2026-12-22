@@ -383,15 +383,17 @@ function createTypedFragmentCall(
   // to `unknown` rather than leaving a hole that crashes the printer (SQL-18).
   let paramTypeTuple: ts.TypeNode;
   if (paramTypes && paramTypes.length > 0) {
-    const toNode = (t: ts.Type | undefined): ts.TypeNode =>
-      (t && typeChecker.typeToTypeNode(t, undefined, ts.NodeBuilderFlags.NoTruncation)) ??
-      unknownType();
+    // Without AllowEmptyTuple there is no node for `[]`, the parameters of an empty fragment.
+    const flags = ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.AllowEmptyTuple;
+    const toNode = (t: ts.Type | undefined): ts.TypeNode | undefined =>
+      t && typeChecker.typeToTypeNode(t, undefined, flags);
+    const unknownArray = () => factory.createArrayTypeNode(unknownType());
     paramTypeTuple = factory.createTupleTypeNode(
       paramTypes.map((slot) => {
-        if (slot.kind === "value") return toNode(slot.type);
-        if (!slot.params)
-          return factory.createRestTypeNode(factory.createArrayTypeNode(unknownType()));
-        const nodes = slot.params.map(toNode);
+        if (slot.kind === "value") return toNode(slot.type) ?? unknownType();
+        if (!slot.params) return factory.createRestTypeNode(unknownArray());
+        // Only an array type can be spread, so that is the fallback here.
+        const nodes = slot.params.map((t) => toNode(t) ?? unknownArray());
         return factory.createRestTypeNode(
           nodes.length === 1 ? nodes[0] : factory.createUnionTypeNode(nodes)
         );

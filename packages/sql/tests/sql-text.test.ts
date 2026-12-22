@@ -166,9 +166,14 @@ describe("macro output", () => {
   it("sql$ types the parameters of a whenTyped(...) interpolation", () => {
     const { code } = expand(
       `
-      import { sql$, whenTyped } from "@typesugar/sql";
+      import { emptyTyped, sql$, whenTyped, type TypedFragment } from "@typesugar/sql";
       declare const on: boolean;
-      const cond = whenTyped(on, sql$\`a = \${"x"}\`);
+      declare const byName: TypedFragment<[string], void>;
+      const cond = whenTyped(on, byName);
+      // The checker reads sql$'s declared type, so a fragment made with it has unknown[] params.
+      const inferred = whenTyped(on, sql$\`a = \${"x"}\`);
+      export const r = sql$\`SELECT \${1} WHERE \${inferred}\`;
+      export const none = sql$\`SELECT \${1} \${emptyTyped}\`;
       export const q = sql$\`SELECT \${1} WHERE \${cond}\`;
       export const mixed = sql$\`SELECT \${on ? sql$\`1\` : 2}\`;
     `,
@@ -178,6 +183,10 @@ describe("macro output", () => {
     expect(out).toMatch(
       /q=__typed_sql_build<\[number,\.\.\.\(?(\[string\]\|readonly\[\]|readonly\[\]\|\[string\])\)?\]/
     );
+    expect(out).toMatch(
+      /r=__typed_sql_build<\[number,\.\.\.\(?(unknown\[\]\|readonly\[\]|readonly\[\]\|unknown\[\])\)?\]/
+    );
+    expect(out).toContain("none=__typed_sql_build<[number,...readonly[]]");
     expect(out).toContain("mixed=__typed_sql_build<[...unknown[]]");
   });
 

@@ -100,7 +100,7 @@ describe("derived field types", () => {
 describe("generic types", () => {
   it.each(["Read", "Write", "Codec", "Meta"])("@derive(%s) rejects a generic type", (name) => {
     const { errors } = expand(`
-      import { sql } from "@typesugar/sql";
+      import { ${name} } from "@typesugar/sql";
       /** @derive(${name}) */
       export interface Page<T> { id: number }
     `);
