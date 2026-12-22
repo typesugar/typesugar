@@ -1181,9 +1181,9 @@ The uses typesugar doesn't rewrite:
    (Readonly<Box<number>>), an interface that extends it, or two @opaque types
    that both have the method, say which type you mean:
      (b as Box<number>).value
-   For a union with a type that has the member at run time
-   (Box<number> | { value: number }) no single read is right: a cast would give
-   the wrong value for the other type. Make both values the same type first.
+   With a type that has the member at run time (Box<number> | { value: number },
+   or the same with &) no single read is right: a cast would give the wrong
+   value for the other type. Make both values the same type first.
 5. A method call after a ?. (o?.total.plus(m)). Test the value first:
      o && o.total.plus(m)
 6. A name a macro binds (match, let:), or what match(...) returns: the type is
