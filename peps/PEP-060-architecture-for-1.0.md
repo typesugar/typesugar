@@ -565,14 +565,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      review and still gave false errors on valid code, in `build` as well, or wrote `any` and
      hid real ones. B's checker does all of it once the call is still there.
 
-     | Success item                                                               | Result | Evidence                                                                                                                                       |
-     | -------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                                                           |
-     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                                                       |
-     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                           |
-     | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 9 files differ, in redundant parentheses and comments only |
-     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                                    |
-     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                               |
+     | Success item                                                               | Result | Evidence                                                                                                                            |
+     | -------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                                                |
+     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                                            |
+     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                |
+     | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 12 files differ, 3 of them fixes (listed below) |
+     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                         |
+     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                    |
      - **Cost.** Within noise against the asserted-type build, on the docs examples (33 files, the
        largest project here; five interleaved runs, median CPU seconds): `build` 9.1 against
        8.8, `check` 7.0 against 7.0, `check --check=expanded` 7.8 against 7.8. Peak memory is
@@ -596,11 +596,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
          (`Option<never>` on `A | null`);
        - the `value` accessor by its declared type, which has to be the tag's.
 
-       fp's `Some` and `None`, the only constructors of an `@opaque` type this repo ships, are
-       still erased from source and from the packed `.d.ts`. `erasure-proofs.test.ts` runs the
+       `@typesugar/fp`'s `Some` and `None`, the only constructors of an `@opaque` type this
+       repo ships, are still erased in a consumer, which reads the packed `.d.ts`. `erasure-proofs.test.ts` runs the
        emitted JavaScript of each case; `library-opaque-dts.test.ts` packs a library and runs a
        consumer built by the CLI and by tsup.
 
+     - **The JavaScript that changed.** 9 of the 12 files differ in redundant parentheses and
+       comments. In the others `delete b.value` is left (it was `delete b`), `u.f.value(2)` is
+       called without `u` as its `this`, and a `@tailrec` parameter's default is erased.
      - **The playground's ambient stub** for `@typesugar/fp/data/option` declared the
        companion functions on the representation (`map(self: A | null, …)`), a hand copy of
        fp's types. It is deleted; the real module resolves.
