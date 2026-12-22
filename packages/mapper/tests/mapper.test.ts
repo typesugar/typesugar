@@ -130,6 +130,115 @@ const s: S = {};
 export const d = transformInto<S, D>(s);`,
     (out) => expect(out.d).toStrictEqual({ a: undefined })
   );
+
+  maps(
+    "gives a __proto__ field a value instead of setting the prototype",
+    `
+interface S { ["__proto__"]: { a: number }; x: number }
+const s = JSON.parse('{"__proto__":{"a":1},"x":1}') as S;
+export const json = JSON.stringify(transformInto<S, S>(s));`,
+    (out) => expect(out.json).toBe('{"__proto__":{"a":1},"x":1}')
+  );
+
+  rejects(
+    "reports a field keyed by a symbol",
+    `
+const k: unique symbol = Symbol("k");
+interface S { x: number; [k]: string }
+declare const s: S;
+export const d = transformInto<S, S>(s);`,
+    /field '\[k\]': fields keyed by a symbol are not supported/
+  );
+
+  rejects(
+    "reports a private source field",
+    `
+class S { private secret = "pw"; x = 1 } interface D { x: number; secret: string }
+export const d = transformInto<S, D>(new S());`,
+    /source field 'secret': it is private/
+  );
+
+  maps(
+    "reads private and protected fields inside a class that may",
+    `
+interface D { secret: string } interface P { p: number }
+class S { constructor(private secret: string, protected p = 1) {} toD(): D { return transformInto<S, D>(this); } }
+class T extends S { toP(): P { return transformInto<T, P>(this); } }
+export const d = new S("pw").toD();
+export const p = new T("pw").toP();`,
+    (out) => {
+      expect(out.d).toEqual({ secret: "pw" });
+      expect(out.p).toEqual({ p: 1 });
+    }
+  );
+});
+
+describe("target types without a known list of fields", () => {
+  maps(
+    "accepts a nullable target",
+    `
+interface S { x: number } interface D { x: number }
+const s: S = { x: 1 };
+export const d = transformInto<S, D | undefined>(s);`,
+    (out) => expect(out.d).toEqual({ x: 1 })
+  );
+
+  maps(
+    "accepts an intersection of object types",
+    `
+interface S { x: number; y: number }
+const s: S = { x: 1, y: 2 };
+export const d = transformInto<S, { x: number } & { y: number }>(s);`,
+    (out) => expect(out.d).toEqual({ x: 1, y: 2 })
+  );
+
+  const s = `
+interface S { kind: "a"; x: number }
+const s: S = { kind: "a", x: 1 };`;
+
+  rejects(
+    "reports a union",
+    `${s}
+export const d = transformInto<S, S | { kind: "b"; y: string }>(s);`,
+    /a union has no single list of fields/
+  );
+
+  rejects(
+    "reports an index signature",
+    `${s}
+export const d = transformInto<S, { x: number; [key: string]: unknown }>(s);`,
+    /index signature/
+  );
+
+  rejects(
+    "reports a target type that nothing names",
+    `${s}
+export const d = transformInto(s);`,
+    /to type 'unknown': the target type is not known/
+  );
+
+  rejects(
+    "reports a type parameter",
+    `${s}
+export function f<T extends S>(): T { return transformInto<S, T>(s); }`,
+    /type parameter/
+  );
+
+  rejects(
+    "reports an array",
+    `${s}
+export const d = transformInto<S[], S[]>([s]);`,
+    /Use transformArrayInto/
+  );
+
+  rejects(
+    "reports array elements that are not objects",
+    `
+interface S { tags: number[] }
+declare const s: S;
+export const d = transformInto<S, S>(s, { collections: { tags: {} } });`,
+    /field 'tags\[\]' to type 'number': it is not an object type/
+  );
 });
 
 describe("the source expression", () => {
@@ -269,6 +378,69 @@ declare const s: S;
 export const d = transformInto<S, D>(s, { compute: { y: (v) => v.x } });`,
     /'number' is not assignable to type 'string'/
   );
+
+  maps(
+    "a const expression runs once, in the caller's scope",
+    `
+interface S { x: number } interface D { x: number; batch: number; tags: string[] }
+interface Outer { items: S[] } interface OuterD { items: D[]; id: number }
+let n = 0;
+const next = async () => ++n;
+const xs: S[] = [{ x: 1 }, { x: 2 }];
+const outer = (): Outer => ({ items: xs });
+export async function f() {
+  const array = transformArrayInto<S, D>(xs, { const: { batch: await next(), tags: ["t"] } });
+  const object = transformInto<Outer, OuterD>(outer(), {
+    const: { id: await next() },
+    collections: { items: { const: { batch: await next(), tags: [] } } },
+  });
+  const plain: Outer = { items: xs };
+  const simple = transformInto<Outer, OuterD>(plain, {
+    const: { id: await next() },
+    collections: { items: { const: { batch: await next(), tags: [] } } },
+  });
+  return { array, object, simple };
+}`,
+    async (out) => {
+      const { array, object, simple } = await out.f();
+      expect(array).toEqual([
+        { x: 1, batch: 1, tags: ["t"] },
+        { x: 2, batch: 1, tags: ["t"] },
+      ]);
+      expect(array[0].tags).not.toBe(array[1].tags);
+      const batches = (d: any) => [d.id, ...d.items.map((i: any) => i.batch)].sort();
+      expect(batches(object)).toEqual([2, 3, 3]);
+      expect(batches(simple)).toEqual([4, 5, 5]);
+    }
+  );
+
+  maps(
+    "a compute expression is evaluated once, and a method keeps its this",
+    `
+interface S { x: number } interface D { a: number; b: number }
+let made = 0;
+const make = async () => { made++; return (v: S) => v.x + 1; };
+const pricing = { rate: 10, price(v: S) { return v.x * this.rate; } };
+const xs: S[] = [{ x: 1 }, { x: 2 }];
+export async function f() {
+  return transformArrayInto<S, D>(xs, { compute: { a: await make(), b: pricing.price } });
+}
+export const count = () => made;`,
+    async (out) => {
+      expect(await out.f()).toEqual([
+        { a: 2, b: 10 },
+        { a: 3, b: 20 },
+      ]);
+      expect(out.count()).toBe(1);
+    }
+  );
+
+  const required = `
+interface S { x: number } interface D { x: number; y: number }
+declare const s: S;
+export const d = transformInto<S, D>(s, { ignore: { target: ["y"] } });`;
+  rejects("reports ignore.target for a required field", required, /'y' is required by the target/);
+  typeRejects("does not type-check with ignore.target for a required field", required, /never/);
 });
 
 describe("nested", () => {
@@ -336,7 +508,7 @@ export const d = transformInto<S, D>(s, {
 interface S { address?: { city: string } } interface D { address: { location: string } }
 declare const s: S;
 export const d = transformInto<S, D>(s, { nested: { address: { rename: { location: "city" } } } });`,
-    /'address': source field 'address' may be null or undefined/
+    /'address': source field 'address' may be undefined, which the target does not accept/
   );
 
   typeRejects(
@@ -355,6 +527,15 @@ interface S { items: { x: number }[] }
 declare const s: S;
 export const d = transformInto<S, S>(s, { nested: { items: {} } });`,
     /'items' does not exist/
+  );
+
+  rejects(
+    "reports null for a target that accepts only undefined",
+    `
+interface S { a: { x: number } | null } interface D { a?: { x: number } }
+declare const s: S;
+export const d = transformInto<S, D>(s, { nested: { a: {} } });`,
+    /'a' may be null, which the target does not accept/
   );
 });
 
@@ -413,6 +594,24 @@ interface S { items: { id: number }[] } interface D { items: { itemId: number }[
 declare const s: S;
 export const d = transformInto<S, D>(s, { collections: { items: { rename: { itemId: "nope" } } } });`,
     /"nope"/
+  );
+
+  maps(
+    "passes null elements through when the target accepts them",
+    `
+interface S { items: ({ x: number } | null)[] } interface D { items: ({ y: number } | null)[] }
+const s: S = { items: [{ x: 1 }, null] };
+export const d = transformInto<S, D>(s, { collections: { items: { rename: { y: "x" } } } });`,
+    (out) => expect(out.d).toEqual({ items: [{ y: 1 }, null] })
+  );
+
+  rejects(
+    "reports null elements when the target does not accept them",
+    `
+interface S { x: number }
+declare const items: (S | null)[];
+export const d = transformArrayInto<S | null, S>(items);`,
+    /may be null, which the target does not accept/
   );
 });
 
@@ -483,6 +682,53 @@ interface D { address: { location: string; zip?: string } }
 const s: S = { town: "Oslo" };
 export const d = transformInto<S, D>(s, { renamePaths: { "address.location": "town" } });`,
     (out) => expect(out.d).toEqual({ address: { location: "Oslo", zip: undefined } })
+  );
+
+  rejects(
+    "reports a required field read through an optional parent",
+    `
+interface S { address?: { city: string } } interface D { city: string }
+declare const s: S;
+export const d = transformInto<S, D>(s, { renamePaths: { city: "address.city" } });`,
+    /source field 'address' may be null or undefined, but target field 'city'/
+  );
+
+  maps(
+    "copies the remaining fields from a renamed parent",
+    `
+interface S { a: { l: string; z: string }; b: { c: string; z: string } } interface D { a: { l: string; z: string } }
+const s: S = { a: { l: "wrong", z: "wrong" }, b: { c: "C", z: "Z" } };
+export const d = transformInto<S, D>(s, { rename: { a: "b" }, renamePaths: { "a.l": "b.c" } });`,
+    (out) => expect(out.d).toEqual({ a: { l: "C", z: "Z" } })
+  );
+
+  rejects(
+    "reports a field that also has a nested rule",
+    `
+interface S { a: { c: string } } interface D { a: { l: string } }
+declare const s: S;
+export const d = transformInto<S, D>(s, {
+  nested: { a: { const: { l: "x" } } }, renamePaths: { "a.l": "a.c" },
+});`,
+    /'a' has a 'nested' rule and a renamePaths rule/
+  );
+
+  rejects(
+    "reports an optional nested field that nothing maps",
+    `
+interface S { a: { c: string } } interface D { a: { l: string; note?: string } }
+declare const s: S;
+export const d = transformInto<S, D>(s, { renamePaths: { "a.l": "a.c" } });`,
+    /Cannot map field 'a\.note'/
+  );
+
+  rejects(
+    "reports a union target object",
+    `
+interface S { a: { c: string } } interface D { a: { k: 1; l: string } | { k: 2; m: string } }
+declare const s: S;
+export const d = transformInto<S, D>(s, { renamePaths: { "a.k": "a.c" } });`,
+    /field 'a' to type .*a union has no single list of fields/
   );
 });
 

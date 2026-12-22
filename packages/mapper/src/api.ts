@@ -1,7 +1,3 @@
-import type { PathOf } from "./path-types.js";
-
-export type { PathOf } from "./path-types.js";
-
 /** The element type of an array (mutable, readonly or tuple), without `null` and `undefined`. */
 type ElementOf<T> = NonNullable<T> extends readonly (infer E)[] ? NonNullable<E> : never;
 
@@ -11,6 +7,9 @@ type ElementOf<T> = NonNullable<T> extends readonly (infer E)[] ? NonNullable<E>
  */
 type SourceOf<From, K> = K extends keyof From ? NonNullable<From[K]> : any;
 type SourceElementOf<From, K> = K extends keyof From ? ElementOf<From[K]> : any;
+
+/** The optional fields of `T`: the only ones a value of type `T` can lack. */
+type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
 
 /**
  * Config for array-valued fields: the target field name, and the rules for its elements.
@@ -66,18 +65,19 @@ export interface TransformConfig<From, To> {
   compute?: { [K in keyof To]?: (src: From) => To[K] };
 
   /**
-   * Provide constant values for target fields.
+   * Provide constant values for target fields. An expression is evaluated once per call, not once
+   * per array element.
    * Key: the target field name.
    * Value: the constant value.
    */
   const?: { [K in keyof To]?: To[K] };
 
   /**
-   * Ignore unmapped target fields or unused source fields.
+   * `target`: optional target fields to leave out of the result. `source` has no effect.
    */
   ignore?: {
     source?: readonly (keyof From)[];
-    target?: readonly (keyof To)[];
+    target?: readonly OptionalKeys<To>[];
   };
 
   /**
@@ -105,7 +105,7 @@ export interface TransformConfig<From, To> {
    * Key: target path (e.g. "address.location").
    * Value: source path (e.g. "address.city").
    * The macro checks both paths. A source path through an optional or nullable object gives
-   * `undefined` when that object is absent, for a target field that accepts `undefined`.
+   * `undefined` when that object is absent, so the target field must accept `undefined`.
    *
    * @experimental
    *
@@ -118,7 +118,7 @@ export interface TransformConfig<From, To> {
    * };
    * ```
    */
-  renamePaths?: Partial<Record<PathOf<To> | string, PathOf<From> | string>>;
+  renamePaths?: Record<string, string>;
 
   /**
    * Config for array-valued fields. Maps each array field name to the

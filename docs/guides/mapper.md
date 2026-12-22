@@ -149,7 +149,11 @@ const output = transformInto<Input, Output>(input, { const: { source: "manual" }
 // { value: 42, source: "manual" }
 ```
 
+An expression such as `const: { batch: randomUUID() }` runs once per call, so every element of `transformArrayInto` gets the same value.
+
 ### Leave a field out: `ignore.target`
+
+Only an optional field can be left out:
 
 ```typescript
 interface Account {
@@ -212,7 +216,7 @@ const flat = transformInto<Customer, CityOnly>(customer, {
 // { city: "Oslo" }
 ```
 
-TypeScript doesn't check the paths, but the macro does: a path that doesn't exist fails the build. If a parent on the source path is optional and absent, a target field that accepts `undefined` gets `undefined`.
+TypeScript doesn't check the paths, but the macro does: a path that doesn't exist fails the build. If a parent on the source path is optional, the target field must accept `undefined`.
 
 `nested`, `collections` and `renamePaths` are experimental: their options may change.
 
@@ -244,7 +248,9 @@ const dto = transformInto<From, To>(getUser());
 ## What the Build Checks
 
 - **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`.
-- **The macro** checks each copied field. It reports a target field with no source, a source type that doesn't fit, and an optional source field for a target that doesn't accept `undefined`.
+- **The macro** checks each copied field. It reports a target field with no source, a source type that doesn't fit, a private field, and a value that may be `null` or `undefined` when the target doesn't accept it.
+
+The target must be an object type with known fields. A union, an index signature, a type parameter or a field keyed by a symbol is an error. For a union, narrow the source first and map each case to its own type.
 
 Write the config inline in the call. The macro reads it at compile time, so a config in a variable, a spread or a computed key is an error. To reuse a mapping, wrap the call in a function:
 
@@ -275,7 +281,7 @@ An optional source field that is absent still creates the key, with the value `u
 | `nested`        | Rules for an object field                                 |
 | `collections`   | Rules for the elements of an array field                  |
 | `renamePaths`   | A dotted source path; the key may be a dotted target path |
-| `ignore.target` | An array of target fields to leave out                    |
+| `ignore.target` | An array of optional target fields to leave out           |
 | `ignore.source` | An array of source fields. It has no effect               |
 
 When a field has more than one rule, `ignore.target` wins, then `const`, then `compute`.
