@@ -196,6 +196,11 @@ const BROKEN: Record<string, Case> = {
     f: `(n: number): number { if (n >= 0 && n <= 10) return out(n); return 0; }`,
     args: [5],
   },
+  "a part after one that can't be read": {
+    before: `function g(n: number, lo: number): number { requires: { Number.isInteger(n % 2) && lo > 0; } return n; }`,
+    f: `(n: number): number { let m = n; m++; return g(m, 0); }`,
+    args: [1],
+  },
   "facts with an ||": {
     f: `(n: number): number { if (n < 0 || n > 100) return percent(n); return 0; }`,
     args: [-1],
@@ -296,6 +301,23 @@ const QUIET: Record<string, Case> = {
     f: `(n: number): number { const g = () => percent(n); if (n > 100) { n = 5; return g(); } return 0; }`,
     args: [200],
   },
+  // `n` is 50 and never changes. What it was compared with does.
+  "what an argument was compared with, assigned in the same expression": {
+    f: `(n: number): number { let m = 0; if (n > m) return (m = 200) > 0 && m > 100 ? percent(n) : 0; return 0; }`,
+    args: [50],
+  },
+  "what an argument was compared with, assigned between two conditions": {
+    f: `(n: number, b: Box): boolean { return n > b.n && (b.n = 200) > 0 && b.n > 100 && percent(n) > 0; }`,
+    args: [50, { n: 0 }],
+  },
+  "what an argument was compared with, assigned in the loop": {
+    f: `(n: number): number { let m = 0; if (n > m) { while ((m > 100 ? percent(n) : 1) === 1) m = 200; } return m; }`,
+    args: [50],
+  },
+  "what an argument was compared with, assigned before a callback runs": {
+    f: `(n: number, b: Box): number { if (!(n > b.n)) return 0; const g = () => (b.n > 100 ? percent(n) : 0); b.n = 200; return g(); }`,
+    args: [50, { n: 0 }],
+  },
   "a property that something else may set": {
     before: `const reset = (b: Box): void => { b.n = 5; };`,
     f: `(b: Box): number { if (b.n > 100) { reset(b); return percent(b.n); } return 0; }`,
@@ -331,6 +353,10 @@ const QUIET: Record<string, Case> = {
     f: `(n: number): number { if (n > 0) return 1; fail(); return percent(-1); }`,
     args: [1],
   },
+  "with an argument that never returns": {
+    f: `(n: number): number { if (n > 0) return 1; return clamp(fail(), 100, 0); }`,
+    args: [1],
+  },
   "after a try that returns": {
     f: `(): number { try { return 1; } finally { abs(1); } return percent(-1); }`,
     args: [],
@@ -359,6 +385,11 @@ const QUIET: Record<string, Case> = {
   },
   "where a guard contradicts a callee's ensures": {
     f: `(n: number): number { const v = abs(n); if (v < 0) return percent(v); return 1; }`,
+    args: [1],
+  },
+  "after a callee whose ensures can't be met": {
+    before: `function none(n: number): number { ensures: { result > 1; result < 0; } return n; }`,
+    f: `(n: number): number { if (n > 0) return 1; const v = none(n); return below(v); }`,
     args: [1],
   },
   "where a requires contradicts a type": {
@@ -436,9 +467,26 @@ const QUIET: Record<string, Case> = {
     f: `(n: number): number { "use no typesugar"; if (n > 0) return 1; return percent(-1); }`,
     args: [1],
   },
+  "a declaration that another macro may rewrite": {
+    before: `/** @typeclass */ interface Low<A> { low(a: A): number }
+/** @impl Low<number> */ const lowNumber: Low<number> = { low: () => percent(-1) };`,
+    f: `(): number { return 1; }`,
+    args: [],
+  },
   "a line that opts out": {
     f: `(n: number): number { if (n > 0) return 1;\n  return percent(-1); // @ts-no-typesugar\n}`,
     args: [1],
+  },
+  "a condition that may throw something else first": {
+    before: `const lens = (s: string): number => s.length;
+function g(n: number, k: bigint, s: string, lo: number): number { requires: { 5n / k > 0n && s.repeat(n) !== "" && lo > 0; } return n; }`,
+    f: `(n: number): number { if (n > 0) return lens("a"); let m = n; let k = 1n; m--; k--; return g(m, k, "a", 0); }`,
+    args: [1],
+  },
+  "a condition that throws something else first": {
+    before: `function g(s: string | undefined, n: number): number { requires: { s!.length > 0 && n > 0; } return n; }`,
+    f: `(): number { try { return g(undefined, 0); } catch (e) { if (e instanceof TypeError) return 1; throw e; } }`,
+    args: [],
   },
   // --- broken, but this doesn't tell -------------------------------------------------------
   "a namespace import": { f: `(): number { return lib.percent(-1); }` },

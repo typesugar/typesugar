@@ -44,7 +44,7 @@ import {
 import { contradict, neededFor } from "./contradiction.js";
 import type { Changes } from "./effects.js";
 import { exprKey } from "./expr.js";
-import { Terms, type Place, type Term } from "./terms.js";
+import { mayThrowAsWritten, partsOf, Terms, type Place, type Term } from "./terms.js";
 import { trustOf, type TypeFact } from "./type-facts.js";
 import { unwrap } from "./values.js";
 import { FileVariables } from "./variables.js";
@@ -435,7 +435,10 @@ class CallSiteWalk extends BodyFacts {
         ? this.terms.condition(condition.expression, true, { names })
         : [];
       // `o!.n > 0 && lo <= hi` may throw something else before it gets to `lo`.
-      const throwing = terms.findIndex((term) => term && this.terms.mayThrow(term.expr));
+      const parts = condition.expression ? partsOf(condition.expression) : [];
+      const throwing = terms.findIndex((term, i) =>
+        term ? this.terms.mayThrow(term.expr) : mayThrowAsWritten(parts[i])
+      );
       const decided = throwing < 0 ? terms : terms.slice(0, throwing);
       const known = decided.flatMap((term) => (term ? [term] : []));
       if (known.length === 0) return reached;

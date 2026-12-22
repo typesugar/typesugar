@@ -920,6 +920,55 @@ const SAFE_ON_A_STRING: ReadonlySet<string> = new Set([
   ...["startsWith", "substring", "toLowerCase", "toUpperCase", "trim", "trimEnd", "trimStart"],
 ]);
 
+/** The parts of `condition` that must all be true, in the order of `Terms.condition`. */
+export function partsOf(condition: ts.Expression): ts.Expression[] {
+  const node = unwrap(condition);
+  return ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    ? [...partsOf(node.left), ...partsOf(node.right)]
+    : [node];
+}
+
+/** Arithmetic that throws for some bigints. */
+const DIVIDES: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.SlashToken,
+  ts.SyntaxKind.PercentToken,
+  ts.SyntaxKind.AsteriskAsteriskToken,
+]);
+
+/**
+ * As `Terms.mayThrow`, for a part of a callee's condition that no term has the
+ * meaning of. It is about parameters of primitive types, which may be missing.
+ */
+export function mayThrowAsWritten(condition: ts.Expression): boolean {
+  const node = unwrap(condition);
+  if (ts.isIdentifier(node) || ts.isLiteralExpression(node) || ts.isTypeOfExpression(node)) {
+    return false;
+  }
+  if (ts.isPrefixUnaryExpression(node)) return mayThrowAsWritten(node.operand);
+  if (ts.isBinaryExpression(node)) {
+    const { left, operatorToken, right } = node;
+    const divides = DIVIDES.has(operatorToken.kind) && !ts.isNumericLiteral(unwrap(right));
+    return divides || mayThrowAsWritten(left) || mayThrowAsWritten(right);
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [node.condition, node.whenTrue, node.whenFalse].some(mayThrowAsWritten);
+  }
+  if (ts.isCallExpression(node)) {
+    const callee = unwrap(node.expression);
+    const never =
+      ts.isPropertyAccessExpression(callee) &&
+      ts.isIdentifier(callee.expression) &&
+      NEVER_THROW.has(callee.expression.text);
+    return !never || node.arguments.some(mayThrowAsWritten);
+  }
+  return ![
+    ts.SyntaxKind.TrueKeyword,
+    ts.SyntaxKind.FalseKeyword,
+    ts.SyntaxKind.NullKeyword,
+  ].includes(node.kind);
+}
+
 /** Where an element was read from. */
 interface ElementRead {
   readonly object: Term;

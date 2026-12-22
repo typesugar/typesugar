@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 5 implemented
+**Status:** Accepted (D1–D6 decided 2026-12-20); implemented (all six waves)
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -595,7 +595,7 @@ export function listen(port: Port): void {
 }
 
 listen(Port.refine(8080)); // unknown: `.refine` gives a Port, not its value; runtime check as today
-clamp(level, 100, 0); // error: clamp requires lo <= hi; here lo = 100, hi = 0
+clamp(level, 100, 0); // error: it requires lo <= hi, but lo is 100 and hi is 0
 ```
 
 - **Summary.** The callee's `requires` conditions that mention only parameters that are stable and of
@@ -623,7 +623,63 @@ clamp(level, 100, 0); // error: clamp requires lo <= hi; here lo = 100, hi = 0
 - **Methods.** Functions and static methods only, resolved as in Wave 4.
 
 This wave only adds errors. A wrong fact can produce a false error that names the fact, but it
-never removes a check.
+never removes a check. The compiled output is that of Wave 5, plus the `@contractRequires` tags.
+
+**Decided while building.**
+
+_When a condition is broken._ When it contradicts what is known at the call: together they can't be true. It is not
+enough that nothing supports it. What is known never includes the condition itself, and a call is judged only where the facts agree
+with each other.
+
+_Which calls are judged._ The whole file is walked, module code and functions without a contract included, by the
+rules for a contract function's body (Wave 3), with these additions:
+
+- A function made in a place knows what is known there of names that nothing assigns, and what its own parameters' types
+  say. A hoisted function knows only what holds at the start of its block, since it can be called from there.
+- A call is not reached after a `return`, a `throw`, an endless loop or a call that returns `never`, or
+  in a branch that the facts exclude. It counts as unknown.
+- Code that another macro may rewrite is not judged: an unknown macro's arguments, a function or class with
+  another macro on it. Nor is code the user opted out of typesugar, a JavaScript file, a file with no import or
+  export, or one where an operator may be a macro's.
+
+_Conditions that throw._ A condition of `o!.n > 0 && lo <= hi` may throw a `TypeError` before it gets to `lo <= hi`. That is not the
+callee's `PreconditionError`, so neither a part that can throw nor what follows it is used. A part that the prover
+can't read and that can't throw (`Number.isInteger(n)` of an unknown `n`) doesn't stop a later one from being found broken: the
+check fails either way.
+
+_Neither the mode nor the callee's build matters._ The error is there with `mode: "none"`, with the preconditions
+stripped, and for a package built without checks. Then nothing stops the wrong call at run time, so the error is worth more. It is
+also there for a call in the callee's own file, though `specialize` may put a copy without checks in its place (Wave 4 gives no
+facts there): the call breaks the contract either way.
+
+_Facts come from what does run._ A check that this build strips says nothing to the calls after it, so
+fewer broken calls are found with `mode: "none"`.
+
+_What stays unknown_, and so may be broken without an error:
+
+- an argument that is a `let`, an expression (`lo - 10`), an omitted default or a spread;
+- a value that two `case`s of a `switch` share;
+- a call through a namespace import (`geometry.clamp(…)`), as in Wave 4;
+- an element of a `readonly Positive[]`: the fact lasts until the next effect, and the call is one;
+- what only a custom algebraic rule or a prover plugin could tell: neither is asked for a negation.
+
+_The message_ gives the condition as written, the argument for each parameter it names, the facts that contradict it, and
+the message the condition carries. Where a fact is trusted, it says so and gives the source (`refined-parameter`), so that the reader
+can tell a wrong call from a wrong type.
+
+_`@ts-expect-error` goes above the line of the call itself_, as for TypeScript's own errors. TypeScript doesn't know that
+the prover used the directive and reports it as unused (TS2578), so each host that shows TypeScript's errors leaves
+that one out: `typesugar build`, `check` and `watch`, the declaration build and the editor. `// @ts-nocheck` accepts every such error in its
+file. A build with proving off, and `tsc` with or without `ts-patch`, still call the directive unused.
+
+_Two codes._ TS9901 is the error, TS9902 the optional warning.
+
+_The counts_ cover every call the walk resolves, once per condition. A call that a directive accepts counts as
+violated. A condition of this program's is counted where it is written; one of another package's, which has no place in this
+program, is listed under the package's name.
+
+_A `requires` that a callee gains_ is not a fact its caller used, so `typesugar watch` finds the calls it breaks only when
+their file is emitted again. A build and `typesugar check` always find them.
 
 ## No-gos
 
@@ -781,18 +837,30 @@ export declare function firstAbove(levels: readonly number[], threshold: number)
 
 `firstAbove`'s `requires` is about an array, so it is not exported.
 
-The report shows what the removals relied on:
+The report shows what the removals relied on, and how many calls are proven to meet a `requires`:
 
 ```text
 $ typesugar check --contracts-report
-volume.ts
-  clamp           ensures result >= lo              removed   body, refined-parameter (x: Finite)
-  clamp           ensures result <= hi              removed   body, refined-parameter (x: Finite)
-  volumePercent   ensures result >= 0 && ...        removed   callee-ensures (clamp: proven, refined-parameter)
-  firstAbove      ensures result >= -1 && ...       removed   body, object-state (levels)
-  clamp           requires lo <= hi                 call sites: 1 proven, 0 unknown, 0 violated
-unsafeRefine sites: none; refinement() definitions: none
-4 checks removed (3 rely on refined parameters, 1 on object state), 2 runtime checks kept
+🧊 Contracts: 4 checks removed by proof, 2 kept, 0 stripped by configuration
+
+Removed checks, and what each one trusts:
+  volume.ts:12:5  clamp ensures result >= lo  [linear]
+      body, so x < lo
+      body, so lo <= hi
+      refined-parameter x: Finite, so Number.isFinite(x)
+      body, so !(x < lo)
+  volume.ts:13:5  clamp ensures result <= hi  [type]
+      ...
+  volume.ts:22:6  volumePercent ensures result >= 0 && result <= 100  [type]
+      callee-ensures (clamp: proven, refined-parameter), so v >= 0
+      callee-ensures (clamp: proven, refined-parameter), so v <= 100
+  volume.ts:34:6  firstAbove ensures result >= -1 && result <= 100  [linear]
+      body, so forall(levels, (l) => l >= 0 && l <= 100)
+      object-state, so forall(levels, (l) => l >= 0 && l <= 100)
+
+Calls, and whether they are proven to meet a precondition:
+  volume.ts:9:6  clamp requires lo <= hi  call sites: 1 proven, 0 unknown, 0 violated
+  volume.ts:31:6  firstAbove requires forall(levels, (l) => l >= 0 && l <= 100)  call sites: 0 proven, 0 unknown, 0 violated
 ```
 
 The errors the earlier waves add, in a caller:
@@ -809,7 +877,7 @@ export function setVolume(raw: string): number {
   const b = volumePercent(Number(raw) as Finite); // error (Wave 2): cast to a refined type
   const c = volumePercent(Finite.refine(Number(raw))); // OK: checked at run time
   const d = volumePercent(unsafeRefine<Finite>(Number(raw))); // OK: listed in the report
-  const e = clamp(c, 100, 0); // error (Wave 6): clamp requires lo <= hi; here lo = 100, hi = 0
+  const e = clamp(c, 100, 0); // error (Wave 6): it requires lo <= hi, but lo is 100 and hi is 0
   return c;
 }
 ```
@@ -823,6 +891,9 @@ export function setVolume(raw: string): number {
 - **The Wave 2 rules are noisy.** Code that casts parsed JSON to a type with a refined property now
   fails to compile. The hit count on the case-study forks is measured before release, and
   `unsafeRefine` is a one-line answer.
+- **An error on correct code.** A trusted fact that is wrong, or a mistake in the prover, makes a build fail. The
+  error names the trusted facts, `// @ts-expect-error` accepts it, and random programs are run on every input to check that
+  no call reported as broken ever meets the condition.
 - **`.d.ts` tags drift from the code.** A hand-edited or stale `.d.ts` can promise more than the code.
   The `@contractStatus` tag and the report name the source; consumers trust `.d.ts` files as they
   already do for types.
