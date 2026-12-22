@@ -1,45 +1,76 @@
 /**
- * TypeScript Language Service Plugin for typesugar
+ * TypeScript server plugin for typesugar.
  *
- * This plugin delegates to @typesugar/transformer's language service
- * implementation, which transforms source files before TypeScript processes them.
- *
- * Key features:
- * - Transforms typesugar syntax (F<_> higher-kinded type parameters) to valid TypeScript
- * - Expands macros (@derive, comptime, etc.)
- * - Maps diagnostics, completions, and definitions back to original positions
- * - Caches transformation results for performance
+ * Delegates to `@typesugar/transformer`'s language service, which expands
+ * macros before TypeScript sees a file and maps results back to the source.
+ * If that engine can't be loaded, the plugin reports why in every file that
+ * imports typesugar: tsserver itself only writes it to its log.
  */
 
 import type * as ts from "typescript";
 
-function init(modules: { typescript: typeof ts }) {
-  let transformerPlugin;
+type PluginFactory = (modules: { typescript: typeof ts }) => ts.server.PluginModule;
 
+/** The engine sets this on a project's host while it serves that project. */
+const ACTIVE_INSTANCE = Symbol.for("typesugar.languageService.activeInstance");
+
+const TYPESUGAR_MODULE = /^(?:typesugar|@typesugar\/[^/]+)(?:\/|$)/;
+
+const HELP_URL = "https://typesugar.org/getting-started/editor-setup#troubleshooting";
+
+function init(modules: { typescript: typeof ts }): ts.server.PluginModule {
   try {
-    transformerPlugin = require("@typesugar/transformer/language-service");
-  } catch (err) {
-    // The TypeScript-major guard (PEP-060 item 1) fails the load on TS 7 with
-    // the one actionable message; don't bury it under the fallback's
-    // "Cannot find module" below.
-    if ((err as { name?: unknown } | null)?.name === "UnsupportedTypeScriptError") throw err;
-    // Fallback: resolve from the workspace node_modules via tsserver's own path.
-    // The TS server process runs from the workspace's typescript installation,
-    // so its executing file path gives us the workspace node_modules location.
-    // This handles the case where the VS Code extension ships a stub transformer
-    // that doesn't include the bundled language service.
-    const path = require("path");
-    const tsServerPath = modules.typescript.sys.getExecutingFilePath();
-    const nodeModulesRoot = tsServerPath.replace(
-      /[/\\]node_modules[/\\].*$/,
-      path.sep + "node_modules"
-    );
-    const fallback = path.join(nodeModulesRoot, "@typesugar/transformer/dist/language-service.cjs");
-    transformerPlugin = require(fallback);
+    const engine = require("@typesugar/transformer/language-service") as
+      | PluginFactory
+      | { default: PluginFactory };
+    return ("default" in engine ? engine.default : engine)(modules);
+  } catch (error) {
+    // Node appends the require stack to the first line.
+    const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0];
+    return { create: (info) => reportLoadFailure(modules.typescript, info, reason) };
   }
+}
 
-  const initFn = transformerPlugin.default || transformerPlugin;
-  return initFn(modules);
+/** The project's language service, plus one error on each file's first typesugar import. */
+function reportLoadFailure(
+  tsModule: typeof ts,
+  info: ts.server.PluginCreateInfo,
+  reason: string
+): ts.LanguageService {
+  const { languageService } = info;
+  const log = info.project.projectService.logger;
+  log.info(`[typesugar] @typesugar/ts-plugin could not load the editor engine: ${reason}`);
+
+  // tsconfig.json also lists the project's own copy, and that one works.
+  const marks = info.languageServiceHost as unknown as Record<symbol, unknown>;
+  if (marks[ACTIVE_INSTANCE]) return languageService;
+
+  const getSemanticDiagnostics: ts.LanguageService["getSemanticDiagnostics"] = (fileName) => {
+    const diagnostics = languageService.getSemanticDiagnostics(fileName);
+    const file = languageService.getProgram()?.getSourceFile(fileName);
+    if (!file || file.isDeclarationFile) return diagnostics;
+    const specifier = file.statements
+      .filter(tsModule.isImportDeclaration)
+      .map((statement) => statement.moduleSpecifier)
+      .find((node) => tsModule.isStringLiteral(node) && TYPESUGAR_MODULE.test(node.text));
+    if (!specifier) return diagnostics;
+    const start = specifier.getStart(file);
+    return [
+      ...diagnostics,
+      {
+        file,
+        start,
+        length: specifier.end - start,
+        category: tsModule.DiagnosticCategory.Error,
+        code: 9999,
+        source: "typesugar",
+        messageText:
+          `typesugar's editor plugin failed to load, so macros are not expanded in the editor: ` +
+          `${reason.replace(/\.?$/, ".")} See ${HELP_URL}`,
+      },
+    ];
+  };
+  return { ...languageService, getSemanticDiagnostics };
 }
 
 export = init;
