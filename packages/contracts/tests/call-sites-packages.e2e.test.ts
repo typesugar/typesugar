@@ -67,13 +67,14 @@ describe("a call of a function in another package", () => {
     ]);
 
     contracts.setContractConfig(FULL);
+    // Under `src`: the project's own `node_modules` is a link to the repo's.
     const consumer = newProject({
-      "node_modules/geometry/package.json": `{ "name": "geometry", "type": "module", "main": "index.js", "types": "index.d.ts" }`,
-      "node_modules/geometry/index.js": built["index.js"],
-      "node_modules/geometry/index.d.ts": built["index.d.ts"],
-      "app.ts": APP,
+      "src/node_modules/geometry/package.json": `{ "name": "geometry", "type": "module", "main": "index.js", "types": "index.d.ts" }`,
+      "src/node_modules/geometry/index.js": built["index.js"],
+      "src/node_modules/geometry/index.d.ts": built["index.d.ts"],
+      "src/app.ts": APP,
     });
-    const { errors, warnings } = consumer.transform("app.ts");
+    const { errors, warnings } = consumer.transform("src/app.ts");
     expect(warnings).toEqual([]);
     expect(errors.map((e) => e.split("\n")[0])).toEqual([
       "[typesugar] [TS9901] This call breaks a precondition of clamp: it requires lo <= hi, but lo is 100 and hi is 0",
