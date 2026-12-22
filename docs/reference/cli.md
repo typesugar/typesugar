@@ -199,13 +199,26 @@ opaque type's hidden methods is not yet an error.
 else there. The ordinary messages go to standard error, and exit codes don't change. A
 project that can't be read (a bad `tsconfig.json`) gives a document too.
 
+For this `src/point.ts`:
+
+```typescript
+import type { Ord } from "typesugar";
+
+export type Sortable<A> = Ord<A> & Eq<A>;
+```
+
 ```json
 {
   "schemaVersion": 1,
   "command": "check",
   "project": "tsconfig.json",
   "ok": false,
-  "summary": { "errors": 1, "warnings": 0, "files": 3, "fixable": 1 },
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "files": 1,
+    "fixable": 1
+  },
   "diagnostics": [
     {
       "code": "TS2304",
@@ -216,8 +229,8 @@ project that can't be read (a bad `tsconfig.json`) gives a document too.
       "notes": [],
       "help": null,
       "file": "src/point.ts",
-      "start": { "line": 3, "column": 25, "offset": 78 },
-      "end": { "line": 3, "column": 27, "offset": 80 },
+      "start": { "line": 3, "column": 36, "offset": 74 },
+      "end": { "line": 3, "column": 38, "offset": 76 },
       "related": [],
       "explanation": null,
       "documentationUrl": null,
@@ -230,9 +243,9 @@ project that can't be read (a bad `tsconfig.json`) gives a document too.
           "edits": [
             {
               "file": "src/point.ts",
-              "start": { "line": 1, "column": 16, "offset": 15 },
-              "end": { "line": 1, "column": 16, "offset": 15 },
-              "newText": ", type Eq"
+              "start": { "line": 1, "column": 18, "offset": 17 },
+              "end": { "line": 1, "column": 18, "offset": 17 },
+              "newText": ", Eq"
             }
           ]
         }
