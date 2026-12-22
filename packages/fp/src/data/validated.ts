@@ -27,6 +27,7 @@ import { Some, None, isSome } from "./option.js";
 import type { Eq, Ord, Ordering } from "../typeclasses/eq.js";
 import type { Show } from "../typeclasses/show.js";
 import type { Semigroup } from "../typeclasses/semigroup.js";
+import { combineMany } from "../internal/combine-many.js";
 
 // ============================================================================
 // Validated Type Definition
@@ -235,16 +236,15 @@ export function pure<E = never, A = unknown>(a: A): Validated<E, A> {
 // ============================================================================
 
 /**
- * Check if Validated is Valid.
- * Uses property presence check to handle Valid(undefined) correctly.
+ * Check if Validated is Valid. `Valid(undefined)` is; `{ error: e, value: undefined }`,
+ * which the types allow, is Invalid.
  */
 export function isValid<E, A>(v: Validated<E, A>): v is Valid<A, E> {
   return "value" in v && (v.value !== undefined || v.error === undefined);
 }
 
 /**
- * Check if Validated is Invalid.
- * Uses property presence check to handle edge cases correctly.
+ * Check if Validated is Invalid: exactly when `isValid` is false.
  */
 export function isInvalid<E, A>(v: Validated<E, A>): v is Invalid<E, A> {
   return !isValid(v);
@@ -548,20 +548,14 @@ export function traverse<E, A, B>(
   f: (a: A) => Validated<E, B>,
   S: Semigroup<E>
 ): Validated<E, B[]> {
-  return arr.reduce(
-    // `bs` is this call's own accumulator, so push in place (linear).
-    (acc: Validated<E, B[]>, a: A) =>
-      map2(
-        acc,
-        f(a),
-        (bs, b) => {
-          bs.push(b);
-          return bs;
-        },
-        S
-      ),
-    Valid([] as B[])
-  );
+  const values: B[] = [];
+  const errors: E[] = [];
+  arr.forEach((a) => {
+    const v = f(a);
+    if (isValid(v)) values.push(v.value);
+    else errors.push(v.error);
+  });
+  return errors.length > 0 ? Invalid(combineMany(S, errors)) : Valid(values);
 }
 
 /**

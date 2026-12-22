@@ -189,3 +189,71 @@ describe("a variant that carries the other fields as undefined, which the types 
 
 // Combining one at a time copies the left operand each step: n * n / 2 elements for
 // n logs of one. The test counts the elements copied instead of timing the run.
+describe("accumulating n logs or errors copies each element a constant number of times", () => {
+  const n = 1000;
+  const items = Array.from({ length: n }, (_, i) => i);
+  const logs = items.map((i) => [i]);
+  const logMonoid = monoidArray<number>();
+
+  /** How many array elements `run` iterates over, copies by spread included. */
+  function elementsIterated(run: () => void): number {
+    const original = Array.prototype[Symbol.iterator];
+    let count = 0;
+    Array.prototype[Symbol.iterator] = function <T>(this: T[]) {
+      const iterator = original.call(this) as ArrayIterator<T>;
+      const next = iterator.next.bind(iterator);
+      iterator.next = () => (count++, next());
+      return iterator;
+    } as typeof original;
+    try {
+      run();
+    } finally {
+      Array.prototype[Symbol.iterator] = original;
+    }
+    return count;
+  }
+
+  const cases: Record<string, () => number[]> = {
+    "Validated.traverse": () => {
+      const r = validatedTraverse(logs, (e) => Invalid<number[], never>(e), logMonoid);
+      return isInvalid(r) ? (r.error as number[]) : [];
+    },
+    "Writer.traverse": () => writerTraverse(logs, (e) => new Writer(0, e), logMonoid).run()[1],
+    "Writer.combineAll": () =>
+      writerCombineAll(
+        logs.map((e) => new Writer(e, e)),
+        logMonoid,
+        logMonoid
+      ).run()[0],
+    combineAll: () => combineAll(logMonoid)(logs)!,
+    combineAllMonoid: () => combineAllMonoid(logMonoid)(logs),
+  };
+  for (const [name, run] of Object.entries(cases)) {
+    it(name, () => {
+      let result: number[] = [];
+      const count = elementsIterated(() => (result = run()));
+      expect(result).toEqual(items);
+      expect(count).toBeLessThan(20 * n);
+    });
+  }
+
+  it("List and NonEmptyList logs, which share their tail", () => {
+    // One at a time from the left, this copies 200 million cells of each and times out.
+    const size = 20_000;
+    const lists = Array.from({ length: size }, (_, i) => List.of(i));
+    expect(List.length(combineAll(List.getSemigroup<number>())(lists)!)).toBe(size);
+    const nels = Array.from({ length: size }, (_, i) => NEL.of(i));
+    expect(NEL.length(combineAll(NEL.getSemigroup<number>())(nels)!)).toBe(size);
+  });
+
+  it("keeps the order, and any other combine function", () => {
+    expect(combineAll(semigroupString)(["a", "b", "c"])).toBe("abc");
+    const minus = { combine: (a: number, b: number) => a - b };
+    expect(combineAll(minus)([10, 3, 2])).toBe(5);
+    const deduped = {
+      ...logMonoid,
+      combine: (a: number[], b: number[]) => [...new Set([...a, ...b])],
+    };
+    expect(combineAllMonoid(deduped)([[1], [1, 2], [2]])).toEqual([1, 2]);
+  });
+});

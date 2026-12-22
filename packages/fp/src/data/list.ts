@@ -14,6 +14,7 @@ import { Some, None, isSome } from "./option.js";
 import type { Eq, Ord, Ordering } from "../typeclasses/eq.js";
 import type { Show } from "../typeclasses/show.js";
 import type { Semigroup, Monoid } from "../typeclasses/semigroup.js";
+import { fromTheRight, withCombineMany } from "../internal/combine-many.js";
 
 // ============================================================================
 // List Type Definition
@@ -719,6 +720,8 @@ export function getShow<A>(S: Show<A>): Show<List<A>> {
 
 /**
  * Semigroup instance for List (concatenation)
+withCombineMany(append, fromTheRight(append));
+
  */
 export function getSemigroup<A>(): Semigroup<List<A>> {
   return {

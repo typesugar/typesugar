@@ -23,6 +23,8 @@ import {
   monoidString,
 } from "@typesugar/std/typeclasses";
 
+import { combineMany, concatArrays } from "../internal/combine-many.js";
+
 export type { Semigroup, Monoid };
 
 // ============================================================================
@@ -35,7 +37,7 @@ export type { Semigroup, Monoid };
 export function combineAll<A>(S: Semigroup<A>): (as: A[]) => A | undefined {
   return (as) => {
     if (as.length === 0) return undefined;
-    return as.reduce((acc, a) => S.combine(acc, a));
+    return combineMany(S, as);
   };
 }
 
@@ -43,7 +45,7 @@ export function combineAll<A>(S: Semigroup<A>): (as: A[]) => A | undefined {
  * Combine all elements using the Monoid (returns empty for empty array)
  */
 export function combineAllMonoid<A>(M: Monoid<A>): (as: A[]) => A {
-  return (as) => as.reduce((acc, a) => M.combine(acc, a), M.empty());
+  return (as) => combineMany(M, [M.empty(), ...as]);
 }
 
 /**
@@ -188,7 +190,7 @@ export const monoidAny = {
  */
 export function semigroupArray<A>(): Semigroup<A[]> {
   return {
-    combine: (x, y) => [...x, ...y],
+    combine: concatArrays as Semigroup<A[]>["combine"],
   };
 }
 
