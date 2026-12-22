@@ -154,7 +154,7 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
     // The helper must be imported into the user's file: the user only imported
     // `stateMachine`, and that specifier is removed by import cleanup once it
     // resolves to this macro.
-    return factory.createCallExpression(
+    const machine = factory.createCallExpression(
       ctx.ensureImport("__typesugar_createStateMachine", "@typesugar/graph"),
       [literalUnion(states), literalUnion(events)],
       [
@@ -178,22 +178,70 @@ export const stateMachineMacro: TaggedTemplateMacroDef = defineTaggedTemplateMac
         ]),
       ]
     );
+    // Lets a bundler drop a machine nothing uses.
+    return ctx.markPure(machine);
   },
 });
 
 /**
  * The text an interpolation adds to the template, when it is known at build
- * time: a literal, or a name whose type is a single string or number literal.
- * Other expressions stay in the output even when their type is a literal,
- * because dropping a call would drop its effects.
+ * time: a literal, or a fixed name whose type is a single string or number
+ * literal. Other expressions stay in the output even when their type is a
+ * literal, because dropping a call would drop its effects.
  */
 function staticValue(ctx: MacroContext, expr: ts.Expression): string | undefined {
   if (ts.isStringLiteralLike(expr) || ts.isNumericLiteral(expr)) return expr.text;
-  const isName = ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr);
   // A synthetic node is outside the checker's contract.
-  if (!isName || isSyntheticNode(expr)) return undefined;
+  if (isSyntheticNode(expr) || !isFixedName(ctx.typeChecker, expr)) return undefined;
   const type = ctx.typeChecker.getTypeAtLocation(expr);
   return type.isStringLiteral() || type.isNumberLiteral() ? String(type.value) : undefined;
+}
+
+/**
+ * Whether `expr` names something that can't be reassigned: a `const`, an enum
+ * member, or a readonly property reached through such names. For anything else
+ * the checker's type is what the last visible assignment left, and a function
+ * call in between can have changed the value.
+ */
+function isFixedName(checker: ts.TypeChecker, expr: ts.Expression): boolean {
+  const isProperty = ts.isPropertyAccessExpression(expr);
+  if (!isProperty && !ts.isIdentifier(expr)) return false;
+  if (isProperty && !isFixedName(checker, expr.expression)) return false;
+  const named = checker.getSymbolAtLocation(expr);
+  const symbol =
+    named && named.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(named) : named;
+  const declaration = symbol?.valueDeclaration;
+  if (!declaration) return false;
+  if (ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) {
+    const flags = ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped;
+    return flags === ts.NodeFlags.Const;
+  }
+  return (
+    ts.isEnumMember(declaration) ||
+    ts.isEnumDeclaration(declaration) ||
+    ts.isModuleDeclaration(declaration) ||
+    ts.isSourceFile(declaration) ||
+    (isProperty && isReadonlyProperty(declaration))
+  );
+}
+
+/** Whether a property is declared `readonly`, or in an object literal `as const`. */
+function isReadonlyProperty(declaration: ts.Declaration): boolean {
+  if (ts.isPropertySignature(declaration)) {
+    return (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly) !== 0;
+  }
+  if (!ts.isPropertyAssignment(declaration) && !ts.isShorthandPropertyAssignment(declaration)) {
+    return false;
+  }
+  let node: ts.Node = declaration.parent;
+  while (
+    ts.isObjectLiteralExpression(node) ||
+    ts.isPropertyAssignment(node) ||
+    ts.isParenthesizedExpression(node)
+  ) {
+    node = node.parent;
+  }
+  return ts.isAssertionExpression(node) && ts.isConstTypeReference(node.type);
 }
 
 /**

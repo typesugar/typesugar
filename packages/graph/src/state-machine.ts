@@ -109,9 +109,9 @@ export function toGraph(sm: StateMachineDefinition): Graph {
   );
 }
 
-/** Words a Mermaid state diagram reads as syntax, in any letter case. */
+/** Words a Mermaid state diagram reads as syntax, in any letter case, and the IDs it uses itself. */
 const MERMAID_WORDS = new Set(
-  "accdescr acctitle as class classdef click default direction end hide href note scale state style".split(
+  "accdescr acctitle as class classdef click default direction end hide href note root root_end root_start scale state style".split(
     " "
   )
 );
@@ -139,9 +139,17 @@ export function toMermaid(sm: StateMachineDefinition): string {
   const isPlain = (name: string): boolean =>
     /^[A-Za-z]\w*$/.test(name) && !MERMAID_WORDS.has(name.toLowerCase());
   const escape = (text: string): string =>
-    text.replace(/[^\p{L}\p{N} _.,-]/gu, (c) => `#${c.codePointAt(0)};`);
+    text
+      .replace(/[^\p{L}\p{N} _.,-]/gu, (c) => `#${c.codePointAt(0)};`)
+      // Mermaid reads "direction TB" as a statement wherever it is in a line.
+      .replace(/d(?=irection\s)/gi, (c) => `#${c.codePointAt(0)};`);
 
-  const names = new Set([sm.initial, ...sm.states, ...(sm.terminal ?? [])]);
+  const names = new Set([
+    sm.initial,
+    ...sm.states,
+    ...sm.transitions.flatMap((t) => [t.from, t.to]),
+    ...(sm.terminal ?? []),
+  ]);
   const ids = new Map<string, string>();
   const lines = ["stateDiagram-v2"];
   let next = 1;

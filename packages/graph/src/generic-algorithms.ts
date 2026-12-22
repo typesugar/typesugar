@@ -441,10 +441,14 @@ export function sccG<G, N, E>(g: G, GL: GraphLike<G, N, E>, eq: Eq<N>, hash: Has
     }
   }
 
-  for (const n of GL.nodes(g)) {
-    if (!nodeIndex.has(n)) {
-      strongconnect(n);
-    }
+  const start = (n: N): void => {
+    if (!nodeIndex.has(n)) strongconnect(n);
+  };
+  for (const n of GL.nodes(g)) start(n);
+  // `nodes()` may leave out a node that only an edge names.
+  for (const e of GL.edges(g)) {
+    start(GL.edgeSource(e));
+    start(GL.edgeTarget(e));
   }
 
   return sccs;

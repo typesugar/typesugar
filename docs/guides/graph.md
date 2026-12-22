@@ -71,7 +71,8 @@ const g2 = addNode(g, "d");
 const g3 = addEdge(g2, "c", "d", "next", 5); // label "next", weight 5
 ```
 
-`removeNode(g, id)` also drops the node's edges, and `removeEdge(g, from, to)` drops every edge between the two.
+`removeNode(g, id)` also drops the node's edges, and `removeEdge(g, from, to)` drops every edge
+stored from `from` to `to`. An undirected edge is stored in the order you wrote it.
 
 Query the structure with `neighbors()`, `inEdges()`, `outEdges()`, `degree()`, `inDegree()`, `outDegree()` and
 `adjacencyList()`.
