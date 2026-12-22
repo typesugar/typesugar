@@ -452,9 +452,14 @@ _Which functions have a summary._
   constant is not something a caller may see. A parameter with the name of a global gives nothing either.
 - No function in a file that activates or declares a typeclass with operators, or that contains the text
   `no typesugar` (an opt-out).
-- A function that takes a typeclass instance has none for callers in its own file: such a call may be replaced by
-  a copy of the body without its checks. [#210](https://github.com/typesugar/typesugar/pull/210) turns those into
-  calls again, and then this rule can go.
+- A call in the function's own file may be replaced by a copy of the body without its checks, when an argument is
+  an instance the transformer can read. It goes by the argument, whatever the parameter's type, and takes any `const`
+  with a generic type for one. So such a call gives nothing when an argument names an object literal, or is a
+  property or a call without arguments that isn't a primitive, or when a parameter's default is a call
+  (`= implicit()`). [#210](https://github.com/typesugar/typesugar/pull/210) turns those copies into calls again, and
+  then this rule can go.
+- A function that its own file replaces (`K.m = traced(K.m)`) gets no tags in the `.d.ts`: a consumer can't see the
+  assignment.
 
 _At the call._
 

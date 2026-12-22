@@ -1255,6 +1255,10 @@ export class TransformationPipeline {
   private isOutOfProjectPipeline = false;
   /** Cached transformer factory - reused across all file transforms */
   private cachedTransformerFactory: ts.TransformerFactory<ts.SourceFile> | null = null;
+  /** What each file imports itself, for the Program it was read from */
+  private imports:
+    | { program: ts.Program | null; byFile: Map<string, readonly string[]> }
+    | undefined;
   /** Cache for incremental strict typechecking */
   private strictCache: StrictTypecheckCache = {
     effectiveHashes: new Map(),
@@ -1584,15 +1588,16 @@ export class TransformationPipeline {
     // leave a check out that is needed now, and be cached as current.
     const facts = crossFileFactsUsedIn(this.program, sourceFile);
     if (facts) {
-      if (facts.fromDeclarations) {
-        const all = this.extractDependencies(sourceFile, normalizedFileName, true);
-        for (const dep of all) dependencies.add(dep);
+      for (const dep of this.declarationsBehind(facts, [normalizedFileName, ...dependencies])) {
+        dependencies.add(dep);
       }
       if (!isRetry && [...dependencies].some((dep) => this.isOldInProgram(dep))) {
         this.resetProgram();
         profiler.end("transform");
         return this.transformFile(fileName, true);
       }
+      // What it was made from is the text on disk now, not when it was last hashed.
+      for (const dep of dependencies) this.getContentHash(dep, true);
     }
 
     // Macro diagnostics are positioned in `codeForTransform` (after the HKT
@@ -2442,14 +2447,10 @@ export class TransformationPipeline {
    * `import x = require()`s, resolved with the program's own module
    * resolution (so NodeNext `./a.js` finds `a.ts`), plus -- transitively --
    * their dependencies, since a re-exported or imported type can change the
-   * expansion. External (node_modules) and declaration files are excluded,
-   * unless `declarationsToo`. (Review finding #7.)
+   * expansion. External (node_modules) and declaration files are excluded.
+   * (Review finding #7.)
    */
-  private extractDependencies(
-    sourceFile: ts.SourceFile,
-    containingFile: string,
-    declarationsToo = false
-  ): Set<string> {
+  private extractDependencies(sourceFile: ts.SourceFile, containingFile: string): Set<string> {
     const dependencies = new Set<string>();
     const queue: Array<{ sf: ts.SourceFile; file: string }> = [
       { sf: sourceFile, file: containingFile },
@@ -2458,7 +2459,7 @@ export class TransformationPipeline {
     while (queue.length > 0) {
       const { sf, file } = queue.shift()!;
       for (const spec of collectModuleSpecifiers(sf)) {
-        const resolved = this.resolveDependency(spec, file, declarationsToo);
+        const resolved = this.resolveDependency(spec, file, false);
         if (!resolved || seen.has(resolved)) continue;
         seen.add(resolved);
         dependencies.add(resolved);
@@ -2474,6 +2475,42 @@ export class TransformationPipeline {
       }
     }
     return dependencies;
+  }
+
+  /**
+   * The declaration files `facts` came from, and what can change what they say:
+   * everything behind an import of `files` that leads to one of them. Any other
+   * import has no say in them, and may lead to hundreds of files.
+   */
+  private declarationsBehind(facts: ReadonlySet<string>, files: readonly string[]): Set<string> {
+    const wanted = new Set([...facts].map((f) => path.normalize(f)));
+    const behind = new Set(wanted); // one may be reached without an import (`types`)
+    if (wanted.size === 0) return behind;
+    const looked = new Set(files); // the project's own: each one's imports are looked at by themselves
+    for (const start of files.flatMap((f) => this.importsOf(f))) {
+      if (looked.has(start)) continue;
+      looked.add(start);
+      const reached = new Set([start]);
+      for (const f of reached) for (const next of this.importsOf(f)) reached.add(next);
+      if ([...reached].some((f) => wanted.has(f))) reached.forEach((f) => behind.add(f));
+    }
+    return behind;
+  }
+
+  /** The files that `file` of the Program imports itself, each resolved once per Program. */
+  private importsOf(file: string): readonly string[] {
+    if (this.imports?.program !== this.program) {
+      this.imports = { program: this.program, byFile: new Map() };
+    }
+    const { byFile } = this.imports!;
+    let found = byFile.get(file);
+    if (!found) {
+      const sf = this.program?.getSourceFile(file);
+      const specs = sf ? collectModuleSpecifiers(sf) : [];
+      found = specs.flatMap((spec) => this.resolveDependency(spec, file, true) ?? []);
+      byFile.set(file, found);
+    }
+    return found;
   }
 
   /** Does the Program hold another text of `fileName` than its host would now give it? */

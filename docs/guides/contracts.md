@@ -647,8 +647,8 @@ A function that is given, or gives, what its type excludes:
 A function other than the one whose promise was used:
 
 - **A function replaced while the program runs**: a module mock (`vi.mock`), or a static method overwritten from a
-  third file or by `Object.assign` through another name for the class. The prover looks for assignments only in the
-  function's file and the caller's.
+  third file, through another name for the class or for `Object.assign`, or by a function that is given the class.
+  The prover looks for assignments only in the function's file and the caller's.
 - **A file that is not the one TypeScript read**: a bundler alias, or a `.d.ts` from another version of the package or
   written by hand.
 - **A file the build leaves alone**: one in the plugin's `exclude`, whose `ensures:` is then never checked. Put
@@ -664,6 +664,8 @@ A type that claims more than was checked:
   assigned, or `(shape as Circle).radius` when the shape is a square, with no `radius`.
 - **A property that the value's type didn't mention.** With `const mid: { a: number } = raw`, where `raw` also has
   `p: -5`, `mid` is accepted as an `{ a: number; p?: Positive }`.
+- **A `number` that holds a string**: `const n: number = JSON.parse(text)`. JavaScript compares two strings as text,
+  so `a > b` and `b >= 6` are both true for `"6"` and `"50"`, and the prover concludes `a > 6`.
 - **`never`**: `-5 as never` goes anywhere.
 - `// @ts-ignore`, `// @ts-expect-error`, a file with `"use no typesugar"`, a wrong declaration file, and
   JavaScript.
