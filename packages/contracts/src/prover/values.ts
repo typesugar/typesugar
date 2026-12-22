@@ -39,10 +39,12 @@ const PRIMITIVE =
   ts.TypeFlags.BigIntLike |
   ts.TypeFlags.ESSymbolLike |
   ts.TypeFlags.Undefined |
-  ts.TypeFlags.Null |
-  ts.TypeFlags.Void;
+  ts.TypeFlags.Null;
 
-/** Is every value of `type` a primitive, so that using it as an operand runs no code? */
+/**
+ * Is every value of `type` a primitive, so that using it as an operand runs no
+ * code? Not `void`: a `() => void` may return an object.
+ */
 export function isPrimitive(type: ts.Type): boolean {
   if (type.isUnion()) return type.types.every(isPrimitive);
   return hasFlags(type, PRIMITIVE);

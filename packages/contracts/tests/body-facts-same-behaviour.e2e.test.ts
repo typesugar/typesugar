@@ -3,8 +3,11 @@
  *
  * Random small functions, full of branches, loops, `try`/`finally`, labelled
  * breaks, closures that assign, shadowed names, writes through aliases, `using`
- * wherever it may stand, built-ins a subclass overrides and early exits, with `assert:` blocks and postconditions about whatever is in
- * scope. Each is compiled with proving on and with it off, run on every
+ * wherever it may stand, built-ins a subclass overrides, properties whose type a
+ * call changes, and early exits, with `assert:` blocks and postconditions about
+ * whatever is in scope. Some call a function that takes a refined parameter in a
+ * way that lets any number in: a method of an object literal, or a parameter
+ * with a default. Each is compiled with proving on and with it off, run on every
  * combination of the inputs, and must give the same result or the same error,
  * and leave its arguments in the same state. A check removed that could fail
  * shows up as a difference.
@@ -60,7 +63,20 @@ class Generator {
     return `xs.length ${op} 1`;
   }
 
+  /** About `m.v` and `w.v`, which hold a number or a string. */
+  private mixed(): string {
+    return this.pick([
+      `typeof m.v === "number" && typeof w.v === "number"`,
+      `typeof m.v === "number" && m.v > 0`,
+      `m.v > w.v && w.v > ${this.pick(["0", "1"])}`,
+      `w.v > m.v && m.v > ${this.pick(["0", "1"])}`,
+      `m.v > ${this.pick(["0", "1"])}`,
+      `typeof m.v !== "string" && b.n > 0`,
+    ]);
+  }
+
   condition(): string {
+    if (this.random() < 0.15) return this.mixed();
     const kind = this.random();
     if (kind < 0.6) return this.atom();
     if (kind < 0.75) return `!(${this.atom()})`;
@@ -89,6 +105,15 @@ class Generator {
   }
 
   private change(): string {
+    if (this.random() < 0.2) {
+      return this.pick([
+        `retype(m, w);`,
+        `retype(w, m);`,
+        `m.v = ${this.value()};`,
+        `x = ${this.taker()}(${this.value()});`,
+        `x = ${this.taker()}(${this.value()});`,
+      ]);
+    }
     return this.pick([
       `x = ${this.value()};`,
       `x = ${this.value()};`,
@@ -143,6 +168,7 @@ class Generator {
     if (depth <= 0 || kind < 0.4) return this.change();
     const body = (loop = inLoop, facts = inside) => this.block(depth - 1, facts, loop);
     if (this.random() < 0.15) return this.disposing(() => body(true, known));
+    if (this.random() < 0.08) return this.chained();
     if (kind < 0.6)
       return `if (${c}) { ${body()} } else { ${body(inLoop, [...known, `!(${c})`])} }`;
     if (kind < 0.66) return `for (let i = 0; i < 2; i++) { ${body(true, known)} }`;
@@ -160,6 +186,16 @@ class Generator {
     return `{ let n = ${this.value()}; ${body(false, known)} }`;
   }
 
+  /** A chain of comparisons that proves the assertion only while both sides are numbers. */
+  private chained(): string {
+    const [a, b] = this.pick([
+      ["m.v", "w.v"],
+      ["w.v", "m.v"],
+    ]);
+    const least = this.pick(["0", "1"]);
+    return `if (typeof m.v === "number" && typeof w.v === "number") { ${this.change()} if (${a} > ${b} && ${b} > ${least}) { assert: { ${a} > ${least}; } } }`;
+  }
+
   /** `using`, in each place it may stand. */
   private disposing(body: () => string): string {
     const i = `i${this.labels++}`;
@@ -172,18 +208,63 @@ class Generator {
     ])();
   }
 
+  private readonly takers: string[] = [];
+  private taker(): string {
+    return this.pick(this.takers);
+  }
+
+  /** `const name = (x: number) => number`, which hands `x` to a refined parameter. */
+  takes(name: string): string {
+    const [type, says] = this.pick([
+      ["Positive", "p > 0"],
+      ["NonNegative", "p >= 0"],
+      ["Finite", "Number.isFinite(p)"],
+    ]);
+    const body = `{ requires: { ${says}; } ${this.random() < 0.5 ? "return p;" : "return p - 1;"} }`;
+    const method = `{ m(p: ${type}): number ${body} }`;
+    const byDefault = `p: ${type} = ${type}.refine(1)`;
+    this.takers.push(name);
+    return this.pick([
+      // The caller is checked, so the parameter's facts hold.
+      () => `const ${name}$: { m(p: ${type}): number } = ${method};
+const ${name} = (x: number): number => (${type}.is(x) ? ${name}$.m(x) : 0);`,
+      // TypeScript lets each of these stand for a method that takes any number. (Not
+      // here: a literal in a variable with no type written, given to a `Taker`
+      // later. The guide lists that as a trusted route.)
+      () => `const ${name}$: Taker = ${method};
+const ${name} = (x: number): number => ${name}$.m(x);`,
+      () => `const ${name}$: Taker | string = ${method};
+const ${name} = (x: number): number => (typeof ${name}$ === "string" ? 0 : ${name}$.m(x));`,
+      () => `const ${name}$: Taker = register(${method});
+const ${name} = (x: number): number => ${name}$.m(x);`,
+      () => `const ${name}$: { [name: string]: number | Taker } = { it: ${method} };
+const ${name} = (x: number): number => (${name}$.it as Taker).m(x);`,
+      // A function that needs no argument may be given one.
+      () => `function ${name}$(${byDefault}): number ${body}
+const ${name}$none: () => number = ${name}$;
+const ${name} = (x: number): number => [x].map(${name}$none)[0];`,
+      () => `const ${name}$ = { m(${byDefault}): number ${body} };
+const ${name}$none: { m(): number } = ${name}$;
+const ${name} = (x: number): number => [x].map(${name}$none.m)[0];`,
+    ])();
+  }
+
   fn(name: string): string {
     const requires = this.random() < 0.4 ? this.atom().replace(/\bx\b(?!s)/g, "k") : undefined;
     const safe = (c: string) => !/\b[xy]\b/.test(c);
+    const known = requires && safe(requires) ? [requires] : [];
     let post = this.pick(["result", "result", "n", "b.n"]);
     post += ` ${this.pick([">", ">=", "<", "<=", "!=="])} ${this.pick(["0", "1", "-1", "k"])}`;
-    const known = requires && safe(requires) ? [requires] : [];
+    // Sometimes the precondition again, which holds unless the body changes something.
+    if (known.length > 0 && this.random() < 0.5) post = known[0];
     return `export function ${name}(n: number, k: number, b: Box, c: Box, xs: number[]): number {
       ${known.length > 0 ? `requires: { ${requires}; }` : ""}
       ${this.random() < 0.6 ? `ensures: { ${post}; }` : ""}
       const sly: Set<number> = new Sly(b);
       let x = ${this.pick(["n", "k", "1"])};
       let y = k;
+      const m: Mixed = { v: ${this.pick(["n", "k"])} };
+      const w: Mixed = { v: ${this.pick(["n", "k", "1"])} };
       const assignY = () => { y = -1; };
       ${this.block(3, known)}
       ${this.exit()}
@@ -193,12 +274,19 @@ class Generator {
 
 const FUNCTIONS = 400;
 const generator = new Generator(mulberry32(0x5eed));
+const takers = Array.from({ length: 24 }, (_, i) => generator.takes(`take${i}`));
 const names = Array.from({ length: FUNCTIONS }, (_, i) => `f${i}`);
 const sources = names.map((name) => generator.fn(name));
 const project = new ContractProject(
   {
     "programs.ts": `import "@typesugar/contracts/syntax";
+import { Finite, NonNegative, Positive } from "@typesugar/type-system";
 interface Box { n: number }
+interface Mixed { v: number | string }
+interface Taker { m(p: number): number }
+function register<T extends Taker>(taker: T): T { return taker; }
+/** Strings compare as text with each other and as numbers with a number: "a" > "10" > 1, but not "a" > 1. */
+function retype(a: Mixed, b: Mixed): void { a.v = "a"; b.v = "10"; }
 const ONE = 1;
 function spoil(b: Box): boolean { b.n = -b.n; return true; }
 function spoiling(b: Box): Disposable { return { [Symbol.dispose]() { spoil(b); } }; }
@@ -206,6 +294,7 @@ class Sly extends Set<number> {
   constructor(private readonly b: Box) { super(); }
   override has(): boolean { return spoil(this.b); }
 }
+${takers.join("\n")}
 ${sources.join("\n")}
 `,
   },
@@ -282,5 +371,9 @@ describe("a function does the same with proving on and off", () => {
     // Not vacuous: the prover did remove checks, of both kinds.
     expect(removed.filter((c) => c.kind === "assert").length).toBeGreaterThan(100);
     expect(removed.filter((c) => c.kind === "ensures").length).toBeGreaterThan(5);
+    // Of these, some about the properties that hold a number or a string.
+    expect(removed.filter((c) => /\b[mw]\.v\b/.test(c.condition)).length).toBeGreaterThan(10);
+    // The takers whose callers are checked, and those alone.
+    expect(removed.filter((c) => c.kind === "requires").length).toBeGreaterThan(0);
   }, 120_000);
 });

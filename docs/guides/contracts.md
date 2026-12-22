@@ -423,6 +423,12 @@ variable when its block, loop or `switch` ends. The only calls that change nothi
 call, on a primitive or a global object and with primitive arguments: `s.trim()`, `Math.max(a, b)`. `m.get(key)` and
 `xs.includes(1)` may run a subclass's own method.
 
+A test of a property's type lasts as long as any other fact about it. In `if (typeof o.n === "number" && o.n > 5)`,
+`o.n` is a number until something runs that could change `o`. After that it has the type it is declared with, even
+where TypeScript still says `number`. The prover knows `typeof`, comparison with `undefined` or `null`, a test of
+the value itself (`if (o.n)`), and a literal tag (`r.kind === "ok"`). It doesn't use `instanceof` or a type guard to
+narrow a property.
+
 After an `if`, what holds on both paths is kept. Into a loop, a `switch` or a `try`, and out of it, go only the
 facts that nothing inside can end. The prover finds no loop invariants.
 
@@ -541,7 +547,8 @@ A function that is given, or gives, what its type excludes:
   `promise.then(take)`, `const g: (x: any) => number = take`), or called through the type `Function` or by
   `Reflect.apply(take, undefined, [-5])`.
 - **A function in a method's place**, where the interface declares a wider parameter: `const s: Scaler = { scale: take }`,
-  or an object whose class doesn't say `implements Scaler`.
+  or an object that becomes a `Scaler` only later, when its class doesn't say `implements Scaler` or the object
+  literal has no type written for it.
 - **A function whose type is wrong about its result**: one that returns `any` passed where one returning a
   refined type is expected, an overload whose implementation returns `number`, or a type guard of your own that
   returns `true` for the wrong values.

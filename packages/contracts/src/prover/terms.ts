@@ -16,6 +16,7 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import { callsBuiltin, isLibSymbol } from "./builtin-calls.js";
+import { membersOf } from "./current-types.js";
 import { exprKey, type BinaryOp, type Expr } from "./expr.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
 import { resolveRefinement } from "./refinement-index.js";
@@ -50,6 +51,8 @@ export interface Place {
   readonly result?: { readonly name: string; readonly value: Term | undefined };
   /** A body whose own variables the condition cannot see where it runs. */
   readonly outside?: ts.Node;
+  /** Is this predicate among the facts there? */
+  readonly holds?: (predicate: string) => boolean;
 }
 
 const NOTHING: ReadonlySet<ts.Symbol> = new Set();
@@ -136,9 +139,17 @@ export class Terms {
     if (ts.isBinaryExpression(node)) {
       const both = truth ? ts.SyntaxKind.AmpersandAmpersandToken : ts.SyntaxKind.BarBarToken;
       if (node.operatorToken.kind === both) {
+        const left = this.condition(node.left, truth, place);
         return [
-          ...this.condition(node.left, truth, place),
-          ...this.condition(node.right, truth, place),
+          ...left,
+          ...this.condition(
+            node.right,
+            truth,
+            withFacts(
+              place,
+              left.map((t) => t && exprKey(t.expr))
+            )
+          ),
         ];
       }
     }
@@ -196,6 +207,79 @@ export class Terms {
     return { ...term, valueTypes: { ...term.valueTypes, [exprKey(term.expr)]: "other" } };
   }
 
+  /**
+   * What `declared`, the type of `expr`, is narrowed to by the facts that hold.
+   *
+   * TypeScript's own narrowing is not used: it outlasts a call that changes the
+   * property, and a fact does not. So this knows fewer tests: `typeof x`,
+   * comparison with `undefined` or `null`, truth, and a literal tag.
+   */
+  private narrowed(expr: Expr, declared: ts.Type, { holds }: Place): ts.Type {
+    if (!holds) return declared;
+    const is = (op: BinaryOp, left: Expr, right: Expr): boolean =>
+      holds(exprKey({ kind: "binary", op, left, right })) ||
+      holds(exprKey({ kind: "binary", op, left: right, right: left }));
+    const isNot = (value: "undefined" | "null"): boolean =>
+      holds(exprKey(expr)) ||
+      is("!==", expr, { kind: "nullish", value }) ||
+      is("!=", expr, { kind: "nullish", value: "undefined" }) ||
+      is("!=", expr, { kind: "nullish", value: "null" });
+    const kindIs = (op: "===" | "!==", kind: Kind): boolean =>
+      is(op, { kind: "unary", op: "typeof", arg: expr }, { kind: "str", value: kind });
+
+    const members = membersOf(declared);
+    const possible = members.filter((member) => {
+      if (member.flags & ts.TypeFlags.Undefined) return !isNot("undefined");
+      if (member.flags & ts.TypeFlags.Null) return !isNot("null");
+      const kind = kindOf(this.checker, member);
+      return kind === "other"
+        ? !this.hasOtherTag(expr, member, members, is, holds)
+        : !kindIs("!==", kind);
+    });
+    for (const [kind, type] of [
+      ["number", this.checker.getNumberType()],
+      ["string", this.checker.getStringType()],
+      ["boolean", this.checker.getBooleanType()],
+    ] as const) {
+      if (kindOf(this.checker, declared) === kind) return declared;
+      const isAll = possible.every((member) => kindOf(this.checker, member) === kind);
+      if ((isAll && possible.length > 1) || kindIs("===", kind)) return type;
+    }
+    return possible.length === 1 ? possible[0] : declared;
+  }
+
+  /** Do the facts give `expr` a literal tag (`r.kind === "ok"`) that `member` doesn't have? */
+  private hasOtherTag(
+    expr: Expr,
+    member: ts.Type,
+    members: readonly ts.Type[],
+    is: (op: BinaryOp, left: Expr, right: Expr) => boolean,
+    holds: (predicate: string) => boolean
+  ): boolean {
+    if (members.length < 2) return false;
+    const literalsOf = (type: ts.Type, name: string): readonly Expr[] | undefined => {
+      const property = this.checker.getPropertyOfType(type, name);
+      const values = property && membersOf(this.checker.getTypeOfSymbol(property)).map(literalOf);
+      return values?.every((v) => v !== undefined) ? values : undefined;
+    };
+    return this.checker.getPropertiesOfType(member).some(({ name }) => {
+      const own = literalsOf(member, name);
+      if (!own) return false;
+      const tag: Expr = { kind: "member", object: expr, name };
+      const isTag = (value: Expr): boolean =>
+        is("===", tag, value) ||
+        (value.kind === "bool" &&
+          holds(exprKey(value.value ? tag : { kind: "unary", op: "!", arg: tag })));
+      const ownKeys = new Set(own.map(exprKey));
+      return (
+        own.every((value) => is("!==", tag, value)) ||
+        members.some((other) =>
+          literalsOf(other, name)?.some((value) => !ownKeys.has(exprKey(value)) && isTag(value))
+        )
+      );
+    });
+  }
+
   /** Is `node` read from the return value? The checker takes its name for another variable. */
   private isOfResult(node: ts.Expression, place: Place): boolean {
     const from = unwrap(node);
@@ -244,7 +328,12 @@ export class Terms {
     // A `let` holding an object: its facts would be about the object's state.
     if (lasting === "local" && term.kind === "other") return undefined;
     this.noteConstant(variable, declaration, term.kind);
-    return this.withValueType({ ...term, variables: new Set([variable]) });
+    // The variable's value can't change, but what the object holds can.
+    const type =
+      term.kind === "other"
+        ? this.narrowed(term.expr, this.checker.getTypeOfSymbol(variable), place)
+        : term.type;
+    return this.withValueType({ ...term, type, variables: new Set([variable]) });
   }
 
   private isGlobal(symbol: ts.Symbol): boolean {
@@ -265,11 +354,7 @@ export class Terms {
     const type = this.checker.getNonNullableType(object.type);
     const property = this.checker.getPropertyOfType(type, name);
     if (!property || !isField(type, name)) return undefined;
-    // Asked where it is read, the type is as narrow as it gets; a property of
-    // `result` only has the declared one.
-    const of = this.isOfResult(node, place)
-      ? this.checker.getTypeOfSymbolAtLocation(property, node)
-      : this.checker.getTypeAtLocation(node);
+    const of = this.narrowed(expr, this.checker.getTypeOfSymbol(property), place);
     // A `@frozen` value (a `Vec`) is frozen, which fixes some of its properties.
     const isFixed =
       resolveRefinement(this.ctx.program, type)?.refinement.frozen === true &&
@@ -296,13 +381,22 @@ export class Terms {
       this.checker.isArrayType(type) ||
       this.checker.isTupleType(type) ||
       (index.expr.kind === "str" && isField(type, index.expr.value));
-    const here = this.checker.getTypeAtLocation(node);
-    if (!isPlain || here.flags & ts.TypeFlags.Any) return undefined;
+    if (!isPlain || this.checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) return undefined;
     const path = `${exprKey(object.expr)}[${exprKey(index.expr)}]`;
     let name = this.elements.get(path);
     if (name === undefined) this.elements.set(path, (name = this.unused("element")));
+    const expr: Expr = { kind: "id", name };
+    const key = index.expr.kind === "num" || index.expr.kind === "str" ? index.expr : undefined;
+    if (index.kind === "string" && !key) return undefined; // `xs[k]`: any property
+    const property = !isString && key && this.checker.getPropertyOfType(type, String(key.value));
+    const declared = property
+      ? this.checker.getTypeOfSymbol(property)
+      : isString
+        ? this.checker.getStringType()
+        : this.checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+    if (!declared) return undefined;
     return this.withValueType({
-      ...this.term({ kind: "id", name }, here, [object, index]),
+      ...this.term(expr, this.narrowed(expr, declared, place), [object, index]),
       readsObject: true,
       untilEffect: !isString || object.untilEffect || index.untilEffect,
       mayBeMissing: true,
@@ -330,8 +424,12 @@ export class Terms {
     const op = RELATIONAL[kind] ?? EQUALITY[kind] ?? ARITHMETIC[kind] ?? LOGICAL[kind];
     if (!op) return undefined;
     const left = this.read(node.left, place);
-    const right = this.read(node.right, place);
-    if (!left || !right) return undefined;
+    if (!left) return undefined;
+    const right = this.read(
+      node.right,
+      LOGICAL[kind] ? withFacts(place, saidBy(left.expr, op === "&&")) : place
+    );
+    if (!right) return undefined;
     const alike = left.kind === right.kind;
     const expr: Expr = { kind: "binary", op, left: left.expr, right: right.expr };
     const boolean = this.checker.getBooleanType();
@@ -456,6 +554,36 @@ const LITERAL_KINDS: Partial<Record<Expr["kind"], Kind>> = {
   bool: "boolean",
   nullish: "nullish",
 };
+
+/** A literal type as a term's expression. */
+function literalOf(type: ts.Type): Expr | undefined {
+  if (type.isStringLiteral()) return { kind: "str", value: type.value };
+  if (type.isNumberLiteral()) return { kind: "num", value: type.value };
+  if (type.flags & ts.TypeFlags.BooleanLiteral) {
+    return { kind: "bool", value: (type as { intrinsicName?: string }).intrinsicName === "true" };
+  }
+  if (type.flags & ts.TypeFlags.Undefined) return { kind: "nullish", value: "undefined" };
+  return type.flags & ts.TypeFlags.Null ? { kind: "nullish", value: "null" } : undefined;
+}
+
+/** The predicates that `expr` being `truth` makes true. */
+function saidBy(expr: Expr, truth: boolean): readonly string[] {
+  if (expr.kind === "unary" && expr.op === "!") return saidBy(expr.arg, !truth);
+  if (expr.kind === "binary" && expr.op === (truth ? "&&" : "||")) {
+    return [...saidBy(expr.left, truth), ...saidBy(expr.right, truth)];
+  }
+  if (truth) return [exprKey(expr)];
+  const op = expr.kind === "binary" ? UNEQUAL[expr.op] : undefined;
+  return [
+    exprKey(expr.kind === "binary" && op ? { ...expr, op } : { kind: "unary", op: "!", arg: expr }),
+  ];
+}
+
+/** `place` with more predicates known there. */
+function withFacts(place: Place, predicates: ReadonlyArray<string | undefined>): Place {
+  const known = new Set(predicates);
+  return { ...place, holds: (p) => known.has(p) || place.holds?.(p) === true };
+}
 
 /** Are two literals of one kind equal? Undefined when either is not a literal. */
 function literalsEqual(a: Expr, b: Expr): boolean | undefined {

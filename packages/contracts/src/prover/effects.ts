@@ -5,7 +5,7 @@
  * element ends at the next effect. An effect is everything not known to be
  * harmless, because any code that runs may change any object. The harmless
  * list: literals; reading a name, a property or an element, unless it runs a
- * getter; operators whose operands are primitives, or that never convert them
+ * getter (an `accessor` field counts as one, since a subclass may override it); operators whose operands are primitives, or that never convert them
  * (`===`, `!`, `&&`, `typeof`); assigning a local variable; array and object
  * literals without a spread; creating a function; iterating a string; and the
  * built-ins a condition may call, on a primitive or a global object and with
@@ -22,8 +22,9 @@ import {
 } from "@typesugar/core";
 import type { ContractLabelKind } from "../parser/contract-block.js";
 import { callsBuiltin } from "./builtin-calls.js";
+import { CurrentTypes } from "./current-types.js";
 import { isArrayOrString, isPrimitive, kindOf, unwrap } from "./values.js";
-import { variableOf } from "./variables.js";
+import { variableOf, type FunctionVariables } from "./variables.js";
 
 export interface Changes {
   /** The variables assigned. */
@@ -39,13 +40,20 @@ const EXPRESSION_ONLY = new Set(["@typesugar/contracts", "@typesugar/type-system
 
 export class Effects {
   private readonly checker: ts.TypeChecker;
+  private readonly types: CurrentTypes;
+  /** What `of` is reading, and the variables assigned in it so far. */
+  private reading: { readonly node: ts.Node; readonly assigned: ReadonlySet<ts.Symbol> };
 
   constructor(
     private readonly ctx: MacroContext,
+    body: ts.Block,
+    variables: FunctionVariables,
     /** Which labels are contract blocks in this file. */
     private readonly labelKind: ContractLabelKind
   ) {
     this.checker = ctx.typeChecker;
+    this.types = new CurrentTypes(ctx.typeChecker, variables);
+    this.reading = { node: body, assigned: new Set() };
   }
 
   /** What running `node` (a statement or an expression, as written) can change. */
@@ -53,6 +61,7 @@ export class Effects {
     const variables = new Set<ts.Symbol>();
     let effect = false;
     let mayReturn = false;
+    this.reading = { node, assigned: variables };
 
     const visit = (n: ts.Node): void => {
       if (ts.isExpressionWithTypeArguments(n)) return visit(n.expression);
@@ -90,7 +99,7 @@ export class Effects {
   private isEffect(n: ts.Node): boolean {
     if (ts.isCallExpression(n)) return !this.runsAtBuild(n) && !this.isHarmlessCall(n);
     if (ts.isPropertyAccessExpression(n)) {
-      return this.runsGetter(this.checker.getSymbolAtLocation(n.name));
+      return this.runGetter(this.types.propertiesOf(n));
     }
     if (ts.isElementAccessExpression(n)) return !this.isPlainElement(n);
     if (ts.isBinaryExpression(n)) return this.converts(n);
@@ -124,8 +133,14 @@ export class Effects {
     );
   }
 
+  /** Is `node` a primitive, whatever has run since a test said so? */
   private isPrimitive(node: ts.Expression): boolean {
-    return isPrimitive(this.checker.getTypeAtLocation(node));
+    return this.types.isPrimitive(node, this.reading.node, this.reading.assigned);
+  }
+
+  /** Does iterating `node` run no code but the loop's? */
+  iteratesQuietly(node: ts.Expression): boolean {
+    return this.types.of(node).every(isPrimitive);
   }
 
   /** Could this operator call `valueOf`, `toString`, a proxy's trap or `Symbol.hasInstance`? */
@@ -150,7 +165,7 @@ export class Effects {
       case ts.SyntaxKind.ExclamationEqualsToken: {
         // `x == null` converts nothing.
         const isNullish = (e: ts.Expression): boolean =>
-          kindOf(this.checker, this.checker.getTypeAtLocation(e)) === "nullish";
+          this.types.of(e).every((type) => kindOf(this.checker, type) === "nullish");
         if (isNullish(n.left) || isNullish(n.right)) return false;
         break;
       }
@@ -161,29 +176,37 @@ export class Effects {
     return !this.isPrimitive(n.left) || !this.isPrimitive(n.right);
   }
 
-  /** A property the checker cannot find may be a getter too. */
-  private runsGetter(property: ts.Symbol | undefined): boolean {
-    return (
-      property === undefined ||
-      (property.declarations ?? []).some(
-        (d) =>
-          ts.isGetAccessorDeclaration(d) &&
-          !this.ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
-      )
+  /** May reading one of `properties` run a getter? If none was found, it may. */
+  private runGetter(properties: readonly ts.Symbol[]): boolean {
+    return properties.length === 0 || properties.some((p) => this.isGetter(p));
+  }
+
+  private isGetter(property: ts.Symbol): boolean {
+    return (property.declarations ?? []).some(
+      (d) =>
+        (ts.isGetAccessorDeclaration(d) || ts.isAutoAccessorPropertyDeclaration(d)) &&
+        !this.ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
     );
   }
 
   private isPlainElement(n: ts.ElementAccessExpression): boolean {
-    const type = this.checker.getTypeAtLocation(n.expression);
-    const key = this.checker.getTypeAtLocation(n.argumentExpression);
-    if (isArrayOrString(this.checker, type)) {
-      return kindOf(this.checker, key) === "number";
-    }
-    if (key.isStringLiteral() || key.isNumberLiteral()) {
-      const property = this.checker.getPropertyOfType(type, String(key.value));
-      if (property) return !this.runsGetter(property);
-    }
-    return isPrimitive(key) && this.checker.getIndexInfosOfType(type).length > 0;
+    const keys = this.types.of(n.argumentExpression);
+    return this.types.objects(n.expression).every((type) => {
+      if (isArrayOrString(this.checker, type)) {
+        return keys.every((key) => kindOf(this.checker, key) === "number");
+      }
+      const [key] = keys;
+      if (keys.length === 1 && (key.isStringLiteral() || key.isNumberLiteral())) {
+        const property = this.checker.getPropertyOfType(type, String(key.value));
+        if (property) return !this.isGetter(property);
+      }
+      return (
+        this.isPrimitive(n.argumentExpression) &&
+        this.checker.getIndexInfosOfType(type).length > 0 &&
+        // The key may be the name of any property the type has beside them.
+        !this.checker.getPropertiesOfType(type).some((p) => this.isGetter(p))
+      );
+    });
   }
 
   /** Does binding `element` out of an object run a getter? */
@@ -191,11 +214,24 @@ export class Effects {
     if (element.dotDotDotToken) return true; // reads every property there is
     const name = element.propertyName ?? element.name;
     if (!ts.isIdentifier(name) && !ts.isStringLiteral(name)) return true;
-    const type = this.checker.getTypeAtLocation(pattern);
-    return this.runsGetter(this.checker.getPropertyOfType(type, name.text));
+    const { parent } = pattern;
+    const types =
+      ts.isVariableDeclaration(parent) && parent.initializer
+        ? this.types.objects(parent.initializer)
+        : [this.checker.getTypeAtLocation(pattern)];
+    return this.runGetter(this.types.propertiesNamed(types, name.text));
   }
 
   private isHarmlessCall(call: ts.CallExpression): boolean {
+    const callee = unwrap(call.expression);
+    // `o.s.trim()`: is `o.s` still a string? (`Math` in `Math.max(1, 2)` never was.)
+    if (
+      ts.isPropertyAccessExpression(callee) &&
+      isPrimitive(this.checker.getTypeAtLocation(callee.expression)) &&
+      !this.isPrimitive(callee.expression)
+    ) {
+      return false;
+    }
     return (
       callsBuiltin(this.ctx.program, call) &&
       call.arguments.every((a) => !ts.isSpreadElement(a) && this.isPrimitive(a))

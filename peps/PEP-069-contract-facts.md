@@ -317,11 +317,14 @@ makes the function a `@contract` function.
   stable only if it holds a primitive and is stored in the value: not a getter, nor a `Map`'s `size`.
 - A condition containing a call gives no fact, except the Wave 1 built-ins applied to stable primitives, and
   `forall` (Wave 5).
+- A property or element has its declared type, narrowed only by facts that still hold (`typeof o.n === "number"`,
+  `o.n !== undefined`, `r.kind === "ok"`). TypeScript's own narrowing is not used, because it outlasts a call that
+  changes the property. The same goes for deciding whether an operand is a primitive.
 - A fact ends when any term in it ends: a fact about `xs[i]` ends when `i` is assigned.
 - Facts never flow into nested functions; they run later.
 
 **What counts as an effect.** Everything not on this list: literals; reading a name, property or
-element (unless it resolves to a `get` accessor); operators whose operands are all primitives; assigning to a local variable; array and object
+element (unless it may be a `get` accessor or an `accessor` field, or its key may name one); operators whose operands are all primitives; assigning to a local variable; array and object
 literals without spread; creating a function; iterating a string; and the Wave 1 built-ins with
 primitive arguments, when they are global functions or called on a primitive or a global object. A method of any other
 object may be a subclass's own (`m.get("a")`, `xs.includes(1)`), and so may an array's iterator. So other calls, `new`, `delete`, `await`, `yield`, tagged templates, property writes,

@@ -36,7 +36,7 @@ import { extractParameterRefinements } from "./extract.js";
 import { proveWithTrust, trustOf, type ProofResult } from "./index.js";
 import type { TypeFact } from "./type-facts.js";
 import { Terms, type Place, type Term } from "./terms.js";
-import { isPrimitive, unwrap } from "./values.js";
+import { unwrap } from "./values.js";
 import { FunctionVariables } from "./variables.js";
 
 /** Something known at a point, and what would end it. */
@@ -96,7 +96,7 @@ export class BodyFacts {
     private readonly hooks: BodyHooks
   ) {
     this.checker = ctx.typeChecker;
-    this.effects = new Effects(ctx, hooks.labelKind);
+    this.effects = new Effects(ctx, body, variables, hooks.labelKind);
     this.isAsync = (ts.getModifiers(body.parent as ContractFunction) ?? []).some(
       (m) => m.kind === ts.SyntaxKind.AsyncKeyword
     );
@@ -141,6 +141,7 @@ export class BodyFacts {
     for (const { value, state, isLast } of this.exits) {
       const place: Place = {
         outside: this.body,
+        holds: (predicate) => state.has(predicate),
         ...(resultName === undefined ? {} : { result: { name: resultName, value } }),
       };
       const goal = this.terms.condition(condition.expression, true, place);
@@ -212,7 +213,8 @@ export class BodyFacts {
   ): State {
     if (!state) return undefined;
     const next = new Map(state);
-    for (const term of this.terms.condition(condition, truth, place)) {
+    const here: Place = { ...place, holds: (predicate) => state.has(predicate) };
+    for (const term of this.terms.condition(condition, truth, here)) {
       if (!term || term.variables.size === 0) continue;
       const text = condition.getText();
       const [variable] = term.variables;
@@ -384,8 +386,7 @@ export class BodyFacts {
       this.statement(s.statement, start, isLast && !disposesOf(s.initializer));
     } else if (ts.isForOfStatement(s)) {
       // Returning closes the iterator, which runs its code.
-      const type = this.checker.getTypeAtLocation(s.expression);
-      const closes = s.awaitModifier !== undefined || !isPrimitive(type);
+      const closes = s.awaitModifier !== undefined || !this.effects.iteratesQuietly(s.expression);
       this.statement(s.statement, base, isLast && !closes && !disposesOf(s.initializer));
     } else {
       this.statement(s.statement, base, isLast);
@@ -404,7 +405,9 @@ export class BodyFacts {
     const after = this.without(state, changes);
     if (!after) return;
     const isKnown = !changes.effect && changes.variables.size === 0;
-    const value = isKnown ? this.terms.read(e) : undefined;
+    const value = isKnown
+      ? this.terms.read(e, { holds: (predicate) => after.has(predicate) })
+      : undefined;
     // An `async` function's result is what the value resolves to.
     const isResult = !this.isAsync || (value !== undefined && value.kind !== "other");
     this.exits?.push({ value: isResult ? value : undefined, state: after, isLast });
@@ -413,9 +416,11 @@ export class BodyFacts {
   private assertion(block: ts.LabeledStatement, state: ReadonlyMap<string, Fact>): State {
     const after = (held: readonly HeldCondition[]): State =>
       held.reduce<State>((s, h) => this.assume(s, h.condition, true, { trusts: h.trusts }), state);
-    const held = this.hooks.assertion(block, (condition, soFar) =>
-      this.prove(this.terms.condition(condition, true), after(soFar) ?? state)
-    );
+    const held = this.hooks.assertion(block, (condition, soFar) => {
+      const known = after(soFar) ?? state;
+      const place: Place = { holds: (predicate) => known.has(predicate) };
+      return this.prove(this.terms.condition(condition, true, place), known);
+    });
     return this.without(after(held), this.effects.of(block.statement));
   }
 }

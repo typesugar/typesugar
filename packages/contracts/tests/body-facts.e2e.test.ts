@@ -88,6 +88,17 @@ const REMOVED: Record<string, string> = {
   "a built-in on a primitive": `(n: number): number { if (!Number.isFinite(n)) return 0; assert: { Number.isFinite(n); } return n; }`,
   "a number known finite, compared": `(n: number): number { if (!Number.isFinite(n) || n < 0) return 0; assert: { n >= 0; } return n; }`,
   "a string by its value": `(s: string): number { if (s !== "on") return 0; assert: { s === "on"; } return 1; }`,
+  // --- narrowed in the same condition, or by one that still holds -------------------
+  "a property tested by typeof": `(m: Mixed): number { if (typeof m.v === "number" && m.v > 5) { assert: { m.v > 5; } } return 1; }`,
+  "a property tested by typeof in an outer if": `(m: Mixed): number { if (typeof m.v === "number") { if (m.v > 5) { assert: { m.v > 5; } } } return 1; }`,
+  "a property that may be undefined": `(o: { n?: number }): number { if (o.n !== undefined && o.n > 5) { assert: { o.n > 5; } } return 1; }`,
+  "a property that may be null": `(o: { n: number | null }): number { if (o.n != null && o.n > 5) { assert: { o.n > 5; } } return 1; }`,
+  "a property known to be truthy": `(o: { n?: number }): number { if (o.n && o.n > 5) { assert: { o.n > 5; } } return 1; }`,
+  "an element tested by typeof": `(xs: (number | string)[]): number { if (typeof xs[0] === "number" && xs[0] > 5) { assert: { xs[0] > 5; } } return 1; }`,
+  "a property of the member with the tag": `(r: Result): number { if (r.kind === "ok" && r.value > 5) { assert: { r.value > 5; } } return 1; }`,
+  "a property of the member without the other tag": `(r: Result): number { if (r.kind === "error") return 0; if (r.value > 5) { assert: { r.value > 5; } } return 1; }`,
+  "an object that may be null": `(b: Box | null): number { if (b && b.n > 5) { assert: { b.n > 5; } } return 1; }`,
+  "an operator on what typeof tested": `(b: Box, o: { v: unknown }): number { if (b.n > 0 && typeof o.v === "number" && o.v > 5) { assert: { b.n > 0; } } return 1; }`,
   "a let no nested function assigns": `(n: number): () => number { let x = n; if (!(x > 0)) x = 1; if (x > 0) { assert: { x > 0; } } return () => x; }`,
 };
 
@@ -263,6 +274,51 @@ const KEPT: Record<string, [fn: string, breaks?: readonly unknown[]]> = {
     `(b: Box, k: number): number { ensures: { b.n > 0; } switch (k) { case 1: using held = disposing(b); case 2: if (b.n > 0) return 1; } throw new Error("no"); }`,
     [{ n: 1 }, 1],
   ],
+  // --- a type narrowed before a change ----------------------------------------------------
+  "a property that a call made a string": [
+    `(m: Mixed, w: Mixed): number { if (typeof m.v === "number" && typeof w.v === "number") { retype(m, w); if (m.v > w.v && w.v > 5) { assert: { m.v > 5; } } } return 1; }`,
+    [{ v: 1 }, { v: 1 }],
+  ],
+  "an element that a call made a string": [
+    `(xs: (number | string)[]): number { if (typeof xs[0] === "number" && typeof xs[1] === "number") { xs.splice(0, 2, "a", "10"); if (xs[0] > xs[1] && xs[1] > 5) { assert: { xs[0] > 5; } } } return 1; }`,
+    [[1, 2]],
+  ],
+  "a property of a member whose tag a call changed": [
+    `(r: Result, q: Result): number { if (r.kind === "ok" && q.kind === "ok") { spoilResult(r, "a"); spoilResult(q, "10"); if (r.value > q.value && q.value > 5) { assert: { r.value > 5; } } } return 1; }`,
+    [
+      { kind: "ok", value: 1 },
+      { kind: "ok", value: 1 },
+    ],
+  ],
+  "a property that a call made an object with valueOf": [
+    `(b: Box, o: { v: number | Convertible }): number { if (typeof o.v === "number") { o.v; arm(o, b); if (b.n > 0) { const x = o.v + 1; assert: { b.n > 0; } } } return 1; }`,
+    [{ n: 1 }, { v: 1 }],
+  ],
+  "a let that a closure made an object with valueOf": [
+    `(b: Box): number { let v: number | Convertible = 1; const set = () => { v = { valueOf: () => (b.n = -1) }; }; if (typeof v === "number") { set(); if (b.n > 0) { const x = v + 1; assert: { b.n > 0; } } } return 1; }`,
+    [{ n: 1 }],
+  ],
+  "a property that a call gave a getter": [
+    `(b: Box, o: { t: Box | Trap }): number { if (o.t instanceof Trap === false) { o.t = trapping(b); if (b.n > 0) { const x = (o.t as Trap).spring; assert: { b.n > 0; } } } return 1; }`,
+    [{ n: 1 }, { t: { n: 1 } }],
+  ],
+  // --- calls that end facts -----------------------------------------------------------------
+  "an index that may be a getter's name": [
+    `(t: Indexed, k: string): number { if (t.n > 0) { const x = t[k]; assert: { t.n > 0; } } return 1; }`,
+    INDEXED(),
+  ],
+  "an accessor field that a subclass overrides": [
+    `(a: Accessor, b: Box): number { if (b.n > 0) { const x = a.g; assert: { b.n > 0; } } return 1; }`,
+    MEDDLING((b) => ({
+      get g() {
+        return (b.n = -1);
+      },
+    })),
+  ],
+  "what a void function returned": [
+    `(f: () => void, b: Box): number { const v = f(); if (b.n > 0) { const x = \`\${v}\`; assert: { b.n > 0; } } return 1; }`,
+    MEDDLING((b) => () => ({ toString: () => String((b.n = -1)) })),
+  ],
   // --- methods a subclass has its own of ------------------------------------------------
   "a method of a Map": [
     `(m: Map<string, number>, b: Box): number { if (b.n > 0) { m.get("a"); assert: { b.n > 0; } } return 1; }`,
@@ -319,6 +375,15 @@ function VALUE_OF(): readonly unknown[] {
   const box = { n: 1 };
   return [box, { valueOf: () => (box.n = -1) }];
 }
+function INDEXED(): readonly unknown[] {
+  const indexed = {
+    n: 1,
+    get g(): number {
+      return (this.n = -1);
+    },
+  };
+  return [indexed, "g"];
+}
 /** An object whose methods change a box, and the box. */
 function MEDDLING(make: (b: { n: number }) => unknown): readonly unknown[] {
   const box = { n: 1 };
@@ -344,6 +409,15 @@ class Trap {
   get spring(): number { this.box.n = -1; return 1; }
   get count(): number { return ++this.calls; }
 }
+interface Mixed { v: number | string }
+function retype(m: Mixed, w: Mixed): void { m.v = "a"; w.v = "10"; }
+type Result = { kind: "ok"; value: number } | { kind: "error"; value: string };
+function spoilResult(r: { kind: string; value: unknown }, value: string): void { r.kind = "error"; r.value = value; }
+interface Convertible { valueOf(): number }
+function arm(o: { v: number | Convertible }, b: Box): void { o.v = { valueOf: () => (b.n = -1) }; }
+function trapping(b: Box): Trap { const t = new Trap(); t.box = b; return t; }
+class Indexed { [k: string]: number; n = 1; get g(): number { return (this.n = -1); } }
+class Accessor { accessor g = 1; }
 function disposing(b: Box): Disposable { return { [Symbol.dispose]() { b.n = -1; } }; }
 /**
  * @refinement $.size > 0
