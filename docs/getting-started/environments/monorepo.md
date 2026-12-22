@@ -218,15 +218,6 @@ code, which loads without approval (see
 `typesugar.config.*` is looked for from the tsconfig's directory up to the repository
 root, so a package's own config wins over the root's.
 
-::: warning Known issue: `packages/<name>/` paths
-typesugar maps any source file under a `/packages/<name>/` directory to the module
-name `@typesugar/<name>` when it matches macro imports (PEP-059 P1 #18). A
-workspace macro package whose files resolve to such a path (e.g. `packages/macros/`
-reached through a pnpm symlink) can be mistaken for `@typesugar/macros`, so a macro
-declared with `module: "@myorg/macros"` may not activate. This is a 1.0 bug, not
-intended behaviour.
-:::
-
 ### Using Shared Macros
 
 In other packages:
@@ -359,7 +350,7 @@ Ensure `@typesugar/transformer` is installed at the root or in each package that
 
 ### Different macro versions
 
-Pin all typesugar packages to the same version:
+Give every workspace package the same version of each typesugar package:
 
 ```json
 {
