@@ -21,9 +21,9 @@
  *   bound by a nested function (`$.every(($) => ...)`) is left alone. It may
  *   name nothing else but standard globals (see `./predicate-scope.ts`).
  * - `@frozen`: the type's constructor freezes its values (`Vec`), so facts
- *   about the value's own properties keep holding. Without it a refinement
- *   of an object or array gives no facts: the value may have changed since
- *   it was checked (see `./extract.ts`).
+ *   about the value's own properties keep holding, if those hold primitives.
+ *   Without it a refinement of an object or array gives no facts: the value
+ *   may have changed since it was checked (see `./extract.ts`).
  * - `@widens A, B`: the type is a subtype of the refined types `A` and `B`,
  *   names resolved through the checker from the declaration's own scope (so
  *   through its file's imports). Their facts hold for its values too. A name
@@ -45,7 +45,8 @@
 
 import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
-import type { Decidability, ProofStrategy, TypeFact } from "./type-facts.js";
+import type { Decidability, ProofStrategy, TypeFact, ValueType } from "./type-facts.js";
+import { valueTypeOf } from "./stability.js";
 import {
   STANDARD_GLOBALS,
   bindsNames,
@@ -53,7 +54,7 @@ import {
   forEachFreeReference,
   isReference,
   namesDeclaredIn,
-  readsOnlyOwnProperties,
+  ownPropertiesRead,
 } from "./predicate-scope.js";
 
 const VALID_DECIDABILITY: readonly Decidability[] = [
@@ -110,6 +111,8 @@ interface ProgramRefinements {
   readonly byDeclaration: Map<ts.TypeAliasDeclaration, RefinementDeclaration | null>;
   /** Declarations whose problems were already reported. */
   readonly reported: Set<ts.TypeAliasDeclaration>;
+  /** Properties already reported as changeable, by declaration. */
+  readonly reportedProperties: Map<ts.TypeAliasDeclaration, Set<string>>;
 }
 
 const programRefinements = new WeakMap<ts.Program, ProgramRefinements>();
@@ -117,7 +120,7 @@ const programRefinements = new WeakMap<ts.Program, ProgramRefinements>();
 function cacheFor(program: ts.Program): ProgramRefinements {
   let cache = programRefinements.get(program);
   if (!cache) {
-    cache = { byDeclaration: new Map(), reported: new Set() };
+    cache = { byDeclaration: new Map(), reported: new Set(), reportedProperties: new Map() };
     programRefinements.set(program, cache);
   }
   return cache;
@@ -630,7 +633,7 @@ function deriveRefinement(
     );
     if (parsed.problem) problems.push(parsed.problem);
     template = parsed.template;
-    if (frozen && template && !readsOnlyOwnProperties(template.expression)) {
+    if (frozen && template && !ownPropertiesRead(template.expression)) {
       problems.push(
         "@frozen: the predicate reads more than the value's own properties, which freezing it " +
           `does not fix, so it gives no facts: ${predicate}`
@@ -681,6 +684,20 @@ export function takeUnreportedProblems(
   if (refinement.problems.length === 0 || cache.reported.has(refinement.declaration)) return [];
   cache.reported.add(refinement.declaration);
   return refinement.problems;
+}
+
+/** True the first time `property` of `refinement` is reported for `program`. */
+export function markPropertyReported(
+  program: ts.Program,
+  refinement: RefinementDeclaration,
+  property: string
+): boolean {
+  const { reportedProperties } = cacheFor(program);
+  let names = reportedProperties.get(refinement.declaration);
+  if (!names) reportedProperties.set(refinement.declaration, (names = new Set()));
+  if (names.has(property)) return false;
+  names.add(property);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -820,8 +837,13 @@ export interface RefinementFactOptions {
    * caller answers for that.
    */
   readonly scope?: ts.Node;
-  /** Keep only facts about the value's own properties (a frozen object). */
-  readonly ownPropertiesOnly?: boolean;
+  /** The type of the value. Without it, the value is a number. */
+  readonly type?: ts.Type;
+  /**
+   * For a frozen object: the type of its property `name`, or undefined if that
+   * can still change. Facts that read anything else are left out.
+   */
+  readonly fixedProperty?: (name: string) => ts.Type | undefined;
 }
 
 /**
@@ -835,11 +857,23 @@ export function refinementFacts(
   variable: string,
   options: RefinementFactOptions = {}
 ): TypeFact[] {
-  const { scope, ownPropertiesOnly = false } = options;
+  const { scope, type, fixedProperty } = options;
   const usable = (template: PredicateTemplate): boolean =>
-    (!ownPropertiesOnly || readsOnlyOwnProperties(template.expression)) &&
-    (scope === undefined ||
-      template.globals.every((name) => denotesGlobal(program.getTypeChecker(), name, scope)));
+    scope === undefined ||
+    template.globals.every((name) => denotesGlobal(program.getTypeChecker(), name, scope));
+  /** The kind of each value the predicate reads; undefined if one can change. */
+  const valueTypesIn = (template: PredicateTemplate): Record<string, ValueType> | undefined => {
+    if (!fixedProperty) return type ? { [variable]: valueTypeOf(type) } : {};
+    const properties = ownPropertiesRead(template.expression);
+    if (!properties) return undefined;
+    const out: Record<string, ValueType> = {};
+    for (const name of properties) {
+      const held = fixedProperty(name);
+      if (!held) return undefined;
+      out[`${variable}.${name}`] = valueTypeOf(held);
+    }
+    return out;
+  };
   const facts: TypeFact[] = [];
   const seen = new Set<ts.TypeAliasDeclaration>();
   const queue: RefinementUse[] = [use];
@@ -847,14 +881,15 @@ export function refinementFacts(
     const { refinement, args } = queue.shift()!;
     if (seen.has(refinement.declaration)) continue;
     seen.add(refinement.declaration);
-    const predicate =
-      refinement.template &&
-      usable(refinement.template) &&
-      instantiatePredicate(refinement.template, args, variable);
+    const { template } = refinement;
+    const valueTypes = template && usable(template) && valueTypesIn(template);
+    const predicate = valueTypes && instantiatePredicate(template, args, variable);
     if (predicate) {
+      const isPlain = Object.values(valueTypes).every((v) => v === "number");
       facts.push({
         variable,
         predicate,
+        ...(isPlain ? {} : { valueTypes }),
         refinement: refinement.name,
         decidability: refinement.decidability,
       });

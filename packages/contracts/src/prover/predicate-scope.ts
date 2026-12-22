@@ -158,12 +158,14 @@ export function denotesGlobal(checker: ts.TypeChecker, name: string, location: t
 }
 
 /**
- * Does every free `$` in `root` read one property of the value (`$.length`),
- * and nothing deeper (`$.items.length`, `$.every(...)`, `f($)`)? Freezing an
- * object fixes its own properties, not what they refer to, so these are the
- * only predicates that keep holding for a frozen value.
+ * The properties of the value `root` reads, when every free `$` reads one
+ * property of it (`$.length`) and nothing deeper (`$.items.length`,
+ * `$.every(...)`, `f($)`); otherwise undefined. Freezing an object fixes its
+ * own properties, not what they refer to, so only such a predicate can keep
+ * holding for a frozen value.
  */
-export function readsOnlyOwnProperties(root: ts.Expression): boolean {
+export function ownPropertiesRead(root: ts.Expression): ReadonlySet<string> | undefined {
+  const names = new Set<string>();
   let ok = true;
   forEachFreeReference(root, (node) => {
     if (!ts.isIdentifier(node) || node.text !== "$") return;
@@ -172,6 +174,7 @@ export function readsOnlyOwnProperties(root: ts.Expression): boolean {
       ok = false;
       return;
     }
+    names.add(read.name.text);
     const user = read.parent;
     if (
       user &&
@@ -182,5 +185,5 @@ export function readsOnlyOwnProperties(root: ts.Expression): boolean {
       ok = false;
     }
   });
-  return ok;
+  return ok ? names : undefined;
 }

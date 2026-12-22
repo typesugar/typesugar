@@ -34,6 +34,13 @@ export type Decidability = "compile-time" | "decidable" | "runtime" | "undecidab
 export type ProofStrategy = "constant" | "type" | "algebra" | "linear";
 
 /**
+ * What kind of value a variable or property holds. The order rules hold for
+ * numbers and bigints, the rules for sums for numbers only (they round), and
+ * neither for strings, which compare as text.
+ */
+export type ValueType = "number" | "bigint" | "other";
+
+/**
  * A fact known about a variable from its type.
  */
 export interface TypeFact {
@@ -41,6 +48,11 @@ export interface TypeFact {
   variable: string;
   /** The predicate in normalized form, about `variable` */
   predicate: string;
+  /**
+   * The paths in the predicate (`x`, `x.size`) that do not hold numbers. The
+   * rest are taken for numbers, so a fact given by hand says so if they are not.
+   */
+  valueTypes?: Readonly<Record<string, ValueType>>;
   /** The refined type the fact comes from (its alias name; for messages) */
   refinement?: string;
   /** How that refined type's predicate is decided, if it says */
