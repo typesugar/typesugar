@@ -487,12 +487,14 @@ export function patchBundlerConfig(
   return { created: false, patched: true, file: configFile };
 }
 
-/** Does the config already load the plugin, from `unplugin-typesugar` or through `typesugar`? */
+/** Does the config already load the plugin, from any entry of `unplugin-typesugar` or through `typesugar`? */
 function importsTypesugarPlugin(sourceFile: ts.SourceFile): boolean {
   const isPlugin = (node: ts.Node | undefined): boolean =>
     node !== undefined &&
     ts.isStringLiteralLike(node) &&
-    /^(unplugin-)?typesugar\/(vite|webpack|esbuild|rollup)$/.test(node.text);
+    /^(?:unplugin-typesugar(?:\/.+)?|typesugar\/(?:vite|webpack|esbuild|rollup|tsup))$/.test(
+      node.text
+    );
   const visit = (node: ts.Node): boolean => {
     if (ts.isImportDeclaration(node)) return isPlugin(node.moduleSpecifier);
     if (ts.isCallExpression(node) && isPlugin(node.arguments[0])) return true;
@@ -561,6 +563,8 @@ export function injectPluginIntoConfig(
   if (!plugins || typeof plugins === "string") return undefined;
   if (!ts.isArrayLiteralExpression(plugins.initializer)) return undefined;
 
+  if (bindsName(sourceFile, "typesugar")) return undefined;
+
   const s = new MagicString(content);
   const { elements } = plugins.initializer;
   s.appendLeft(
@@ -575,7 +579,9 @@ export function injectPluginIntoConfig(
     ? `const typesugar = require("unplugin-typesugar/${bundler}").default;`
     : `import typesugar from "unplugin-typesugar/${bundler}";`;
   const anchor = useRequire
-    ? sourceFile.statements.filter((stmt) => isPrologue(stmt) || isRequire(stmt)).at(-1)
+    ? sourceFile.statements
+        .filter((stmt) => stmt.end <= plugins.pos && (isPrologue(stmt) || isRequire(stmt)))
+        .at(-1)
     : imports.at(-1);
   if (anchor) {
     const comments = ts.getTrailingCommentRanges(content, anchor.getEnd());
@@ -587,6 +593,23 @@ export function injectPluginIntoConfig(
     else s.appendLeft(start, `\n${importLine}`);
   }
   return s.toString();
+}
+
+/** Does the file declare or import `name` anywhere? */
+function bindsName(sourceFile: ts.SourceFile, name: string): boolean {
+  const visit = (node: ts.Node): boolean =>
+    ((ts.isVariableDeclaration(node) ||
+      ts.isBindingElement(node) ||
+      ts.isParameter(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isImportClause(node) ||
+      ts.isImportSpecifier(node) ||
+      ts.isNamespaceImport(node)) &&
+      node.name !== undefined &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name) ||
+    (ts.forEachChild(node, visit) ?? false);
+  return visit(sourceFile);
 }
 
 /** `"use strict";` */
