@@ -63,7 +63,8 @@ import {
   buildModuleReferenceAt,
   buildImportedReference,
 } from "./instance-resolver.js";
-import { tryDeriveViaGeneric } from "./auto-derive.js";
+import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
+import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
 import { implicitCallTarget, isImplicitDefault, valueParameters } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import {
@@ -680,8 +681,24 @@ export function transformImplicitsCall(
     // Deprecated (TS9009): implicit() will find instances only.
     const derivationResult = tryDeriveViaGeneric(ctx, typeclass, concreteType);
     if (derivationResult.expression) {
-      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false);
-      newArgs.push(derivationResult.expression);
+      const derived = derivationResult.expression;
+      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, () => {
+        const instance =
+          concreteTsType && instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);
+        return (
+          instance &&
+          declareInstanceFix(
+            ctx,
+            callExpr,
+            instance,
+            typeclass,
+            concreteTsType,
+            concreteType,
+            derived
+          )
+        );
+      });
+      newArgs.push(derived);
       continue;
     }
 
@@ -709,7 +726,9 @@ export function transformImplicitsCall(
       };
 
       const traceNotes = formatResolutionTrace(trace);
-      const helpMessage = generateHelpFromTrace(trace, typeclassName, concreteType);
+      const missing = derivationResult.failedFieldTypes ?? [];
+      const remedy = missingInstancesFix(ctx, typeclass, missing, tryDeriveForFix(ctx, typeclass));
+      const helpMessage = remedy.help ?? generateHelpFromTrace(trace, typeclassName, concreteType);
 
       const paramName = ts.isIdentifier(param.name) ? param.name.text : `param[${i}]`;
 
@@ -735,7 +754,7 @@ export function transformImplicitsCall(
         builder.help(help);
       }
 
-      builder.emit();
+      builder.fix(remedy.fix).emit();
       return undefined;
     }
   }

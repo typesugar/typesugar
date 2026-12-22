@@ -95,6 +95,7 @@ import {
   type MatchCoverage,
   type PatternInfo,
 } from "./match.js";
+import { missingSwitchCasesFix } from "./match-missing-fix.js";
 
 const DEFAULT_FALLBACK = "a default: clause";
 
@@ -323,7 +324,13 @@ function checkCoverage(
   defaultClause: ts.DefaultClause | undefined
 ): void {
   if (!defaultClause || onlyThrows(defaultClause)) {
-    reportMissingCases(ctx, labeled.label, coverage, DEFAULT_FALLBACK);
+    reportMissingCases(
+      ctx,
+      labeled.label,
+      coverage,
+      DEFAULT_FALLBACK,
+      missingSwitchCasesFix(labeled, coverage)
+    );
     return;
   }
   if (coverage.kind === "complete" && isEnumerable(ctx, scrutinee)) {

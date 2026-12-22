@@ -46,6 +46,7 @@ typesugar build [options]
   checked.
 - `--show-suppressed-diagnostics` — Also print the diagnostics typesugar's
   suppression rules filtered out (audit mode)
+- `--json` — Print one JSON document on standard output (see [JSON output](#json-output)).
 - `--emitDeclarationOnly` — Write only `.d.ts` files. Use it after a bundler (tsup,
   esbuild, Vite) has built the JavaScript.
 - `--declarationDir <dir>` — Directory for the `.d.ts` files, overriding the tsconfig.
@@ -133,6 +134,7 @@ typesugar check [options]
   `--strict=incremental` are aliases.
 - `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`.
 - `--show-suppressed-diagnostics` — Show suppressed diagnostics (audit mode)
+- `--json` — Print one JSON document on standard output (see [JSON output](#json-output)).
 
 > **`check` vs `build`:** `check` type-checks and emits nothing; `build` emits to
 > your `outDir`. Both report the same diagnostics (after typesugar's diagnostic
@@ -162,6 +164,9 @@ typesugar check -p tsconfig.check.json
 
 # Type-check the expanded program instead of the source
 typesugar check --check=expanded
+
+# For a tool or an AI assistant
+typesugar check --json
 ```
 
 #### The expanded check
@@ -187,6 +192,180 @@ the expanded check needs no rules, so what it reports is what the emitted code g
 `--verbose` lists every error of the expanded program that was not reported, with the
 reason. `@opaque` types are checked as their underlying type for now, so a use of an
 opaque type's hidden methods is not yet an error.
+
+#### JSON output
+
+`check --json` and `build --json` print one JSON document on standard output and nothing
+else there. The ordinary messages go to standard error, and exit codes don't change. A
+project that can't be read (a bad `tsconfig.json`) gives a document too.
+
+A tsconfig that lists only `references` has nothing of its own to check. `check`, `build` and
+`fix` then exit 0 with a warning that names the referenced projects; run the command with
+`--project` for each.
+
+For this `src/point.ts`:
+
+```typescript
+import type { Ord } from "typesugar";
+
+export type Sortable<A> = Ord<A> & Eq<A>;
+```
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "check",
+  "project": "tsconfig.json",
+  "ok": false,
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "files": 1,
+    "fixable": 1
+  },
+  "diagnostics": [
+    {
+      "code": "TS2304",
+      "source": "typescript",
+      "severity": "error",
+      "category": null,
+      "message": "Cannot find name 'Eq'.",
+      "notes": [],
+      "help": null,
+      "file": "src/point.ts",
+      "start": { "line": 3, "column": 36, "offset": 74 },
+      "end": { "line": 3, "column": 38, "offset": 76 },
+      "related": [],
+      "explanation": null,
+      "documentationUrl": null,
+      "fixes": [
+        {
+          "id": "add-import",
+          "description": "Import Eq from \"typesugar\"",
+          "preferred": true,
+          "safe": true,
+          "edits": [
+            {
+              "file": "src/point.ts",
+              "start": { "line": 1, "column": 18, "offset": 17 },
+              "end": { "line": 1, "column": 18, "offset": 17 },
+              "newText": ", Eq"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- **Positions** are in the source as you wrote it. Lines and columns count from 1, offsets
+  from 0 (UTF-16 units, without a byte order mark). Files are relative to the tsconfig's
+  directory. `start` and `end` are `null` where the error has no place in your source.
+- **Order** is by position, except that a file's [TS9224](/errors/TS9224) warnings come
+  first: inactive label syntax causes most of the errors after it.
+- **`source`** tells typesugar's codes from TypeScript's, which has a few of its own above
+  TS9000. `category` and `explanation` are filled in for typesugar's.
+- **`fixes`** are alternatives. All `edits` of one fix apply together. `safe` means the fix
+  is meant to leave the program's behaviour, public API and other types as they are;
+  `typesugar fix` applies fixes that are `preferred` and `safe`. A fix that must wait for
+  another in the same file isn't `preferred` until that one is applied.
+- **`suppressed`** appears with `--show-suppressed-diagnostics`: TypeScript errors that
+  macros make valid.
+
+The format is described by a JSON Schema,
+`@typesugar/transformer/schema/diagnostics.schema.json`. Fields may be added;
+`schemaVersion` changes when a reader could break.
+
+### fix
+
+Apply the fixes typesugar is sure of, check again, and repeat until none is left.
+
+```bash
+typesugar fix [options]
+```
+
+**Options:**
+
+- `-p, --project <path>` — Path to tsconfig.json
+- `--dry-run` — Print a unified diff and write nothing
+- `--code <TS9xxx>` — Fix only this code. Repeat it, or separate codes with commas.
+- `--max-rounds <n>` — Stop after `n` rounds of fixing (default: 25)
+- `--check=expanded` — Check the expanded program between rounds (see `check`)
+- `--json` — Report what was applied and what remains (same schema as `check --json`)
+
+Exits 0 when no errors remain and 1 when some do. With `--dry-run`, the exit code and `ok`
+describe the project as the edits would leave it, not the files on disk.
+
+Files are written once, at the end, and only files of the project: never `node_modules`, a
+file outside the project, or a `.d.ts`. `fix` writes nothing if one of them can't be written
+or has changed since it was checked. If a write still fails, `fix` restores the files it has
+written; `changedFiles` lists any it couldn't. A fix is skipped if it overlaps another (the
+next round takes it) or would leave a file that doesn't parse. Text outside the edits,
+comments included, is left as it is.
+
+If a round adds an error, `fix` takes back the fixes that touched the file with the new
+error (all of the round's, if none did) and carries on without them. It prints each as
+`Taken back`, with the error; `--json` lists them in `rolledBack`. An error counts as new
+when its place had none with that code, even if another error went away. So a correct import
+is taken back too when it reveals an error the missing name had hidden. The check can't see
+a change in what the program does, so run your tests after `fix`.
+
+| Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| TS2304, TS2552: a typesugar name is not imported                                                             | Import it                                                              | If the file already imports from typesugar and [nothing else could be meant](#when-a-fix-is-only-offered)          |
+| [TS9060](/errors/TS9060): JSDoc `@derive` of a name that isn't imported                                      | Import it as a type                                                    | On the same terms, if the file already imports a typeclass                                                         |
+| [TS9705](/errors/TS9705): no `import "typesugar/required"`                                                   | Add it, to the leaves of the import graph                              | Yes                                                                                                                |
+| [TS9009](/errors/TS9009): `summon`/`implicit()` derived an instance                                          | Declare it with `derived<...>()`, after the imports                    | Unless other code could run before the declaration, or [another type would use it](#when-a-fix-is-only-offered)    |
+| [TS9001](/errors/TS9001), [TS9106](/errors/TS9106), [TS9107](/errors/TS9107): a field's type has no instance | Import the instance a package ships, or add `@derive` to your own type | Unless [another type would use it](#when-a-fix-is-only-offered)                                                    |
+| [TS9224](/errors/TS9224): a macro's label syntax is not activated                                            | Import its syntax module                                               | Unless the label could be a plain one                                                                              |
+| [TS9804](/errors/TS9804): operator syntax is not activated                                                   | Import the operator's syntax module                                    | Arithmetic only, and not if the file also [uses the operator natively](#when-a-fix-is-only-offered) on such values |
+| TS1206: a macro decorator on an interface or function                                                        | Write it as a JSDoc tag                                                | With `--code TS1206`                                                                                               |
+| [TS9226](/errors/TS9226): a `match` misses cases                                                             | Add arms that throw                                                    | No, review them                                                                                                    |
+
+TS1206 needs `--code` because typesugar accepts the decorator and hides the error; the JSDoc
+form is for plain `tsc` and other tools. The editor offers the same fixes, including the ones
+`fix` leaves to you, as quick fixes.
+
+**Examples:**
+
+```bash
+# See what would change
+typesugar fix --dry-run
+
+# Fix one kind of error
+typesugar fix --code TS9705
+```
+
+#### When a fix is only offered
+
+`fix` leaves these to you, because they can change what a program that compiles does:
+
+- **An instance another type would use.** Instances are found by a type's structure. After
+  `const showA = derived<Show<A>>()`, a `summon<Show<B>>()` in reach uses `showA` too if
+  `A` and `B` accept each other's values, and prints `A(x = 1)` for a `B`. An optional field
+  is enough of a difference to matter: an `Eq<A>` ignores it.
+- **A name with another meaning.** If a project file (a `.d.ts` counts), or a package that one
+  imports or re-exports from, exports the name too, each module is offered. So is a name found only
+  in a typesugar package the program already loads (`isValid`), since it could be any word.
+- **An operator already used natively.** `value + "text"` and `value += "text"` change
+  meaning when `+` becomes a typeclass operator. An operand of type `any` or `unknown`, or
+  of an unconstrained type parameter, may be such a value. That includes the names bound in
+  a `let:` block that has not been activated yet.
+
+### explain
+
+Print what a typesugar error code means and how to fix it. Works offline and outside a
+project.
+
+```bash
+typesugar explain [code] [--json]
+```
+
+```bash
+typesugar explain TS9001   # or 9001
+typesugar explain          # list every code
+```
 
 ### expand
 

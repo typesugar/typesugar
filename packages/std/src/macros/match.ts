@@ -35,12 +35,14 @@ import {
   defineExpressionMacro,
   globalRegistry,
   isSyntheticNode,
+  type DiagnosticFix,
   type MacroContext,
   typeToPortableTypeNode,
   TS9202,
   TS9216,
   TS9226,
 } from "@typesugar/core";
+import { missingChainArmsFix } from "./match-missing-fix.js";
 import {
   extractorErrorReported,
   resolveExtractor,
@@ -1184,7 +1186,9 @@ function checkExhaustiveness(
   const patterns = arms
     .filter((arm) => !arm.guard)
     .flatMap((arm) => [arm.pattern, ...arm.alternatives].map(analyzePattern));
-  reportMissingCases(ctx, chainExpr, findMissingCases(ctx, scrutinee, patterns), ".else() / _");
+  const coverage = findMissingCases(ctx, scrutinee, patterns);
+  const fix = missingChainArmsFix(chainExpr, coverage);
+  reportMissingCases(ctx, chainExpr, coverage, ".else() / _", fix);
 }
 
 /**
@@ -1196,7 +1200,15 @@ function checkExhaustiveness(
 export type MatchCoverage =
   /** `unanalysed`: the type couldn't be analysed, so nothing is reported — and nothing proven. */
   | { kind: "complete"; unanalysed?: true }
-  | { kind: "missing"; what: "cases" | "variants"; missing: string }
+  | {
+      kind: "missing";
+      what: "cases" | "variants";
+      missing: string;
+      /** The missing literals or tags, in `getPatternLiteralKey` form. */
+      keys: string[];
+      /** The discriminant the tags are values of (variants only). */
+      field?: string;
+    }
   | { kind: "not-enumerable" };
 
 /** @internal shared with the `match:` switch (match-switch.ts) */
@@ -1261,7 +1273,7 @@ export function findMissingCases(
       }
       const missing = [...analysis.literalMembers].filter((m) => !covered.has(m));
       return missing.length > 0
-        ? { kind: "missing", what: "cases", missing: missing.join(", ") }
+        ? { kind: "missing", what: "cases", missing: missing.join(", "), keys: missing }
         : { kind: "complete" };
     }
 
@@ -1314,6 +1326,8 @@ export function findMissingCases(
         missing:
           `${missing.join(", ")} (discriminant: "${field}")` +
           (notes.length > 0 ? `; ${notes.join("; ")}` : ""),
+        keys: missing,
+        field,
       };
     }
 
@@ -1838,7 +1852,8 @@ export function reportMissingCases(
   ctx: MacroContext,
   at: ts.Node,
   coverage: MatchCoverage,
-  fallback: string
+  fallback: string,
+  fix?: DiagnosticFix
 ): void {
   if (coverage.kind === "missing") {
     ctx
@@ -1846,6 +1861,7 @@ export function reportMissingCases(
       .at(at)
       .withArgs({ what: coverage.what, missing: coverage.missing })
       .help(`Add the missing cases or use ${fallback} to handle remaining values.`)
+      .fix(fix)
       .emit();
   } else if (coverage.kind === "not-enumerable") {
     ctx
@@ -1857,6 +1873,7 @@ export function reportMissingCases(
           ? "Add .else() or a _ wildcard to handle all remaining values."
           : `Add ${fallback} to handle all remaining values.`
       )
+      .fix(fix)
       .emit();
   }
 }
