@@ -454,7 +454,8 @@ A function that is given, or gives, what its type excludes:
   `promise.then(take)`, `const g: (x: any) => number = take`), or called through the type `Function` or by
   `Reflect.apply(take, undefined, [-5])`.
 - **A function in a method's place**, where the interface declares a wider parameter: `const s: Scaler = { scale: take }`,
-  or an object whose class doesn't say `implements Scaler`.
+  or an object that becomes a `Scaler` only later, when its class doesn't say `implements Scaler` or the object
+  literal has no type written for it.
 - **A function whose type is wrong about its result**: one that returns `any` passed where one returning a
   refined type is expected, an overload whose implementation returns `number`, or a type guard of your own that
   returns `true` for the wrong values.
