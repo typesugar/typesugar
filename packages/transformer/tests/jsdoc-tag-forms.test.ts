@@ -273,7 +273,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["a list after a space", "/** The @effect (io) of this */"],
     ["a macro that takes no arguments", "/** Not @tailrec(yes) */"],
     ["a name no macro has", `/** See @nothing("x") */`],
-    ["the string of another tag", `/** @cfgAttr("'@effect(1)' !== 'a'") */`],
+    ["the string of another tag", `/** @cfgAttr("'see @effect(1)' !== 'a'") */`],
     ["a fenced example", '/**\n * ```ts\n * f(); // @cfgAttr("x")\n * ```\n */'],
     ["a comment in a comment", `/**\n * /** @cfgAttr("x") *\\/\n */`],
   ])("is no warning for %s", (_, comment) => {
