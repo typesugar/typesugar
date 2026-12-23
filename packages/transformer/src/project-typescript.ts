@@ -30,6 +30,8 @@ interface NewerTypeScript extends Tables {
   folder: string;
   /** Its `tsc`. */
   tsc: string;
+  /** The user who owns the package. */
+  owner: number;
   /** Its default target. */
   newest: number;
 }
@@ -66,7 +68,12 @@ function readNewerTypeScript(config: string): NewerTypeScript | undefined {
     const folder = path.join(path.dirname(platform), "lib");
     const tool = Object.keys(bin ?? {})[0] ?? "tsc"; // The preview's is `tsgo`.
     const tsc = path.join(folder, process.platform === "win32" ? `${tool}.exe` : tool);
-    return { folder, tsc, ...tablesOf(new Set(fs.readdirSync(folder))) };
+    return {
+      folder,
+      tsc,
+      owner: fs.statSync(manifest).uid,
+      ...tablesOf(new Set(fs.readdirSync(folder))),
+    };
   } catch {
     return undefined; // The project has none, or only part of one.
   }
@@ -150,8 +157,9 @@ export function withProjectDefaults(options: ts.CompilerOptions): ts.CompilerOpt
   const newer = newerTypeScript(options.configFilePath);
   if (!newer) return options;
   const changes: ts.CompilerOptions = {};
-  // 7 has versions of its own to name here, and takes any text.
-  if (options.ignoreDeprecations !== undefined) changes.ignoreDeprecations = "6.0";
+  // 7 takes any version here, and 6 doesn't. What 6.0 deprecates, 7 has removed: it's an
+  // error there whatever this says, and "5.0" leaves it one here.
+  if (options.ignoreDeprecations !== undefined) changes.ignoreDeprecations = "5.0";
   if (!options.lib && !options.noLib) {
     const target = options.target ?? newer.newest;
     const isNewer = target > ts.ScriptTarget.ES2025 && target < ts.ScriptTarget.ESNext;
@@ -202,24 +210,42 @@ export function errorsInProject(
   const newer = newerTypeScript(configPath);
   const found = newer && optionErrorsOf(newer, path.resolve(configPath));
   if (!found) return errors;
-  const isNew = (f: ts.Diagnostic) => !others.some((d) => d.code === f.code && d.start === f.start);
+  // By text, as the two versions can name a file in a linked folder differently.
+  const isNew = (f: ts.Diagnostic) =>
+    !others.some((d) => d.code === f.code && d.start === f.start && d.file?.text === f.file?.text);
   return [...others, ...found.filter(isNew)];
 }
 
-/** What the project's own `tsc` finds wrong with the options; undefined if it doesn't run. */
-function optionErrorsOf({ tsc }: NewerTypeScript, config: string): ts.Diagnostic[] | undefined {
-  const cwd = path.dirname(config);
-  const args = ["--showConfig", "--pretty", "false", "-p", path.basename(config)];
-  const { status, stdout } = spawnSync(tsc, args, { cwd, encoding: "utf-8" });
+/** What the project's own `tsc` finds wrong with the options; undefined if it can't say. */
+function optionErrorsOf(
+  { tsc, owner }: NewerTypeScript,
+  config: string
+): ts.Diagnostic[] | undefined {
+  // Not a program that another user has put in a folder above the project: 7's launcher
+  // runs one of these owners' only.
+  const owners = [0, process.geteuid?.(), owner];
+  if (!owners.includes(fs.statSync(tsc, { throwIfNoEntry: false })?.uid)) return undefined;
+  // It names files from the folder in PWD, if that is a name of the one it runs in.
+  const cwd = fs.realpathSync(path.dirname(config));
+  const { status, stdout } = spawnSync(
+    tsc,
+    ["--showConfig", "--pretty", "false", "-p", config],
+    // Without an error it lists every file of the project.
+    { cwd, env: { ...process.env, PWD: cwd }, encoding: "utf-8", maxBuffer: Infinity }
+  );
   if (status === 0) return [];
+  if (!/^(.+\(\d+,\d+\): )?error TS\d+: /m.test(stdout ?? "")) return undefined;
+  const errors: ts.Diagnostic[] = [];
   // `tsconfig.json(5,3): error TS5023: Unknown compiler option 'foo'.`
-  const found = [...(stdout ?? "").matchAll(/^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/gm)];
-  if (found.length === 0) return undefined;
-  return found.flatMap(([, name, line, column, code, messageText]) => {
-    if (!OPTION_ERRORS.includes(Number(code))) return [];
-    const file = ts.readJsonConfigFile(path.resolve(cwd, name), ts.sys.readFile);
-    const start = file.getPositionOfLineAndCharacter(Number(line) - 1, Number(column) - 1);
+  const line = /^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/gm;
+  for (const [, name, row, column, code, messageText] of stdout.matchAll(line)) {
+    if (!OPTION_ERRORS.includes(Number(code))) continue;
+    const text = ts.sys.readFile(path.resolve(cwd, name));
+    if (text === undefined) return undefined;
+    const file = ts.parseJsonText(path.resolve(cwd, name), text);
+    const start = file.getPositionOfLineAndCharacter(Number(row) - 1, Number(column) - 1);
     const category = ts.DiagnosticCategory.Error;
-    return { file, start, length: 1, code: Number(code), category, messageText };
-  });
+    errors.push({ file, start, length: 1, code: Number(code), category, messageText });
+  }
+  return errors;
 }
