@@ -14,4 +14,6 @@ match(shape)
   .else(0);
 ```
 
-`typesugar fix --code TS9232` rewrites a call where the chain is certain to give the same result. For the others the warning says why not, and which arm to write. A call that gives an exported declaration its type is only rewritten in the editor, because the chain keeps literal types (`1 | 2` instead of `number`).
+`typesugar fix --code TS9232` rewrites a call where the chain is certain to give the same result. For the others the warning says why not, and which arm to write. Where other code may take its type from the result, the fix is only in the editor, because the chain keeps literal types (`1 | 2` instead of `number`).
+
+An arm of a chain whose value has a comment on the line before it gave `undefined`. It gives its value now.

@@ -30,16 +30,16 @@ function retired(code: string, compilerOptions?: ts.CompilerOptions) {
       const [fix] = data!.fixes;
       // `typesugar fix` skips a fix whose own edits touch.
       fix?.edits.slice(1).forEach((e, i) => expect(e.start).toBeGreaterThan(fix.edits[i].end));
-      return { help: data!.help!, isSafe: fix?.safe, edits: fix?.edits };
+      return { help: data!.help ?? "", isSafe: fix?.safe, edits: fix?.edits };
     });
   return { ...result, calls };
 }
 
-/** `body` after its one fix, a safe one. */
-function fixed(body: string): string {
+/** `body` after its one fix, a safe one if not told otherwise. */
+function fixed(body: string, isSafe = true): string {
   const { calls } = retired(PRELUDE + body);
   expect(calls).toHaveLength(1);
-  expect(calls[0]).toMatchObject({ isSafe: true });
+  expect(calls[0]).toMatchObject({ isSafe });
   const text = apply(PRELUDE + body, calls[0].edits);
   const after = retired(text);
   expect([after.calls, after.errors, after.warnings]).toEqual([[], [], []]);
@@ -136,6 +136,40 @@ export const f = (x: Op): number => match(x)
     );
   });
 
+  it("a tag that an earlier handler takes is left out, and a handler with no other", () => {
+    const f = (handlers: string) =>
+      `export const f = (x: "a" | "b" | "c"): number => match(x, {${handlers}});`;
+    const chain = (...arms: string[]) =>
+      `export const f = (x: "a" | "b" | "c"): number => match(x)${arms.map((a) => `\n  ${a}`).join("")};`;
+    expect(fixed(f(` "a|b": () => 1, "b|c": () => 2 `))).toBe(
+      chain(`.case("a").or("b").then(1)`, `.case("c").then(2)`)
+    );
+    expect(fixed(f(`\n  "a|b": () => 1, // one\n  "b|a": () => 2,\n  c: () => 3,\n`))).toBe(
+      chain(`.case("a").or("b").then(1) // one`, `.case("c").then(3)`)
+    );
+    expect(fixed(f(` "a|b": () => 1, c: () => 3, "b|a": () => 2 `))).toBe(
+      chain(`.case("a").or("b").then(1)`, `.case("c").then(3)`)
+    );
+    for (const handlers of [
+      `\n  "a|b": () => 1,\n  "b|a": () => 2, // two\n  c: () => 3,\n`,
+      `\n  "a|b": () => 1,\n  c: () => 3,\n  "b|a": () => 2, // two\n`,
+    ]) {
+      expect(refused(f(handlers))).toMatch(/^A comment has no place/);
+    }
+  });
+
+  it("a number and a name as they are written", () => {
+    expect(
+      fixed(
+        `export const f = (x: 255 | 1000): string => match(x, { 0xff: () => "ff", 1_000: () => "k" });`
+      )
+    ).toContain(`\n  .case(0xff).then("ff")\n  .case(1_000).then("k");`);
+    const code = (tag: string) =>
+      `export const f = (x: { ${tag}: "a"; n: number } | { ${tag}: "b" }): number => match(x, { a: ({ n }) => n, b: () => 0 }, 'é${tag === "é" ? "" : " è"}');`;
+    expect(fixed(code("é"))).toContain(`.case({ é: "a", n })`);
+    expect(fixed(code("'é è'"))).toContain(`.case({ "é è": "a", n })`);
+  });
+
   it("the rest: without the value, with it, and by a function", () => {
     expect(
       fixed(`export const n: number = match(shape, { circle: () => 1, _: () => 0 });`)
@@ -175,7 +209,8 @@ describe("the text that stays", () => {
     }).trim();
 }
 declare function join(a: string, n: number): string;
-`
+`,
+        false
       )
     ).toBe(`function f(): string {
     return (match(shape)
@@ -203,8 +238,58 @@ declare function join(a: string, n: number): string;
     const code = `${prelude}const o = match(\r\n\tshape,\r\n\t{\r\n\t\tcircle: ({ r }) => ({ r }),\r\n\t\tsquare: () => ({ r: 0 }), // flat\r\n\t}\r\n);\r\n`;
     const { calls } = retired(code);
     expect(apply(code, calls[0].edits!)).toBe(
-      `${prelude}const o = match(shape)\r\n\t\t.case({ kind: 'circle', r }).then({ r })\r\n\t\t// flat\r\n\t\t.case({ kind: 'square' }).then({ r: 0 });\r\n`
+      `${prelude}const o = match(shape)\r\n\t.case({ kind: 'circle', r }).then({ r })\r\n\t.case({ kind: 'square' }).then({ r: 0 }); // flat\r\n`
     );
+  });
+
+  it("the comment on the last handler's line stays on its line", () => {
+    const call = `match(shape, {\n  circle: () => 1, // one\n  square: () => eval("2"), // eslint-disable-line no-eval\n})`;
+    const chain = `match(shape)\n  .case({ kind: "circle" }).then(1) // one\n  .case({ kind: "square" }).then(eval("2"))`;
+    const comment = " // eslint-disable-line no-eval";
+    expect(fixed(`export const n: number = ${call};\n`)).toBe(
+      `export const n: number = ${chain};${comment}\n`
+    );
+    expect(fixed(`export const n: number = ${call}`)).toBe(
+      `export const n: number = ${chain}${comment}`
+    );
+    for (const after of [" + 1;", "; // two", "; const m = 0;"]) {
+      expect(refused(`export const n: number = ${call}${after}`)).toMatch(
+        /^A comment has no place/
+      );
+    }
+  });
+
+  it("the lines move left with the arms when the braces are on lines of their own", () => {
+    expect(
+      fixed(`export const n: number =
+  match(
+    shape,
+    {
+      circle: ({ r }) =>
+        // Up.
+        Math.max(
+          r,
+          \`
+      x\`.length
+        ),
+      // Flat.
+      square: () => 0,
+    }
+  );
+`)
+    ).toBe(`export const n: number =
+  match(shape)
+    .case({ kind: "circle", r }).then(
+      // Up.
+      Math.max(
+        r,
+        \`
+      x\`.length
+      )
+    )
+    // Flat.
+    .case({ kind: "square" }).then(0);
+`);
   });
 
   it("a match in a handler", () => {
@@ -426,6 +511,12 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
         `export const f = async (s: Promise<Shape>) => { const p = match(await s, { circle: () => Promise.resolve(1), _: () => null }); };`
       )
     ).toMatch(/also wait/);
+    // A chain can't yield.
+    expect(
+      refused(
+        `export function* f(): Generator<number, number, Shape> { return match(yield 1, { circle: () => 1, square: () => 0 }); }`
+      )
+    ).toMatch(/^A chain can't have a `yield`/);
     expect(
       fixed(
         `export const f = async (s: Promise<Shape>): Promise<number> => match(await s, { circle: () => 1, _: () => 0 });`
@@ -433,48 +524,131 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
     ).toContain("match(await s)");
   });
 
-  it("8–9. only offered where it narrows an exported type", () => {
-    const H = `{ circle: () => 1, square: () => 2 }`;
-    const safety = (body: string) => {
-      const { calls } = retired(PRELUDE + body);
-      expect(calls).toHaveLength(1);
-      if (calls[0].isSafe === false)
-        expect(calls[0].help).toMatch(/^The fix is only offered: an exported type/);
-      return calls[0].isSafe;
-    };
+  /** Is the fix for the one call in `body` a safe one? And if not, why? */
+  const doubt = (body: string): string => {
+    const { calls } = retired(PRELUDE + body);
+    expect(calls, body).toHaveLength(1);
+    expect(calls[0].edits, body).toBeDefined();
+    return calls[0].isSafe ? "safe" : calls[0].help;
+  };
+  const H = `{ circle: () => 1, square: () => 2 }`;
+  const L = `{ circle: () => "x", square: () => "y" }`;
+  const M = `match(shape, ${H})`;
+
+  it("8–9. safe where a written type, or a place that takes none, gets the result", () => {
+    const DECLARED = `declare const log: (x: unknown) => void;\ndeclare let sum: number;\n`;
     for (const body of [
-      `export const n = match(shape, ${H});`,
-      `export const f = (s: Shape) => match(s, ${H});`,
-      `export function f(s: Shape) { if (s) { return [match(s, ${H})]; } return []; }`,
-      `const n = match(shape, ${H}); export { n };`,
-      `const n = match(shape, ${H}); const m = { n }; export default m;`,
-      `const f = () => { const n = match(shape, ${H}); return n; }; export const m = f();`,
-      `const n = match(shape, ${H}); export type N = typeof n;`,
-      `export class C { n = match(shape, ${H}); }`,
-      `export class C { n() { return match(shape, ${H}); } }`,
-      `export function f(n = match(shape, ${H})): void {}`,
-      `export function* f() { yield match(shape, ${H}); }`,
-      `let n; n = match(shape, ${H}); export const m = n;`,
-      `export const n = match(shape, { circle: () => ({ a: 1 }), square: () => ({ b: 1 }) });`,
-      `export const n = match(shape, { circle: () => "a", square: (s) => s.kind });`,
-      `block: { match(shape, ${H}); }`,
+      `${M};`,
+      `void ${M};`,
+      `export const n: number = ${M};`,
+      `export const b: boolean = match(shape, { circle: () => true, square: () => false });`,
+      `export const n = ${M} as number;`,
+      `export const n: number = shape ? (${M}) : 0;`,
+      `export const f = (s: Shape): number => match(s, ${H});`,
+      `export function f(s: Shape): number { return match(s, ${H}); }`,
+      `export const f: (s: Shape) => number = (s) => match(s, ${H});`,
+      `export const f: (s: Shape) => number = (s) => { return match(s, ${H}); };`,
+      `export class C { n: number = ${M}; }`,
+      `let n: number; n = ${M}; export const m = n;`,
+      `export const f = (a: Shape): Shape => match(shape, { circle: () => a, square: () => a });`,
+      `if (${M}) log(0);`,
+      `while (${M}) log(0);`,
+      `for (; ${M}; ) log(0);`,
+      `export const n = ${M} ? 1 : 2;`,
+      `export const n = !${M};`,
+      `export const n = \`\${${M}}\`;`,
+      `declare function put(x: string): void; declare function put(x: number): void; put(\`\${${M}}\`);`,
+      `export const n = ${M} + 1;`,
+      `export const n = "a" + match(shape, ${L});`,
+      `export const n = 2 * ${M} < 3;`,
+      `sum += ${M};`,
+      `log(${M});`,
+      `class K { constructor(x: number) {} } new K(${M});`,
+      // A new variable that only goes to such places.
+      `const n = ${M}; log(n); sum = n * 2;`,
+      `const n: string | number = ${M}; log(n);`,
+      `outer: for (;;) { log(${M}); break outer; }`,
     ]) {
-      expect(safety(body), body).toBe(false);
+      expect(doubt(DECLARED + body), body).toBe("safe");
     }
     for (const body of [
-      `const n = match(shape, ${H}); console.log(n); export {};`,
-      `export const n: number = match(shape, ${H});`,
-      `export const n = match(shape, ${H}) as number;`,
-      `export const n = match(shape, { circle: ({ r }) => r, square: ({ side }) => side * 2 });`,
-      `export const n = match(shape, { circle: ({ r }) => r, square: (s) => s.kind + "" });`,
-      `export const n = match(shape, { circle: () => true, square: () => false });`,
-      `export function f(s: Shape): number { const n = match(s, ${H}); return n; }`,
-      `export function f(s: Shape) { match(s, ${H}); }`,
-      `export class C { n: number = match(shape, ${H}); m(): number { return 1; } }`,
-      `let n: number; n = match(shape, ${H}); export const m = n;`,
-      `const f = (k: number) => k ? match(shape, ${H}) : 0; f(1); export {};`,
+      `export const n = ${M};`,
+      `const n = ${M}; export { n };`,
+      `const n = ${M}; const m = n; log(m);`,
+      `const n = ${M}; export type N = typeof n;`,
+      `const area = (s: Shape) => match(s, ${H}); log(area(shape));`,
+      `export const n = ${M} satisfies number;`,
+      `export const n = [${M}];`,
+      `export const n = shape ? ${M} : 0;`,
+      `export const n = match(shape, { circle: () => log, square: () => log })(1);`,
+      `export const n = match(shape, { circle: () => "x", square: () => 1 }) + "a";`,
+      `export const n = match(shape, { circle: () => (x) => x, square: () => (x) => 1 }) as (x: number) => number;`,
+      `var n = ${M}; var n: number;`,
+      `export class C { n = ${M}; }`,
+      `export const n = match(shape, { circle: () => "x" as string, square: () => "y" }) as "x";`,
+      `let n; n = ${M}; log(n);`,
+      `sum = 1 + (sum = ${M});`,
+      // The type of the variable is then what was assigned.
+      `const n: string | number = ${M}; export const m = n;`,
+      `let n: string | number; n = ${M}; log(n);`,
+      `let n = ${M}; n = 5; log(n);`,
+      `let n = ${M}; n += 5; log(n);`,
+      // Another check fails, or another overload is picked.
+      `export const n = 3 === ${M};`,
+      `switch (${M}) { case 3: log(0); }`,
+      `declare const d: "x" | "y" | "z"; const l = match(shape, ${L}); if (d === l) log(d);`,
+      `declare function ov(x: "x" | "y"): 1; declare function ov(x: string): 2; ov(match(shape, ${L}));`,
+      `declare const id: <T>(x: T) => T; id(${M});`,
+      `const xs = []; xs.push(${M});`,
+      `log\`\${${M}}\`;`,
+      `export const n = \`\${match(shape, ${L})}\` as const;`,
+      `declare const id: <T extends string>(x: T) => T; id(\`\${match(shape, ${L})}\`);`,
+      `export const n: "x" | "y" = \`\${match(shape, { circle: () => "x" as const, square: () => "y" as const })}\`;`,
+      `declare const many: (...xs: unknown[]) => void; many(...${M});`,
+      `log(match(shape, { circle: () => 1n, square: () => 2n }) * 2n);`,
+      // An arm of a chain isn't checked against the type that the match goes to.
+      `export const n: [number, string] = match(shape, { circle: () => [1, "a"], square: () => [2, "b"] });`,
+      `export const n: (x: number) => number = match(shape, { circle: () => (x) => x, square: () => (x) => 1 });`,
+      `export const n: Record<string, number> = match(shape, { circle: () => ({ a: 1 }), square: () => ({ b: 1 }) });`,
+      `export const f = <T,>(x: T): T => match(shape, { circle: () => x, square: () => x });`,
     ]) {
-      expect(safety(`declare const console: { log(x: unknown): void };\n${body}`), body).toBe(true);
+      expect(doubt(DECLARED + body), body).toMatch(
+        /^The fix is only offered: the chain can have an/
+      );
+    }
+    // The macro of the label says what its block gives.
+    for (const body of [`block: { ${M}; }`, `block: ${M};`]) {
+      expect(doubt(body)).toBe(
+        "The fix is only offered: the block `block:` decides what this result is used for."
+      );
+    }
+    expect(doubt(`block: { const f = () => { ${M}; }; }`)).toBe("safe");
+  });
+
+  it("only offered where `_` can take a value that the type here leaves out", () => {
+    const start = `let s: "a" | "b" | "c" = "a"; const go = () => { s = "b"; };`;
+    for (const body of [
+      `${start} go(); const n: number = match(s, { a: () => 1, _: () => 2 });`,
+      // The type here is `"a" | "c"`.
+      `declare let s: "a" | "b" | "c"; if (s !== "b") { const n: number = match(s, { a: () => 1, _: () => 2 }); }`,
+      `class C { state: "a" | "b" = "a"; go() { this.state = "b"; } f(): number { this.state = "a"; this.go(); return match(this.state, { a: () => 1, _: () => 2 }); } }`,
+      `let s: Shape = { kind: "circle", r: 1 }; const go = () => { s = shape; }; go(); const n: number = match(s, { circle: () => 1, _: () => 2 });`,
+      // The same without a declaration to compare with.
+      `${start} const t = s; const n: number = match(t, { a: () => 1, _: () => 2 });`,
+      `const xs: ("a" | "b")[] = ["b"]; xs[0] = "a"; const n: number = match(xs[0], { a: () => 1, _: () => 2 });`,
+      `let s: "a" | null = "a"; const n: number = match(s, { a: () => 1, _: () => 2 });`,
+      `const n: number = match(shape, { circle: () => 1, square: () => 2, _: () => 3 });`,
+    ]) {
+      expect(doubt(body), body).toMatch(
+        /^The fix is only offered: the value's type here leaves out/
+      );
+    }
+    for (const body of [
+      `${start} go(); s = "b"; const n: number = match(shape, { circle: () => 1, _: () => 2 });`,
+      `${start} go(); const n: number = match(s as "a" | "b" | "c", { a: () => 1, _: () => 2 });`,
+      `export const f = (s?: "a" | "b"): number => (s ? match(s, { a: () => 1, _: () => 2 }) : 0);`,
+    ]) {
+      expect(doubt(body), body).toBe("safe");
     }
   });
 });
@@ -489,7 +663,8 @@ describe("the results are the same", () => {
         .map(([n, [text]]) => `export const ${n} = ${text};\n`)
         .join("");
     const before = retired(code);
-    const fixes = before.calls.filter((c) => c.edits);
+    // Where the type leaves out a case, the results do differ.
+    const fixes = before.calls.filter((c) => c.edits && !c.help.includes("leaves out some cases"));
     if (all) expect(before.calls.filter((c) => !c.edits).map((c) => c.help)).toEqual([]);
     const text = apply(
       code,
@@ -515,7 +690,8 @@ describe("the results are the same", () => {
         expect(run(after), `${source}\n${JSON.stringify(value)}`).toEqual(run(before));
       }
     }
-    return { rewritten: fixes.length, total: before.calls.length };
+    const isSafe = fixes.filter((c) => c.isSafe).length;
+    return { rewritten: fixes.length, isSafe, total: before.calls.length };
   }
 
   it("where one key is part of another, and with an extractor's, a getter's or a hidden name", () => {
@@ -561,6 +737,20 @@ describe("the results are the same", () => {
     });
   });
 
+  it("for a body that starts with a comment", () => {
+    const calls = {
+      a: [
+        `(v: Shape) => match(v, { circle: ({ r }) =>\n // Up.\n r + 1, square: (c) => /* all\n of it */ c })`,
+        [{ kind: "circle", r: 2 }, { kind: "square" }],
+      ],
+      b: [
+        `(v: Shape) => match(v, { circle: () => 1, _: () =>\n // Flat.\n 2 })`,
+        [{ kind: "square" }],
+      ],
+    } satisfies Record<string, [string, unknown[]]>;
+    expect(compare("", calls)).toEqual({ rewritten: 2, isSafe: 0, total: 2 });
+  });
+
   it("for generated types, handlers and values", () => {
     let seed = 20261224;
     const random = (n: number) => {
@@ -568,7 +758,18 @@ describe("the results are the same", () => {
       return Math.floor((seed / 2 ** 32) * n);
     };
     const pick = <T>(xs: readonly T[]): T => xs[random(xs.length)];
-    const totals = { rewritten: 0, total: 0 };
+    const totals = { rewritten: 0, isSafe: 0, total: 0 };
+    /** Where the match goes: the type of the function, and its body. */
+    const PLACES: Array<[string, (match: string) => string]> = [
+      [": unknown", (m) => `return ${m};`],
+      [": unknown", (m) => `${m}; return 0;`],
+      [": unknown", (m) => `const n: unknown = ${m}; return n;`],
+      ["", (m) => `const n = ${m}; return [\`\${n}\`, !n];`],
+      ["", (m) => `const n = ${m}; return n;`],
+      ["", (m) => `return \`\${${m}}\`;`],
+      ["", (m) => `return ${m} ? 1 : 2;`],
+      ["", (m) => `return show(${m});`],
+    ];
     const FIELDS = {
       x: ["x: number", [0, 7]],
       y: ["y?: number", [undefined, 3]],
@@ -662,23 +863,30 @@ describe("the results are the same", () => {
         isObject && (discriminant === "the tag" || random(3) === 0)
           ? `, ${JSON.stringify(discriminant)}`
           : "";
-      return [
-        `(v: ${type}, log: unknown[]): unknown => match(v, { ${entries.join(", ")} }${third})`,
-        values,
-      ];
+      const text = (value: string) => `match(${value}, { ${entries.join(", ")} }${third})`;
+      const [returns, body] = pick(PLACES);
+      const head = `(v: ${type}, log: unknown[])${returns} =>`;
+      if (random(4) > 0) return [`${head} { ${body(text("v"))} }`, values];
+      // The type of `w` is that of its first value, until the match.
+      const first = JSON.stringify(values.at(isObject ? 2 : 0));
+      const change = `let w: ${type} = ${first}; (() => { w = v; })();`;
+      return [`${head} { ${change} ${body(text("w"))} }`, values];
     };
 
     for (let program = 0; program < 6; program++) {
       const calls = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, generate()]));
-      const { rewritten, total } = compare(
+      const { rewritten, isSafe, total } = compare(
         `const LIMIT = 10;\nconst show = (value: unknown) => ({ value });\n`,
         calls,
         false
       );
       totals.rewritten += rewritten;
+      totals.isSafe += isSafe;
       totals.total += total;
     }
     expect(totals.total).toBe(360);
-    expect(totals.rewritten).toBeGreaterThan(150);
+    if (process.env.RV_COUNT) console.log(totals);
+    expect(totals.rewritten).toBeGreaterThan(130);
+    expect(totals.isSafe).toBeGreaterThan(60);
   });
 });

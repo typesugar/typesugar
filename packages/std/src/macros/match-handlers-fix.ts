@@ -26,6 +26,7 @@ import {
 } from "@typesugar/core";
 import { constantOf } from "./match-constant-names.js";
 import { resolveExtractor } from "./match-extractors.js";
+import { isIdentifierName } from "./match.js";
 
 const f = ts.factory;
 
@@ -43,14 +44,23 @@ export interface HandlerDispatch {
   discriminant?: string;
   /** Is `field` sure to be there in each value that `arm` takes? */
   isSure: (arm: HandlerArm, field: string) => boolean;
-  /** Do arms with these patterns take every value, as the chain sees it? */
+  /** The handlers without `_` take every value, by the type it has at the call. */
+  isCovered: boolean;
+  /** The same for arms with these patterns, as the chain sees it. */
   covers: (patterns: readonly ts.Expression[]) => boolean;
+  /** Was the value declared with a wider type than it has at the call? */
+  isNarrowed: boolean;
 }
 
 /** Why there is no fix, and the handler it is about. */
 interface Obstacle {
   why: string;
   arm?: HandlerArm;
+}
+
+interface ChainFix extends DiagnosticFix {
+  /** Why the fix isn't safe. */
+  doubt?: string;
 }
 
 /** Report the call; `dispatch` is why there is none when the runtime dispatches it. */
@@ -60,10 +70,11 @@ export function reportHandlerForm(
   dispatch: HandlerDispatch | string
 ): void {
   if (isSyntheticNode(call)) return;
-  const found: Obstacle | DiagnosticFix =
+  const found: Obstacle | ChainFix =
     typeof dispatch === "string"
       ? { why: dispatch }
-      : isProgramFile(ctx)
+      : // Not in a file whose text was rewritten: the checker's file is then another one.
+        isProgramFile(ctx)
         ? chainFix(ctx, call, dispatch)
         : { why: "This file was rewritten before it was checked" };
   reportRetiredForm(ctx, call.expression, {
@@ -73,9 +84,7 @@ export function reportHandlerForm(
       ? { help: `${found.why}. By hand: ${example(ctx, call, dispatch, found.arm)}` }
       : {
           fix: found,
-          help:
-            "The fix is only offered: an exported type is taken from this result, and the chain " +
-            "gives it the literal types of its arms.",
+          help: `The fix is only offered: ${found.doubt}.`,
         }),
   });
 }
@@ -92,7 +101,7 @@ function example(
     const tag = f.createStringLiteral("a");
     return (
       `\`.case(${print(tag)}).then(…)\` for a value that is the tag, ` +
-      `\`.case(${print(tagPattern("kind", tag, []))}).as(v).then(…)\` for one with a property that is.`
+      `\`.case(${print(tagPattern(ctx.sourceFile, "kind", tag, []))}).as(v).then(…)\` for one with a property that is.`
     );
   }
   arm ??= dispatch.arms[0];
@@ -104,7 +113,11 @@ function example(
   const isBound = parameter !== undefined || (handler && ts.isIdentifier(handler));
   if (!arm.tags) return isBound ? `\`.case(${name}).then(…)\`.` : "`.else(…)`.";
   const patterns = arm.tags.map((tag) =>
-    print(dispatch.discriminant === undefined ? tag : tagPattern(dispatch.discriminant, tag, []))
+    print(
+      dispatch.discriminant === undefined
+        ? tag
+        : tagPattern(ctx.sourceFile, dispatch.discriminant, tag, [])
+    )
   );
   if (patterns.length === 0) return "leave it out.";
   return `\`.case(${patterns.join(").or(")})${isBound ? `.as(${name})` : ""}.then(…)\`.`;
@@ -120,12 +133,14 @@ function handlerOf(node: ts.ObjectLiteralElementLike): ts.Expression | undefined
 
 /** `{ kind: "circle", r }`. A pattern takes a name or a string as its key. */
 function tagPattern(
+  sf: ts.SourceFile,
   discriminant: string,
   tag: ts.Expression,
   fields: readonly ts.ObjectLiteralElementLike[]
 ): ts.Expression {
-  const isName = /^[A-Za-z_$][\w$]*$/.test(discriminant);
-  const key = isName ? discriminant : f.createStringLiteral(discriminant);
+  const key = isIdentifierName(discriminant)
+    ? discriminant
+    : inFileStyle(sf, f.createStringLiteral(discriminant));
   return f.createObjectLiteralExpression([f.createPropertyAssignment(key, tag), ...fields]);
 }
 
@@ -169,11 +184,17 @@ function armOf(
   const patternsWith = (fields: readonly ts.ObjectLiteralElementLike[]) =>
     (tags ?? []).map((tag) => {
       const literal = inFileStyle(sf, tag);
-      return discriminant === undefined ? literal : tagPattern(discriminant, literal, fields);
+      return discriminant === undefined ? literal : tagPattern(sf, discriminant, literal, fields);
     });
+  // `0xff` as it is written.
+  const digits = ts.isNumericLiteral(arm.node.name!) ? arm.node.name.getText() : undefined;
+  const asWritten = (node: ts.Expression): ts.Expression =>
+    digits !== undefined && ts.isNumericLiteral(node)
+      ? f.createNumericLiteral(digits)
+      : ts.visitEachChild(node, (n) => asWritten(n as ts.Expression), undefined);
   const linksOf = (patterns: readonly ts.Expression[], name?: string) =>
     tags
-      ? `.case(${patterns.map((p) => printFixNode(p, sf)).join(").or(")})` +
+      ? `.case(${patterns.map((p) => printFixNode(asWritten(p), sf)).join(").or(")})` +
         (name === undefined ? "" : `.as(${name})`)
       : name === undefined
         ? ""
@@ -305,7 +326,7 @@ function chainFix(
   ctx: MacroContext,
   call: ts.CallExpression,
   dispatch: HandlerDispatch
-): DiagnosticFix | Obstacle {
+): ChainFix | Obstacle {
   const { sourceFile: sf } = ctx;
   const [value, handlers] = call.arguments as unknown as [ts.Expression, ts.Expression];
   const fallback = dispatch.arms.findIndex((a) => !a.tags);
@@ -315,28 +336,65 @@ function chainFix(
     return { why: "`_` isn't the last handler", arm: dispatch.arms[fallback] };
   }
   const arms: Arm[] = [];
+  const kept: HandlerArm[] = [];
+  const taken = new Set<string>();
   for (const arm of dispatch.arms) {
-    const written = armOf(ctx, call, dispatch, arm);
+    // A value goes to the first arm that takes it.
+    const isFirst = (tag: ts.Expression) => !taken.has(printFixNode(tag, sf));
+    const own = { ...arm, tags: arm.tags?.filter(isFirst) };
+    if (arm.tags?.length && own.tags?.length === 0) continue;
+    own.tags?.forEach((tag) => taken.add(printFixNode(tag, sf)));
+    const written = armOf(ctx, call, dispatch, own);
     if (typeof written === "string") return { why: written, arm };
     arms.push(written);
+    kept.push(own);
   }
-  if (fallback < 0 && !dispatch.covers(arms.flatMap((a) => a.patterns))) {
+  const isCovered = dispatch.covers(arms.flatMap((a) => a.patterns));
+  if (fallback < 0 && !(dispatch.isCovered && isCovered)) {
     return { why: "The chain can't tell that this is every case, and needs an `.else(…)`" };
   }
+  if (suspends(value, ts.isYieldExpression)) return { why: "A chain can't have a `yield`" };
   const results = arms.map((a) => resultType(ctx, a));
+  /** In a chain, an arm's value isn't checked against the type that the match goes to. */
+  const hasOwnType = ({ body }: Arm, i: number) => {
+    const members = results[i] ? unionMembers(results[i]) : [];
+    const isDeclared = ts.isIdentifier(body) || ts.isPropertyAccessExpression(body);
+    return (
+      members.length > 0 &&
+      members.every(
+        (t) =>
+          isPrimitive(t) ||
+          t.flags & ts.TypeFlags.Any ||
+          (isDeclared && t.flags & ts.TypeFlags.Object)
+      )
+    );
+  };
   // The chain's own function is then async, and unwraps a promise that an arm gives.
-  if (suspends(value) && !results.every((t) => t && unionMembers(t).every(isPrimitive))) {
+  if (
+    suspends(value, ts.isAwaitExpression) &&
+    !results.every((t) => t && unionMembers(t).every(isPrimitive))
+  ) {
     return { why: "The chain would also wait for the result of its arm, as the value has `await`" };
   }
-  const edits = chainEdits(sf, call, value, handlers, dispatch.arms, arms);
+  const edits = chainEdits(sf, call, value, handlers, dispatch.arms, kept, arms);
   if (typeof edits === "string") return { why: edits };
+  const label = labelOf(call);
+  const doubt =
+    fallback >= 0 && (dispatch.isNarrowed || isCovered)
+      ? "the value's type here leaves out some cases, and the chain doesn't test for those. If the value " +
+        "can be one of them all the same, such as after a change in a callback, the result differs"
+      : label
+        ? `the block \`${label}:\` decides what this result is used for`
+        : endsHere(ctx, call, results, arms.every(hasOwnType))
+          ? undefined
+          : "the chain can have another type (`1 | 2` for `number`), and other code may take its type " +
+            "from this result. Check that code after the fix";
   return {
     id: "handlers-to-chain",
     description: "Write the handlers as the arms of a chain",
     preferred: true,
-    safe:
-      staysSame(ctx.typeChecker, ctx.typeChecker.getTypeAtLocation(call), results) ||
-      !isExportedFrom(ctx, call),
+    safe: doubt === undefined,
+    doubt,
     edits,
   };
 }
@@ -348,29 +406,38 @@ function chainEdits(
   value: ts.Expression,
   handlers: ts.Expression,
   handlerArms: readonly HandlerArm[],
+  kept: readonly HandlerArm[],
   arms: readonly Arm[]
 ): FixEdit[] | string {
   const { text } = sf;
-  const nodes = handlerArms.map((a) => a.node);
+  const all = handlerArms.map((a) => a.node);
+  const nodes = kept.map((a) => a.node);
   const nl = newLineOf(sf);
   const edits: FixEdit[] = [];
   const edit = (start: number, end: number, newText: string) =>
     edits.push({ file: sf.fileName, start, end, newText });
   const lineOf = (pos: number) => sf.getLineAndCharacterOfPosition(pos).line;
+  const lost = "A comment has no place in the chain";
   const startsLine = (n: ts.Node) => {
     const start = n.getStart(sf);
     return sf.getLineAndCharacterOfPosition(start).character === indentAt(sf, start).length;
   };
   const outer = indentAt(sf, call.getStart(sf));
   const first = nodes.find(startsLine);
-  const own = first
-    ? indentAt(sf, first.getStart(sf))
-    : outer + (outer.includes("\t") ? "\t" : "  ");
-  const indentOf = (n: ts.Node) => (startsLine(n) ? indentAt(sf, n.getStart(sf)) : own);
+  const written = first && indentAt(sf, first.getStart(sf));
+  // With the braces on lines of their own, the handlers are one level deeper than the arms.
+  const braces = indentAt(sf, handlers.getStart(sf));
+  const isDeep = written?.startsWith(braces) && startsLine(handlers) && braces !== outer;
+  const own = isDeep ? braces : (written ?? outer + (outer.includes("\t") ? "\t" : "  "));
+  /** How much each line of the handlers moves to the left. */
+  const extra = isDeep ? written!.slice(braces.length) : "";
+  const moved = (lines: string) => lines.replaceAll(`\n${braces}${extra}`, `\n${braces}`);
+  const indentOf = (n: ts.Node) =>
+    startsLine(n) ? moved(`\n${indentAt(sf, n.getStart(sf))}`).slice(1) : own;
   /** What is between two arms: the author's lines, or a line break. */
   const between = (trivia: string) =>
     trivia.includes("\n")
-      ? trivia.replace(/^[ \t]+(?=\r?\n)/, "")
+      ? moved(trivia.replace(/^[ \t]+(?=\r?\n)/, ""))
       : nl + own + (trivia.trim() && `${trivia.trim()} `);
 
   // `match(s, {…}).trim()`: the method is the result's, not a link of the chain.
@@ -392,7 +459,6 @@ function chainEdits(
   if (/^\s+$/.test(text.slice(argumentsStart, value.getStart(sf)))) {
     edit(argumentsStart, value.getStart(sf), "");
   }
-  const lost = "A comment has no place in the chain";
   const brace = handlers.getStart(sf);
   if (commentsIn(sf, value.end, brace).length > 0) return lost;
   edit(
@@ -401,6 +467,13 @@ function chainEdits(
     `)${between(text.slice(brace + 1, nodes[0].getStart(sf)))}`
   );
 
+  for (const [i, node] of all.entries()) {
+    if (nodes.includes(node)) continue;
+    // Only what is on the line of the arm before it stays.
+    const start = nodes.includes(all[i - 1]) ? node.getStart(sf) : node.pos;
+    const comments = commentsIn(sf, node.pos, all[i + 1]?.getStart(sf) ?? handlers.end);
+    if (comments.some((c) => c.start >= start || lineOf(c.start) !== lineOf(node.pos))) return lost;
+  }
   for (const [i, arm] of arms.entries()) {
     const node = nodes[i];
     const next = nodes.at(i + 1);
@@ -423,22 +496,52 @@ function chainEdits(
       const comments = [...commentsIn(sf, start, innerStart), ...commentsIn(sf, inner.end, end)];
       if (!isList && comments.length === 0) [start, end] = [innerStart, inner.end];
     }
-    let above = "";
+    if (extra) {
+      forEachLineStart(sf, start, end, (pos) => {
+        if (text.startsWith(braces + extra, pos)) {
+          edit(pos + braces.length, pos + braces.length + extra.length, "");
+        }
+      });
+    }
     if (next) {
-      const comma = next.getFullStart() - 1;
-      close += text.slice(body.end, comma) + between(text.slice(comma + 1, next.getStart(sf)));
+      // The handler after this one, which may have no arm.
+      const following = all[all.indexOf(node) + 1];
+      const lines = text.slice(following.pos, following.getStart(sf));
+      close += text.slice(body.end, following.pos - 1) + between(lines);
       edit(end, next.getStart(sf), close);
     } else {
-      // A comment here would come before what follows the call: `// one;`.
-      for (const comment of commentsIn(sf, body.end, call.end)) {
-        if (lineOf(comment.start) !== lineOf(body.end)) return lost;
-        above += text.slice(comment.start, comment.end) + nl + indentOf(node);
-      }
       edit(end, call.end, close + (isOperand ? ")" : ""));
+      const comments = commentsIn(sf, body.end, call.end);
+      if (comments.length > 0) {
+        // They stay on the line, after the `;`: a linter's directive is about that line.
+        const [rest] = /^;?[ \t]*(?=\r?\n|$)/.exec(text.slice(call.end)) ?? [];
+        if (rest === undefined) return lost;
+        if (comments.some((c) => lineOf(c.start) !== lineOf(body.end))) return lost;
+        const at = call.end + (rest.startsWith(";") ? 1 : 0);
+        edit(at, at, comments.map((c) => ` ${text.slice(c.start, c.end)}`).join(""));
+      }
     }
-    edit(node.getStart(sf), start, `${above}${arm.links}${arm.isElse ? ".else(" : ".then("}`);
+    edit(node.getStart(sf), start, `${arm.links}${arm.isElse ? ".else(" : ".then("}`);
   }
   return joinTouchingEdits(edits);
+}
+
+/** Call `visit` for each line that starts between two positions, but not inside a template or a string. */
+function forEachLineStart(
+  sf: ts.SourceFile,
+  start: number,
+  end: number,
+  visit: (pos: number) => void
+): void {
+  const texts: ts.Node[] = [];
+  forEachDescendant(sf, (n) => {
+    if (n.end < start || n.pos > end) return false;
+    if (ts.isStringLiteralLike(n) || ts.isTemplateLiteralToken(n) || ts.isJsxText(n)) texts.push(n);
+  });
+  for (const pos of sf.getLineStarts()) {
+    const isText = texts.some((n) => n.getStart(sf) < pos && pos < n.end);
+    if (pos > start && pos < end && !isText) visit(pos);
+  }
 }
 
 /** The comments between two tokens. */
@@ -468,11 +571,11 @@ function commentsIn(
   return comments;
 }
 
-/** Does `node` wait, in the function it is in? */
-function suspends(node: ts.Node): boolean {
-  if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) return true;
+/** Does the function that `node` is in wait there, by an `await` or a `yield`? */
+function suspends(node: ts.Node, isWait: (n: ts.Node) => boolean): boolean {
+  if (isWait(node)) return true;
   if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
-  return ts.forEachChild(node, suspends) === true;
+  return ts.forEachChild(node, (n) => suspends(n, isWait)) === true;
 }
 
 // ============================================================================
@@ -507,74 +610,166 @@ function resultType({ typeChecker }: MacroContext, { body, argument }: Arm): ts.
   return others.length > 0 || signature.typeParameters ? undefined : signature.getReturnType();
 }
 
-/** Is `type` also what a chain of arms with these results has? In doubt, no. */
-function staysSame(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  results: readonly (ts.Type | undefined)[]
-): boolean {
-  if (results.every((t) => t === type)) return true;
-  const parts = results.flatMap((t) => (t ? unionMembers(t) : []));
-  const members = unionMembers(type);
-  return (
-    !results.includes(undefined) &&
-    [...parts, ...members].every(isPrimitive) &&
-    parts.every((t) => checker.isTypeAssignableTo(t, type)) &&
-    members.every((m) => parts.some((t) => checker.isTypeAssignableTo(m, t)))
+/** The label of the block, or the expression, that `call` is directly in. */
+function labelOf(call: ts.CallExpression): string | undefined {
+  const near = ts.findAncestor(
+    call,
+    (n) =>
+      ts.isFunctionLike(n) ||
+      (ts.isLabeledStatement(n) &&
+        (ts.isBlock(n.statement) || ts.isExpressionStatement(n.statement)))
   );
+  return near && ts.isLabeledStatement(near) ? near.label.text : undefined;
 }
 
 /**
- * Can the type of `from` become part of the type of an export, through
- * declarations that don't write their own? In doubt, yes.
+ * Does the type of `node`, the match or a variable that holds its result, end
+ * where it is? It goes to a written type, or to a place that takes none from it
+ * and accepts a narrower one. Looks only at what is around `node`; for a new
+ * variable, also around each use. In doubt, no.
+ *
+ * `isPlain`: no arm needs the written type to get its own, see `hasOwnType`.
  */
-function isExportedFrom(ctx: MacroContext, from: ts.Node, seen = new Set<ts.Node>()): boolean {
-  let child = from;
-  for (let n = from.parent; n; child = n, n = n.parent) {
-    if (ts.isReturnStatement(n) || ts.isYieldExpression(n)) {
-      const owner = ts.findAncestor(n, ts.isFunctionLike);
-      if (!owner) return true;
-      [child, n] = [n, owner];
-    }
-    if (ts.isAsExpression(n) || ts.isTypeAssertionExpression(n)) {
-      if (child === n.expression) return false;
-    } else if (ts.isVariableDeclaration(n) || ts.isFunctionLike(n)) {
-      if (n.type && child !== n.type) return false;
-      if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) continue;
-      if (ts.isMethodDeclaration(n) && ts.isObjectLiteralExpression(n.parent)) continue;
-      if (!ts.isVariableDeclaration(n) && !ts.isFunctionDeclaration(n)) return true;
-      if (ts.getCombinedModifierFlags(n) & ts.ModifierFlags.Export) return true;
-      const { name } = n;
-      if (!name || !ts.isIdentifier(name)) return true;
-      if (seen.has(n)) return false;
-      seen.add(n);
-      const uses = usesOf(ctx, n as ts.Declaration & { name: ts.Identifier });
-      return uses.some((use) => isExportedFrom(ctx, use, seen));
-    } else if (ts.isParameter(n) || ts.isPropertyDeclaration(n)) {
-      return !n.type || child === n.type;
-    } else if (assignmentTargets(n).some((t) => takesItsType(ctx, t))) {
-      return true;
-    } else if (ts.isClassLike(n) || (ts.isForOfStatement(n) && child === n.expression)) {
-      return true;
-    } else if (ts.isExportAssignment(n) || ts.isTypeAliasDeclaration(n)) {
-      return true;
-    } else if (ts.isInterfaceDeclaration(n) || ts.isExportDeclaration(n)) {
-      return true;
-    } else if (ts.isStatement(n)) {
-      // What a labeled block gives is the macro's to say.
-      return ts.findAncestor(n, ts.isLabeledStatement) !== undefined;
-    }
+function endsHere(
+  ctx: MacroContext,
+  node: ts.Node,
+  results: readonly (ts.Type | undefined)[],
+  isPlain: boolean,
+  isUse = false
+): boolean {
+  const { typeChecker } = ctx;
+  const { parent } = node;
+  const isAll = (flags: ts.TypeFlags) =>
+    unionMembers(typeChecker.getTypeAtLocation(node)).every((t) => (t.flags & flags) !== 0);
+  const outer = () => endsHere(ctx, parent, results, isPlain, isUse);
+
+  if (ts.isParenthesizedExpression(parent) || ts.isSatisfiesExpression(parent)) return outer();
+  if (ts.isConditionalExpression(parent)) return parent.condition === node || outer();
+  if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) return true;
+  if (ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isDoStatement(parent)) {
+    return true;
   }
-  return true;
+  if (ts.isForStatement(parent)) return parent.condition === node;
+  if (ts.isPrefixUnaryExpression(parent)) return parent.operator === ts.SyntaxKind.ExclamationToken;
+  if (ts.isTemplateSpan(parent)) {
+    const template = parent.parent;
+    // Not a tag's argument, nor where a template has a type of its own (`x-${"a" | "b"}`).
+    const { StringLiteral, TemplateLiteral } = ts.TypeFlags;
+    const wanted = typeChecker.getContextualType(template as ts.TemplateExpression);
+    const isConst = ts.findAncestor(template, (n) =>
+      ts.isAsExpression(n) ? ts.isConstTypeReference(n.type) : ts.isStatement(n) && "quit"
+    );
+    const isGeneric =
+      ts.isCallOrNewExpression(template.parent) &&
+      signaturesOf(typeChecker, template.parent).some((t) => t.typeParameters);
+    return (
+      !ts.isTaggedTemplateExpression(template.parent) &&
+      !isGeneric &&
+      !isConst &&
+      !(wanted ? unionMembers(wanted) : []).some((t) => t.flags & (StringLiteral | TemplateLiteral))
+    );
+  }
+  if (ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent)) {
+    const type = typeChecker.getTypeAtLocation(parent);
+    return isPlain && results.every((t) => t && typeChecker.isTypeAssignableTo(t, type));
+  }
+  if (ts.isBinaryExpression(parent)) {
+    const operator = parent.operatorToken.kind;
+    if (operator === ts.SyntaxKind.EqualsToken) {
+      return (
+        isPlain &&
+        parent.right === node &&
+        ts.isExpressionStatement(parent.parent) &&
+        hasWrittenType(ctx, parent.left) &&
+        isFilled(typeChecker, parent.left, results)
+      );
+    }
+    const isSum =
+      operator === ts.SyntaxKind.PlusToken ||
+      (operator === ts.SyntaxKind.PlusEqualsToken && parent.right === node);
+    return (
+      (isSum && isAll(StringLike)) || ((isSum || ARITHMETIC.has(operator)) && isAll(NumberLike))
+    );
+  }
+  if (ts.isCallOrNewExpression(parent)) {
+    if (parent.expression === node) return false;
+    // `const xs = []; xs.push(…)`: the array takes its type from what is added.
+    if (ts.isPropertyAccessExpression(parent.expression)) {
+      const list = typeChecker.getTypeAtLocation(parent.expression.expression);
+      const isList = typeChecker.isArrayType(list);
+      const [element] = isList ? typeChecker.getTypeArguments(list as ts.TypeReference) : [];
+      if (element && element.flags & ts.TypeFlags.Any) return false;
+    }
+    const [signature, ...others] = signaturesOf(typeChecker, parent);
+    return isPlain && signature !== undefined && others.length === 0 && !signature.typeParameters;
+  }
+  if (ts.isPropertyDeclaration(parent))
+    return isPlain && parent.initializer === node && !!parent.type;
+  if (ts.isVariableDeclaration(parent)) {
+    if (parent.initializer !== node) return false;
+    if (parent.type && !isPlain) return false;
+    if (parent.type && isFilled(typeChecker, parent.name, results)) return true;
+    if (isUse || !ts.isCallExpression(node) || !ts.isIdentifier(parent.name)) return false;
+    const isExported = ts.getCombinedModifierFlags(parent) & ts.ModifierFlags.Export;
+    if (isExported && !parent.type) return false;
+    return usesOf(ctx, parent as Named & ts.VariableDeclaration).every((use) =>
+      endsHere(ctx, use, results, isPlain, true)
+    );
+  }
+  const owner = ts.isReturnStatement(parent) ? ts.findAncestor(parent, ts.isFunctionLike) : parent;
+  if (!owner || !ts.isFunctionLike(owner)) return false;
+  if (owner.type) return isPlain;
+  // A function without a type of its own can go to a written one.
+  const isValue = ts.isArrowFunction(owner) || ts.isFunctionExpression(owner);
+  return isValue && endsHere(ctx, owner, results, isPlain, true);
 }
 
-/** Is `target` declared without a type (`let x;`), so that what is assigned gives it one? */
-function takesItsType({ typeChecker }: MacroContext, target: ts.Expression): boolean {
+/**
+ * After `let x: "a" | "b" = …`, `x` has the part of its type that the result
+ * can be. Is that all of it?
+ */
+function isFilled(
+  checker: ts.TypeChecker,
+  target: ts.Node,
+  results: readonly (ts.Type | undefined)[]
+): boolean {
+  const symbol = checker.getSymbolAtLocation(target);
+  const type = symbol && checker.getTypeOfSymbol(symbol);
+  if (!type?.isUnion()) return true;
+  const parts = results.flatMap((t) => (t ? unionMembers(t) : []));
+  return type.types.every((m) => parts.some((t) => checker.isTypeAssignableTo(t, m)));
+}
+
+/** What the callee of `call` can be called with. */
+function signaturesOf(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression | ts.NewExpression
+): readonly ts.Signature[] {
+  const callee = checker.getTypeAtLocation(call.expression);
+  return ts.isCallExpression(call) ? callee.getCallSignatures() : callee.getConstructSignatures();
+}
+
+const ARITHMETIC: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.MinusToken,
+  ts.SyntaxKind.AsteriskToken,
+  ts.SyntaxKind.SlashToken,
+  ts.SyntaxKind.PercentToken,
+  ts.SyntaxKind.AsteriskAsteriskToken,
+  ts.SyntaxKind.LessThanToken,
+  ts.SyntaxKind.LessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanToken,
+  ts.SyntaxKind.GreaterThanEqualsToken,
+]);
+
+/** Is `target` declared with a type (`let x: number;`)? */
+function hasWrittenType({ typeChecker }: MacroContext, target: ts.Expression): boolean {
   const declaration = typeChecker.getSymbolAtLocation(target)?.valueDeclaration;
   return (
     !!declaration &&
-    (ts.isVariableDeclaration(declaration) || ts.isPropertyDeclaration(declaration)) &&
-    !declaration.type &&
-    !declaration.initializer
+    (ts.isVariableDeclaration(declaration) ||
+      ts.isParameter(declaration) ||
+      ts.isPropertyDeclaration(declaration) ||
+      ts.isPropertySignature(declaration)) &&
+    !!declaration.type
   );
 }

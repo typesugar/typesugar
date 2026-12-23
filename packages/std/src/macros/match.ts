@@ -290,6 +290,18 @@ function parseChain(outermost: ts.CallExpression): { root: ts.CallExpression; li
 }
 
 /**
+ * `result`, in parentheses when a comment before it ends on another line. That
+ * comment is printed too, and `return` alone on its line gives undefined.
+ */
+function startingOnItsLine(ctx: MacroContext, result: ts.Expression): ts.Expression {
+  if (isSyntheticNode(result)) return result;
+  const lead = ctx.sourceFile.text.slice(result.pos, result.getStart(ctx.sourceFile));
+  return lead.trim() && lead.includes("\n")
+    ? ctx.factory.createParenthesizedExpression(result)
+    : result;
+}
+
+/**
  * Parse chain links into structured case arms and an optional else clause.
  *
  * Grammar:
@@ -370,7 +382,7 @@ function parseArms(
           pattern: currentPattern,
           alternatives: currentAlternatives,
           guard: currentGuard,
-          result: link.args[0],
+          result: startingOnItsLine(ctx, link.args[0]),
           asPattern: currentAsPattern,
         });
         currentPattern = undefined;
@@ -384,7 +396,7 @@ function parseArms(
           ctx.reportError(link.node, "match: .else() requires a default expression");
           break;
         }
-        elseResult = link.args[0];
+        elseResult = startingOnItsLine(ctx, link.args[0]);
         break;
 
       default:
@@ -5525,7 +5537,8 @@ function planHandlers(
     : undefined;
 }
 
-const isIdentifierName = (text: string): boolean =>
+/** @internal shared with match-handlers-fix.ts */
+export const isIdentifierName = (text: string): boolean =>
   /^[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*$/u.test(text);
 
 /**
@@ -5572,7 +5585,7 @@ function isSureField(
   const options = ctx.program.getCompilerOptions();
   return taken.every((v) => {
     const property = checker.getPropertyOfType(v, field);
-    if (!property || property.flags & ts.SymbolFlags.Optional) return false;
+    if (!property) return false;
     // The chain tests for a field that its tags don't guarantee.
     const isGuaranteed = tagTypesOf(checker, [v], discriminant)
       .map(getLiteralValueFromType)
@@ -5697,6 +5710,8 @@ function expandObjectHandlerMatch(
   const { discriminant, tagTypes, variants, covered } = plan;
   const literalsOf = (e: HandlerEntry) =>
     e.keys.flatMap((k) => literalsForHandlerKey(f, k, tagTypes));
+  const declaredType = declaredTypeOfScrutinee(ctx, value);
+  const present = (t: ts.Type) => ctx.typeChecker.getNonNullableType(t);
   reportHandlerForm(ctx, callExpr, {
     arms: handlers.properties.map((node): HandlerArm => {
       const entry = entries.find((e) => e.node === node);
@@ -5707,8 +5722,10 @@ function expandObjectHandlerMatch(
       const keys = entries.find((e) => e.node === node)?.keys ?? [];
       return isSureField(ctx, variants, discriminant, keys, field);
     },
+    isCovered: covered,
     covers: (patterns) =>
-      covered && findMissingCases(ctx, value, patterns.map(analyzePattern)).kind === "complete",
+      findMissingCases(ctx, value, patterns.map(analyzePattern)).kind === "complete",
+    isNarrowed: declaredType !== undefined && present(declaredType) !== present(valueType),
   });
 
   const paramName = f.createUniqueName("_m");
