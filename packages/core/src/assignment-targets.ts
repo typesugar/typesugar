@@ -257,12 +257,33 @@ function createsObject(program: ts.Program, expression: ts.Expression): boolean 
 
 /** Array methods that store their arguments in the array. */
 const STORES: readonly string[] = ["fill", "push", "unshift"];
+/** Array methods that return the array they are called on. */
+const RETURNS_TABLE: readonly string[] = ["copyWithin", ...RETURNS_ITSELF];
+/** Array methods that pass the array to their callback, and as which argument. */
+const PASSES_TABLE: Readonly<Record<string, number>> = {
+  ...Object.fromEntries(
+    [
+      ...["every", "filter", "find", "findIndex", "findLast", "findLastIndex"],
+      ...["flatMap", "forEach", "map", "some"],
+    ].map((name) => [name, 2])
+  ),
+  reduce: 3,
+  reduceRight: 3,
+};
+/** Methods that do neither, and read the table or take elements out of it. */
+const ONLY_READS: readonly string[] = [
+  ...["at", "concat", "entries", "flat", "includes", "indexOf", "join", "keys", "lastIndexOf"],
+  "hasOwnProperty",
+  ...["pop", "shift", "slice", "toLocaleString", "toReversed", "toSorted", "toSpliced"],
+  ...["toString", "values", "with"],
+];
 
 /**
  * Is every object that `table` ever holds one `scope` created? True when it
  * starts with only such objects, and everything written to it directly is one.
- * A table used in any other way (passed on, given another name) is not
- * followed, so the answer is no, unless its own function returns it.
+ * A table used in any other way (passed on, given another name, returned by a
+ * method or handed to its callback) is not followed, so the answer is no, unless
+ * its own function returns it.
  */
 function holdsOnlyItsOwn(program: ts.Program, table: CreatedConst, scope: ts.Node): boolean {
   if (!startsWithItsOwn(program, table.initializer)) return false;
@@ -283,24 +304,95 @@ function holdsOnlyItsOwn(program: ts.Program, table: CreatedConst, scope: ts.Nod
       if (stored ? !isOwnValue(program, node.right) : !isUpdate(node)) return false;
     }
     if (isTable(node)) {
-      let use = node;
-      while (ts.isExpression(use.parent) && skipWrappers(use.parent) !== use.parent) {
-        use = use.parent;
-      }
+      const use = outermost(node as ts.Identifier);
       const { parent } = use;
       if (ts.isReturnStatement(parent)) return functionOf(parent) === functionOf(table);
       if (!isAccess(parent) || parent.expression !== use) return false;
-      const call = parent.parent;
-      if (ts.isCallExpression(call) && call.expression === parent) {
-        if (!ts.isPropertyAccessExpression(parent) || parent.name.text === "splice") return false;
-        const stores = STORES.includes(parent.name.text);
-        return !stores || call.arguments.every((a) => isOwnValue(program, a));
+      const call = outermost(parent).parent;
+      if (ts.isTaggedTemplateExpression(call)) return false;
+      if (ts.isCallExpression(call) && skipWrappers(call.expression) === parent) {
+        return (
+          ts.isPropertyAccessExpression(parent) &&
+          keepsTable(program, parent.name.text, call, functionOf(table))
+        );
       }
       return true;
     }
     return !ts.forEachChild(node, (child) => !visit(child));
   };
   return visit(scope);
+}
+
+/**
+ * Does the call `d.name(...)` of a table give nothing else a way to `d`, and store
+ * only what is its own function's? The methods are listed, so one that isn't
+ * (`splice`, `valueOf`, a later addition to the language) gives the answer no.
+ */
+function keepsTable(
+  program: ts.Program,
+  name: string,
+  call: ts.CallExpression,
+  owner: ts.Node | undefined
+): boolean {
+  if (STORES.includes(name) && !call.arguments.every((a) => isOwnValue(program, a))) return false;
+  if (RETURNS_TABLE.includes(name)) {
+    const { parent } = outermost(call);
+    if (ts.isReturnStatement(parent)) return functionOf(parent) === owner;
+    return ts.isExpressionStatement(parent);
+  }
+  if (Object.hasOwn(PASSES_TABLE, name)) {
+    const [callback] = call.arguments;
+    return callback !== undefined && takesFewer(program, callback, PASSES_TABLE[name]);
+  }
+  return STORES.includes(name) || ONLY_READS.includes(name);
+}
+
+/** Can a call of `callback` not read the argument at `index`? */
+function takesFewer(program: ts.Program, callback: ts.Expression, index: number): boolean {
+  let fn: ts.Node = skipWrappers(callback);
+  if (ts.isIdentifier(fn)) {
+    const [declaration, ...others] = declarationsOf(program, fn);
+    if (!declaration || others.length > 0) return isPrimitiveMaker(program, fn);
+    const isConst = ts.isVariableDeclaration(declaration) && isConstVariable(declaration);
+    fn = isConst && declaration.initializer ? skipWrappers(declaration.initializer) : declaration;
+  }
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn) && !ts.isFunctionDeclaration(fn)) {
+    return false;
+  }
+  const parameters = fn.parameters.filter((p) => !isThisParameter(p));
+  return (
+    fn.body !== undefined &&
+    parameters.length <= index &&
+    !parameters.some((p) => p.dotDotDotToken) &&
+    (ts.isArrowFunction(fn) || !mentionsArguments(fn.body))
+  );
+}
+
+/** `Boolean`, `Number` and `String`, which keep nothing they are given. */
+function isPrimitiveMaker(program: ts.Program, name: ts.Identifier): boolean {
+  return (
+    ["Boolean", "Number", "String"].includes(name.text) &&
+    declarationsOf(program, name).every((d) =>
+      program.isSourceFileDefaultLibrary(d.getSourceFile())
+    )
+  );
+}
+
+function isThisParameter(parameter: ts.ParameterDeclaration): boolean {
+  return ts.isIdentifier(parameter.name) && parameter.name.text === "this";
+}
+
+function mentionsArguments(node: ts.Node): boolean {
+  if (ts.isIdentifier(node) && node.text === "arguments") return true;
+  return ts.forEachChild(node, mentionsArguments) ?? false;
+}
+
+/** `node` with the parentheses, `!` and type assertions around it. */
+function outermost(node: ts.Expression): ts.Expression {
+  while (ts.isExpression(node.parent) && skipWrappers(node.parent) !== node.parent) {
+    node = node.parent;
+  }
+  return node;
 }
 
 function functionOf(node: ts.Node): ts.Node | undefined {

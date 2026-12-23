@@ -167,6 +167,7 @@ describe("@pure may write only to its own variables (PEP-069 Wave 1)", () => {
     expand(`import { effect, pure } from "@typesugar/type-system";
 let n = 0; const seen = new Map<string, number>(); const state = { n: 0, xs: [1] };
 const buffer = new ArrayBuffer(8); const rows = [[1]];
+function add(_: number[], i: number, all: number[][]) { all.push([i]); }
 ${before}
 ${body}
 export { f };
@@ -246,6 +247,18 @@ export { f };
       "const o = new Uint8Array(xs.length); o[0] = 1; const c = o.slice(); c[0] = 1; const d = new Float64Array(xs); d[0]++;",
     ],
     ["structuredClone", "const o = structuredClone(state); o.n = 1; o.xs[0] = 1;"],
+    [
+      "a table sorted or reversed in place",
+      "const d = xs.map((x) => [x]); d.sort((a, b) => a[0] - b[0]); (d.reverse()); d.copyWithin(0, 1); d[0][0] = 1; return d.reverse();",
+    ],
+    [
+      "a table that callbacks read",
+      "const last = (row: number[]) => row[0]; const d = xs.map((x) => [x]); d.forEach((row, i) => { d[i][0] = row[0]; }); const s = d.map(last).concat(d.reduce((n, row, i) => n + row[i], 0)); d[0][0] = d.filter(Boolean).length + d.map(function (this: void, row) { return row[0]; })[0]; return s;",
+    ],
+    [
+      "a table read in other ways",
+      "const d = xs.map((x) => [x]); const e = d.concat([xs]).length + d.slice(1).length + d.join().length; const [first] = d.at(0)!; d.pop(); d[0][0] = e + first; return d.includes(xs);",
+    ],
   ])("such as %s", (_, body) => {
     expect(errorsOf(`@pure function f(xs: number[]) { ${body} }`)).toEqual([]);
   });
@@ -290,6 +303,37 @@ export { f };
       /d\[0\]\[0\]/,
     ],
     ["a copy's rows", "const d = rows.slice(); d[0][0] = 1;", /d\[0\]\[0\]/],
+    ...[
+      // Methods that return the table.
+      ["d.reverse().push(xs)", "what reverse returns"],
+      ["d.sort().unshift(xs)", "what sort returns"],
+      ["d.fill([]).push(xs)", "what fill returns"],
+      ["d.copyWithin(0, 1).push(xs)", "what copyWithin returns"],
+      ["(d.reverse()!)[0] = xs", "what reverse returns, by index"],
+      ["const e = d.sort(); e.push(xs)", "what sort returns, by name"],
+      ["(d.valueOf() as number[][]).push(xs)", "what valueOf returns"],
+      ["((d.reverse)()).push(xs)", "what reverse returns, in parentheses"],
+      ["const g = () => d.reverse(); g().push(xs)", "what an arrow returns"],
+      ["const g = () => { return d.reverse(); }; g().push(xs)", "what a closure returns"],
+      // Methods that hand it to their callback.
+      ["d.forEach((_, i, all) => all.push(xs))", "a third parameter"],
+      ["d.map((...a) => a[2].push(xs))", "a rest parameter"],
+      ["d.some(function () { return arguments[2].push(xs); })", "arguments"],
+      ["d.reduce((n, _, i, all) => all.push(xs), 0)", "a fourth parameter of reduce"],
+      [
+        "const g = (_: number[], i: number, all: number[][]) => all.push(xs); d.forEach(g)",
+        "a named function",
+      ],
+      ["d.forEach(add)", "a declared function"],
+      ["d.flatMap((_, i, all) => all)[0] = xs; d.find((_, i, all) => all.push(xs))", "find"],
+      ["d.map(Array)[0][2] = xs", "a built-in function"],
+      // Neither a call nor a read.
+      ["(d.concat as any)`a`.push(xs)", "a template tag"],
+    ].map(([use, name]): [string, string, RegExp] => [
+      `a table after ${use} (${name})`,
+      `const d = [[0], [1]]; ${use}; d[1][0] = 9;`,
+      /writes to d\[1\]\[0\]/,
+    ]),
     ["mapped rows", "const d = rows.map((r) => r); d[0][0] = 1;", /d\[0\]\[0\]/],
     ["an alias of a parameter", "const o = xs; o[0] = 1;", /writes to o\[0\]/],
     ["an object inside one it created", "const o = { xs }; o.xs[0] = 1;", /writes to o\.xs\[0\]/],
