@@ -9,8 +9,8 @@
  *
  * This check inspects each package's built `.` entry (dist/index.js[.cjs]) and
  * fails if it imports/requires `typescript`. It also loads every CommonJS entry
- * the package exports: each has to load, and only those in BUILD_ENTRIES may load
- * TypeScript, themselves or through a dependency. Build-time/infra packages
+ * the package exports, each in its own node: all have to load, and only build
+ * entries such as `./macros` may load TypeScript, directly or through a dependency. Build-time/infra packages
  * (compiler, transformer, plugins, macro provider) are exempt via ALLOWLIST.
  *
  * Run: node scripts/check-runtime-purity.mjs   (exits 1 on any leak)
@@ -18,7 +18,7 @@
  */
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 
 const ROOT = process.cwd();
 const PKGS_DIR = join(ROOT, "packages");
@@ -85,65 +85,87 @@ if (unbuilt.length > 0) {
   process.exit(1);
 }
 
-/** Entries that only a build imports. */
-const BUILD_ENTRIES = new Set([
-  "./macros",
-  // Of the `typesugar` package:
-  "./core",
-  "./transformer",
+/** What of the `typesugar` package only a build imports, beside `./macros`. */
+const TYPESUGAR_BUILD_ENTRIES = new Set([
+  ...["./core", "./transformer"],
   ...["./vite", "./webpack", "./esbuild", "./tsup", "./rollup", "./rolldown"],
 ]);
 
-/** The CommonJS file of each entry in `exports`, with the build entries last. */
-function commonJsEntries(pkgDir) {
-  const { exports = {} } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
-  return Object.entries(exports)
-    .map(([entry, target]) => {
-      const file =
-        typeof target === "string" ? target : (target.require?.default ?? target.require);
-      return { entry, file, build: BUILD_ENTRIES.has(entry) };
-    })
-    .filter(({ entry, file }) => typeof file === "string" && !entry.includes("*"))
-    .filter(({ file }) => /\.c?js$/.test(file))
-    .map((e) => ({ ...e, file: join(pkgDir, e.file) }))
-    .sort((a, b) => Number(a.build) - Number(b.build));
+const isBuildEntry = (name, entry) =>
+  /^\.\/macros($|\/)/.test(entry) || (name === "typesugar" && TYPESUGAR_BUILD_ENTRIES.has(entry));
+
+/** The file that `require` gets for a target in `exports`. */
+const requiredFile = (target) =>
+  typeof target === "object" ? requiredFile(target?.require ?? target?.default) : target;
+
+/** Has a target in `exports` only declarations (`./required`), or is it `null`? */
+const isTypesOnly = (target) =>
+  typeof target === "object" &&
+  Object.entries(target ?? {}).every(([condition, t]) => condition === "types" || isTypesOnly(t));
+
+/** Each entry of the package `name` with its CommonJS file, `./*` written out. */
+function commonJsEntries(name) {
+  const dir = join(PKGS_DIR, name);
+  const { exports, main } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  const targets = typeof exports === "object" ? exports : { ".": exports ?? main };
+  const entries = Object.entries(targets)
+    .filter(([, target]) => !isTypesOnly(target))
+    .flatMap(([entry, target]) => {
+      const file = requiredFile(target);
+      if (!file?.includes("*")) return [{ entry, file }];
+      const [before, after] = file.split("*");
+      return readdirSync(dir, { recursive: true })
+        .map((path) => `./${path.replaceAll("\\", "/")}`)
+        .filter((path) => path.startsWith(before) && path.endsWith(after))
+        .map((path) => ({
+          entry: entry.replace("*", path.slice(before.length, -after.length)),
+          file: path,
+        }));
+    });
+  return entries.map(({ entry, file }) => ({
+    label: `${name} ${entry}`,
+    file: file && join(dir, file),
+    build: isBuildEntry(name, entry),
+  }));
 }
 
-/** Runs in a fresh node: loads the entries in turn, and prints what is wrong with them. */
-function loadEntries(entries) {
-  const loaded = () =>
-    Object.keys(require.cache).find((k) => /[\\/]node_modules[\\/]typescript[\\/]/.test(k));
-  const problems = [];
-  let reported = false;
-  for (const { entry, file, build } of entries) {
-    try {
-      require(file);
-    } catch (e) {
-      problems.push(`${entry} fails to load: ${e}`);
-    }
-    if (!build && !reported && loaded()) {
-      reported = true;
-      problems.push(`${entry} loads ${loaded()}`);
-    }
-  }
-  console.log(JSON.stringify(problems));
-}
-
-const broken = [];
-for (const name of readdirSync(PKGS_DIR)) {
-  if (ALLOWLIST.has(name) || !existsSync(join(PKGS_DIR, name, "package.json"))) continue;
-  const entries = commonJsEntries(join(PKGS_DIR, name));
-  const r = spawnSync(process.execPath, ["-e", `(${loadEntries})(${JSON.stringify(entries)})`], {
-    encoding: "utf8",
+/** What is wrong with an entry, found by loading it in a fresh node, or undefined. */
+function problemWith({ file, build }) {
+  if (!file) return "has no file for `require`";
+  // Not 0: an entry may end the process itself.
+  const [CLEAN, HAS_TYPESCRIPT] = [40, 41];
+  const probe =
+    `require(${JSON.stringify(file)});` +
+    `const isTypeScript = (k) => /[\\\\/]node_modules[\\\\/]typescript[\\\\/]/.test(k);` +
+    `process.exit(Object.keys(require.cache).some(isTypeScript) ? ${HAS_TYPESCRIPT} : ${CLEAN});`;
+  return new Promise((resolve) => {
+    execFile(process.execPath, ["-e", probe], { timeout: 60_000 }, (error, _stdout, stderr) => {
+      const code = error?.code;
+      if (code === CLEAN || (code === HAS_TYPESCRIPT && build)) resolve(undefined);
+      else if (code === HAS_TYPESCRIPT) resolve("loads TypeScript");
+      else {
+        const why = stderr.match(/^\w*Error\b.*/m)?.[0] ?? `node ended with ${code ?? "code 0"}`;
+        resolve(`fails to load: ${why}`);
+      }
+    });
   });
-  // An entry may print something, or end the process.
-  const last = r.stdout.trim().split("\n").at(-1);
-  const problems = r.status === 0 && last ? JSON.parse(last) : [`node failed: ${r.stderr.trim()}`];
-  broken.push(...problems.map((problem) => `${name}: ${problem}`));
 }
+
+const entries = readdirSync(PKGS_DIR)
+  .filter((name) => !ALLOWLIST.has(name) && existsSync(join(PKGS_DIR, name, "package.json")))
+  .flatMap(commonJsEntries);
+const broken = [];
+const queue = [...entries];
+const worker = async () => {
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const problem = await problemWith(next);
+    if (problem) broken.push(`${next.label} ${problem}`);
+  }
+};
+await Promise.all([worker(), worker(), worker(), worker()]);
 if (broken.length > 0) {
-  console.error("✗ Runtime-purity check failed: these packages' CommonJS entries are wrong:");
-  for (const line of broken) console.error(`  - ${line}`);
+  console.error("✗ Runtime-purity check failed: these CommonJS entries are wrong:");
+  for (const line of broken.sort()) console.error(`  - ${line}`);
   console.error("\nWhat needs TypeScript belongs in the `./macros` entry.");
   process.exit(1);
 }
@@ -164,5 +186,5 @@ if (leaks.length > 0) {
 }
 
 console.log(
-  "✓ Runtime-purity check passed: every entry loads, and no runtime entry loads TypeScript."
+  `✓ Runtime-purity check passed: all ${entries.length} CommonJS entries load, and only build entries load TypeScript.`
 );

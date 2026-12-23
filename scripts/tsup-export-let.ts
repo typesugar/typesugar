@@ -13,11 +13,11 @@ type Plugin = NonNullable<Options["plugins"]>[number];
  */
 export const exportLet = (): Plugin => ({
   name: "export-let",
-  renderChunk(code, { map }) {
+  renderChunk(code) {
     if (this.format !== "cjs") return;
     const named = code.replace(/^0 && \(module\.exports = \{[^}]*\}\);/m, (names) =>
       names.replace(/^( *)let(,?)$/m, "$1let: null$2")
     );
-    return { code: named, map };
+    return { code: named };
   },
 });
