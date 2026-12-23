@@ -36,7 +36,6 @@ import {
   globalResolutionScope,
   isInOptedOutScope,
   isMacroOptedOut,
-  isSyntheticNode,
   getSuggestionsForSymbol,
   formatSuggestionsMessage,
   addImportFixes,
@@ -61,6 +60,7 @@ export { isJSDocTagAtLineStart };
 
 import { safeGetNodeText, isPrimitiveType, type VisitFn } from "./transformer-utils.js";
 import {
+  isMacroModuleSpecifier,
   lookupMacroByName,
   isMacroModuleImport,
   isMacroNameRegistered,
