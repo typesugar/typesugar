@@ -11,6 +11,9 @@ import * as ts from "typescript";
 import {
   tryExpandGenericDerive,
   tryExtractSumType,
+  describeSumTypeProblem,
+  DISCRIMINANT_HELP,
+  type SumType,
   instanceScanner,
   resolveTypeclassNameAt,
   reportGenericDeriveFailure,
@@ -42,7 +45,6 @@ import {
   isSyntheticNode,
   topLevelNames,
   TS9060,
-  TS9101,
   TS9102,
   TS9103,
   TS9104,
@@ -780,32 +782,18 @@ export function expandDeriveDecorator(
     }
 
     const typeclass = typeclassOf(arg);
-    const strategy = typeclass ? getGenericDerivation(typeclass) : undefined;
 
-    // Check for non-derivable field types (functions), for a strategy that
-    // can't build them (std's Eq, Ord, Hash, Clone).
-    if (strategy?.rejectsFunctionFields) {
-      for (const field of typeInfo.fields) {
-        if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
-          ctx
-            .diagnostic(TS9101)
-            .at(at)
-            .withArgs({
-              typeclass: deriveName,
-              type: typeName,
-              field: field.name,
-              fieldType: field.typeString,
-            })
-            .emit();
-        }
-      }
-    }
-
-    // Check for union without discriminant
+    // Check for a union whose members nothing tells apart
     if (ts.isTypeAliasDeclaration(node)) {
-      const sumCheck = tryExtractSumType(ctx, node);
-      if (!sumCheck && ts.isUnionTypeNode(node.type)) {
-        ctx.diagnostic(TS9103).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
+      const problem = describeSumTypeProblem(ctx, node);
+      if (problem) {
+        ctx
+          .diagnostic(TS9103)
+          .at(at)
+          .withArgs({ typeclass: deriveName, type: typeName })
+          .note(problem)
+          .help(DISCRIMINANT_HELP)
+          .emit();
         continue;
       }
     }
@@ -945,6 +933,11 @@ export function extractTypeInfo(
     return { name, fields: [], typeParameters, type, kind: "primitive" };
   }
 
+  // A union whose members nothing tells apart: a derive macro must not take its
+  // common fields for all of them.
+  const kind = type.isUnion() ? "sum" : "product";
+  const variants = kind === "sum" ? [] : undefined;
+
   const fields: DeriveFieldInfo[] = [];
   let properties: ts.Symbol[];
   try {
@@ -955,7 +948,7 @@ export function extractTypeInfo(
       `could not list the properties of '${name}' (${e instanceof Error ? e.message : String(e)}); ` +
         `derived code will see no fields`
     );
-    return { name, fields: [], typeParameters, type, kind: "product" };
+    return { name, fields: [], typeParameters, type, kind, variants };
   }
 
   let isRecursive = false;
@@ -1005,7 +998,7 @@ export function extractTypeInfo(
     });
   }
 
-  return { name, fields, typeParameters, type, kind: "product", isRecursive };
+  return { name, fields, typeParameters, type, kind, variants, isRecursive };
 }
 
 function extractSumTypeInfo(
@@ -1014,102 +1007,66 @@ function extractSumTypeInfo(
   name: string,
   typeParameters: ts.TypeParameterDeclaration[],
   type: ts.Type,
-  sumInfo: { discriminant: string; variants: Array<{ tag: string; typeName: string }> }
+  sumInfo: SumType
 ): DeriveTypeInfo {
   const variants: DeriveVariantInfo[] = [];
   let isRecursive = false;
 
-  if (ts.isUnionTypeNode(node.type)) {
-    for (const member of node.type.types) {
-      let memberType: ts.Type;
-      let variantInfo: { tag: string; typeName: string } | undefined;
-      try {
-        memberType = ctx.typeChecker.getTypeFromTypeNode(member);
-      } catch (e) {
-        ctx.reportWarning(
-          member,
-          `could not resolve a variant of '${name}' (${e instanceof Error ? e.message : String(e)}); ` +
-            `derived code will not handle it`
-        );
-        continue;
-      }
-      if (ts.isTypeReferenceNode(member)) {
-        const memberTypeName = ts.isIdentifier(member.typeName)
-          ? member.typeName.text
-          : safeGetNodeText(member.typeName, ctx.sourceFile);
-        variantInfo = sumInfo.variants.find((v) => v.typeName === memberTypeName);
-      } else if (ts.isTypeLiteralNode(member)) {
-        // Inline `{ kind: "square"; ... }`: tryExtractSumType names it
-        // `${alias}_${tag}`; recover its tag from the discriminant's type.
-        const discProp = memberType.getProperty(sumInfo.discriminant);
-        const discDecl = discProp?.getDeclarations()?.[0];
-        const discType =
-          discProp && discDecl
-            ? ctx.typeChecker.getTypeOfSymbolAtLocation(discProp, discDecl)
-            : undefined;
-        if (discType?.isStringLiteral()) {
-          const tag = discType.value;
-          variantInfo = sumInfo.variants.find(
-            (v) => v.tag === tag && v.typeName === `${name}_${tag}`
-          );
+  for (const variantInfo of sumInfo.variants) {
+    const memberType = variantInfo.type;
+    const fields: DeriveFieldInfo[] = [];
+
+    try {
+      const props = ctx.typeChecker.getPropertiesOfType(memberType);
+      for (const prop of props) {
+        if (prop.name === sumInfo.discriminant) continue;
+
+        const declarations = prop.getDeclarations();
+        if (!declarations || declarations.length === 0) continue;
+
+        const decl = declarations[0];
+        let propType: ts.Type;
+        let propTypeString: string;
+        try {
+          propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
+          propTypeString = ctx.typeChecker.typeToString(propType);
+        } catch {
+          propType = memberType;
+          propTypeString = "unknown";
         }
-      }
-      if (!variantInfo) continue;
 
-      const fields: DeriveFieldInfo[] = [];
-
-      try {
-        const props = ctx.typeChecker.getPropertiesOfType(memberType);
-        for (const prop of props) {
-          if (prop.name === sumInfo.discriminant) continue;
-
-          const declarations = prop.getDeclarations();
-          if (!declarations || declarations.length === 0) continue;
-
-          const decl = declarations[0];
-          let propType: ts.Type;
-          let propTypeString: string;
-          try {
-            propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
-            propTypeString = ctx.typeChecker.typeToString(propType);
-          } catch {
-            propType = memberType;
-            propTypeString = "unknown";
-          }
-
-          if (propTypeString === name || propTypeString.includes(`${name}<`)) {
-            isRecursive = true;
-          }
-
-          const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-          const readonly =
-            ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
-              ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
-              : false;
-
-          fields.push({
-            name: prop.name,
-            typeString: propTypeString,
-            type: propType,
-            optional,
-            readonly,
-            symbol: prop,
-          });
+        if (propTypeString === name || propTypeString.includes(`${name}<`)) {
+          isRecursive = true;
         }
-      } catch (e) {
-        ctx.reportWarning(
-          member,
-          `could not list the fields of variant '${variantInfo.tag}' of '${name}' ` +
-            `(${e instanceof Error ? e.message : String(e)}); derived code will see no fields`
-        );
-      }
 
-      variants.push({
-        tag: variantInfo.tag,
-        typeName: variantInfo.typeName,
-        fields,
-      });
+        const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
+        const readonly =
+          ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
+            ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
+            : false;
+
+        fields.push({
+          name: prop.name,
+          typeString: propTypeString,
+          type: propType,
+          optional,
+          readonly,
+          symbol: prop,
+        });
+      }
+    } catch (e) {
+      ctx.reportWarning(
+        node,
+        `could not list the fields of variant '${variantInfo.tag}' of '${name}' ` +
+          `(${e instanceof Error ? e.message : String(e)}); derived code will see no fields`
+      );
     }
+
+    variants.push({
+      tag: variantInfo.tag,
+      typeName: variantInfo.typeName,
+      fields,
+    });
   }
 
   return {

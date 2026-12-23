@@ -370,14 +370,31 @@ class Point {
 }
 ```
 
-**Sum types** (discriminated unions) derive by switching on the discriminant tag:
+**Sum types** (discriminated unions) derive by switching on the field that tells the members apart:
 
 ```typescript
 /** @derive(Eq, Debug, Json) */
 type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; height: number };
 ```
 
-The generated Eq checks the tag first, then compares variant-specific fields. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
+That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why, for example that `kind` is `"held"` in two members. A member can itself be a union, whose members then count one by one.
+
+The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. (A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order: use one you wrote out for `Ord`.) Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
+
+## Types a Derive Refuses
+
+An instance derived for one of the typeclasses above covers the whole value. When the generated code can't read or compare part of it, the derive is an error that names the part:
+
+| Part of the type                   | Refused by                                                                                                                       |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| A `#private` field of a class      | Every derive                                                                                                                     |
+| A field keyed by a `unique symbol` | Every derive except `Clone`, which refuses only one it can't copy by reference                                                   |
+| An index signature                 | Every derive except `Clone`; `Default`, whose value has only the named fields; and `TypeGuard` when it allows `unknown` or `any` |
+| A field that holds a function      | `Ord` and `Hash`, and `Eq` unless the function's type has an `Eq` instance ([TS9101](../errors/TS9101.md))                       |
+
+A brand is accepted, because it holds nothing: a symbol-keyed field with one possible value (`readonly [brand]: "UserId"`), also an optional one when its key is a `declare const` in your own source. In a union, the rule applies only where the derive reads the members' fields: `TypeGuard` checks only the tag, so it accepts them all.
+
+Write the instance by hand for such a type, with `/** @impl Eq<T> */`, and leave out the part that doesn't matter.
 
 ## Operator Overloading
 

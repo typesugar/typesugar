@@ -106,6 +106,8 @@ export {
   registerTypeclassMacros,
   instanceVarName,
   tryExtractSumType,
+  describeSumTypeProblem,
+  type SumType,
   getTypeclassesForMethod,
   extractOpFromJSDoc,
   extractOpsFromJSDoc,
@@ -114,6 +116,7 @@ export {
   type InstanceInfo,
   type SyntaxEntry,
 } from "./typeclass.js";
+export { DISCRIMINANT_HELP } from "./union-members.js";
 export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
   registerInstanceMethodsFromAST,

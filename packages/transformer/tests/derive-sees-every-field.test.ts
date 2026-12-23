@@ -1,0 +1,492 @@
+/**
+ * A derived instance takes every field of its type into account, or the derive
+ * is refused with an error. Each case transforms a module, and if the
+ * transform reports no error, runs it: the derive passes by refusing or by
+ * giving the right answer.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
+import { transformCode } from "../src/pipeline.js";
+
+// Under the package, so the module's `typesugar` imports resolve.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".typesugar");
+let dir: string;
+beforeAll(() => {
+  fs.mkdirSync(root, { recursive: true });
+  dir = fs.mkdtempSync(path.join(root, "derive-fields-"));
+});
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+const compilerOptions: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+};
+
+/** "refused" for a derive error, or what the module's `result` is. */
+function outcome(name: string, source: string): unknown {
+  const file = path.join(dir, `${name}.ts`);
+  const code = `import "typesugar/required";\nimport type { Eq, Ord, Clone, Hash, Json, TypeGuard } from "typesugar";\n${source}\nconsole.log(JSON.stringify(result));\n`;
+  fs.writeFileSync(file, code);
+  const out = transformCode(code, {
+    fileName: file,
+    compilerOptions,
+  });
+  const errors = out.diagnostics.filter((d) => d.severity === "error");
+  if (errors.length > 0) {
+    // Only a derive error is a refusal; a macro that crashed reports TS9999.
+    const refused = errors.every((d) => d.code !== undefined && d.code >= 9101 && d.code <= 9199);
+    return refused ? "refused" : `failed: ${errors[0].message.slice(0, 300)}`;
+  }
+  const js = file.replace(/\.ts$/, ".mjs");
+  fs.writeFileSync(
+    js,
+    ts.transpileModule(out.code, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    }).outputText
+  );
+  const run = spawnSync(process.execPath, [js], { encoding: "utf-8", timeout: 30_000 });
+  return run.status === 0 ? JSON.parse(run.stdout) : `threw: ${run.stderr.slice(0, 300)}`;
+}
+
+/** Two of the three members have the same `kind`, and `from` is not in the third. */
+const heldTwice = (derives: string) => `
+/** @derive(${derives}) */ interface Weight { grams: number }
+/** @derive(${derives}) */ interface HeldPaid { kind: "held"; from: "paid"; note: Weight }
+/** @derive(${derives}) */ interface HeldPacked { kind: "held"; from: "packed"; parcels: Weight[] }
+/** @derive(${derives}) */ interface Open { kind: "open"; id: string }
+/** @derive(${derives}) */ type Order = HeldPaid | HeldPacked | Open;
+const packed = (grams: number): Order => ({ kind: "held", from: "packed", parcels: [{ grams }] });`;
+
+const cases: Array<[name: string, source: string, right: unknown]> = [
+  [
+    "eq-private",
+    `/** @derive(Eq) */
+class Secret { readonly id = 1; #x: number; constructor(x: number) { this.#x = x; } }
+const result = Secret.Eq.equals(new Secret(1), new Secret(2));`,
+    false,
+  ],
+  [
+    "guard-private",
+    `/** @derive(TypeGuard) */
+class Secret { #x = 7; id = 1; }
+const result = Secret.TypeGuard.is(new Secret());`,
+    true,
+  ],
+  [
+    "eq-symbol-key",
+    `const tag: unique symbol = Symbol("tag");
+/** @derive(Eq) */
+interface Tagged { a: number; [tag]: number }
+const result = Tagged.Eq.equals({ a: 1, [tag]: 1 }, { a: 1, [tag]: 2 });`,
+    false,
+  ],
+  [
+    "eq-index-signature",
+    `/** @derive(Eq) */
+interface Bag { id: string; [k: string]: string }
+const result = Bag.Eq.equals({ id: "1", extra: "b" }, { id: "1", extra: "c" });`,
+    false,
+  ],
+  [
+    "json-index-signature",
+    `/** @derive(Json) */
+interface Bag { id: string; [k: string]: string }
+const result = JSON.parse(JSON.stringify(Bag.Json.toJson({ id: "1", extra: "b" })));`,
+    { id: "1", extra: "b" },
+  ],
+  [
+    "eq-function-field",
+    `import { derived } from "typesugar";
+interface F { x: number; cb: () => number }
+export const eqF = derived<Eq<F>>();
+const result = eqF.equals({ x: 1, cb: () => 1 }, { x: 1, cb: () => 2 });`,
+    false,
+  ],
+  [
+    "eq-function-field-in-variant",
+    `import { derived } from "typesugar";
+type U = { kind: "a"; cb: () => number } | { kind: "b" };
+export const eqU = derived<Eq<U>>();
+const result = eqU.equals({ kind: "a", cb: () => 1 }, { kind: "a", cb: () => 2 });`,
+    false,
+  ],
+  [
+    "eq-shared-literal",
+    `/** @derive(Eq) */
+type U = { version: "v1"; kind: "a"; x: number } | { version: "v1"; kind: "b"; y: number };
+const result = U.Eq.equals({ version: "v1", kind: "b", y: 1 }, { version: "v1", kind: "b", y: 2 });`,
+    false,
+  ],
+  [
+    "ord-shared-literal",
+    `/** @derive(Eq, Ord) */
+type U = { version: "v1"; kind: "a"; x: number } | { version: "v1"; kind: "b"; y: number };
+const result = U.Ord.compare({ version: "v1", kind: "b", y: 1 }, { version: "v1", kind: "b", y: 2 }) < 0;`,
+    true,
+  ],
+  [
+    "clone-shared-literal",
+    `/** @derive(Clone) */
+type U = { version: "v1"; kind: "a"; x: number[] } | { version: "v1"; kind: "b"; y: number[] };
+const result = U.Clone.clone({ version: "v1", kind: "b", y: [1] });`,
+    { version: "v1", kind: "b", y: [1] },
+  ],
+  [
+    "clone-getter",
+    `/** @derive(Clone) */
+class G { constructor(public n: number) {} get items() { return [this.n]; } }
+const result = G.Clone.clone(new G(3)).items;`,
+    [3],
+  ],
+  [
+    "eq-tag-shared-by-two-members",
+    `${heldTwice("Eq")}
+const result = [Order.Eq.equals(packed(1), packed(1)), Order.Eq.equals(packed(1), packed(2))];`,
+    [true, false],
+  ],
+  [
+    "clone-tag-shared-by-two-members",
+    `${heldTwice("Clone")}
+const from = packed(1);
+const to = Order.Clone.clone(from);
+const result = [to, (to as HeldPacked).parcels[0] === (from as HeldPacked).parcels[0]];`,
+    [{ kind: "held", from: "packed", parcels: [{ grams: 1 }] }, false],
+  ],
+  [
+    "derived-eq-tag-shared-by-two-members",
+    `import { derived } from "typesugar";
+${heldTwice("Eq")}
+type Either = HeldPaid | HeldPacked | Open;
+export const eqEither = derived<Eq<Either>>();
+const result = [eqEither.equals(packed(1), packed(1)), eqEither.equals(packed(1), packed(2))];`,
+    [true, false],
+  ],
+];
+
+/** The errors of a module that must not build. */
+function errorsOf(source: string): string[] {
+  const file = path.join(dir, "errors.ts");
+  const code = `import "typesugar/required";\nimport { derived } from "typesugar";\nimport type { Eq, Hash, Json, Clone } from "typesugar";\n${source}\n`;
+  const out = transformCode(code, { fileName: file, compilerOptions });
+  return out.diagnostics
+    .filter((d) => d.severity === "error")
+    .map((d) => `TS${d.code} ${d.message}`);
+}
+
+describe("a derive sees every field, or refuses", () => {
+  for (const [name, source, right] of cases) {
+    it(name, () => {
+      expect(["refused", right]).toContainEqual(outcome(name, source));
+    });
+  }
+
+  it("a union may name its discriminant anything", () => {
+    expect(
+      outcome(
+        "status-discriminant",
+        `/** @derive(Eq, Clone) */
+type S = { status: "on"; at: number[] } | { status: "off" };
+const on = (n: number): S => ({ status: "on", at: [n] });
+const from = on(1);
+const to = S.Clone.clone(from);
+const result = [
+  S.Eq.equals(on(1), on(1)),
+  S.Eq.equals(on(1), on(2)),
+  S.Eq.equals(on(1), { status: "off" }),
+  S.Eq.equals(from, to),
+  (to as { at: number[] }).at === (from as { at: number[] }).at,
+];`
+      )
+    ).toEqual([true, false, false, true, false]);
+  });
+
+  it("a union may have a union as a member, and members in any form", () => {
+    expect(
+      outcome(
+        "nested-union",
+        `interface A { kind: "a"; x: number }
+interface B { kind: "b"; y: number }
+type Inner = A | B;
+/** @derive(Eq, Clone, Hash) */
+type All = (Inner) | { kind: "c"; z: number } | (B & { kind: "d" } extends never ? { kind: "d" } : never);
+const b = (y: number): All => ({ kind: "b", y });
+const result = [All.Eq.equals(b(1), b(1)), All.Eq.equals(b(1), b(2)), All.Clone.clone(b(3))];`
+      )
+    ).toEqual([true, false, { kind: "b", y: 3 }]);
+  });
+
+  it("Ord orders a union's members as they are written", () => {
+    expect(
+      outcome(
+        "union-order",
+        `interface High { level: "high"; n: number }
+interface Low { level: "low"; n: number }
+const first: High = { level: "high", n: 0 };
+/** @derive(Eq, Ord) */
+type Level = Low | High;
+const low: Level = { level: "low", n: 9 };
+const result = [Level.Ord.compare(low, first), Level.Ord.compare(first, low)];`
+      )
+    ).toEqual([-1, 1]);
+  });
+
+  it("a brand's symbol key holds nothing, so it doesn't stop a derive", () => {
+    expect(
+      outcome(
+        "brand",
+        `declare const brand: unique symbol;
+/** @derive(Eq) */
+interface User { id: string; readonly [brand]: "User" }
+const user = (id: string) => ({ id }) as User;
+const result = [User.Eq.equals(user("a"), user("a")), User.Eq.equals(user("a"), user("b"))];`
+      )
+    ).toEqual([true, false]);
+  });
+
+  it("an array of unions is not an array of functions", () => {
+    expect(
+      outcome(
+        "union-array",
+        `/** @derive(Eq) */
+interface Row { cells: (string | number)[] }
+const result = [Row.Eq.equals({ cells: [1, "a"] }, { cells: [1, "a"] }), Row.Eq.equals({ cells: [1] }, { cells: ["1"] })];`
+      )
+    ).toEqual([true, false]);
+  });
+
+  it("Clone keeps a function as it is", () => {
+    expect(
+      outcome(
+        "clone-function",
+        `/** @derive(Clone) */
+interface Job { args: number[]; run: (n: number) => number }
+const job: Job = { args: [1], run: (n) => n + 1 };
+const copy = Job.Clone.clone(job);
+const result = [copy.run === job.run, copy.args === job.args, copy.args];`
+      )
+    ).toEqual([true, false, [1]]);
+  });
+
+  it("Eq compares a function through its own instance, and refuses it without one", () => {
+    const source = (instance: string) => `type Cb = () => number;
+${instance}
+/** @derive(Eq) */ interface F { x: number; cb: Cb; more?: Cb[] }
+/** @derive(Eq) */ type U = { kind: "a"; cb: Cb } | { kind: "b" };
+const one: Cb = () => 1;
+const two: Cb = () => 2;
+const result = [
+  F.Eq.equals({ x: 1, cb: one }, { x: 1, cb: one }),
+  F.Eq.equals({ x: 1, cb: one }, { x: 1, cb: two }),
+  F.Eq.equals({ x: 1, cb: one, more: [one] }, { x: 1, cb: one, more: [two] }),
+  U.Eq.equals({ kind: "a", cb: one }, { kind: "a", cb: two }),
+];`;
+    const instance = `/** @impl Eq<Cb> */
+export const eqCb: Eq<Cb> = {
+  equals: (a, b) => Object.is(a, b),
+  notEquals: (a, b) => !Object.is(a, b),
+};`;
+    expect(outcome("function-instance", source(instance))).toEqual([true, false, false, false]);
+    expect(outcome("function-no-instance", source(""))).toBe("refused");
+    expect(errorsOf(`/** @derive(Eq) */ interface Only { run: () => void }`)[0]).toMatch(
+      /^TS9101 /
+    );
+    expect(
+      outcome(
+        "only-functions",
+        `type Cb = () => number;
+${instance}
+/** @derive(Eq) */ interface Only { cb: Cb }
+const one: Cb = () => 1;
+const result = [Only.Eq.equals({ cb: one }, { cb: one }), Only.Eq.equals({ cb: one }, { cb: () => 1 })];`
+      )
+    ).toEqual([true, false]);
+  });
+
+  it("Clone keeps a constructor as it is", () => {
+    expect(
+      outcome(
+        "clone-constructor",
+        `/** @derive(Clone) */
+interface Kind { args: number[]; Ctor: new (n: number) => Date }
+const copy = Kind.Clone.clone({ args: [1], Ctor: Date });
+const result = [copy.Ctor === Date, new copy.Ctor(0).getTime()];`
+      )
+    ).toEqual([true, 0]);
+  });
+
+  it("an accessor field and an interface's getter hold state", () => {
+    expect(errorsOf(`/** @derive(Eq) */ class S { id = 1; accessor #x = 2; }`)[0]).toContain(
+      "'#x' is #private"
+    );
+    expect(
+      errorsOf(
+        `const t: unique symbol = Symbol();\n/** @derive(Eq) */ interface S { id: number; get [t](): number }`
+      )[0]
+    ).toContain("unique symbol");
+    expect(errorsOf(`/** @derive(Eq) */ class S { id = 1; get #x() { return this.id; } }`)).toEqual(
+      []
+    );
+  });
+
+  it("a key that only marks the type doesn't stop a derive", () => {
+    const real = `const brand: unique symbol = Symbol();`;
+    const phantom = `declare const brand: unique symbol;`;
+    const user = (field: string) => `\n/** @derive(Eq) */ interface User { id: string; ${field} }`;
+    for (const field of [`[brand]?: "U"`, `[brand]?: never`, `[brand]: void`]) {
+      expect(errorsOf(phantom + user(field))).toEqual([]);
+    }
+    expect(errorsOf(real + user(`[brand]?: never`))).toEqual([]);
+    expect(errorsOf(real + user(`[brand]?: "U"`))[0]).toContain("unique symbol");
+    // `declare const` may name a symbol that a script defines, so a field that
+    // can hold more than a mark counts.
+    expect(errorsOf(phantom + user(`[brand]: number`))[0]).toContain("unique symbol");
+  });
+
+  it("TypeGuard has nothing to check in fields that can be anything", () => {
+    expect(
+      outcome(
+        "guard-open",
+        `/** @derive(TypeGuard) */ interface Bag { id: number; [k: string]: unknown }
+const result = [Bag.TypeGuard.is({ id: 1, more: "x" }), Bag.TypeGuard.is({ id: "1" })];`
+      )
+    ).toEqual([true, false]);
+  });
+
+  it("a union's never member isn't one of its members", () => {
+    expect(
+      outcome(
+        "never-member",
+        `type No = never;
+/** @derive(Eq) */ type U = { kind: "a"; n: number } | { kind: "b" } | No;
+const result = U.Eq.equals({ kind: "a", n: 1 }, { kind: "a", n: 2 });`
+      )
+    ).toBe(false);
+  });
+
+  it("a recursive generic union", () => {
+    expect(
+      outcome(
+        "generic-tree",
+        `import { derived } from "typesugar";
+interface Leaf<T> { k: "leaf"; v: T }
+interface Branch<C> { k: "branch"; kids: C[] }
+type Tree<T> = Leaf<T> | Branch<Tree<T>>;
+export const cloneTree = derived<Clone<Tree<number>>>();
+/** @derive(Clone) */ interface Doc { root: Tree<string> }
+interface Box<K extends string, T> { kind: K; v: T }
+type Rec<T> = Box<"a", Rec<T>[]> | Box<"b", T>;
+export const cloneRec = derived<Clone<Rec<number>>>();
+type Grow<T> = Box<"a", Grow<T[]>[]> | Box<"b", T>;
+export const guardGrow = derived<TypeGuard<Grow<number>>>();
+const tree: Tree<number> = { k: "branch", kids: [{ k: "leaf", v: 1 }] };
+const copy = cloneTree.clone(tree);
+const doc: Doc = { root: { k: "branch", kids: [{ k: "leaf", v: "x" }] } };
+const result = [
+  copy,
+  (copy as { kids: unknown }).kids === tree.kids,
+  Doc.Clone.clone(doc),
+  cloneRec.clone({ kind: "a", v: [{ kind: "b", v: 1 }] }),
+  guardGrow.is({ kind: "b" }),
+];`
+      )
+    ).toEqual([
+      { k: "branch", kids: [{ k: "leaf", v: 1 }] },
+      false,
+      { root: { k: "branch", kids: [{ k: "leaf", v: "x" }] } },
+      { kind: "a", v: [{ kind: "b", v: 1 }] },
+      true,
+    ]);
+  });
+
+  it("Ord follows the written order of one generic type used twice", () => {
+    expect(
+      outcome(
+        "generic-order",
+        `import { derived } from "typesugar";
+interface Box<K extends string, T> { kind: K; v: T }
+type AB<T> = Box<"a", T> | Box<"b", T>;
+type BA<T> = Box<"b", T> | Box<"a", T>;
+export const ordAB = derived<Ord<AB<number>>>();
+export const ordBA = derived<Ord<BA<number>>>();
+const a = { kind: "a", v: 1 } as const;
+const b = { kind: "b", v: 1 } as const;
+type NullAB<T> = Box<"a", T | null> | Box<"b", T | null>;
+type NullBA<T> = Box<"b", T | null> | Box<"a", T | null>;
+export const ordNullAB = derived<Ord<NullAB<number>>>();
+export const ordNullBA = derived<Ord<NullBA<number>>>();
+type Two<K1 extends string, K2 extends string> = Box<K1, number> | Box<K2, number>;
+export const ordTwoAB = derived<Ord<Two<"a", "b">>>();
+export const ordTwoBA = derived<Ord<Two<"b", "a">>>();
+/** @derive(Eq, Ord) */ type InAB = AB<number> | { kind: "c" };
+/** @derive(Eq, Ord) */ type InBA = BA<number> | { kind: "c" };
+type PassAB<X> = AB<X>;
+type PassBA<X> = BA<X>;
+export const ordPassAB = derived<Ord<PassAB<number>>>();
+export const ordPassBA = derived<Ord<PassBA<number>>>();
+const result = [
+  [ordPassAB.compare(a, b), ordPassBA.compare(a, b)],
+  [InAB.Ord.compare(a, b), InBA.Ord.compare(a, b)],
+  [ordAB.compare(a, b), ordBA.compare(a, b)],
+  [ordNullAB.compare(a, b), ordNullBA.compare(a, b)],
+  [ordTwoAB.compare(a, b), ordTwoBA.compare(a, b)],
+];`
+      )
+    ).toEqual([
+      [-1, 1],
+      [-1, 1],
+      [-1, 1],
+      [-1, 1],
+      [-1, 1],
+    ]);
+  });
+
+  it("names the field that holds a function (TS9101)", () => {
+    const callback = "type Callback = () => void;\n";
+    for (const source of [
+      `/** @derive(Eq) */ interface F { x: number; done: Callback }`,
+      `interface F { x: number; done?: Callback }\nexport const f = derived<Eq<F>>();`,
+      `interface F { x: number; done: Callback[] }\nexport const f = derived<Hash<F>>();`,
+    ]) {
+      const [error, ...more] = errorsOf(callback + source);
+      expect(error).toMatch(/^TS9101 .*<F>: field `done` has type/);
+      expect(more).toEqual([]);
+    }
+    expect(
+      errorsOf(
+        `${callback}interface A { kind: "a"; done: Callback }\n/** @derive(Eq) */ type F = A | { kind: "b" };`
+      )[0]
+    ).toMatch(/^TS9101 .*field `A\.done` has type/);
+  });
+
+  it("says why nothing tells a union's members apart", () => {
+    const union = heldTwice("Eq").split("\nconst packed")[0];
+    const repeated = '`kind` is "held" in both HeldPaid and HeldPacked';
+    expect(errorsOf(union)).toHaveLength(1);
+    expect(errorsOf(union)[0]).toMatch(/^TS9103 /);
+    expect(errorsOf(union)[0]).toContain(repeated);
+    const byCall = union.replace("/** @derive(Eq) */ type Order", "type Order");
+    const [error] = errorsOf(`${byCall}\nexport const eqOrder = derived<Eq<Order>>();`);
+    expect(error).toMatch(/^TS9106 /);
+    expect(error).toContain(repeated);
+  });
+
+  it("says which part of a value the derived code can't read", () => {
+    const why = (source: string) => errorsOf(source)[0];
+    expect(why(`/** @derive(Eq) */ class S { id = 1; #x = 2; }`)).toContain("'#x' is #private");
+    expect(why(`/** @derive(Eq) */ interface S { id: number; [k: string]: number }`)).toContain(
+      "index signature"
+    );
+    expect(
+      why(
+        `const tag: unique symbol = Symbol();\n/** @derive(Hash) */ interface S { id: number; [tag]: number }`
+      )
+    ).toContain("unique symbol");
+  });
+});
