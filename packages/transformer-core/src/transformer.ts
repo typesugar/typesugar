@@ -741,6 +741,8 @@ class MacroTransformer {
   private failedLabelValues = new Set<string>();
   /** The labeled statements dispatched so far: one that a macro gave back is not tried again. */
   private dispatchedLabels = new WeakSet<ts.LabeledStatement>();
+  /** The detached continuations reported: `if (c) seq: … else seq: … yield: …` has one. */
+  private detachedLabels = new WeakSet<ts.LabeledStatement>();
 
   /**
    * Simplify arrow bodies of the shape
@@ -866,12 +868,15 @@ class MacroTransformer {
     }
     const detached = detachedContinuation(stmt, macro);
     if (detached) {
-      this.ctx.reportError(
-        detached,
-        `'${detached.label.text}:' is not part of the '${label}:' block before it, which ends the ` +
-          `statement it is in. Put braces round both: ` +
-          `{ ${label}: { ... } ${detached.label.text}: { ... } }`
-      );
+      if (!this.detachedLabels.has(detached)) {
+        this.detachedLabels.add(detached);
+        this.ctx.reportError(
+          detached,
+          `'${detached.label.text}:' is not part of the '${label}:' block before it, which ends the ` +
+            `statement it is in. Put braces round both: ` +
+            `{ ${label}: { ... } ${detached.label.text}: { ... } }`
+        );
+      }
       return undefined;
     }
     return this.visit(this.ctx.factory.createBlock([stmt], true));
@@ -1211,9 +1216,10 @@ class MacroTransformer {
               }
             }
             // The invocation spans the labeled block, its continuation and a
-            // merged `const x = let` before it (origin-tags.ts).
+            // merged `const x = let` before it (origin-tags.ts). `stmt` may be one
+            // that `assert:` or `@tailrec` rebuilt, which no parent leads to its file.
             tagMacroOutput(newStatements.slice(firstOut), stmt, `${labelName}:`, {
-              start: (invocationFrom ?? stmt).getStart(),
+              start: (invocationFrom ?? stmt).getStart(this.ctx.sourceFile),
               end: (continuation ?? stmt).end,
             });
 

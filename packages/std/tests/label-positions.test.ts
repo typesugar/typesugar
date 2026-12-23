@@ -9,6 +9,8 @@ import { describe, it, expect } from "vitest";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { transformCode } from "@typesugar/transformer";
+import * as contracts from "@typesugar/contracts";
+import "@typesugar/contracts/macros";
 import { transformAndRun } from "./match-exec-helpers.js";
 
 const HEADER = `import "@typesugar/std/syntax/match";
@@ -108,6 +110,41 @@ describe("match: switch where the grammar takes one statement", () => {
     expect(run(true, B, [])).toEqual(["b", "b"]);
   });
 
+  it.each([
+    ["with no braces", ""],
+    ["in braces", "{}"],
+  ])("in a function that another macro rebuilds first, %s", (_, braces) => {
+    const [open = "", close = ""] = braces;
+    const run = (code: string, ...args: unknown[]) => {
+      const modules = { "@typesugar/contracts": contracts, "@typesugar/contracts/syntax": {} };
+      const r = transformAndRun(code, { modules });
+      expect(r.errors).toEqual([]);
+      expect(r.runError).toBeUndefined();
+      return (r.exports.f as Fn)(...args);
+    };
+    const checked = `import "@typesugar/contracts/syntax";
+${HEADER}export function f(x: S): number {
+  let n = 0;
+  for (const i of [1, 2]) ${open} match: switch (x.k) {
+    case "a": assert: { i > 0; } n += i; break;
+    case "b": n -= i;
+  } ${close}
+  return n;
+}`;
+    expect([run(checked, A), run(checked, B)]).toEqual([3, -3]);
+
+    const recursive = `import { tailrec } from "@typesugar/macros";
+${HEADER}/** @tailrec */
+export function f(x: S, n: number, sum: number): number {
+  if (n > 0) ${open} match: switch (x.k) {
+    case "a": return f(x, n - 1, sum + n);
+    case "b": return f(x, n - 1, sum - n);
+  } ${close}
+  return sum;
+}`;
+    expect([run(recursive, A, 2, 0), run(recursive, B, 2, 0)]).toEqual([3, -3]);
+  });
+
   it("reports a missing variant there, once", () => {
     const { errors } = transformAndRun(
       `${HEADER}export function f(on: boolean, x: S): void { if (on) match: switch (x) { case { k: "a" }: return; } }`
@@ -177,6 +214,8 @@ describe("a comprehension with no braces round it", () => {
     ["a label", `outer: ${SEQ}`],
     ["a label in an if", `if (on) outer: ${SEQ}`],
     ["an if in a case", `switch (on) { case true: if (on) ${SEQ} }`],
+    ["two branches", `if (on) seq: { a << [1]; } else ${SEQ}`],
+    ["an if, with no braces of its own", `if (on) seq: { a << [1]; } yield: log.push(a);`],
   ])("says that yield: is not in the %s", (_, statement) => {
     const { errors, warnings } = transformAndRun(loop(statement));
     expect(errors).toHaveLength(1);
@@ -199,6 +238,16 @@ describe("a comprehension with no braces round it", () => {
       )
     );
     expect(renamed.errors).toEqual([expect.stringContaining("not part of the 'chain:' block")]);
+  });
+
+  it("takes a loop with a continuation's label for a loop", () => {
+    const { errors, exports } = transformAndRun(
+      loop(
+        `if (on) seq: { a << [log.push(0)]; } pure: for (const i of [1, 2]) { log.push(i); continue pure; }`
+      )
+    );
+    expect(errors).toEqual([]);
+    expect((exports.f as Fn)(true, [])).toEqual([0, 1, 2]);
   });
 
   it("reports what is wrong in the block once", () => {

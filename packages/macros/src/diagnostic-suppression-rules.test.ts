@@ -882,6 +882,73 @@ export function plainSwitchInside(s: Shape, n: number): number {
     for (const d of fallsOff) expect(suppressed(d)).toBe(false);
   });
 
+  it("does NOT suppress TS2366 when no case may take the value: the macro doesn't check it", () => {
+    const KINDS = `match: switch (s) { case { kind: "circle" }: return 1; case { kind: "rect" }: return 2; }`;
+    const { diags, suppressed, text } = check(`import "./match.js";
+${SHAPE}
+declare const parse: (text: string) => any;
+type Id = string & { readonly brand: "Id" };
+export function anyValue(s: any): number { ${KINDS} }
+export function inElse(s: any, c: boolean): number { if (c) return 0; else ${KINDS} }
+export function parsed(t: string): number { ${KINDS.replace("(s)", "(parse(t))")} }
+export function unknownValue(s: unknown): number { match: switch (s) { case 1: return 1; } }
+export function generic<T>(s: T): number { match: switch (s) { case 1: return 1; } }
+export function text<T extends string>(s: T): number { match: switch (s) { case "a": return 1; } }
+export function branded(s: Id): number { match: switch (s) { case "a": return 1; } }
+export function route(s: \`/\${string}\`): number { match: switch (s) { case "/a": return 1; } }
+export function sym(s: symbol): number { match: switch (s) { case Symbol.iterator: return 1; } }
+`);
+    const fallsOff = diags.filter((d) => d.code === 2366);
+    expect(fallsOff.map(text)).toEqual(Array(9).fill("number"));
+    for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(false);
+  });
+
+  it("suppresses TS2366 when a default: or extractors take it, or the macro checks its type or may do", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+type Held = { tag: "none" } | { tag: "some"; shape: Shape };
+export function other(x: any, s: Shape): number {
+  match: switch (x) { case { kind: "circle" }: return 1; default: ${BOTH} }
+}
+declare const Some: any, None: null;
+export function extracted(s: any): number { match: switch (s) { case Some(v): return v; case None: return 0; } }
+export function constrained<T extends Shape>(s: T): number { ${BOTH} }
+export function both(s: { kind: "circle"; r: number } & { id: string }): number {
+  match: switch (s) { case { kind: "circle", r }: return r; }
+}
+export function bound(h: Held): number {
+  match: switch (h) {
+    case { tag: "none" }: return 0;
+    case { tag: "some", shape }: ${BOTH.replace("(s)", "(shape)")}
+  }
+}
+export function reported(s: string): number { match: switch (s) { case "a": return 1; } }
+export function reportedUnion(s: string | null): number { match: switch (s) { case null: return 1; } }
+`);
+    const fallsOff = diags.filter((d) => d.code === 2366);
+    expect(fallsOff.length).toBe(7);
+    for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(true);
+  });
+
+  it("suppresses nothing where macros are off", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+export function off(s: Shape, c: boolean): number {
+  "use no typesugar";
+  if (c) return 0;
+  else match: switch (s) {
+    case { kind: "circle", r }: match: switch (s) { default: return r; }
+    case { kind: "rect" }: return 2;
+  }
+}
+export function on(s: Shape): number { ${BOTH} }
+`);
+    const off = diags.filter((d) => d.start! < diags.find((x) => suppressed(x))!.start!);
+    expect([...new Set(off.map((d) => d.code))].sort()).toEqual([1114, 18004, 2304, 2366, 2678]);
+    for (const d of off) expect(suppressed(d), `TS${d.code}`).toBe(false);
+    expect(diags.filter((d) => d.code === 2366).map(suppressed)).toEqual([false, true]);
+  });
+
   it("does NOT suppress TS2366 in a file that doesn't activate match:", () => {
     const { diags, suppressed } = check(`${SHAPE}
 export function area(s: Shape): number {

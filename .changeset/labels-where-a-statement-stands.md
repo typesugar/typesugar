@@ -13,3 +13,9 @@ an ordinary `switch` and took the wrong branch, or threw.
 `match: switch` reaches: in both branches of an `if`, in a `default:`, under another label or in another `match: switch`.
 In a `match: switch` inside another's case, it no longer reports the names that the outer case binds (TS2304) or the label itself ("Duplicate
 label", TS1114).
+
+It also reports errors that it used to hide. TS2366 is reported when no case may take the value: the `match: switch` has no `default:` and its value
+is `any`, `unknown`, a type parameter or a branded string, whose cases typesugar can't check. And where macros are off
+(`"use no typesugar"`), every error in a `match: switch` is reported, since it runs as written.
+
+A `match: switch` with an `assert:` in it, or in a `@tailrec` function, no longer fails with "Cannot read properties of undefined".

@@ -2173,9 +2173,21 @@ function labelsBoundTo(
 // Rule 8: MatchSwitch — the `match:` statement form (std match-switch.ts)
 // ===========================================================================
 
-/** The labels `sourceFile` imports for `match: switch` (std's `matchSwitch` macro). */
-function matchSwitchLabels(program: ts.Program, sourceFile: ts.SourceFile): ReadonlySet<string> {
-  return labelsBoundTo(program, sourceFile, "@typesugar/std", "matchSwitch");
+interface MatchActivation {
+  sourceFile: ts.SourceFile;
+  /** The file's names for `match` (renamed imports included; none when it does not import it). */
+  labels: ReadonlySet<string>;
+  /** The file's opt-out scopes. */
+  tracker: ResolutionScopeTracker;
+}
+
+/** What `match: switch` (std's `matchSwitch` macro) is in `sourceFile`. */
+function matchActivation(program: ts.Program, sourceFile: ts.SourceFile): MatchActivation {
+  return {
+    sourceFile,
+    labels: labelsBoundTo(program, sourceFile, "@typesugar/std", "matchSwitch"),
+    tracker: fileLabelScan(program, sourceFile).tracker,
+  };
 }
 
 // ===========================================================================
@@ -2376,25 +2388,23 @@ export function createContractBlockRule(): DiagnosticSuppressionRule {
   };
 }
 
-/**
- * The `match:`-labelled switch `node` is the label of, or a part of. `labels`
- * are the file's names for `match` (renamed imports included).
- */
-function enclosingMatchSwitch(
-  node: ts.Node,
-  labels: ReadonlySet<string>
-): ts.LabeledStatement | undefined {
+type MatchSwitch = ts.LabeledStatement & { statement: ts.SwitchStatement };
+
+/** The `match: switch` `node` is the label of, or a part of. */
+function enclosingMatchSwitch(node: ts.Node, act: MatchActivation): MatchSwitch | undefined {
   for (let n: ts.Node | undefined = node; n; n = n.parent) {
-    if (isMatchSwitch(n, labels)) return n;
+    if (isMatchSwitch(n, act)) return n;
   }
   return undefined;
 }
 
-function isMatchSwitch(node: ts.Node, labels: ReadonlySet<string>): node is ts.LabeledStatement {
+/** Is `node` a `match: switch` that the macro expands: not where macros are off? */
+function isMatchSwitch(node: ts.Node, act: MatchActivation): node is MatchSwitch {
   return (
     ts.isLabeledStatement(node) &&
-    labels.has(node.label.text) &&
-    ts.isSwitchStatement(node.statement)
+    act.labels.has(node.label.text) &&
+    ts.isSwitchStatement(node.statement) &&
+    !isInOptedOutScope(act.sourceFile, node, act.tracker, "macros")
   );
 }
 
@@ -2402,8 +2412,8 @@ function isMatchSwitch(node: ts.Node, labels: ReadonlySet<string>): node is ts.L
 const TS_NOT_COMPARABLE = 2678;
 
 /** The case clause of a `match:` switch that `node` is in (its label or its statements). */
-function enclosingMatchCase(node: ts.Node, labels: ReadonlySet<string>): ts.CaseClause | undefined {
-  const labeled = enclosingMatchSwitch(node, labels);
+function enclosingMatchCase(node: ts.Node, act: MatchActivation): ts.CaseClause | undefined {
+  const labeled = enclosingMatchSwitch(node, act);
   if (!labeled) return undefined;
   for (let n: ts.Node | undefined = node; n && n !== labeled; n = n.parent) {
     if (ts.isCaseClause(n) && n.parent.parent === labeled.statement) return n;
@@ -2450,9 +2460,9 @@ function isPatternLabel(label: ts.Expression): boolean {
 }
 
 /** Is `id` a name that the pattern of a `match:` case around it binds (guard included)? */
-function isBoundByEnclosingCase(id: ts.Identifier, labels: ReadonlySet<string>): boolean {
+function isBoundByEnclosingCase(id: ts.Identifier, act: MatchActivation): boolean {
   for (let n: ts.Node | undefined = id; n; n = n.parent) {
-    if (!ts.isCaseClause(n) || !isMatchSwitch(n.parent.parent.parent, labels)) continue;
+    if (!ts.isCaseClause(n) || !isMatchSwitch(n.parent.parent.parent, act)) continue;
     if (!isPatternLabel(n.expression)) continue;
     const bound = new Set<string>();
     collectPatternBindings(labelPattern(n.expression).pattern, bound);
@@ -2468,10 +2478,10 @@ const TS_DUPLICATE_LABEL = 1114;
  * Is `label` a duplicate only of `match:` switches around it? The expansion
  * drops their labels, or renames the ones that a `break` in them names.
  */
-function duplicatesOnlyMatchSwitches(label: ts.Node, labels: ReadonlySet<string>): boolean {
+function duplicatesOnlyMatchSwitches(label: ts.Node, act: MatchActivation): boolean {
   if (!ts.isIdentifier(label) || !ts.isLabeledStatement(label.parent)) return false;
   for (let n = label.parent.parent; n && !ts.isFunctionLike(n); n = n.parent) {
-    if (ts.isLabeledStatement(n) && n.label.text === label.text && !isMatchSwitch(n, labels)) {
+    if (ts.isLabeledStatement(n) && n.label.text === label.text && !isMatchSwitch(n, act)) {
       return false;
     }
   }
@@ -2487,8 +2497,8 @@ function duplicatesOnlyMatchSwitches(label: ts.Node, labels: ReadonlySet<string>
 const TS_ALWAYS_TRUTHY = 2872;
 
 /** Is `node` a guarded `match:` label's comparison that the expansion replaces? */
-function isGuardedLabelArtifact(node: ts.Node, code: number, labels: ReadonlySet<string>): boolean {
-  const clause = enclosingMatchCase(node, labels);
+function isGuardedLabelArtifact(node: ts.Node, code: number, act: MatchActivation): boolean {
+  const clause = enclosingMatchCase(node, act);
   if (!clause || !isWithin(node, clause.expression)) return false;
   const { pattern, guarded } = labelPattern(clause.expression);
   if (!guarded) return false;
@@ -2534,7 +2544,11 @@ function isGuardedLabelArtifact(node: ts.Node, code: number, labels: ReadonlySet
  *   and no `break` leaves it. The checker can't see that patterns on an
  *   object cover its type; the macro checks that they do (TS9226 otherwise),
  *   so the end of the function is unreachable. A switch that can complete,
- *   or code around it, is still reported.
+ *   or code around it, is still reported, and so is one that no case may
+ *   take because the macro doesn't check its value (alwaysTakesACase).
+ *
+ * None of this holds for a `match: switch` where macros are off
+ * (`"use no typesugar"`): it runs as written.
  *
  * Needs the program in the evaluation context (for the activation check);
  * without it nothing is suppressed.
@@ -2557,18 +2571,17 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
       ]),
     ],
 
-    shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
+    shouldSuppress(diagnostic, checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       if (!node || isSyntheticNode(node)) return false;
-      // The file's names for `match` (none when it does not import it).
-      const labels = matchSwitchLabels(context.program, sourceFile);
-      if (labels.size === 0) return false;
+      const act = matchActivation(context.program, sourceFile);
+      if (act.labels.size === 0) return false;
       if (diagnostic.code === NOT_CALLABLE_CLASS) {
         // A class in a case's pattern (`case Ok(v):`), not in its statements.
         const call = notCallableCall(node);
-        const labeled = call && enclosingMatchSwitch(call, labels);
-        if (!call || !labeled || !ts.isSwitchStatement(labeled.statement)) return false;
+        const labeled = call && enclosingMatchSwitch(call, act);
+        if (!labeled) return false;
         return labeled.statement.caseBlock.clauses.some(
           (c) => ts.isCaseClause(c) && isWithin(call, c.expression)
         );
@@ -2579,17 +2592,19 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         if (!body || !ts.isBlock(body)) return false;
         // TypeScript finds the end reachable. If it isn't, that is because of a
         // `match: switch`, the one statement read differently here.
-        return endsAbruptly(body, labels);
+        const takesACase = (st: ts.LabeledStatement): st is MatchSwitch =>
+          isMatchSwitch(st, act) && alwaysTakesACase(st.statement, checker);
+        return endsAbruptly(body, takesACase);
       }
       if (diagnostic.code === 7028) {
-        const labeled = ts.isIdentifier(node) ? enclosingMatchSwitch(node, labels) : undefined;
+        const labeled = ts.isIdentifier(node) ? enclosingMatchSwitch(node, act) : undefined;
         return !!labeled && node === labeled.label;
       }
-      if (diagnostic.code === TS_DUPLICATE_LABEL) return duplicatesOnlyMatchSwitches(node, labels);
+      if (diagnostic.code === TS_DUPLICATE_LABEL) return duplicatesOnlyMatchSwitches(node, act);
 
       if (
         [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, 2304].includes(diagnostic.code) &&
-        isGuardedLabelArtifact(node, diagnostic.code, labels)
+        isGuardedLabelArtifact(node, diagnostic.code, act)
       ) {
         return true;
       }
@@ -2600,7 +2615,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         // variant's other fields, and a pattern name that also names an
         // outer declaration has that declaration's type. The expansion
         // replaces the comparison; it is checked there (BLIND_SPOT_RULES).
-        const clause = enclosingMatchCase(node, labels);
+        const clause = enclosingMatchCase(node, act);
         return !!clause && isWithin(node, clause.expression) && isPatternLabel(clause.expression);
       }
 
@@ -2621,7 +2636,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
               (id): id is ts.Identifier => id !== undefined
             )
           : shadowedNameSubjects(node);
-      return subjects.some((id) => isBoundByEnclosingCase(id, labels));
+      return subjects.some((id) => isBoundByEnclosingCase(id, act));
     },
   };
 }
@@ -2648,6 +2663,42 @@ function functionOfEndDiagnostic(node: ts.Node): ts.FunctionLikeDeclaration | un
   return undefined;
 }
 
+/** Types with values that no list of cases covers. */
+const OPEN_TYPES =
+  ts.TypeFlags.Any |
+  ts.TypeFlags.Unknown |
+  ts.TypeFlags.String |
+  ts.TypeFlags.Number |
+  ts.TypeFlags.BigInt |
+  ts.TypeFlags.ESSymbol |
+  ts.TypeFlags.TemplateLiteral |
+  ts.TypeFlags.TypeParameter;
+
+/**
+ * Does one of the cases of this `match: switch` always run: is there a
+ * `default:`, or does the macro report a value that none handles (TS9226)? Of
+ * the types that no list of cases covers, it does so for `string`, `number`,
+ * `bigint` and a union, and is silent about the rest: `any`, `unknown`, a type
+ * parameter, a branded string. But `Some(v)` and `None` cover even an `any`,
+ * and a value with no type as written (a name that an outer pattern binds, an
+ * extension call) may have one in the expansion.
+ */
+function alwaysTakesACase(sw: ts.SwitchStatement, checker: ts.TypeChecker): boolean {
+  const mayTakeAll = (c: ts.CaseOrDefaultClause) =>
+    ts.isDefaultClause(c) || ts.isCallExpression(labelPattern(c.expression).pattern);
+  if (sw.caseBlock.clauses.some(mayTakeAll)) return true;
+  const type = checker.getTypeAtLocation(sw.expression);
+  const { String, Number, BigInt } = ts.TypeFlags;
+  if (type.isUnion() || type.flags & (String | Number | BigInt)) return true;
+  if ((type as { intrinsicName?: string }).intrinsicName === "error") return true;
+  const isOpen = (t: ts.Type): boolean =>
+    t.isUnionOrIntersection() ? t.types.some(isOpen) : (t.flags & OPEN_TYPES) !== 0;
+  return !isOpen(checker.getBaseConstraintOfType(type) ?? type);
+}
+
+/** Which labeled statements are a `match: switch` that always takes a case. */
+type TakesACase = (statement: ts.LabeledStatement) => statement is MatchSwitch;
+
 /**
  * Can control leave this switch normally, other than by no case matching?
  * Cases fall through in order, so only the last case can fall off the end; any
@@ -2658,13 +2709,13 @@ function functionOfEndDiagnostic(node: ts.Node): ts.FunctionLikeDeclaration | un
 function switchCanComplete(
   sw: ts.SwitchStatement,
   label: string | undefined,
-  matchLabels: ReadonlySet<string>
+  takesACase: TakesACase
 ): boolean {
   const clauses = sw.caseBlock.clauses;
   const lastClause = clauses[clauses.length - 1];
   if (!lastClause) return true;
   const lastStatement = lastClause.statements[lastClause.statements.length - 1];
-  if (!lastStatement || !endsAbruptly(lastStatement, matchLabels)) return true;
+  if (!lastStatement || !endsAbruptly(lastStatement, takesACase)) return true;
   return clauses.some((c) => c.statements.some((st) => breaksOut(st, label, false)));
 }
 
@@ -2678,35 +2729,31 @@ function breaksOut(node: ts.Node, label: string | undefined, nested: boolean): b
   return ts.forEachChild(node, (c) => breaksOut(c, target, inner)) === true;
 }
 
-/**
- * Does `statement` always end with `return` or `throw`? (Syntax only;
- * conservative.) One of a `match: switch`'s cases always runs: the macro
- * reports a value that none handles.
- */
-function endsAbruptly(statement: ts.Statement, matchLabels: ReadonlySet<string>): boolean {
+/** Does `statement` always end with `return` or `throw`? (Conservative.) */
+function endsAbruptly(statement: ts.Statement, takesACase: TakesACase): boolean {
   if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return true;
   if (ts.isBlock(statement)) {
     const last = statement.statements[statement.statements.length - 1];
-    return last !== undefined && endsAbruptly(last, matchLabels);
+    return last !== undefined && endsAbruptly(last, takesACase);
   }
   if (ts.isIfStatement(statement)) {
     return (
       statement.elseStatement !== undefined &&
-      endsAbruptly(statement.thenStatement, matchLabels) &&
-      endsAbruptly(statement.elseStatement, matchLabels)
+      endsAbruptly(statement.thenStatement, takesACase) &&
+      endsAbruptly(statement.elseStatement, takesACase)
     );
   }
   if (ts.isSwitchStatement(statement)) {
     return (
       statement.caseBlock.clauses.some(ts.isDefaultClause) &&
-      !switchCanComplete(statement, undefined, matchLabels)
+      !switchCanComplete(statement, undefined, takesACase)
     );
   }
   if (ts.isLabeledStatement(statement)) {
     const { label, statement: inner } = statement;
-    return matchLabels.has(label.text) && ts.isSwitchStatement(inner)
-      ? !switchCanComplete(inner, label.text, matchLabels)
-      : endsAbruptly(inner, matchLabels) && !breaksOut(inner, label.text, true);
+    return takesACase(statement)
+      ? !switchCanComplete(statement.statement, label.text, takesACase)
+      : endsAbruptly(inner, takesACase) && !breaksOut(inner, label.text, true);
   }
   return false;
 }

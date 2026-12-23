@@ -177,7 +177,8 @@ function labelAfter(
 /**
  * The continuation that `stmt`, a `macro` label with no braces round it, looks
  * to have and hasn't: in `if (c) seq: { ... } yield: { ... }` the `if` ends
- * after the first block, so `yield:` is the statement after the `if`.
+ * after the first block, so `yield:` is the statement after the `if`. A label
+ * on anything but a block or an expression (`pure: for (...)`) is an ordinary one.
  */
 export function detachedContinuation(
   stmt: ts.LabeledStatement,
@@ -193,7 +194,10 @@ export function detachedContinuation(
   ) {
     outer = outer.parent;
   }
-  return outer === stmt ? undefined : labelAfter(outer, macro.continuationLabels ?? []);
+  if (outer === stmt) return undefined;
+  const next = labelAfter(outer, macro.continuationLabels ?? []);
+  const yields = next && (ts.isBlock(next.statement) || ts.isExpressionStatement(next.statement));
+  return yields ? next : undefined;
 }
 
 /**
