@@ -137,6 +137,9 @@ export default defineConfig({
 });
 ```
 
+Approval decides which macro packages run. It doesn't protect you from a malicious
+dependency: see [Security](../SECURITY.md#a-malicious-npm-dependency-including-a-transitive-one).
+
 ## Verify Setup
 
 Run the diagnostic command:
