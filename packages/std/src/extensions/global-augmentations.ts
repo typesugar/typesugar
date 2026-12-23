@@ -215,10 +215,17 @@ declare global {
   }
 
   // ==========================================================================
-  // Array<T>
+  // Array<T> and ReadonlyArray<T>
   // ==========================================================================
 
-  interface Array<T> {
+  interface Array<T> extends ArrayExtensions<T> {}
+  interface ReadonlyArray<T> extends ArrayExtensions<T> {}
+
+  /** The methods both have. It has to be global: the transformer rewrites only methods declared in this block. */
+  // A method that needs a particular element type takes it from `this`. A return
+  // type that is conditional on `T` would make the arrays invariant: a
+  // RegExpMatchArray would no longer be a `readonly unknown[]`.
+  interface ArrayExtensions<T> {
     // Access
     head(): T | undefined;
     tail(): T[];
@@ -252,7 +259,7 @@ declare global {
     zipWith<B, C>(b: readonly B[], fn: (a: T, b: B) => C): C[];
     zipWithIndex(): [T, number][];
     zipWithNext(): [T, T][];
-    unzip(): T extends [infer A, infer B] ? [A[], B[]] : never;
+    unzip<A, B>(this: readonly (readonly [A, B])[]): [A[], B[]];
 
     // Uniqueness
     unique(): T[];
@@ -277,9 +284,9 @@ declare global {
     sumBy(fn: (a: T) => number): number;
     minBy(fn: (a: T) => number): T | undefined;
     maxBy(fn: (a: T) => number): T | undefined;
-    average(): number;
-    median(): number;
-    product(): number;
+    average(this: readonly number[]): number;
+    median(this: readonly number[]): number;
+    product(this: readonly number[]): number;
 
     // Sorting
     sortBy<K>(fn: (a: T) => K): T[];
@@ -287,12 +294,12 @@ declare global {
 
     // Transformation
     intersperse(sep: T): T[];
-    intercalate(sep: readonly T[]): T extends (infer U)[] ? U[] : never;
+    intercalate<A>(this: readonly (readonly A[])[], sep: readonly A[]): A[];
     compact(): NonNullable<T>[];
-    flatten(): T extends infer U | (infer U)[] ? U[] : T[];
+    flatten<A>(this: A): FlatArray<A, 1>[];
     flattenDeep(): unknown[];
     rotate(n: number): T[];
-    transpose(): T extends readonly (infer U)[] ? U[][] : never;
+    transpose<A>(this: readonly (readonly A[])[]): A[][];
     interleave(b: readonly T[]): T[];
 
     // Random & Sampling
@@ -317,7 +324,10 @@ declare global {
     associate<K extends string | number | symbol, V>(fn: (a: T) => [K, V]): Record<K, V>;
     toMap<K, V>(fn: (a: T) => [K, V]): Map<K, V>;
     toSet(): Set<T>;
-    zipObject<V>(values: readonly V[]): T extends string | number | symbol ? Record<T, V> : never;
+    zipObject<K extends string | number | symbol, V>(
+      this: readonly K[],
+      values: readonly V[]
+    ): Record<K, V>;
   }
 
   // ==========================================================================

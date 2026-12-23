@@ -4,18 +4,18 @@
  * Derived operations that work for ANY type with a Numeric, Integral, or Fractional instance.
  * All functions use dictionary-passing style; auto-specialization makes them zero-cost.
  *
- * Note: Functions that might conflict with concrete versions in extensions/number.ts
+ * Note: Functions that might conflict with concrete versions in extensions/
  * are named with `With` suffix (e.g., `gcdWith`, `lerpWith`) to indicate they take
  * a typeclass instance parameter.
  *
  * @example
  * ```typescript
- * import { sum, product, pow, gcdWith } from "@typesugar/std";
+ * import { sum, productWith, pow, gcdWith } from "@typesugar/std";
  * import { numericNumber, integralNumber } from "@typesugar/std";
  *
  * // Works for any Numeric<A>
  * sum([1, 2, 3, 4, 5], numericNumber); // 15
- * product([1, 2, 3, 4], numericNumber); // 24
+ * productWith([1, 2, 3, 4], numericNumber); // 24
  * pow(2, 10, numericNumber); // 1024
  *
  * // Works for any Integral<A>
@@ -51,7 +51,7 @@ export function sum<A>(xs: Iterable<A>, N: Numeric<A>): A {
  * @param N - Numeric instance for type A
  * @returns The product of all elements, or one() if empty
  */
-export function product<A>(xs: Iterable<A>, N: Numeric<A>): A {
+export function productWith<A>(xs: Iterable<A>, N: Numeric<A>): A {
   let acc = N.one();
   for (const x of xs) {
     acc = N.mul(acc, x);
@@ -71,12 +71,13 @@ export function product<A>(xs: Iterable<A>, N: Numeric<A>): A {
  * @param exp - Non-negative integer exponent
  * @param N - Numeric instance for type A
  * @returns base^exp
- * @throws RangeError if exp is negative
+ * @throws RangeError if exp is negative or not an integer
  */
 export function pow<A>(base: A, exp: number, N: Numeric<A>): A {
   if (exp < 0) {
     throw new RangeError("pow: exponent must be non-negative for Numeric types");
   }
+  if (!Number.isInteger(exp)) throw new RangeError("pow: exponent must be an integer");
   if (exp === 0) return N.one();
   if (exp === 1) return base;
 
@@ -84,12 +85,13 @@ export function pow<A>(base: A, exp: number, N: Numeric<A>): A {
   let b = base;
   let e = exp;
 
+  // Not `e & 1` and `e >>>= 1`, which keep only 32 bits of the exponent.
   while (e > 0) {
-    if (e & 1) {
+    if (e % 2 === 1) {
       result = N.mul(result, b);
     }
     b = N.mul(b, b);
-    e >>>= 1;
+    e = Math.floor(e / 2);
   }
 
   return result;
@@ -206,7 +208,7 @@ export function max<A>(a: A, b: A, O: Ord<A>): A {
  * @returns The minimum element
  * @throws Error if iterable is empty
  */
-export function minBy<A>(xs: Iterable<A>, O: Ord<A>): A {
+export function minByWith<A>(xs: Iterable<A>, O: Ord<A>): A {
   let result: A | undefined;
   let first = true;
   for (const x of xs) {
@@ -217,7 +219,7 @@ export function minBy<A>(xs: Iterable<A>, O: Ord<A>): A {
       result = x;
     }
   }
-  if (first) throw new Error("minBy: empty iterable");
+  if (first) throw new Error("minByWith: empty iterable");
   return result!;
 }
 
@@ -229,7 +231,7 @@ export function minBy<A>(xs: Iterable<A>, O: Ord<A>): A {
  * @returns The maximum element
  * @throws Error if iterable is empty
  */
-export function maxBy<A>(xs: Iterable<A>, O: Ord<A>): A {
+export function maxByWith<A>(xs: Iterable<A>, O: Ord<A>): A {
   let result: A | undefined;
   let first = true;
   for (const x of xs) {
@@ -240,7 +242,7 @@ export function maxBy<A>(xs: Iterable<A>, O: Ord<A>): A {
       result = x;
     }
   }
-  if (first) throw new Error("maxBy: empty iterable");
+  if (first) throw new Error("maxByWith: empty iterable");
   return result!;
 }
 
@@ -285,14 +287,19 @@ export function inverseLerpWith<A>(a: A, b: A, value: A, N: Numeric<A>, F: Fract
 // ============================================================================
 
 /**
- * Convert a bigint to any Numeric type.
+ * Convert a bigint to any Numeric type. Above 2 ** 53 it is built from parts that
+ * a number holds exactly, so a type that can hold the value gets all its digits.
+ * A type that rounds may differ from the nearest value in the last digit.
  *
  * @param n - Integer value
  * @param N - Numeric instance for type A
  * @returns The value as type A
  */
 export function fromInteger<A>(n: bigint, N: Numeric<A>): A {
-  return N.fromNumber(Number(n));
+  if (n < 0n) return N.negate(fromInteger(-n, N));
+  if (n <= BigInt(Number.MAX_SAFE_INTEGER)) return N.fromNumber(Number(n));
+  const high = N.mul(fromInteger(n >> 32n, N), N.fromNumber(2 ** 32));
+  return N.add(high, N.fromNumber(Number(n & 0xffffffffn)));
 }
 
 /**

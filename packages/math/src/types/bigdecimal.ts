@@ -13,7 +13,9 @@
  */
 
 import type { Numeric, Ord } from "@typesugar/std";
+import { makeOrd } from "@typesugar/std";
 import { parseDecimalString } from "./decimal-string.js";
+import { roundBigInt } from "./rounding.js";
 
 /**
  * Arbitrary precision decimal number.
@@ -71,22 +73,18 @@ function fromNumber(n: number): BigDecimal {
   return fromString(s);
 }
 
-/**
- * Convert a BigDecimal to a JavaScript number.
- * May lose precision for large values.
- */
 function digitCount(x: bigint): number {
   return (x < 0n ? -x : x).toString().length;
 }
 
+/**
+ * Convert a BigDecimal to the nearest JavaScript number, so
+ * `toNumber(bigDecimal(x)) === x` for every finite number `x`.
+ */
 export function toNumber(bd: BigDecimal): number {
-  if (bd.scale === 0) {
-    return Number(bd.unscaled);
-  }
-  if (bd.scale > 0) {
-    return Number(bd.unscaled) / Math.pow(10, bd.scale);
-  }
-  return Number(bd.unscaled) * Math.pow(10, -bd.scale);
+  // The decimal parser rounds once; dividing by a power of ten rounds twice,
+  // and is NaN when both sides overflow.
+  return Number(`${bd.unscaled}e${-bd.scale}`);
 }
 
 /**
@@ -215,46 +213,8 @@ export function round(
     return bd;
   }
 
-  const scaleDiff = bd.scale - places;
-  const divisor = 10n ** BigInt(scaleDiff);
-  let quotient = bd.unscaled / divisor;
-  const remainder = bd.unscaled % divisor;
-
-  if (remainder === 0n) {
-    return { unscaled: quotient, scale: places };
-  }
-
-  const negative = bd.unscaled < 0n;
-  const absRemainder = remainder < 0n ? -remainder : remainder;
-  const halfDivisor = divisor / 2n;
-
-  switch (mode) {
-    case "floor":
-      if (negative && remainder !== 0n) {
-        quotient -= 1n;
-      }
-      break;
-
-    case "ceil":
-      if (!negative && remainder !== 0n) {
-        quotient += 1n;
-      }
-      break;
-
-    case "round":
-      // Round half to even (banker's rounding)
-      if (absRemainder > halfDivisor) {
-        quotient += negative ? -1n : 1n;
-      } else if (absRemainder === halfDivisor) {
-        // Round to nearest even
-        if (quotient % 2n !== 0n) {
-          quotient += negative ? -1n : 1n;
-        }
-      }
-      break;
-  }
-
-  return { unscaled: quotient, scale: places };
+  const rounding = mode === "floor" ? "FLOOR" : mode === "ceil" ? "CEIL" : "HALF_EVEN";
+  return { unscaled: roundBigInt(bd.unscaled, places, bd.scale, rounding), scale: places };
 }
 
 /**
@@ -337,36 +297,11 @@ export const numericBigDecimal: Numeric<BigDecimal> = {
  * Ord instance for BigDecimal.
  */
 /** @impl Ord<BigDecimal> */
-export const ordBigDecimal: Ord<BigDecimal> = {
-  equals: (a, b) => {
-    const [aa, bb] = alignScales(a, b);
-    return aa.unscaled === bb.unscaled;
-  },
-  notEquals: (a, b) => {
-    const [aa, bb] = alignScales(a, b);
-    return aa.unscaled !== bb.unscaled;
-  },
-  compare: (a, b) => {
-    const [aa, bb] = alignScales(a, b);
-    return aa.unscaled < bb.unscaled ? -1 : aa.unscaled > bb.unscaled ? 1 : 0;
-  },
-  lessThan: (a, b) => {
-    const [aa, bb] = alignScales(a, b);
-    return aa.unscaled < bb.unscaled;
-  },
-  lessThanOrEqual: (a, b) => {
-    const [aa, bb] = alignScales(a, b);
-    return aa.unscaled <= bb.unscaled;
-  },
-  greaterThan: (a, b) => {
-    const [aa, bb] = alignScales(a, b);
-    return aa.unscaled > bb.unscaled;
-  },
-  greaterThanOrEqual: (a, b) => {
-    const [aa, bb] = alignScales(a, b);
-    return aa.unscaled >= bb.unscaled;
-  },
-};
+export const ordBigDecimal: Ord<BigDecimal> = makeOrd((a, b) => {
+  const [aa, bb] = alignScales(a, b);
+  return aa.unscaled < bb.unscaled ? -1 : aa.unscaled > bb.unscaled ? 1 : 0;
+});
+
 /**
  * Check if two BigDecimals are equal in value.
  */

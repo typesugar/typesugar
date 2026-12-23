@@ -7,6 +7,7 @@ import {
   tagParts,
   type TaggedTemplateMacroDef,
 } from "@typesugar/core";
+import { rewrittenSyntax } from "@typesugar/macros";
 import { transformCode } from "../src/transform.js";
 
 const MODULE = "member-tag-pkg";
@@ -24,7 +25,7 @@ const macro = (name: string, memberTags?: boolean): TaggedTemplateMacroDef =>
 const macros = [macro("withMembers", true), macro("plain")];
 beforeAll(() => macros.forEach((m) => globalRegistry.register(m)));
 
-function expand(body: string): string {
+function programOf(body: string): ts.Program {
   const files: Record<string, string> = {
     "/a.ts": `import { withMembers, plain } from "${MODULE}";\n${body}`,
     [PACKAGE]: `type Tag = (s: TemplateStringsArray) => string;
@@ -49,8 +50,13 @@ function expand(body: string): string {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     noLib: true,
   };
-  const program = ts.createProgram(["/a.ts"], options, host);
-  return transformCode(files["/a.ts"], { fileName: "/a.ts", program }).code;
+  return ts.createProgram(["/a.ts"], options, host);
+}
+
+function expand(body: string): string {
+  const program = programOf(body);
+  const { text } = program.getSourceFile("/a.ts")!;
+  return transformCode(text, { fileName: "/a.ts", program }).code;
 }
 
 describe("a tag with a member", () => {
@@ -77,5 +83,18 @@ describe("a tag with a member", () => {
     expect(expand("const k = 'one'; export const x = withMembers[k]`a`;")).toMatch(
       /withMembers\[k\]\s*`a`/
     );
+  });
+
+  it("keeps a body with it from being copied, as the tag alone does", () => {
+    const why = (body: string) => {
+      const program = programOf(`export const f = () => ${body};`);
+      return rewrittenSyntax(
+        { typeChecker: program.getTypeChecker(), program },
+        program.getSourceFile("/a.ts")!
+      );
+    };
+    for (const tag of ["withMembers", "withMembers.one", 'withMembers["one"]', "withMembers.one!"])
+      expect(why(`${tag}\`a\``)).toContain("the macro 'withMembers'");
+    expect(why("String.raw`a`")).toBeUndefined();
   });
 });

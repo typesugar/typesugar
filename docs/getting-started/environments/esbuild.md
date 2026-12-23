@@ -48,7 +48,7 @@ typesugar({
   strict: false,
 
   // Logging and file patterns (globs or RegExps; relative globs resolve
-  // against the working directory; node_modules is always skipped)
+  // against `absWorkingDir`; node_modules is always skipped)
   verbose: false,
   include: ["src/**/*.ts", "src/**/*.tsx"],
   exclude: ["**/*.test.ts"],
@@ -118,6 +118,10 @@ export default defineConfig(
   )
 );
 ```
+
+For several builds, pass `withTypesugar` an array of configs. `defineConfig([withTypesugar(a),
+withTypesugar(b)])` doesn't work, because tsup calls only a function passed to `defineConfig`
+itself.
 
 ### Declarations (`dts`)
 

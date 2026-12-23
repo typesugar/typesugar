@@ -19,7 +19,7 @@
  *   post(url: string, body: unknown): Effect.Effect<Response, HttpError>
  * }
  *
- * export class HttpClientTag extends Context.Tag("HttpClient")<
+ * export class HttpClientTag extends Context.Tag("my-app/src/http/HttpClient")<
  *   HttpClientTag,
  *   {
  *     readonly get: (url: string) => Effect.Effect<Response, HttpError>
@@ -146,8 +146,85 @@ function buildShapeType(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.T
 }
 
 /**
+ * The key Effect stores a service under: `<package>/<path in it>/<Name>`, such
+ * as `my-app/src/db/Database`. Effect tells services apart by this string
+ * alone, so it names the declaring module as well as the interface.
+ *
+ * It ends up in the emitted code, so it must not depend on where the project is
+ * checked out. The path starts at the nearest package.json with a name, or,
+ * when there is none, at the directory all of the program's own source files
+ * share.
+ */
+export function serviceTagKey(
+  fileName: string,
+  serviceName: string,
+  program: Pick<
+    ts.Program,
+    "getCurrentDirectory" | "getSourceFiles" | "isSourceFileFromExternalLibrary"
+  >
+): string {
+  const absolute = (f: string): string => {
+    const slashed = f.replace(/\\/g, "/");
+    if (/^([A-Za-z]:)?\//.test(slashed)) return slashed;
+    return `${program.getCurrentDirectory().replace(/\\/g, "/").replace(/\/$/, "")}/${slashed}`;
+  };
+  const file = absolute(fileName);
+  const pkg = nearestNamedPackage(file);
+  const root = pkg?.root ?? commonDirectory([file, ...ownSourceFiles(program).map(absolute)]);
+  const module = file
+    .slice(root.length)
+    .replace(/^([A-Za-z]:)?\//, "")
+    .replace(/\.[cm]?[jt]sx?$/, "");
+  return [...(pkg ? [pkg.name] : []), module, serviceName].join("/");
+}
+
+function ownSourceFiles(
+  program: Pick<ts.Program, "getSourceFiles" | "isSourceFileFromExternalLibrary">
+): string[] {
+  return program
+    .getSourceFiles()
+    .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf))
+    .map((sf) => sf.fileName);
+}
+
+const directoryOf = (file: string): string => file.slice(0, Math.max(file.lastIndexOf("/"), 0));
+
+/** The nearest package.json above `file` that has a name. */
+function nearestNamedPackage(file: string): { name: string; root: string } | undefined {
+  // `ts.sys` is undefined in a browser build of TypeScript (the playground).
+  const sys = ts.sys as ts.System | undefined;
+  if (typeof sys?.fileExists !== "function") return undefined;
+  for (let root = directoryOf(file); ; root = directoryOf(root)) {
+    const packageJson = `${root}/package.json`;
+    if (sys.fileExists(packageJson)) {
+      try {
+        const { name } = JSON.parse(sys.readFile(packageJson) ?? "{}") as { name?: unknown };
+        if (typeof name === "string" && name !== "") return { name, root };
+      } catch {
+        // An unreadable package.json names nothing; keep looking above it.
+      }
+    }
+    if (root === "") return undefined;
+  }
+}
+
+/**
+ * The deepest directory that contains every one of `files` (absolute, with
+ * `/`); empty when there is none, as with files on two drives.
+ */
+function commonDirectory(files: readonly string[]): string {
+  return files.map(directoryOf).reduce((common, dir) => {
+    while (common !== "" && dir !== common && !dir.startsWith(`${common}/`)) {
+      common = directoryOf(common);
+    }
+    return common;
+  });
+}
+
+/**
  * Generate the Context.Tag class declaration:
- * `export class XTag extends Context.Tag("X")<XTag, Shape>() {}`.
+ * `export class XTag extends Context.Tag("<key>")<XTag, Shape>() {}`, with the
+ * key from {@link serviceTagKey}.
  * `Context` is referenced through `ctx.ensureImport`, so the file needn't
  * import it.
  */
@@ -162,10 +239,10 @@ function generateTagClass(
   const tagCall = factory.createCallExpression(
     factory.createPropertyAccessExpression(ctx.ensureImport("Context", "effect"), "Tag"),
     undefined,
-    [factory.createStringLiteral(serviceName)]
+    [factory.createStringLiteral(serviceTagKey(ctx.sourceFile.fileName, serviceName, ctx.program))]
   );
 
-  // Context.Tag("X")<XTag, Shape>()
+  // Context.Tag("<key>")<XTag, Shape>()
   const extendsExpression = factory.createCallExpression(
     factory.createExpressionWithTypeArguments(tagCall, [
       factory.createTypeReferenceNode(tagClassName),

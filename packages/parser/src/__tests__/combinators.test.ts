@@ -268,6 +268,29 @@ describe("sepBy", () => {
   });
 });
 
+describe("sepBy and sepBy1 when separator and item can match nothing", () => {
+  // Throws rather than running until memory is gone.
+  let calls = 0;
+  const item: Parser<string | null> = optional(char("a"));
+  const counted: Parser<string | null> = {
+    ...item,
+    parse(input, pos) {
+      if (++calls > 100) throw new Error("does not stop");
+      return item.parse(input, pos);
+    },
+  };
+  const sep = optional(char(","));
+  for (const [name, list] of [
+    ["sepBy", sepBy(counted, sep)],
+    ["sepBy1", sepBy1(counted, sep)],
+  ] as const) {
+    it(`${name} stops`, () => {
+      calls = 0;
+      expect(list.parse("a,b")).toEqual({ ok: true, value: ["a", null], pos: 2 });
+    });
+  }
+});
+
 describe("sepBy1", () => {
   it("fails on zero items", () => {
     const p = sepBy1(integer(), char(","));
@@ -404,6 +427,19 @@ describe("quotedString", () => {
       value: 'say "hi"',
       pos: 12,
     });
+  });
+
+  it("reads the escapes JSON has", () => {
+    const text = 'é "q" \\ / \b\f\n\r\t 😀';
+    const escaped = JSON.stringify(text).replace("é", "\\u00E9").replace("/", "\\/");
+    expect(quotedString().parseAll(escaped)).toBe(text);
+    expect(quotedString().parseAll('"\\ud83d\\ude00"')).toBe("😀");
+  });
+
+  it("rejects any other escape", () => {
+    for (const text of ['"\\q"', '"\\x41"', '"\\u12"', '"\\u00g1"', '"\\']) {
+      expect(quotedString().parse(text).ok, text).toBe(false);
+    }
   });
 
   it("fails on unclosed string", () => {

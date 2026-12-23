@@ -6,7 +6,7 @@ import {
   toGraph,
   reachableStates,
   deadEndStates,
-  isNondeterministic,
+  nondeterministicTransitions,
   parseStateMachine,
 } from "../index.js";
 
@@ -241,13 +241,13 @@ describe("deadEndStates", () => {
   });
 });
 
-describe("isNondeterministic", () => {
+describe("nondeterministicTransitions", () => {
   it("detects nondeterministic transitions", () => {
     const sm = defineStateMachine([
       { from: "A", event: "go", to: "B" },
       { from: "A", event: "go", to: "C" },
     ]);
-    const nd = isNondeterministic(sm);
+    const nd = nondeterministicTransitions(sm);
     expect(nd).toHaveLength(1);
   });
 
@@ -256,7 +256,7 @@ describe("isNondeterministic", () => {
       { from: "A", event: "go", to: "B" },
       { from: "A", event: "stop", to: "C" },
     ]);
-    expect(isNondeterministic(sm)).toEqual([]);
+    expect(nondeterministicTransitions(sm)).toEqual([]);
   });
 });
 

@@ -2,15 +2,15 @@
  * @typesugar/math — Comprehensive Math Types and Typeclasses
  *
  * This package provides:
- * - **Numeric types**: Rational, Complex, BigDecimal, Matrix, Interval, Mod, Polynomial
+ * - **Numeric types**: Rational, Complex, BigDecimal, FixedDecimal, Money, Matrix, Interval, Mod, Polynomial
  * - **Typeclasses**: VectorSpace, InnerProduct, Normed
  * - **Bridge modules**: Integration with @typesugar/units
  *
- * All types implement the standard typeclasses from @typesugar/std (Numeric, Fractional, etc.)
+ * Every type has a `Numeric` instance from @typesugar/std, or a function that makes one.
  *
  * @example
  * ```typescript
- * import { rational, complex, matrix, interval } from "@typesugar/math";
+ * import { rational, numericRational, complex, complexMagnitude, matrix, det } from "@typesugar/math";
  *
  * // Exact rational arithmetic
  * const half = rational(1n, 2n);
@@ -19,7 +19,7 @@
  *
  * // Complex numbers
  * const z = complex(3, 4); // 3 + 4i
- * magnitude(z); // 5
+ * complexMagnitude(z); // 5
  *
  * // Type-safe matrices
  * const m = matrix(2, 2, [1, 2, 3, 4]);
@@ -168,7 +168,6 @@ export {
 export {
   // Type
   type FixedDecimal,
-  type FixedDecimalConfig,
   // Constructors
   fixed,
   fixedZero,
@@ -204,7 +203,6 @@ export {
   fixedToString,
   fixedFormat,
   fixedRound,
-  fixedRescale,
   // Queries
   fixedCompare,
   fixedEquals,

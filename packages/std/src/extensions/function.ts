@@ -2,8 +2,8 @@
 /**
  * Function Extension Methods
  *
- * All exported functions take a function as their first argument,
- * enabling method-call syntax: `fn.debounce(100)`, `fn.memoize()`, etc.
+ * Call these as functions: `debounce(fn, 100)`, `memoize(fn)`. `Function` is
+ * not augmented, so there is no `fn.debounce(100)`.
  *
  * Inspired by:
  * - Haskell (const, flip, on, fix, curry, uncurry)
@@ -216,13 +216,20 @@ export function memoizeWeak<A extends object, R>(fn: (a: A) => R): (a: A) => R {
 // Execution Control (Lodash once, Ramda tryCatch)
 // ============================================================================
 
+/** Call `fn` the first time only, and return that result every time. A call that throws doesn't count. */
 export function once<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
   let called = false;
   let result: R;
   return (...args) => {
     if (!called) {
+      // Set before the call, so that a call from inside `fn` doesn't start another.
       called = true;
-      result = fn(...args);
+      try {
+        result = fn(...args);
+      } catch (e) {
+        called = false;
+        throw e;
+      }
     }
     return result;
   };

@@ -15,9 +15,10 @@ describe a model the shipped compiler **no longer implements**.
 For how typesugar actually works today, see the [guides](/guides/).
 :::
 
-> **Plan doc.** Phase 1 shipped as `@typesugar/erased`, now **Frozen**
-> ([PEP-048](../../peps/PEP-048-package-triage.md)). Phase 2 unstarted. Retained
-> for design history.
+> **Plan doc.** Phase 1 shipped as `@typesugar/erased`, which was later frozen
+> ([PEP-048](../../peps/PEP-048-package-triage.md)) and removed in December 2026.
+> Use [an `= implicit()` function](../guides/typeclasses.md#mixed-lists) instead.
+> Retained for design history.
 
 ## Status: PHASE 1 IMPLEMENTED
 

@@ -14,13 +14,12 @@
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import * as ts from "typescript";
 
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 import "@typesugar/effect"; // ambient seeding — see note above
 
-import { transformCode } from "@typesugar/transformer";
+import { transformShared } from "./shared-pipeline.js";
 
 describe("PEP-052 Wave 3 phase 0: current do-notation resolution", () => {
   it("Array comprehension expands with only the std syntax/do import", () => {
@@ -32,7 +31,7 @@ let: {
 }
 yield: { x + y }
 `;
-    const result = transformCode(code, { fileName: "do-scope-array.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain(".flatMap(");
     expect(result.code).not.toContain("let: {");
@@ -48,7 +47,7 @@ let: {
 }
 yield: { a + 1 }
 `;
-    const result = transformCode(code, { fileName: "do-scope-promise.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain(".then(");
   });
@@ -64,7 +63,7 @@ par: {
 }
 yield: { a + b }
 `;
-    const result = transformCode(code, { fileName: "do-scope-par.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain("Promise.all");
   });
@@ -80,7 +79,7 @@ let: {
 }
 yield: { x + y }
 `;
-    const result = transformCode(code, { fileName: "do-scope-effect.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain("Effect.flatMap(");
   });
@@ -96,7 +95,7 @@ let: {
 }
 yield: { x + y }
 `;
-    const result = transformCode(code, { fileName: "do-scope-effect-marker.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain("Effect.flatMap(");
     expect(result.code).not.toContain("let: {");
@@ -114,7 +113,7 @@ par: {
 }
 yield: { a + b }
 `;
-    const result = transformCode(code, { fileName: "do-scope-effect-par.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain("Effect.all([");
     expect(result.code).toContain("Effect.map(");
@@ -137,7 +136,7 @@ seq: {
 }
 yield: { cfg + a + b }
 `;
-    const result = transformCode(code, { fileName: "do-scope-effect-nested-par.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain("Effect.all([");
     expect(result.code).not.toContain(".ap(");
@@ -158,7 +157,7 @@ let: {
 }
 yield: { x + y }
 `;
-    const result = transformCode(code, { fileName: "do-scope-either.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain(".flatMap(");
     expect(result.code).not.toContain("let: {");
@@ -181,7 +180,7 @@ let: {
 }
 yield: { x + y }
 `;
-    const result = transformCode(code, { fileName: "do-scope-effect-ambient.ts" });
+    const result = transformShared(code);
     expect(result.code).not.toContain("Effect.flatMap(");
     const errs = result.diagnostics.filter((d) => d.code === 9225);
     expect(errs.length).toBeGreaterThanOrEqual(1);
@@ -272,11 +271,9 @@ let: {
 yield: { x + y }
 `;
   const run = (brand: string, name: string, exported = true) =>
-    transformCode(user, {
-      fileName: `${root}__do_receiver_user_${brand}${exported ? "" : "_local"}.ts`,
-      readFile: (f) =>
-        f === instancesFile ? instances(brand, name, exported) : ts.sys.readFile(f),
-      fileExists: (f) => f === instancesFile || ts.sys.fileExists(f),
+    transformShared(user, {
+      fileName: `${root}__do_receiver_user.ts`,
+      files: { [instancesFile]: instances(brand, name, exported) },
     });
 
   it("a user Option instance is not imported from @typesugar/fp", () => {

@@ -7,7 +7,8 @@
  * - L3: ts.Program instance (expensive, invalidate on tsconfig or file add/remove)
  */
 
-import type { RawSourceMap } from "@typesugar/core";
+import type * as ts from "typescript";
+import type { ErasedReads, RawSourceMap } from "@typesugar/core";
 import type { TransformResult } from "./pipeline.js";
 import xxhashInit, { type XXHashAPI } from "xxhash-wasm";
 
@@ -68,6 +69,25 @@ export interface PreprocessedCacheEntry {
   contentHash: string;
 }
 
+/** An import: the file it is in, its specifier, the file it leads to, if any, and its module format. */
+export type ResolvedImport = readonly [
+  file: string,
+  specifier: string,
+  leadsTo: string | null,
+  mode: ts.ResolutionMode,
+];
+
+/** The file an import leads to now, or null. */
+export type LeadsTo = (file: string, specifier: string, mode: ts.ResolutionMode) => string | null;
+
+/** A file added or a package moved leaves every dependency as it was, but not what is imported. */
+export function leadToTheSame(imports: readonly ResolvedImport[], leadsTo: LeadsTo): boolean {
+  // No format is null once it has been through the disk cache's JSON.
+  return imports.every(
+    ([file, specifier, to, mode]) => leadsTo(file, specifier, mode ?? undefined) === to
+  );
+}
+
 /**
  * Transform cache entry with dependency tracking
  */
@@ -76,6 +96,8 @@ export interface TransformCacheEntry {
   contentHash: string;
   dependencies: Set<string>;
   dependencyHashes: Map<string, string>;
+  /** The imports that led to the dependencies */
+  imports: readonly ResolvedImport[];
 }
 
 /**
@@ -266,11 +288,13 @@ export class TransformCache {
    * Validates:
    * 1. Content hash hasn't changed
    * 2. All dependency hashes are still valid
+   * 3. Its imports still lead to the same files
    */
   isTransformedValid(
     fileName: string,
     currentContentHash: string,
-    getContentHash: (dep: string, storedHash: string) => string | undefined
+    getContentHash: (dep: string, storedHash: string) => string | undefined,
+    leadsTo: LeadsTo
   ): boolean {
     const entry = this.transformed.get(fileName);
     if (!entry) return false;
@@ -282,7 +306,7 @@ export class TransformCache {
       if (currentDepHash !== hash) return false;
     }
 
-    return true;
+    return leadToTheSame(entry.imports, leadsTo);
   }
 
   // ---------------------------------------------------------------------------
@@ -413,18 +437,24 @@ export interface DiskCacheEntry {
   code: string;
   /** Source map (JSON string) */
   sourceMap: string | null;
+  /** The text to type-check, when it isn't `code` (`CheckedText`, without its mapper). */
+  checked?: { code: string; sourceMap: RawSourceMap | null; erasedReads: ErasedReads };
   /** Original content hash for validation */
   contentHash: string;
   /** Dependency file paths */
   dependencies: string[];
   /** Hash of each dependency's content */
   dependencyHashes: Record<string, string>;
+  /** The imports that led to the dependencies */
+  imports: readonly ResolvedImport[];
   /** Transformer version for cache invalidation */
   transformerVersion: string;
   /** {@link computeCacheConfigKey} of the configuration that produced this entry */
   configKey?: string;
   /** Macro diagnostics reported when the entry was produced (replayed on a hit) */
   diagnostics?: unknown[];
+  /** `TransformResult.expectedErrors` of that expansion */
+  expectedErrors?: readonly number[];
   /** Timestamp when entry was created */
   timestamp: number;
 }
@@ -444,9 +474,13 @@ interface ManifestEntry {
 /**
  * Current disk cache format version. Bump on any change to the entry shape
  * or to what a cached `code` means. "2": entries carry a `configKey` and
- * diagnostics (review findings #3/#15).
+ * diagnostics (review findings #3/#15). "3": `code` has no type assertions
+ * where it erased something, and `checked` is what to type-check. "4": entries
+ * say which `// @ts-expect-error` comments accepted a macro's error. "5": entries
+ * carry the imports that led to their dependencies. "6": the dependencies
+ * include the files that macros read.
  */
-const DISK_CACHE_VERSION = "2";
+const DISK_CACHE_VERSION = "6";
 
 let cachedTypesugarVersion: string | undefined;
 
@@ -527,7 +561,7 @@ export function computeCacheConfigKey(parts: {
  * const diskCache = new DiskTransformCache('.typesugar-cache/transforms');
  *
  * // Check cache
- * const entry = diskCache.get(fileName, contentHash, depHashes);
+ * const entry = diskCache.get(fileName, contentHash, getDepHash, leadsTo);
  * if (entry) {
  *   return { code: entry.code, sourceMap: JSON.parse(entry.sourceMap) };
  * }
@@ -575,12 +609,14 @@ export class DiskTransformCache {
    * @param contentHash - Hash of the source file content
    * @param getDepHash - Function to get the current hash of a dependency;
    *   it is given the stored hash, whose form says how it was computed
+   * @param leadsTo - Function to get the file an import leads to now
    * @returns The cached entry if valid, undefined otherwise
    */
   get(
     fileName: string,
     contentHash: string,
-    getDepHash: (dep: string, storedHash: string) => string | undefined
+    getDepHash: (dep: string, storedHash: string) => string | undefined,
+    leadsTo: LeadsTo
   ): DiskCacheEntry | undefined {
     const manifestEntry = this.manifest.get(fileName);
     if (!manifestEntry) {
@@ -619,6 +655,10 @@ export class DiskTransformCache {
           return undefined;
         }
       }
+      if (!leadToTheSame(entry.imports, leadsTo)) {
+        this.stats.staleHits++;
+        return undefined;
+      }
 
       // Update last access
       manifestEntry.lastAccess = Date.now();
@@ -642,7 +682,10 @@ export class DiskTransformCache {
     dependencyHashes: Record<string, string>,
     code: string,
     sourceMap: RawSourceMap | null,
-    diagnostics: unknown[] = []
+    diagnostics: unknown[] = [],
+    checked?: DiskCacheEntry["checked"],
+    expectedErrors?: readonly number[],
+    imports: readonly ResolvedImport[] = []
   ): void {
     // Compute cache key from content + dependencies + configuration
     const cacheKey = this.computeCacheKey(fileName, contentHash, dependencyHashes);
@@ -650,12 +693,15 @@ export class DiskTransformCache {
     const entry: DiskCacheEntry = {
       code,
       sourceMap: sourceMap ? JSON.stringify(sourceMap) : null,
+      checked,
       contentHash,
       dependencies,
       dependencyHashes,
+      imports,
       transformerVersion: DISK_CACHE_VERSION,
       configKey: this.configKey,
       diagnostics,
+      expectedErrors,
       timestamp: Date.now(),
     };
     const previousKey = this.manifest.get(fileName)?.cacheKey;

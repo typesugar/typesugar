@@ -77,7 +77,7 @@ export type Either<E, A> = Left<E, A> | Right<E, A>;
 
 /**
  * Type-level function for `Either<E, A>` with E fixed.
- * Kind<EitherF<string>, number> resolves to Either<string, number>.
+ * Apply<EitherF<string>, number> resolves to Either<string, number>.
  */
 export interface EitherF<E> extends TypeFunction {
   readonly __kind__: unknown;
@@ -192,19 +192,18 @@ export function of<E = never, A = unknown>(a: A): Either<E, A> {
 // ============================================================================
 
 /**
- * Check if Either is Left.
- * Uses property presence check to handle Right(undefined) correctly.
+ * Check if Either is Left: exactly when `isRight` is false.
  */
 export function isLeft<E, A>(either: Either<E, A>): either is Left<E, A> {
-  return !("right" in either);
+  return !isRight(either);
 }
 
 /**
- * Check if Either is Right.
- * Uses property presence check to handle Right(undefined) correctly.
+ * Check if Either is Right. `Right(undefined)` is; `{ left: e, right: undefined }`,
+ * which the types allow, is a Left.
  */
 export function isRight<E, A>(either: Either<E, A>): either is Right<E, A> {
-  return "right" in either;
+  return "right" in either && (either.right !== undefined || either.left === undefined);
 }
 
 // ============================================================================
@@ -782,106 +781,3 @@ export const Either = {
   bind,
   let_,
 } as const;
-
-// ============================================================================
-// Fluent API (Either class)
-// ============================================================================
-
-/**
- * Either with fluent methods
- */
-export class EitherImpl<E, A> {
-  private constructor(private readonly either: Either<E, A>) {}
-
-  static right<E = never, A = unknown>(value: A): EitherImpl<E, A> {
-    return new EitherImpl(Right(value));
-  }
-
-  static left<E, A = never>(error: E): EitherImpl<E, A> {
-    return new EitherImpl(Left(error));
-  }
-
-  static fromNullable<E, A>(value: A | null | undefined, onNull: () => E): EitherImpl<E, A> {
-    return new EitherImpl(fromNullable(value, onNull));
-  }
-
-  static tryCatch<E, A>(f: () => A, onError: (error: unknown) => E): EitherImpl<E, A> {
-    return new EitherImpl(tryCatch(f, onError));
-  }
-
-  get value(): Either<E, A> {
-    return this.either;
-  }
-
-  isLeft(): boolean {
-    return isLeft(this.either);
-  }
-
-  isRight(): boolean {
-    return isRight(this.either);
-  }
-
-  map<B>(f: (a: A) => B): EitherImpl<E, B> {
-    return new EitherImpl(map(this.either, f));
-  }
-
-  mapLeft<E2>(f: (e: E) => E2): EitherImpl<E2, A> {
-    return new EitherImpl(mapLeft(this.either, f));
-  }
-
-  bimap<E2, B>(f: (e: E) => E2, g: (a: A) => B): EitherImpl<E2, B> {
-    return new EitherImpl(bimap(this.either, f, g));
-  }
-
-  flatMap<B>(f: (a: A) => Either<E, B>): EitherImpl<E, B> {
-    return new EitherImpl(flatMap(this.either, f));
-  }
-
-  chain<B>(f: (a: A) => EitherImpl<E, B>): EitherImpl<E, B> {
-    return new EitherImpl(flatMap(this.either, (a) => f(a).value));
-  }
-
-  fold<B>(onLeft: (e: E) => B, onRight: (a: A) => B): B {
-    return fold(this.either, onLeft, onRight);
-  }
-
-  swap(): EitherImpl<A, E> {
-    return new EitherImpl(swap(this.either));
-  }
-
-  getOrElse(defaultValue: (e: E) => A): A {
-    return getOrElse(this.either, defaultValue);
-  }
-
-  getOrElseValue(defaultValue: A): A {
-    return getOrElseStrict(this.either, defaultValue);
-  }
-
-  getOrThrow(): A {
-    return getOrThrow(this.either);
-  }
-
-  orElse<E2>(fallback: (e: E) => Either<E2, A>): EitherImpl<E2, A> {
-    return new EitherImpl(orElse(this.either, fallback));
-  }
-
-  filterOrElse(predicate: (a: A) => boolean, onFalse: (a: A) => E): EitherImpl<E, A> {
-    return new EitherImpl(filterOrElse(this.either, predicate, onFalse));
-  }
-
-  toOption(): Option<A> {
-    return toOption(this.either);
-  }
-
-  toArray(): A[] {
-    return toArray(this.either);
-  }
-
-  tap(f: (a: A) => void): EitherImpl<E, A> {
-    return new EitherImpl(tap(this.either, f));
-  }
-
-  tapLeft(f: (e: E) => void): EitherImpl<E, A> {
-    return new EitherImpl(tapLeft(this.either, f));
-  }
-}

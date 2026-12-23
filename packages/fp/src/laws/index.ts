@@ -2,24 +2,18 @@
  * @typesugar/fp Law Definitions
  *
  * This module exports structured law definitions for all typeclasses.
- * Laws are data, not just comments — they can be verified at compile time
- * via @typesugar/contracts or at runtime via property-based testing.
- *
- * ## Usage
+ * Laws are data: `check` says whether a law holds for some values, so a test
+ * can run each law over sample or generated values.
  *
  * ```typescript
- * import { semigroupLaws, monoidLaws } from "@typesugar/fp/laws";
- * import { forAll } from "@typesugar/testing";
+ * import { semigroupLaws } from "@typesugar/fp";
  *
- * // Property-based testing
- * const laws = semigroupLaws(mySemigroup, myEq);
- * for (const law of laws) {
- *   forAll((x, y, z) => law.check(x, y, z));
+ * const samples = ["", "a", "bc"];
+ * for (const law of semigroupLaws(mySemigroup, myEq)) {
+ *   for (const x of samples)
+ *     for (const y of samples)
+ *       for (const z of samples) expect(law.check(x, y, z)).toBe(true);
  * }
- *
- * // Compile-time verification (with @verifyLaws macro)
- * @verifyLaws(semigroupLaws)
- * const mySemigroup: Semigroup<number> = { combine: (x, y) => x + y };
  * ```
  *
  * @module

@@ -48,6 +48,7 @@ import type { MacroContext, DeriveTypeInfo } from "@typesugar/core";
 import {
   buildReadMake,
   buildWriteMake,
+  checkProduct,
   collectMappings,
   exportConst,
   runtimeRef,
@@ -64,15 +65,7 @@ export const deriveMetaMacro = defineDeriveMacro({
     const factory = ctx.factory;
     const typeName = typeInfo.name;
 
-    if (typeInfo.kind !== "product") {
-      ctx.reportError(target, `@derive(Meta) only supports product types (interfaces/classes)`);
-      return [];
-    }
-    if (!typeInfo.fields || typeInfo.fields.length === 0) {
-      ctx.reportError(target, `@derive(Meta) requires at least one field`);
-      return [];
-    }
-
+    if (!checkProduct(ctx, "Meta", target, typeInfo)) return [];
     const mappings = collectMappings(ctx, "Meta", target, typeInfo.fields);
     if (!mappings) return [];
 

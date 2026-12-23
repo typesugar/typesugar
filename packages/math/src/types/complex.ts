@@ -145,15 +145,7 @@ export const numericComplex: Numeric<Complex> = {
     };
   },
 
-  pow: (a, b) => {
-    if (a.re === 0 && a.im === 0) return { re: 0, im: 0 };
-    const r = Math.sqrt(a.re * a.re + a.im * a.im);
-    const theta = Math.atan2(a.im, a.re);
-    const logR = Math.log(r);
-    const newR = Math.exp(b.re * logR - b.im * theta);
-    const newTheta = b.im * logR + b.re * theta;
-    return { re: newR * Math.cos(newTheta), im: newR * Math.sin(newTheta) };
-  },
+  pow: (a, b) => floatingComplex.pow(a, b),
 
   negate: (a) => ({ re: -a.re, im: -a.im }),
 

@@ -162,11 +162,8 @@ describe("File Filtering Edge Cases", () => {
     it("should handle .mts and .cts extensions", () => {
       const plugin = unpluginFactory({});
 
-      // These match the /\.[jt]sx?$/ default pattern
-      expect(plugin.transformInclude!("src/app.ts")).toBe(true);
-      // .mts and .cts don't match the default pattern
-      expect(plugin.transformInclude!("src/app.mts")).toBe(false);
-      expect(plugin.transformInclude!("src/app.cts")).toBe(false);
+      expect(plugin.transformInclude!("src/app.mts")).toBe(true);
+      expect(plugin.transformInclude!("src/app.cts")).toBe(true);
     });
   });
 });

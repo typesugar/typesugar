@@ -105,9 +105,10 @@ interface _AsyncIterableTag {
  * This compiles to direct method calls — zero overhead.
  */
 export const flatMapArray: FlatMap<_ArrayTag> = {
-  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => (fa as A[]).map(f),
+  // `(a) => f(a)`: Array.prototype.map also passes the index, which `parseInt` would take as its radix.
+  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => (fa as A[]).map((a) => f(a)),
   flatMap: <A, B>(fa: unknown, f: (a: A) => unknown): unknown =>
-    (fa as A[]).flatMap(f as (a: A) => B[]),
+    (fa as A[]).flatMap((a) => f(a) as B[]),
 };
 
 /**

@@ -276,6 +276,8 @@ yield: ({ user, config })
 
 `let:` syntax: `x << expr` (bind), `x << expr || fallback`, `_ << expr` (discard), `x = expr` (pure map), `if (cond) {}` (guard).
 
+A comprehension is a value: it can be assigned, returned, or used inside an expression (`f(let: { … } yield: { … })`). A labeled block macro gets the same by defining `expandExpression` (`docs/writing-macros/labeled-block-macros.md`).
+
 `par:` restrictions: no guards, no fallbacks, bindings must be independent.
 
 ### Other Built-in Macros

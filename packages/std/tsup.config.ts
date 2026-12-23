@@ -36,7 +36,7 @@ export default defineConfig({
     "syntax/match": "src/syntax/match.ts",
   },
   format: ["cjs", "esm"],
-  dts: !process.env.TYPESUGAR_SKIP_DTS,
+  dts: true,
   sourcemap: true,
   clean: true,
   external: ["typescript", "@typesugar/core", "@typesugar/macros"],

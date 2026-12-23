@@ -141,8 +141,32 @@ const atMost5 = MaxLength<number, 5>(5);
 const short = atMost5.refine([1, 2, 3]); // Refined<number[], "MaxLength<5>">
 ```
 
-There is no `unsafeRefine` escape hatch in 1.0 (it is neither exported nor
-registered as a macro).
+A cast to a refined type (`5 as Port`) checks nothing, so it is an error, and so is `any` where a refined type is expected. Where you know that the value is right, say so with `unsafeRefine`, which compiles to the value alone:
+
+```typescript
+import type { AddressInfo } from "node:net";
+import { unsafeRefine, type Port } from "@typesugar/type-system";
+
+const { port } = server.address() as AddressInfo;
+const actual = unsafeRefine<Port>(port); // the OS chose it
+```
+
+An object or array can change after it was checked. `frozen(refinement)` freezes the values it accepts, so that what it tested stays true:
+
+```typescript
+import { frozen, refinement, type Frozen, type Refined } from "@typesugar/type-system";
+
+type Bounds = { lo: number; hi: number };
+type Interval = Frozen<Refined<Bounds, "Interval">>;
+const Interval = frozen(refinement<Bounds, "Interval">((i) => i.lo <= i.hi, "Interval"));
+
+const week: Interval = Interval.refine({ lo: 0, hi: 6 });
+week.hi = -5; // Type error: hi is read-only
+```
+
+It freezes the object you pass, not a copy. `freeze(xs)` makes a `Frozen<number[]>` of an array that no refinement describes. The rest is in [Values that can change](/guides/contracts-refined#values-that-can-change).
+
+The contracts prover removes checks that a refined type implies, so [what it trusts](/guides/contracts#what-a-removed-check-trusts) lists every use of `unsafeRefine`, and of `unsafeFrozenRefine`, its version for frozen types.
 
 ### Higher-Kinded Types (HKT)
 
@@ -258,7 +282,7 @@ Arrays with compile-time known length — type-safe head/tail, concatenation, zi
 import { Vec, type Add, type Sub } from "@typesugar/type-system";
 
 // Create length-indexed vectors
-const v3: Vec<number, 3> = Vec.from([1, 2, 3]); // length inferred from the tuple
+const v3: Vec<number, 3> = Vec.from([1, 2, 3]); // length inferred from the literal
 const checked: Vec<number, 3> = Vec.from(someArray, 3); // length checked at runtime (throws on mismatch)
 const v0: Vec<string, 0> = Vec.empty();
 const v5: Vec<number, 5> = Vec.fill(0, 5);
@@ -379,11 +403,31 @@ function bad(): void {
 assertPure(() => add(1, 2));
 ```
 
-`@pure` is checked by the macro (it must be imported from `@typesugar/type-system`): it
-reports an error for every call to a function declared `@effect(...)`. There is no `@io`
+`@pure` goes on a function, method or accessor, and is checked by the macro (it must be imported from
+`@typesugar/type-system`). These are errors in a `@pure` function:
+
+- a call to a function declared `@effect(...)`;
+- an assignment to a variable the function does not declare;
+- a write to a property or element (`o.n = 1`, `xs[0] = 1`, `delete o.n`), unless the function created
+  the object and holds it in a `const` (`const seen = {}`, `const copy = xs.slice()`,
+  `const o = Object.assign({}, p)`, `new Uint8Array(n)`). A write one level down (`table[i][j] = 1`,
+  `groups[k].n++`) is allowed when everything the function puts in the `const` is new too, and nothing
+  else can put something in it: don't pass it on, call a method on what `table.sort()` or
+  `table.reverse()` returns, or read the third parameter of a `table.forEach` callback.
+
+An instance of your own class does not count as created, since its constructor and setters can do anything.
+Nor does an object held in a `let`. Build the value first and pass it to the constructor, or use a `const`.
+
+A call to a function with neither mark is allowed, so `@pure` stays a promise you make. There is no `@io`
 or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`, `io` and
 `async` exports are value wrappers that tag a value with the `Pure<T>`, `IO<T>` and
 `Async<T>` types.
+
+The macro replaces `@pure` with the JSDoc tag `/** @pure */`, which a published `.d.ts` keeps. You can
+write the tag yourself, also on a `const`, a class member or an object property: the macro checks a function
+written there, and takes the tag as a promise when it holds a call's result (`const isEven = memo(...)`). A
+[contract condition](/guides/contracts#conditions-must-be-pure) may call only functions marked either
+way.
 
 ## API Reference
 
@@ -405,6 +449,10 @@ or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`,
 
 - `Refined<Base, R>` — Refined type
 - `refinement(predicate, name)` — Create refinement (`.refine`, `.is`, `.from`, `.safe`)
+- `Frozen<T>` — An object or array that was frozen: `Readonly<T>`, and a `T` or a `Readonly<T>` is not assignable to it
+- `frozen(refinement)` — The refinement, freezing each value it accepts
+- `freeze(value)` — `Object.freeze`, with the type `Frozen<T>`
+- `unsafeRefine<T>(value)`, `unsafeFrozenRefine<T>(value)` — Skip the test; the second still freezes
 - `Positive`, `NonNegative`, `Int`, `Byte`, `Port` — Number refinements
 - `NonEmpty`, `Email`, `Url`, `Uuid` — String refinements
 - `MaxLength(n)`, `MinLength(n)` — Array refinements; the bound is part of the brand (`"MaxLength<5>"`)
@@ -418,7 +466,7 @@ or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`,
 ### Length-Indexed Arrays
 
 - `Vec<T, N>` — Array of T with exactly N elements
-- `Vec.from(tuple)` — Create from a tuple (length inferred); `Vec.from(arr, n)` — checks length at runtime
+- `Vec.from(tuple)` — Create from an array literal or a `readonly` tuple (length inferred); `Vec.from(arr, n)` — checks length at runtime. A `[number, number]` variable needs the second form: `push` changes its length and not its type
 - `Vec.empty()` — Create empty `Vec<T, 0>`
 - `Vec.fill(value, n)` — Create `Vec<T, N>` filled with value
 - `Vec.cons(head, tail)` — Prepend element (N+1)

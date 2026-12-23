@@ -7,7 +7,7 @@ name: Release
 # `workflow_run` fires when the CI workflow (ci.yml, `name: CI`) completes for
 # a push to main; the job below runs only if that run succeeded, and checks
 # out that run's head_sha (not whatever main is now). Note: a push that
-# ci.yml's paths-ignore skips entirely (root *.md, peps/**, LICENSE, .vscode/**)
+# ci.yml's paths-ignore skips entirely (LICENSE, .vscode/**)
 # does not trigger a release run — such commits never carry a changeset
 # (changesets live in .changeset/, which CI does not ignore).
 on:
@@ -15,8 +15,6 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-
-concurrency: release-main
 
 permissions:
   contents: write
@@ -38,6 +36,14 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main'
+    # One release at a time. On the job, because a run whose job is skipped (a pull
+    # request's CI from a branch named main) must not hold up or replace a release.
+    # GitHub doesn't document whether a skipped job joins the group, and the default
+    # queue keeps only the newest waiting job, so let every job wait its turn. A job
+    # that is no longer at main's head stops at its second step.
+    concurrency:
+      group: release-main
+      queue: max
     steps:
       # Check out the main BRANCH (changesets needs a branch, not a detached
       # head, to push the version PR and tags), then make sure it is still the

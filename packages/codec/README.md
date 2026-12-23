@@ -4,7 +4,7 @@
 
 > Status: experimental — API may change before 1.0.
 
-Versioned codec generation with schema evolution and automatic migration chains -- serde + protobuf for TypeScript.
+Versioned codec generation with schema evolution and automatic migration chains -- in the spirit of serde and Protocol Buffers.
 
 ## Installation
 
@@ -33,5 +33,4 @@ const bob = userCodec.decodeAny('{"__v": 1, "name": "Bob"}');
 ## Documentation
 
 - [Versioned Codecs guide](https://typesugar.org/guides/codec) -- full reference
-- [`@typesugar/validate`](https://typesugar.org/guides/validate) -- validate decoded data
-- [`@typesugar/derive`](https://typesugar.org/guides/derive) -- auto-derive codec instances
+- [`@typesugar/validate`](https://typesugar.org/guides/validate) -- check decoded data: decoding refuses a missing field but doesn't check field types

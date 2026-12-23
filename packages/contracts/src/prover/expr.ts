@@ -391,6 +391,40 @@ export function exprKey(e: Expr): string {
   }
 }
 
+/** `e` for a person to read: {@link exprKey} with spaces, and no parentheses around the whole. */
+export function showExpr(e: Expr): string {
+  if (e.kind === "unary" && e.op === "-") return `-${exprKey(e.arg)}`;
+  if (e.kind !== "binary") return exprKey(e);
+  const side = (s: Expr): string => (s.kind === "binary" ? `(${showExpr(s)})` : exprKey(s));
+  return `${side(e.left)} ${e.op} ${side(e.right)}`;
+}
+
+/** `e` with each name that `names` has replaced by what it has for it. */
+export function renamed(e: Expr, names: ReadonlyMap<string, string>): Expr {
+  const of = (part: Expr): Expr => renamed(part, names);
+  switch (e.kind) {
+    case "id":
+      return { ...e, name: names.get(e.name) ?? e.name };
+    case "member":
+      return { ...e, object: of(e.object) };
+    case "call":
+      return { ...e, callee: of(e.callee), args: e.args.map(of) };
+    case "unary":
+      return { ...e, arg: of(e.arg) };
+    case "binary":
+      return { ...e, left: of(e.left), right: of(e.right) };
+    case "cond":
+      return {
+        ...e,
+        test: of(e.test),
+        whenTrue: of(e.whenTrue),
+        whenFalse: of(e.whenFalse),
+      };
+    default:
+      return e;
+  }
+}
+
 /** Split a top-level `a && b && c` into its conjuncts (non-`&&` → `[e]`). */
 export function conjuncts(e: Expr): Expr[] {
   if (e.kind === "binary" && e.op === "&&") {

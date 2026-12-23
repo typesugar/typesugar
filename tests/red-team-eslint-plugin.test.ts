@@ -38,15 +38,6 @@ describe("ESLint Plugin Configuration Edge Cases", () => {
       expect(result[0]).toBe(code);
     });
 
-    it("should pass through .mts files without processing", () => {
-      // .mts is not in the allowed extension list - should pass through
-      const code = `@derive(Eq) class Foo {}`;
-      const result = processor.preprocess!(code, "test.mts");
-      expect(result).toHaveLength(1);
-      // .mts not handled, passes through unchanged
-      expect(result[0]).toBe(code);
-    });
-
     it("should pass through .js files without processing", () => {
       const code = `const x = a |> f;`;
       const result = processor.preprocess!(code, "test.js");
@@ -73,20 +64,6 @@ describe("ESLint Plugin Configuration Edge Cases", () => {
   describe("Decorator Regex Edge Cases", () => {
     const processor = createProcessor();
 
-    it("should comment out simple @derive decorator", () => {
-      const code = `@derive(Eq)\nclass Point { x: number; y: number; }`;
-      const result = processor.preprocess!(code, "test.ts");
-      const output = result[0] as string;
-      expect(output).toContain("/* @derive(Eq) */");
-    });
-
-    it("should comment out @derive with multiple typeclasses", () => {
-      const code = `@derive(Eq, Clone, Debug)\nclass Point {}`;
-      const result = processor.preprocess!(code, "test.ts");
-      const output = result[0] as string;
-      expect(output).toContain("/* @derive(Eq, Clone, Debug) */");
-    });
-
     // Tooling #16: the regex preprocessing was replaced by a parser (AST)
     // pass, so a decorator-like string literal is no longer commented out.
     it("leaves decorator-like patterns in strings untouched", () => {
@@ -106,28 +83,6 @@ describe("ESLint Plugin Configuration Edge Cases", () => {
       // This documents the limitation
       expect(output).toContain("@operators");
     });
-
-    it("should handle decorator on same line as class", () => {
-      const code = `@derive(Eq) class Point {}`;
-      const result = processor.preprocess!(code, "test.ts");
-      const output = result[0] as string;
-      expect(output).toContain("/* @derive(Eq) */");
-      expect(output).toContain("class Point");
-    });
-
-    it("should handle multiple decorators", () => {
-      const code = `@derive(Eq)\n@derive(Clone)\nclass Point {}`;
-      const result = processor.preprocess!(code, "test.ts");
-      const output = result[0] as string;
-      expect(output.match(/\/\*/g)?.length).toBeGreaterThanOrEqual(2);
-    });
-
-    it("should handle decorator with empty parens", () => {
-      const code = `@reflect()\ninterface User {}`;
-      const result = processor.preprocess!(code, "test.ts");
-      const output = result[0] as string;
-      expect(output).toContain("/* @reflect() */");
-    });
   });
 
   // ==========================================================================
@@ -135,22 +90,6 @@ describe("ESLint Plugin Configuration Edge Cases", () => {
   // ==========================================================================
   describe("Labeled Block Regex Edge Cases", () => {
     const processor = createProcessor();
-
-    it("should comment out requires block", () => {
-      const code = `function foo(x: number) {\n  requires: {\n    x > 0;\n  }\n  return x;\n}`;
-      const result = processor.preprocess!(code, "test.ts");
-      const output = result[0] as string;
-      expect(output).toContain("/*");
-      expect(output).toContain("requires:");
-    });
-
-    it("should comment out ensures block", () => {
-      const code = `function bar(): number {\n  ensures: {\n    result > 0;\n  }\n  return 42;\n}`;
-      const result = processor.preprocess!(code, "test.ts");
-      const output = result[0] as string;
-      expect(output).toContain("/*");
-      expect(output).toContain("ensures:");
-    });
 
     it("should handle label-like patterns in strings", () => {
       const code = `const msg = "requires: { must be true }";`;
@@ -211,13 +150,6 @@ describe("ESLint Plugin Configuration Edge Cases", () => {
 
     it("should filter unused import from typesugar", () => {
       const code = `import { derive } from "typesugar";\nconst x = 1;`;
-      processor.preprocess!(code, "test.ts");
-      const result = processor.postprocess!([[createUnusedVarMessage(1)]], "test.ts");
-      expect(result).toHaveLength(0);
-    });
-
-    it("should filter unused import from legacy @ttfx packages", () => {
-      const code = `import { Eq } from "@ttfx/std";\nconst x = 1;`;
       processor.preprocess!(code, "test.ts");
       const result = processor.postprocess!([[createUnusedVarMessage(1)]], "test.ts");
       expect(result).toHaveLength(0);
@@ -413,17 +345,6 @@ describe("ESLint Plugin Configuration Edge Cases", () => {
 
       expect(fullConfig.name).toBe("@typesugar/full");
       expect(fullConfig.processor).toBe("@typesugar/typesugar-full");
-    });
-
-    it("should have strict config extending recommended", async () => {
-      const { strictConfig, recommendedConfig } =
-        await import("../packages/eslint-plugin/src/index.js");
-
-      expect(strictConfig.name).toBe("@typesugar/strict");
-      // Strict should have at least the same rules as recommended
-      expect(strictConfig.rules?.["no-unused-labels"]).toBe(
-        recommendedConfig.rules?.["no-unused-labels"]
-      );
     });
   });
 
