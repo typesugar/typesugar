@@ -34,7 +34,10 @@ class Counts { all(xs: Vec<number, 2>): number { return xs.length; } }
 type Scores = Refined<readonly Positive[], "Scores">;
 /** @refinement $.length > 0 */
 type Loose = Refined<readonly Positive[], "Loose">;
-/** @frozen */
+/**
+ * @refinement $.length >= 0
+ * @frozen
+ */
 type Plain = readonly Positive[];
 `;
 
@@ -94,6 +97,7 @@ const REMOVED: Record<string, string> = {
   "v[0] of a Vec that is not empty": `(v: Vec<Positive, number>): number { if (!(v.length > 0)) return 0; assert: { v[0] > 0; } return 1; }`,
   "a Vec under another name": `(v: Row<Positive, 2>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
   "a Vec in an inline import": `(v: import("@typesugar/type-system").Vec<Positive, 2>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
+  "an array type that says more of its elements": `(xs: number[] & { readonly [i: number]: Positive }): number { requires: { forall(xs, (x) => x > 1); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
   "a frozen array type of the user's": `(xs: Scores): number { assert: { forall(xs, (x) => x > 0); xs[0] > 0; } return 1; }`,
   "elements of a frozen array, once something has run": `(v: Vec<Positive, 3>, b: Box, n: number = drop(b)): number { drop(b); assert: { forall(v, (x) => x > 0); v[1] > 0; } for (const x of v) { drop(b); assert: { x > 0; } } return 1; }`,
   "a forall over a Vec that ran": `(v: Vec<number, 3>): number { requires: { forall(v, (x) => x > 0); } assert: { v[2] > 0; } for (const x of v) { assert: { x > 0; } } return 1; }`,
@@ -180,6 +184,14 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
   ],
   "an array of a class that extends Array": [
     `(xs: List): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+  ],
+  "an array type with an iterator of its own": [
+    `(xs: number[] & { [Symbol.iterator](): IterableIterator<number> }): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+    () => [Object.assign([1], { *[Symbol.iterator]() { yield -1; } })], // prettier-ignore
+  ],
+  "an array that may be of any class": [
+    `<T extends object>(xs: T & number[]): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+    () => [Object.assign([1], { *[Symbol.iterator]() { yield -1; } })], // prettier-ignore
   ],
   "a let element once it is assigned": [
     `(xs: number[]): number { requires: { forall(xs, (x) => x > 0); } for (let x of xs) { x = -1; assert: { x > 0; } } return 1; }`,
