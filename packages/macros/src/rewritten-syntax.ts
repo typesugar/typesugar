@@ -17,7 +17,7 @@
 
 import * as ts from "typescript";
 import {
-  getTypeRewriteForType,
+  getTypeRewritesWithin,
   globalRegistry,
   isInOptedOutScope,
   isSyntheticNode,
@@ -202,11 +202,9 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
   if (receiver.flags & ts.TypeFlags.Any) return isMadeWithSugar(host, access.expression);
   const isCalled = ts.isCallExpression(access.parent) && access.parent.expression === access;
 
-  // An `@adt` type's rewrite belongs to the union, not to its members.
-  for (const t of program ? [receiver, ...(receiver.isUnion() ? receiver.types : [])] : []) {
-    const entry = getTypeRewriteForType(program, t)?.entry;
+  for (const entry of program ? getTypeRewritesWithin(program, receiver) : []) {
     // Members of a transparent type are left as written in its own file.
-    if (!entry || (entry.transparent && entry.declarationFile === sourceFile.fileName)) continue;
+    if (entry.transparent && entry.declarationFile === sourceFile.fileName) continue;
     if ((isCalled ? entry.methods : entry.accessors)?.has(name)) return true;
   }
   if (!isCalled) return false;

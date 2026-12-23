@@ -1,87 +1,152 @@
 /**
- * PEP-052 label-syntax activation gate — the single shared implementation
- * used by both transformers (legacy `@typesugar/transformer` and this
- * package's pipeline).
+ * Label dispatch: which macro a label means in the current file (PEP-066 §6),
+ * the single shared implementation used by both transformers (legacy
+ * `@typesugar/transformer` and this package's pipeline).
  *
- * Labeled-block macros (`let:`/`par:` do-notation) and attribute
- * trigger-labels (`requires:`/`ensures:` contracts) only expand in files
- * that activate them via a `@syntax-labels <macroName>` marker import.
- * `globalRegistry.getLabeledBlock` is the raw, activation-UNAWARE lookup;
- * every label dispatch site must go through {@link getActivatedLabeledBlock}
- * (or check {@link globalResolutionScope.isLabelSyntaxActivated} and emit the
- * hint via {@link emitLabelSyntaxNotActivatedHint}) so import-scoped
- * activation cannot be bypassed.
+ * A label means a macro only in a file that imports it: by name
+ * (`import { let as doLet } from "@typesugar/std/syntax/do"`, renameable) or
+ * with a side-effect import of its syntax module, which brings in all of that
+ * module's labels under their own names. `scanImportsForScope` builds each
+ * file's label table (`@typesugar/core` `label-scope.ts`); every dispatch site
+ * reads it through {@link getActivatedLabeledBlock} or
+ * {@link getActivatedTriggerLabel}, never by label text alone, and an
+ * unimported label that some registered macro offers gets the TS9224 hint.
  */
 
 import * as ts from "typescript";
 import {
+  computeFileLabelScope,
   globalRegistry,
   globalResolutionScope,
   importEdit,
   isInOptedOutScope,
   resolveModuleFileName,
   TS9224,
+  TS9227,
+  type AttributeMacro,
+  type LabelBinding,
   type LabeledBlockMacro,
   type DiagnosticFix,
+  type LabelMacro,
   type MacroContext,
 } from "@typesugar/core";
 
 /** The slice of MacroContext the gate needs — both transformers' contexts satisfy it. */
 type GateContext = Pick<MacroContext, "sourceFile" | "diagnostic" | "program">;
 
+/** The macro `label` means in this file, as the file's imports bind it. */
+export function getLabelBinding(ctx: GateContext, label: string): LabelBinding | undefined {
+  return globalResolutionScope.getLabelBinding(ctx.sourceFile.fileName, label);
+}
+
 /**
- * Emit the TS9224 "label syntax not activated" hint at `hintNode`, unless the
- * file/scope opted out of macros. Shared by labeled-block dispatch and the
- * attribute trigger-label path.
+ * Is `statement` (what a label is attached to) the shape `macro` expects?
+ * A labeled-block macro takes a block (`let: { ... }`), or a switch for a
+ * `statement: "switch"` macro (`match: switch (...) { ... }`); a trigger
+ * label takes a block or an arrow (`ensures: (result) => { ... }`). A label
+ * on anything else is an ordinary JavaScript label and is never a dispatch
+ * candidate (`all: for (...)` must not be hijacked).
+ */
+export function statementFitsLabelMacro(statement: ts.Statement, macro: LabelMacro): boolean {
+  if (macro.kind === "attribute") {
+    return (
+      ts.isBlock(statement) ||
+      (ts.isExpressionStatement(statement) && ts.isArrowFunction(statement.expression))
+    );
+  }
+  if ((macro.statement ?? "block") === "switch") return ts.isSwitchStatement(statement);
+  return ts.isBlock(statement);
+}
+
+/**
+ * Emit the TS9224 "label not imported" hint at `hintNode` for a label that
+ * `offers` (registered macros, from any package) provide, unless the
+ * file/scope opted out of macros.
  */
 export function emitLabelSyntaxNotActivatedHint(
   ctx: GateContext,
   hintNode: ts.Node,
   labelName: string,
-  macro: Pick<LabeledBlockMacro, "name" | "syntaxModule"> &
-    Partial<Pick<LabeledBlockMacro, "continuationLabels">> & { kind?: string }
+  offers: readonly LabelMacro[]
 ): void {
+  if (offers.length === 0) return;
   if (isInOptedOutScope(ctx.sourceFile, hintNode, globalResolutionScope, "macros")) {
     return;
   }
-  ctx
+  const modules = syntaxModulesOf(offers);
+  const importable = offers.filter(
+    (m) => m.syntaxModule && resolveModuleFileName(ctx.program, m.syntaxModule, ctx.sourceFile)
+  );
+  let help: string;
+  if (modules.length === 0) {
+    help = `Import ${labelName} from the syntax module of the ${offers[0].name} macro.`;
+  } else if (modules.length === 1) {
+    help =
+      `Add \`import "${modules[0]}";\` to bring its labels into this file, or import this one ` +
+      `by name (\`import { ${labelName} as ... } from "${modules[0]}";\`) to give it another name.`;
+  } else {
+    help =
+      `Several packages offer ${labelName}: (${modules.map((m) => `"${m}"`).join(", ")}); ` +
+      `import it from the one you mean, e.g. \`import "${modules[0]}";\`.`;
+  }
+  const hint = ctx
     .diagnostic(TS9224)
     .at(hintNode)
-    .withArgs({ label: labelName, macro: macro.name })
-    .help(
-      macro.syntaxModule
-        ? `Add \`import "${macro.syntaxModule}";\` to activate ${labelName}: blocks in this file.`
-        : `Import a module carrying a \`@syntax-labels ${macro.name}\` marker to activate ${labelName}: blocks in this file.`
-    )
-    .fix(macro.syntaxModule ? activationFix(ctx, hintNode, macro.syntaxModule, macro) : undefined)
-    .emit();
+    .withArgs({ label: labelName, macro: [...new Set(offers.map((m) => m.name))].join(" / ") })
+    .help(help);
+  const isSyntax = isLabelSyntax(hintNode, offers);
+  for (const fix of labelImportFixes(ctx.sourceFile, importable, isSyntax)) hint.fix(fix);
+  hint.emit();
 }
 
 /**
- * The import that activates `macro`'s labels. Safe when the code can't be an
- * ordinary labelled statement: a contract's trigger label, `const x = let`,
- * or a block followed by its continuation (`yield:`). A lone `all: { ... }`
- * or a labelled switch is valid JavaScript, so a person decides.
+ * The imports that bring a label of `offers` into `sourceFile`, as fixes: one
+ * for each syntax module. A lone one is preferred; which of several is meant,
+ * a person decides.
+ *
+ * @param isSyntax the labelled code can't be an ordinary labelled statement
  */
-function activationFix(
-  ctx: GateContext,
-  hintNode: ts.Node,
-  syntaxModule: string,
-  macro: { continuationLabels?: string[]; kind?: string }
-): DiagnosticFix | undefined {
-  if (!resolveModuleFileName(ctx.program, syntaxModule, ctx.sourceFile)) return undefined;
-  const edit = importEdit(ctx.sourceFile, syntaxModule, []);
-  if (!edit) return undefined;
-  return {
-    id: "activate-label-syntax",
-    description: `Add import "${syntaxModule}"`,
-    preferred: true,
-    safe:
-      macro.kind !== "labeled-block" ||
-      !ts.isLabeledStatement(hintNode) ||
-      isFollowedByLabel(hintNode, macro.continuationLabels ?? []),
-    edits: [edit],
-  };
+export function labelImportFixes(
+  sourceFile: ts.SourceFile,
+  offers: readonly LabelMacro[],
+  isSyntax: boolean
+): DiagnosticFix[] {
+  const modules = syntaxModulesOf(offers);
+  const { fileName, text, languageVersion } = sourceFile;
+  /** How many of the file's label imports conflict (TS9227) if this is its text. */
+  const conflictsIn = (text: string): number =>
+    computeFileLabelScope(ts.createSourceFile(fileName, text, languageVersion), undefined).problems
+      .length;
+  return modules.flatMap((module) => {
+    const edit = importEdit(sourceFile, module, []);
+    if (!edit) return [];
+    // The import brings in every label of the module, and one of them may be
+    // one that the file has from elsewhere.
+    const fixed = text.slice(0, edit.start) + edit.newText + text.slice(edit.end);
+    return {
+      id: "activate-label-syntax",
+      description: `Add import "${module}"`,
+      preferred: modules.length === 1,
+      safe: isSyntax && conflictsIn(fixed) <= conflictsIn(text),
+      edits: [edit],
+    };
+  });
+}
+
+function syntaxModulesOf(offers: readonly LabelMacro[]): string[] {
+  return [...new Set(offers.flatMap((m) => m.syntaxModule ?? []))];
+}
+
+/**
+ * Is `statement` a use of one of `offers`, whatever else? A contract's trigger
+ * label, `const x = let`, or a block followed by its continuation (`yield:`).
+ * A lone `all: { ... }` or a labelled switch is valid JavaScript.
+ */
+function isLabelSyntax(statement: ts.Node, offers: readonly LabelMacro[]): boolean {
+  if (!ts.isLabeledStatement(statement)) return true;
+  return offers.some(
+    (m) => m.kind !== "labeled-block" || isFollowedByLabel(statement, m.continuationLabels ?? [])
+  );
 }
 
 function isFollowedByLabel(stmt: ts.LabeledStatement, labels: readonly string[]): boolean {
@@ -94,40 +159,116 @@ function isFollowedByLabel(stmt: ts.LabeledStatement, labels: readonly string[])
 }
 
 /**
- * Look up a labeled-block macro for a label, applying the PEP-052
- * `@syntax-labels` activation gate: the macro only expands when the current
- * file imports a module carrying a `@syntax-labels <macro.name>` marker.
+ * The labeled-block macro a label expands with in this file: the macro the
+ * file's imports bind `label` to, when `statement` (what the label is attached
+ * to) has the shape that macro expects. Pass `statement: undefined` where the
+ * label has already been taken apart by the parser and is known to head a
+ * block (the `const x = let` repair).
  *
- * When the macro matches but is NOT activated, emits the TS9224 hint at
- * `hintNode`. Callers pass `undefined` at peek sites (so the hint fires once,
- * at the labeled statement's own dispatch) and for labels that are not
- * block-shaped (ordinary loop labels that happen to collide — those are never
- * dispatch candidates; enforce the shape check at the call site).
+ * When the file does not import the label but a registered macro offers it
+ * for this shape, emits the TS9224 hint at `hintNode`. Callers pass
+ * `undefined` at peek sites, so the hint fires once, at the labeled
+ * statement's own dispatch.
  */
 export function getActivatedLabeledBlock(
   ctx: GateContext,
-  labelName: string,
+  label: string,
+  statement: ts.Statement | undefined,
   hintNode: ts.Node | undefined
-): LabeledBlockMacro | undefined {
-  const macro = globalRegistry.getLabeledBlock(labelName);
-  if (!macro) return undefined;
-  if (globalResolutionScope.isLabelSyntaxActivated(ctx.sourceFile.fileName, macro.name)) {
-    return macro;
+): { macro: LabeledBlockMacro; binding: LabelBinding } | undefined {
+  const fits = (macro: LabelMacro) =>
+    macro.kind === "labeled-block" &&
+    (statement
+      ? statementFitsLabelMacro(statement, macro)
+      : (macro.statement ?? "block") === "block");
+  const binding = getLabelBinding(ctx, label);
+  if (binding) {
+    return binding.macro.kind === "labeled-block" && fits(binding.macro)
+      ? { macro: binding.macro, binding }
+      : undefined;
   }
   if (hintNode) {
-    emitLabelSyntaxNotActivatedHint(ctx, hintNode, labelName, macro);
+    emitLabelSyntaxNotActivatedHint(
+      ctx,
+      hintNode,
+      label,
+      globalRegistry.findLabelMacros(label).filter(fits)
+    );
   }
   return undefined;
 }
 
 /**
- * Is `stmt` shaped as the labeled-block macro for its label (if any) expects?
- * `let: { ... }` needs a block, `match: switch (...) { ... }` a switch
- * (`LabeledBlockMacro.statement`). Checked before the activation gate, so an
- * ordinary label on a loop (`all: for (...)`) never warns or dispatches.
+ * The trigger-label attribute macro (`@contract` for `requires:`) a labeled
+ * statement in a function body means in this file, when the statement has the
+ * shape trigger labels take. Unlike {@link getActivatedLabeledBlock}, never
+ * hints: the caller decides when an unimported trigger label is worth one
+ * (see {@link unimportedTriggerLabelOffers}).
  */
-export function isLabeledBlockShaped(stmt: ts.LabeledStatement): boolean {
-  const macro = globalRegistry.getLabeledBlock(stmt.label.text);
-  if ((macro?.statement ?? "block") === "switch") return ts.isSwitchStatement(stmt.statement);
-  return ts.isBlock(stmt.statement);
+export function getActivatedTriggerLabel(
+  ctx: GateContext,
+  stmt: ts.LabeledStatement
+): { macro: AttributeMacro; binding: LabelBinding } | undefined {
+  const binding = getLabelBinding(ctx, stmt.label.text);
+  if (!binding || binding.macro.kind !== "attribute") return undefined;
+  if (!statementFitsLabelMacro(stmt.statement, binding.macro)) return undefined;
+  return { macro: binding.macro, binding };
+}
+
+/**
+ * The registered trigger-label macros offering `stmt`'s label, when the file
+ * does not import that label at all (for the TS9224 hint).
+ */
+export function unimportedTriggerLabelOffers(
+  ctx: GateContext,
+  stmt: ts.LabeledStatement
+): AttributeMacro[] {
+  if (getLabelBinding(ctx, stmt.label.text)) return [];
+  return globalRegistry
+    .findLabelMacros(stmt.label.text)
+    .filter((m): m is AttributeMacro => m.kind === "attribute")
+    .filter((m) => statementFitsLabelMacro(stmt.statement, m));
+}
+
+/**
+ * The local names of the labels `fileName` imports by name
+ * (`import { let as doLet }` gives `doLet`), for import elision.
+ */
+export function namedLabelImports(fileName: string): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const [label, binding] of globalResolutionScope.getLabelBindings(fileName)) {
+    if (binding.via === "named") out.add(label);
+  }
+  return out;
+}
+
+/**
+ * Report the file's label-import problems (TS9227): a label two side-effect
+ * imports both offer, or one that is also another label's continuation.
+ * Reported at the import (declaration or specifier) at the problem's span in
+ * `ctx.sourceFile`; skipped when no import is there (a preprocessed copy of
+ * the file whose text moved), where the position would point at the wrong text.
+ */
+export function reportLabelImportProblems(ctx: GateContext): void {
+  const problems = globalResolutionScope.getLabelProblems(ctx.sourceFile.fileName);
+  if (problems.length === 0) return;
+  const sf = ctx.sourceFile;
+  const at = (span: { start: number; end: number }): ts.Node | undefined => {
+    for (const stmt of sf.statements) {
+      if (!ts.isImportDeclaration(stmt)) continue;
+      if (stmt.getStart(sf) === span.start && stmt.end === span.end) return stmt;
+      const named = stmt.importClause?.namedBindings;
+      if (named && ts.isNamedImports(named)) {
+        for (const el of named.elements) {
+          if (el.getStart(sf) === span.start && el.end === span.end) return el;
+        }
+      }
+    }
+    return undefined;
+  };
+  for (const problem of problems) {
+    const node = at(problem.span);
+    if (!node) continue;
+    ctx.diagnostic(TS9227).at(node).withArgs({ message: problem.message }).emit();
+  }
 }

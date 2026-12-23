@@ -408,7 +408,12 @@ export {
 } from "./extension.js";
 
 // --- Opaque type macro (PEP-012) ---
-export { opaqueAttribute, deriveOpaqueInterfaceRewrite } from "./opaque.js";
+export {
+  opaqueAttribute,
+  opaqueIdentityAttribute,
+  deriveOpaqueInterfaceRewrite,
+  opaqueTagType,
+} from "./opaque.js";
 
 // --- ADT macro (PEP-014) ---
 export { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
@@ -426,6 +431,7 @@ export {
   createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createJSDocDeriveImportRule,
+  createLabelImportRule,
   createExtensionImportRule,
   generatedValueNames,
   isDerivedValueSymbol,

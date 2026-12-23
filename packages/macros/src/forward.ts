@@ -593,6 +593,7 @@ function adviceAsMethod(
   });
   return {
     node: node as unknown as ts.Expression,
+    declaration: fn,
     params,
     ...(failed ? {} : { freeSymbols }),
   };
