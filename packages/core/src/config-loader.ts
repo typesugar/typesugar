@@ -170,7 +170,7 @@ function makeInMemoryLoaders(nodeRequire: NodeRequire) {
         ts = nodeRequire("typescript") as typeof TS;
       } catch (e) {
         throw new Error(
-          `Cannot load ${filepath}: the "typescript" package (a peer dependency of ` +
+          `Cannot load ${filepath}: the "typescript" package (a dependency of ` +
             `@typesugar/core) is required to evaluate .ts/.js config files: ${String(e)}`
         );
       }

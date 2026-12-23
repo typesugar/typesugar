@@ -149,6 +149,46 @@ export function hasSourceText(node: ts.Node): boolean {
   return !isSyntheticNode(node) && ts.isParseTreeNode(node);
 }
 
+/**
+ * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
+ * file imports or declares, so that generated code can use the name there. False
+ * for a global. It is told by its type: a signature takes a string first and a
+ * function second. An import whose types are missing counts too.
+ */
+export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
+  const parsed = ts.getParseTreeNode(at);
+  const location = parsed && !isSyntheticNode(parsed) ? parsed : ctx.sourceFile;
+  const checker = ctx.typeChecker;
+  const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  const symbol = checker.resolveName(name, location, meaning, /* excludeGlobals */ true);
+  if (!symbol || symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
+  const type = checker.getTypeOfSymbolAtLocation(symbol, location);
+  if (type.flags & ts.TypeFlags.Any) return (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+  return type.getCallSignatures().some((signature) => {
+    const [title, body] = signature
+      .getParameters()
+      .map((p) => checker.getTypeOfSymbolAtLocation(p, location));
+    if (!title || !body || !checker.isTypeAssignableTo(checker.getStringType(), title))
+      return false;
+    return (body.isUnion() ? body.types : [body]).some((t) => t.getCallSignatures().length > 0);
+  });
+}
+
+/**
+ * Whether `call`, of a function that is also a decorator factory (`laws`,
+ * `testCases`), gives a decorator (by its resolved signature) and isn't written
+ * as one (`@laws(…)`).
+ */
+export function isStrayDecoratorCall(ctx: MacroContext, call: ts.CallExpression): boolean {
+  const parsed = ts.getParseTreeNode(call, ts.isCallExpression);
+  if (!parsed || isSyntheticNode(parsed)) return false;
+  let { parent } = parsed;
+  while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (ts.isDecorator(parent)) return false;
+  const signature = ctx.typeChecker.getResolvedSignature(parsed);
+  return !!signature && signature.getReturnType().getCallSignatures().length > 0;
+}
+
 // =============================================================================
 // forEachDescendant — whole-tree walks without one stack frame per level
 // =============================================================================
@@ -689,29 +729,38 @@ export function getRemoveComment(node: ts.Node): string | undefined {
  * A tag with no real source position (synthetic) is accepted, as before.
  */
 export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
-  if (tag.pos < 0) return true;
+  return jsDocTagPosition(tag) === "line start";
+}
+
+/**
+ * Where a tag stands: at the start of a comment line, after something else on
+ * its line, or in an example (a fence, backticks, a comment in a comment, or the text
+ * of an `@example` or `@see`). Only the first is a real tag
+ * ({@link isJSDocTagAtLineStart}).
+ */
+export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | "example" {
+  if (tag.pos < 0) return "line start";
   let jsDoc: ts.Node | undefined = tag.parent;
   while (jsDoc && jsDoc.kind !== ts.SyntaxKind.JSDoc) jsDoc = jsDoc.parent;
   let root: ts.Node | undefined = jsDoc;
   while (root && root.kind !== ts.SyntaxKind.SourceFile) root = root.parent;
-  if (!jsDoc || !root || jsDoc.pos < 0) return true;
+  if (!jsDoc || !root || jsDoc.pos < 0) return "line start";
   const text = (root as ts.SourceFile).text;
   const commentStart = jsDoc.pos;
   const tagPos = tag.pos;
-  if (text.charCodeAt(tagPos) !== 64 /* @ */) return true;
+  if (text.charCodeAt(tagPos) !== 64 /* @ */) return "line start";
 
-  // Prefix of the tag's own line.
-  const lineStart = text.lastIndexOf("\n", tagPos - 1) + 1;
-  const prefix =
-    lineStart <= commentStart
-      ? text.slice(commentStart, tagPos).replace(/^\/\*\*/, "")
-      : text.slice(lineStart, tagPos).replace(/^[ \t]*\*/, "");
-  if (!/^[ \t]*$/.test(prefix)) return false;
-
+  // What is before a tag on its own line.
+  const startOfLine = (pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
+  const before = (pos: number) =>
+    startOfLine(pos) <= commentStart
+      ? text.slice(commentStart, pos).replace(/^\/\*\*/, "")
+      : text.slice(startOfLine(pos), pos).replace(/^[ \t]*\*/, "");
+  const lineStart = startOfLine(tagPos);
+  const prefix = before(tagPos);
   // Code-fence state over the comment lines BEFORE the tag's line.
   let inFence = false;
-  const before = text.slice(commentStart, lineStart);
-  for (const rawLine of before.split("\n")) {
+  for (const rawLine of text.slice(commentStart, lineStart).split("\n")) {
     const line = rawLine
       .replace(/^[ \t]*\/\*\*/, "")
       .replace(/^[ \t]*\*/, "")
@@ -724,7 +773,25 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   // line-start `@derive` example code. Treating every tag after `@example`
   // as code silently dropped a real `@derive`/`@impl`/`@typeclass` written
   // below an example.
-  return !inFence;
+  if (inFence || prefix.includes("/**")) return "example";
+  if (/^[ \t]*$/.test(prefix)) return "line start";
+  if (prefix.split("`").length % 2 === 0) return "example"; // an open backtick
+  // The text of a tag runs to the next one that starts a line.
+  for (const other of [...((jsDoc as ts.JSDoc).tags ?? [])].reverse()) {
+    if (other.pos >= tagPos) continue;
+    if (other.tagName.text === "example" || other.tagName.text === "see") return "example";
+    if (/^[ \t]*$/.test(before(other.pos))) break;
+  }
+  return "mid-line";
+}
+
+/**
+ * The tags of the comments before the last one above `node`. TypeScript reads
+ * only the last, so `ts.getJSDocTags` leaves these out.
+ */
+export function tagsOfEarlierComments(node: ts.Node): ts.JSDocTag[] {
+  const comments = (node as { jsDoc?: readonly ts.JSDoc[] }).jsDoc ?? [];
+  return comments.slice(0, -1).flatMap((comment) => [...(comment.tags ?? [])]);
 }
 
 // =============================================================================

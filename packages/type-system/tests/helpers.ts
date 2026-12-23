@@ -65,8 +65,7 @@ export function typeErrorsOf(sources: readonly string[]): string[][] {
     strict: true,
     noEmit: true,
     skipLibCheck: true,
-    baseUrl: PKG_DIR,
-    paths: { "@typesugar/type-system": ["src/index.ts"] },
+    paths: { "@typesugar/type-system": [path.join(PKG_DIR, "src/index.ts")] },
   };
   const host = ts.createCompilerHost(options);
   const orig = host.getSourceFile.bind(host);

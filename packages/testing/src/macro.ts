@@ -12,18 +12,21 @@
  * - assert()          — Expression macro: captures every sub-expression on failure
  * - @derive(Arbitrary) — Derive macro: generates random value generators from types
  * - staticAssert()    — Expression macro: fail the BUILD if invariant is violated
- * - @testCases        — Attribute macro: expand one test into N parameterized tests
+ * - testCases()       — Attribute and expression macro: expand one test into N parameterized tests
  * - assertSnapshot()  — Expression macro: snapshot testing with source capture
  * - typeAssert<T>()   — Expression macro: compile-time type relationship checks
  */
 
 import * as ts from "typescript";
 import {
+  booleanLiteralValue,
   defineExpressionMacro,
   defineAttributeMacro,
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
+  isStrayDecoratorCall,
+  ownTestFunctionInScope,
   writtenFormOf,
   type MacroContext,
   type AttributeTarget,
@@ -431,6 +434,21 @@ export const staticAssertMacro = _staticAssertMacro;
 // @testCases — Parameterized Test Generation
 // ============================================================================
 
+/** `<fn> (case #<n>: a=1, b="x")`, from the source text of the values. */
+function caseLabel(
+  ctx: MacroContext,
+  values: Iterable<readonly [name: string | undefined, value: ts.Expression]>
+): string {
+  // Printing is used ONLY for this human-readable text (a string literal).
+  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
+  return Array.from(values, ([name, value]) => {
+    const text = isSyntheticNode(value)
+      ? printer.printNode(ts.EmitHint.Expression, value, ctx.sourceFile)
+      : value.getText(ctx.sourceFile);
+    return `${name === undefined ? "" : `${name}=`}${text.replace(/\s+/g, " ")}`;
+  }).join(", ");
+}
+
 export const testCasesAttribute = defineAttributeMacro({
   name: "testCases",
   module: "@typesugar/testing",
@@ -467,15 +485,8 @@ export const testCasesAttribute = defineAttributeMacro({
       return target;
     }
 
-    // Printing is used ONLY for the human-readable test label text (a string
-    // literal); the generated code itself reuses the original AST nodes, so
-    // macros inside the body or the case values are still expanded.
-    const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
-    const labelText = (e: ts.Expression): string =>
-      isSyntheticNode(e)
-        ? printer.printNode(ts.EmitHint.Expression, e, ctx.sourceFile)
-        : e.getText(ctx.sourceFile);
-
+    // The generated code reuses the original AST nodes, so macros inside the
+    // body or the case values are still expanded.
     const statements: ts.Statement[] = [];
 
     for (let i = 0; i < casesArray.elements.length; i++) {
@@ -495,10 +506,6 @@ export const testCasesAttribute = defineAttributeMacro({
         }
       }
 
-      const caseLabel = Array.from(props.entries())
-        .map(([k, v]) => `${k}=${labelText(v).replace(/\s+/g, " ")}`)
-        .join(", ");
-
       // it("<fn> (case #<n>: <label>)", () => { let <param> = <value>; ...body })
       const bindings: ts.Statement[] = [];
       for (const p of target.parameters) {
@@ -511,7 +518,7 @@ export const testCasesAttribute = defineAttributeMacro({
       statements.push(
         f.createExpressionStatement(
           f.createCallExpression(f.createIdentifier("it"), undefined, [
-            f.createStringLiteral(`${fnName} (case #${i + 1}: ${caseLabel})`),
+            f.createStringLiteral(`${fnName} (case #${i + 1}: ${caseLabel(ctx, props)})`),
             f.createArrowFunction(
               isAsync ? [f.createModifier(ts.SyntaxKind.AsyncKeyword)] : undefined,
               undefined,
@@ -531,6 +538,119 @@ export const testCasesAttribute = defineAttributeMacro({
     // every case after the first would never expand. A block of `it(...)`
     // calls is equivalent at the top level of a test file.
     return f.createBlock(statements, true);
+  },
+});
+
+/**
+ * The names of `test`'s parameters, for the test titles: from its own syntax,
+ * or from its type. Undefined for a parameter without one name (a pattern).
+ */
+function parameterNames(ctx: MacroContext, test: ts.Expression): Array<string | undefined> {
+  const nameOf = (p: ts.Declaration | undefined) =>
+    p && ts.isParameter(p) && ts.isIdentifier(p.name) && !p.dotDotDotToken
+      ? p.name.text
+      : undefined;
+  if (ts.isArrowFunction(test) || ts.isFunctionExpression(test)) {
+    // A `this` parameter takes no argument.
+    return test.parameters.map(nameOf).filter((name) => name !== "this");
+  }
+  if (isSyntheticNode(test)) return [];
+  const [signature] = ctx.typeChecker.getTypeAtLocation(test).getCallSignatures();
+  return signature?.getParameters().map((p) => nameOf(p.valueDeclaration)) ?? [];
+}
+
+/** `e` without parentheses and what only the type checker reads: `as`, `satisfies`, `<T>`, `!`, `f<T>`. */
+function unwrap(e: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isSatisfiesExpression(e) ||
+    ts.isTypeAssertionExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isExpressionWithTypeArguments(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
+function asArrayLiteral(e: ts.Expression): ts.ArrayLiteralExpression | undefined {
+  const list = unwrap(e);
+  return ts.isArrayLiteralExpression(list) ? list : undefined;
+}
+
+/** The name `test` is written with: `t`, `suite.t`, `suite["t"]`. */
+function writtenName(test: ts.Expression): string | undefined {
+  if (ts.isIdentifier(test)) return test.text;
+  if (ts.isPropertyAccessExpression(test)) return test.name.text;
+  if (ts.isElementAccessExpression(test) && ts.isStringLiteralLike(test.argumentExpression)) {
+    return test.argumentExpression.text;
+  }
+  return undefined;
+}
+
+const hasSpread = (list: ts.ArrayLiteralExpression) => list.elements.some(ts.isSpreadElement);
+
+/**
+ * `testCases(test, [[…], […]])`: the call form of `@testCases` (PEP-070 D2).
+ * The function itself registers the tests; this adds, as its last argument,
+ * what a function can't know: the file's own `it`, and for each case written
+ * in the call the title that the decorator gives it.
+ */
+export const testCasesMacro = defineExpressionMacro({
+  name: "testCases",
+  module: "@typesugar/testing",
+  cacheable: false, // depends on the names in scope, and on the function's declaration
+  description: "Run a test function once per list of arguments, each as its own test",
+
+  expand(
+    ctx: MacroContext,
+    callExpr: ts.CallExpression,
+    args: readonly ts.Expression[]
+  ): ts.Expression {
+    if (isStrayDecoratorCall(ctx, callExpr)) {
+      ctx.reportError(
+        callExpr,
+        "testCases needs the test function: testCases(test, [[…], […]]). " +
+          "This call only makes a decorator, so it runs no test."
+      );
+      return callExpr;
+    }
+    // One argument is the decorator, three are this macro's own output.
+    if (args.length !== 2 || args.some(ts.isSpreadElement)) return callExpr;
+    const [, cases] = args;
+    const test = unwrap(args[0]);
+    const f = ctx.factory;
+    const context: ts.ObjectLiteralElementLike[] = [];
+    if (ownTestFunctionInScope(ctx, callExpr, "it")) {
+      context.push(f.createShorthandPropertyAssignment("it"));
+    }
+    const list = asArrayLiteral(cases);
+    // After a spread, a case's number isn't its place in the list.
+    if (list && !hasSpread(list)) {
+      const params = parameterNames(ctx, test);
+      const labels = list.elements.map((written) => {
+        const values = asArrayLiteral(written);
+        return values && !hasSpread(values)
+          ? caseLabel(
+              ctx,
+              values.elements.map((v, j) => [params[j], v] as const)
+            )
+          : undefined;
+      });
+      if (labels.some((label) => label !== undefined)) {
+        const name = writtenName(test);
+        if (name !== undefined) {
+          context.push(f.createPropertyAssignment("name", f.createStringLiteral(name)));
+        }
+        context.push(f.createPropertyAssignment("labels", dataToExpression(f, labels)));
+      }
+    }
+    if (context.length === 0) return callExpr;
+    return f.updateCallExpression(callExpr, callExpr.expression, callExpr.typeArguments, [
+      ...args,
+      f.createObjectLiteralExpression(context),
+    ]);
   },
 });
 
@@ -731,8 +851,7 @@ function primitiveShape(
     if (fl & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return "any";
     if (t.isStringLiteral()) literals.push(t.value);
     else if (t.isNumberLiteral()) literals.push(t.value);
-    else if (fl & ts.TypeFlags.BooleanLiteral)
-      literals.push((t as { intrinsicName?: string }).intrinsicName === "true");
+    else if (fl & ts.TypeFlags.BooleanLiteral) literals.push(booleanLiteralValue(t)!);
     else if (fl & ts.TypeFlags.StringLike) checks.add("string");
     else if (fl & ts.TypeFlags.NumberLike) checks.add("number");
     else if (fl & ts.TypeFlags.BooleanLike) checks.add("boolean");
@@ -1044,6 +1163,7 @@ globalRegistry.register(assertMacro);
 globalRegistry.register(ArbitraryDerive);
 // Note: staticAssertMacro is re-exported from @typesugar/macros and already registered there
 globalRegistry.register(testCasesAttribute);
+globalRegistry.register(testCasesMacro);
 globalRegistry.register(assertSnapshotMacro);
 globalRegistry.register(typeAssertMacro);
 globalRegistry.register(forAllMacro);

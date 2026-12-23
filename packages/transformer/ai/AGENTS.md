@@ -51,6 +51,9 @@ Every attribute macro has **two spellings**. Prefer **JSDoc** — it is portable
 and never upsets a plain `tsc`. The decorator form is nicer to read but relies
 on typesugar's diagnostic filtering. Either way, import what you derive: a JSDoc
 `@derive(Eq)` in a file that doesn't import `Eq` is ignored (with a warning).
+A JSDoc tag passes only literals, directly after its name and at the start of a
+comment line: `/** @cfgAttr("debug") */`. For any other
+argument, use a decorator on a class or class member, or a function call.
 
 ```ts
 import type { Eq, Clone, Debug } from "typesugar";
@@ -80,6 +83,8 @@ class Point {
 | `summon<Eq<Point>>()`      | Retrieves an instance at a call site.                                                          |
 | `match(value)...`          | Pattern matching (see below).                                                                  |
 | `/** @typeclass */`        | Declares a new typeclass.                                                                      |
+| `testCases(test, [[…]])`   | In a test file: runs `test` once per list of arguments, each as its own test.                  |
+| `laws(value, laws, {…})`   | In a test file: tests that `value` obeys a set of laws, one test per law.                      |
 
 **Derived instances are reached through the type's companion**, not through a
 global registry:
@@ -102,6 +107,10 @@ const area = match(shape)
   .then(s ** 2);
 // Missing a variant is a compile error.
 ```
+
+A name in a pattern always binds: `.case(MAX)` matches every value (TS9231 when
+`MAX` is a constant). Compare in a guard, `.case(v).if(v === MAX)`, or write the
+value when the type lists it (`"admin" | "user"`): a guarded arm covers no value.
 
 For arms that need statements (`return`, `break`, loops), use the statement
 form: a `match:` label on a `switch`, activated by

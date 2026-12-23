@@ -4,12 +4,16 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as fs from "fs";
+import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import { TsServerClient } from "../../../integration/lib/tsserver-client.js";
 
 const PACKAGES = path.resolve(__dirname, "../..");
-const TSSERVER = path.join(path.dirname(require.resolve("typescript")), "tsserver.js");
+// A project's TypeScript, as an editor runs it: the package's own has no tsserver.
+const TSSERVER = createRequire(path.resolve(PACKAGES, "../package.json")).resolve(
+  "typescript/lib/tsserver.js"
+);
 const WRAPPER = "@typesugar/ts-plugin";
 const ENGINE = "@typesugar/transformer/language-service";
 

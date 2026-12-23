@@ -2,14 +2,15 @@
  * resolveLayer<R>() Expression Macro — Implicit Layer Resolution
  *
  * Automatically resolves and composes layers to satisfy Effect requirements
- * from the `@layer` consts this file can reach: declared in it, or imported
+ * from the layer consts this file can reach: declared in it, or imported
  * into it (under any name).
  *
  * Input:
  * ```typescript
- * // Given these @layer consts (in this file or imported into it):
- * @layer(Database) const databaseLive = { ... }
- * @layer(UserRepo, { requires: [Database] }) const userRepoLive = ...
+ * // Given these layer consts (in this file or imported into it; the call and
+ * // the decorator are the same here):
+ * const databaseLive = layer<Database>({ ... })
+ * const userRepoLive = layer<UserRepo, [Database]>(...)
  * @layer(HttpClient) const httpClientLive = { ... }
  * @layer(EmailService, { requires: [HttpClient] }) const emailServiceLive = ...
  *
@@ -56,6 +57,12 @@ import {
   valueBindingsInScope,
   type LayerDeclaration,
 } from "./service-layer-index.js";
+import {
+  reportServiceMismatch,
+  reportUnreadableServices,
+  type LayerServices,
+} from "./service-match.js";
+import type { ServiceId } from "../index.js";
 
 /**
  * Check if the argument is an options object with `debug: true`.
@@ -81,7 +88,7 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
 /**
  * The resolveLayer<R>() expression macro.
  *
- * Candidates are the program's `@layer` consts (derived from their
+ * Candidates are the program's layer consts, `layer<…>(…)` or `@layer(…)` (derived from their
  * declarations, service-layer-index.ts), matched to the required services by
  * declaration identity. A layer is usable only through a binding in this
  * file — its own declaration here, or an import (possibly renamed) — and the
@@ -96,6 +103,7 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
  */
 export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
   name: "resolveLayer",
+  module: "@typesugar/effect",
   description: "Automatically resolve and compose Effect layers for requirements",
 
   expand(
@@ -116,13 +124,12 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
 
     const debug = hasDebugOption(args);
     const checker = ctx.typeChecker;
-    const ids = new ServiceIds();
 
-    let requiredRefs: ReturnType<typeof serviceReferencesOf>;
+    let required: ReturnType<typeof serviceReferencesOf>;
     let bindings: Map<ts.Declaration, readonly string[]>;
     let layers: readonly LayerDeclaration[];
     try {
-      requiredRefs = serviceReferencesOf(checker, typeArgs[0]);
+      required = serviceReferencesOf(checker, typeArgs[0]);
       // Scope at the call (a synthetic call has no position: use the file's).
       bindings = valueBindingsInScope(checker, isSyntheticNode(callExpr) ? sourceFile : callExpr);
       layers = getProgramLayers(ctx.program);
@@ -135,42 +142,49 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
       return emptyLayer(ctx);
     }
 
-    if (requiredRefs.length === 0) {
+    if (reportUnreadableServices(ctx, "resolveLayer", required.unreadable)) return emptyLayer(ctx);
+    if (required.services.length === 0) {
       ctx.reportWarning(callExpr, "resolveLayer<R>() received no recognizable service types");
       return emptyLayer(ctx);
     }
-    const requiredServices = requiredRefs.map((r) => ids.id(r.symbol, r.text));
+    const ids = new ServiceIds([
+      ...required.services,
+      ...layers.flatMap((l) => [l.service, ...l.requires]),
+    ]);
+    const requiredServices = required.services.map((r) => ids.id(r));
 
     // service id → candidate layers in scope / out of scope
     const inScope = new Map<string, LayerInfo[]>();
     const outOfScope = new Map<string, LayerDeclaration[]>();
     // layer name as shown (`dbLive`, `A.databaseLive`) → its access path
     const accessPaths = new Map<string, readonly string[]>();
-    const notImported: { provides: ts.Symbol; layer: LayerDeclaration }[] = [];
+    const notImported: LayerDeclaration[] = [];
+    const usable: LayerServices[] = [];
     for (const layer of layers) {
-      if (!layer.provides) continue;
+      if (!layer.service.symbol) continue;
       const path = bindings.get(layer.declaration);
       if (path === undefined) {
-        notImported.push({ provides: layer.provides, layer });
+        notImported.push(layer);
         continue;
       }
-      const service = ids.id(layer.provides, layer.providesText);
+      const service = ids.id(layer.service);
       const local = path.join(".");
       accessPaths.set(local, path);
       const list = inScope.get(service) ?? [];
-      list.push({
+      const info = {
         name: local,
-        provides: service,
-        requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
+        requires: layer.requires,
         sourceFile: layer.declaration.getSourceFile().fileName,
         layerType: layer.layerType,
-      });
+      };
+      usable.push({ ...info, provides: [layer.service] });
+      list.push({ ...info, provides: service, requires: layer.requires.map((r) => ids.id(r)) });
       inScope.set(service, list);
     }
     // After the layers in scope: the first service of a name gets the plain
     // name in messages, and that must not go to one this file never sees.
-    for (const { provides, layer } of notImported) {
-      const service = ids.id(provides, layer.providesText);
+    for (const layer of notImported) {
+      const service = ids.id(layer.service);
       const list = outOfScope.get(service) ?? [];
       list.push(layer);
       outOfScope.set(service, list);
@@ -184,6 +198,19 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
         // A layer declared in this file shadows imported ones for its service.
         ctx.sourceFile.fileName
       );
+      if (
+        reportServiceMismatch(
+          ctx,
+          callExpr,
+          "resolveLayer",
+          ids,
+          required.services,
+          usable,
+          resolution
+        )
+      ) {
+        return emptyLayer(ctx);
+      }
 
       if (resolution.ambiguous.length > 0) {
         for (const { service, candidates } of resolution.ambiguous) {
@@ -213,7 +240,7 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
               )
               .help("Import that layer or pass it to layerMake<R>().");
           } else {
-            diag.help(`Add a layer with @layer(${m}).`);
+            diag.help(`Add a layer: const live = layer<${m}>(…), or @layer(${m}) on a const.`);
           }
           diag.emit();
         }
@@ -263,12 +290,14 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
  * Runtime placeholder for resolveLayer<R>().
  * Should be transformed at compile time.
  *
- * Before expansion its type is a layer that provides `R` and cannot fail. Only
- * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide, the errors they can fail with, and the tag class that an `@service`
- * interface in `R` stands for.
+ * Before expansion its type is a layer that provides `R` (for `typeof Clock`,
+ * what the tag identifies as) and cannot fail. Only the expanded code
+ * (`typesugar check --strict`) shows what else the layers provide and the
+ * errors they can fail with.
  */
-export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect").Layer.Layer<R> {
+export function resolveLayer<R>(_options?: {
+  debug?: boolean;
+}): import("effect").Layer.Layer<ServiceId<R>> {
   void _options;
   throw new Error(
     "resolveLayer<R>() was not transformed at compile time. " +

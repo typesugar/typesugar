@@ -55,9 +55,6 @@
     "@typesugar/macros": "workspace:*",
     "@typesugar/std": "workspace:*"
   },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
-  },
   "files": [
     "dist",
     "src"

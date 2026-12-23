@@ -54,8 +54,8 @@ output; the warning only appears in tooling that runs **without** TypeSugar's
 diagnostic filter (see below).
 
 † On a function declaration, JSDoc dispatches only the attribute macros that
-target functions, such as `/** @tailrec */`, `/** @extension */` and
-`/** @cfgAttr("debug") */`. Any other
+target functions, such as `/** @tailrec */`, `/** @extension */`,
+`/** @cfgAttr("debug") */` and `/** @effect("io") */`. Any other
 macro tag on a function (`/** @typeclass */`, …) is ignored with the warning
 "JSDoc macro tag @X is not supported on a function declaration and was
 ignored." `@derive` on a function, a `const` or an `enum` is an error,
@@ -68,14 +68,24 @@ decorator form.
 
 ### A JSDoc tag must start its own comment line
 
-A tag only triggers a macro when it begins a line of the comment:
-`/** @derive(Eq) */` or ` * @derive(Eq)` on its own line. A tag mentioned
-mid-sentence (`/** Derives @derive(Eq) for you */`) or inside a fenced code
-example in the comment is treated as prose and does nothing, so documentation
-comments can talk about macros without triggering them. An `@example` without a
-fence ends at the next line-start tag, as in any JSDoc: a ` * @derive(Eq)` line
-after an example's code is a real tag, so fence example code that shows one. On a declaration `@derive` can't apply to (the `const` of a derive macro
-you are writing), a `@derive(X)` line followed by more text,
+A tag triggers a macro only when it begins a line of the comment directly above the declaration:
+`/** @derive(Eq) */` or ` * @derive(Eq)` on its own line. Anywhere else it does nothing, so
+documentation can mention macros. A tag that has its arguments in parentheses, for a macro that takes
+them ([below](#arguments-in-a-tag)), may have been meant, so in these positions it gives a warning:
+
+- after text on the same line: `/** Dev only. @cfgAttr("debug") */`;
+- after another tag on the same line: `/** @pure @effect("io") */`;
+- in a comment above the last one: TypeScript reads only the last comment before a declaration.
+
+These never give a warning:
+
+- a tag in backticks, in a fenced code example, or later on a line of an `@example` or `@see`;
+- a tag in a comment that TypeScript doesn't attach to the declaration, such as one on the line of the
+  `{` before it: `class A { /** @cfgAttr("debug") */ f() {} }`. Start a new line after the `{`.
+
+An `@example` without a fence ends at the next line-start tag, as in any JSDoc: a ` * @derive(Eq)` line
+after an example's code is a real tag, so fence example code that shows one. On a declaration `@derive`
+can't apply to (the `const` of a derive macro you are writing), a `@derive(X)` line followed by more text,
 `@derive(Read) — derives a Read instance`, is documentation too.
 
 A `@derive` tag's list is the parenthesized names, or the comma-separated names that start the
@@ -102,8 +112,36 @@ function sum(n: number, acc = 0): number {
 ```
 
 **Rule of thumb:** use the decorator form on classes and their members, and the
-JSDoc form on everything else (interfaces, functions, type aliases). A tag on a
+JSDoc form on everything else (interfaces, functions, type aliases). On a class
+member, `@cfgAttr`, `@effect` and `@pure` also work as tags. Any other tag on a
 method or property runs no macro (`@op`, which `@typeclass` reads, is not one).
+
+### Arguments in a tag
+
+Some macros take arguments in their tag: `@cfgAttr`, `@effect`, `@decidable`, `@codec`, and any macro that
+[says so](/writing-macros/attribute-macros#arguments-in-a-jsdoc-tag). They can be string, number and boolean
+literals, and objects and lists of them:
+
+```typescript
+import "typesugar";
+import "@typesugar/type-system";
+
+/** @cfgAttr("debug") */
+function dump(): void {}
+
+/** @effect("io", "async") Text after the list is description. */
+function save(): void {}
+```
+
+Start the list directly after the tag's name. It can run over several lines of the comment.
+
+TypeScript doesn't check a comment, so any other expression is an error at the argument:
+a name, a call, a function, a template with `${…}`, `null` or `undefined`. Pass it to a decorator on a
+class or class member, or use a function call such as `cfg(condition, value)`. The macro doesn't run
+until the error is fixed.
+
+For any other macro, the text after the tag is documentation: `/** @tailrec(see below) */` is
+`/** @tailrec */`. `@derive`, `@typeclass`, `@impl`, `@opaque` and `@adt` each read their own text.
 
 ## Why TS1206 happens
 

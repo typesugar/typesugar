@@ -99,4 +99,22 @@ export const r: string = user.info();
 `);
     expect(diags.map((d) => d.code)).toContain(2339);
   });
+
+  // PEP-070 D6: the same-file form, which needs no import.
+  it("a tagged const object: no TS2339 in its own file", () => {
+    const diags = diagnosticsOf(`/** @extension */
+const Ops = { double: (n: number) => n * 2 };
+export const r: number = (5).double();
+`);
+    expect(diags.map((d) => d.code)).toEqual([]);
+  });
+
+  it("a tagged let object: the error that says what to write", () => {
+    const diags = diagnosticsOf(`/** @extension */
+export let Ops = { double: (n: number) => n * 2 };
+`);
+    expect(diags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "))).toEqual([
+      expect.stringMatching(/must be declared with const/),
+    ]);
+  });
 });
