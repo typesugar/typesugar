@@ -182,7 +182,7 @@ the call), replacing the process-wide `standaloneExtensionRegistry`.
 shape: `resolveLayer` reads each `@layer` decorator from its declaration and
 matches services by the declaration their names resolve to. So are refinement
 facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
-refined type's `@refinement`/`@widens`/`@decidable`/`@frozen` tags from the alias a
+refined type's `@refinement`/`@widens`/`@decidable` tags from the alias a
 parameter's type resolves to, built-ins included. So are the facts of a function's
 body (`prover/body-facts.ts`): read from the statements the user wrote, and none at all when
 another macro has rebuilt the body. So is what a function's `ensures:` promises its callers
@@ -274,7 +274,7 @@ Macros matched by bare name, for a stated reason:
 
 JSDoc tags matched by bare name, for a stated reason:
 
-- `@refinement`, `@widens`, `@decidable` and `@frozen` on a type alias
+- `@refinement`, `@widens` and `@decidable` (and `@frozen`, only to report that it does nothing) on a type alias
   (`contracts/src/prover/refinement-index.ts`): a tag has no import to resolve, and must
   still be readable in a published `.d.ts`, where declaration emit drops unused imports.
   They are read only from the declaration of a type that carries `Refined`'s brand, and

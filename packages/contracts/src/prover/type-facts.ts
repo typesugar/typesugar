@@ -45,8 +45,8 @@ export type ProofStrategy = "constant" | "type" | "algebra" | "linear";
  *   nothing has assigned since.
  * - `object-state`: a property or element, read again with nothing in between
  *   that could change it, or read by a `for…of` over the array.
- * - `refined-element`: the refined type of the elements of a parameter that is a
- *   `@frozen` array.
+ * - `refined-element`: the refined type of the elements of a parameter whose type
+ *   is a frozen array.
  * - `callee-ensures`: what a function called earlier in the body promises. Its
  *   check ran, or was proven, in the build that made the function.
  */

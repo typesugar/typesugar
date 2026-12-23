@@ -376,7 +376,8 @@ npm install @typesugar/type-system
 (Newtype, wrap, unwrap, newtypeCtor);
 
 // Refinement (types; build values with the refinement helpers, not a `refine` macro)
-(Refined, unsafeRefine);
+(Refined, refinement, unsafeRefine);
+(Frozen, freeze, frozen, unsafeFrozenRefine); // objects and arrays that can't change
 (Positive, NonNegative, Int, Byte, Port);
 (NonEmpty, Email, Url, Uuid);
 

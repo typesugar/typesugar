@@ -310,7 +310,7 @@
           wave: "Today, unchanged",
           today:
             "The only source. <code>extractTypeFacts</code> reads each parameter's refined type (<code>@refinement</code>, <code>@widens</code>) through the checker.",
-          prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted. A refinement of an object or array gives facts only if its type says <code>@frozen</code>, because <code>xs.pop()</code> is legal on a <code>NonEmptyArray</code>.",
+          prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted. A refinement of an object or array gives facts only if it is <code>Frozen</code>, because <code>xs.pop()</code> is legal on a <code>NonEmptyArray</code>.",
           inputs: "Parameter type annotations.",
           outputs: "Facts at function entry.",
           decisions:
@@ -369,7 +369,7 @@
           today: "None; no quantifiers.",
           prop: "<code>forall(xs, p)</code> gives <code>p(e)</code> for a <code>for…of</code> binding or <code>xs[i]</code> with <code>i</code> proven in bounds. The three are ordinary functions, recognised by symbol; a <code>forall</code> fact keeps what it says of an element.",
           inputs:
-            "Conditions using <code>forall</code> / <code>exists</code>; the refined element type of a <code>@frozen</code> array.",
+            "Conditions using <code>forall</code> / <code>exists</code>; the refined element type of a frozen array.",
           outputs: "Element facts; quantifier goals.",
           decisions: "D6: wave order.",
           checks:
@@ -478,7 +478,7 @@
           tag: "CI and reviewers",
           wave: "Wave 2 (L)",
           today: "None.",
-          prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus <code>unsafeRefine</code> sites and <code>refinement()</code> definitions. Guide section "What a removed check trusts".',
+          prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus <code>unsafeRefine</code> and <code>unsafeFrozenRefine</code> sites and refinement definitions. Guide section "What a removed check trusts".',
           inputs: "Recorded assumptions.",
           outputs: "A list a reviewer or CI job can read.",
           decisions: "D4 and D5 (decided).",

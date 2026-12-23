@@ -151,7 +151,22 @@ const { port } = server.address() as AddressInfo;
 const actual = unsafeRefine<Port>(port); // the OS chose it
 ```
 
-The contracts prover removes checks that a refined type implies, so [what it trusts](/guides/contracts#what-a-removed-check-trusts) lists every use of `unsafeRefine`.
+An object or array can change after it was checked. `frozen(refinement)` freezes the values it accepts, so that what it tested stays true:
+
+```typescript
+import { frozen, refinement, type Frozen, type Refined } from "@typesugar/type-system";
+
+type Bounds = { lo: number; hi: number };
+type Interval = Frozen<Refined<Bounds, "Interval">>;
+const Interval = frozen(refinement<Bounds, "Interval">((i) => i.lo <= i.hi, "Interval"));
+
+const week: Interval = Interval.refine({ lo: 0, hi: 6 });
+week.hi = -5; // Type error: hi is read-only
+```
+
+It freezes the object you pass, not a copy. `freeze(xs)` makes a `Frozen<number[]>` of an array that no refinement describes. The rest is in [Values that can change](/guides/contracts-refined#values-that-can-change).
+
+The contracts prover removes checks that a refined type implies, so [what it trusts](/guides/contracts#what-a-removed-check-trusts) lists every use of `unsafeRefine`, and of `unsafeFrozenRefine`, its version for frozen types.
 
 ### Higher-Kinded Types (HKT)
 
@@ -434,6 +449,10 @@ way.
 
 - `Refined<Base, R>` — Refined type
 - `refinement(predicate, name)` — Create refinement (`.refine`, `.is`, `.from`, `.safe`)
+- `Frozen<T>` — An object or array that was frozen: `Readonly<T>`, and nothing unfrozen is assignable to it
+- `frozen(refinement)` — The refinement, freezing each value it accepts
+- `freeze(value)` — `Object.freeze`, with the type `Frozen<T>`
+- `unsafeRefine<T>(value)`, `unsafeFrozenRefine<T>(value)` — Skip the test; the second still freezes
 - `Positive`, `NonNegative`, `Int`, `Byte`, `Port` — Number refinements
 - `NonEmpty`, `Email`, `Url`, `Uuid` — String refinements
 - `MaxLength(n)`, `MinLength(n)` — Array refinements; the bound is part of the brand (`"MaxLength<5>"`)

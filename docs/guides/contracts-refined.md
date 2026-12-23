@@ -73,7 +73,6 @@ function half(n: PositiveEven): number {
 | Tag                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@refinement <predicate>`       | What every value satisfies, as one JavaScript expression. The free identifier `$` is the value; `${N}` is the alias's type parameter `N`, filled in when the argument is a literal (`@refinement $.length === ${N}` on `Vec<T, N>`).                                                                                                                                                                                                                            |
-| `@frozen`                       | Every constructor of the type freezes its values. Needed for a refinement of an array or object to give facts, which must be about properties that hold primitives, and for the type of an array's elements to give any (see [Values that can change](#values-that-can-change)).                                                                                                                                                                                |
 | `@widens A, B`                  | The type is a subtype of the refined types `A` and `B`, named as they are in scope at the declaration (imports included). Their facts hold too, transitively. A name must resolve to a refined type (an alias with `@refinement` or `@widens`, or an alias of one).                                                                                                                                                                                             |
 | `@decidable <level> [strategy]` | `compile-time`, `decidable`, `runtime` or `undecidable`, and optionally `constant`, `type`, `algebra` or `linear`. A `compile-time` type makes the prover warn when a fact it states falls back to a runtime check (see [Decidability Warnings](/guides/contracts#decidability-warnings)). The decorator form `@decidable("compile-time", "constant")` on the alias (imported from `@typesugar/contracts`) says the same, and the macro turns it into this tag. |
 
@@ -87,7 +86,7 @@ Facts belong to the declaration, not to the brand string: two packages that each
 
 ### Values that can change
 
-A refined type describes a value when it was checked. A number or a string cannot change afterwards, but an array or object can: `xs.pop()` is legal on a `NonEmptyArray`. So a refinement of an array or object gives the prover no facts, and its conditions are checked at runtime. The same goes for an array _of_ refined values: `readonly Positive[]` says nothing of its elements, and `Vec<Positive, 3>`, which is frozen, says that each is positive (see [What a `forall` says of an element](/guides/contracts#what-a-forall-says-of-an-element)).
+A refined type describes a value when it was checked. A number or a string cannot change afterwards, but an array or object can: `xs.pop()` is legal on a `NonEmptyArray`. So a refinement of an array or object gives the prover no facts, and its conditions are checked at runtime. The same goes for an array _of_ refined values: `readonly Positive[]` says nothing of its elements, and `Frozen<Positive[]>` says that each is positive (see [What a `forall` says of an element](/guides/contracts#what-a-forall-says-of-an-element)).
 
 ```typescript
 import type { NonEmptyArray, Vec } from "@typesugar/type-system";
@@ -107,11 +106,64 @@ function last(v: Vec<number, 3>): number {
 }
 ```
 
-If every constructor of your type freezes its values, say so with `@frozen`. Freezing an object fixes its own properties and not what they refer to, so only a predicate about properties that hold a number, a string or another primitive gives facts. The others are reported and checked at runtime:
+For facts about an object or array of your own, make its type `Frozen`, and its refinement `frozen`, which freezes every
+value it accepts:
+
+```typescript
+import { frozen, refinement, type Frozen, type Refined } from "@typesugar/type-system";
+
+type Bounds = { lo: number; hi: number };
+
+/** @refinement $.lo <= $.hi */
+export type Interval = Frozen<Refined<Bounds, "Interval">>;
+export const Interval = frozen(refinement<Bounds, "Interval">((i) => i.lo <= i.hi, "Interval"));
+
+export function width(i: Interval): number {
+  requires: {
+    i.lo <= i.hi;
+  } // Elided with proveAtCompileTime: an Interval is frozen
+  return i.hi - i.lo;
+}
+```
+
+- **`.refine`, `.from` and `.safe` freeze the object you pass**, if it passes the test. After `Interval.refine(raw)`,
+  `raw.hi = -5` throws a `TypeError`. So does a write in a function that takes a `{ hi: number }`, where TypeScript lets you
+  pass an `Interval`. To go on changing the original, pass a copy: `Interval.refine({ ...raw })`.
+- **`.is(value)` freezes nothing**, and is `true` only for a value that is frozen already.
+- **Nothing else has the type**, in plain `tsc` too. The plain `refinement` inside doesn't make an `Interval`, and neither
+  does a copy. To change one, refine the copy: `Interval.refine({ ...i, hi: 20 })`.
+- **`unsafeFrozenRefine<Interval>(value)`** skips the test and still freezes. `unsafeRefine` takes no frozen type.
+- **To combine two refinements, compose first**: `frozen(composeRefinements(A, B, "Both"))`.
+
+`Frozen<T>` is `Readonly<T>` with a mark that says the value was frozen, for any object or array. `freeze(value)` makes one
+of a value that no refinement describes. The type of its elements then holds too:
+
+```typescript
+import { freeze, Positive, type Frozen } from "@typesugar/type-system";
+
+function total(xs: Frozen<Positive[]>): number {
+  requires: {
+    forall(xs, (x) => x > 0);
+  } // Elided with proveAtCompileTime
+  return xs.reduce((sum, x) => sum + x, 0);
+}
+
+total(freeze(levels.map((l) => Positive.refine(l))));
+```
+
+`freeze` freezes the array itself, as `Object.freeze` does. Give it a copy (`freeze([...xs])`) to go on changing the
+original. It refuses a value that a refinement made, which may have changed since it was tested.
+
+`Frozen` refuses a `Map`, a `Set`, a `Date`, a typed array and the like: freezing doesn't reach what they hold. It is meant
+for plain objects and arrays. An instance of a class can be frozen, but `Readonly` leaves its private members out of the
+type, and a private `#field` can still change.
+
+Freezing an object fixes its own properties and not what they refer to, so only a predicate about properties that hold a
+number, a string or another primitive gives facts. The others are reported and checked at runtime:
 
 - `$.items.length > 0` reads something inside a property.
 - `$.start < $.end` on two `Date`s: `r.start.setTime(0)` works on a frozen object.
-- `$.size > 0` on a `Map`: `size` is a getter, and `m.clear()` works on a frozen `Map`. The same goes for your own getters and any property of a standard class, except the `length` of an array or a string.
+- `$.search === ""` on a `URL`: `search` is a getter, and `url.search = "?q"` works on a frozen `URL`. The same goes for your own getters and any property of a standard class, except the `length` of an array or a string.
 
 ### Parameters that give no facts
 

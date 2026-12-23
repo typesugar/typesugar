@@ -93,7 +93,7 @@ export interface PublishedRequires {
 
 /** A place a refined value can come from without the check its type promises. */
 export interface UncheckedRouteRecord extends ReportSite {
-  /** The function used: `unsafeRefine`, `Vec.from`, or `refinement` for a definition. */
+  /** The function used, such as `unsafeRefine` or `Vec.from`, or `refinement` for a definition. */
   readonly route: string;
   /** The refined type, as the checker prints it, where it is known. */
   readonly type?: string;

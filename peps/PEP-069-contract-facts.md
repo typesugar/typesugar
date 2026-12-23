@@ -153,15 +153,15 @@ time but never becomes a fact (Wave 3).
 Removing a check trusts everything the proof used. Today the trust is implicit. Each fact gets a
 `source`, carried through `ProofStep.usedFacts` (`prover/certificate.ts`):
 
-| Source                     | Trusted to hold because                                                                                                                            | Fails when                                                                                                                                                       |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`        | the value was built by a checked constructor or `unsafeRefine`, and cannot have changed since: it is a primitive, or its type is `@frozen` (below) | one of the unchecked routes below was used, a constructor of a `@frozen` type does not freeze, or a JavaScript caller passes it                                  |
-| `object-state` (Wave 3)    | reading a property or element twice with no effect in between gives the same value                                                                 | the property is a getter behind a plain-looking type, the object is a `Proxy`, or (Wave 5) an array's class has an iterator of its own behind a plain array type |
-| `refined-element` (Wave 5) | the `@frozen` type of an array parameter says that each element was built by a checked constructor                                                 | an element was changed through a wider alias, or was a hole, before the frozen array was made; one of the unchecked routes below was used                        |
-| `body` (Wave 3)            | control flow or a check that ran, about stable names only                                                                                          | never, if the prover is right                                                                                                                                    |
-| `callee-ensures` (Wave 4)  | the callee's check is emitted or proven                                                                                                            | the callee is replaced at run time (a static method patched from a third file, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies    |
-| `custom-rule:<name>`       | a rule from `registerAlgebraicRule`                                                                                                                | the rule is unsound                                                                                                                                              |
-| `plugin:<name>`            | a `registerProverPlugin` prover                                                                                                                    | the plugin is unsound                                                                                                                                            |
+| Source                     | Trusted to hold because                                                                                                                                        | Fails when                                                                                                                                                       |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`        | the value was built by a checked constructor or `unsafeRefine`, and cannot have changed since: it is a primitive, or `Frozen`, frozen when it was made (below) | one of the unchecked routes below was used, a copy that is not frozen has the type, or a JavaScript caller passes it                                             |
+| `object-state` (Wave 3)    | reading a property or element twice with no effect in between gives the same value                                                                             | the property is a getter behind a plain-looking type, the object is a `Proxy`, or (Wave 5) an array's class has an iterator of its own behind a plain array type |
+| `refined-element` (Wave 5) | the frozen type of an array parameter says that each element was built by a checked constructor                                                                | an element was changed through a wider alias, or was a hole, before the frozen array was made; one of the unchecked routes below was used                        |
+| `body` (Wave 3)            | control flow or a check that ran, about stable names only                                                                                                      | never, if the prover is right                                                                                                                                    |
+| `callee-ensures` (Wave 4)  | the callee's check is emitted or proven                                                                                                                        | the callee is replaced at run time (a static method patched from a third file, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies    |
+| `custom-rule:<name>`       | a rule from `registerAlgebraicRule`                                                                                                                            | the rule is unsound                                                                                                                                              |
+| `plugin:<name>`            | a `registerProverPlugin` prover                                                                                                                                | the plugin is unsound                                                                                                                                            |
 
 A fact about a property or an element carries `object-state` as well as the source it came from.
 
@@ -169,10 +169,42 @@ A fact about a property or an element carries `object-state` as well as the sour
 afterwards; an object or array can, with no cast (`xs.pop()` on a `NonEmptyArray`), and an alias can
 change it before the function is even called. So a refinement of a mutable value gives no facts at all,
 and neither does the refined type of an array's elements (Wave 5),
-unless its type says `@frozen`: every constructor freezes its values, as `Vec`'s do. Freezing is
+unless its type is `Frozen`, whose values were frozen when they were made, as `Vec`'s are. Freezing is
 shallow, so such a type gives only the facts about the value's own properties (`$.length`, not
 `$.items.length`), and only where those hold primitives: `r.start.setTime(0)` moves a frozen range's
-`Date`, `m.clear()` empties a frozen `Map`, whose `size` is a getter, and an `accessor` field is stored privately.
+`Date`, `u.search = "?q"` changes a frozen `URL`, whose `search` is a getter, and an `accessor` field is stored privately.
+
+**Frozen is enforced, not promised** (Dean, 23 Dec 2026). A tag on the type that says its constructors freeze proves
+nothing: `refinement()` returns the value as it is, and after `const i = Interval.refine(raw)` a write to `raw.hi`
+changes `i`. So the type and what makes its values come together, from `@typesugar/type-system`:
+
+```ts
+/** @refinement $.lo <= $.hi */
+type Interval = Frozen<Refined<{ lo: number; hi: number }, "Interval">>;
+const Interval = frozen(
+  refinement<{ lo: number; hi: number }, "Interval">((i) => i.lo <= i.hi, "Interval")
+);
+```
+
+- `Frozen<T>` is `Readonly<T>` and a class with a private member, for any object or array. In `Frozen<Refined<Base, Brand>>`
+  the `Readonly` goes on `Base`, because a mapped type over an array with a brand is not an array. TypeScript drops
+  private members from `{ ...i }` and from mapped types (`Required<Interval>`), whose values are not frozen. So a plain
+  `refinement` with the same brand, or a `Positive[]`, is an ordinary `tsc` error where a frozen type is expected.
+- `frozen(refinement)` tests a value and then freezes it. `.refine`, `.from` and `.safe` freeze the object they are given, and
+  only if it passes: a silent copy would cost memory, and drop a class's prototype. `.is` is true only for a value that is
+  frozen already, and freezes nothing, since a question should not change its subject.
+- `freeze(value)` is `Object.freeze` with that type, in place for the same reasons. It refuses a refined value, which may have
+  changed since it was tested, and a spread of one, which keeps the brand.
+- `Map`, `Set`, `Date`, typed arrays and the like are refused by the symbols they have (`Symbol.toStringTag`,
+  `Symbol.toPrimitive`): freezing doesn't reach what they hold.
+- The prover asks the checker for the private member and for the package that declares it (`isFrozenType` in
+  `@typesugar/core`), so it works through an alias and through a published `.d.ts`.
+- `unsafeFrozenRefine` skips the test and still freezes, and the report lists it; `unsafeRefine` takes no frozen type.
+  `widen` and `widenTo` make a frozen type only from a frozen one. `composeRefinements` takes no frozen refinement, whose `.is`
+  asks for more than its predicate: compose first, then freeze.
+- A copy can keep the type and not be frozen: `structuredClone(i)`, `Object.assign({}, i)`, and `{ ...x }` where `x` is of a
+  type parameter bound to a frozen type. These are errors, unless a type written for the copy isn't frozen
+  (`Interval.refine(structuredClone(i))`). So are a cast and an `any` that reach a frozen type, as for refined ones.
 
 **Who can call it.** TypeScript compares method parameters both ways round, so a method's
 `by: Positive` can be reached with any number through the class or interface member it overrides or
@@ -190,7 +222,7 @@ Outputs:
 - `typesugar check --contracts-report` (and `json` for CI) lists every removed check: file, line,
   condition, method, and the sources it used. A `callee-ensures` source read from a `.d.ts` names its
   package. Checks proven from `body` facts alone are counted, not listed, unless `--verbose`.
-- The report also lists every `unsafeRefine` site and every `refinement()` definition in the project,
+- The report also lists every `unsafeRefine` and `unsafeFrozenRefine` site and every refinement defined in the project,
   since those are where `refined-parameter` facts can go wrong.
 - A "What a removed check trusts" section in the contracts guide: the table above, the prover's own
   code as trusted base, the fuzz test (`tests/prover-soundness.test.ts`) that guards it, and the holes
@@ -317,7 +349,7 @@ makes the function a `@contract` function.
   `let`), it gets no facts at all.
 - A property or element path (`s.n`, `xs[i]`) rooted in one of these, or in an object-typed `const` or
   unassigned parameter, keeps facts until the next **effect**, and its facts carry `object-state`.
-  `.length` of a `string` or a `Vec` (frozen by `createVec`) is stable. Another property of a `@frozen` value is
+  `.length` of a `string` or a `Vec` (frozen by `createVec`) is stable. Another property of a frozen value is
   stable only if it holds a primitive and is stored in the value: not a getter, nor a `Map`'s `size`.
 - A condition containing a call gives no fact, except the Wave 1 built-ins applied to stable primitives, and
   `forall` (Wave 5).
@@ -547,7 +579,7 @@ function normalise(weights: readonly number[]): number[] {
   body has an effect, and it carries `object-state`.
 
 - **As a goal.** `forall(xs, (x) => P(x))` is proven when `P(x)` follows from the facts of `xs`'s
-  element type when `xs` is `@frozen` (`Vec<Positive, 3>` gives `x > 0`, with `refined-element`), or from another `forall` fact
+  element type when `xs` is frozen (`Frozen<Positive[]>` gives `x > 0`, with `refined-element`), or from another `forall` fact
   over the same `xs`. `exists` as a goal is rarely provable and is usually a runtime check.
 - **In the prover.** Facts are strings (`TypeFact.predicate`, parsed by `prover/expr.ts`), so a `forall` is
   recognised from the AST when the fact is collected (resolving the callee symbol). It is stored under a name
@@ -589,14 +621,14 @@ fact ends when the variable is assigned.
 _An index in bounds._ `0 <= i`, `i < xs.length` and `Number.isInteger(i)` must each be proven. A length is never `NaN` or negative, so
 `if (i < 0 || i >= xs.length) return` and `if (xs.length === 0) return` count.
 
-_The element type_ is proof only when the array's own type is `@frozen` (Dean, 23 Dec 2026). `readonly Positive[]` gives
+_The element type_ is proof only when the array's own type is `Frozen` (Dean, 23 Dec 2026): `Frozen<Positive[]>`, or a `Vec`. `readonly Positive[]` gives
 nothing, not even on entry: `const ns: number[] = ps; ns[0] = -5; total(ps)` compiles with no cast, and `total` can't
 see it. A type guard does the same the other way round (`ns.every(isPositive)` makes `ns` a `Positive[]`). With the
 check removed, such a program would do something else than with proving off. Tracking aliases was rejected because it
 can't see through a call, and an error for the widening because it would refuse ordinary code.
 What the type of a frozen array says of its elements lasts for the whole function. The removal has a source of its own,
-`refined-element`, since freezing the array didn't check them: `Vec.from(ps, 2)` copies a wrong element, or a hole
-(`new Array<Positive>(3)`). A copy that isn't frozen may have the type too (`structuredClone(v)`); the guide lists both.
+`refined-element`, since freezing the array didn't check them: `freeze(ps)` keeps a wrong element, or a hole
+(`new Array<Positive>(3)`). A copy that isn't frozen may have the type too, from a function that copies a `T` and returns it as a `T`; the guide lists both.
 
 _Two additions to Wave 3._ A goal `a || b` is proven when either side is: a search promises `result === -1 || result >= 0`. And a
 `requires:` is tried against the facts of the parameters' element types.

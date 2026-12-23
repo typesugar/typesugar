@@ -1,0 +1,17 @@
+---
+"@typesugar/type-system": minor
+"@typesugar/contracts": minor
+"@typesugar/core": minor
+"@typesugar/transformer": minor
+---
+
+`Frozen<T>`: objects and arrays that can't change after they were checked (PEP-069).
+
+- New `Frozen<T>` in `@typesugar/type-system`: `Readonly<T>`, and nothing that wasn't frozen is assignable to it. `Map`, `Set`, `Date` and typed arrays are refused, because freezing doesn't reach what they hold.
+- New `frozen(refinement)`: `.refine`, `.from` and `.safe` test a value and then freeze it, and `.is` is true only for a value that is frozen already. Its values are `Frozen<Refined<Base, Brand>>`. It freezes the object it is given; pass a copy to go on changing the original.
+- New `freeze(value)`: `Object.freeze`, with the type `Frozen<T>`.
+- With `proveAtCompileTime`, a `@refinement` tag on a `Frozen` type gives facts about properties that hold primitives, and `Frozen<Positive[]>` says that each element is positive.
+- New `unsafeFrozenRefine<T>(value)`, which freezes and tests nothing. `typesugar check --contracts-report` lists its uses.
+- **Breaking:** `Vec<T, N>` is `Frozen`. A value typed `Refined<readonly T[], "Vec<…>">` by hand is no longer a `Vec`: make it with `Vec.from`.
+- **Breaking:** a copy with a frozen type is an error, because it is not frozen: `structuredClone(v)`, `Object.assign({}, v)`, and `{ ...x }` where `x` is of a type parameter bound to a frozen type. Refine or `freeze` the copy, or give it a type that isn't frozen.
+- `@typesugar/core` exports `isFrozenType(type)`.

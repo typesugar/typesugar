@@ -433,8 +433,8 @@ conservative: it only reasons about comparisons between variables and numeric
 literals (plus negation and two-term sums/differences, with IEEE floating-point–aware
 rules), treats facts from refined parameter types as holding at function
 entry, and takes none from a parameter whose value can change after it was
-refined (an array or object, unless its type is
-[`@frozen`](/guides/contracts-refined#values-that-can-change)) or that
+refined (an array or object, unless its refinement
+[freezes it](/guides/contracts-refined#values-that-can-change)) or that
 [can receive a value its type excludes](/guides/contracts-refined#parameters-that-give-no-facts),
 `undefined` included, or that another parameter's default value assigns. Anything else falls back to a runtime check.
 
@@ -525,8 +525,8 @@ that takes a loop invariant. Use `for…of`, or start the loop with `assert: { N
 A `forall` is itself proven when its predicate follows, for any element, from:
 
 - another `forall` over the same array: from `forall(xs, (x) => x > 1)`, `forall(xs, (x) => x >= 0)`;
-- the type of the elements, when the array is a parameter of a [`@frozen`](/guides/contracts-refined#values-that-can-change)
-  type: `v: Vec<Positive, 3>` proves `forall(v, (x) => x > 0)`. It gives `x > 0` for an element read as above, too.
+- the type of the elements, when the array is a parameter whose type is [frozen](/guides/contracts-refined#values-that-can-change):
+  `xs: Frozen<Positive[]>` proves `forall(xs, (x) => x > 0)`, and so does `v: Vec<Positive, 3>`. It gives `x > 0` for an element read as above, too.
 
 An `exists`, and a `forall` over a `range`, is proven only by the same condition over the same values.
 
@@ -550,8 +550,9 @@ ns[0] = -5;
 total(ps);
 ```
 
-To have the check proven, take a `Vec<Positive, N>`, or a `Vec<Positive, number>` for any length, and freeze the values
-once they are checked: `Vec.from(levels.map((l) => Positive.refine(l)))`.
+To have the check proven, take a `Frozen<Positive[]>`, and freeze the values once they are checked:
+`total(freeze(levels.map((l) => Positive.refine(l))))`, with both names from `@typesugar/type-system`. A `Positive[]` is then
+a type error.
 
 The prover reads a predicate that is written in the call and only returns an expression. It keeps the check, and learns
 nothing, when the predicate is passed by name or calls a function of yours, `@pure` or not, and when the array is of
@@ -632,7 +633,7 @@ The words after it are what the proofs [trusted](#what-a-removed-check-trusts). 
 TypeScript leaves the tags out, and callers keep their checks.
 
 **When a promise changes**, the files that relied on it are built again by `typesugar watch`, the bundler plugins
-and the editor. The same goes for the types a file uses, for a `@refinement`, `@widens`, `@decidable`, `@frozen` or
+and the editor. The same goes for the types a file uses, for a `@refinement`, `@widens`, `@decidable` or
 `@pure` tag, for a `requires:` that a called function gains, and for an import that now leads to another file. A
 workspace package counts as part of the project. For an installed package the bundler plugins and the editor look at its
 `package.json`: after editing its files in place, restart them, and delete the folder of the disk cache if you use one.
@@ -739,15 +740,15 @@ Removed checks, and what each one trusts:
       refined-parameter width: Positive, so width > 0 && Number.isFinite(width)
 ```
 
-| Source               | Holds because                                                                                                  | Fails when                                                                                                                                                                    |
-| -------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, it is a copy that isn't frozen (see below), or JavaScript passed it                                                                   |
-| `body`               | a branch, an early exit or a check that ran says so                                                            | never, if the prover is right                                                                                                                                                 |
-| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                      | the property is a getter behind a type that says it is a field, the object is a `Proxy`, or an array's class has its own iterator behind a type that says it is a plain array |
-| `refined-element`    | the type of a `@frozen` array says that each element was made by a refinement                                  | an element was wrong or missing when the frozen array was made, the array is a copy that isn't frozen (see below), or an element was made by one of the routes below          |
-| `callee-ensures`     | the check of the function that was called ran, or was proven                                                   | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code                                           |
-| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                                                                                                             |
-| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                                                                 |
+| Source               | Holds because                                                                                                                | Fails when                                                                                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or frozen when it was made) | it was made by one of the routes below, it is a copy that isn't frozen (see below), or JavaScript passed it                                                                   |
+| `body`               | a branch, an early exit or a check that ran says so                                                                          | never, if the prover is right                                                                                                                                                 |
+| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                                    | the property is a getter behind a type that says it is a field, the object is a `Proxy`, or an array's class has its own iterator behind a type that says it is a plain array |
+| `refined-element`    | the type of a frozen array says that each element was made by a refinement                                                   | an element was wrong or missing when the frozen array was made, the array is a copy that isn't frozen (see below), or an element was made by one of the routes below          |
+| `callee-ensures`     | the check of the function that was called ran, or was proven                                                                 | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code                                           |
+| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                                   | the rule is wrong                                                                                                                                                             |
+| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                                  | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                                                                 |
 
 For `callee-ensures` the report names the function, whether its condition was proven or is checked, what a proof of
 it trusted in turn, and the package when it came from a `.d.ts`:
@@ -777,6 +778,8 @@ take(Positive.refine(JSON.parse(text).level)); // ✓ checked
 take(unsafeRefine<Positive>(5)); // ✓ not checked, and in the report
 ```
 
+For a [frozen](/guides/contracts-refined#values-that-can-change) type use `unsafeFrozenRefine`, which freezes the value.
+
 The same goes for a type that holds a refined one: an array, tuple, set, iterable, promise or record of it, or an
 object with a property of it. A cast is compared one level deep. An `any` is looked at three levels deep, so
 `const rows: Row[] = JSON.parse(s)` is an error when `Row` has a `Positive` in it. A cast is accepted when the
@@ -797,7 +800,7 @@ if (Positive.is(level)) take(level); // ✓
 `flatMap` and `Array.from` work like `map`, and `.filter(...)` or `.sort(...)` may follow. Give the variable its type:
 without `: Row[]`, `rows` is an `any[]`, and passing it on is an error.
 
-The report lists every use of `unsafeRefine`, every `Vec.from<T, N>(array)` (which takes the length on trust), and
+The report lists every use of `unsafeRefine` and `unsafeFrozenRefine`, every `Vec.from<T, N>(array)` (which takes the length on trust), and
 every refinement you define, whatever name the file uses for them.
 
 These routes are not found, so a value that came through one can break a proven condition. They are the ones we
@@ -828,16 +831,20 @@ A value that was right and has changed:
   `take(positives[0])` then passes as a `Positive`. So does passing `positives` to a function that takes `number[]`
   and writes to it. A property is the same: `const n: { p: number } = o; n.p = -5`. So is a cast of the object or an
   `any`: `(o as any).p = -5`.
-- **An array that already held something else** when a frozen one was made from it. `Vec.from(positives, 3)` checks the
-  length and not the elements, so it keeps what was written through a wider alias, and holes, whose elements are
+- **An array that already held something else** when a frozen one was made from it. `freeze(positives)` checks nothing and
+  `Vec.from(positives, 3)` only the length, so they keep what was written through a wider alias, and holes, whose elements are
   `undefined`: those of `new Array<Positive>(3)`, or of an empty array after `ps[1] = p`.
-- **A copy that has a frozen value's type and isn't frozen**: `structuredClone(v)`, `Object.assign([], v)`, or what a
-  function that takes a `T` and returns a `T` makes of it. A write through a wider alias of the copy then changes what
-  its type says. Make the copy with `Vec.from`.
+- **A copy that has a frozen value's type and isn't frozen.** `structuredClone(v)`, `Object.assign({}, v)`, and `{ ...x }`
+  where `x` is of a type parameter `T extends Interval`, are errors. Not found: a function that takes any `T` and returns
+  a copy as a `T`, such as lodash's `cloneDeep`, or `<T extends object>(x: T) => ({ ...x, hi: -5 })`. Give such a copy to the
+  refinement again: `Interval.refine({ ...i })`.
 - **`Object.assign(o, { level: -5 })`**, `Object.defineProperty`, and spreading a `Partial<Config>` whose property is
   `undefined`.
-- **A getter behind a type that calls it a field**, in a [`@frozen`](/guides/contracts-refined#values-that-can-change)
-  type.
+- **A getter behind a type that calls it a field**, in a [frozen](/guides/contracts-refined#values-that-can-change)
+  value: freezing it doesn't fix what the getter returns.
+- **A field that a frozen object inherits**: after `Range.prototype.hi = -5`, a frozen `Range` with no `hi` of its own has
+  another one.
+- **A class merged with an interface that extends a frozen type** (`interface Fake extends Interval {}`, `class Fake {}`).
 - **A length read from a tuple that has grown**: after `t.push(3)`, `Vec.tuple(...t)`, `Vec.from([...t])`, and
   `Vec.from(t)` through a `readonly` alias.
 

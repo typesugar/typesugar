@@ -398,7 +398,7 @@ export function app(xs: Vec<Level, number>): number {
     },
     edit: ["src/types.ts", "$ > 0", "$ > -1"],
   },
-  "a @frozen": {
+  "a frozen type": {
     files: {
       "src/app.ts": `${LABELS}import type { Box } from "./types";
 export function app(b: Box): number {
@@ -406,14 +406,13 @@ export function app(b: Box): number {
   return b.size;
 }
 `,
-      "src/types.ts": `${TYPES}/**
- * @refinement $.size > 0
- * @frozen
- */
-export type Box = Refined<{ readonly size: number }, "Box">;
+      "src/types.ts": `import type { Frozen, Refined } from "@typesugar/type-system";
+type Any<T> = T;
+/** @refinement $.size > 0 */
+export type Box = Frozen<Refined<{ readonly size: number }, "Box">>;
 `,
     },
-    edit: ["src/types.ts", " * @frozen\n", ""],
+    edit: ["src/types.ts", "= Frozen<", "= Any<"],
   },
 };
 const reads = Object.entries(READS).map(([name, read]) => ({ name, read }));
