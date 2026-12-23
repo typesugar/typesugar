@@ -311,6 +311,11 @@ export function registerProgramHost(program: ts.Program, host: PackageJsonHost):
  */
 const programHosts = new WeakMap<ts.Program, PackageJsonHost>();
 
+/** The host `program` was {@link registerProgramHost registered} with. */
+export function hostOfProgram(program: ts.Program): PackageJsonHost | undefined {
+  return programHosts.get(program);
+}
+
 /** What resolving a module specifier may use beyond reading files. */
 type ResolvingHost = PackageJsonHost &
   Partial<Pick<ts.CompilerHost, "resolveModuleNames" | "directoryExists" | "realpath">>;

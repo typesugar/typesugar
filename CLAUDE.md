@@ -65,6 +65,26 @@ PEP for migration):
   `$`, the placeholders and a summary's names are substituted on the syntax
   tree. Text that is not a single expression gives no facts (a `@refinement`
   is also reported). Not a migration target.
+- `core/src/tag-type.ts` — `typeInTag` parses the comment of an `@opaque` tag
+  with `ts.createSourceFile` (outside any `MacroContext`) to find where its
+  type ends and a description begins. The tag is user-written source that the
+  checker hands over only as text (the refinement-tag case). Nothing is
+  generated from the parsed node, and what the type means isn't read from it.
+- `core/src/representation-probe.ts` — asks the checker what an `@opaque`
+  tag's type means. A tag is comment text, so the checker has no node for it:
+  the text is added as a property of the interface, in a second `ts.Program`
+  that shares the first one's other SourceFiles, and the files with a tag are
+  parsed again with `ts.createSourceFile` (all of them, when another copy of
+  TypeScript made the first program, as under `tspc` or in the editor). A checker only takes types from a
+  program's own source, so a `ts.factory` node can't be asked about instead.
+  Only answers leave the module (does `value` read the representation or a
+  member of it), never its types, nodes or text; it replaced code that worked
+  out types by hand and got ordinary ones wrong. Not a migration target.
+- `transformer-core/src/type-rewrite-providers.ts` — `leadingTag` parses the
+  JSDoc comment before a declaration of a `.d.ts` with `ts.createSourceFile`.
+  TypeScript may leave the JSDoc of a program's files unparsed
+  (`jsDocParsingMode`), so there is no tag node to receive. It reads the tag
+  and generates nothing.
 
 The original `builtinDerivations` + `convertToCompanionAssignment` legacy exception
 was removed in 2026-05 after they were confirmed to be dead code (orphaned by
@@ -102,7 +122,7 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   AST — because the file is something a human wrote and may have their own
   comments/formatting elsewhere in it that a full reprint would discard.
   Same reasoning `hkt-rewriter.ts` and `dts-transform.ts`'s
-  `parseOpaqueTypeExpression` already use for the analogous "patch one
+  `transformDtsContent` already use for the analogous "patch one
   small region of real source, leave the rest untouched" problem. Falls
   back to printing a snippet for the user to add by hand (writes nothing)
   for any config-file shape it doesn't recognize — see the file for the

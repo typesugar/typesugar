@@ -16,7 +16,12 @@
  */
 
 // Core types
-export { type TransformDiagnostic, type TransformResult, type TransformOptions } from "./types.js";
+export {
+  type CheckedText,
+  type TransformDiagnostic,
+  type TransformResult,
+  type TransformOptions,
+} from "./types.js";
 
 // Source map utilities
 export {
@@ -97,12 +102,14 @@ export {
 // CLI, the unplugin pipeline and transformCode; not part of the public API.
 export {
   checkExpandedProgram,
+  placementInSource,
   type CheckExpandedProgramParams,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
   type ExpandedDropReason,
   type WrittenText,
 } from "./expanded-check.js";
+export { survivingMemberDiagnostics } from "./surviving-members.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
 // Browser-compatible transform function
