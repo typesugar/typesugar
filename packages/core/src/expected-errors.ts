@@ -31,25 +31,47 @@ const usedDirectives = sharedAcrossBuilds("usedDirectives@1", () => {
 
 /** The comment directives in `file` (internal to TypeScript; none if it lacks them). */
 export function commentDirectives(file: ts.SourceFile): readonly CommentDirective[] {
-  return (file as { commentDirectives?: readonly CommentDirective[] }).commentDirectives ?? [];
+  const { commentDirectives: recorded = [] } = file as {
+    commentDirectives?: readonly CommentDirective[];
+  };
+  // Where TypeScript tries more than one way to parse some code, it records the
+  // directives in it each time.
+  const seen = new Set<number>();
+  return recorded.filter(({ range }) => !seen.has(range.pos) && seen.add(range.pos));
+}
+
+/** Does a `// @ts-nocheck` turn off every error in `file`? */
+export function isUnchecked(file: ts.SourceFile): boolean {
+  const { checkJsDirective } = file as { checkJsDirective?: { enabled: boolean } };
+  return checkJsDirective?.enabled === false;
 }
 
 /**
  * The file as written, whose text `file` holds after a preprocessor changed it.
  * What the preprocessor is for doesn't parse, and then TypeScript can miss the
- * directives below it, so they are those of `file`: a preprocessor copies
- * comments as they are, so the nth copy of one's text there is the nth here.
+ * directives below it, so they are those of `file`: a preprocessor keeps every
+ * comment, so the nth copy of one's text there is the nth here.
  */
 export function parseAsWritten(file: ts.SourceFile, original: string): ts.SourceFile {
   const written = ts.createSourceFile(file.fileName, original, ts.ScriptTarget.Latest, false);
+  /** For the text of a directive: where each copy of it is in `original`, by where it is in `file`. */
+  const copies = new Map<string, Map<number, number>>();
+  const copiesOf = (text: string): Map<number, number> => {
+    const found = new Map<number, number>();
+    let here = file.text.indexOf(text);
+    let there = original.indexOf(text);
+    while (here >= 0 && there >= 0) {
+      found.set(here, there);
+      here = file.text.indexOf(text, here + 1);
+      there = original.indexOf(text, there + 1);
+    }
+    copies.set(text, found);
+    return found;
+  };
   const directives = commentDirectives(file).flatMap((directive) => {
     const text = file.text.slice(directive.range.pos, directive.range.end);
-    let pos = original.indexOf(text);
-    for (let i = file.text.indexOf(text); i < directive.range.pos && pos >= 0; ) {
-      i = file.text.indexOf(text, i + 1);
-      pos = original.indexOf(text, pos + 1);
-    }
-    return pos < 0 ? [] : [{ ...directive, range: { pos, end: pos + text.length } }];
+    const pos = (copies.get(text) ?? copiesOf(text)).get(directive.range.pos);
+    return pos === undefined ? [] : [{ ...directive, range: { pos, end: pos + text.length } }];
   });
   (written as { commentDirectives?: readonly CommentDirective[] }).commentDirectives = directives;
   return written;
@@ -99,8 +121,7 @@ export function lineCoveredBy(text: string, end: number): number | undefined {
  * them all. If so, don't report it: the directive above it counts as used.
  */
 export function acceptsError(file: ts.SourceFile, position: number): boolean {
-  const { checkJsDirective } = file as { checkJsDirective?: { enabled: boolean } };
-  if (checkJsDirective?.enabled === false) return true;
+  if (isUnchecked(file)) return true;
   const directive = directiveAbove(file, position);
   if (!directive) return false;
   const used = usedDirectives.get(file) ?? new Set();

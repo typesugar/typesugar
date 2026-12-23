@@ -541,6 +541,31 @@ const out = o.run();`
   );
 
   it.each([
+    ["const r = /* a */ sum: { 1; }", " /* a */ sum: { 1; } const r = __labelvalue_0;"],
+    ["const /* a */ r: T = sum: { 1; }", "sum: { 1; } const /* a */ r: T = __labelvalue_0;"],
+    ["export default // a\n  sum: { 1; }", " // a\n  sum: { 1; } export default __labelvalue_0;"],
+    [
+      "() => { return /* a */ sum: { 1; } }",
+      "() => { { /* a */ sum: { 1; } return __labelvalue_0; } }",
+    ],
+    [
+      "() => {\n  return // a\n    sum: { 1; }\n}",
+      "() => {\n  { // a\n    sum: { 1; } return __labelvalue_0; }\n}",
+    ],
+    [
+      "/* a */ const /* b */ q = 1 /* c */, /* d */ r = /* e */ sum: { 1; }, s = 2;",
+      "/* a */ const /* b */ q = 1 /* c */; /* d */  /* e */ sum: { 1; } const r = __labelvalue_0, s = 2;",
+    ],
+    [
+      "export const q = sum: { 1; },\n  // a\n  r = sum: { 2; };",
+      "sum: { 1; } export const q = __labelvalue_0;\n  // a\n  sum: { 2; } export const r = __labelvalue_1;",
+    ],
+  ])("a comment before the block stays there, once: %j", (text, expected) => {
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.source).toBe(expected);
+  });
+
+  it.each([
     ["r = sum: { 1; }\n(foo)();", "})();\n(foo)();"],
     ["const r = 2 * sum: { 1; }\n[1].map(f);", "})();\n[1].map(f);"],
     ["r = sum: { 1; }\n/x/.test(s);", "})();\n/x/.test(s);"],
@@ -571,7 +596,8 @@ const out = o.run();`
     expect(r.source.split("\n")).toEqual([
       "const o = { sum: { a: 1 }, k: (() => { sum: { 1; } return __labelvalue_w0; })(), sum: { b: 2 } };",
       "function g() {",
-      "  { sum: { 2; } return __labelvalue_1; }",
+      "  {",
+      "  sum: { 2; } return __labelvalue_1; }",
       "}",
       "type T = { sum: { a: 1 } };",
       "sum: { 3; }",

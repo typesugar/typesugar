@@ -46,6 +46,7 @@ import {
   type ErasedReads,
   isOwnSourceFile,
   isSyntheticNode,
+  isUnchecked,
   lineCoveredBy,
   parseAsWritten,
   usedDirectivesIn,
@@ -707,6 +708,7 @@ export function checkExpandedProgram(
   // Policy 4: unused @ts-expect-error, computed on the text as written.
   const unusedDirectives: ts.Diagnostic[] = [];
   for (const st of reportUnusedDirectives ? directiveFiles.values() : []) {
+    if (isUnchecked(st.file)) continue;
     for (const dir of st.directives) {
       if (dir.type !== EXPECT_ERROR || dir.used) continue;
       unusedDirectives.push({

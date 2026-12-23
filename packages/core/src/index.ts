@@ -273,6 +273,7 @@ export {
   UNUSED_EXPECT_ERROR,
   acceptsError,
   commentDirectives,
+  isUnchecked,
   parseAsWritten,
   directiveAbove,
   lineCoveredBy,
