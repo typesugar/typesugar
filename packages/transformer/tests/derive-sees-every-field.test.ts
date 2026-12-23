@@ -699,6 +699,9 @@ const result = [
       );
       expect(error).toMatch(/^TS9101 .*<Job>: field `run` has type/);
       expect(more).toEqual([]);
+      expect(
+        errorsOf(`${imports}/** @derive(${tc}) */ interface Job { n: number; run: Function }`)[0]
+      ).toMatch(/^TS9101 .*<Job>: field `run` has type `Function`/);
     }
     expect(
       outcome(

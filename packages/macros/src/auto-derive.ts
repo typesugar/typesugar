@@ -1474,7 +1474,7 @@ function functionFieldsIn(
       name: unnamedProperty(p) ? checker.symbolToString(p) : p.name,
       type: checker.getTypeOfSymbol(p),
     }))
-    .filter((p) => holdsFunction(checker, p.type) && !strategy.probeField?.(ctx, p.type))
+    .filter((p) => holdsFunction(ctx, p.type) && !strategy.probeField?.(ctx, p.type))
     .map((p) => ({ name: p.name, type: checker.typeToString(p.type), variant }));
 }
 
@@ -1493,15 +1493,21 @@ function functionFieldsOf(
 }
 
 /** Is a value of `type` a function, or an array of them, `null` and `undefined` aside? */
-function holdsFunction(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolean {
+function holdsFunction(ctx: MacroContext, type: ts.Type, depth = 0): boolean {
+  const checker = ctx.typeChecker;
   if (depth > 5) return false;
-  if (type.isUnion()) return type.types.some((t) => holdsFunction(checker, t, depth));
+  if (type.isUnion()) return type.types.some((t) => holdsFunction(ctx, t, depth));
   if (checker.isArrayType(type) || checker.isTupleType(type)) {
     return checker
       .getTypeArguments(type as ts.TypeReference)
-      .some((t) => holdsFunction(checker, t, depth + 1));
+      .some((t) => holdsFunction(ctx, t, depth + 1));
   }
-  return isFunctionType(type);
+  return isFunctionType(type) || isLibFunction(ctx, type);
+}
+
+/** The lib's `Function`, which has no signature. */
+function isLibFunction(ctx: MacroContext, type: ts.Type): boolean {
+  return type.symbol?.name === "Function" && isLibType(ctx, type);
 }
 
 /**
@@ -3477,9 +3483,7 @@ function runtimeTypeCheck(ft: string, v: string): string {
 /** {@link runtimeTypeCheck}, by the type for a value that can be a function. */
 function guardExpr(ctx: MacroContext, t: ts.Type | undefined, ft: string, v: string): string {
   const members = t?.isUnion() ? t.types : t ? [t] : [];
-  // The lib's `Function` has no signature.
-  const isFunction = (m: ts.Type): boolean =>
-    isFunctionType(m) || (m.symbol?.name === "Function" && isLibType(ctx, m));
+  const isFunction = (m: ts.Type): boolean => isFunctionType(m) || isLibFunction(ctx, m);
   if (!members.some(isFunction)) return runtimeTypeCheck(ft, v);
   const checks = members.map((m) =>
     isFunction(m)
