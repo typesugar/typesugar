@@ -183,10 +183,13 @@ export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: str
         part === anyFunction ||
         part.getCallSignatures().length > 0
     );
-  return type.getCallSignatures().some((signature) => {
-    const body = argumentType(checker, signature, 1, location);
-    return isText(argumentType(checker, signature, 0, location)) && !!body && isBody(body);
-  });
+  const isRunner = (t: ts.Type) =>
+    t.getCallSignatures().some((signature) => {
+      const body = argumentType(checker, signature, 1, location);
+      return isText(argumentType(checker, signature, 0, location)) && !!body && isBody(body);
+    });
+  // Each one that a condition can pick: a union's own signature has their parameters merged.
+  return (type.isUnion() ? type.types : [type]).every(isRunner);
 }
 
 /**
