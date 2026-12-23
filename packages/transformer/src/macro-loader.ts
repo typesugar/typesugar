@@ -685,7 +685,7 @@ function inNodeModules(p: string): boolean {
  * nothing inside `node_modules` -- a dependency's own imports never load
  * macros.
  */
-function isScannedFile(sourceFile: ts.SourceFile): boolean {
+export function isScannedFile(sourceFile: ts.SourceFile): boolean {
   return !inNodeModules(sourceFile.fileName) && !sourceFile.isDeclarationFile;
 }
 

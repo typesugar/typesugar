@@ -27,6 +27,7 @@ import {
   captureExpandedSource,
   emitExpandedDeclarations,
   expandProgramSources,
+  isLinkedSource,
   preprocessHKTForProgram as preprocessForProgram,
   wantsDeclarations,
   withoutDeclarations,
@@ -575,6 +576,23 @@ function writeExpandedSources(
   if (verbose) console.log(`🧊 Wrote the expanded text of ${count} file(s) to ${dir}`);
 }
 
+/** Expand the files that are checked but that `emit` skips, and so never transforms. */
+function expandLinkedSources(
+  program: ts.Program,
+  transformerFactory: ts.TransformerFactory<ts.SourceFile>,
+  expandedSources: Map<string, ExpandedCheckFile>,
+  macroReferenced: Map<string, ReadonlySet<string>>
+): void {
+  const include = (file: ts.SourceFile): boolean => {
+    if (!isLinkedSource(program, file)) return false;
+    expandedSources.delete(path.resolve(file.fileName)); // the last watch cycle's
+    return true;
+  };
+  const after = [captureMacroReferencedImports(program, macroReferenced)];
+  const expanded = expandProgramSources(program, transformerFactory, { include, after });
+  for (const [f, file] of expanded) expandedSources.set(f, file);
+}
+
 /**
  * `--verbose` under `--check=expanded`: what the expanded check reported,
  * how many of those are only in generated code, and every B diagnostic it
@@ -1022,6 +1040,7 @@ function build(options: CliOptions): void {
         ],
       }
     );
+    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
@@ -1714,6 +1733,9 @@ function watch(options: CliOptions): void {
             // --check=expanded expands every file itself.
             expandedMode ? undefined : expand
           );
+      if (!expandedMode) {
+        expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
+      }
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the
@@ -1723,7 +1745,10 @@ function watch(options: CliOptions): void {
       );
       // --check=expanded: the expanded check expands the program again and
       // reports the macro errors from that, mapped as B's are.
-      const macroErrors = crossFileEmitter.diagnostics();
+      const macroErrors = [
+        ...crossFileEmitter.diagnostics(),
+        ...transformerState.takeDiagnostics(),
+      ];
       report(
         dedupeDiagnostics([
           ...preprocessorDiagnostics(
