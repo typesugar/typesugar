@@ -282,6 +282,9 @@ site (see [Which instances are recognized](#which-instances-are-recognized)).
 A call with a spread before the instance (`f(...args, showNumber)`, or `f(...args)`
 when `= implicit()` fills it in) falls back too, without a warning.
 
+In a labeled block such as `let: { … }`, a call also falls back, with the warning, when the function has
+a generic parameter whose type the copy can't be given, such as `o: { v: A }` (`a: A` and `xs: A[]` are fine).
+
 It also warns TS9602 when the instance itself is only a declaration (from a
 package's `.d.ts`; see [Which instances are recognized](#which-instances-are-recognized)).
 
