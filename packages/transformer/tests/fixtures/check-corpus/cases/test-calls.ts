@@ -18,7 +18,7 @@ const sum: Semigroup<number> = { combine: (x, y) => x + y };
 const arbitrary = { arbitrary: () => Math.floor(Math.random() * 100) };
 
 laws(sum, semigroupLaws, { eq: (a, b) => a === b, arbitrary });
-laws(sum, semigroupLaws, { /*!TS2322*/ eq: "text", arbitrary });
+laws(sum, semigroupLaws, { /*!TS2322*/eq: "text", arbitrary });
 
 function isShort(input: string, expected: boolean): boolean {
   return input.length < 3 === expected;
@@ -26,4 +26,4 @@ function isShort(input: string, expected: boolean): boolean {
 const more: [string, boolean][] = [["long", false]];
 
 testCases(isShort, [["", true], ...more]);
-testCases(isShort, [["", /*!TS2322*/ 1]]);
+testCases(isShort, [["", /*!TS2322*/1]]);
