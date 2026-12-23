@@ -365,8 +365,8 @@
         },
         {
           id: "trial",
-          label: "Macros on 7.1",
-          sub: "in progress, Wave 5",
+          label: "7.1's checker",
+          sub: "an option, PEP-072",
           x: 20,
           y: 400,
           kind: "prop",
@@ -507,10 +507,10 @@
           kind: "npm, pnpm or yarn",
           today:
             "<p>Every typesugar package accepts <code>typescript</code> 5.9 to 6. With 7.1.2, the current <code>latest</code>, <code>npm install</code> fails with ERESOLVE and installs nothing.</p>",
-          prop: "<p>typesugar brings its own TypeScript 6.0.x, installed under the name <code>typescript</code> inside its own packages, so no import changes. Those packages stop declaring a <code>typescript</code> peer, because pnpm would then give them the project's 7.1. A resolve hook, limited to approved macro packages, gives other people's packages the same copy. The project's compiler is found from the folder of its <code>tsconfig.json</code>.</p>",
+          prop: "<p>typesugar brings its own TypeScript 6.0.x, as a dependency of <code>@typesugar/core</code>. Its other packages get core's through <code>@typesugar/typescript</code>, installed under the name <code>typescript</code>, so no import changes. Those packages stop declaring a <code>typescript</code> peer, because pnpm would then give them the project's 7.1. A resolve hook, limited to approved macro packages, gives other people's packages the same copy. The project's compiler is found from the folder of its <code>tsconfig.json</code>.</p>",
           inputs: [
             "The project's <code>typescript</code>, if any",
-            "<code>@typescript/typescript6</code>",
+            "<code>typescript@^6</code>, for <code>@typesugar/core</code>",
           ],
           outputs: ["One 6.x compiler that every typesugar package shares"],
           decisions: ["D4: our own 6.0.x for every project, which drops 5.9"],
@@ -546,11 +546,11 @@
           kind: "The program macros query",
           today:
             "<p>Built with the project's TypeScript, 5.9 or 6. A macro asks it for types one call at a time: 367 to 4,959 calls for one example project.</p>",
-          prop: "<p>Built with typesugar's own 6.0.x, for every project. The macros don't change. TypeScript 6 has to parse the source, so a file with macros can't use syntax newer than 6.0. In a project on 7.1, 7.1 reads <code>tsconfig.json</code> and supplies the library files, so newer options work.</p>",
+          prop: "<p>Built with typesugar's own 6.0.x, for every project. The macros don't change. TypeScript 6 has to parse the source, so a file with macros can't use syntax newer than 6.0. In a project on 7.1 it uses 7.1's library files and accepts 7.1's newer targets and options.</p>",
           inputs: ["Source text", "The project's compiler options"],
           outputs: ["Answers for macros", "Syntax errors"],
           decisions: [
-            "D1: macros stay on TypeScript 6 until Wave 5's results are in",
+            "D1: macros stay on TypeScript 6. PEP-072 lets them ask 7.1's type checker, as an option",
             "D4: 5.9 is dropped, because it numbers 64 type flags differently from 6.0",
           ],
           checks: [
@@ -572,16 +572,15 @@
           ],
         },
         trial: {
-          title: "Macros on the 7.1 API",
-          kind: "Wave 5, beside the other waves",
+          title: "Macros on 7.1's type checker",
+          kind: "An option, off by default (PEP-072, which replaces Wave 5)",
           today: "<p>Doesn't exist.</p>",
-          prop: "<p>Program A moves to 7.1 too, so TypeScript 6 can go. Each question to 7.1 is a round trip to another process, so the first step compares ways to ask fewer questions, or many at once. Every macro then goes through one layer, with TypeScript 6 or 7.1 behind it.</p>",
+          prop: "<p>An object with the shape of TypeScript 6's checker asks 7.1 for each answer, so no macro changes. TypeScript 6 still parses, builds nodes and prints. Each question is a round trip to another process, so answers are remembered and the usual questions about a file go in one message.</p>",
           inputs: ["Program A's questions"],
           outputs: ["The same expansion"],
           decisions: [
-            "Dean moved it forward on 23 December 2026: it starts now, not when a problem forces it",
-            "Dean picks how macros ask, from the comparison",
-            "TypeScript 6 stays the default engine until the output is the same and a whole <code>check</code> uses no more CPU, and Dean agrees",
+            "Accepted on 24 December 2026: replace only the type checker, as an option that is off by default",
+            "It can become the default only if a whole check and an edit are both at least as fast as with Wave 2, and Dean decides that separately",
           ],
           checks: [
             "1,000 sites of three rewritten macros: 155-203 ms of CPU batched, 573-950 ms one at a time, 232-350 ms on TypeScript 6",

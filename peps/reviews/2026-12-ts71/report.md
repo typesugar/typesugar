@@ -192,7 +192,7 @@ CPU for those 1,000 sites (about 5,250 checker questions), node plus the `tsc` p
 `npm i typescript@7.1.2 typesugar@0.4.0` fails with ERESOLVE and installs nothing. This works today, with npm: TypeScript 6 as `typescript`
 (`npm:@typescript/typescript6@6.0.2`) and 7.1.2 as `typescript-7`; `typesugar check` and `build` ran, and so did the result.
 
-**The proposed packages.** All 31 were packed locally with `"typescript": "npm:@typescript/typescript6@6.0.2"` as a dependency and no `typescript` peer, and installed beside `typescript@7.1.2`. Nothing was published.
+**The packages as first proposed.** All 31 were packed locally with `"typescript": "npm:@typescript/typescript6@6.0.2"` as a dependency and no `typescript` peer, and installed beside `typescript@7.1.2`. Nothing was published. What was built differs: with npm, a dependency of `@typescript/typescript6` puts its own `tsc` command in place of the project's, which this test didn't look at. So [#252](https://github.com/typesugar/typesugar/pull/252) has a package of ours, `@typesugar/typescript`, and its description has the same test for that.
 
 | Package manager | Installs                          | The project gets | typesugar gets | 6.x compilers on disk | `check`, `build` and a Vite 7 build |
 | --------------- | --------------------------------- | ---------------- | -------------- | --------------------- | ----------------------------------- |
@@ -209,7 +209,7 @@ CPU for those 1,000 sites (about 5,250 checker questions), node plus the `tsc` p
 module that imports a name from it doesn't load. `macro-ts.cjs` adds a resolve hook, Node's way to change which file an import loads. It gives macro packages the engine's TypeScript, and both kinds then work, unchanged, in the CLI, Vite and the
 tsserver plugin. The table's results are with it. Other packages in the same process still get the project's 7.1.2.
 
-- **Older Node.** Node before 22.15 has no single hook for both kinds. There the prototype uses two, `Module._resolveFilename` and `Module.register`. Tried on 22.23 with the newer hook removed, in the CLI and Vite, both kinds work.
+- **Older Node.** Node before 22.15 has no single hook for both kinds. There the prototype uses two, `Module._resolveFilename` and `Module.register`. Tried on 22.23 with the newer hook removed, in the CLI and Vite, both kinds work. On a real 22.12, `require()` of an ES module ignores `Module.register`, so [#254](https://github.com/typesugar/typesugar/pull/254) has the hook only from 22.15, and older versions get a warning.
 - **A gap.** A library that a macro package loads, and that loads `typescript` itself, still gets 7.1's empty entry.
 - **Not checked.** The prototype recognises a macro package by the `typesugar.macros` field in its `package.json`. It doesn't ask whether the user approved it.
 
@@ -253,7 +253,7 @@ gives the wrong reason (TS9602, "mutable variable"). `let:` rejects `using conn 
 `await using` step closes the connection after the last step, and also when a step fails; two connections close in reverse order. If one of two parallel opens fails, the other is never closed.
 
 **`erasableSyntaxOnly`.** With it on, `check --strict` reports TS1294 at every `@derive` and `@impl` that gets a companion, on 5.9 and 7.1, because the companion is a
-`namespace`. The default `check` doesn't report it. In four of the examples there are 7 to 19 such errors. Of `fp-domain`'s 19, 5 are from macros and 14 are constructor parameters the
+`namespace`. The default `check` reports it at `@impl` only. In four of the examples there are 7 to 19 such errors. Of `fp-domain`'s 19, 5 are from macros and 14 are constructor parameters the
 user declared `public` or `readonly`, which the option forbids too. Node strips types from `after.ts`, which uses a `const` and a static member instead.
 
 **`isolatedDeclarations`.** One conflict. A `@typeclass` that is exported with instances in its own file gets a companion object whose getters have no type, which is TS9009: 49 times in `std`. The other errors with the option on (383 in `std`,
@@ -339,6 +339,6 @@ Rapier wasn't written or compared.
 - Windows and Linux.
 - Projects over about 20,000 lines, project references, `incremental` and `composite`.
 - Published packages, yarn 1, and yarn's Plug'n'Play mode.
-- The resolve hook in ESLint and webpack, and on a real Node 22.12, which typesugar supports.
+- The resolve hook in ESLint and webpack.
 - The WebAssembly build on Windows, Linux or mobile browsers; GC types, `v128` values, tables and components in the `.wasm` reader.
 - A `.wasm` file that Vite writes as a separate file (it put the small test file inside the JavaScript), and bundled output in a browser.
