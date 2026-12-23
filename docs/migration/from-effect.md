@@ -76,6 +76,12 @@ Effect.runSync(runnable);
 // → { user: { id: "42", email: "a@example.com" }, sent: 'sent "Welcome!" to a@example.com' }
 ```
 
+::: warning Check and build this with `--strict`
+`DatabaseTag` exists only once `@service` has generated it, so plain `tsc` and the default
+`typesugar check` report it as missing. `typesugar check --strict` checks the expanded code, where it
+exists. See [Tags that `@service` generates](../guides/effect.md).
+:::
+
 ::: warning Layer bodies: bind the tag, not the service
 Inside a layer body, get a dependency with `yield* DatabaseTag` in `Effect.gen`, as
 above, or bind it with `db << DatabaseTag` in a `seq:` block. Binding the service name (`db << Database`)

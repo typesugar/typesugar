@@ -347,6 +347,8 @@ interface User {
 // Generates: export const UserSchema = Schema.Struct({ ... })
 ```
 
+Check and build this with `--strict` (`typesugar check --strict`): `DatabaseTag` exists only once `@service` has generated it, so plain `tsc` and the default check report it as missing. See [Tags that `@service` generates](docs/guides/effect.md).
+
 ## Documentation
 
 The canonical docs live on the microsite: **[typesugar.org](https://typesugar.org)**.

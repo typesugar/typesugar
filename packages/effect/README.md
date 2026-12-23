@@ -44,6 +44,9 @@ const program = Effect.flatMap(UserRepoTag, (repo) => repo.findById("42"));
 Effect.runSync(Effect.provide(program, appLayer)); // "rows for SELECT 42"
 ```
 
+Check and build this with `--strict` (`typesugar check --strict`): `DatabaseTag` exists only once
+`@service` has generated it, so plain `tsc` and the default check report it as missing.
+
 `layer` takes the service as a type argument, so the compiler checks the implementation against it.
 A layer's requirements come second and its errors third: `layer<UserRepo, [Database], DbError>(…)`.
 
