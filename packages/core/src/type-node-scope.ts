@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { symbolOfPrintedName } from "./checker-internals.js";
 
 /**
  * Does every name `node` uses, resolved at `scope`, mean the symbol the
@@ -50,7 +51,7 @@ export function isTypeNodeNameableAt(
     if (!resolved) return false;
     const actual = canonicalSymbol(checker, resolved);
     if (self && actual === self) return false;
-    const meant = (id as { symbol?: ts.Symbol }).symbol;
+    const meant = symbolOfPrintedName(id);
     return !meant || canonicalSymbol(checker, meant) === actual;
   };
 

@@ -1977,7 +1977,10 @@ export interface ResolvedDoNotationInstance {
 // cached too (null) — the miss path is the expensive one (full import walk).
 const doNotationResolutionCache = new WeakMap<
   ts.Program,
-  Map<string, ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | null>
+  Map<
+    string,
+    Map<ts.Type | undefined, ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | null>
+  >
 >();
 
 export function resolveDoNotationInstance(
@@ -2040,17 +2043,17 @@ function resolveDoNotationInstanceCached(
     cache = new Map();
     doNotationResolutionCache.set(ctx.program, cache);
   }
-  // The type-based match depends on the bind's type too; a type's id is
-  // unique within its program, which keys the cache already.
-  const typeId = valueType ? (valueType as { id?: number }).id : undefined;
   // The typeclass is keyed by its declaration when it has one (a per-program
   // id, like the type's), else by (module, name).
   const tcKey = tc.symbol ? typeclassCacheKey(tc) : `${tc.module ?? ""}:${tc.name}`;
-  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}:${typeId ?? ""}`;
-  const cached = cache.get(cacheKey);
+  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}`;
+  // The type-based match depends on the bind's type too: by identity.
+  let byType = cache.get(cacheKey);
+  if (!byType) cache.set(cacheKey, (byType = new Map()));
+  const cached = byType.get(valueType);
   if (cached !== undefined) return cached ?? undefined;
   const result = resolveDoNotationInstanceUncached(ctx, tc, brand, scanner, valueType);
-  cache.set(cacheKey, result ?? null);
+  byType.set(valueType, result ?? null);
   return result;
 }
 

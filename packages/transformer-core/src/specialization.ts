@@ -647,11 +647,6 @@ function instantiatedTypeParameters(
   if (real && ts.isCallExpression(real)) {
     const signature = checker.getResolvedSignature(real);
     const declaration = signature?.getDeclaration();
-    const getArgs = (
-      checker as {
-        getTypeArgumentsForResolvedSignature?: (s: ts.Signature) => readonly ts.Type[] | undefined;
-      }
-    ).getTypeArgumentsForResolvedSignature;
     // The call resolves to this method's own signature (an unannotated
     // instance: identity of the declaration), or to the typeclass member it
     // implements (an annotated one: `Mapper<ArrTag>.map<A, B>`), whose type
@@ -662,8 +657,8 @@ function instantiatedTypeParameters(
         declaration === fn ||
         (declaration as ts.SignatureDeclaration).typeParameters?.length ===
           fn.typeParameters.length);
-    if (signature && sameParameters && typeof getArgs === "function") {
-      typeArgs = getArgs.call(checker, signature);
+    if (signature && sameParameters) {
+      typeArgs = checker.getTypeArgumentsForResolvedSignature(signature);
     }
   }
   fn.typeParameters.forEach((tp, i) => {
