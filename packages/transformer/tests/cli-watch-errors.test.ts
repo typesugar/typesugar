@@ -1,0 +1,278 @@
+/**
+ * `typesugar watch` reports in every cycle what `typesugar check` would report
+ * then: a macro's error stays until it is fixed, in its own file or in another,
+ * and goes when it is. Agents and people read "Found 0 errors" as done.
+ *
+ * Each step edits a small project and compares the last cycle with a `check`
+ * that starts afresh, under each way of emitting. Run as the built CLI.
+ *
+ * Build first: `pnpm --filter @typesugar/transformer build`.
+ */
+
+import { afterEach, describe, expect, it } from "vitest";
+import { execFile, spawn, type ChildProcess } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { fileURLToPath } from "url";
+
+const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const cliPath = path.join(pkgRoot, "dist", "cli.js");
+const hasBuild = fs.existsSync(cliPath);
+
+const GUARD = `import "typesugar/required";\n`;
+const POINT = `export interface Point {
+  x: number;
+}
+`;
+const INSTANCE = `/** @impl Named<Point> */
+export const namedPoint: Named<Point> = { nameOf: (p) => String(p.x) };
+`;
+const FILES: Record<string, string> = {
+  // A call that breaks a `requires`, found from a file two re-exports away.
+  "clamp.ts": `${GUARD}import "@typesugar/contracts/syntax";
+export function clamp(x: number, lo: number, hi: number): number {
+  requires: { lo <= hi; }
+  return Math.min(Math.max(x, lo), hi);
+}
+`,
+  "more.ts": `export * from "./clamp.js";\nexport * from "./point.js";\n`,
+  "index.ts": `export * from "./more.js";\n`,
+  "call.ts": `import { clamp } from "./index.js";
+export const broken = (x: number): number => clamp(x, 100, 0);
+`,
+  "expected.ts": `import { clamp } from "./index.js";
+// @ts-expect-error: on purpose
+export const broken = (x: number): number => clamp(x, 100, 0);
+`,
+  // An instance that the type's own file has to provide.
+  "point.ts": POINT,
+  "named.ts": `${GUARD}/** @typeclass */
+export interface Named<A> {
+  nameOf(a: A): string;
+}
+`,
+  "name.ts": `${GUARD}import { summon } from "typesugar";
+import type { Named } from "./named.js";
+import type { Point } from "./index.js";
+export const nameOf = (a: Point): string => summon<Named<Point>>().nameOf(a);
+`,
+  // A condition that changes something, and an error of TypeScript's own.
+  "impure.ts": `${GUARD}import "@typesugar/contracts/syntax";
+export function next(xs: number[]): number {
+  requires: { xs.pop() === 1; }
+  return xs.length;
+}
+`,
+  "plain.ts": "export const plain = 1;\n",
+};
+
+interface Report {
+  /** `file(line,column) TScode`, sorted; errors and warnings. */
+  readonly found: readonly string[];
+  readonly errors: number;
+}
+
+let dir: string;
+const at = (name: string): string => path.join(dir, "src", name);
+const write = (name: string, text: string): void => fs.writeFileSync(at(name), text);
+
+function begin(options: Record<string, unknown>, proveAtCompileTime = true): void {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ts-watch-errors-")));
+  const nodeModules = path.resolve(pkgRoot, "..", "..", "node_modules");
+  fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
+  const compilerOptions = {
+    target: "ES2022",
+    module: "ESNext",
+    moduleResolution: "Bundler",
+    strict: true,
+    skipLibCheck: true,
+    types: ["node"],
+    rootDir: "src",
+    outDir: "out",
+    ...options,
+  };
+  fs.writeFileSync(
+    path.join(dir, "tsconfig.json"),
+    JSON.stringify({ compilerOptions, include: ["src"] })
+  );
+  fs.writeFileSync(
+    path.join(dir, ".typesugarrc.json"),
+    JSON.stringify({ contracts: { proveAtCompileTime } })
+  );
+  fs.mkdirSync(path.join(dir, "src"));
+  for (const [name, text] of Object.entries(FILES)) write(name, text);
+}
+
+function reportIn(output: string): Report {
+  const found: string[] = [];
+  let errors = 0;
+  for (const line of output.split("\n")) {
+    const m = /^(.+?)\((\d+),(\d+)\): (error|warning) TS(\d+)/.exec(line);
+    if (!m) continue;
+    found.push(`${path.basename(m[1])}(${m[2]},${m[3]}) TS${m[5]}`);
+    if (m[4] === "error") errors++;
+  }
+  return { found: found.sort(), errors };
+}
+
+const checked = new Map<string, Promise<Report>>();
+/** What `typesugar check` finds in the files as they are; each state of a project is checked once. */
+function check(...args: string[]): Promise<Report> {
+  const files = fs.readdirSync(path.join(dir, "src")).sort();
+  const key = JSON.stringify([dir, args, files.map((f) => [f, fs.readFileSync(at(f), "utf8")])]);
+  let report = checked.get(key);
+  if (!report) {
+    report = new Promise((resolve) =>
+      execFile(process.execPath, [cliPath, "check", ...args], { cwd: dir }, (_, stdout, stderr) =>
+        resolve(reportIn(stdout + stderr))
+      )
+    );
+    checked.set(key, report);
+  }
+  return report;
+}
+
+const SUMMARY = /Found (\d+) errors?\. Watching for file changes\./;
+
+class Watch {
+  private output = "";
+  private readonly child: ChildProcess;
+  constructor(...args: string[]) {
+    this.child = spawn(process.execPath, [cliPath, "watch", ...args], {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const add = (chunk: Buffer): void => void (this.output += chunk.toString());
+    this.child.stdout!.on("data", add);
+    this.child.stderr!.on("data", add);
+  }
+
+  /** The last cycle's report, once a cycle has ended and no other begins. */
+  async settled(): Promise<Report> {
+    let seen = "";
+    for (let i = 0; i < 150; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (this.output === seen && SUMMARY.test(seen.trimEnd().split("\n").pop()!)) break;
+      seen = this.output;
+    }
+    this.output = "";
+    const cycle = seen.split(/File change detected/).pop()!;
+    const summary = SUMMARY.exec(cycle);
+    expect(summary, seen).not.toBeNull();
+    const report = reportIn(cycle);
+    // The last line counts the errors above it.
+    expect(Number(summary![1]), cycle).toBe(report.errors);
+    return report;
+  }
+
+  async stop(): Promise<void> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    const exited = new Promise((resolve) => this.child.once("exit", resolve));
+    this.child.kill();
+    await exited;
+  }
+}
+
+let watch: Watch | undefined;
+afterEach(async () => {
+  await watch?.stop();
+  watch = undefined;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const codes = ({ found }: Report): string[] => found.map((f) => f.replace(/\(.*\)/, ""));
+const CALL = "call.ts TS9901";
+const NAME = "name.ts TS9001";
+const IMPURE = "impure.ts TS9999";
+/** The JavaScript written so far, by file name. */
+const outputs = (): Record<string, string> => {
+  const out = path.join(dir, "out");
+  const names = fs.existsSync(out) ? fs.readdirSync(out).filter((f) => f.endsWith(".js")) : [];
+  return Object.fromEntries(names.map((f) => [f, fs.readFileSync(path.join(out, f), "utf8")]));
+};
+
+const MODES: Array<[string, Record<string, unknown>, string[]]> = [
+  ["that emits", {}, []],
+  ["with isolatedModules", { isolatedModules: true }, []],
+  ["with noEmit", { noEmit: true }, []],
+  ["with emitDeclarationOnly", { declaration: true, emitDeclarationOnly: true }, []],
+  ["with noEmitOnError", { noEmitOnError: true }, []],
+  ["with incremental", { incremental: true, tsBuildInfoFile: "info.json" }, []],
+  ["with --check=expanded", {}, ["--check=expanded"]],
+  ["with --check=expanded and noEmitOnError", { noEmitOnError: true }, ["--check=expanded"]],
+];
+
+describe.runIf(hasBuild)("typesugar watch reports what check would", () => {
+  it.each(MODES)(
+    "in a project %s",
+    async (_, options, args) => {
+      begin(options);
+      watch = new Watch(...args);
+      let before = outputs();
+      const step = async (expected: string[]): Promise<void> => {
+        const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
+        expect(codes(report)).toEqual(expected);
+        expect(report).toEqual(fresh);
+        if (options.noEmitOnError && report.errors > 0) expect(outputs()).toEqual(before);
+        before = outputs();
+      };
+      await step([CALL, IMPURE, NAME]);
+
+      // Another file changes: nothing is fixed.
+      write("plain.ts", "export const plain = 2;\n");
+      await step([CALL, IMPURE, NAME]);
+      write("plain.ts", "export const plain: string = 2;\n");
+      await step([CALL, IMPURE, NAME, "plain.ts TS2322"]);
+      write("plain.ts", "export const plain = 3;\n");
+      await step([CALL, IMPURE, NAME]);
+
+      // The file with the error gets another name, or goes.
+      fs.renameSync(at("call.ts"), at("again.ts"));
+      await step(["again.ts TS9901", IMPURE, NAME]);
+      fs.rmSync(at("impure.ts"));
+      await step(["again.ts TS9901", NAME]);
+
+      // The cause goes, two re-exports away, and comes back.
+      write("point.ts", `${GUARD}import type { Named } from "./named.js";\n${POINT}${INSTANCE}`);
+      await step(["again.ts TS9901"]);
+      write("point.ts", POINT);
+      await step(["again.ts TS9901", NAME]);
+      fs.rmSync(at("name.ts"));
+      fs.rmSync(at("again.ts"));
+      // The one error left is accepted, so it holds no output back.
+      await step([]);
+      const writesCode = !options.noEmit && !options.emitDeclarationOnly;
+      if (writesCode) {
+        const names = ["clamp.js", "expected.js", "index.js", "more.js", "plain.js", "point.js"];
+        expect(Object.keys(outputs())).toEqual(expect.arrayContaining(names));
+        expect(outputs()["plain.js"]).toContain("plain = 3");
+      }
+      // Not what was held for a file that is gone since.
+      if (options.noEmitOnError) expect(outputs()).not.toHaveProperty(["call.js"]);
+
+      // Without the condition, what accepted the error is one.
+      write("clamp.ts", FILES["clamp.ts"].replace(/ {2}requires.*\n/, ""));
+      await step(["expected.ts TS2578"]);
+      fs.rmSync(at("expected.ts"));
+      await step([]);
+      if (writesCode) expect(outputs()["clamp.js"]).not.toContain("PreconditionError");
+    },
+    180_000
+  );
+
+  it.each([true, false])(
+    "in a process that goes on from a .tsbuildinfo (contracts proved: %s)",
+    async (proved) => {
+      begin({ incremental: true, tsBuildInfoFile: "info.json" }, proved);
+      for (const _ of [1, 2]) {
+        watch = new Watch();
+        const report = await watch.settled();
+        expect(codes(report)).toEqual(expect.arrayContaining([IMPURE, NAME]));
+        expect(report).toEqual(await check());
+        await watch.stop();
+      }
+    },
+    60_000
+  );
+});

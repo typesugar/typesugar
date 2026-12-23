@@ -7,12 +7,13 @@
  * Each case compares the output after an edit with a build that starts afresh.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { TS9705, defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import { TransformationPipeline, type PipelineOptions } from "../../transformer/src/pipeline.js";
 import { declaredText } from "../../transformer/src/cross-file-emit.js";
 import "@typesugar/contracts/macros";
@@ -466,7 +467,8 @@ describe("typesugar watch looks at a call again", () => {
 
   it("when a function called before it returns after all", () => {
     const watch = begin({
-      "src/app.ts": `${STRICT}import { fail } from "./lib";
+      "src/app.ts": `import { clamp } from "./clamp";
+import { fail } from "./lib";
 export function level(x: number): number {
   fail();
   return clamp(x, 100, 0);
@@ -474,6 +476,7 @@ export function level(x: number): number {
 `,
       "src/lib.ts": `export * from "./more";\n`,
       "src/more.ts": `export * from "./fail";\n`,
+      "src/clamp.ts": STRICT,
       "src/fail.ts": `export const fail = (): never => {\n  throw new Error();\n};\n`,
     });
     edit("src/fail.ts", "never", "void");
@@ -546,11 +549,187 @@ export function level(x: number): number {
     expect(watch.reported).toEqual(["app: TS9901"]);
   });
 
+  it("when an argument has another type, from a file further away", () => {
+    const watch = begin({
+      "src/app.ts": `import { clamp } from "./clamp";
+import type { Low } from "./types";
+export const level = (x: number, low: Low): number => clamp(x, low, 100);
+`,
+      "src/clamp.ts": STRICT,
+      "src/types.ts": `export * from "./more";\n`,
+      "src/more.ts": `export * from "./far";\n`,
+      "src/far.ts": `import type { Small, Big } from "./refined";\nexport type Low = Small;\n`,
+      "src/refined.ts": `${TYPES}/** @refinement $ < 9 */
+export type Small = Refined<number, "Small">;
+/** @refinement $ > 200 */
+export type Big = Refined<number, "Big">;
+`,
+    });
+    edit("src/far.ts", "= Small", "= Big");
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+
   it("when a new file is what the import leads to", () => {
     const watch = begin({ "src/app.ts": CALL, "src/lib/index.ts": CLAMP });
     write({ "src/lib.ts": CLAMP.replace(BODY, REQUIRES + BODY) });
     watch.cycle();
     expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+});
+
+describe("typesugar watch keeps what it reported until that is fixed", () => {
+  // `fieldsOf<T>()` becomes the names of T's fields; one without a `name` is an
+  // error. It rests on the type alone, and records nothing of what it read.
+  const fieldsOf = defineExpressionMacro({
+    name: "fieldsOf",
+    description: "The names of a type's fields",
+    expand(ctx, call) {
+      const type = ctx.typeChecker.getTypeFromTypeNode(call.typeArguments![0]);
+      const names = type.getProperties().map((p) => p.name);
+      if (!names.includes("name")) {
+        ctx.reportError(call, "no name");
+        return call;
+      }
+      const { factory } = ctx;
+      return factory.createArrayLiteralExpression(names.map((n) => factory.createStringLiteral(n)));
+    },
+  });
+  beforeAll(() => globalRegistry.register(fieldsOf));
+
+  const APP_TEXT = `import type { Point } from "./index";
+import { fieldsOf } from "./fields";
+export const fields = fieldsOf<Point>();
+`;
+  const POINT = "export interface Point {\n  x: number;\n}\n";
+  const NAMED = POINT.replace("x: number;", "name: string;");
+  const FILES: Record<string, string> = {
+    "src/fields.ts": `export declare function fieldsOf<T>(): string[];\n`,
+    "src/index.ts": `export * from "./more";\n`,
+    "src/more.ts": `export * from "./point";\n`,
+    "src/point.ts": POINT,
+    "src/other.ts": "export const other = 1;\n",
+    "src/app.ts": APP_TEXT,
+  };
+  const FAILS = ["app: TS9999"];
+  const MODES: Array<[string, ts.CompilerOptions]> = [
+    ["emits", OPTIONS],
+    ["has isolatedModules", { ...OPTIONS, isolatedModules: true }],
+    ["has noEmit", { ...OPTIONS, noEmit: true }],
+    ["has emitDeclarationOnly", { ...OPTIONS, declaration: true, emitDeclarationOnly: true }],
+  ];
+  const begin = (options: ts.CompilerOptions, files = FILES): WatchProgram => {
+    write(files);
+    const watch = new WatchProgram(
+      Object.keys(files).map((rel) => at(rel)),
+      options
+    );
+    watch.cycle();
+    return watch;
+  };
+
+  describe.each(MODES)("in a project that %s", (_, options) => {
+    it("a cycle that expands nothing there, or another file", () => {
+      const watch = begin(options);
+      expect(watch.reported).toEqual(FAILS);
+      expect(watch.cycle()).toEqual([]);
+      expect(watch.reported).toEqual(FAILS);
+      for (const value of [2, 3]) {
+        write({ "src/other.ts": `export const other = ${value};\n` });
+        expect(watch.cycle()).toEqual(["other"]);
+        expect(watch.reported).toEqual(FAILS);
+      }
+    });
+
+    it("the cause goes and comes back in a file further away", () => {
+      const watch = begin(options);
+      for (const _again of [1, 2]) {
+        write({ "src/point.ts": NAMED });
+        expect(watch.cycle()).toContain("app");
+        expect(watch.reported).toEqual([]);
+        write({ "src/point.ts": POINT });
+        expect(watch.cycle()).toContain("app");
+        expect(watch.reported).toEqual(FAILS);
+      }
+    });
+
+    it("and in one that declares globals", () => {
+      const globals = (point: string): string => point.replace("export", "declare");
+      const watch = begin(options, {
+        ...FILES,
+        "src/globals.d.ts": globals(POINT),
+        "src/app.ts": APP_TEXT.replace(/^.*\n/, ""),
+      });
+      expect(watch.reported).toEqual(FAILS);
+      write({ "src/globals.d.ts": globals(NAMED) });
+      watch.cycle();
+      expect(watch.reported).toEqual([]);
+      write({ "src/globals.d.ts": globals(POINT) });
+      watch.cycle();
+      expect(watch.reported).toEqual(FAILS);
+    });
+
+    it("the file itself is fixed, renamed or removed", () => {
+      const watch = begin(options);
+      write({ "src/app.ts": APP_TEXT.replace("<Point>", "<{ name: string }>") });
+      watch.cycle();
+      expect(watch.reported).toEqual([]);
+      write({ "src/app.ts": APP_TEXT });
+      watch.cycle();
+      expect(watch.reported).toEqual(FAILS);
+      fs.renameSync(APP(), at("src/again.ts"));
+      watch.roots = Object.keys(FILES).map((rel) => at(rel.replace("app", "again")));
+      watch.cycle();
+      expect(watch.reported).toEqual(["again: TS9999"]);
+      fs.rmSync(at("src/again.ts"));
+      watch.roots = watch.roots.filter((f) => !f.endsWith("again.ts"));
+      watch.cycle();
+      expect(watch.reported).toEqual([]);
+    });
+
+    it("but an edit in a function's body further away expands one file", () => {
+      const point = (value: number): string =>
+        `${NAMED}export function zero(): number {\n  return ${value};\n}\n`;
+      const watch = begin(options, { ...FILES, "src/point.ts": point(0) });
+      write({ "src/point.ts": point(1) });
+      watch.cycle(); // a builder takes a first edit for another shape
+      write({ "src/point.ts": point(2) });
+      expect(watch.cycle()).toEqual(["point"]);
+      expect(watch.reported).toEqual([]);
+    });
+  });
+
+  it("and so does one behind a file that only has no guard (TS9705)", () => {
+    globalRegistry.register(
+      defineExpressionMacro({
+        name: "unguarded",
+        description: "Reports TS9705 and changes nothing",
+        expand(ctx, call) {
+          ctx.diagnostic(TS9705).at(call).emit();
+          return call;
+        },
+      })
+    );
+    const zero = (value: number): string =>
+      `export function unguarded(): number {\n  return ${value};\n}\n`;
+    const watch = begin(OPTIONS, {
+      "src/zero.ts": zero(0),
+      "src/app.ts": `import { unguarded } from "./zero";\nunguarded();\n`,
+    });
+    write({ "src/zero.ts": zero(1) });
+    watch.cycle();
+    write({ "src/zero.ts": zero(2) });
+    expect(watch.cycle()).toEqual(["zero"]);
+    expect(watch.reported).toEqual(["app: TS9705"]);
+  });
+
+  it.each(MODES.slice(0, 2))("what a macro wrote follows a type in a project that %s", (_, o) => {
+    const watch = begin(o, { ...FILES, "src/point.ts": NAMED });
+    for (const field of ["y", "z"]) {
+      write({ "src/point.ts": NAMED.replace("}", `  ${field}: number;\n}`) });
+      watch.cycle();
+      expect(watch.codeOf("app")).toContain(`["name", "${field}"]`);
+    }
   });
 });
 

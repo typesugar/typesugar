@@ -493,9 +493,15 @@ says nothing yet, such as a called function without a `requires:`, or that a fun
   declares, or when a name may now come from another file. What a file declares is its text without the bodies of
   functions that state their return type, except for the contract blocks in them. A file that used a
   fact is also emitted when anything it imports, directly or not, has changed what it declares, and when a file that
-  imports it back has changed at all, since a promise doesn't hold for a caller that the function itself may call. With
-  `incremental` or `composite`, the first cycle emits every file, because `.tsbuildinfo` doesn't say which files
-  relied on what.
+  imports it back has changed at all, since a promise doesn't hold for a caller that the function itself may call.
+- `typesugar watch` prints and counts what the macros reported in a file in every cycle, until the file is expanded again
+  or leaves the program. So it also expands a file again when the cause may be gone: one with an error or a used
+  `@ts-expect-error` when anything it imports, directly or not, has changed at all, and one that a macro changed when
+  such a file has changed what it declares, contract blocks aside. With `incremental` or `composite`, the first cycle
+  emits every file, because `.tsbuildinfo` doesn't say what a file relied on or what was reported in it. With
+  `noEmit` and `emitDeclarationOnly`, for which TypeScript runs no transformers, watch expands the files itself.
+  `noEmitOnError` is decided on what the cycle reports: TypeScript's own decision counts errors that only the
+  expansion resolves, and no macro errors.
 - A ts-patched `tsc` that keeps its output (`--incremental`, `composite`, `--watch`, `--build`) can do neither. It uses
   only the promises of functions in the caller's own file.
 

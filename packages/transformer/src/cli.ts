@@ -1289,7 +1289,25 @@ function watch(options: CliOptions): void {
   const expandedSources = new Map<string, string>();
   const expandedMaps = new Map<string, () => RawSourceMap | null>();
   const expandedOrigins = new Map<string, () => readonly OriginSpan[]>();
-  const crossFileEmitter = new CrossFileEmitter();
+  // Keeps what the macros reported in a file until it is expanded again.
+  const crossFileEmitter = new CrossFileEmitter(() => transformerState.takeDiagnostics());
+  // `noEmitOnError` is decided on what watch reports, as in `build`: TypeScript's
+  // own errors include ones that only the expansion resolves, and no macro errors.
+  // The program gets the options without it, and its output is held until a
+  // cycle reports no error.
+  const withoutHold = new WeakMap<ts.CompilerOptions, ts.CompilerOptions>();
+  const heldWrites = new Map<string, Parameters<ts.WriteFileCallback>>();
+  let holdsOutput = false;
+  let compilerHost: ts.CompilerHost | undefined;
+  const writeHeld = (): void => {
+    for (const args of heldWrites.values()) {
+      const [, , , , sources] = args;
+      // Not that of a file which has gone since.
+      const isLive = sources?.every((f) => currentProgram?.getSourceFile(f.fileName)) ?? true;
+      if (isLive) compilerHost?.writeFile(...args);
+    }
+    heldWrites.clear();
+  };
   const expandedMode = options.check === "expanded";
   // The macro transformer of the current program (the expanded check runs it).
   let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
@@ -1484,6 +1502,7 @@ function watch(options: CliOptions): void {
         if (currentProgram) report(expandedCheck(currentProgram));
         const n = reportedErrors;
         reportedErrors = 0;
+        if (n === 0 || !holdsOutput) writeHeld();
         console.log(`🧊 Found ${n} error${n === 1 ? "" : "s"}. Watching for file changes.`);
         return;
       }
@@ -1497,7 +1516,17 @@ function watch(options: CliOptions): void {
     if (options.verbose) {
       console.log("🧊 Recompiling...");
     }
-    return origCreateProgram(rootNames, opts, hostObj, oldProgram);
+    if (hostObj) compilerHost = hostObj;
+    let programOptions = opts;
+    if (opts) {
+      holdsOutput = opts.noEmitOnError === true;
+      if (holdsOutput) {
+        // The same object for the same options, by which the emitter knows them.
+        programOptions = withoutHold.get(opts) ?? { ...opts, noEmitOnError: false };
+        withoutHold.set(opts, programOptions);
+      }
+    }
+    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram);
   };
 
   const origAfterProgramCreate = host.afterProgramCreate;
@@ -1526,24 +1555,33 @@ function watch(options: CliOptions): void {
       const transformers: ts.CustomTransformers = {
         ...customTransformers,
         before: [
-          crossFileEmitter.note,
           forgetExpansion,
-          transformerFactory,
+          ...crossFileEmitter.around(transformerFactory),
           captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
           captureMacroReferencedImports(program, macroReferenced),
           keepMacroReferencedImports(program),
           ...(customTransformers?.before ?? []),
         ],
       };
+      const holdWrite: ts.WriteFileCallback = (...args) => {
+        heldWrites.set(args[0], args);
+      };
+      const write = writeFile ?? (holdsOutput ? holdWrite : undefined);
       const emit = (target?: ts.SourceFile): ts.EmitResult =>
-        origEmit(target, writeFile, cancellationToken, emitOnlyDtsFiles, transformers);
+        origEmit(target, write, cancellationToken, emitOnlyDtsFiles, transformers);
+      const expand = (file: ts.SourceFile): void => {
+        const before = transformers.before as ts.TransformerFactory<ts.SourceFile>[];
+        ts.transform(file, before, program.getCompilerOptions()).dispose();
+      };
       const { incremental, composite } = program.getCompilerOptions();
       const result = targetSourceFile
         ? emit(targetSourceFile)
         : crossFileEmitter.emit(
             builderProgram,
             emit,
-            !!(incremental || composite) && !!typesugarConfig.get("contracts.proveAtCompileTime")
+            !!(incremental || composite),
+            // --check=expanded expands every file itself.
+            expandedMode ? undefined : expand
           );
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
@@ -1554,7 +1592,7 @@ function watch(options: CliOptions): void {
       );
       // --check=expanded: the expanded check expands the program again and
       // reports the macro errors from that, mapped as B's are.
-      const macroErrors = transformerState.takeDiagnostics();
+      const macroErrors = crossFileEmitter.diagnostics();
       report(
         dedupeDiagnostics([
           ...preprocessorDiagnostics(

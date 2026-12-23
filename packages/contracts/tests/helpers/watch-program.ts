@@ -13,17 +13,22 @@ export class WatchProgram {
   private readonly out = new Map<string, string>();
   private readonly held = new Map<string, ts.SourceFile>();
   private builder: ts.EmitAndSemanticDiagnosticsBuilderProgram | undefined;
-  private emitter = new CrossFileEmitter();
-  /** What the macros reported in the last cycle, as `<file>: TS<code>`. */
+  private pending: ts.Diagnostic[] = [];
+  private emitter = this.newEmitter();
+  /** What the last cycle reports of the macros' errors, as `<file>: TS<code>`. */
   reported: string[] = [];
 
   constructor(
-    private readonly roots: readonly string[],
+    public roots: readonly string[],
     /** Another object is what the CLI gives after an edit of `tsconfig.json`. */
     public options: ts.CompilerOptions
   ) {}
 
-  /** One cycle; the names of the files it emitted, in order. */
+  private newEmitter(): CrossFileEmitter {
+    return new CrossFileEmitter(() => this.pending.splice(0));
+  }
+
+  /** One cycle; the names of the files it emitted, in order, or expanded if it writes nothing. */
   cycle(emit?: (program: ts.Program) => ts.CustomTransformers): string[] {
     const host = ts.createCompilerHost(this.options);
     const read = host.getSourceFile.bind(host);
@@ -52,27 +57,33 @@ export class WatchProgram {
       this.out.set(path.basename(name, ".js"), text);
       emitted.push(path.basename(name, ".js"));
     };
-    this.reported = [];
     if (emit) {
       program.emit(undefined, writeFile, undefined, false, emit(program.getProgram()));
       return emitted;
     }
     const macros = macroTransformerFactory(program.getProgram(), {
-      onDiagnostic: ({ file, code }) =>
-        this.reported.push(`${path.basename(file?.fileName ?? "", ".ts")}: TS${code}`),
+      onDiagnostic: (d) => this.pending.push(d),
     });
+    const before = this.emitter.around(macros);
     this.emitter.emit(
       program,
-      (target) =>
-        program.emit(target, writeFile, undefined, false, { before: [this.emitter.note, macros] }),
-      this.options.incremental === true
+      (target) => program.emit(target, writeFile, undefined, false, { before }),
+      this.options.incremental === true,
+      (file) => {
+        ts.transform(file, before, this.options).dispose();
+        emitted.push(path.basename(file.fileName, ".ts"));
+      }
     );
+    this.reported = this.emitter
+      .diagnostics()
+      .map(({ file, code }) => `${path.basename(file?.fileName ?? "", ".ts")}: TS${code}`)
+      .sort();
     return emitted;
   }
 
   /** Go on from what this one left behind, as another process does from `.tsbuildinfo`. */
   restart(): void {
-    this.emitter = new CrossFileEmitter();
+    this.emitter = this.newEmitter();
   }
 
   /** The last output of `<name>.ts`. */

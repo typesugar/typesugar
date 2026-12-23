@@ -242,20 +242,6 @@ describe("typesugar watch emits a caller again", () => {
     expect(watch.cycle()).toEqual(["floor"]);
   });
 
-  it("once the error that stopped the emit is gone", () => {
-    // TypeScript has no name for the bare `result`: an error, which stops the emit.
-    const named = (text: string): string =>
-      text.replace(/ensures: {/g, "ensures: (result: number) => {");
-    write(Object.fromEntries(Object.entries(SOURCES).map(([f, text]) => [f, named(text)])));
-    const watch = watchApp({ ...OPTIONS, noEmitOnError: true });
-    start(watch);
-    edit("src/floor.ts", "result >= 0", "result >= missing");
-    expect(watch.cycle()).toEqual([]);
-    edit("src/floor.ts", "result >= missing", "result >= -1");
-    expect(watch.cycle()).toEqual(["floor", "app"]);
-    expect(isAppChecked(watch)).toBe(true);
-  });
-
   it("when the callee changed while it was not running", () => {
     const watch = watchApp({ ...OPTIONS, incremental: true, outDir: at("out") });
     start(watch);
