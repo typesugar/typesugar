@@ -15,6 +15,7 @@ import {
   type ContractConditionRecord,
   type ContractsConfig,
   type ReportSite,
+  type TrustedCallee,
   type TrustedFact,
 } from "@typesugar/core";
 
@@ -158,9 +159,21 @@ const DEFINITIONS: ReadonlySet<string> = new Set(["refinement", "composeRefineme
 const trustsNothing = (trusts: readonly TrustedFact[]): boolean =>
   trusts.every((fact) => fact.source === "body");
 
-function describe({ source, variable, type, predicate }: TrustedFact): string {
-  const about = variable === undefined ? "" : type ? `${variable}: ${type}` : variable;
+function describe({ source, variable, type, predicate, callee }: TrustedFact): string {
+  const about = callee
+    ? describeCallee(callee)
+    : variable === undefined
+      ? ""
+      : type
+        ? `${variable}: ${type}`
+        : variable;
   return [`${source}${about && ` ${about}`}`, predicate].filter(Boolean).join(", so ");
+}
+
+/** `(clamp: proven, refined-parameter)`, `(clamp from geometry: checked)` */
+function describeCallee({ name, package: from, status, assumes = [] }: TrustedCallee): string {
+  const known = [status, ...assumes].filter(Boolean).join(", ");
+  return `(${name}${from ? ` from ${from}` : ""}${known && `: ${known}`})`;
 }
 
 function placeOf(

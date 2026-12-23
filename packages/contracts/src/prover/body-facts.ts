@@ -4,7 +4,7 @@
  *
  * One walk from the top of the body down, carrying the facts that hold: a
  * branch taken (`if`, a ternary, a loop's condition), an early exit not taken,
- * a check that ran. A statement ends the facts about anything it can change
+ * a check that ran, a call that returned. A statement ends the facts about anything it can change
  * (`effects.ts`). Two rules keep that sound where the order things run in is
  * not the order they are written in:
  *
@@ -25,18 +25,26 @@ import * as ts from "typescript";
 import {
   globalResolutionScope,
   isSyntheticNode,
+  recordCrossFileFact,
   type MacroContext,
   type TrustedFact,
 } from "@typesugar/core";
 import type { ContractLabelKind } from "../parser/contract-block.js";
 import type { ContractCondition } from "../parser/predicate.js";
 import { Effects, isUsing, type Changes } from "./effects.js";
-import { exprKey, type Expr } from "./expr.js";
+import { exprKey, showExpr, type Expr } from "./expr.js";
 import { extractParameterRefinements } from "./extract.js";
 import { proveWithTrust, trustOf, type ProofResult } from "./index.js";
+import {
+  callsBack,
+  resolveCallee,
+  usableSummary,
+  type CalleeSummary,
+  type SummarisedFunction,
+} from "./callee-summary.js";
 import type { TypeFact } from "./type-facts.js";
 import { Terms, type Place, type Term } from "./terms.js";
-import { unwrap } from "./values.js";
+import { kindOf, unwrap } from "./values.js";
 import { FunctionVariables } from "./variables.js";
 
 /** Something known at a point, and what would end it. */
@@ -77,9 +85,11 @@ export interface BodyHooks {
     block: ts.LabeledStatement,
     prove: (condition: ts.Expression, held: readonly HeldCondition[]) => ProofResult | undefined
   ): readonly HeldCondition[];
+  /** Does this build check, or prove, every `ensures:` condition? */
+  areEnsuresChecked(): boolean;
 }
 
-type ContractFunction = ts.FunctionDeclaration | ts.MethodDeclaration;
+type ContractFunction = SummarisedFunction;
 
 export class BodyFacts {
   private readonly checker: ts.TypeChecker;
@@ -359,7 +369,106 @@ export class BodyFacts {
       this.blocksOf(s, base, isLast);
       return base;
     }
-    return this.without(state, this.effects.of(s));
+    const changes = this.effects.of(s);
+    const after = this.without(state, changes);
+    // A macro in the statement may put another in its place.
+    return ts.isVariableStatement(s) && !changes.mayReturn ? this.afterCalls(s, after) : after;
+  }
+
+  // -------------------------------------------------------------------------
+  // What a callee promises
+  // -------------------------------------------------------------------------
+
+  /** `state` with what the functions called in `const y = f(a)` promise about `y`. */
+  private afterCalls({ declarationList }: ts.VariableStatement, state: State): State {
+    const isConst = (declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const;
+    if (!state || !isConst) return state;
+    const next = new Map(state);
+    for (const { name, initializer } of declarationList.declarations) {
+      if (!initializer || !ts.isIdentifier(name)) continue;
+      for (const fact of this.promised(name, unwrap(initializer))) {
+        if (!next.has(fact.fact.predicate)) next.set(fact.fact.predicate, fact);
+      }
+    }
+    return next;
+  }
+
+  /**
+   * The facts `const <name> = <value>` gives when `value` is a call of a
+   * function with a summary, or `await` of one. They hold as long as the names
+   * do: `name` is a `const`, and an argument a literal or a name nothing assigns
+   * (not a `let`: in `f(n, (n = 5))` the function had the old `n`).
+   */
+  private promised(name: ts.Identifier, value: ts.Expression): Fact[] {
+    const isAwaited = ts.isAwaitExpression(value);
+    const call = isAwaited ? unwrap(value.expression) : value;
+    if (!ts.isCallExpression(call) || ts.isOptionalChain(call)) return [];
+    const { program } = this.ctx;
+    const callee = resolveCallee(program, unwrap(call.expression));
+    const { sourceFile } = this.ctx;
+    const summary =
+      callee && usableSummary(program, callee, call, () => this.hooks.areEnsuresChecked());
+    if (!summary || summary.isAwaited !== isAwaited) return [];
+    if (callsBack(program, summary.declaration, this.body.parent as ContractFunction)) return [];
+
+    const names = new Map<string, Term | undefined>();
+    const result = this.terms.read(name);
+    names.set("result", result?.kind === summary.result ? result : undefined);
+    const spread = call.arguments.findIndex(ts.isSpreadElement);
+    summary.parameters.forEach((parameter, i) => {
+      if (!parameter) return;
+      const argument = spread === -1 || i < spread ? call.arguments[i] : undefined;
+      const term = argument && this.stable(argument);
+      // One that may be undefined is of another kind: the default may be used.
+      names.set(parameter.name, term?.kind === parameter.kind ? term : undefined);
+    });
+
+    const facts = summary.conditions.flatMap(({ expression, written }) =>
+      this.terms.condition(expression, true, { names }).flatMap((term) => {
+        if (!term || term.variables.size === 0) return [];
+        const trust: TrustedFact = {
+          source: "callee-ensures",
+          variable: name.text,
+          predicate: showExpr(term.expr),
+          callee: trusted(summary, written),
+        };
+        const [variable] = term.variables;
+        const fact: TypeFact = {
+          variable: this.terms.nameOf(variable),
+          predicate: exprKey(term.expr),
+          valueTypes: term.valueTypes,
+          source: "callee-ensures",
+          trusts: [trust],
+        };
+        return [{ fact, variables: term.variables, untilEffect: term.untilEffect }];
+      })
+    );
+    if (facts.length > 0) {
+      recordCrossFileFact(program, sourceFile, summary.declaration.getSourceFile());
+    }
+    return facts;
+  }
+
+  /**
+   * The value of an argument that is a literal, or a name that always has it.
+   * Its kind is the declared one: a type narrowed on the way to the call may be
+   * out of date.
+   */
+  private stable(argument: ts.Expression): Term | undefined {
+    const node = unwrap(argument);
+    const term = this.terms.read(node);
+    const isNegative =
+      ts.isPrefixUnaryExpression(node) &&
+      node.operator === ts.SyntaxKind.MinusToken &&
+      ts.isNumericLiteral(unwrap(node.operand));
+    const isPlain = ts.isIdentifier(node) || ts.isLiteralExpression(node) || isNegative;
+    const isBoolean =
+      node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
+    if (!term || !(isPlain || isBoolean) || !this.isFixed(term)) return undefined;
+    const isDeclared = [...term.variables].every(
+      (v) => kindOf(this.checker, this.checker.getTypeOfSymbol(v)) === term.kind
+    );
+    return isDeclared ? term : undefined;
   }
 
   /** Walk each block of a statement whose blocks may run in another order, or again. */
@@ -437,6 +546,19 @@ function operatorsMayDispatch(ctx: MacroContext): boolean {
     globalResolutionScope.getActivatedOperatorSyntax(fileName).size > 0 ||
     globalResolutionScope.getDefinedTypeclasses(fileName).size > 0
   );
+}
+
+/** Whose promise it is, and where to find what became of its check. */
+function trusted(
+  { name, published }: CalleeSummary,
+  written: ts.Expression | undefined
+): TrustedFact["callee"] {
+  if (published) {
+    const { package: from, status, assumes } = published;
+    return { name, ...(from && { package: from }), status, assumes };
+  }
+  const file = written!.getSourceFile();
+  return { name, condition: { file: file.fileName, start: written!.getStart(file) } };
 }
 
 const declaresUsing = (s: ts.Statement): boolean =>
