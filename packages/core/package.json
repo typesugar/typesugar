@@ -38,6 +38,10 @@
       "require": {
         "types": "./required.d.cts"
       }
+    },
+    "./typescript.cjs": {
+      "types": "./typescript.d.cts",
+      "default": "./typescript.cjs"
     }
   },
   "scripts": {
@@ -54,19 +58,19 @@
   ],
   "dependencies": {
     "cosmiconfig": "^9.0.0",
-    "magic-string": "^0.30.21"
+    "magic-string": "^0.30.21",
+    "typescript": "^6.0.3"
   },
   "devDependencies": {
     "@typesugar/test-host": "workspace:*"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
   },
   "files": [
     "dist",
     "src",
     "required.d.ts",
-    "required.d.cts"
+    "required.d.cts",
+    "typescript.cjs",
+    "typescript.d.cts"
   ],
   "sideEffects": false
 }

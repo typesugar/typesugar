@@ -5,8 +5,8 @@
  * with the global registry when imported.
  */
 
-// MUST stay the first import: rejects TypeScript 7 (no JS compiler API) with one
-// clear message before any module below reads `ts.*` at load (PEP-060 item 1).
+// MUST stay the first import: rejects an unsupported TypeScript with one clear
+// message before any module below reads `ts.*` at load.
 import "./ts-guard.js";
 
 // Import to register all built-in macros

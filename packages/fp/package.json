@@ -131,14 +131,6 @@
   "devDependencies": {
     "unplugin-typesugar": "workspace:*"
   },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
-  },
-  "peerDependenciesMeta": {
-    "typescript": {
-      "optional": true
-    }
-  },
   "files": [
     "dist",
     "src"

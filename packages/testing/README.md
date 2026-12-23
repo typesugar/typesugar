@@ -13,7 +13,7 @@ npm install @typesugar/testing
 ## Quick Start
 
 ```typescript
-import { assert, staticAssert, typeAssert, type Equal } from "@typesugar/testing";
+import { assert, staticAssert, typeAssert, testCases, type Equal } from "@typesugar/testing";
 
 // Power assertion — captures sub-expression values on failure
 assert(users.length === expected.length);
@@ -23,6 +23,12 @@ staticAssert(CONFIG.TIMEOUT > 0, "timeout must be positive");
 
 // Type assertion — verifies types at compile time
 typeAssert<Equal<ReturnType<typeof parse>, AST>>();
+
+// Parameterized tests — one it() per list of arguments
+testCases(testIsBlank, [
+  ["", true],
+  ["hello", false],
+]);
 ```
 
 ## Notes

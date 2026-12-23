@@ -140,8 +140,8 @@ next build
 ## With ts-loader
 
 If you're using `ts-loader` instead of the unplugin, install version 9
-(`npm install --save-dev ts-loader@9`): version 10 needs TypeScript 7, which typesugar
-doesn't support.
+(`npm install --save-dev ts-loader@9`): version 10 needs TypeScript 7, which can't run
+typesugar's transformer.
 
 ```javascript
 // webpack.config.js
@@ -167,6 +167,8 @@ module.exports = {
 Note: The unplugin approach is recommended. It runs typesugar's full pipeline, including the source pre-passes (such as the HKT rewrite) that run before macro expansion; a `getCustomTransformers` hook runs only the macro transformer.
 
 ## tsconfig.json
+
+On TypeScript 7, leave `plugins` out: [it can't run them](../troubleshooting.md#typescript-7).
 
 ```json
 {

@@ -788,6 +788,39 @@ export class C {
     expect(loose.suppressed(notAll[0])).toBe(true);
   });
 
+  const BOTH = `match: switch (s) { case { kind: "circle", r }: return r; case { kind: "rect", w }: return w; }`;
+
+  it("suppresses TS2366 when every way to the function's end goes through such a match: switch", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+export function braces(s: Shape, c: boolean): number {
+  if (c) { ${BOTH} } else return 0;
+}
+export function afterElse(s: Shape, c: boolean): number {
+  if (!c) return 0;
+  else ${BOTH}
+}
+export function underLabel(s: Shape): number {
+  outer: ${BOTH}
+}
+export function inDefault(s: Shape, n: number): number {
+  switch (n) { case 1: return 1; default: ${BOTH} }
+}
+export function inMatch(s: Shape, t: Shape): number {
+  ${BOTH.replace("return w;", BOTH.replace("(s)", "(t)"))}
+}
+export function innerLoop(s: Shape): number {
+  ${BOTH.replace("return r;", "for (;;) { if (r > 1) break; } return r;")}
+}
+export function innerBreaks(s: Shape, t: Shape): number {
+  ${BOTH.replace("return w;", `${BOTH.replace("(s)", "(t)").replace("return r;", "break match;")} return w;`)}
+}
+`);
+    const fallsOff = diags.filter((d) => d.code === 2366);
+    expect(fallsOff.length).toBe(7);
+    for (const d of fallsOff) expect(suppressed(d)).toBe(true);
+  });
+
   it("does NOT suppress TS2366 when the match: switch can complete: a break, a case that falls off, code after it", () => {
     const { diags, suppressed } = check(`import "./match.js";
 ${SHAPE}
@@ -819,20 +852,132 @@ export function fallsOff(s: Shape): number {
       console.log(w);
   }
 }
-export function nested(s: Shape, c: boolean): number {
-  if (c) {
-    match: switch (s) {
-      case { kind: "circle", r }:
-        return r;
-      case { kind: "rect", w }:
-        return w;
-    }
-  } else return 0;
+export function noElse(s: Shape, c: boolean): number {
+  if (c) ${BOTH}
+}
+export function inLoop(s: Shape, c: boolean): number {
+  while (c) ${BOTH}
+}
+export function breaksOuter(s: Shape): number {
+  outer: match: switch (s) {
+    case { kind: "circle", r }: if (r > 1) break outer; return r;
+    case { kind: "rect", w }: return w;
+  }
+}
+export function noDefault(s: Shape, n: number): number {
+  switch (n) { case 1: ${BOTH} }
+}
+export function noDefaultUnderLabel(s: Shape, n: number): number {
+  other: switch (n) { case 1: ${BOTH} }
+}
+export function breaksCase(s: Shape, n: number): number {
+  switch (n) { case 1: if (s.kind === "rect") break; default: ${BOTH} }
+}
+export function plainSwitchInside(s: Shape, n: number): number {
+  ${BOTH.replace("return w;", "switch (n) { case 1: return w; }")}
 }
 `);
     const fallsOff = diags.filter((d) => d.code === 2366);
-    expect(fallsOff.length).toBe(4);
+    expect(fallsOff.length).toBe(10);
     for (const d of fallsOff) expect(suppressed(d)).toBe(false);
+  });
+
+  it("does NOT suppress TS2366 when no case may take the value: the macro doesn't check it", () => {
+    const KINDS = `match: switch (s) { case { kind: "circle" }: return 1; case { kind: "rect" }: return 2; }`;
+    const { diags, suppressed, text } = check(`import "./match.js";
+${SHAPE}
+declare const parse: (text: string) => any;
+declare const held: { value: any };
+declare namespace Config { const value: any }
+import imported = Config.value;
+type Id = string & { readonly brand: "Id" };
+export function anyValue(s: any): number { ${KINDS} }
+export function inElse(s: any, c: boolean): number { if (c) return 0; else ${KINDS} }
+export function parsed(t: string): number { ${KINDS.replace("(s)", "(parse(t))")} }
+export function named(t: string): number { const u = parse(t), v = (u); ${KINDS.replace("(s)", "(v)")} }
+export function field(s: any): number { ${KINDS.replace("(s)", "(s.shape!)")} }
+export function declaredField(): number { ${KINDS.replace("(s)", "(held.value)")} }
+export function ofImport(): number { ${KINDS.replace("(s)", "(imported)")} }
+export function cast(s: number): number { ${KINDS.replace("(s)", "(s as any)")} }
+export function object(s: object): number { ${KINDS} }
+export function unknownValue(s: unknown): number { match: switch (s) { case 1: return 1; } }
+export function generic<T>(s: T): number { match: switch (s) { case 1: return 1; } }
+export function text<T extends string>(s: T): number { match: switch (s) { case "a": return 1; } }
+export function branded(s: Id): number { match: switch (s) { case "a": return 1; } }
+export function route(s: \`/\${string}\`): number { match: switch (s) { case "/a": return 1; } }
+export function sym(s: symbol): number { match: switch (s) { case Symbol.iterator: return 1; } }
+`);
+    const fallsOff = diags.filter((d) => d.code === 2366);
+    expect(fallsOff.map(text)).toEqual(Array(15).fill("number"));
+    for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(false);
+  });
+
+  it("suppresses TS2366 when a default: or extractors take it, or the macro checks its type or may do", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+type Held = { tag: "none" } | { tag: "some"; shape: Shape };
+export function other(x: any, s: Shape): number {
+  match: switch (x) { case { kind: "circle" }: return 1; default: ${BOTH} }
+}
+declare const Some: any, None: null;
+export function extracted(s: any): number { match: switch (s) { case Some(v): return v; case None: return 0; } }
+export function constrained<T extends Shape>(s: T): number { ${BOTH} }
+export function both(s: { kind: "circle"; r: number } & { id: string }): number {
+  match: switch (s) { case { kind: "circle", r }: return r; }
+}
+export function bound(h: Held): number {
+  match: switch (h) {
+    case { tag: "none" }: return 0;
+    case { tag: "some", shape }: ${BOTH.replace("(s)", "(shape)")}
+  }
+}
+export function reported(s: string): number { match: switch (s) { case "a": return 1; } }
+export function reportedUnion(s: string | null): number { match: switch (s) { case null: return 1; } }
+`);
+    const fallsOff = diags.filter((d) => d.code === 2366);
+    expect(fallsOff.length).toBe(7);
+    for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(true);
+  });
+
+  it("suppresses TS2366 for a value that is any only because a macro rewrites it", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+export function sum(a: Shape, b: Shape): number { ${BOTH.replace("(s)", "(a + b)")} }
+export function named(a: Shape, b: Shape): number { const s = a + b; ${BOTH} }
+export function held(a: Shape, b: Shape): number { const o = { s: a + b }; ${BOTH.replace("(s)", "(o.s)")} }
+export function field(a: Shape, b: Shape): number {
+  match: switch ((a + b).kind) { case "circle": return 1; case "rect": return 2; }
+}
+export function inCallback(a: Shape, on: boolean): number {
+  return a.via((s): number => { if (on) return 0; else ${BOTH} });
+}
+export function destructured(a: Shape, b: Shape): number { const { s } = a + b; ${BOTH} }
+declare const same: <T>(value: T) => T;
+export function passedOn(a: Shape, b: Shape): number { ${BOTH.replace("(s)", "(same(a + b))")} }
+export function itself(): number { const s = s; ${BOTH} }
+`);
+    const fallsOff = diags.filter((d) => d.code === 2366);
+    expect(fallsOff.length).toBe(8);
+    for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(true);
+  });
+
+  it("suppresses nothing where macros are off", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+export function off(s: Shape, c: boolean): number {
+  "use no typesugar";
+  if (c) return 0;
+  else match: switch (s) {
+    case { kind: "circle", r }: match: switch (s) { default: return r; }
+    case { kind: "rect" }: return 2;
+  }
+}
+export function on(s: Shape): number { ${BOTH} }
+`);
+    const off = diags.filter((d) => d.start! < diags.find((x) => suppressed(x))!.start!);
+    expect([...new Set(off.map((d) => d.code))].sort()).toEqual([1114, 18004, 2304, 2366, 2678]);
+    for (const d of off) expect(suppressed(d), `TS${d.code}`).toBe(false);
+    expect(diags.filter((d) => d.code === 2366).map(suppressed)).toEqual([false, true]);
   });
 
   it("does NOT suppress TS2366 in a file that doesn't activate match:", () => {
@@ -849,6 +994,50 @@ export function area(s: Shape): number {
     const fallsOff = diags.filter((d) => d.code === 2366);
     expect(fallsOff.length).toBe(1);
     expect(suppressed(fallsOff[0])).toBe(false);
+  });
+
+  it("suppresses names and the label in a match: switch inside another's case", () => {
+    const { diags, suppressed, text } = check(`import "./match.js";
+${SHAPE}
+export function f(s: Shape, t: Shape): number {
+  match: switch (s) {
+    case { kind: "circle", r }: {
+      match: switch (r > 1 ? t : s) {
+        case { kind: "circle", r: q }: return q + r;
+        default: return r + w;
+      }
+    }
+    case { kind: "rect", w }: return w + r + q;
+  }
+}
+`);
+    expect(diags.filter((d) => d.code === 1114).map((d) => [text(d), suppressed(d)])).toEqual([
+      ["match", true],
+    ]);
+    const reported = diags.filter((d) => d.code === 2304 && !suppressed(d)).map(text);
+    expect(reported).toEqual(["w", "r", "q"]);
+
+    const inLoop = check(`import "./match.js";
+${SHAPE}
+export function f(s: Shape): void {
+  outer: for (;;) match: switch (s) { default: match: switch (s) { default: break outer; } }
+}
+`);
+    const duplicates = inLoop.diags.filter((d) => d.code === 1114);
+    expect(duplicates.map(inLoop.suppressed)).toEqual([true]);
+  });
+
+  it("does NOT suppress TS1114 when a label that stays has the same name", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+export function f(s: Shape): void {
+  match: for (;;) match: switch (s) { case { kind: "circle" }: break match; default: }
+  match: for (;;) match: switch (s) { default: match: for (;;) break match; }
+  other: for (;;) match: switch (s) { default: other: for (;;) break other; }
+}
+`);
+    const duplicates = diags.filter((d) => d.code === 1114);
+    expect(duplicates.map(suppressed)).toEqual([false, false, false, false]);
   });
 
   it("suppresses TS7028 (unused label) on the match label only", () => {
