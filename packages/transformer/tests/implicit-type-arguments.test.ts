@@ -283,6 +283,20 @@ export function outer<B>(n: number): B { return conv(n); }
     expect(t.errors.join("\n")).toContain("No instance found for `Conv<number>`");
   });
 
+  it("two type parameters: an instance for another literal type isn't used", () => {
+    const t = transform({
+      "main.ts": `${HEAD}
+interface Tagged<A, T> { show(a: A): string }
+/** @impl Tagged<number, "b"> */
+export const b: Tagged<number, "b"> = { show: (a) => "b" + a };
+function tagged<T>(a: number, S: Tagged<number, T> = implicit()): string { return S.show(a); }
+export const r = [tagged<"b">(1), tagged<"a">(1)];
+`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.errors[0]).toContain("No instance found for `Tagged<number>`");
+  });
+
   it("two type parameters: the tag counts when the annotation says any", () => {
     const r = results(`${CONV}
 interface Point { x: number }

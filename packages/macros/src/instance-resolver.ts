@@ -1583,9 +1583,10 @@ export function findInstanceForArguments(
         )
       );
     });
-  // A literal argument infers a literal type, which instances rarely name.
+  // A literal argument infers a literal type, which instances rarely name. An
+  // open type is not widened: an instance for "b" doesn't give an "a".
   const widened = wanted.map(({ type, open }) => ({
-    type: type && checker.getBaseTypeOfLiteralType(type),
+    type: type && !open ? checker.getBaseTypeOfLiteralType(type) : type,
     open,
   }));
   const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);
