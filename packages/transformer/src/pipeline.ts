@@ -37,6 +37,7 @@ import {
   MacroTransformer,
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
+  labelImportFixes,
   checkExpandedProgram,
   ensureTypeRewriteProviders,
   macroOriginOf,
@@ -669,15 +670,17 @@ function comprehensionNotActivatedHints(code: string, fileName: string): Preproc
   if (isInOptedOutScope(scanFile, scanFile, globalResolutionScope, "macros")) return [];
   const hints: PreprocessDiagnostic[] = [];
   for (const site of sites) {
-    const macro = globalRegistry.getLabeledBlock(site.label);
-    if (!macro) continue;
-    const help = macro.syntaxModule
-      ? `Add \`import "${macro.syntaxModule}";\` to activate ${site.label}: blocks in this file.`
-      : `Import a module carrying a \`@syntax-labels ${macro.name}\` marker to activate ${site.label}: blocks in this file.`;
-    const message =
-      `'${site.label}:' matches the ${macro.name} macro, but its label ` +
-      `syntax is not activated in this file`;
-    const edit = macro.syntaxModule && importEdit(scanFile, macro.syntaxModule, []);
+    const offers = globalRegistry
+      .findLabelMacros(site.label)
+      .filter((m) => m.kind === "labeled-block");
+    if (offers.length === 0) continue;
+    const modules = [...new Set(offers.flatMap((m) => m.syntaxModule ?? []))];
+    const help =
+      modules.length > 0
+        ? `Add \`import "${modules[0]}";\` to bring ${site.label}: into this file.`
+        : `Import ${site.label} from the syntax module of the ${offers[0].name} macro.`;
+    const macroNames = [...new Set(offers.map((m) => m.name))].join(" / ");
+    const message = `'${site.label}:' matches the ${macroNames} macro, but this file does not import it`;
     hints.push({
       code: TS9224.code,
       start: site.start,
@@ -687,17 +690,7 @@ function comprehensionNotActivatedHints(code: string, fileName: string): Preproc
       data: diagnosticDataFromDescriptor(TS9224, {
         message,
         help,
-        fixes: edit
-          ? [
-              {
-                id: "activate-label-syntax",
-                description: `Import "${macro.syntaxModule}" to activate ${site.label}: blocks`,
-                preferred: true,
-                safe: true,
-                edits: [edit],
-              },
-            ]
-          : [],
+        fixes: labelImportFixes(scanFile, offers, true),
       }),
     });
   }
