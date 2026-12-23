@@ -314,6 +314,28 @@ const cases: Record<string, Case> = {
     result: "1".repeat(12) + ".",
     uses: { "selfList.run(": 1, "=== null": 11 },
   },
+  "a function expression that calls itself by its own name": {
+    source: `/** @impl Show<List> */
+      const showList: Show<List> = {
+        show: function self(l) { return l.v + (l.next ? self(l.next) : ""); },
+      };
+      export const result = showList.show(list(1, 2, 3)!);`,
+    result: "123",
+    uses: { "showList.show(": 1 },
+  },
+  "a function of another file that calls itself, where its name is another's": {
+    source: `import { showList } from "./list.js";
+      const go = () => "wrong";
+      export const other = go;
+      export const result = showList.show(list(1, 2, 3)!);`,
+    files: {
+      "list.ts": `${TYPES}
+        function go(l: List): string { return l.v + (l.next ? go(l.next) : ""); }
+        /** @impl Show<List> */
+        export const showList: Show<List> = { show: go };`,
+    },
+    result: "123",
+  },
   "an instance of another file": {
     source: `import { showList } from "./list.js";
       interface Box { l: List }

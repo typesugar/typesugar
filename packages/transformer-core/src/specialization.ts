@@ -283,9 +283,20 @@ function methodFreeNameMismatch(
   if (!method.node) return {};
   if (!location) return undefined;
   let locals: Set<string> | undefined;
-  for (const name of collectMethodFreeNames(method.node)) {
+  const { node } = method;
+  const ownName =
+    ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) ? node.name?.text : undefined;
+  for (const name of collectMethodFreeNames(node)) {
     const actual = resolveValueAt(ctx, name, location);
     if (actual === "error") return { name };
+    // A function's own name (`function sh(t) { … sh(t.l) … }`) is bound by the
+    // function, which inlining drops.
+    if (name === ownName) {
+      if (method.declaration && actual?.declarations?.some((d) => d === method.declaration)) {
+        continue;
+      }
+      return { name };
+    }
     const expected = method.freeSymbols?.get(name);
     if (expected) {
       if (!actual) return { name, notInScope: true };
