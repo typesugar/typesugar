@@ -414,7 +414,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       tsup:
@@ -446,7 +446,7 @@ importers:
         specifier: workspace:*
         version: link:../type-system
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
 
   packages/contracts-refined:
@@ -502,7 +502,7 @@ importers:
         specifier: workspace:*
         version: link:../type-system
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       effect:
@@ -521,7 +521,7 @@ importers:
         specifier: workspace:*
         version: link:../transformer
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       '@types/eslint':
@@ -571,7 +571,7 @@ importers:
         specifier: workspace:*
         version: link:../macros
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       tsup:
@@ -593,7 +593,7 @@ importers:
         specifier: workspace:*
         version: link:../std
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       tsup:
@@ -621,7 +621,7 @@ importers:
         specifier: ^0.2.14
         version: 0.2.15
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
       yaml:
         specifier: ^2.8.0
@@ -664,7 +664,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
 
   packages/macros:
@@ -673,7 +673,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       '@typesugar/test-host':
@@ -686,7 +686,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       unplugin-typesugar:
@@ -724,7 +724,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       tsup:
@@ -816,7 +816,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       vitest:
@@ -832,7 +832,7 @@ importers:
         specifier: workspace:*
         version: link:../macros
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
 
   packages/std:
@@ -850,7 +850,7 @@ importers:
         specifier: workspace:*
         version: link:../typeclass
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       unplugin-typesugar:
@@ -863,7 +863,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       vitest:
@@ -882,7 +882,7 @@ importers:
         specifier: workspace:*
         version: link:../type-system
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
 
   packages/transformer:
@@ -909,7 +909,7 @@ importers:
         specifier: ^0.30.21
         version: 0.30.21
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
       xxhash-wasm:
         specifier: ^1.1.0
@@ -937,7 +937,7 @@ importers:
         specifier: workspace:*
         version: link:../macros
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       vitest:
@@ -950,7 +950,7 @@ importers:
         specifier: workspace:*
         version: link:../transformer
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       vitest:
@@ -963,7 +963,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
 
   packages/typeclass:
@@ -975,7 +975,7 @@ importers:
   packages/typescript:
     dependencies:
       '@typesugar/core':
-        specifier: workspace:^
+        specifier: workspace:*
         version: link:../core
 
   packages/typesugar:
@@ -1009,7 +1009,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       vitest:
@@ -1031,7 +1031,7 @@ importers:
         specifier: workspace:*
         version: link:../transformer
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
       unplugin:
         specifier: ^2.0.0
@@ -1049,7 +1049,7 @@ importers:
         specifier: workspace:*
         version: link:../type-system
       typescript:
-        specifier: workspace:@typesugar/typescript@^
+        specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
       '@typesugar/testing':

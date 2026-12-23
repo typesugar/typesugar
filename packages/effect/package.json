@@ -77,7 +77,7 @@
     "@typesugar/std": "workspace:*",
     "@typesugar/testing": "workspace:*",
     "@typesugar/type-system": "workspace:*",
-    "typescript": "workspace:@typesugar/typescript@^"
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "peerDependencies": {
     "effect": ">=3.0.0 <4.0.0"

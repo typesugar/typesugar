@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@typesugar/transformer": "workspace:*",
-    "typescript": "workspace:@typesugar/typescript@^"
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "vitest": "^3.0.0"

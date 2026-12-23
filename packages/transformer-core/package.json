@@ -49,7 +49,7 @@
     "@ampproject/remapping": "^2.3.0",
     "@typesugar/core": "workspace:*",
     "@typesugar/macros": "workspace:*",
-    "typescript": "workspace:@typesugar/typescript@^"
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "vitest": "^3.0.0"

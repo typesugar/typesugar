@@ -23,7 +23,7 @@
     "typesugar"
   ],
   "dependencies": {
-    "@typesugar/core": "workspace:^"
+    "@typesugar/core": "workspace:*"
   },
   "files": [
     "lib"

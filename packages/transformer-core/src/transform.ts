@@ -25,6 +25,7 @@ import {
   HygieneContext,
   scanImportsForScope,
   globalResolutionScope,
+  assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   type RawSourceMap,
   registerProgramHost,
@@ -225,6 +226,7 @@ export function transformCode(
 
   if (options.program) {
     program = options.program;
+    assertProgramOfSupportedTypeScript(program);
     sourceFile = program.getSourceFile(fileName);
     if (!sourceFile) {
       return createErrorResult(code, fileName, `File ${fileName} not found in provided program`);

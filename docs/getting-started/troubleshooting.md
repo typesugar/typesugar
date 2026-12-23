@@ -27,8 +27,8 @@ writes (see [End User Guide](./end-user.md#step-4-approve-the-library-s-macros))
 
 typesugar expands and checks your code with its own TypeScript 6. TypeScript 7 (the native port,
 `typescript@latest` since July 2026) has no JavaScript compiler API for macros to use. Your
-project can have another version, but two places still need TypeScript 6. Each says so when it
-gets something else.
+project can have another version, but three places still need TypeScript 6: the editor, `tspc` and
+ts-loader. Each says so when it gets something else.
 
 **"The editor runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there"** (or "ts-patch
 runs …"): typesugar works inside the TypeScript that your editor or `tspc` runs. Install
@@ -38,6 +38,10 @@ TypeScript 6 in the project, and
 ```bash
 npm install --save-dev typescript@6
 ```
+
+**"The build tool that runs typesugar (such as ts-loader) uses another TypeScript":** the same
+command fixes it. Or use [typesugar's own bundler plugin](./environments/webpack.md) instead of
+ts-loader: it runs on typesugar's TypeScript.
 
 **"typesugar needs its own TypeScript 6 but got TypeScript 7.1.2":** an `overrides` or
 `resolutions` entry for `typescript` in your `package.json` also replaces typesugar's copy.

@@ -158,7 +158,7 @@
     "@typesugar/transformer-core": "workspace:*",
     "esbuild": "^0.20.0",
     "magic-string": "^0.30.21",
-    "typescript": "workspace:@typesugar/typescript@^",
+    "typescript": "workspace:@typesugar/typescript@*",
     "xxhash-wasm": "^1.1.0"
   },
   "devDependencies": {

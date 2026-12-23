@@ -41,10 +41,19 @@ it("every package that runs on TypeScript gets core's", () => {
     const { dependencies = {}, peerDependencies = {} } = JSON.parse(
       fs.readFileSync(manifest, "utf-8")
     );
-    const range = dependencies.typescript ?? "workspace:@typesugar/typescript@^";
-    return peerDependencies.typescript || range !== "workspace:@typesugar/typescript@^";
+    const wanted = "workspace:@typesugar/typescript@*";
+    return peerDependencies.typescript || (dependencies.typescript ?? wanted) !== wanted;
   });
   expect(other).toEqual([]);
+
+  // Exactly the one of this release, as they ask for core: with a range, a project would get the
+  // next release's, with a core and a compiler of its own for every package.
+  const { version, dependencies } = JSON.parse(
+    fs.readFileSync(path.join(packages, "typescript/package.json"), "utf-8")
+  );
+  expect(dependencies).toEqual({ "@typesugar/core": "workspace:*" });
+  // npm goes by version alone, and would give core this one for its `typescript@^6`.
+  expect(version).not.toMatch(/^6\./);
 });
 
 describe("TypeScript version guard", () => {

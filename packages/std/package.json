@@ -345,7 +345,7 @@
     "@typesugar/macros": "workspace:*",
     "@typesugar/type-system": "workspace:*",
     "@typesugar/typeclass": "workspace:*",
-    "typescript": "workspace:@typesugar/typescript@^"
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "unplugin-typesugar": "workspace:*"
