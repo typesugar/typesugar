@@ -5,10 +5,13 @@
  * - `cfg(condition, value)` — include value only when condition is true
  * - `cfgAttr` — attribute macro to conditionally include declarations
  *
- * Conditions are evaluated against a configuration object that can be set via:
- * - Transformer config in tsconfig.json: `{ "cfg": { "debug": true } }`
- * - Environment variables: `TYPESUGAR_CFG_DEBUG=1`
- * - `typesugar.config.ts` / `typesugar.config.json`
+ * Conditions are evaluated against the values the transformer was given:
+ * - the `cfgConfig` option of the bundler plugin or transformer:
+ *   `{ debug: true, platform: "node" }`
+ * - without that option, environment variables: `TYPESUGAR_CFG_DEBUG=1`
+ *
+ * Config files are not read. `config.when()` (config-when.ts) shares the
+ * expansion below and evaluates against them instead.
  *
  * Inspired by: Rust `#[cfg(...)]`, C `#ifdef`, Zig `@import("builtin")`
  *
@@ -29,13 +32,7 @@
 import * as ts from "typescript";
 import { defineExpressionMacro, defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import { MacroContext, AttributeTarget } from "@typesugar/core";
-import {
-  stripDecorator,
-  evaluateConditionExpr,
-  splitTopLevel,
-  findMatchingParen,
-  getNestedValue,
-} from "@typesugar/core";
+import { stripDecorator, evaluateConditionExpr, isSyntheticNode } from "@typesugar/core";
 
 // =============================================================================
 // Configuration Store
@@ -164,6 +161,83 @@ export function evaluateConditionOrReport(
 }
 
 // =============================================================================
+// Expansion shared by cfg() / @cfgAttr and config.when()
+// =============================================================================
+
+/** The text of a string literal condition, or undefined for anything else. */
+function conditionText(arg: ts.Expression): string | undefined {
+  return ts.isStringLiteralLike(arg) ? arg.text : undefined;
+}
+
+/**
+ * Expand `name(condition, thenValue, elseValue?)` to the selected value, or to
+ * `undefined`. A function value is called, so only the selected branch runs.
+ */
+export function expandConditionalExpression(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  args: readonly ts.Expression[],
+  name: string,
+  evaluate: (condition: string) => boolean
+): ts.Expression {
+  if (args.length < 2 || args.length > 3) {
+    ctx.reportError(
+      callExpr,
+      `${name} expects 2-3 arguments: ${name}(condition, thenValue, elseValue?)`
+    );
+    return callExpr;
+  }
+
+  const condition = conditionText(args[0]);
+  if (condition === undefined) {
+    ctx.reportError(callExpr, `${name}: first argument must be a string literal condition`);
+    return callExpr;
+  }
+
+  const isActive = evaluateConditionOrReport(ctx, callExpr, condition, evaluate);
+  if (isActive === undefined) return callExpr;
+
+  const selected = isActive ? args[1] : args[2];
+  if (!selected) return ctx.factory.createIdentifier("undefined");
+  if (ts.isArrowFunction(selected) || ts.isFunctionExpression(selected)) {
+    return ctx.factory.createCallExpression(
+      ctx.factory.createParenthesizedExpression(selected),
+      undefined,
+      []
+    );
+  }
+  return selected;
+}
+
+/**
+ * Expand `@name(condition)`: the declaration without the decorator, or an empty
+ * statement in its place when the condition is false.
+ */
+export function expandConditionalDeclaration(
+  ctx: MacroContext,
+  decorator: ts.Decorator,
+  target: ts.Declaration,
+  args: readonly ts.Expression[],
+  name: string,
+  evaluate: (condition: string) => boolean
+): ts.Node {
+  if (args.length !== 1) {
+    ctx.reportError(decorator, `@${name} expects exactly one argument: @${name}(condition)`);
+    return target;
+  }
+
+  const condition = conditionText(args[0]);
+  if (condition === undefined) {
+    ctx.reportError(decorator, `@${name}: argument must be a string literal condition`);
+    return target;
+  }
+
+  const isActive = evaluateConditionOrReport(ctx, decorator, condition, evaluate);
+  if (isActive === undefined) return target;
+  return isActive ? stripDecorator(ctx, target, decorator) : ctx.factory.createEmptyStatement();
+}
+
+// =============================================================================
 // cfg() — Expression-level conditional compilation
 // =============================================================================
 
@@ -174,66 +248,56 @@ export const cfgMacro = defineExpressionMacro({
   description:
     "Conditional compilation: include an expression only when a condition is true at compile time.",
 
-  expand(
-    ctx: MacroContext,
-    callExpr: ts.CallExpression,
-    args: readonly ts.Expression[]
-  ): ts.Expression {
-    if (args.length < 2 || args.length > 3) {
-      ctx.reportError(callExpr, "cfg expects 2-3 arguments: cfg(condition, thenValue, elseValue?)");
-      return callExpr;
-    }
-
-    const conditionArg = args[0];
-    const thenArg = args[1];
-    const elseArg = args[2];
-
-    // Extract condition string
-    let condition: string;
-    if (ts.isStringLiteral(conditionArg)) {
-      condition = conditionArg.text;
-    } else if (ts.isNoSubstitutionTemplateLiteral(conditionArg)) {
-      condition = conditionArg.text;
-    } else {
-      ctx.reportError(callExpr, "cfg: first argument must be a string literal condition");
-      return callExpr;
-    }
-
-    // Evaluate the condition
-    const isActive = evaluateConditionOrReport(ctx, callExpr, condition, evaluateCfgCondition);
-    if (isActive === undefined) return callExpr;
-
-    if (isActive) {
-      // Condition is true — expand the then branch
-      if (ts.isArrowFunction(thenArg) || ts.isFunctionExpression(thenArg)) {
-        // If it's a callback, invoke it: (() => expr)()
-        return ctx.factory.createCallExpression(
-          ctx.factory.createParenthesizedExpression(thenArg),
-          undefined,
-          []
-        );
-      }
-      return thenArg;
-    } else {
-      // Condition is false — use else branch or undefined
-      if (elseArg) {
-        if (ts.isArrowFunction(elseArg) || ts.isFunctionExpression(elseArg)) {
-          return ctx.factory.createCallExpression(
-            ctx.factory.createParenthesizedExpression(elseArg),
-            undefined,
-            []
-          );
-        }
-        return elseArg;
-      }
-      return ctx.factory.createIdentifier("undefined");
-    }
-  },
+  expand: (ctx, callExpr, args) =>
+    expandConditionalExpression(ctx, callExpr, args, "cfg", evaluateCfgCondition),
 });
 
 // =============================================================================
 // @cfgAttr — Attribute-level conditional compilation
 // =============================================================================
+
+/**
+ * The condition of a JSDoc `@cfgAttr("...")` tag, as macro arguments. The
+ * dispatcher passes a JSDoc tag as a synthetic decorator that has the tag's
+ * text range and no arguments. Read from the source with the scanner: the
+ * leading `("...")` only, text after it is description.
+ */
+function jsDocCondition(ctx: MacroContext, decorator: ts.Decorator): ts.Expression[] {
+  const tagText = ctx.sourceFile.text.slice(decorator.pos, decorator.end);
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, undefined, tagText);
+  const next = (): ts.SyntaxKind => {
+    let token = scanner.scan();
+    // The `*` a line of the comment starts with is not part of the tag.
+    while (token === ts.SyntaxKind.AsteriskToken && scanner.hasPrecedingLineBreak()) {
+      token = scanner.scan();
+    }
+    return token;
+  };
+  if (next() !== ts.SyntaxKind.AtToken || next() !== ts.SyntaxKind.Identifier) return [];
+  if (next() !== ts.SyntaxKind.OpenParenToken) return [];
+  const literal = next();
+  if (literal === ts.SyntaxKind.CloseParenToken) return [];
+  const condition =
+    literal === ts.SyntaxKind.StringLiteral ||
+    literal === ts.SyntaxKind.NoSubstitutionTemplateLiteral
+      ? ctx.factory.createStringLiteral(scanner.getTokenValue())
+      : ctx.factory.createIdentifier(scanner.getTokenText());
+  return next() === ts.SyntaxKind.CloseParenToken ? [condition] : [];
+}
+
+function hasOverloads(target: ts.Declaration): boolean {
+  if (!ts.isFunctionDeclaration(target)) return false;
+  // A tag expanded before this one may have replaced the parsed declaration.
+  const declared = ts.getOriginalNode(target, ts.isFunctionDeclaration);
+  const { parent } = declared;
+  if (!ts.isSourceFile(parent) && !ts.isModuleBlock(parent) && !ts.isBlock(parent)) return false;
+  const sameName = parent.statements.filter(
+    (s): s is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(s) && s.name?.text === declared.name?.text
+  );
+  // Several bodies and no signature: alternatives, each with its own condition.
+  return sameName.length > 1 && sameName.some((f) => !f.body);
+}
 
 export const cfgAttrMacro = defineAttributeMacro({
   name: "cfgAttr",
@@ -247,36 +311,29 @@ export const cfgAttrMacro = defineAttributeMacro({
     decorator: ts.Decorator,
     target: ts.Declaration,
     args: readonly ts.Expression[]
-  ): ts.Node | ts.Node[] {
-    if (args.length !== 1) {
-      ctx.reportError(decorator, "@cfgAttr expects exactly one argument: @cfgAttr(condition)");
+  ): ts.Node {
+    const isJSDocTag = !isSyntheticNode(decorator) && isSyntheticNode(decorator.expression);
+    // A decorator can't be written on a variable, a JSDoc tag can.
+    if (ts.isVariableDeclaration(target)) {
+      ctx.reportError(
+        decorator,
+        "@cfgAttr can't remove a variable. Use cfg(condition, value) for its value."
+      );
       return target;
     }
-
-    const conditionArg = args[0];
-
-    // Extract condition string
-    let condition: string;
-    if (ts.isStringLiteral(conditionArg)) {
-      condition = conditionArg.text;
-    } else if (ts.isNoSubstitutionTemplateLiteral(conditionArg)) {
-      condition = conditionArg.text;
-    } else {
-      ctx.reportError(decorator, "@cfgAttr: argument must be a string literal condition");
+    // Only this signature or body would go: the others would stay.
+    if (isJSDocTag && hasOverloads(target)) {
+      ctx.reportError(decorator, "@cfgAttr can't remove a function that has overloads.");
       return target;
     }
-
-    const isActive = evaluateConditionOrReport(ctx, decorator, condition, evaluateCfgCondition);
-    if (isActive === undefined) return target;
-
-    if (isActive) {
-      // Condition is true — keep the declaration (strip the decorator)
-      return stripDecorator(ctx, target, decorator);
-    } else {
-      // Condition is false — remove the declaration entirely
-      // Return an empty statement to effectively remove it
-      return ctx.factory.createEmptyStatement();
-    }
+    return expandConditionalDeclaration(
+      ctx,
+      decorator,
+      target,
+      isJSDocTag ? jsDocCondition(ctx, decorator) : args,
+      "cfgAttr",
+      evaluateCfgCondition
+    );
   },
 });
 

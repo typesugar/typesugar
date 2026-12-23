@@ -9,7 +9,7 @@
  * Key responsibilities:
  * 1. Rewrite HKT type references in .ts/.tsx files (serve valid TypeScript to
  *    the type checker)
- * 2. Module resolution for relative imports
+ * 2. Share the parsed `.d.ts` files between every host in the process
  */
 
 import * as ts from "typescript";
@@ -35,7 +35,7 @@ export interface PreprocessedFile {
  * Options for creating a VirtualCompilerHost
  */
 export interface VirtualCompilerHostOptions {
-  /** Compiler options for TypeScript */
+  /** The compiler options of the programs built with this host */
   compilerOptions: ts.CompilerOptions;
   /** Base compiler host to delegate to (created if not provided) */
   baseHost?: ts.CompilerHost;
@@ -56,6 +56,133 @@ function hashContent(content: string): string {
     hash = hash & hash;
   }
   return hash.toString(36);
+}
+
+/**
+ * Parsed `.d.ts` files, shared by every host in the process, as TypeScript's
+ * own `DocumentRegistry` shares them between language services. TypeScript's
+ * library and `@types` are most of what a small program parses and binds, and
+ * a new pipeline would otherwise do it all again.
+ *
+ * The least recently used go when the texts together pass `maxChars`; a
+ * program keeps the files it already has.
+ */
+export class SharedDeclarationFiles {
+  private readonly files = new Map<string, { text: string; sf: ts.SourceFile }>();
+  private chars = 0;
+
+  constructor(private readonly maxChars: number) {}
+
+  /** The total length of the texts held. */
+  get size(): number {
+    return this.chars;
+  }
+
+  /** The file parsed under `key` if its text is still `text`, else `parse()`. */
+  get(key: string, text: string, parse: () => ts.SourceFile): ts.SourceFile {
+    const hit = this.files.get(key);
+    if (hit) this.files.delete(key);
+    if (hit?.text === text) {
+      this.files.set(key, hit); // now the most recently used
+      return hit.sf;
+    }
+    if (hit) this.chars -= hit.text.length;
+    const sf = parse();
+    this.files.set(key, { text, sf });
+    this.chars += text.length;
+    for (const [oldest, { text: old }] of this.files) {
+      if (this.chars <= this.maxChars) break;
+      this.files.delete(oldest);
+      this.chars -= old.length;
+    }
+    return sf;
+  }
+}
+
+/**
+ * The files worth sharing, and safe to share: nothing expands them, and they
+ * declare no instance or typeclass. For files that may, typesugar keeps facts
+ * by node or SourceFile (a warning already given, the package's name), which
+ * one program must not leave behind for the next.
+ */
+const SHARED_FILES =
+  /[\\/]node_modules[\\/](?:typescript[\\/]lib|@types)[\\/](?!.*[\\/]node_modules[\\/]).*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
+
+/**
+ * Room for two programs with the DOM library and `@types/node`, about 5 million
+ * characters each. A character costs up to 70 bytes of heap once checked.
+ */
+const sharedDeclarationFiles = new SharedDeclarationFiles(12_000_000);
+
+/**
+ * The compiler options a SourceFile's parsing and binding depend on, as a
+ * string. TypeScript's own list is internal: without it, every option counts,
+ * which shares less but is never wrong.
+ */
+function sourceFileOptionsKey(options: ts.CompilerOptions): string {
+  const affecting = (
+    ts as unknown as { sourceFileAffectingCompilerOptions?: readonly { name: string }[] }
+  ).sourceFileAffectingCompilerOptions;
+  const names = affecting
+    ? affecting.map((option) => option.name)
+    : Object.keys(options).filter((name) => name !== "configFile");
+  return JSON.stringify(names.sort().map((name) => [name, options[name]]));
+}
+
+/**
+ * `ts.createSourceFile`, except that a library or `@types` file already parsed
+ * from the same text under equivalent options is returned again.
+ * `compilerOptions` are those of the program the file is for.
+ */
+export function createSharedSourceFile(
+  fileName: string,
+  text: string,
+  languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
+  compilerOptions: ts.CompilerOptions
+): ts.SourceFile {
+  const parse = () => ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+  // A relative name means another file once the working directory changes.
+  if (!SHARED_FILES.test(fileName) || !path.isAbsolute(fileName)) return parse();
+  const { languageVersion, impliedNodeFormat, jsDocParsingMode } =
+    typeof languageVersionOrOptions === "number"
+      ? { languageVersion: languageVersionOrOptions }
+      : languageVersionOrOptions;
+  const key = JSON.stringify([
+    fileName,
+    languageVersion,
+    impliedNodeFormat,
+    jsDocParsingMode,
+    sourceFileOptionsKey(compilerOptions),
+  ]);
+  return sharedDeclarationFiles.get(key, text, parse);
+}
+
+/**
+ * `ts.resolveModuleName`, except that an import it doesn't resolve is looked up
+ * as a bundler would. Under node16 and nodenext `./user`, or an alias from
+ * `paths` without an extension, is an error in an ES module, but a bundler
+ * builds it, and a macro that reads a type imported that way would otherwise
+ * see nothing and say nothing.
+ */
+function resolveModule(
+  name: string,
+  containingFile: string,
+  options: ts.CompilerOptions,
+  host: ts.ModuleResolutionHost,
+  redirectedReference: ts.ResolvedProjectReference | undefined,
+  mode: ts.ResolutionMode
+): ts.ResolvedModuleWithFailedLookupLocations {
+  const resolve = (opts: ts.CompilerOptions) =>
+    ts.resolveModuleName(name, containingFile, opts, host, undefined, redirectedReference, mode);
+  const result = resolve(options);
+  if (result.resolvedModule || options.moduleResolution === ts.ModuleResolutionKind.Bundler) {
+    return result;
+  }
+  const asBundler = resolve({
+    ...options,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  });
+  return asBundler.resolvedModule ? asBundler : result;
 }
 
 /**
@@ -206,7 +333,14 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     const key = `${options.languageVersion}:${options.impliedNodeFormat ?? ""}:${fileName}`;
     const hit = this.sourceFileCache.get(key);
     if (hit && hit.text === text && !shouldCreateNewSourceFile) return hit.sf;
-    const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+    const sf = shouldCreateNewSourceFile
+      ? ts.createSourceFile(fileName, text, languageVersionOrOptions, true)
+      : createSharedSourceFile(
+          fileName,
+          text,
+          languageVersionOrOptions,
+          this.options.compilerOptions
+        );
     this.sourceFileCache.set(key, { text, sf });
     return sf;
   }
@@ -272,11 +406,50 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   // ---------------------------------------------------------------------------
 
   /**
-   * Resolve module names.
-   *
-   * Resolution order:
-   * 1. Standard TypeScript extensions (.ts, .tsx, .d.ts, .js, .jsx)
-   * 2. Index files in directories
+   * What TypeScript's resolver may ask. A caller with its own `fileExists` can
+   * serve files in directories the disk doesn't have, so the resolver isn't
+   * told that a directory is missing.
+   */
+  private resolutionHost(): ts.ModuleResolutionHost {
+    return {
+      fileExists: (f) => this.fileExists(f),
+      readFile: (f) => this.readFile(f),
+      directoryExists: this.options.fileExists
+        ? undefined
+        : (d) => this.directoryExists?.(d) ?? true,
+      getCurrentDirectory: () => this.getCurrentDirectory(),
+      getDirectories: (d) => this.getDirectories?.(d) ?? [],
+      realpath: (f) => this.realpath?.(f) ?? f,
+    };
+  }
+
+  /**
+   * How a program resolves its imports: TypeScript's own resolution, with each
+   * import's own module format (it decides a package's `exports` condition).
+   */
+  resolveModuleNameLiterals(
+    moduleLiterals: readonly ts.StringLiteralLike[],
+    containingFile: string,
+    redirectedReference: ts.ResolvedProjectReference | undefined,
+    options: ts.CompilerOptions,
+    containingSourceFile: ts.SourceFile
+  ): readonly ts.ResolvedModuleWithFailedLookupLocations[] {
+    const host = this.resolutionHost();
+    return moduleLiterals.map((literal) =>
+      resolveModule(
+        literal.text,
+        containingFile,
+        options,
+        host,
+        redirectedReference,
+        ts.getModeForUsageLocation(containingSourceFile, literal, options)
+      )
+    );
+  }
+
+  /**
+   * Resolve module names from outside a program build, in the module format of
+   * `containingSourceFile`.
    */
   resolveModuleNames(
     moduleNames: string[],
@@ -284,105 +457,20 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     _reusedNames: string[] | undefined,
     redirectedReference: ts.ResolvedProjectReference | undefined,
     options: ts.CompilerOptions,
-    _containingSourceFile?: ts.SourceFile
+    containingSourceFile?: ts.SourceFile
   ): (ts.ResolvedModule | undefined)[] {
-    return moduleNames.map((moduleName) => {
-      // For relative imports, do explicit resolution with our file system
-      if (moduleName.startsWith(".") || moduleName.startsWith("/")) {
-        const baseDir = path.dirname(containingFile);
-        const resolved = this.resolveRelativeModule(moduleName, baseDir);
-        if (resolved) {
-          return resolved;
-        }
-      }
-
-      // For non-relative imports (node_modules), use TypeScript's default resolution
-      const result = ts.resolveModuleName(
-        moduleName,
-        containingFile,
-        options,
-        {
-          fileExists: (f) => this.fileExists(f),
-          readFile: (f) => this.readFile(f),
-          directoryExists: (d) => this.directoryExists?.(d) ?? true,
-          getCurrentDirectory: () => this.getCurrentDirectory(),
-          getDirectories: (p) => this.getDirectories?.(p) ?? [],
-          realpath: (p) => this.realpath?.(p) ?? p,
-        },
-        undefined,
-        redirectedReference
-      );
-
-      return result.resolvedModule;
-    });
-  }
-
-  /**
-   * Resolve a relative module path to a file.
-   *
-   * Resolution order:
-   * 1. .ts, .tsx (standard TypeScript)
-   * 2. .d.ts (declaration files)
-   * 3. .js, .jsx (JavaScript)
-   * 4. index files in directories
-   */
-  private resolveRelativeModule(
-    modulePath: string,
-    baseDir: string
-  ): ts.ResolvedModule | undefined {
-    const basePath = path.resolve(baseDir, modulePath);
-
-    // NodeNext-style specifiers carry a JS extension (e.g. `./data/option.js`).
-    // For type resolution, the corresponding declaration/source must win over the
-    // emitted `.js` itself — otherwise we'd load the typeless JavaScript and the
-    // imported types collapse to `any`. (This matters for de-bundled library .d.ts
-    // that import siblings with explicit `.js` extensions — PEP-050.)
-    const jsExt = /\.(js|mjs|cjs)$/.exec(basePath);
-    if (jsExt) {
-      const withoutExt = basePath.slice(0, -jsExt[0].length);
-      const typeExts = [".d.ts", ".ts", ".tsx", ".d.mts", ".mts", ".d.cts", ".cts"];
-      for (const ext of typeExts) {
-        const candidate = withoutExt + ext;
-        if (this.customFileExists(candidate)) {
-          return { resolvedFileName: candidate, isExternalLibraryImport: false };
-        }
-      }
-    }
-
-    // Extension order: standard TS first, then declarations, then JS
-    const extensions = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
-
-    // Try direct file with extensions
-    for (const ext of extensions) {
-      const candidate = basePath + ext;
-      if (this.customFileExists(candidate)) {
-        return {
-          resolvedFileName: candidate,
-          isExternalLibraryImport: false,
-        };
-      }
-    }
-
-    // Try index files in directory
-    for (const ext of extensions) {
-      const indexCandidate = path.join(basePath, "index" + ext);
-      if (this.customFileExists(indexCandidate)) {
-        return {
-          resolvedFileName: indexCandidate,
-          isExternalLibraryImport: false,
-        };
-      }
-    }
-
-    // Try as-is (might be a directory with package.json or exact file)
-    if (this.customFileExists(basePath)) {
-      return {
-        resolvedFileName: basePath,
-        isExternalLibraryImport: false,
-      };
-    }
-
-    return undefined;
+    const host = this.resolutionHost();
+    return moduleNames.map(
+      (moduleName) =>
+        resolveModule(
+          moduleName,
+          containingFile,
+          options,
+          host,
+          redirectedReference,
+          containingSourceFile?.impliedNodeFormat
+        ).resolvedModule
+    );
   }
 
   writeFile(

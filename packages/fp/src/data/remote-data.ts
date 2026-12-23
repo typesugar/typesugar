@@ -218,18 +218,23 @@ export function isLoading<E, A>(rd: RemoteData<E, A>): rd is Loading {
   return "_tag" in rd && rd._tag === "Loading";
 }
 
+// The types allow a variant to carry the other fields as `undefined`, so the
+// guards below read values, not only which keys are present. `Failure(undefined)`
+// and `Success(undefined)` still count.
+
 /**
  * Check if RemoteData is Failure
  */
 export function isFailure<E, A>(rd: RemoteData<E, A>): rd is Failure<E, A> {
-  return "error" in rd;
+  if (rd._tag !== undefined) return false;
+  return rd.error !== undefined || ("error" in rd && !("value" in rd));
 }
 
 /**
  * Check if RemoteData is Success
  */
 export function isSuccess<E, A>(rd: RemoteData<E, A>): rd is Success<E, A> {
-  return "value" in rd;
+  return rd._tag === undefined && "value" in rd && !isFailure(rd);
 }
 
 /**

@@ -68,6 +68,7 @@ export {
   verify,
   createInstance,
   toGraph,
+  toMermaid,
   reachableStates,
   deadEndStates,
   isNondeterministic,
@@ -83,6 +84,7 @@ export {
   digraph,
   graph,
   stateMachine,
+  __typesugar_createStateMachine,
   __typesugar_createStateMachineInstance,
   __typesugar_stateMachineRuntime,
 } from "./templates.js";

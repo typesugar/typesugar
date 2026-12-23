@@ -1,16 +1,13 @@
 /**
- * PEP-060 item 13 (smallest version): each derive marker `typesugar`
- * exports is also a TYPE, the typeclass it derives, so one import serves both
- * `@derive(Clone)` and `Clone<Point>`.
+ * Each derive marker `typesugar` exports is also a TYPE, the typeclass it
+ * derives, so one import serves both `@derive(Clone)` and `Clone<Point>`.
+ * Without the type, `summon<Clone<Point>>()` is `any` and `copy === p` is never
+ * rewritten: the operator rewrite needs `copy`'s type.
  *
- * Before, `Clone` from `typesugar` was only a value, so plain TypeScript
- * reported TS2749 on `summon<Clone<Point>>()`, typed the call as an error
- * (`any`), and `copy === p` was never rewritten to `Point.Eq.equals` unless
- * `copy` was annotated: the operator rewrite needs `copy`'s type.
- *
- * These tests read the BUILT package (`dist/*.d.ts`), as a consumer does.
+ * These tests read the BUILT package (`dist/*.d.ts`), as a consumer does. Each
+ * test builds one program for all its cases, because the program is the cost.
  */
-import { describe, it, expect } from "vitest";
+import { it, expect } from "vitest";
 import * as path from "node:path";
 import * as ts from "typescript";
 import { transformCode } from "@typesugar/transformer";
@@ -62,73 +59,67 @@ const POINT = `class Point {
   ) {}
 }`;
 
-describe("derive markers are types too", () => {
-  it("summon<Clone<Point>>() type-checks under plain tsc and returns a Clone<Point>", () => {
-    const r = plainTsc(`import { derive, summon, Eq, Clone } from "typesugar";
+const MARKERS = [
+  "Eq",
+  "Ord",
+  "Clone",
+  "Debug",
+  "Hash",
+  "Default",
+  "Json",
+  "TypeGuard",
+  "Show",
+  "Semigroup",
+  "Monoid",
+];
+
+it("plain tsc: every marker is std's typeclass, and summon returns it", () => {
+  const r = plainTsc(`import { derive, summon, typeInfo, ${MARKERS.join(", ")} } from "typesugar";
+import type { TypeInfo, FieldInfo, MethodInfo, ParameterInfo } from "typesugar";
+import { defineConfig, type MacroContext, type MacroKind, type TypesugarConfig } from "typesugar";
+import type * as core from "@typesugar/core";
+import type * as std from "@typesugar/std";
+import type * as fp from "@typesugar/fp";
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+${MARKERS.map((n) => `export const same${n}: Same<${n}<number>, std.${n}<number>> = true;`).join("\n")}
+export const sameCore: [
+  Same<MacroContext, core.MacroContext>,
+  Same<MacroKind, core.MacroKind>,
+  Same<ReturnType<typeof defineConfig>, TypesugarConfig>,
+] = [true, true, true];
+export const isKind: MacroKind = "expression";
+export const sameFpShow: Same<Show<number>, fp.Show<number>> = true;
 @derive(Eq, Clone)
 ${POINT}
 const p = new Point(1, 2);
 export const copy = summon<Clone<Point>>().clone(p);
 export const eq = summon<Eq<Point>>().equals(p, copy);
+export const info: TypeInfo = typeInfo<Point>();
+export const fields: FieldInfo[] | undefined = info.fields;
+export const methods: MethodInfo[] | undefined = info.methods;
+export const params: ParameterInfo[] | undefined = methods?.[0]?.parameters;
 `);
-    expect(r.diagnostics).toEqual([]);
-    expect(r.typeOf("copy")).toBe("Point");
-    expect(r.typeOf("eq")).toBe("boolean");
-  });
-
-  it("every marker with a typeclass interface is that interface", () => {
-    const r =
-      plainTsc(`import type { Eq, Ord, Clone, Debug, Hash, Json, Show, Semigroup, Monoid } from "typesugar";
-import type * as std from "@typesugar/std";
-import type * as fp from "@typesugar/fp";
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
-export const checks: [
-  Same<Eq<number>, std.Eq<number>>,
-  Same<Ord<number>, std.Ord<number>>,
-  Same<Clone<number>, std.Clone<number>>,
-  Same<Debug<number>, std.Debug<number>>,
-  Same<Hash<number>, std.Hash<number>>,
-  Same<Json<number>, std.Json<number>>,
-  Same<Show<number>, fp.Show<number>>,
-  Same<Semigroup<number>, std.Semigroup<number>>,
-  Same<Monoid<number>, std.Monoid<number>>,
-] = [true, true, true, true, true, true, true, true, true];
-`);
-    expect(r.diagnostics).toEqual([]);
-  });
+  expect(r.diagnostics).toEqual([]);
+  expect(r.typeOf("copy")).toBe("Point");
+  expect(r.typeOf("eq")).toBe("boolean");
 });
 
-describe("the transformer sees the marker type", () => {
-  const activate = `import "@typesugar/std/syntax/eq/ops";\n`;
-
-  it("`copy === p` is Eq when copy comes from summon<Clone<Point>>() unannotated", () => {
-    const r = transformCode(
-      `${activate}import { derive, summon, Eq, Clone } from "typesugar";
+it("the transformer: an unannotated summon result drives `===`, and a renamed marker is the same typeclass", () => {
+  const r = transformCode(
+    `import "@typesugar/std/syntax/eq/ops";
+import { derive, summon, Eq, Clone, Clone as Copyable } from "typesugar";
 @derive(Eq, Clone)
 ${POINT}
 const p = new Point(1, 2);
 const copy = summon<Clone<Point>>().clone(p);
 export const same = copy === p;
+export const renamed = summon<Copyable<Point>>().clone(p);
 `,
-      { fileName: FILE }
-    );
-    expect(r.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(r.code).toContain("const copy = Point.Clone.clone(p);");
-    expect(r.code).toMatch(/export const same = Point\.Eq\.equals\(copy, p\)|a\.x === b\.x/);
-    expect(r.code).not.toContain("copy === p");
-  });
-
-  it("a renamed import resolves to the same typeclass (by identity, not by its local name)", () => {
-    const r = transformCode(
-      `import { derive, summon, Clone, Clone as Copyable } from "typesugar";
-@derive(Clone)
-${POINT}
-const p = new Point(1, 2);
-export const copy = summon<Copyable<Point>>().clone(p);
-`,
-      { fileName: FILE }
-    );
-    expect(r.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(r.code).toContain("export const copy = Point.Clone.clone(p);");
-  });
+    { fileName: FILE }
+  );
+  expect(r.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+  expect(r.code).toContain("const copy = Point.Clone.clone(p);");
+  expect(r.code).toMatch(/export const same = Point\.Eq\.equals\(copy, p\)|a\.x === b\.x/);
+  expect(r.code).not.toContain("copy === p");
+  expect(r.code).toContain("export const renamed = Point.Clone.clone(p);");
 });
