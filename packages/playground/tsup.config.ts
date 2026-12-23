@@ -22,7 +22,7 @@ export default defineConfig([
   {
     entry: ["src/index.ts"],
     format: ["esm"],
-    dts: !process.env.TYPESUGAR_SKIP_DTS,
+    dts: true,
     sourcemap: true,
     clean: true,
     external: ["typescript"],
