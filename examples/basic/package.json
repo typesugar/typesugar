@@ -15,6 +15,7 @@
     "typescript": "^6.0.3"
   },
   "devDependencies": {
-    "@typesugar/transformer": "workspace:*"
+    "@typesugar/transformer": "workspace:*",
+    "@types/node": "^22.15.30"
   }
 }

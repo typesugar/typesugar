@@ -163,6 +163,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/typesugar
     devDependencies:
+      '@types/node':
+        specifier: ^22.15.30
+        version: 22.19.13
       '@typesugar/transformer':
         specifier: workspace:*
         version: link:../../packages/transformer
