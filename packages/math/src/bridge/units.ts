@@ -14,13 +14,13 @@
 
 import { Unit, type Dimensions, type DimExp } from "@typesugar/units";
 import type { Rational } from "../types/rational.js";
-import { rational, toNumber, fromNumber } from "../types/rational.js";
+import { numericRational, toNumber, fromNumber } from "../types/rational.js";
 
 /**
  * Extract the numeric value of a unit as a Rational.
  *
- * The value is rounded to a multiple of 1/1,000,000. For another precision, use
- * `unitToRationalPrecise`.
+ * The result converts back to exactly the unit's value. To round to a nearby
+ * short fraction instead, use `unitToRationalPrecise`.
  *
  * @example
  * ```typescript
@@ -31,7 +31,7 @@ import { rational, toNumber, fromNumber } from "../types/rational.js";
 export function unitToRational<
   D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
 >(u: Unit<D>): Rational {
-  return rational(BigInt(Math.round(u.value * 1000000)), 1000000n);
+  return numericRational.fromNumber(u.value);
 }
 
 /**

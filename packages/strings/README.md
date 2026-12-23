@@ -20,14 +20,14 @@ import { regex, html } from "@typesugar/strings";
 // Validated at compile time
 const email = regex`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`;
 
-// Values are escaped for text and quoted attributes
+// Each value is escaped for its position, or is a compile error
 const userInput = "<script>alert('xss')</script>";
 const markup = html`<div>${userInput}</div>`;
 // Result: "<div>&lt;script&gt;alert(&#039;xss&#039;)&lt;/script&gt;</div>"
 ```
 
-`html` does not protect a value in a URL, an event handler, a script, a style, an unquoted attribute or a tag. See
-[what it protects](https://typesugar.org/guides/strings#what-it-protects).
+A value in a script, an event handler, a style, an unquoted attribute or a tag is a compile error. See
+[what it protects](https://typesugar.org/guides/strings#what-it-protects), and its limits.
 
 ## Documentation
 

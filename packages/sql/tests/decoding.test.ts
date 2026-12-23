@@ -45,3 +45,17 @@ describe("Put.nullable", () => {
     expect(put.put(undefined)).toBeNull();
   });
 });
+
+describe("Meta.json", () => {
+  it("keeps a JSON string that the driver has already parsed, as pg does for jsonb", () => {
+    expect(Get.json.get("hello")).toBe("hello");
+    expect(Get.json.get('{"a":1}')).toEqual({ a: 1 });
+  });
+});
+
+describe("Get.nullable", () => {
+  it("unsafeGet gives null for NULL and still throws for a value it can't decode", () => {
+    expect(Meta.nullable(Meta.int).unsafeGet(null)).toBeNull();
+    expect(() => Meta.nullable(Meta.uuid).unsafeGet("nope")).toThrow();
+  });
+});

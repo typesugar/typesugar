@@ -59,23 +59,20 @@ export function polynomial<F>(coeffs: F[], N?: Numeric<F>): Polynomial<F> {
 /**
  * Create a constant polynomial c.
  */
-export function constant<F>(c: F): Polynomial<F> {
-  if (isZeroCoeff(c)) {
-    return { coeffs: [] };
-  }
-  return { coeffs: [c] };
+export function constant<F>(c: F, N: Numeric<F>): Polynomial<F> {
+  return polynomial([c], N);
 }
 
 /**
  * Create a monomial coeff * x^degree.
  */
-export function monomial<F>(coeff: F, degree: number, zero: F): Polynomial<F> {
-  if (isZeroCoeff(coeff)) {
-    return { coeffs: [] };
+export function monomial<F>(coeff: F, degree: number, N: Numeric<F>): Polynomial<F> {
+  if (!Number.isSafeInteger(degree) || degree < 0) {
+    throw new RangeError(`monomial: degree must be a non-negative integer, got ${degree}`);
   }
-  const coeffs = new Array(degree + 1).fill(zero);
+  const coeffs = new Array<F>(degree + 1).fill(N.zero());
   coeffs[degree] = coeff;
-  return { coeffs };
+  return polynomial(coeffs, N);
 }
 
 /**
@@ -118,7 +115,8 @@ function isZeroCoeff(c: unknown): boolean {
 function isZeroCoeffWith<F>(c: F, N: Numeric<F>): boolean {
   if (typeof c === "number") return c === 0;
   if (typeof c === "bigint") return c === 0n;
-  return structurallyEqual(c, N.zero());
+  // Adding zero normalizes types with several forms of zero (BigDecimal 0.00).
+  return structurallyEqual(N.add(c, N.zero()), N.zero());
 }
 
 function structurallyEqual(a: unknown, b: unknown): boolean {
@@ -390,41 +388,62 @@ export function gcdPoly<F>(
 // ============================================================================
 
 /**
- * Find all rational roots of a polynomial with integer coefficients.
- * Uses the rational root theorem.
+ * Find the distinct rational roots of a polynomial with integer coefficients,
+ * in ascending order. Uses the rational root theorem, with exact arithmetic.
+ *
+ * @throws RangeError if a coefficient is not a safe integer
  */
 export function rationalRoots(p: Polynomial<number>): number[] {
-  if (p.coeffs.length === 0) return [];
-
-  const a0 = Math.abs(Math.round(p.coeffs[0]));
-  const an = Math.abs(Math.round(p.coeffs[p.coeffs.length - 1]));
-
-  if (a0 === 0) {
-    // 0 is a root; factor it out and recurse
-    const reduced = polynomial(p.coeffs.slice(1));
-    return [0, ...rationalRoots(reduced)];
+  for (const c of p.coeffs) {
+    if (!Number.isSafeInteger(c)) {
+      throw new RangeError(`rationalRoots: coefficients must be safe integers, got ${c}`);
+    }
   }
+  const coeffs = polynomial([...p.coeffs]).coeffs;
+  if (coeffs.length === 0) return [];
 
-  const roots: number[] = [];
-  const factorsA0 = factors(a0);
-  const factorsAn = factors(an);
+  const lowest = coeffs.findIndex((c) => c !== 0);
+  const reduced = coeffs.slice(lowest).map(BigInt); // divided by x^lowest
+  const roots = new Set<number>(lowest > 0 ? [0] : []);
 
-  for (const p0 of factorsA0) {
-    for (const pn of factorsAn) {
-      const candidate = p0 / pn;
-      for (const sign of [1, -1]) {
-        const x = sign * candidate;
-        const y = evaluate(p, x, numericNumberLocal);
-        if (Math.abs(y) < 1e-10) {
-          if (!roots.includes(x)) {
-            roots.push(x);
-          }
+  const denominators = factors(Math.abs(coeffs[coeffs.length - 1]));
+  for (const num of factors(Math.abs(coeffs[lowest]))) {
+    for (const den of denominators) {
+      for (const n of [num, -num]) {
+        if (mayBeRoot(coeffs, n / den) && isRoot(reduced, BigInt(n), BigInt(den))) {
+          roots.add(n / den);
         }
       }
     }
   }
+  return [...roots].sort((a, b) => a - b);
+}
 
-  return roots.sort((a, b) => a - b);
+/**
+ * False only when p(x) is further from zero than rounding can explain, which
+ * rules out most candidates without bigint arithmetic. The error of Horner's
+ * rule, with x itself rounded, is below 3·length·2^-53·Σ|cᵢ||x|ⁱ.
+ */
+function mayBeRoot(coeffs: readonly number[], x: number): boolean {
+  const absX = Math.abs(x);
+  let sum = 0;
+  let size = 0;
+  for (let i = coeffs.length - 1; i >= 0; i--) {
+    sum = sum * x + coeffs[i];
+    size = size * absX + Math.abs(coeffs[i]);
+  }
+  return !(Math.abs(sum) > 4 * coeffs.length * Number.EPSILON * size);
+}
+
+/** Whether n/d is a root: Horner on Σ cᵢ·nⁱ·d^(degree−i). */
+function isRoot(coeffs: readonly bigint[], n: bigint, d: bigint): boolean {
+  let sum = 0n;
+  let power = 1n;
+  for (let i = coeffs.length - 1; i >= 0; i--) {
+    sum = sum * n + coeffs[i] * power;
+    power *= d;
+  }
+  return sum === 0n;
 }
 
 function factors(n: number): number[] {
@@ -439,22 +458,6 @@ function factors(n: number): number[] {
   }
   return result;
 }
-
-// Local copy of numericNumber to avoid circular dependency
-const numericNumberLocal: Numeric<number> = {
-  add: (a, b) => a + b,
-  sub: (a, b) => a - b,
-  mul: (a, b) => a * b,
-  div: (a, b) => a / b,
-  pow: (a, b) => a ** b,
-  negate: (a) => -a,
-  abs: Math.abs,
-  signum: Math.sign,
-  fromNumber: (n) => n,
-  toNumber: (a) => a,
-  zero: () => 0,
-  one: () => 1,
-};
 
 // ============================================================================
 // Typeclass Instance
@@ -473,15 +476,20 @@ export function numericPolynomial<F>(N: Numeric<F>): Numeric<Polynomial<F>> {
       throw new RangeError("Polynomial division requires Euclidean division (use divPoly)");
     },
     pow: (a, b) => {
-      const n = N.toNumber(b.coeffs.length > 0 ? b.coeffs[0] : N.zero());
+      const n = N.toNumber(coeff(b, 0, N));
+      if (degree(polynomial([...b.coeffs], N)) > 0 || !Number.isSafeInteger(n) || n < 0) {
+        throw new RangeError(
+          "Polynomial pow: exponent must be a constant polynomial with a non-negative integer"
+        );
+      }
       let result: Polynomial<F> = onePoly(N);
-      for (let i = 0; i < Math.round(Math.abs(n)); i++) result = mulPoly(result, a, N);
+      for (let i = 0; i < n; i++) result = mulPoly(result, a, N);
       return result;
     },
     negate: (a) => negatePoly(a, N),
     abs: (a) => a, // no meaningful abs for polynomials
     signum: (a) => (isZero(a) ? zeroPoly() : onePoly(N)),
-    fromNumber: (n) => constant(N.fromNumber(n)),
+    fromNumber: (n) => constant(N.fromNumber(n), N),
     toNumber: (a) => (a.coeffs.length > 0 ? N.toNumber(a.coeffs[0]) : 0),
     zero: zeroPoly,
     one: () => onePoly(N),
@@ -493,52 +501,46 @@ export function numericPolynomial<F>(N: Numeric<F>): Numeric<Polynomial<F>> {
 // ============================================================================
 
 /**
- * Check if two polynomials are equal.
+ * Check if two polynomials are equal. `number` coefficients may differ by up to
+ * 1e-10; every other coefficient type is compared exactly, including `Complex`.
  */
 export function equals<F>(a: Polynomial<F>, b: Polynomial<F>, N: Numeric<F>): boolean {
-  if (a.coeffs.length !== b.coeffs.length) return false;
-  for (let i = 0; i < a.coeffs.length; i++) {
-    const diff = N.toNumber(N.sub(a.coeffs[i], b.coeffs[i]));
-    if (Math.abs(diff) > 1e-10) return false;
-  }
-  return true;
+  const ca = polynomial([...a.coeffs], N).coeffs;
+  const cb = polynomial([...b.coeffs], N).coeffs;
+  if (ca.length !== cb.length) return false;
+  return ca.every((c, i) => {
+    if (structurallyEqual(c, cb[i])) return true; // `c - c` is not zero for an interval
+    const diff = N.sub(c, cb[i]);
+    return typeof diff === "number" ? Math.abs(diff) <= 1e-10 : isZeroCoeffWith(diff, N);
+  });
 }
 
 /**
  * Pretty-print a polynomial.
+ *
+ * @param show - How to print a coefficient, for example `rationalToString`.
+ *   The default prints `N.toNumber(c)`, which throws for a coefficient
+ *   with an imaginary part.
+ *   Text other than a plain number is put in parentheses.
  */
-export function toString<F>(p: Polynomial<F>, N: Numeric<F>): string {
-  if (p.coeffs.length === 0) return "0";
-
-  const terms: string[] = [];
+export function toString<F>(
+  p: Polynomial<F>,
+  N: Numeric<F>,
+  show: (c: F) => string = (c) => String(N.toNumber(c))
+): string {
+  let result = "";
   for (let i = p.coeffs.length - 1; i >= 0; i--) {
-    const c = N.toNumber(p.coeffs[i]);
-    if (Math.abs(c) < 1e-10) continue;
-
-    let term = "";
-    if (i === 0) {
-      term = formatCoeff(c);
-    } else if (i === 1) {
-      term = formatCoeff(c, true) + "x";
-    } else {
-      term = formatCoeff(c, true) + "x^" + i;
-    }
-
-    if (terms.length > 0 && c > 0) {
-      term = "+ " + term;
-    } else if (c < 0 && terms.length > 0) {
-      term = "- " + formatCoeff(-c, i > 0) + (i > 0 ? "x" : "") + (i > 1 ? "^" + i : "");
-    }
-
-    terms.push(term);
+    if (isZeroCoeffWith(p.coeffs[i], N)) continue;
+    const shown = show(p.coeffs[i]);
+    const plain = /^-?[\d.]+(?:e[+-]?\d+)?$/.test(shown);
+    const negative = plain && shown.startsWith("-");
+    let size = plain ? shown.replace(/^-/, "") : `(${shown})`;
+    if (i > 0 && size === "1") size = "";
+    const power = i === 0 ? "" : i === 1 ? "x" : `x^${i}`;
+    if (result === "") result = (negative ? "-" : "") + size + power;
+    else result += (negative ? " - " : " + ") + size + power;
   }
-
-  return terms.length > 0 ? terms.join(" ") : "0";
-}
-
-function formatCoeff(c: number, hideOne = false): string {
-  if (hideOne && Math.abs(c) === 1) return c < 0 ? "-" : "";
-  return Number.isInteger(c) ? String(c) : c.toFixed(4);
+  return result === "" ? "0" : result;
 }
 
 /**
@@ -548,9 +550,9 @@ export function compose<F>(p: Polynomial<F>, q: Polynomial<F>, N: Numeric<F>): P
   if (isZero(p)) return zeroPoly();
 
   // p(q(x)) = c_0 + c_1*q(x) + c_2*q(x)² + ...
-  let result = constant(p.coeffs[p.coeffs.length - 1]);
+  let result = constant(p.coeffs[p.coeffs.length - 1], N);
   for (let i = p.coeffs.length - 2; i >= 0; i--) {
-    result = addPoly(mulPoly(result, q, N), constant(p.coeffs[i]), N);
+    result = addPoly(mulPoly(result, q, N), constant(p.coeffs[i], N), N);
   }
 
   return result;

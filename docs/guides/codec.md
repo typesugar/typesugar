@@ -51,7 +51,7 @@ const bob = userCodec.decodeAny(old);
 | `defaultValue: V`               | Default for older versions  | Required for non-optional fields added after v1 |
 | `optional: true`                | Field may be null/undefined | No default needed                               |
 
-Validation runs when the schema is built, at runtime: break a rule and `buildCodec()` (or `build()`) throws, listing every violation. For a schema from `defineSchema` or `@codec`, call `validateSchema(schema)` yourself; neither validates on its own, and nothing is checked at compile time.
+`buildCodec()`, `build()` and `createJsonCodec()` check these rules and throw, listing every violation. `@codec` checks them when it expands, and reports each as a compile error. `defineSchema` and `createBinaryCodec` don't check; call `validateSchema(schema)` yourself.
 
 ### Evolution example
 
@@ -101,17 +101,30 @@ so a mutable default like `[]` is never shared between decoded records.
 `__v` is reserved for the version tag; a schema with a field of that name is
 rejected.
 
-Only a field's own `Date` or `bigint` is converted. Everything else is written as `JSON.stringify` writes it, so these don't come back as they went in:
+### What JSON can hold
 
-| Field value                        | After decoding           |
-| ---------------------------------- | ------------------------ |
-| `Set`, `Map`                       | `{}`                     |
-| `Uint8Array`                       | an object of byte values |
-| `Date` inside an array or object   | an ISO string            |
-| `bigint` inside an array or object | encoding throws          |
-| `NaN`, `Infinity`                  | `null`                   |
+Only a field's own `Date` or `bigint` is converted. Everything else is written as `JSON.stringify` writes it, so `@codec` reports an error for a field that holds one of these:
 
-Decoding doesn't check that the other fields are present or have the declared type. Use [`@typesugar/validate`](/guides/validate) on the result for that.
+| Field value                                        | What JSON would do to it |
+| -------------------------------------------------- | ------------------------ |
+| `Set`, `Map`, `RegExp`, `Error`                    | write `{}`               |
+| `Uint8Array`                                       | write an object of bytes |
+| `Date` inside an array, object or union (`Date[]`) | give back a string       |
+| `bigint` inside an array, object or union          | throw when encoding      |
+| a function, or an object with methods or getters   | drop them                |
+| `undefined` inside an array                        | write `null`             |
+
+`Date | null` and `bigint | null` work. The `schema()` builder and `defineSchema` don't see your types, so nothing checks them there. An optional tuple item (`[number, string?]`) works when it is absent, but one set to `undefined` is written as `null`, as are `NaN` and `Infinity`. `createJsonCodec` throws for a binary schema, whose fields `@codec` doesn't check this way.
+
+### What decoding checks
+
+`decode` and `decodeAny` throw when:
+
+- the data isn't a JSON object, or `__v` isn't an integer of at least 1 (data without `__v` is version 1)
+- a field without `optional` or a `defaultValue` is missing after migration (`encode` throws for it too)
+- a `"date"` isn't `YYYY-MM-DD` with an optional time, or a `"bigint"` isn't a string of digits
+
+An absent field with a `defaultValue` gets the default. `null` is accepted for any field, and other types aren't checked. Use [`@typesugar/validate`](/guides/validate) on the result for that.
 
 ## Binary Codec
 
@@ -188,12 +201,14 @@ const errors = validateSchema(mySchema);
 
 It checks for:
 
+- A schema version, `since` or `removed` that isn't an integer, or is less than 1
 - `since`, `removed` or a rename's `version` greater than the current version
-- `since` less than 1
-- `removed` not after `since`, when the field has a `since`
-- Non-optional fields added after v1 without a `defaultValue`
-
-It doesn't check for duplicate field names or unknown `type` strings.
+- `removed` not after `since`, or a rename that isn't between them
+- Non-optional fields added after v1 without a `defaultValue` (a field that starts as a rename of a declared field doesn't need one)
+- Two fields with the same name at the same version, or a rename whose old field isn't removed
+- A `type` other than `string`, `number`, `boolean`, `bigint`, `date`, `array`, `object` or `unknown` (binary schemas can also use the layout types)
+- A `date` or `bigint` field whose `defaultValue` isn't a `Date` or `bigint`
+- A field with the name or old name `__v`, or the name `__proto__`
 
 ## Schema Builder vs. Raw API
 
@@ -234,6 +249,13 @@ compile error). `@defaultValue(expr)` accepts any expression; it is emitted
 as written. Optional properties (`x?: T`) are recorded as `optional: true`,
 and `Date` / `bigint` properties get the `"date"` / `"bigint"` types.
 
+`@codec` also:
+
+- includes inherited fields, with the annotations their base class gives them. A base class from a package's `.d.ts` file has none left. A default inherited from another file can only use literals, globals and names it declares itself.
+- marks a field `optional` when its type admits `undefined`, or is `any` or `unknown`.
+- reports an error for a `private` or `protected` field, which would otherwise be written to the data. Name it `#field` to leave it out.
+- reports an error when a value of this file called `<Name>Schema`, the constant it generates, is already in scope.
+
 ## Zero-Cost Guarantee
 
 The `@codec` macro extracts type structure at build time and emits a small `defineSchema(...)` constant with the field metadata — there is no runtime reflection. The JSON codec has minimal runtime overhead: just property access plus a version field on each encoded object. The binary codec uses fixed-layout `DataView` reads and writes with no dynamic dispatch. There are no external dependencies beyond `@typesugar/core`.
@@ -244,14 +266,14 @@ The `@codec` macro extracts type structure at build time and emits a small `defi
 
 ## Comparison
 
-| Feature            | @typesugar/codec     | protobuf               | serde                      |
-| ------------------ | -------------------- | ---------------------- | -------------------------- |
-| Language           | TypeScript           | Multi-language         | Rust                       |
-| Schema evolution   | Automatic migrations | Manual field numbering | Manual `#[serde(default)]` |
-| Binary format      | Fixed-layout         | Varint + tag           | Format-dependent           |
-| JSON support       | Built-in             | Via jsonpb             | Via serde_json             |
-| Schema validation  | Runtime (builder)    | protoc                 | Compile-time               |
-| Zero external deps | Yes                  | protobuf runtime       | N/A                        |
+| Feature            | @typesugar/codec                         | protobuf               | serde                      |
+| ------------------ | ---------------------------------------- | ---------------------- | -------------------------- |
+| Language           | TypeScript                               | Multi-language         | Rust                       |
+| Schema evolution   | Automatic migrations                     | Manual field numbering | Manual `#[serde(default)]` |
+| Binary format      | Fixed-layout                             | Varint + tag           | Format-dependent           |
+| JSON support       | Built-in                                 | Via jsonpb             | Via serde_json             |
+| Schema validation  | `@codec`: compile-time; builder: runtime | protoc                 | Compile-time               |
+| Zero external deps | Yes                                      | protobuf runtime       | N/A                        |
 
 ## What's Next
 

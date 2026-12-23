@@ -13,6 +13,7 @@
  */
 
 import type { Numeric, Fractional, Ord } from "@typesugar/std";
+import { makeOrd } from "@typesugar/std";
 import { roundDiv } from "./rounding.js";
 
 /**
@@ -127,7 +128,7 @@ function exactFraction(n: number): [bigint, bigint] {
   return [BigInt(n), den];
 }
 
-function approximate(n: number, maxDenominator: bigint): Rational {
+function approximate(n: number, maxDenominator?: bigint): Rational {
   if (!Number.isFinite(n)) {
     throw new RangeError("fromNumber: cannot convert non-finite number");
   }
@@ -144,7 +145,7 @@ function approximate(n: number, maxDenominator: bigint): Rational {
   while (b !== 0n) {
     const term = a / b;
     const q2 = q0 + term * q1;
-    if (q2 > maxDenominator) {
+    if (maxDenominator !== undefined && q2 > maxDenominator) {
       // Closest within the bound: the last convergent or this semiconvergent.
       const k = (maxDenominator - q0) / q1;
       const ps = p0 + k * p1;
@@ -250,7 +251,8 @@ export const numericRational: Numeric<Rational> = {
   signum: (a) =>
     a.num < 0n ? { num: -1n, den: 1n } : a.num > 0n ? { num: 1n, den: 1n } : { num: 0n, den: 1n },
 
-  fromNumber: (n) => fromNumber(n),
+  // No denominator bound: `toNumber(fromNumber(n))` must give back `n`.
+  fromNumber: (n) => approximate(n),
 
   toNumber,
 
@@ -285,20 +287,12 @@ export const fractionalRational: Fractional<Rational> = {
  * Compares by cross-multiplication to avoid floating-point.
  */
 /** @impl Ord<Rational> */
-export const ordRational: Ord<Rational> = {
-  equals: (a, b) => a.num === b.num && a.den === b.den,
-  notEquals: (a, b) => a.num !== b.num || a.den !== b.den,
-  compare: (a, b) => {
-    // a/b vs c/d => compare a*d vs c*b
-    const lhs = a.num * b.den;
-    const rhs = b.num * a.den;
-    return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
-  },
-  lessThan: (a, b) => a.num * b.den < b.num * a.den,
-  lessThanOrEqual: (a, b) => a.num * b.den <= b.num * a.den,
-  greaterThan: (a, b) => a.num * b.den > b.num * a.den,
-  greaterThanOrEqual: (a, b) => a.num * b.den >= b.num * a.den,
-};
+export const ordRational: Ord<Rational> = makeOrd((a, b) => {
+  const lhs = a.num * b.den;
+  const rhs = b.num * a.den;
+  return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+});
+
 /**
  * Check equality of two rationals.
  */

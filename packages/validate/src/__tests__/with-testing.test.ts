@@ -17,6 +17,7 @@ import * as path from "path";
 import * as ts from "typescript";
 import { globalRegistry, type MacroDefinition } from "@typesugar/core";
 import * as validateMacros from "../macros.js";
+import * as validateRuntime from "../index.js";
 // @typesugar/testing's built package (resolved from the workspace root).
 import * as testingMacros from "@typesugar/testing/macros";
 import * as testingRuntime from "@typesugar/testing";
@@ -81,7 +82,7 @@ function run(code: string): Record<string, any> {
   const mod = { exports: {} as Record<string, any> };
   const req = (id: string) => {
     if (id === "@typesugar/testing") return testingRuntime;
-    if (id === "@typesugar/validate") return {};
+    if (id === "@typesugar/validate") return validateRuntime;
     throw new Error("unexpected require: " + id);
   };
   new Function("require", "module", "exports", js)(req, mod, mod.exports);

@@ -13,7 +13,10 @@ import { TransformationPipeline } from "@typesugar/transformer";
 const here = path.dirname(fileURLToPath(import.meta.url));
 let counter = 0;
 
-function transformAndRun(code: string): {
+function transformAndRun(
+  code: string,
+  options: ts.CompilerOptions = {}
+): {
   code: string;
   errors: string[];
   exports: Record<string, unknown>;
@@ -28,6 +31,7 @@ function transformAndRun(code: string): {
       strict: true,
       skipLibCheck: true,
       lib: ["lib.es2023.d.ts"],
+      ...options,
     },
     [fileName],
     {
@@ -168,5 +172,87 @@ describe("fmt`` and raw`` run", () => {
     expect(v.rawOnly).toBe("C:\\Users\\new\\table");
     expect(v.rawValue).toBe("\\dAnn\\n3\\t");
     expect(v.rawNumbers).toBe("12");
+  });
+});
+
+describe("html`` checks where a value lands and what it is", () => {
+  /** Compiles one template per line in one file and returns the errors. */
+  const errorsOf = (...lines: string[]) =>
+    transformAndRun('import { html } from "@typesugar/strings";\n' + lines.join("\n")).errors;
+
+  it("reports each unsafe value, and the file throws if it runs anyway", () => {
+    const r = transformAndRun(
+      'import { html } from "@typesugar/strings";\n' +
+        'const v = "x";\n' +
+        'export const a = html`<a title=${v} onclick="${v}">`;\n'
+    );
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toMatch(/html can't make a value safe in the unquoted attribute 'title'/);
+    expect(String(r.runError)).toMatch(/was not transformed/);
+  });
+
+  it("checks the scheme of a value that is or starts a URL", () => {
+    const r = transformAndRun(
+      [
+        'import { html } from "@typesugar/strings";',
+        'const link = (url: string) => html`<a href="${url}">x</a>`;',
+        "export const good = [",
+        '  "https://a.example/?a=1&b=2", "HTTP://a", "mailto:a@b.example", "tel:1", "/a:b", "?a:b", "#a", "a/b", "",',
+        "].map(link);",
+        "export const bad = [",
+        '  "javascript:alert(1)", " \\u0001JavaScript:alert(1)", "java\\nscript:alert(1)", "data:text/html,x", "vbscript:x", "a:b",',
+        "].map(link);",
+        'export const based = html`<a href="${"javascript:alert(1)//"}/o/${"x\\"y"}">`;',
+      ].join("\n")
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.runError).toBeUndefined();
+    const good = r.exports.good as string[];
+    expect(good[0]).toBe('<a href="https://a.example/?a=1&amp;b=2">x</a>');
+    expect(good.filter((h) => h.includes("about:invalid"))).toEqual([]);
+    expect(new Set(r.exports.bad as string[])).toEqual(
+      new Set(['<a href="about:invalid#blocked">x</a>'])
+    );
+    expect(r.exports.based).toBe('<a href="about:invalid#blocked/o/x&quot;y">');
+  });
+
+  it("refuses values with no text form, by type", () => {
+    const errors = errorsOf(
+      "declare const o: { a: number }, u: unknown, m: string | undefined, d: Date;",
+      "html`${[1, 2]}`;",
+      "html`${o}`;",
+      "html`${() => 1}`;",
+      "html`${null}`;",
+      "html`${m}`;",
+      "html`${true as boolean}`;",
+      "html`${u}`;",
+      "html`${d}`;",
+      'html`${Symbol("s")}`;',
+      "function f<T>(t: T) { return html`${t}`; }"
+    );
+    expect(errors).toHaveLength(10);
+    for (const e of errors) expect(e).toMatch(/html can't print a value of type/);
+    expect(errors[0]).toContain('use .join("")');
+    expect(errors[4]).toContain("string | undefined");
+  });
+
+  it("finds null and undefined only with strictNullChecks", () => {
+    const code =
+      'import { html } from "@typesugar/strings";\n' +
+      "export const f = (v: string | undefined) => html`<p>${v}</p>`;\n";
+    expect(transformAndRun(code).errors).toHaveLength(1);
+    expect(transformAndRun(code, { strictNullChecks: false }).errors).toEqual([]);
+  });
+
+  it("accepts strings, numbers, bigints, enums, brands and any", () => {
+    expect(
+      errorsOf(
+        "enum N { A } enum S { A = 'a' }",
+        "declare const b: string & { __brand: 'Id' }, n: N, s: S, a: any, t: `x-${string}`, l: 'a' | 1;",
+        "export const f = () => html`${b}${n}${s}${a}${t}${l}${1n}${1}${N.A}`;",
+        "export function g<T extends string | number>(t: T, k: keyof { a: 1 }) { return html`${t}${k}`; }",
+        "export const h = html`<p>${html`<b>${1}</b>`}</p>`;"
+      )
+    ).toEqual([]);
   });
 });

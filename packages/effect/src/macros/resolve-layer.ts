@@ -262,8 +262,13 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
 /**
  * Runtime placeholder for resolveLayer<R>().
  * Should be transformed at compile time.
+ *
+ * Before expansion its type is a layer that provides `R` and cannot fail. Only
+ * the expanded code (`typesugar check --strict`) shows what else the layers
+ * provide, the errors they can fail with, and the tag class that an `@service`
+ * interface in `R` stands for.
  */
-export function resolveLayer<R>(_options?: { debug?: boolean }): never {
+export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect").Layer.Layer<R> {
   void _options;
   throw new Error(
     "resolveLayer<R>() was not transformed at compile time. " +

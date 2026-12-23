@@ -227,6 +227,15 @@ export const app = layerMake<A | B | E>(
     expect(m.built).toEqual(["CE"]);
   });
 
+  it("takes a layer made by another layerMake", () => {
+    const e = expand(`${services}
+const infra = layerMake<B>(Layer.succeed(B, { n: 2 }));
+export const app = layerMake<A | B>(Layer.effect(A, Effect.map(B, (b) => ({ n: b.n - 1 }))), infra);
+`);
+    expect(e.errors).toEqual([]);
+    expect(runApp(run(e.code))).toEqual([1, 2]);
+  });
+
   it("names an unused inline layer by its position, once", () => {
     const e = expand(`${services}
 export const app = layerMake<A>(
@@ -236,6 +245,41 @@ export const app = layerMake<A>(
 `);
     expect(e.errors).toEqual([]);
     expect(e.warnings.join("\n")).toMatch(/Unused layers [^:]*: <layer argument 2>$/m);
+  });
+});
+
+describe("layerMake<R>() and resolveLayer<R>() are typed as a Layer before expansion", () => {
+  /** The type errors of `src` as written, which is what the default check reports. */
+  function typeErrors(src: string): string[] {
+    source = src;
+    pipeline.invalidate(FILE);
+    const program: ts.Program = pipeline.getProgram();
+    return program
+      .getSemanticDiagnostics(program.getSourceFile(FILE))
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+  }
+  const program = (layer: string) => `
+import { Effect, Layer, Context } from "effect";
+import { layerMake, resolveLayer } from "./src/index.js";
+class A extends Context.Tag("A")<A, { readonly n: number }>() {}
+class B extends Context.Tag("B")<B, { readonly n: number }>() {}
+const aLive = Layer.succeed(A, { n: 1 });
+const bLive = Layer.succeed(B, { n: 2 });
+const prog = Effect.gen(function* () { return (yield* A).n + (yield* B).n; });
+export const n: number = Effect.runSync(Effect.provide(prog, ${layer}));
+`;
+
+  it.each(["layerMake<A | B>(aLive, bLive)", "resolveLayer<A | B>()"])(
+    "%s provides A and B",
+    (layer) => {
+      expect(typeErrors(program(layer))).toEqual([]);
+    }
+  );
+
+  it.each(["layerMake<A>(aLive)", "resolveLayer<A>()"])("%s leaves B required", (layer) => {
+    const errors = typeErrors(program(layer));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/Type 'B' is not assignable to type 'never'/);
   });
 });
 

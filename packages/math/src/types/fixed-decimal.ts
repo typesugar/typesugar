@@ -21,15 +21,17 @@
  */
 
 import type { Numeric, Integral, Ord, Eq } from "@typesugar/std";
-import { makeOrd } from "@typesugar/std";
+import { integralBigInt, makeOrd } from "@typesugar/std";
 import { roundBigInt, roundDiv, type RoundingMode, DEFAULT_ROUNDING_MODE } from "./rounding.js";
-import { parseDecimalString } from "./decimal-string.js";
+import { decimalOfNumber, formattable, parseDecimalString } from "./decimal-string.js";
 
 /**
  * A fixed-point decimal with N decimal places.
  *
  * Internally stored as a bigint scaled by 10^N.
- * The __scale brand ensures type-level tracking of decimal places.
+ * The __scale brand tracks the number of places in the type only: nothing records
+ * it at run time. So every parameter that must have the same scale is
+ * `NoInfer<N>`; otherwise TypeScript infers `2 | 4` and accepts a mix.
  *
  * @typeParam N - Number of decimal places (compile-time constant)
  *
@@ -40,21 +42,6 @@ import { parseDecimalString } from "./decimal-string.js";
  * ```
  */
 export type FixedDecimal<N extends number> = bigint & { readonly __scale: N };
-
-/**
- * Configuration for fixed-decimal arithmetic operations.
- */
-export interface FixedDecimalConfig {
-  /** Rounding mode for operations that need rounding (multiplication, division) */
-  roundingMode: RoundingMode;
-}
-
-/**
- * Default configuration for fixed-decimal operations.
- */
-export const defaultConfig: FixedDecimalConfig = {
-  roundingMode: DEFAULT_ROUNDING_MODE,
-};
 
 /**
  * Internal scale factor cache to avoid repeated computation.
@@ -71,7 +58,8 @@ function getScaleFactor(scale: number): bigint {
 }
 
 /**
- * Create a FixedDecimal from a number, string, or bigint.
+ * Create a FixedDecimal from a number, string, or bigint. A number is read as
+ * the decimal it prints as, then rounded once.
  *
  * @param value - Input value to convert
  * @param scale - Number of decimal places
@@ -81,7 +69,7 @@ function getScaleFactor(scale: number): bigint {
  * @example
  * ```typescript
  * fixed(12.34, 2);     // 1234n as FixedDecimal<2>
- * fixed("12.345", 2);  // 1235n as FixedDecimal<2> (rounded)
+ * fixed("12.345", 2);  // 1234n as FixedDecimal<2> (a tie, rounded to even)
  * fixed(1234n, 2);     // 1234n as FixedDecimal<2> (assumes already scaled)
  * ```
  */
@@ -90,39 +78,16 @@ export function fixed<N extends number>(
   scale: N,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): FixedDecimal<N> {
-  const scaleFactor = getScaleFactor(scale);
-
+  getScaleFactor(scale); // throws for a negative or fractional scale
   if (typeof value === "bigint") {
     // Assume already at correct scale
     return value as FixedDecimal<N>;
   }
 
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new RangeError("FixedDecimal: cannot convert non-finite number");
-    }
-    // Convert via scaled integer
-    const scaled = value * Number(scaleFactor);
-    // Round to integer
-    const rounded = roundBigInt(BigInt(Math.trunc(scaled * 1e10)), 0, 10, mode);
-    return rounded as FixedDecimal<N>;
-  }
-
-  // String parsing
-  return fixedFromString(value, scale, mode);
-}
-
-/**
- * Parse a string into a FixedDecimal: exact parse, then a single rounding to
- * `scale` (MU-9: a negative exponent used to multiply by 10^|exp| instead of
- * dividing). Malformed input throws (MU-19).
- */
-function fixedFromString<N extends number>(
-  s: string,
-  scale: N,
-  mode: RoundingMode
-): FixedDecimal<N> {
-  const { unscaled, scale: inputScale } = parseDecimalString(s, "FixedDecimal");
+  const { unscaled, scale: inputScale } =
+    typeof value === "number"
+      ? decimalOfNumber(value, "FixedDecimal")
+      : parseDecimalString(value, "FixedDecimal");
   return roundBigInt(unscaled, scale, inputScale, mode) as FixedDecimal<N>;
 }
 
@@ -143,14 +108,14 @@ export function fixedOne<N extends number>(scale: N): FixedDecimal<N> {
 /**
  * Convert a FixedDecimal to a JavaScript number.
  */
-export function fixedToNumber<N extends number>(fd: FixedDecimal<N>, scale: N): number {
+export function fixedToNumber<N extends number>(fd: FixedDecimal<N>, scale: NoInfer<N>): number {
   return Number(fd) / Number(getScaleFactor(scale));
 }
 
 /**
  * Convert a FixedDecimal to a string representation.
  */
-export function fixedToString<N extends number>(fd: FixedDecimal<N>, scale: N): string {
+export function fixedToString<N extends number>(fd: FixedDecimal<N>, scale: NoInfer<N>): string {
   const scaleFactor = getScaleFactor(scale);
 
   if (scale === 0) {
@@ -172,25 +137,24 @@ export function fixedToString<N extends number>(fd: FixedDecimal<N>, scale: N): 
  */
 export function fixedFormat<N extends number>(
   fd: FixedDecimal<N>,
-  scale: N,
+  scale: NoInfer<N>,
   locale?: string,
   options?: Intl.NumberFormatOptions
 ): string {
-  const num = fixedToNumber(fd, scale);
   const opts: Intl.NumberFormatOptions = {
     minimumFractionDigits: scale,
     maximumFractionDigits: scale,
     ...options,
   };
-  return new Intl.NumberFormat(locale, opts).format(num);
+  return new Intl.NumberFormat(locale, opts).format(formattable(fixedToString(fd, scale)));
 }
 
 /**
- * Round a FixedDecimal to fewer decimal places.
+ * Change the number of decimal places of a FixedDecimal, rounding if it shrinks.
  */
 export function fixedRound<N extends number, M extends number>(
   fd: FixedDecimal<N>,
-  fromScale: N,
+  fromScale: NoInfer<N>,
   toScale: M,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): FixedDecimal<M> {
@@ -199,28 +163,22 @@ export function fixedRound<N extends number, M extends number>(
 }
 
 /**
- * Change the scale of a FixedDecimal.
- */
-export function fixedRescale<N extends number, M extends number>(
-  fd: FixedDecimal<N>,
-  fromScale: N,
-  toScale: M,
-  mode: RoundingMode = DEFAULT_ROUNDING_MODE
-): FixedDecimal<M> {
-  return fixedRound(fd, fromScale, toScale, mode);
-}
-
-/**
  * Compare two FixedDecimals of the same scale.
  */
-export function fixedCompare<N extends number>(a: FixedDecimal<N>, b: FixedDecimal<N>): -1 | 0 | 1 {
+export function fixedCompare<N extends number>(
+  a: FixedDecimal<N>,
+  b: FixedDecimal<NoInfer<N>>
+): -1 | 0 | 1 {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**
  * Check if two FixedDecimals are equal.
  */
-export function fixedEquals<N extends number>(a: FixedDecimal<N>, b: FixedDecimal<N>): boolean {
+export function fixedEquals<N extends number>(
+  a: FixedDecimal<N>,
+  b: FixedDecimal<NoInfer<N>>
+): boolean {
   return a === b;
 }
 
@@ -271,7 +229,7 @@ export function fixedIsNegative<N extends number>(fd: FixedDecimal<N>): boolean 
  */
 export function fixedAdd<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>
+  b: FixedDecimal<NoInfer<N>>
 ): FixedDecimal<N> {
   return ((a as bigint) + (b as bigint)) as FixedDecimal<N>;
 }
@@ -281,7 +239,7 @@ export function fixedAdd<N extends number>(
  */
 export function fixedSub<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>
+  b: FixedDecimal<NoInfer<N>>
 ): FixedDecimal<N> {
   return ((a as bigint) - (b as bigint)) as FixedDecimal<N>;
 }
@@ -291,8 +249,8 @@ export function fixedSub<N extends number>(
  */
 export function fixedMul<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>,
-  scale: N,
+  b: FixedDecimal<NoInfer<N>>,
+  scale: NoInfer<N>,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): FixedDecimal<N> {
   // a * b gives scale 2N, need to round back to N
@@ -305,8 +263,8 @@ export function fixedMul<N extends number>(
  */
 export function fixedDiv<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>,
-  scale: N,
+  b: FixedDecimal<NoInfer<N>>,
+  scale: NoInfer<N>,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): FixedDecimal<N> {
   if (b === 0n) {
@@ -319,24 +277,26 @@ export function fixedDiv<N extends number>(
 }
 
 /**
- * Integer division of FixedDecimals (result is integer part only).
+ * Whole number of times `b` goes into `a`, truncated toward zero:
+ * 10.00 and 3.00 give 3.00. `fixedMod` is the matching remainder.
  */
 export function fixedQuot<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>
+  b: FixedDecimal<NoInfer<N>>,
+  scale: NoInfer<N>
 ): FixedDecimal<N> {
   if (b === 0n) {
     throw new RangeError("FixedDecimal division by zero");
   }
-  return ((a as bigint) / (b as bigint)) as FixedDecimal<N>;
+  return (((a as bigint) / (b as bigint)) * getScaleFactor(scale)) as FixedDecimal<N>;
 }
 
 /**
- * Modulo operation on FixedDecimals.
+ * Remainder of `fixedQuot`, with the sign of `a` (like `%`).
  */
 export function fixedMod<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>
+  b: FixedDecimal<NoInfer<N>>
 ): FixedDecimal<N> {
   if (b === 0n) {
     throw new RangeError("FixedDecimal division by zero");
@@ -345,17 +305,18 @@ export function fixedMod<N extends number>(
 }
 
 /**
- * Scale a FixedDecimal by a number (useful for percentages, quantities).
+ * Scale a FixedDecimal by a number (useful for percentages, quantities). The
+ * multiplier is read as the decimal it prints as, whatever its number of
+ * places, and the product is rounded once.
  */
 export function fixedScale<N extends number>(
   fd: FixedDecimal<N>,
   multiplier: number,
-  scale: N,
+  scale: NoInfer<N>,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): FixedDecimal<N> {
-  // Convert multiplier to same-scale fixed decimal and multiply
-  const scaledMultiplier = fixed(multiplier, scale, mode);
-  return fixedMul(fd, scaledMultiplier, scale, mode);
+  const factor = decimalOfNumber(multiplier, "fixedScale");
+  return roundBigInt((fd as bigint) * factor.unscaled, 0, factor.scale, mode) as FixedDecimal<N>;
 }
 
 /**
@@ -363,7 +324,7 @@ export function fixedScale<N extends number>(
  */
 export function fixedMin<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>
+  b: FixedDecimal<NoInfer<N>>
 ): FixedDecimal<N> {
   return a < b ? a : b;
 }
@@ -373,7 +334,7 @@ export function fixedMin<N extends number>(
  */
 export function fixedMax<N extends number>(
   a: FixedDecimal<N>,
-  b: FixedDecimal<N>
+  b: FixedDecimal<NoInfer<N>>
 ): FixedDecimal<N> {
   return a > b ? a : b;
 }
@@ -383,10 +344,18 @@ export function fixedMax<N extends number>(
  */
 export function fixedClamp<N extends number>(
   fd: FixedDecimal<N>,
-  lo: FixedDecimal<N>,
-  hi: FixedDecimal<N>
+  lo: FixedDecimal<NoInfer<N>>,
+  hi: FixedDecimal<NoInfer<N>>
 ): FixedDecimal<N> {
   return fd < lo ? lo : fd > hi ? hi : fd;
+}
+
+/** `a^n`, rounded once. */
+function fixedPow(a: bigint, n: bigint, factor: bigint, mode: RoundingMode): bigint {
+  // a^n in units of 1/factor: (a/factor)^n · factor
+  if (n >= 0n) return roundDiv(a ** n * factor, factor ** n, mode);
+  if (a === 0n) throw new RangeError("FixedDecimal pow: negative power of zero");
+  return roundDiv(factor ** -n * factor, a ** -n, mode);
 }
 
 /**
@@ -407,19 +376,13 @@ export function fixedNumeric<N extends number>(
     mul: (a, b) => fixedMul(a, b, scale, mode),
     div: (a, b) => fixedDiv(a, b, scale, mode),
     pow: (a, b) => {
-      const n = Number(b / 10n ** BigInt(scale));
-      const intN = Math.round(n);
-      if (intN === 0) return fixedOne(scale);
-      let result = fixedOne(scale) as FixedDecimal<N>;
-      for (let i = 0; i < Math.abs(intN); i++) {
-        result = fixedMul(
-          result,
-          intN > 0 ? a : fixedDiv(fixedOne(scale), a, scale, mode),
-          scale,
-          mode
+      const factor = getScaleFactor(scale);
+      if ((b as bigint) % factor !== 0n) {
+        throw new RangeError(
+          `FixedDecimal pow: exponent must be an integer, got ${fixedToString(b, scale)}`
         );
       }
-      return result;
+      return fixedPow(a, (b as bigint) / factor, factor, mode) as FixedDecimal<N>;
     },
     negate: fixedNegate,
     abs: fixedAbs,
@@ -432,19 +395,31 @@ export function fixedNumeric<N extends number>(
 }
 
 /**
- * Create an Integral typeclass instance for FixedDecimal<N>.
+ * Create an Integral typeclass instance for FixedDecimal<N>: `div` and `mod`
+ * round the quotient toward -∞, `quot` and `rem` toward zero, and in both pairs
+ * `quotient * b + remainder` is `a`. For true division use `fixedDiv`.
  */
-export function fixedIntegral<N extends number>(
-  scale: N,
-  mode: RoundingMode = DEFAULT_ROUNDING_MODE
-): Integral<FixedDecimal<N>> {
+export function fixedIntegral<N extends number>(scale: N): Integral<FixedDecimal<N>> {
+  const factor = getScaleFactor(scale);
+  const div = (a: FixedDecimal<N>, b: FixedDecimal<N>): FixedDecimal<N> => {
+    if (b === 0n) {
+      throw new RangeError("FixedDecimal division by zero");
+    }
+    return (integralBigInt.div(a, b) * factor) as FixedDecimal<N>;
+  };
+  const mod = (a: FixedDecimal<N>, b: FixedDecimal<N>): FixedDecimal<N> => {
+    if (b === 0n) {
+      throw new RangeError("FixedDecimal division by zero");
+    }
+    return integralBigInt.mod(a, b) as FixedDecimal<N>;
+  };
   return {
-    div: (a, b) => fixedDiv(a, b, scale, mode),
-    mod: (a, b) => fixedMod(a, b),
-    quot: fixedQuot,
-    rem: fixedMod,
-    divMod: (a, b) => [fixedQuot(a, b), fixedMod(a, b)],
-    toInteger: (a) => a as bigint,
+    div,
+    mod,
+    quot: (a, b) => fixedQuot(a, b, scale),
+    rem: (a, b) => fixedMod(a, b),
+    divMod: (a, b) => [div(a, b), mod(a, b)],
+    toInteger: (a) => (a as bigint) / factor,
   };
 }
 

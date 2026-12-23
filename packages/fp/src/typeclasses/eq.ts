@@ -311,22 +311,12 @@ export const ordBoolean: Ord<boolean> = {
   greaterThanOrEqual: (x, y) => x || !y,
 };
 /**
- * Ord for dates - enables `d1 < d2` operator rewriting
+ * Ord for dates - enables `d1 < d2` operator rewriting. Invalid dates sort
+ * after every other date and are equal to each other, as NaN in `ordNumber`.
  */
 /** @impl Ord<Date> */
-export const ordDate: Ord<Date> = {
-  equals: (x, y) => x.getTime() === y.getTime(),
-  notEquals: (x, y) => x.getTime() !== y.getTime(),
-  compare: (x, y) => {
-    const tx = x.getTime();
-    const ty = y.getTime();
-    return tx < ty ? LT : tx > ty ? GT : EQ;
-  },
-  lessThan: (x, y) => x.getTime() < y.getTime(),
-  lessThanOrEqual: (x, y) => x.getTime() <= y.getTime(),
-  greaterThan: (x, y) => x.getTime() > y.getTime(),
-  greaterThanOrEqual: (x, y) => x.getTime() >= y.getTime(),
-};
+export const ordDate: Ord<Date> = contramapOrd(ordNumber, (d) => d.getTime());
+
 // ============================================================================
 // Instance Creators
 // ============================================================================

@@ -8,8 +8,8 @@
 import type { Graph, GraphEdge } from "./types.js";
 import { adjacencyList } from "./graph.js";
 import type { Monoid, Ord } from "@typesugar/std";
-import { eqString, hashString } from "@typesugar/std";
-import { graphLike, weightedGraphLike, type GraphLike } from "./typeclass.js";
+import { eqString, hashString, ordNumber } from "@typesugar/std";
+import { graphLike, type GraphLike } from "./typeclass.js";
 import {
   topoSortG,
   hasCyclesG,
@@ -20,19 +20,6 @@ import {
   dijkstraWithG,
   sccG,
   requireDirected,
-} from "./generic-algorithms.js";
-
-// Re-export generic algorithms
-export {
-  topoSortG,
-  hasCyclesG,
-  bfsG,
-  dfsG,
-  reachableG,
-  hasPathG,
-  shortestPathG,
-  dijkstraWithG,
-  sccG,
 } from "./generic-algorithms.js";
 
 /**
@@ -47,10 +34,6 @@ export interface PathCostConfig<W> {
   /** Extract weight from an edge (defaults to edge.weight if present) */
   readonly getWeight: (edge: GraphEdge) => W;
 }
-
-// ============================================================================
-// Backward-compatible wrappers that delegate to generic algorithms
-// ============================================================================
 
 /**
  * `graphLike` with successors read from an adjacency list built once. The plain
@@ -75,7 +58,7 @@ export function topoSort(
 }
 
 /**
- * Detect all elementary cycles using Johnson's algorithm (simplified DFS variant).
+ * Detect all elementary cycles, each listed once even when edges are parallel, using Johnson's algorithm (simplified DFS variant).
  *
  * Directed graphs only: throws a `TypeError` for an undirected graph (where
  * every edge would otherwise be reported as a 2-cycle). The number of
@@ -84,7 +67,7 @@ export function topoSort(
  */
 export function detectCycles(graph: Graph): string[][] {
   requireDirected(graph, graphLike, "detectCycles");
-  const adj = adjacencyList(graph);
+  const adj = new Map([...adjacencyList(graph)].map(([id, succ]) => [id, [...new Set(succ)]]));
   const nodeIds = [...adj.keys()];
   const order = new Map<string, number>();
   nodeIds.forEach((id, i) => order.set(id, i));
@@ -253,21 +236,9 @@ export const numberMonoid: Monoid<number> = {
 };
 
 /**
- * Default number-based Ord for path costs.
- * Standard numeric ordering.
- */
-export const numberOrd: Ord<number> = {
-  equals: (a, b) => a === b,
-  compare: (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-  lessThan: (a, b) => a < b,
-  lessThanOrEqual: (a, b) => a <= b,
-  greaterThan: (a, b) => a > b,
-  greaterThanOrEqual: (a, b) => a >= b,
-} as Ord<number>;
-
-/**
  * Dijkstra's algorithm for weighted shortest path (number weights).
- * Edges without explicit weight are treated as weight 1.
+ * Edges without explicit weight are treated as weight 1. Weights must be 0 or
+ * more: throws a `RangeError` if any edge has a negative or `NaN` weight.
  *
  * For custom weight types, use `dijkstraWith` with appropriate Monoid and Ord.
  */
@@ -276,10 +247,18 @@ export function dijkstra(
   from: string,
   to: string
 ): { path: string[]; weight: number } | null {
+  // The search stops at the target, so it can miss a bad edge beyond it.
+  for (const { from: source, to: target, weight = 1 } of graph.edges) {
+    if (!(weight >= 0)) {
+      throw new RangeError(
+        `Edge ${source} -> ${target} has weight ${weight}: dijkstra needs weights of 0 or more`
+      );
+    }
+  }
   return dijkstraWith(graph, from, to, {
     monoid: numberMonoid,
-    ord: numberOrd,
-    getWeight: (e) => e.weight ?? 1,
+    ord: ordNumber,
+    getWeight: ({ weight = 1 }) => weight,
   });
 }
 
@@ -301,13 +280,15 @@ export function isDAG(graph: Graph): boolean {
 /**
  * Compute the transitive closure: an edge (u,v) exists iff v is reachable from
  * u by a path of one or more edges. In particular `u -> u` is included exactly
- * when u lies on a cycle (or has a self-loop).
+ * when u lies on a cycle (or has a self-loop). The closure of an undirected
+ * graph is undirected, with one edge for each connected pair.
  */
 export function transitiveClosure(graph: Graph): Graph {
   const nodeIds = [...adjacencyList(graph).keys()];
   const newEdges: GraphEdge[] = [];
 
   const adjacency = indexed(graph);
+  const done = new Set<string>();
   for (const nodeId of nodeIds) {
     const reached = new Set(bfsG(graph, nodeId, adjacency, eqString, hashString));
     // `reachable` includes the start node itself (the empty path). Keep it only
@@ -319,8 +300,11 @@ export function transitiveClosure(graph: Graph): Graph {
     );
     if (!onCycle) reached.delete(nodeId);
     for (const target of reached) {
+      // An undirected edge already joins this pair.
+      if (!graph.directed && done.has(target)) continue;
       newEdges.push({ from: nodeId, to: target });
     }
+    done.add(nodeId);
   }
 
   const listed = new Map(graph.nodes.map((n) => [n.id, n]));

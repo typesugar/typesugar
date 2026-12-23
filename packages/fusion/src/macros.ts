@@ -614,7 +614,7 @@ function typeNodeOf(
 }
 
 // ============================================================================
-// Macro definitions
+// Macro definition
 // ============================================================================
 
 /** The loop for `chain`, or why there is none. */
@@ -640,30 +640,6 @@ function fuse(ctx: MacroContext, chain: ts.Expression): ts.Expression | Unfusabl
   if (steps instanceof Unfusable) return steps;
   return emitFusedLoop(ctx, { chain, ...receiver, ...steps });
 }
-
-/**
- * @deprecated Generated names now come from `ctx.generateUniqueName`, which is
- * per-file and reproducible, so there is no module-global counter to reset.
- */
-export function resetFusionCounter(): void {}
-
-/**
- * The `lazy` expression macro.
- *
- * Kept for API compatibility but NOT registered: it was a pass-through, and
- * registering an identity macro made the transformer drop the user's
- * `import { lazy }` (it removes imports that resolve to macros), so every
- * `lazy(...)` call outside `fused()` became a ReferenceError at runtime.
- * `lazy` is an ordinary runtime function.
- */
-export const lazyMacro = defineExpressionMacro({
-  name: "lazy",
-  module: "@typesugar/fusion",
-  description: "Create a lazy, fused iterator pipeline",
-  expand(_ctx, callExpr, _args) {
-    return callExpr;
-  },
-});
 
 /**
  * The `fused` expression macro — compile-time loop fusion.

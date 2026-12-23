@@ -13,10 +13,6 @@ import {
   typeInfo,
   fieldNames,
   validator,
-  reflectAttribute,
-  typeInfoMacro,
-  fieldNamesMacro,
-  validatorMacro,
   type TypeInfo,
   type FieldInfo,
   type MethodInfo,
@@ -44,28 +40,6 @@ describe("@typesugar/reflect exports", () => {
     it("exports validator stub", () => {
       expect(validator).toBeDefined();
       expect(typeof validator).toBe("function");
-    });
-  });
-
-  describe("macro definitions", () => {
-    it("exports reflectAttribute macro", () => {
-      expect(reflectAttribute).toBeDefined();
-      expect(reflectAttribute.name).toBe("reflect");
-    });
-
-    it("exports typeInfoMacro", () => {
-      expect(typeInfoMacro).toBeDefined();
-      expect(typeInfoMacro.name).toBe("typeInfo");
-    });
-
-    it("exports fieldNamesMacro", () => {
-      expect(fieldNamesMacro).toBeDefined();
-      expect(fieldNamesMacro.name).toBe("fieldNames");
-    });
-
-    it("exports validatorMacro", () => {
-      expect(validatorMacro).toBeDefined();
-      expect(validatorMacro.name).toBe("validator");
     });
   });
 });

@@ -955,18 +955,9 @@ importers:
       '@typesugar/core':
         specifier: workspace:*
         version: link:../core
-      '@typesugar/derive':
-        specifier: workspace:*
-        version: link:../derive
-      '@typesugar/fp':
-        specifier: workspace:*
-        version: link:../fp
       '@typesugar/macros':
         specifier: workspace:*
         version: link:../macros
-      '@typesugar/reflect':
-        specifier: workspace:*
-        version: link:../reflect
       '@typesugar/std':
         specifier: workspace:*
         version: link:../std
@@ -976,15 +967,16 @@ importers:
       '@typesugar/type-system':
         specifier: workspace:*
         version: link:../type-system
-      '@typesugar/typeclass':
-        specifier: workspace:*
-        version: link:../typeclass
       typescript:
         specifier: '>=5.9.0 <7.0.0'
         version: 5.9.3
       unplugin-typesugar:
         specifier: workspace:*
         version: link:../unplugin-typesugar
+    devDependencies:
+      '@typesugar/fp':
+        specifier: workspace:*
+        version: link:../fp
 
   packages/units:
     dependencies:

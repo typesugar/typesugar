@@ -7,6 +7,7 @@
  */
 
 import * as ts from "typescript";
+import * as fs from "fs";
 import * as path from "path";
 import { createUnplugin, type UnpluginFactory } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
@@ -20,14 +21,15 @@ import { assertSupportedTypeScript, config as typesugarConfig } from "@typesugar
 import remapping, { type SourceMapInput } from "@ampproject/remapping";
 
 export interface TypesugarPluginOptions {
-  /** Path to tsconfig.json (default: auto-detected) */
+  /** Path to tsconfig.json, relative to the project root (default: searched for upward from it) */
   tsconfig?: string;
 
   /**
    * Files to transform: a RegExp, a glob, or an array of either (default:
-   * `/\.[jt]sx?$/`). Globs use picomatch syntax and are matched against the
+   * `/\.[cm]?[jt]sx?$/`). Globs use picomatch syntax and are matched against the
    * absolute module path; a relative glob (`"src/**\/*.ts"`) is resolved
-   * against the project root (Vite's `root`, else the working directory),
+   * against the project root (Vite's `root`, esbuild's `absWorkingDir`,
+   * webpack's or Rspack's `context`, else the working directory),
    * and one starting with `**` matches anywhere.
    */
   include?: RegExp | string | Array<RegExp | string>;
@@ -93,7 +95,7 @@ type RollupPlugin = NonNullable<import("unplugin").UnpluginOptions["rollup"]> & 
 
 type FilterPattern = RegExp | string | Array<RegExp | string>;
 
-const DEFAULT_INCLUDE = /\.[jt]sx?$/;
+const DEFAULT_INCLUDE = /\.[cm]?[jt]sx?$/;
 
 /**
  * Declaration files hold no code for a macro to expand. tsdown's declaration
@@ -105,6 +107,10 @@ const DECLARATION_FILE = /\.d\.[cm]?ts$/;
 /** The patterns as text (JSON would turn a RegExp into `{}`). */
 function patternKey(pattern: FilterPattern | undefined): string[] {
   return [pattern ?? []].flat().map(String);
+}
+
+function realPath(dir: string): string {
+  return fs.existsSync(dir) ? fs.realpathSync(dir) : dir;
 }
 
 /** Whether any include pattern names node_modules (an explicit opt-in). */
@@ -130,14 +136,20 @@ function createTransformFilter(
   // globs). createFilter alone would read `[]` as "no include filter" and
   // accept every module, CSS and JSON included.
   if (Array.isArray(include) && include.length === 0) return () => false;
-  const filter = createFilter(include ?? DEFAULT_INCLUDE, exclude, { resolve: root });
+  // A bundler names a file by its real path or, when it keeps symlinks, by the
+  // path through the root it was given.
+  const roots = new Set([root, realPath(root)]);
+  const included = Array.from(roots, (resolve) =>
+    createFilter(include ?? DEFAULT_INCLUDE, undefined, { resolve })
+  );
+  const notExcluded = Array.from(roots, (resolve) => createFilter(undefined, exclude, { resolve }));
   const keepNodeModules = includesNodeModules(include);
   return (id) => {
     const normalizedId = id.replace(/\\/g, "/");
     // `(^|/)`: a relative id (`node_modules/x.js`) is under node_modules too.
     if (!keepNodeModules && /(^|\/)node_modules\//.test(normalizedId)) return false;
     if (DECLARATION_FILE.test(normalizedId)) return false;
-    return filter(normalizedId);
+    return included.some((f) => f(normalizedId)) && notExcluded.every((f) => f(normalizedId));
   };
 }
 
@@ -170,11 +182,15 @@ function toJavaScript(code: string, file: string, options: ts.CompilerOptions) {
   // Without the project's `plugins`: a ts-patched TypeScript runs each
   // `{ "transform": ... }` entry in transpileModule too.
   const { plugins: _plugins, ...compilerOptions } = options;
+  // TypeScript turns the imports and exports of a `.cts` file into CommonJS
+  // whatever `module` says, and Rollup and Vite read only ES modules. Under a
+  // `.ts` name, `Preserve` keeps the syntax the author wrote.
+  const isCts = file.endsWith(".cts");
   const result = ts.transpileModule(code, {
-    fileName: file,
+    fileName: isCts ? file.replace(/\.cts$/, ".ts") : file,
     compilerOptions: {
       ...compilerOptions,
-      module: ts.ModuleKind.ESNext,
+      module: isCts ? ts.ModuleKind.Preserve : ts.ModuleKind.ESNext,
       target: compilerOptions.target ?? ts.ScriptTarget.ESNext,
       jsx: ts.JsxEmit.Preserve,
       sourceMap: true,
@@ -188,7 +204,10 @@ function toJavaScript(code: string, file: string, options: ts.CompilerOptions) {
   });
   return {
     code: result.outputText.replace(/\n\/\/# sourceMappingURL=.*$/, ""),
-    map: result.sourceMapText!,
+    map: JSON.stringify({
+      ...JSON.parse(result.sourceMapText!),
+      sources: [path.basename(file)],
+    }),
   };
 }
 
@@ -316,8 +335,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   const framework: string = meta?.framework ?? "unknown";
   const emitJs = needsEmitJs(framework);
   const isWebpack = framework === "webpack" || framework === "rspack";
-  /** Project root: Vite's `config.root` when known, else process.cwd(). */
+  /** Project root: the bundler's own setting when it has one, else process.cwd(). */
   let root = process.cwd();
+  /** The working directory of the esbuild builds that use this plugin object. */
+  let esbuildRoot: string | undefined;
   /** include/exclude predicate, rebuilt if the root changes. */
   let transformFilter: { root: string; test: (id: string) => boolean } | undefined;
 
@@ -451,7 +472,23 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     name: "typesugar",
     enforce: "pre",
 
+    esbuild: {
+      config(buildOptions) {
+        const dir = buildOptions.absWorkingDir ?? process.cwd();
+        // One plugin object has one root and one Program, and esbuild shares it
+        // between every build that lists it.
+        if (esbuildRoot !== undefined && realPath(esbuildRoot) !== realPath(dir)) {
+          throw new Error(
+            `[typesugar] one plugin object can't serve builds with different working directories ` +
+              `(${esbuildRoot} and ${dir}). Call typesugar() once for each build.`
+          );
+        }
+        root = esbuildRoot = dir;
+      },
+    },
+
     webpack(compiler) {
+      root = compiler.context;
       // webpack's filesystem cache keeps transformed modules between runs and
       // can't see what else decides a transform's result.
       const cache = compiler.options.cache;
@@ -490,6 +527,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         };
         return { ...inputOptions, plugins: [inputOptions.plugins, removeTypes].flat() };
       },
+    },
+
+    rspack(compiler) {
+      root = compiler.context;
     },
 
     vite: {
@@ -631,7 +672,8 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       }
 
       const compilerOptions = view.pipeline.getCompilerOptions();
-      if (emitJs && compilerOptions.rewriteRelativeImportExtensions) {
+      const isCts = file.endsWith(".cts");
+      if (emitJs && (isCts || compilerOptions.rewriteRelativeImportExtensions)) {
         const js = toJavaScript(result.code, file, compilerOptions);
         const maps = result.sourceMap ? [js.map, result.sourceMap] : [js.map];
         return { code: js.code, map: remapping(maps as SourceMapInput[], () => null).toString() };

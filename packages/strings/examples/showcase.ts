@@ -8,7 +8,7 @@ import { assert, typeAssert, type Equal } from "@typesugar/testing";
 import { fmt, html, raw, regex } from "@typesugar/strings";
 
 // ============================================================================
-// html: an order email, with every value escaped for text and quoted attributes
+// html: an order email, with every value escaped for where it lands
 // ============================================================================
 
 interface Order {
@@ -38,6 +38,11 @@ assert(
       "<ul><li>2 x 12&quot; pan</li><li>1 x Lid</li></ul>",
   "names can't add markup"
 );
+
+const link = (url: string) => html`<a href="${url}">Track it</a>`;
+assert(link("https://shop.example/a?b&c") === '<a href="https://shop.example/a?b&amp;c">Track it</a>');
+assert(link("javascript:alert(1)") === '<a href="about:invalid#blocked">Track it</a>');
+// html`<a title=${name}>` is a compile error: the unquoted attribute can't be made safe
 
 // ============================================================================
 // regex: a pattern checked when the file compiles

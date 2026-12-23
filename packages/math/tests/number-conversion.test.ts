@@ -6,10 +6,12 @@ import { describe, it, expect } from "vitest";
 import {
   bigDecimal,
   bigDecimalToNumber,
+  meters,
   numericRational,
   rational,
   rationalFromNumber,
   rationalToNumber,
+  unitToRational,
 } from "../src/index.js";
 import { prng } from "./helpers/reference.js";
 
@@ -75,7 +77,6 @@ describe("Rational from number", () => {
 
   it("drops float noise that the default bound excludes", () => {
     expect(rationalFromNumber(0.1 + 0.2)).toEqual({ num: 3n, den: 10n });
-    expect(numericRational.fromNumber(4.35 * 100)).toEqual({ num: 435n, den: 1n });
   });
 
   it("rejects a denominator bound below 1, unless the number is an integer", () => {
@@ -131,5 +132,19 @@ describe("BigDecimal to number", () => {
 
   it("handles more digits than a double can hold", () => {
     expect(bigDecimalToNumber(bigDecimal("1." + "0".repeat(399) + "1"))).toBe(1);
+  });
+});
+
+describe("numericRational.fromNumber and unitToRational", () => {
+  it("convert back to the same number", () => {
+    expect(numericRational.fromNumber(1e-7)).toEqual({ num: 1n, den: 10n ** 7n });
+    expect(unitToRational(meters(1e-7))).toEqual({ num: 1n, den: 10n ** 7n });
+    expect(unitToRational(meters(1.5))).toEqual({ num: 3n, den: 2n });
+    const rand = prng(15);
+    for (let i = 0; i < 500; i++) {
+      const x = randDouble(rand);
+      const back = rationalToNumber(numericRational.fromNumber(x));
+      if (back !== x) expect({ x, back }).toEqual({ x, back: x });
+    }
   });
 });

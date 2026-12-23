@@ -54,7 +54,7 @@ user1 === user2; // Compiles to User.Eq.equals(user1, user2)
 ```
 
 For a collection, build the instance from the one for its contents: `eqArray(E)`, `eqSet(E)`, `eqMap(EK, EV)` and
-`eqRecord(E)`. Arrays compare in order; sets, maps and records compare in any order.
+`eqRecord(E)`. Arrays compare in order; sets, maps and records compare in any order. `eqUint8Array` compares bytes.
 
 ```typescript
 import { eqSet, eqDate } from "@typesugar/std";
@@ -67,7 +67,7 @@ eqSet(eqDate).equals(a, b); // true
 ### Hash — Hash Codes
 
 A number for hash-based collections. Equal values must hash alike, so each `Eq` above has its `Hash`: `hashArray(H)`,
-`hashSet(H)`, `hashMap(HK, HV)` and `hashRecord(H)`. Use the pair together, built from matching
+`hashSet(H)`, `hashMap(HK, HV)`, `hashRecord(H)` and `hashUint8Array`. Use the pair together, built from matching
 instances. The [std README](https://github.com/typesugar/typesugar/tree/main/packages/std#eq-and-hash-for-collections)
 has the exact rules.
 
