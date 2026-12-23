@@ -62,16 +62,26 @@ PEP for migration):
   tokens, not a regex; after parsing, `$` and the placeholders are
   substituted on the syntax tree. A predicate that is not a single
   expression is reported and gives no facts. Not a migration target.
-- `core/src/underlying-type.ts` — `parseTypeText` parses a type-rewrite
-  entry's `underlyingTypeText` with `ts.createSourceFile` (outside any
-  `MacroContext`), once per entry, for the TS9228 check to tell which of the
-  type's members the representation has too. Nothing is generated from it.
-  For `@opaque` the text is the tag's comment, user-written source the
-  checker hands over only as text (the refinement-index case). For `@adt`
-  the entry's text is joined from the variant names when the index builds
-  the entry (`adt.ts`), so the string contract is the entry's, not this
-  file's; making `TypeRewriteEntry` carry a type node instead is the bigger
-  refactor, like the `auto-derive.ts` caches.
+- `core/src/tag-type.ts` — `typeInTag` parses the comment of an `@opaque` tag
+  with `ts.createSourceFile` (outside any `MacroContext`) to find where its
+  type ends and a description begins. The tag is user-written source that the
+  checker hands over only as text (the refinement-index case). Nothing is
+  generated from the parsed node, and what the type means isn't read from it.
+- `core/src/representation-probe.ts` — asks the checker what an `@opaque`
+  tag's type means. A tag is comment text, so the checker has no node for it:
+  the text is added as a property of the interface, in a second `ts.Program`
+  that shares the first one's other SourceFiles, and the files with a tag are
+  parsed again with `ts.createSourceFile` (all of them, when another copy of
+  TypeScript made the first program, as under `tspc` or in the editor). A checker only takes types from a
+  program's own source, so a `ts.factory` node can't be asked about instead.
+  Only answers leave the module (does `value` read the representation or a
+  member of it), never its types, nodes or text; it replaced code that worked
+  out types by hand and got ordinary ones wrong. Not a migration target.
+- `transformer-core/src/type-rewrite-providers.ts` — `leadingTag` parses the
+  JSDoc comment before a declaration of a `.d.ts` with `ts.createSourceFile`.
+  TypeScript may leave the JSDoc of a program's files unparsed
+  (`jsDocParsingMode`), so there is no tag node to receive. It reads the tag
+  and generates nothing.
 
 The original `builtinDerivations` + `convertToCompanionAssignment` legacy exception
 was removed in 2026-05 after they were confirmed to be dead code (orphaned by
@@ -109,7 +119,7 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   AST — because the file is something a human wrote and may have their own
   comments/formatting elsewhere in it that a full reprint would discard.
   Same reasoning `hkt-rewriter.ts` and `dts-transform.ts`'s
-  `parseOpaqueTypeExpression` already use for the analogous "patch one
+  `transformDtsContent` already use for the analogous "patch one
   small region of real source, leave the rest untouched" problem. Falls
   back to printing a snippet for the user to add by hand (writes nothing)
   for any config-file shape it doesn't recognize — see the file for the
@@ -199,6 +209,40 @@ Name checks are fine for syntax: which macro a call names, which label a
 block has, which JSDoc tag is present. If you add type dispatch, resolve a
 typeclass instance from scope (PEP-062's principle) rather than a table
 keyed by type name, and say in a comment which comparison you used.
+
+## What a name means in a file: imports, not a central registry
+
+Dean's rule (2026-12-06): a file brings every macro, label and instance it uses into scope
+by importing it, and may rename it on import. What a name means in a file is decided by
+that file's imports, resolved through the checker to a module export, never by a
+build-wide table keyed by the name. Two packages may offer the same name; they conflict
+only in a file that imports both under one name, and that is an error in that file.
+
+One documented exception: a side-effect import of a syntax module (the `syntax/*`
+activation modules carrying `@syntax-labels`, e.g. `import "@typesugar/std/syntax/do"`)
+activates all of its labels under their own names, because label syntax is used as a set
+and some labels are reserved words (`import { let }` is a module syntax error). To rename
+one, import it by name (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named
+import beats the side-effect one. See PEP-066 §6.
+
+A table is fine as a cache keyed by declaration identity (a symbol resolved through the
+checker), never as the source of truth keyed by a name. An `@opaque` type's methods need no
+import: they are found from the value's type, resolved to the declaration that made it
+opaque (PEP-060 D2).
+
+If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label, an
+operator), either resolve it through the file's imports or add it here as a further
+exception with its reason.
+
+Label lookups keyed by bare name that remain, each for a stated reason:
+
+- `MacroRegistry.findLabelMacros(label)`: only to word the TS9224 hint for a label the
+  file does NOT import (which packages offer it). It never decides what a label means;
+  the file's label table (`@typesugar/core` `label-scope.ts`) does.
+- The expression-position text preprocessor (`arrow-comprehension-preprocess.ts`,
+  gated by `comprehension-gate.ts`) matches the literal labels `let`/`seq`/`par`/`all`,
+  because it rewrites text before there is an AST to resolve. The gate requires the
+  file's imports to bind one of those names; PEP-066 Wave 1 replaces the rewrite.
 
 ## Calling the type checker on macro-generated nodes
 

@@ -1,8 +1,10 @@
 /**
- * The rule for every erasure (PEP-060 item 3 W2): only what is proven to be the
- * same value at run time is erased. Anything else stays as written, which is
- * always right. Each case runs the emitted JavaScript, from TypeScript's own
- * emit and from the printed text a bundler gets, and compares the values.
+ * The rules for every erasure (PEP-060 item 3 W2). A constructor call or a
+ * constant is erased only when that is known to give the same value; left as
+ * written it is always right. `value` is erased unless the representation has
+ * one of its own; left as written it gives `undefined`. Each case runs the
+ * emitted JavaScript, from TypeScript's own emit and from the printed text a
+ * bundler gets, and compares the values.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -44,6 +46,7 @@ export interface Money { readonly value: number; readonly currency: string }
 export declare function Money(m: { value: number; currency: string }): Money;
 /** @opaque A | null */
 export interface Opt<A> { readonly value: A | null }
+/** @opaque-identity */
 export declare function Some<A>(a: A): Opt<A>;
 export declare const None: Opt<never>;
 /** @opaque A | undefined */
@@ -68,6 +71,48 @@ exports.Absent = "Absent was read";
 exports.Zero = 0;
 `,
 };
+
+/**
+ * Constructors that take any type and are not marked. Nothing in a signature
+ * says that they test, copy or record their argument.
+ */
+const GENERIC = {
+  "package.json": `{ "name": "generic", "type": "commonjs", "types": "index.d.ts", "main": "index.js" }`,
+  "index.d.ts": `/** @opaque A | null */
+export interface Opt<A> { readonly value: A | null }
+export declare function Of<A>(a: A): Opt<A>;
+export declare function Just<A>(a: A): Opt<A>;
+export declare function NoNaN<A>(a: A): Opt<A>;
+/** @opaque A | null | { readonly depth: number } */
+export interface Deep<A> { isSome(): boolean }
+export declare function Full<A>(a: A): Deep<A>;
+export declare function isSome<A>(d: Deep<A>): boolean;
+/** @opaque A */
+export interface Held<A> { readonly value: A }
+export declare function Frozen<A>(a: A): Held<A>;
+export declare function Copy<A>(a: A): Held<A>;
+export declare function Seen<A>(a: A): Held<A>;
+export declare const seen: unknown[];
+/** @opaque-identity */
+export declare function Half(a: string): Held<string>;
+export declare function Half<A>(a: A): Held<A>;
+/** @opaque-identity */
+export declare function Id<A>(a: A): Held<A>;
+`,
+  "index.js": `exports.Of = (a) => a ?? null;
+exports.Just = (a) => { if (a == null) throw new TypeError("nothing"); return a; };
+exports.NoNaN = (a) => (Number.isNaN(a) ? null : a);
+exports.Full = (a) => (a === null ? { depth: 1 } : a);
+exports.isSome = (d) => d !== null;
+exports.Frozen = (a) => Object.freeze(a);
+exports.Copy = (a) => JSON.parse(JSON.stringify(a));
+exports.seen = [];
+exports.Seen = (a) => { exports.seen.push(a); return a; };
+exports.Half = (a) => (typeof a === "number" ? a * 2 : a);
+exports.Id = () => { throw new Error("Id was called"); };
+`,
+};
+const LIBRARIES: Record<string, Record<string, string>> = { lengths: LENGTHS, generic: GENERIC };
 
 const TYPES = `import "typesugar";
 /** @opaque A */
@@ -100,18 +145,46 @@ export function Tags(xs: string[]): Tags { xs.sort(); return xs as unknown as Ta
 /** @opaque { value: number; currency: string } */
 export interface Money { readonly value: number; readonly currency: string }
 export function Money(m: { value: number; currency: string }): Money { return m as unknown as Money; }
+export interface HasValue<T> { value: T }
+/** @opaque number */
+export interface Inherited extends HasValue<number> {}
+export function Inherited(n?: number): Inherited { return n as unknown as Inherited; }
 `;
+
+const ODD = `import "typesugar";
+export interface User { id: string }
+export interface Response<T> { data: T }
+/** @opaque Response<User> */
+export interface Page { readonly value: Response<User> }
+export function Page(r: Response<User>): Page { return r as unknown as Page; }
+export type Rest = { y: number };
+/** @opaque Omit<{ x: number; y: number }, "x"> */
+export interface Bare { readonly value: Rest }
+export function Bare(r: { x: number; y: number }): Bare { return r as unknown as Bare; }
+/** @opaque string */
+export interface Wrong { readonly value: number }
+export function Wrong(s: string): Wrong { return s as unknown as Wrong; }
+/** @opaque { value: string } */
+export interface Other { readonly value: number }
+export function Other(o: { value: string }): Other { return o as unknown as Other; }
+`;
+
+const VALUES = path.join(__dirname, "fixtures", "opaque-values");
 
 beforeAll(() => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-proofs-")));
-  fs.mkdirSync(at("node_modules/lengths"), { recursive: true });
+  for (const [library, files] of Object.entries(LIBRARIES)) {
+    fs.mkdirSync(at(`node_modules/${library}`), { recursive: true });
+    for (const [name, text] of Object.entries(files)) {
+      fs.writeFileSync(at(`node_modules/${library}/${name}`), text);
+    }
+  }
+  fs.cpSync(VALUES, at("values"), { recursive: true });
   for (const name of ["typesugar", "@typesugar", "@types"]) {
     fs.symlinkSync(path.join(repoRoot, "node_modules", name), at(`node_modules/${name}`), "dir");
   }
-  for (const [name, text] of Object.entries(LENGTHS)) {
-    fs.writeFileSync(at(`node_modules/lengths/${name}`), text);
-  }
   fs.writeFileSync(at("types.ts"), TYPES);
+  fs.writeFileSync(at("odd.ts"), ODD);
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -127,10 +200,11 @@ interface Built {
 function load(out: Record<string, string>, main: string): unknown {
   const modules: Record<string, Record<string, unknown>> = {};
   const require = (id: string): unknown => {
-    if (id === "lengths") {
-      const exports = {};
-      new Function("exports", LENGTHS["index.js"])(exports);
-      return exports;
+    if (LIBRARIES[id]) {
+      if (!modules[id]) {
+        new Function("exports", LIBRARIES[id]["index.js"])((modules[id] = {}));
+      }
+      return modules[id];
     }
     if (!id.startsWith("./")) return {};
     const name = path.basename(id);
@@ -148,8 +222,13 @@ function load(out: Record<string, string>, main: string): unknown {
 function build(body: string, options: ts.CompilerOptions = {}): Built {
   fs.writeFileSync(
     at("main.ts"),
-    `import { Box, Lazy, Num, Five, Sum, Four, Rounded, Pct, Clamp, Or5, Email, Tags, Money } from "./types.js";\n${body}\n`
+    `import { Box, Lazy, Num, Five, Sum, Four, Rounded, Pct, Clamp, Or5, Email, Tags, Money, Inherited } from "./types.js";\n${body}\n`
   );
+  return buildFiles(["main.ts", "types.ts", "odd.ts"], options);
+}
+
+/** Builds `names`, of which the first is the one to run. */
+function buildFiles(names: string[], options: ts.CompilerOptions = {}): Built {
   const compilerOptions: ts.CompilerOptions = {
     strict: true,
     skipLibCheck: true,
@@ -161,7 +240,8 @@ function build(body: string, options: ts.CompilerOptions = {}): Built {
     types: [],
     ...options,
   };
-  const files = ["main.ts", "types.ts"].map(at);
+  const files = names.map(at);
+  const main = path.basename(names[0]).replace(/ts$/, "js");
   const program = ts.createProgram(files, compilerOptions);
   const emitted: Record<string, string> = {};
   const { target } = compilerOptions;
@@ -184,9 +264,9 @@ function build(body: string, options: ts.CompilerOptions = {}): Built {
     printed[path.basename(file).replace(/ts$/, "js")] = js.outputText;
   }
   return {
-    results: { emitted: load(emitted, "main.js"), printed: load(printed, "main.js") },
+    results: { emitted: load(emitted, main), printed: load(printed, main) },
     code,
-    js: emitted["main.js"],
+    js: emitted[main],
   };
 }
 
@@ -266,16 +346,49 @@ export const r = [Loose({ a: "4" }).value, Wide({ a: 1, extra: "x" }).value, Num
     ],
   ]);
 
-  it("that returns its argument is erased, a library's when it can't do anything else", () => {
+  itGives([
+    [
+      "of a library, that takes any type and isn't marked",
+      `import { Of, Just, NoNaN, Full, Frozen, Copy, Seen, seen, Half } from "generic";
+const none = new Map<string, number>().get("a");
+const thrown = (f: () => unknown) => { try { return f(); } catch (e) { return (e as Error).message; } };
+const o = { a: 1 };
+const copy = Copy(o);
+Frozen(o);
+const p = { a: 1 };
+const other = Copy(p);
+p.a = 2;
+Seen(1);
+Seen("b");
+export const r = [Of(none).value, thrown(() => Just(none)), NoNaN(Number("x")).value, Full(null).isSome(),
+  Object.isFrozen(o), copy.value, other.value, seen, Half(4).value];`,
+      [null, "nothing", null, true, true, { a: 1 }, { a: 1 }, [1, "b"], 8],
+    ],
+    [
+      "whose parameter is optional",
+      `export const r = [Inherited().value, Inherited(2).value];`,
+      [undefined, 2],
+    ],
+  ]);
+
+  it("that returns its argument is erased, a library's when it is marked", () => {
     const { code } = build(
       `import { Km, Some } from "lengths";
-export const r = [Num(1).value, Box("a").value, Some(3).value, Km(2).value];`
+import { Id } from "generic";
+export const r = [Num(1).value, Box("a").value, Some(3).value, Id(4).value, Km(2).value];`
     );
-    expect(code).toContain(`[1, "a", 3, Km(2)]`);
+    expect(code).toContain(`[1, "a", 3, 4, Km(2)]`);
   });
 });
 
 describe("`value`", () => {
+  it("is the value itself, however its type and the tag's are written", { timeout: 60_000 }, () => {
+    const names = ["uses", "types", "geo", "geo2"].map((n) => `values/${n}.ts`);
+    const { results } = buildFiles(names);
+    const values = JSON.parse(fs.readFileSync(path.join(VALUES, "values.json"), "utf-8"));
+    expect(results).toEqual({ emitted: values, printed: values });
+  });
+
   itGives([
     [
       "that is a member of the representation",
@@ -284,6 +397,27 @@ const m = Money({ value: 5, currency: "AUD" });
 const c = Cash({ value: 6, currency: "NZD" });
 export const r = [m.value, m.currency, c.value, c.currency];`,
       [5, "AUD", 6, "NZD"],
+    ],
+    [
+      "that is inherited",
+      `let k = Inherited(3);\nk.value += 1;\nexport const r = [k, k.value + 1];`,
+      [4, 5],
+    ],
+    [
+      "of a value with a `value` of its own",
+      `const b = Box({ value: 1 });\nexport const r = [b.value, b.value.value];`,
+      [{ value: 1 }, 1],
+    ],
+  ]);
+});
+
+describe("a `value` that is reported where it is declared", () => {
+  itGives([
+    [
+      "is the value itself where the representation has none",
+      `import { Page, Bare, Wrong, Other } from "./odd.js";
+export const r = [Page({ data: { id: "a" } }).value.data.id, Bare({ y: 2, x: 1 }).value.y, Wrong("s").value, Other({ value: "own" }).value];`,
+      ["a", 2, "s", "own"],
     ],
   ]);
 });

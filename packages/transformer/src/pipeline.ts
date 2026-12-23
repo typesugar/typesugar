@@ -48,6 +48,7 @@ import {
 import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
 import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
 import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
+import { collectModuleSpecifiers } from "./module-graph.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
@@ -635,18 +636,23 @@ function comprehensionNotActivatedHints(code: string, fileName: string): Preproc
   if (isInOptedOutScope(scanFile, scanFile, globalResolutionScope, "macros")) return [];
   const hints: PreprocessDiagnostic[] = [];
   for (const site of sites) {
-    const macro = globalRegistry.getLabeledBlock(site.label);
-    if (!macro) continue;
-    const help = macro.syntaxModule
-      ? `Add \`import "${macro.syntaxModule}";\` to activate ${site.label}: blocks in this file.`
-      : `Import a module carrying a \`@syntax-labels ${macro.name}\` marker to activate ${site.label}: blocks in this file.`;
+    const offers = globalRegistry
+      .findLabelMacros(site.label)
+      .filter((m) => m.kind === "labeled-block");
+    if (offers.length === 0) continue;
+    const modules = [...new Set(offers.flatMap((m) => (m.syntaxModule ? [m.syntaxModule] : [])))];
+    const help =
+      modules.length > 0
+        ? `Add \`import "${modules[0]}";\` to bring ${site.label}: into this file.`
+        : `Import ${site.label} from the syntax module of the ${offers[0].name} macro.`;
+    const macroNames = [...new Set(offers.map((m) => m.name))].join(" / ");
     hints.push({
       code: TS9224.code,
       start: site.start,
       length: site.length,
       message:
-        `[typesugar] [TS9224] '${site.label}:' matches the ${macro.name} macro, but its label ` +
-        `syntax is not activated in this file\n  = help: ${help}`,
+        `[typesugar] [TS9224] '${site.label}:' matches the ${macroNames} macro, but this file ` +
+        `does not import it\n  = help: ${help}`,
       severity: "warning",
     });
   }
@@ -2532,51 +2538,6 @@ export class TransformationPipeline {
       ],
     };
   }
-}
-
-/**
- * Every module specifier a file depends on: import/export-from declarations,
- * `import x = require("...")`, and `import("...")`/`require("...")` calls
- * anywhere in the file.
- */
-function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
-  const specs: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      specs.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isImportEqualsDeclaration(node) &&
-      ts.isExternalModuleReference(node.moduleReference) &&
-      ts.isStringLiteral(node.moduleReference.expression)
-    ) {
-      specs.push(node.moduleReference.expression.text);
-    } else if (
-      ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === "require")) &&
-      node.arguments.length > 0 &&
-      ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      specs.push(node.arguments[0].text);
-    }
-  };
-  // Explicit stack, not recursion: a deeply nested expression (e.g. a
-  // 10k-term `1 + 1 + ...` chain) would overflow the call stack.
-  const stack: ts.Node[] = [sf];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    visit(node);
-    const children: ts.Node[] = [];
-    ts.forEachChild(node, (child) => {
-      children.push(child);
-    });
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
-  }
-  return specs;
 }
 
 /**
