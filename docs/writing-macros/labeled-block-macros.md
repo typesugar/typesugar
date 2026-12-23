@@ -35,21 +35,23 @@ globalRegistry.register(
 `expand` receives at most one continuation. Labels must be valid identifiers that aren't
 reserved words, so `try:`, `catch:` and `finally:` can't be used.
 
-## Activation (PEP-052)
+## Labels are imports (PEP-066 §6)
 
-Label syntax is import-scoped: a labeled block only expands in files that
-import a module carrying a `@syntax-labels <macroName>` JSDoc marker. Ship a
-marker module with your macro and point `syntaxModule` at it. The transformer
-names it in the TS9224 "label syntax not activated" hint, and an import whose
-specifier is exactly that string activates the macro even where modules can't be
-resolved:
+A label means your macro only in a file that imports it. Ship a **syntax module**
+that exports each label, and point `syntaxModule` at it. A label's identity is
+(the package of `syntaxModule`, the label's export name), so another package may
+offer the same label without conflict: the two meet only in a file that imports
+both.
 
 ```typescript
-// my-pkg/src/syntax.ts — the activation marker
+// my-pkg/src/syntax.ts — the syntax module
 /**
  * @syntax-labels myBlock
  */
 export const __my_pkg_syntax_labels = true;
+
+/** `myLabel: { ... }`. The value only names the label for imports. */
+export const myLabel = Object.freeze({ __typesugarLabel: "myLabel" });
 ```
 
 ```typescript
@@ -57,7 +59,7 @@ globalRegistry.register(
   defineLabeledBlockMacro({
     name: "myBlock",
     label: "myLabel",
-    syntaxModule: "my-pkg/syntax", // named in the TS9224 hint
+    syntaxModule: "my-pkg/syntax", // required: where the labels are exported
     expand(ctx, mainBlock) {
       return mainBlock.statement; // ...
     },
@@ -65,27 +67,39 @@ globalRegistry.register(
 );
 ```
 
-Users opt in per file with a side-effect import:
+Users import the labels per file, all at once under their own names, or one by
+name under a name they choose:
 
 ```typescript
-import "my-pkg/syntax";
+import "my-pkg/syntax"; // myLabel: { ... }
+import { myLabel as mine } from "my-pkg/syntax"; // mine: { ... }
 ```
 
-The marker tag names the **macro**, not the label, so one marker activates all
-of a macro's label aliases. Use one `@syntax-labels` line per macro. The JSDoc must
-sit on a real exported declaration (not a bare `export {}`) so it survives `.d.ts`
-generation.
+- The `@syntax-labels` tag marks the module as a syntax module, which is what lets a
+  side-effect import bring in all its labels. It must sit on a real exported
+  declaration (not a bare `export {}`) so it survives `.d.ts` generation.
+- A label that is a reserved word (`let`) is exported from a local binding:
+  `const letLabel = ...; export { letLabel as let };`.
+- Continuation labels (`yield:`) are not exported; they come with the main label.
+- Labels are found through the checker, re-exports followed, so a package can
+  re-export another's labels (`export { let } from "@typesugar/std/syntax/do"`).
+  Where the checker cannot resolve an import, an import whose specifier is exactly
+  `syntaxModule` still works.
+- Inside `expand`, `ctx.labelBinding(label)` says which macro and export a label
+  means in the file being expanded. Use it instead of comparing label text, since
+  the file may have renamed the label.
 
-Without the import, the block is left alone and the user gets:
+Without an import, the block is left alone and the user gets:
 
 ```
-warning [TS9224] 'measure:' matches the measure macro, but its label syntax is not activated in this file
-  = help: Add `import "my-pkg/syntax";` to activate measure: blocks in this file.
+warning [TS9224] 'myLabel:' matches the myBlock macro, but this file does not import it
+  = help: Add `import "my-pkg/syntax";` to bring its labels into this file, or import this one by name (`import { myLabel as ... } from "my-pkg/syntax";`) to give it another name.
 ```
 
-If the marker module has nothing to run (a marker constant only), set
-`erasableSyntaxModule: true`: the activation import is then removed from the output
-of every file the transformer changes, so the label syntax costs no runtime import.
+The transformer removes label-only named imports from its output. If the syntax
+module has nothing else to run, set `erasableSyntaxModule: true`: the side-effect
+import is then removed from the output of every file the transformer changes, so the
+label syntax costs no runtime import.
 
 ### Labels on a `switch`
 

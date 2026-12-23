@@ -1075,24 +1075,28 @@ export const TS9224: DiagnosticDescriptor = {
   code: 9224,
   severity: "warning",
   category: DiagnosticCategory.MacroSyntax,
-  messageTemplate:
-    "'{label}:' matches the {macro} macro, but its label syntax is not activated in this file",
-  explanation: `A labeled block matched a registered labeled-block (or trigger-label) macro,
-but the file never imports a module that activates that macro's label syntax
-(PEP-052). Without activation the label is left as ordinary JavaScript — a
-plain labeled statement — which almost certainly does not do what the block
-was written to do (do-notation binds like \`x << effect()\` become bit-shift
-expressions; contract blocks become dead code).
+  messageTemplate: "'{label}:' matches the {macro} macro, but this file does not import it",
+  explanation: `A labeled block matched a label that a registered labeled-block (or
+trigger-label) macro offers, but the file does not import that label
+(PEP-066 §6: a label means a macro only in a file that imports it). Without
+the import the label is left as ordinary JavaScript — a plain labeled
+statement — which almost certainly does not do what the block was written to
+do (do-notation binds like \`x << effect()\` become bit-shift expressions;
+contract blocks become dead code).
 
 The same applies to a comprehension in expression position
-(\`const f = (x) => par: { ... } yield: { ... }\`): without activation it is
+(\`const f = (x) => par: { ... } yield: { ... }\`): without the import it is
 not rewritten, and TypeScript reports a syntax error there.
 
-Activate the syntax with a side-effect import of the macro's syntax module,
-e.g.:
+Import the labels with a side-effect import of the macro's syntax module,
+which brings in all of its labels under their own names:
 
   import "@typesugar/std/syntax/do";        // let:/seq:/par:/all: comprehensions
   import "@typesugar/contracts/syntax";     // requires:/ensures: contract blocks
+
+or import one by name to give it another name in this file:
+
+  import { let as doLet } from "@typesugar/std/syntax/do";   // doLet: { ... }
 
 If the labeled statement is intentional plain JavaScript, rename the label or
 opt out with \`"use no typesugar macros"\`.`,
@@ -1121,6 +1125,28 @@ Fix one of:
 3. For a third-party monad, import any module that exports its
    @impl-annotated instance.`,
   seeAlso: "https://typesugar.org/errors/TS9225",
+};
+
+export const TS9227: DiagnosticDescriptor = {
+  code: 9227,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "{message}",
+  explanation: `This file's imports give a label two meanings (PEP-066 §6). Either two
+side-effect imports of syntax modules both offer the label (the label is
+then left unexpanded in this file), or a label imported from one package is
+also a continuation label (\`yield:\`, \`pure:\`) of another label in scope.
+
+Labels are imported names: import the one you mean by name, and rename the
+other if the file needs both:
+
+  import "@typesugar/std/syntax/do";
+  import { let as effLet } from "other-package/syntax";
+
+A named import of a label always beats a side-effect import of the same
+label. Nothing is checked across files: two packages offering the same label
+conflict only in a file that imports both under one name.`,
+  seeAlso: "https://typesugar.org/errors/TS9227",
 };
 
 export const TS9226: DiagnosticDescriptor = {
@@ -1152,6 +1178,58 @@ Fix one of:
 The object-handler form match(value, { Variant: handler }) is not
 exhaustiveness-checked; a missing handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
+};
+
+export const TS9228: DiagnosticDescriptor = {
+  code: 9228,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
+  explanation: `A value of an @opaque type is its underlying value at run time: the members
+its interface declares don't exist on it. typesugar rewrites each use of one
+(b.value becomes b, o.map(f) becomes a call of the companion function). The
+same goes for the methods of an @adt type's variants. This use was left in
+the generated code, where it reads undefined or throws.
+
+Reported when the expanded code is checked (typesugar check --check=expanded,
+and the checks that use it).
+
+The uses typesugar doesn't rewrite:
+1. Inside the module that declares the type. Convert there instead:
+     export const double = (b: Box<number>) => Box((b as unknown as number) * 2);
+2. Destructuring, a key in brackets, or a method that isn't called:
+   const { value } = b, b["value"], xs.map(m.plus). Write b.value, or
+   xs.map((x) => m.plus(x)).
+3. A member with no companion function exported from the declaring module.
+   Export one: export function plus(a: Meters, b: Meters): Meters { ... }
+4. A value whose type is a union or intersection of an @opaque type and another
+   type, or a mapped view of one (Readonly<Box<number>>), and a method on a
+   type parameter (<T extends Meters>(x: T) => x.plus(x)). Narrow it, or use
+   the type itself.
+5. A method call after a ?. (o?.total.plus(m)). Test the value first:
+     o && o.total.plus(m)
+6. A value whose type is known only once a macro has run. Give it a type, then
+   read it:
+     const b: Box<number> = match(job)...; b.value  // also what match, let: bind
+     const c: Num = a + b; c.value                  // an operator with an @op
+     const n: Num = yield* s.size(); n.value        // a @service tag in a @layer
+   In a contract, convert result instead:
+     ensures: { (result as unknown as number) >= 0 }
+7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
+   delete b.value.
+8. A method of a library's type that no import specifier reaches: the library's
+   exports leave out the module that declares it. Export the companions from an
+   entry of the library, next to the type.
+
+Not reported: a value used as a structural type. TypeScript accepts a Box where
+{ value: number } is expected, for T extends { value: number }, and in a spread
+({ ...box }), but at run time it has no such member, so the code that receives
+it reads undefined or throws. Pass an object that has the member:
+  total([{ value: box.value }])
+or write the function for the type itself:
+  (xs: Box<number>[]) => xs.reduce((sum, x) => sum + x.value, 0)`,
+  seeAlso: "https://typesugar.org/errors/TS9228",
 };
 
 // ============================================================================
@@ -1653,6 +1731,8 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9224, TS9224],
   [9225, TS9225],
   [9226, TS9226],
+  [9227, TS9227],
+  [9228, TS9228],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

@@ -8,6 +8,7 @@
 
 import * as ts from "typescript";
 import { tagMacroOutput } from "./origin-tags.js";
+import { keptConstructorsOf } from "./rewriting.js";
 
 import {
   getInstanceMethodsForDeclaration,
@@ -2438,13 +2439,14 @@ export function specializeForResultAlgebra(
   ctx: MacroContextImpl,
   fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
   algebra: ResultAlgebra,
-  source: ResultSource
+  source: ResultSource,
+  target?: ts.Type
 ): ts.Expression | undefined {
   const params = Array.from(fn.parameters);
   const body = ts.isFunctionDeclaration(fn) ? fn.body : fn.body;
   if (!body) return undefined;
 
-  const rewrittenBody = rewriteResultCalls(ctx, body, algebra, source);
+  const rewrittenBody = rewriteResultCalls(ctx, body, algebra, source, target);
   if (!rewrittenBody) return undefined;
 
   let finalBody: ts.ConciseBody = rewrittenBody as ts.ConciseBody;
@@ -2476,18 +2478,24 @@ export function specializeForResultAlgebra(
  * function that merely shares the name (`ok`, `Result.err`) is left alone.
  * Undefined, with a warning, when a callee can't be checked: a partly
  * rewritten body would mix the two representations.
+ *
+ * For an `@opaque` `target` (`Option`), what the algebra makes of a call is
+ * the value `Some(v)` or `None` erases to, so it is written as that in the
+ * checked text.
  */
 export function rewriteResultCalls(
   ctx: MacroContextImpl,
   node: ts.Node,
   algebra: ResultAlgebra,
-  source: ResultSource
+  source: ResultSource,
+  target?: ts.Type
 ): ts.Node | undefined {
   const resolveAll = (refs: readonly DeclarationRef[]): Set<ts.Symbol> =>
     new Set(refs.flatMap((ref) => resolveDeclarationRef(ctx, ref) ?? []));
   const okConstructors = resolveAll(source.ok);
   const errConstructors = resolveAll(source.err);
   let failed = false;
+  const kept = target && keptConstructorsOf(ctx, target);
 
   function constructorKind(call: ts.CallExpression): "ok" | "err" | undefined {
     const callee = call.expression;
@@ -2533,7 +2541,11 @@ export function rewriteResultCalls(
           n.arguments.length >= 1
             ? (ts.visitNode(n.arguments[0], visit) as ts.Expression)
             : ctx.factory.createIdentifier("undefined");
-        return kind === "ok" ? algebra.rewriteOk(ctx, arg) : algebra.rewriteErr(ctx, arg);
+        const out = kind === "ok" ? algebra.rewriteOk(ctx, arg) : algebra.rewriteErr(ctx, arg);
+        if (!kept) return out;
+        return kind === "ok" && out === arg && kept.identity
+          ? kept.identity(out)
+          : kept.constant(out);
       }
     }
 
@@ -2648,7 +2660,7 @@ export function tryReturnTypeDrivenSpecialize(
     );
   }
 
-  const specialized = specializeForResultAlgebra(ctx, fnBody, algebra, source);
+  const specialized = specializeForResultAlgebra(ctx, fnBody, algebra, source, contextualType);
   if (!specialized) {
     return undefined;
   }
