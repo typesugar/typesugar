@@ -22,6 +22,8 @@ The TypeScript language service plugin doesn't help here: ESLint parses files it
 npm install --save-dev eslint typescript-eslint @typesugar/eslint-plugin
 ```
 
+typescript-eslint needs TypeScript 6 in the project: npm refuses to install it next to 7.
+
 ## Usage
 
 ### Flat Config (ESLint 9+)

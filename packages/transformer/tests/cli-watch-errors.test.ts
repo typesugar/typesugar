@@ -138,7 +138,7 @@ const SUMMARY = /Found (\d+) errors?\. Watching for file changes\./;
  * Where folders can't be watched recursively (Linux), TypeScript sees that a file went before
  * it lists the folder again. The cycle between says this; the one that counts comes after it.
  */
-const IS_GONE = /^File '.*' not found\.$/m;
+const IS_GONE = /^error TS6053: File '.*' not found\.$/m;
 const lastCycle = (output: string): string => output.split(/File change detected/).pop()!;
 
 class Watch {

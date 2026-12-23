@@ -103,7 +103,8 @@ process.exit(0);`
 });
 
 describe("a program of another copy of TypeScript", () => {
-  const require = createRequire(import.meta.url);
+  // The project's: pnpm may have installed it and the engine's as one file.
+  const require = createRequire(path.join(repoRoot, "package.json"));
   const file = require.resolve("typescript");
   const own = require.cache[file];
   delete require.cache[file];

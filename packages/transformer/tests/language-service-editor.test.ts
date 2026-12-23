@@ -101,6 +101,16 @@ afterEach(() => {
   delete process.env.TYPESUGAR_COMPTIME_IN_EDITOR;
 });
 
+describe("the editor's TypeScript", () => {
+  it.each(["5.9.3", "7.1.2"])("stops with a message on %s", (version) => {
+    const editor = { ...ts, version, versionMajorMinor: version.slice(0, 3) } as typeof ts;
+    expect(() => init({ typescript: editor })).toThrow(
+      `The editor runs TypeScript ${version}, and typesugar needs TypeScript 6 there: ` +
+        "npm install --save-dev typescript@6"
+    );
+  });
+});
+
 describe("custom tsserver requests for the VS Code expansion views", () => {
   it(`${SHOW_TRANSFORMED_REQUEST} returns the original and transformed text of a project file`, () => {
     const main = path.join(VDIR, "ed-show.ts");
