@@ -107,6 +107,7 @@ import {
   diagnosticDataFromDescriptor,
   diagnosticDataOf,
   importEdit,
+  isLinkedSource,
   mapDiagnosticData,
   mapUnchangedSpan,
   resolveModuleFileName,
@@ -2024,6 +2025,17 @@ export class TransformationPipeline {
   }
 
   /**
+   * The files whose expansion the strict check looks at: the project's, and the source of
+   * linked packages, which TypeScript checks with them.
+   */
+  private checkedFiles(): string[] {
+    this.ensureProgram();
+    const program = this.program!;
+    const linked = program.getSourceFiles().filter((file) => isLinkedSource(program, file));
+    return [...new Set([...this.fileNames, ...linked.map((file) => file.fileName)])];
+  }
+
+  /**
    * The expanded files of this pipeline's current transforms, for the
    * expanded-program check, keyed by normalized path; each map goes to the
    * text as written (the pipeline composes the preprocessing layers into it).
@@ -2040,7 +2052,7 @@ export class TransformationPipeline {
     const effective = new Map<string, string>();
     const usedDirectives = new Map<string, readonly number[]>();
     const unerasable = new Map<string, readonly ts.TextSpan[]>();
-    for (const fileName of this.fileNames) {
+    for (const fileName of this.checkedFiles()) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
       if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
@@ -2160,8 +2172,7 @@ export class TransformationPipeline {
     }
     const allDiagnostics: ts.Diagnostic[] = [];
     const newFileDiagnostics = new Map<string, readonly ts.Diagnostic[]>();
-    for (const fileName of this.fileNames) {
-      const normalized = path.normalize(fileName);
+    for (const normalized of currentEffectiveHashes.keys()) {
       const fileDiags =
         isFirstRun || filesToCheck.has(normalized)
           ? (byFile.get(normalized) ?? [])
