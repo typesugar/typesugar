@@ -1748,13 +1748,27 @@ function fieldInstanceRef(
   /** Look up `t` as written, `null`/`undefined` included (default: its non-nullish part). */
   exact = false
 ): string | undefined {
+  return fieldInstance(ctx, tc, t, probe, exact)?.ref;
+}
+
+/** {@link fieldInstanceRef}, with the file of the derive that made the instance, if one did. */
+function fieldInstance(
+  ctx: MacroContext,
+  tc: TypeclassKey,
+  t: ts.Type,
+  probe = false,
+  exact = false
+): { readonly ref: string; readonly derivedIn?: ts.SourceFile } | undefined {
   const base = exact ? t : splitNullable(ctx, t).base;
   try {
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
-      if (probe) return r.localName ?? r.exportName;
+      // One without an origin is a companion made in this pass.
+      const origin = r.origin ?? ctx.sourceFile;
+      const derivedIn = ts.isVariableDeclaration(origin) ? undefined : origin.getSourceFile();
+      if (probe) return { ref: r.localName ?? r.exportName, derivedIn };
       deriveState.scopeDependence++;
-      return printRef(buildInstanceReference(ctx, r));
+      return { ref: printRef(buildInstanceReference(ctx, r)), derivedIn };
     }
   } catch (e) {
     ctx.reportWarning(
@@ -1769,7 +1783,7 @@ function fieldInstanceRef(
     const sameFile = derive.decl.getSourceFile().fileName === ctx.sourceFile.fileName;
     if (sameFile || valueImportOf(ctx.sourceFile, name)) {
       if (!probe) deriveState.scopeDependence++;
-      return `${name}.${derive.member}`;
+      return { ref: `${name}.${derive.member}`, derivedIn: derive.decl.getSourceFile() };
     }
   }
   return undefined;
@@ -1939,9 +1953,9 @@ function firstAlike(meta: GenericMeta, types: readonly ts.Type[], index: number)
 }
 
 /**
- * The instance in scope for a union's member. None for members that share a
- * tag when a derive made the instance of each: derived code for the fields
- * can be the same, and calls to two instances can't.
+ * The instance in scope for a union's member. Members that share a tag can't
+ * call two instances: they all call the first companion that a derive made for
+ * one of them, when derived code is the same for each of them.
  */
 function memberInstanceRef(
   ctx: MacroContext,
@@ -1952,10 +1966,52 @@ function memberInstanceRef(
 ): string | undefined {
   const { tag } = meta.variants![index];
   const alike = types.filter((_, i) => meta.variants![i].tag === tag);
-  const derived = (t: ts.Type): boolean =>
-    declaresDerive(ctx, t, fieldTypeclassRef(tc)) !== undefined;
-  if (alike.length > 1 && alike.every(derived)) return undefined;
-  return fieldInstanceRef(ctx, tc, types[index]);
+  const instances = alike.map((t) => fieldInstance(ctx, tc, t, true));
+  const first = instances.findIndex((i) => i !== undefined);
+  // One written by hand may do anything.
+  const derived = instances.every((i) => !i || i.derivedIn);
+  // A field's instance comes from the file of the derive.
+  const files = new Set(instances.map((i) => i?.derivedIn ?? ctx.sourceFile));
+  const same =
+    first >= 0 &&
+    derived &&
+    alike.every((t) => sameFields(ctx, tc, t, alike[first], files.size === 1));
+  return fieldInstanceRef(ctx, tc, same ? alike[first] : types[index]);
+}
+
+/**
+ * Do `a` and `b` have the same fields, so that a derive of `tc` generates the
+ * same code for both? By the checker's types, except that `Eq` compares every
+ * primitive with `===`. With `nested` false, a field that isn't a primitive
+ * may be read by another instance in each.
+ */
+function sameFields(
+  ctx: MacroContext,
+  tc: TypeclassKey,
+  a: ts.Type,
+  b: ts.Type,
+  nested: boolean
+): boolean {
+  const checker = ctx.typeChecker;
+  const fieldsOf = (t: ts.Type) =>
+    new Map(
+      t
+        .getProperties()
+        .filter((p) => !(p.flags & ts.SymbolFlags.Method) && !isComputedProperty(p))
+        .map((p) => [p.escapedName, p])
+    );
+  const ofA = fieldsOf(a);
+  const ofB = fieldsOf(b);
+  if (ofA.size !== ofB.size) return false;
+  return [...ofA].every(([name, x]) => {
+    const y = ofB.get(name);
+    if (!y) return false;
+    const [tx, ty] = [checker.getTypeOfSymbol(x), checker.getTypeOfSymbol(y)];
+    const primitive = isPrimitiveLike(tx) && isPrimitiveLike(ty);
+    if (primitive && tc === STD_EQ) return true;
+    const same = tx === ty && ((x.flags ^ y.flags) & ts.SymbolFlags.Optional) === 0;
+    return same && (primitive || nested);
+  });
 }
 
 /**

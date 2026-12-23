@@ -228,6 +228,56 @@ const result = [
     ).toEqual([true, false, true, false, false, { by: "y", kind: "held", b: "", a: [1] }, false]);
   });
 
+  it("members that share a tag are compared through one companion, and never past an instance", () => {
+    fs.writeFileSync(
+      path.join(dir, "held.ts"),
+      `import type { Eq } from "typesugar";
+const secret: unique symbol = Symbol("secret");
+interface Money { amount: number; note: string }
+/** @impl Eq<Money> */
+export const eqMoney: Eq<Money> = { equals: (a, b) => a.amount === b.amount, notEquals: (a, b) => a.amount !== b.amount };
+/** @derive(Eq) */ export interface Paid { kind: "held"; from: "paid"; m: Money; [secret]: number }
+/** @derive(Eq) */ export interface Packed { [secret]: number; kind: "held"; from: "packed"; m: Money }
+export const held = <F extends string>(from: F, amount: number, note: string, s: number) =>
+  ({ kind: "held", from, m: { amount, note }, [secret]: s }) as const;
+`
+    );
+    const built = transformCode(fs.readFileSync(path.join(dir, "held.ts"), "utf-8"), {
+      fileName: path.join(dir, "held.ts"),
+      compilerOptions,
+    });
+    fs.writeFileSync(
+      path.join(dir, "held.js"),
+      ts.transpileModule(built.code, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      }).outputText
+    );
+    expect(
+      outcome(
+        "shared-companions",
+        `import { Paid, Packed, held } from "./held.js";
+/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };
+/** @derive(Eq) */ interface One { kind: "a"; from: "x"; n: number }
+interface Two { kind: "a"; from: "y"; n: number }
+/** @derive(Eq) */ type V = Two | One | { kind: "open" };
+const v = (from: "x" | "y", n: number): V => ({ kind: "a", from, n });
+const result = [
+  U.Eq.equals(held("packed", 1, "", 1), held("packed", 1, "other", 1)),
+  U.Eq.equals(held("packed", 1, "", 1), held("packed", 1, "", 2)),
+  U.Eq.equals(held("packed", 1, "", 1), held("paid", 1, "", 1)),
+  V.Eq.equals(v("y", 1), v("y", 1)), V.Eq.equals(v("y", 1), v("y", 2)), V.Eq.equals(v("y", 1), v("x", 1)),
+];`
+      )
+    ).toEqual([true, false, false, true, false, false]);
+    expect(
+      errorsOf(`interface One { kind: "a"; from: "x"; s: string }
+/** @derive(Eq) */ interface Two { kind: "a"; from: "y"; s: string }
+/** @impl Eq<One> */
+export const eqOne: Eq<One> = { equals: () => true, notEquals: () => false };
+/** @derive(Eq) */ type U = One | Two | { kind: "open" };`)[0]
+    ).toContain('`kind` is "a" in both One and Two');
+  });
+
   it("members that share a tag may be told apart by any field that does", () => {
     expect(
       outcome(
