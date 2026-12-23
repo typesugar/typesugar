@@ -156,6 +156,10 @@ total(freeze([3, 5].map((n) => Positive.refine(n))));
 `freeze` freezes the array itself, as `Object.freeze` does. Give it a copy (`freeze([...xs])`) to go on changing the
 original. It refuses a value that a refinement made, which may have changed since it was tested.
 
+A generic function that calls `freeze` bounds its type parameter by `Freezable`, which no refined type is:
+`<T extends Freezable>(x: T) => freeze(x)`. One that takes a frozen value of any type, refined or not, uses `object`:
+`<T extends object>(x: Frozen<T>)`.
+
 `Frozen` refuses a `Map`, a `Set`, a `Date`, a typed array and the like: freezing doesn't reach what they hold. It is meant
 for plain objects and arrays. An instance of a class can be frozen, but `Readonly` leaves its private members out of the
 type, and a private `#field` can still change.

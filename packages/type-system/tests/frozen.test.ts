@@ -127,6 +127,7 @@ describe("the type of a frozen value", () => {
     "function f<T>(xs: List<T>): readonly T[] { for (const x of xs) return [x]; return xs.map((x) => x); } f(levels);",
     "function g<T>(xs: T[]): List<T> { return freeze(xs); } const xs: Levels = g(ps);",
     "function h<T extends Freezable & { readonly name?: string }>(x: T): Frozen<T> { return freeze(x); }",
+    "function show<T extends object>(x: Frozen<T>): void {} show(i); show(levels); show(freeze(raw));",
     "declare const either: Frozen<Bounds | string[]>; if (!('length' in either)) either.lo;",
   ];
   const WRONG = [

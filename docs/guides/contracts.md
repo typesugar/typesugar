@@ -841,7 +841,7 @@ A value that was right and has changed:
 - **A refined value that has changed, frozen by a function that takes any `T`**: `<T extends object>(x: T) => freeze(x)`.
   With `<T extends Freezable>` instead, a refined argument is an error.
 - **`Object.assign(o, { level: -5 })`**, and `{ ...s, level: -5 }` where `s` is of a type parameter `S extends Config`:
-  TypeScript goes on giving `level` its refined type. `Object.defineProperty`, and spreading a `Partial<Config>` whose
+  TypeScript goes on giving `level` the type it has in `Config`, refined or frozen. `Object.defineProperty`, and spreading a `Partial<Config>` whose
   property is `undefined`, do the same.
 - **A getter behind a type that calls it a field**, in a [frozen](/guides/contracts-refined#values-that-can-change)
   value: freezing it doesn't fix what the getter returns.
