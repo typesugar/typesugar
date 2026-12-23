@@ -25,9 +25,9 @@ Breaking: a derive that would ignore part of a value is now an error, and some d
 - `TypeGuard` checks that a field declared as a function, or as `Function`, holds one. It accepted any value there, and refused a function for `Function`.
 - `Default` gives `[]` or `undefined` for a field whose type is an alias of an array or of a type with `null`. It gave `{}`.
 - `Clone` for a union copies a member that has a hand-written `Clone` instance through that instance. It copied the member field by field. An instance that hands the member itself back to the union's `Clone` now never returns: copy its fields there.
-- `Eq` and `Hash` for a union use another type's instance for a member only when that type has all the member's fields. A field that only the member had was ignored.
+- `Eq`, `Ord` and `Hash` for a union use another type's instance for a member only when that type has all the member's fields. A field that only the member had was ignored.
 - The discriminant is the first field that qualifies, whatever its name. A union with two such fields may switch on the other one.
-- A custom derive macro, and so the Effect derives, sees the fields of `Record<"n", number>`, others that no declaration writes, and those that an interface declares with `get`.
+- A custom derive macro, and so the Effect derives, sees the fields of `Record<"n", number>`, others that no declaration writes, and those that an interface declares with `get` or `Pick` takes from a class's getters.
 - A custom derive macro gets `kind: "sum"`, with no `variants` and no `discriminant`, for a union that nothing tells apart. For a union told apart by a field of any name, it gets the `variants` and an empty `fields`, as it did for `kind`, `_tag`, `type`, `tag` and `__typename`. The callbacks of `defineCustomDerive` and `defineFieldDerive` see only `fields`.
 
 **Now accepted:** a union told apart by a field of any name (`status`, `level`), a union with a union as a member, and `Clone` of a type with a function field among others, which keeps the function as it is.

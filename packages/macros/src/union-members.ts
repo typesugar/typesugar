@@ -288,7 +288,7 @@ export function sameTag(
   return (
     `\`${field}\` is ${JSON.stringify(tag)} in both ` +
     `${memberName(checker, first)} and ${memberName(checker, second)}` +
-    (differ ? ", which differ in their fields or in an instance written for one of them" : "")
+    (differ ? ", which differ in their fields or their instances" : "")
   );
 }
 

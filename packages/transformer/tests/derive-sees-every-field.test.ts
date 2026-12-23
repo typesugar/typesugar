@@ -346,6 +346,58 @@ const result = [hashU.hash({ kind: "a", n: 1 }) === hashU.hash({ kind: "a", n: 1
 interface B { kind: "a"; n: number; note?: string }
 /** @derive(Eq) */ type U = A | B | { kind: "b" };`)[0]
     ).toContain('`kind` is "a" in both A and B, which differ');
+    expect(
+      errorsOf(`/** @derive(Eq) */ type A = { kind: "a"; n: number };
+type B = { kind: "a"; n: number; [k: string]: string | number };
+/** @derive(Eq) */ type U = B | { kind: "b" };`)[0]
+    ).toContain("index signature");
+    expect(
+      outcome(
+        "another-instantiations-instance",
+        `interface Box<T> { kind: "box"; v: T }
+/** @impl Clone<Box<{ n: number }>> */
+export const cloneBox: Clone<Box<{ n: number }>> = { clone: (b) => ({ kind: "box", v: { n: b.v.n } }) };
+/** @derive(Clone) */ type U = Box<{ n: number; note?: string }> | { kind: "b" };
+interface Short { kind: "s"; n: number }
+/** @impl Ord<Short> */
+export const ordShort: Ord<Short> = {
+  compare: (a, b) => (a.n < b.n ? -1 : a.n > b.n ? 1 : 0),
+  equals: (a, b) => a.n === b.n, notEquals: (a, b) => a.n !== b.n,
+  lessThan: (a, b) => a.n < b.n, lessThanOrEqual: (a, b) => a.n <= b.n,
+  greaterThan: (a, b) => a.n > b.n, greaterThanOrEqual: (a, b) => a.n >= b.n,
+};
+interface Long { kind: "s"; n: number; note?: string }
+/** @derive(Eq, Ord) */ type V = Long | { kind: "b" };
+const result = [
+  U.Clone.clone({ kind: "box", v: { n: 1, note: "x" } }),
+  V.Ord.compare({ kind: "s", n: 1, note: "a" }, { kind: "s", n: 1, note: "b" }),
+];`
+      )
+    ).toEqual([{ kind: "box", v: { n: 1, note: "x" } }, -1]);
+  });
+
+  it("an instance for another type that reads all of a union's member still serves it", () => {
+    expect(
+      outcome(
+        "covering-instances",
+        `interface P { kind: "held"; s: string }
+interface Q { kind: "held"; s: string; note?: string }
+type Held = P | Q;
+const same = (a: Held, b: Held) => a.s.toLowerCase() === b.s.toLowerCase();
+/** @impl Eq<Held> */
+export const eqHeld: Eq<Held> = { equals: same, notEquals: (a, b) => !same(a, b) };
+/** @derive(Eq) */ type U = Held | { kind: "open" };
+interface Plain { kind: "p"; s: string }
+/** @impl Eq<Plain> */
+export const eqPlain: Eq<Plain> = { equals: (a, b) => a.s[0] === b.s[0], notEquals: (a, b) => a.s[0] !== b.s[0] };
+interface Rich { kind: "p"; s: string; toLabel?(): string }
+/** @derive(Eq) */ type V = Rich | { kind: "open" };
+const result = [
+  U.Eq.equals({ kind: "held", s: "A" }, { kind: "held", s: "a" }),
+  V.Eq.equals({ kind: "p", s: "ab" }, { kind: "p", s: "ac" }),
+];`
+      )
+    ).toEqual([true, true]);
   });
 
   it("members that share a tag may have derived instances from any file", () => {
@@ -366,6 +418,19 @@ export const byLength: Eq<number[]> = { equals: (a, b) => a.length === b.length,
     expect(union(from("Packed", own))[0]).toContain('`kind` is "held" in both Paid and Packed');
     expect(
       outcome(
+        "alike-fields",
+        `interface Pt { x: number }
+/** @impl Eq<Pt> */
+export const eqPt: Eq<Pt> = { equals: (a, b) => a.x === b.x, notEquals: (a, b) => a.x !== b.x };
+/** @derive(Eq) */ interface P { kind: "held"; from: "p"; at: { x: number }; t: ["a", number] }
+/** @derive(Eq) */ interface Q { kind: "held"; from: "q"; at: { x: number }; t: ["b", number] }
+/** @derive(Eq) */ type U = P | Q | { kind: "open" };
+const q = (x: number, n: number): U => ({ kind: "held", from: "q", at: { x }, t: ["b", n] });
+const result = [U.Eq.equals(q(1, 1), q(1, 1)), U.Eq.equals(q(1, 1), q(2, 1)), U.Eq.equals(q(1, 1), q(1, 2))];`
+      )
+    ).toEqual([true, false, false]);
+    expect(
+      outcome(
         "derived-consts",
         `import { derived } from "typesugar";
 interface Paid { kind: "held"; from: "paid"; xs: "a"[] }
@@ -377,6 +442,24 @@ const u = (from: "paid" | "packed", ...xs: "a"[]): U => ({ kind: "held", from, x
 const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("packed", "a"), u("packed"))];`
       )
     ).toEqual([true, false]);
+  });
+
+  it("looking for a member's instances in its own file reports nothing there", () => {
+    fs.writeFileSync(
+      path.join(dir, "bad-tag.ts"),
+      `import type { Eq } from "typesugar";
+/** @impl Nope<{ z: number }> */ const nope = { q: 1 };
+/** @derive(Eq) */ export interface Packed { kind: "held"; from: "packed"; xs: number[] }`
+    );
+    const code = `import type { Eq } from "typesugar";
+import type { Packed } from "./bad-tag.js";
+/** @derive(Eq) */ interface Paid { kind: "held"; from: "paid"; xs: number[] }
+/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };`;
+    const { diagnostics } = transformCode(code, {
+      fileName: path.join(dir, "bad-tag-union.ts"),
+      compilerOptions,
+    });
+    expect(diagnostics.map((d) => d.message).filter((m) => m.includes("nope"))).toEqual([]);
   });
 
   it("members that share a tag may be told apart by any field that does", () => {

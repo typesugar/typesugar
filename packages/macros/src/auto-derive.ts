@@ -85,7 +85,14 @@ import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
 // cycle (a lazy require() of it doesn't resolve when tests run the sources).
-import { resolveInstance, buildInstanceReference } from "./instance-resolver.js";
+import {
+  buildInstanceReference,
+  contextIn,
+  isDefaultInstantiation,
+  resolveInstance,
+  scanWarnings,
+  servesAnotherType,
+} from "./instance-resolver.js";
 import {
   sameTypeclassRef,
   typeclassCacheKey,
@@ -1431,7 +1438,7 @@ function hasVariantInstance(
 ): boolean {
   return (
     strategy.fieldTypeclass !== null &&
-    fieldInstanceRef(ctx, strategy.fieldTypeclass, variant, true) !== undefined
+    memberInstance(ctx, strategy.fieldTypeclass, variant) !== undefined
   );
 }
 
@@ -1774,14 +1781,19 @@ function fieldInstance(
   try {
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
-      const { origin } = r;
+      const { origin, declaredFor } = r;
+      const failed = scanWarnings(ctx);
+      const other =
+        declaredFor !== undefined &&
+        servesAnotherType(ctx.typeChecker, base, declaredFor, failed) &&
+        !isDefaultInstantiation(ctx.typeChecker, base, declaredFor, failed);
       const from = {
         origin,
         derivedIn:
           origin && ts.isVariableDeclaration(origin) && !derivedCallOf(origin)
             ? undefined
             : (origin ?? ctx.sourceFile).getSourceFile(),
-        otherType: r.sameTypeIdentity ? undefined : r.declaredFor,
+        otherType: other ? declaredFor : undefined,
       };
       if (probe) return { ref: r.localName ?? r.exportName, ...from };
       deriveState.scopeDependence++;
@@ -1970,9 +1982,24 @@ function firstAlike(meta: GenericMeta, types: readonly ts.Type[], index: number)
 }
 
 /**
+ * The fields of `t` that a derive reads: no methods, and none that a class
+ * computes.
+ */
+function readFields(t: ts.Type): ReadonlyMap<ts.__String, ts.Symbol> {
+  return new Map(
+    t
+      .getProperties()
+      .filter((p) => !(p.flags & ts.SymbolFlags.Method) && !isComputedProperty(p))
+      .map((p) => [p.escapedName, p])
+  );
+}
+
+/**
  * The instance in scope for a union's member. The resolver also finds one
- * declared for another type that values can pass between: that one doesn't
- * serve if it is the union's own, or if the member has a field it can't read.
+ * declared for another type that values can pass between. That one serves only
+ * if it reads every field of the member, and never for `Clone`, because it
+ * makes a value of its own type. One derived for a union may be the very
+ * instance that is being derived.
  */
 function memberInstance(
   ctx: MacroContext,
@@ -1982,9 +2009,15 @@ function memberInstance(
   const found = fieldInstance(ctx, tc, member, true);
   const other = found?.otherType;
   if (!other) return found;
-  if (other.isUnion()) return undefined;
-  const read = new Set(other.getProperties().map((p) => p.escapedName));
-  return member.getProperties().every((p) => read.has(p.escapedName)) ? found : undefined;
+  if (tc === STD_CLONE || (other.isUnion() && found.derivedIn)) return undefined;
+  const checker = ctx.typeChecker;
+  const indexed = checker.getIndexInfosOfType(member).length > 0;
+  const reads = (t: ts.Type): boolean => {
+    if (indexed && checker.getIndexInfosOfType(t).length === 0) return false;
+    const read = readFields(t);
+    return [...readFields(member).keys()].every((name) => read.has(name));
+  };
+  return (other.isUnion() ? other.types : [other]).some(reads) ? found : undefined;
 }
 
 /**
@@ -2027,35 +2060,32 @@ function sameFields(
   fileB: ts.SourceFile
 ): boolean {
   const checker = ctx.typeChecker;
-  const fieldsOf = (t: ts.Type) =>
-    new Map(
-      t
-        .getProperties()
-        .filter((p) => !(p.flags & ts.SymbolFlags.Method) && !isComputedProperty(p))
-        .map((p) => [p.escapedName, p])
-    );
   // An instance for a field is looked up from the file of the derive.
   const instanceIn = (file: ts.SourceFile, t: ts.Type) => {
-    const there: MacroContext = Object.create(ctx, { sourceFile: { value: file } });
+    const there = contextIn(ctx, file);
     return fieldInstance(there, tc, t, true, true) ?? fieldInstance(there, tc, t, true);
   };
   const alike = (x: ts.Type, y: ts.Type): boolean => {
     // `Eq` compares every primitive with `===`.
     if (isPrimitiveLike(x) && isPrimitiveLike(y)) return x === y || tc === STD_EQ;
     if (x === y && fileA === fileB) return true;
-    // A declaration file doesn't say which instances its derives found.
-    if (fileA !== fileB && (fileA.isDeclarationFile || fileB.isDeclarationFile)) return false;
-    const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
-    if (ofX || ofY) return x === y && ofX?.origin !== undefined && ofX.origin === ofY?.origin;
     const [p, q] = [splitNullable(ctx, x), splitNullable(ctx, y)];
     if (p.nullable !== q.nullable) return false;
-    if (!checker.isArrayType(p.base) || !checker.isArrayType(q.base)) return false;
-    const [ofP] = checker.getTypeArguments(p.base as ts.TypeReference);
-    const [ofQ] = checker.getTypeArguments(q.base as ts.TypeReference);
-    return alike(ofP, ofQ);
+    const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
+    if (ofX || ofY) {
+      return ofX?.origin ? ofX.origin === ofY?.origin : fileA === fileB && ofX?.ref === ofY?.ref;
+    }
+    if (x === y && x.isUnion()) return x.types.every((t) => alike(t, t));
+    const lists = [p.base, q.base];
+    if (!lists.every((t) => checker.isArrayType(t) || checker.isTupleType(t))) return false;
+    const [listP, listQ] = lists as ts.TypeReference[];
+    const arrays = lists.every((t) => checker.isArrayType(t));
+    if (!arrays && listP.target !== listQ.target) return false;
+    const ofQ = checker.getTypeArguments(listQ);
+    return checker.getTypeArguments(listP).every((t, i) => alike(t, ofQ[i]));
   };
-  const ofA = fieldsOf(a);
-  const ofB = fieldsOf(b);
+  const ofA = readFields(a);
+  const ofB = readFields(b);
   if (ofA.size !== ofB.size) return false;
   return [...ofA].every(([name, x]) => {
     const y = ofB.get(name);
@@ -2347,7 +2377,7 @@ registerBuiltinDerivation("Ord", {
     for (let vi = 0; vi < meta.variants.length; vi++) {
       const v = meta.variants[vi];
       const vt = variantTypes[vi];
-      const ref = fieldInstanceRef(ctx, STD_ORD, vt);
+      const ref = memberInstance(ctx, STD_ORD, vt) && fieldInstanceRef(ctx, STD_ORD, vt);
       if (ref) {
         cases.push(`case ${JSON.stringify(v.tag)}: return ${ref}.compare(a as any, b as any)`);
         continue;
@@ -2903,11 +2933,10 @@ function cloneSwitch(
       const vPath = untagged
         ? typeText
         : `Extract<${typeText}, { ${objKey(disc)}: ${JSON.stringify(tag)} }>`;
-      const own = fieldInstance(g.ctx, STD_CLONE, v, true);
-      // One written by hand may do more than copy the fields. One for another
-      // type makes a value of that type.
+      const own = memberInstance(g.ctx, STD_CLONE, v);
+      // One written by hand may do more than copy the fields.
       const body =
-        own && !own.derivedIn && !own.otherType
+        own && !own.derivedIn
           ? cloneInstanceCall(g, v, "a", false)!
           : cloneProduct(g, v, "a", vPath);
       const group = groups.find((gr) => gr.body === body);

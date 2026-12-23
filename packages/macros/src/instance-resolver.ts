@@ -650,6 +650,23 @@ function enumTypeOf(checker: ts.TypeChecker, t: ts.Type): ts.Type | undefined {
  * expansion, and a failed one is the un-expanded stub, not an instance
  * (summon resolved to it and emitted `const s = m`).
  */
+/** Contexts that {@link contextIn} made. */
+const seenFrom = new WeakSet<MacroContext>();
+
+/**
+ * `ctx` as if it expanded `file`, to ask what is in scope there. It reports
+ * nothing: what is wrong in `file` is reported when that file is expanded.
+ */
+export function contextIn(ctx: MacroContext, file: ts.SourceFile): MacroContext {
+  if (file === ctx.sourceFile) return ctx;
+  const there: MacroContext = Object.create(ctx, {
+    sourceFile: { value: file },
+    reportWarning: { value: () => {} },
+  });
+  seenFrom.add(there);
+  return there;
+}
+
 const reportedScanFailures = new WeakMap<ts.SourceFile, Set<string>>();
 
 /**
@@ -659,6 +676,7 @@ const reportedScanFailures = new WeakMap<ts.SourceFile, Set<string>>();
  * other file. The scanner reports each failure once.
  */
 export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
+  if (seenFrom.has(ctx)) return () => {};
   return (node, error, what, kind) => {
     const sf = isSyntheticNode(node) ? undefined : node.getSourceFile?.();
     // Once per (node, what) per file: one resolution asks again for every
