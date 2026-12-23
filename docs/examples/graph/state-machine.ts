@@ -1,40 +1,33 @@
 //! State Machines
-//! Compile-time verified state machine with type-safe transitions
+//! A checkout whose dead ends and unreachable states fail the build
 
 import "typesugar/required";
-import { stateMachine, verify } from "@typesugar/graph";
+import { stateMachine, toMermaid } from "@typesugar/graph";
 
-// stateMachine`...` is a compile-time macro that:
-// 1. Parses the DSL at build time
-// 2. Verifies structure (dead ends, unreachable states)
-// 3. Generates an inlined object literal
-// 👀 Check JS Output: the tagged template becomes a verified object
+// The type arguments let the editor check states and events, and the macro
+// checks that they match the machine.
+// 👀 Check JS Output: the template is parsed and verified at build time
+const order = stateMachine<
+  "Cart" | "Payment" | "Paid" | "Shipped" | "Cancelled",
+  "checkout" | "pay" | "decline" | "ship" | "cancel"
+>`
+  @initial Cart
+  @terminal Shipped, Cancelled
 
-const orderFlow = stateMachine`
-  @initial Created
-  @terminal Delivered, Cancelled, Rejected
-
-  Created   --submit-->  Pending
-  Pending   --approve--> Approved
-  Pending   --reject-->  Rejected
-  Pending   --cancel-->  Cancelled
-  Approved  --ship-->    Shipped
-  Shipped   --deliver--> Delivered
+  Cart    --checkout--> Payment
+  Payment --pay-->      Paid
+  Payment --decline-->  Cart
+  Payment --cancel-->   Cancelled
+  Paid    --ship-->     Shipped
 `;
 
-// Structural verification — caught at compile time by the macro
-const checks = verify(orderFlow);
-console.log("Valid?", checks.valid);
-console.log("Dead ends:", checks.deadEndStates);
-console.log("States:", orderFlow.states);
+const paid = order.create().transition("checkout").transition("pay");
+console.log(paid.current, "can:", paid.availableEvents());
+// Paid can: [ 'ship' ]
+console.log("Cancel now?", paid.canTransition("cancel"));
+// Cancel now? false
 
-// The macro verified: no dead-end states, no unreachable states
-console.log("Initial:", orderFlow.initial);
-console.log("Terminal:", orderFlow.terminal);
-console.log("Transitions:", orderFlow.transitions.length);
+console.log(toMermaid(order));
 
-// Trace a path manually through the verified transitions
-const path = ["Created", "Pending", "Approved", "Shipped", "Delivered"];
-console.log("\nHappy path:", path.join(" → "));
-
-// Try: remove @terminal Cancelled and watch the dead-end warning
+// Try: delete the "Paid --ship--> Shipped" line. Paid becomes a dead end, and
+// the build fails. Or call paid.transition("refund"), which isn't an event.

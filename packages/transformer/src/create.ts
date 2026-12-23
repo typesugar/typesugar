@@ -9,6 +9,12 @@ import * as path from "path";
 import * as readline from "readline";
 import { findAiDir, scaffoldAiContext } from "./ai-context.js";
 
+/**
+ * The version of every published typesugar package when this CLI was built
+ * (`define` in tsup.config.ts), for the templates' `workspace:^` ranges.
+ */
+declare const TYPESUGAR_PACKAGE_VERSIONS: Record<string, string>;
+
 const AVAILABLE_TEMPLATES = ["app", "library", "macro-plugin"] as const;
 type TemplateName = (typeof AVAILABLE_TEMPLATES)[number];
 
@@ -72,7 +78,8 @@ function copyDir(src: string, dest: string, verbose: boolean): void {
 
   for (const entry of entries) {
     const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
+    // npm leaves a `.gitignore` out of a published package, so it ships without the dot.
+    const destPath = path.join(dest, entry.name === "gitignore" ? ".gitignore" : entry.name);
 
     if (entry.isDirectory()) {
       if (entry.name === "node_modules") {
@@ -88,6 +95,19 @@ function copyDir(src: string, dest: string, verbose: boolean): void {
   }
 }
 
+/** Write `to` wherever a file in `dir` names the package `from`. */
+function renamePackage(dir: string, from: string, to: string): void {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      renamePackage(file, from, to);
+      continue;
+    }
+    const text = fs.readFileSync(file, "utf-8");
+    if (text.includes(from)) fs.writeFileSync(file, text.split(from).join(to));
+  }
+}
+
 function updatePackageJson(projectDir: string, projectName: string): void {
   const packageJsonPath = path.join(projectDir, "package.json");
 
@@ -98,8 +118,19 @@ function updatePackageJson(projectDir: string, projectName: string): void {
   const content = fs.readFileSync(packageJsonPath, "utf-8");
   const pkg = JSON.parse(content);
 
+  // A macro is found by the name of the package that declares it, so the source,
+  // the tests and the README have to use the project's name too.
+  renamePackage(projectDir, pkg.name, projectName);
   pkg.name = projectName;
   pkg.version = "1.0.0";
+  for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+    for (const [dep, range] of Object.entries(pkg[field] ?? {})) {
+      if (range !== "workspace:^") continue;
+      const version = TYPESUGAR_PACKAGE_VERSIONS[dep];
+      if (!version) throw new Error(`The template needs ${dep}, which this CLI has no version for`);
+      pkg[field][dep] = `^${version}`;
+    }
+  }
 
   fs.writeFileSync(packageJsonPath, JSON.stringify(pkg, null, 2) + "\n");
 }
@@ -234,7 +265,7 @@ export async function runCreate(args: string[]): Promise<void> {
 
   copyDir(templateDir, targetDir, verbose);
 
-  // Update package.json with project name
+  // Give the project its name and this release's versions
   updatePackageJson(targetDir, projectName);
 
   // AI-assistant context (PEP-058 Wave 6). Scaffolded from the SAME shipped

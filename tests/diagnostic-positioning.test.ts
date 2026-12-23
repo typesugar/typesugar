@@ -797,21 +797,15 @@ const after = "marker";
     }
   });
 
-  it("@derive error itself points to the decorator", () => {
-    // Use a type with a field that can't be derived (function type)
+  it("an error of a JSDoc @derive points at the type's name", () => {
+    // A function field can't be derived
     const code = `import type { Eq } from "typesugar";
 /** @derive(Eq) */
 interface Bad { fn: () => void; }
 `;
-    const result = transform(code);
-
-    // If @derive produces an error, it should point near the @derive site
-    const deriveErrors = result.diagnostics.filter((d) => d.severity === "error");
-    if (deriveErrors.length > 0) {
-      // Error should be on one of the first two lines (decorator or interface)
-      const errorLine = lineAt(code, deriveErrors[0].start);
-      expect(errorLine, `@derive error should be near the @derive site`).toBeLessThanOrEqual(2);
-    }
+    const errors = transform(code).diagnostics.filter((d) => d.severity === "error");
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].start).toBe(offsetOf(code, "Bad"));
   });
 });
 

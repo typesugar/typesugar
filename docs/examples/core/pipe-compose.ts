@@ -12,12 +12,12 @@ const addTen = (x: number) => x + 10;
 const format = (x: number) => `Result: ${x}`;
 
 // pipe: value flows left-to-right through functions
-// Compiles to: toString(addTen(double(5)))
+// Compiles to: format(addTen(double(5)))
 const result1 = pipe(5, double, addTen, format);
 console.log("pipe:", result1); // "Result: 20"
 
 // compose: creates a new function (right-to-left)
-// Compiles to: (x) => toString(addTen(double(x)))
+// Compiles to: (x) => format(addTen(double(x)))
 const process = compose(format, addTen, double);
 console.log("compose:", process(5)); // "Result: 20"
 

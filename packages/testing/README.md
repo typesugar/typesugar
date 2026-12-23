@@ -36,7 +36,10 @@ typeAssert<Equal<ReturnType<typeof parse>, AST>>();
   can call `createMockObject` directly when the transformer is not configured. Function members of
   `defaults` become each method's persistent implementation (like `mockImplementation`, so
   `mockReset()` clears them); other members are copied onto the mock as plain properties.
-  `defaults` is typed `Partial<T>`, so a wrong key or signature is a compile error.
+  `defaults` is typed `Partial<T>`, so a wrong key or signature is a compile error. Default
+  functions run with the mock as `this`. The mocked methods record calls
+  and can be stubbed, but they aren't Vitest or Jest spies: check `_calls` or `.calls` rather than
+  `toHaveBeenCalled()`.
 
   ```typescript
   const repo = mock<UserRepo>({ get: async (id) => ({ id }) });

@@ -35,6 +35,7 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./schema/diagnostics.schema.json": "./schema/diagnostics.schema.json",
     "./cli": {
       "import": {
         "types": "./dist/cli.d.ts",
@@ -161,6 +162,7 @@
   },
   "devDependencies": {
     "@typesugar/contracts": "workspace:*",
+    "ajv": "^8.18.0",
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
@@ -171,7 +173,8 @@
     "src",
     "language-service",
     "templates",
-    "ai"
+    "ai",
+    "schema"
   ],
   "sideEffects": [
     "./dist/register.js",

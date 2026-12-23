@@ -76,6 +76,12 @@ export interface Normed<V, F> {
 // Instances
 // ============================================================================
 
+function assertSameLength(a: readonly unknown[], b: readonly unknown[], op: string): void {
+  if (a.length !== b.length) {
+    throw new RangeError(`${op}: dimension mismatch (${a.length} vs ${b.length})`);
+  }
+}
+
 /**
  * VectorSpace instance for numeric arrays.
  *
@@ -84,12 +90,6 @@ export interface Normed<V, F> {
  *
  * @param N - Numeric instance for the field type
  */
-function assertSameLength(a: readonly unknown[], b: readonly unknown[], op: string): void {
-  if (a.length !== b.length) {
-    throw new RangeError(`${op}: dimension mismatch (${a.length} vs ${b.length})`);
-  }
-}
-
 export function vectorSpaceArray<F>(N: Numeric<F>): VectorSpace<F[], F> {
   return {
     vAdd: (a, b) => {

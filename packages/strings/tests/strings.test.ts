@@ -99,7 +99,7 @@ describe("@typesugar/strings", () => {
 
     it("macros should have descriptions", () => {
       expect(regexMacro.description).toContain("regular expression");
-      expect(htmlMacro.description).toContain("XSS");
+      expect(htmlMacro.description).toContain("escaping");
       expect(fmtMacro.description).toContain("formatting");
       expect(rawMacro.description).toContain("escape");
     });
@@ -337,8 +337,7 @@ describe("@typesugar/strings", () => {
   // ==========================================================================
 
   describe("fmt macro format specifier code generation", () => {
-    // These tests verify the macro definition structure for format specifiers.
-    // Full end-to-end transform tests live in the transformer tests.
+    // macro-execution.test.ts runs the generated code.
 
     it("fmtMacro expand function should be defined", () => {
       expect(typeof fmtMacro.expand).toBe("function");
