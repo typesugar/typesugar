@@ -219,8 +219,9 @@ export const r = f(1 as any);`,
     [
       "a generic extension",
       `const f = (o: Opt<number> & Brand) => o.shout("!");
-export const r = [f(some(1) as any)];`,
-      ["1!"],
+const g = <T extends Opt<number>>(o: T) => o.shout("?");
+export const r = [f(some(1) as any), g(some(2))];`,
+      ["1!", "2?"],
     ],
   ];
 

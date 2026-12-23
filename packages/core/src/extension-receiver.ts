@@ -134,6 +134,10 @@ function matchesErased(
     // parameter in some positions; it accepts every non-nullish receiver.
     return next(recv, constraint);
   }
+  if (recv.flags & ts.TypeFlags.Instantiable) {
+    const constraint = checker.getBaseConstraintOfType(recv);
+    return constraint !== undefined && constraint !== recv && next(constraint, param);
+  }
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
   if (param.isUnion()) return param.types.some((t) => next(recv, t));
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
