@@ -177,7 +177,7 @@ function mayEqual(checker: ts.TypeChecker, value: ts.Type, constant: ts.Type): b
     const primitives = value.types.filter((t) => !(t.flags & ts.TypeFlags.Object));
     return primitives.length > 0 && primitives.every((t) => mayEqual(checker, t, constant));
   }
-  return checker.isTypeAssignableTo(constant, value) || checker.isTypeAssignableTo(value, constant);
+  return checker.isTypeAssignableTo(constant, value);
 }
 
 /** Does `node` read the variable `symbol`? */
@@ -238,7 +238,6 @@ function withoutCasts(e: ts.Expression): ts.Expression {
   while (
     ts.isParenthesizedExpression(e) ||
     ts.isAsExpression(e) ||
-    ts.isSatisfiesExpression(e) ||
     ts.isTypeAssertionExpression(e)
   ) {
     e = e.expression;

@@ -212,9 +212,9 @@ export const f = (x: number, o: { n: number }) => match(x).case(n).if(${guard}).
       )
     ).toEqual([]);
     expect(
-      warned(`export const { ok } = match({ k: 1 } as { k: unknown })
-  .case({ k: ok }).then({ ok: true } as const)
-  .else({ ok: true } as const);`)
+      warned(`export const { ok }: { ok: true } = match({ k: 1 } as { k: unknown })
+  .case({ k: ok }).then({ ok: true })
+  .else({ ok: true });`)
     ).toEqual([]);
   });
 
