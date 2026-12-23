@@ -96,6 +96,7 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
  */
 export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
   name: "resolveLayer",
+  module: "@typesugar/effect",
   description: "Automatically resolve and compose Effect layers for requirements",
 
   expand(

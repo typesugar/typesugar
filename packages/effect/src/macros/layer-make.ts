@@ -181,6 +181,7 @@ function extractDebugOption(args: readonly ts.Expression[]): {
  */
 export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
   name: "layerMake",
+  module: "@typesugar/effect",
   description: "ZIO-style automatic layer composition from explicit layer arguments",
 
   expand(

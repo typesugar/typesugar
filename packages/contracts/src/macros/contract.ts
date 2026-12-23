@@ -48,6 +48,7 @@ import type { ContractCondition } from "../parser/predicate.js";
 
 export const contractAttribute = defineAttributeMacro({
   name: "contract",
+  module: "@typesugar/contracts",
   description:
     "Enable requires:/ensures:/assert: contract blocks on a function. " +
     "Generates runtime checks (strippable) and attempts compile-time proofs.",

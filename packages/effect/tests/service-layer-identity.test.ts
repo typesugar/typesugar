@@ -279,6 +279,21 @@ export const keep = userRepoLive;
       expect(errors).not.toMatch(/[\\/]b[\\/]db\.ts/);
     }
   });
+
+  it("another module's resolveLayer and layerMake stay calls", () => {
+    const calls = ["layerMake", "resolveLayer"].map((n) => `export const ${n}d = ${n}<Db>();`);
+    const { code, errors } = transformInOrder(["src/app.ts"], {
+      ...FILES,
+      "src/own.ts": `export const layerMake = <T>() => 1;\nexport const resolveLayer = <T>() => 2;\n`,
+      "src/app.ts": `import { layerMake, resolveLayer } from "./own.js";
+import { type Database as Db, databaseLive } from "./a/db.js";
+${calls.join("\n")}
+void databaseLive;
+`,
+    })["src/app.ts"];
+    expect(errors).toEqual([]);
+    for (const call of calls) expect(code).toContain(call);
+  });
 });
 
 describe("serviceTagKey", () => {
