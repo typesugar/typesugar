@@ -460,6 +460,13 @@ export interface AttributeMacro extends MacroDefinitionBase {
    * is empty for a tag, and the text after its name is documentation.
    */
   takesTagArguments?: boolean;
+
+  /**
+   * What to write instead of an argument that a tag can't pass. It ends the
+   * error in place of the general advice (quote it, or use a decorator), for a
+   * macro that takes no other expression in its decorator either.
+   */
+  tagArgumentsAdvice?: string;
 }
 
 export type AttributeTarget =

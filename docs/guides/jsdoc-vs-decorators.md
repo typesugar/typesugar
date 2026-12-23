@@ -115,7 +115,7 @@ method or property runs no macro (`@op`, which `@typeclass` reads, is not one).
 
 ### Arguments in a tag
 
-Some macros take arguments in their tag: `@cfgAttr`, `@effect`, `@decidable`, and any macro that
+Some macros take arguments in their tag: `@cfgAttr`, `@effect`, `@decidable`, `@codec`, and any macro that
 [says so](/writing-macros/attribute-macros#arguments-in-a-jsdoc-tag). They can be string, number and boolean
 literals, and objects and lists of them:
 

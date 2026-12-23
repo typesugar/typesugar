@@ -24,6 +24,7 @@ import {
   jsDocTagPosition,
   isSyntheticNode,
   readJSDocTagArguments,
+  tagsOfEarlierComments,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { validateSchema } from "./schema.js";
@@ -305,10 +306,21 @@ function codecTags(
 }
 
 /** `@since 2`, which reads as a forgotten `@since(2)`. `@since 1.4.0` is documentation. */
-function forgottenList({ tag, list }: CodecTag): string | undefined {
+const FORGOTTEN_NUMBER = /^\d+$/;
+
+/**
+ * What names a version after `@codec`: `2.0`, `v2`, `: 2`, `(V)`, `{version: 2}`,
+ * `[2]`, `version 2`. Only `@codec` without one means version 1, so these are
+ * never read as documentation. `{@link User}` is.
+ */
+const FORGOTTEN_VERSION = /^(v?\d|[:([]|\{(?!@)|version\W*\d)/i;
+
+/** The error for a tag without a list whose text reads as one. */
+function forgottenList({ tag, list }: CodecTag, forgotten: RegExp): string | undefined {
   const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
-  if (list.written || !/^\d+$/.test(text)) return undefined;
-  return `Write @${tag.tagName.text}(${text}). Without parentheses it is documentation.`;
+  if (list.written || !forgotten.test(text)) return undefined;
+  const version = /\d+/.exec(text)?.[0] ?? "2";
+  return `Write @${tag.tagName.text}(${version}). Without parentheses it is documentation.`;
 }
 
 /**
@@ -326,22 +338,35 @@ function taggedAnnotations(
     onWarning?.(
       tag,
       `@${tag.tagName.text}(...) is ignored here: an annotation must start a line of the comment, ` +
-        `or directly follow another one.`
+        `or directly follow another one. Put it in backticks if it is only a mention.`
     );
+  for (const tag of tagsOfEarlierComments(member)) {
+    const isOurs = FIELD_ANNOTATIONS.has(tag.tagName.text) && isJSDocTagAtLineStart(tag);
+    if (isOurs && tag.getSourceFile().text[tag.tagName.end] === "(") {
+      onWarning?.(
+        tag,
+        `@${tag.tagName.text}(...) is ignored here: TypeScript reads only the last of the comments ` +
+          `above a field. Move the annotation to that one.`
+      );
+    }
+  }
   for (const codecTag of codecTags(member, FIELD_ANNOTATIONS, midLine)) {
     const { tag, list } = codecTag;
     const name = tag.tagName.text;
     if (list.problem) {
+      const { message, reason, at } = list.problem;
       onError?.(
-        list.problem.at,
+        at,
         name === "defaultValue"
-          ? `${list.problem.message} For an interface, pass it to codecSchema<T>(version, { field: value }).`
-          : list.problem.message
+          ? `${message} For an interface, pass it to codecSchema<T>(version, { field: value }).`
+          : reason
+            ? `${reason} Write the version as a number, such as @${name}(${name === "renamed" ? '2, "oldName"' : "2"}).`
+            : message
       );
     } else if (list.written) {
       found.push({ name, node: tag, args: list.args });
     } else if (name === "since" || name === "removed") {
-      const message = forgottenList(codecTag);
+      const message = forgottenList(codecTag, FORGOTTEN_NUMBER);
       if (message) onError?.(tag, message);
     }
   }
@@ -523,7 +548,7 @@ function readCodecOptions(
       return bad("'version' must be an integer literal >= 1");
     }
     if ("format" in o && o.format !== "json" && o.format !== "binary") {
-      return bad(`'format' must be "json" or "binary"`);
+      return bad(`'format' must be the literal "json" or "binary"`);
     }
     return { version, format: o.format as "json" | "binary" | undefined };
   }
@@ -821,6 +846,8 @@ export const codecMacro = defineAttributeMacro({
   description: "Generate versioned codec for a type with schema evolution",
   validTargets: ["interface", "class"],
   takesTagArguments: true,
+  tagArgumentsAdvice:
+    'Write the version as a number, such as @codec(3), and a format as "json" or "binary".',
   expand(ctx: MacroContext, decorator, target, args) {
     if (!ts.isClassDeclaration(target) && !ts.isInterfaceDeclaration(target)) {
       return target;
@@ -845,7 +872,7 @@ export const codecMacro = defineAttributeMacro({
     }
 
     const [forgotten] = codecTags(ts.getOriginalNode(target), CODEC).flatMap(
-      (tag) => forgottenList(tag) ?? []
+      (tag) => forgottenList(tag, FORGOTTEN_VERSION) ?? []
     );
     if (forgotten) {
       ctx.reportError(decorator, forgotten);

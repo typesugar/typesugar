@@ -232,7 +232,19 @@ describe("codec's annotations as JSDoc tags", () => {
       /more than one @removed/,
       /^@removed/,
     ],
-    ["a name", "/** @since(V2) */\na?: string;", /`V2` isn't one/, /^V2$/],
+    [
+      "a name",
+      "/** @since(V2) */\na?: string;",
+      /`V2` isn't one\. Write the version as a number, such as @since\(2\)\.$/,
+      /^V2$/,
+    ],
+    [
+      "a name in a rename",
+      "/** @renamed(2, old) */\na?: string;",
+      /`old` isn't one\. Write .* such as @renamed\(2, "oldName"\)\.$/,
+      /^old$/,
+    ],
+    ["a list with no end", "/** @since(2 */\na?: string;", /doesn't end/, /^@since/],
     [
       "a default to compute",
       "/** @defaultValue(new Date()) */\na?: string;",
@@ -247,6 +259,29 @@ describe("codec's annotations as JSDoc tags", () => {
     const found = expand(`${IMPORT}/** @codec(2) */\nclass A {\n${field}\n}`);
     expect(found.errors).toEqual([expect.stringMatching(message)]);
     expect(found.at[0]).toMatch(at);
+  });
+
+  it.each([
+    ["an open backtick", "/** Written as `@since(2)`. */"],
+    ["a reference", "/** @see @since(2) */"],
+    [
+      "an example in a comment above",
+      "/**\n * ```ts\n * @since(2)\n * ```\n */\n/** The address. */",
+    ],
+    ["a comment above without a list", "/** @since 1.2.0 */\n/** The address. */"],
+  ])("are not warned about in %s", (_, comment) => {
+    const { errors, warnings } = expand(
+      `${IMPORT}/** @codec(2) */\ninterface A {\n${comment}\na?: string;\n}`
+    );
+    expect([...errors, ...warnings]).toEqual([]);
+  });
+
+  it("are a warning in a comment above the last one", () => {
+    const { code, warnings } = expand(
+      `${IMPORT}/** @codec(2) */\ninterface A {\n/** @since(2) */\n/** @defaultValue("") */\na: string;\n}`
+    );
+    expect(warnings).toEqual([expect.stringMatching(/@since\(\.\.\.\) is ignored here.*the last/)]);
+    expect(schemaIn(code, "ASchema").fields[0]).not.toHaveProperty("since");
   });
 
   it("report more than one @codec", () => {
@@ -276,18 +311,40 @@ describe("the version of @codec", () => {
 
   it.each([
     ["/** @codec 2 */", /Write @codec\(2\)/],
+    ["/** @codec v3 */", /Write @codec\(3\)/],
+    ["/** @codec 2.0 */", /Write @codec\(2\)/],
+    ["/** @codec: 3 */", /Write @codec\(3\)/],
+    ["/** @codec version 3 */", /Write @codec\(3\)/],
+    ["/** @codec 3 - the user */", /Write @codec\(3\)/],
+    ["/** @codec (V) */", /Write @codec\(2\)/],
+    ["/** @codec {version: 3} */", /Write @codec\(3\)/],
+    ["/** @codec [3] */", /Write @codec\(3\)/],
+    ["/** @codec({ version: V }) */", /`V` isn't one\. Write the version as a number/],
+    ["/** @codec({ version }) */", /isn't one\. Write the version as a number/],
+    ["/** @codec({ version: 2, format: json }) */", /`json` isn't one\. .*"json" or "binary"\.$/],
+    ["/** @codec({ version: 2 */", /doesn't end/],
+    ["@codec({ version: 2, format: 'json' as const })", /must be the literal "json" or "binary"/],
+    ["@codec({ version: 2, format: undefined })", /must be the literal "json" or "binary"/],
     ["@codec({ version: V })", /'version' must be an integer literal/],
     ["@codec({ version })", /with literal values/],
     ["@codec({ version: 2, format: F })", /'format' must be/],
-    ["/** @codec(V) */", /`V` isn't one/],
+    ["/** @codec(V) */", /`V` isn't one\. Write the version as a number, such as @codec\(3\)/],
   ])("is not guessed for %s", (mark, message) => {
     const { code, errors } = expand(`${IMPORT}${mark}\nclass A { a: string }`);
     expect(errors).toEqual([expect.stringMatching(message)]);
     expect(code).not.toContain("ASchema");
   });
 
-  it("is 1 where the tag has only words", () => {
-    const { code, errors } = expand(`${IMPORT}/** @codec for users */\nclass A { a: string }`);
+  it.each([
+    "",
+    "for users",
+    "versioned since 2",
+    "version of the user",
+    "via v2",
+    "- the user",
+    "{@link User}",
+  ])("is 1 where the tag has only words: @codec %s", (text) => {
+    const { code, errors } = expand(`${IMPORT}/** @codec ${text} */\nclass A { a: string }`);
     expect(errors).toEqual([]);
     expect(schemaIn(code, "ASchema").version).toBe(1);
   });
@@ -360,6 +417,12 @@ interface Settings {
     expect(outputErrors("{ theme: theme === 'dark' ? 'blue' : theme, at: LATER }")).toEqual([
       expect.stringMatching(/^TS1360 .*"blue"/),
     ]);
+  });
+
+  it("has an undefined default, which Partial allows, reported in the output", () => {
+    const main = source("codecSchema<Settings>(3, { theme: undefined, at: LATER })");
+    expect(tscErrors(main)).toEqual([]);
+    expect(tscErrors(expand(main).code)).toEqual([expect.stringMatching(/^TS1360 .*undefined/)]);
   });
 
   it.each([

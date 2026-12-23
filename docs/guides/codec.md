@@ -266,11 +266,15 @@ class UserProfile {
 `@defaultValue`; the decorator accepts any expression and emits it as written.
 Without parentheses, a field's `@since 1.4` or `@defaultValue the light theme` is
 documentation and changes nothing. `@since 2`, a whole number alone, is an error, because
-it reads as a forgotten `@since(2)`; so is `@codec 2`. In a package's `.d.ts`, only annotations with a valid
-list count, and nothing else in its comments is reported.
+it reads as a forgotten `@since(2)`. For `@codec`, words alone mean version 1; text that starts with a
+version or a bracket, such as `@codec v2` or `@codec {version: 2}`, is an error.
+
+In a package's `.d.ts`, only annotations with a valid list count, and nothing else in its comments is
+reported. A field whose annotation doesn't count is a plain field: a mistyped `@renamed` in a library's base
+interface loses the old data without a message. Check the generated schema when you extend a type from a package.
 
 Start the comment's line with the annotation, or put it directly after another one. After a sentence
-(`/** The address. @since(2) */`) it is ignored with a warning. Start each member on a line of its own: TypeScript
+(`/** The address. @since(2) */`) it is ignored with a warning, and so is one in a comment above the last one before the member. Start each member on a line of its own: TypeScript
 doesn't attach a comment that follows the `{` on the same line, so its annotations are ignored without one.
 
 A field has at most one annotation of each kind, and a type one `@codec`. A
@@ -301,7 +305,8 @@ const SettingsSchema = codecSchema<Settings>(2, { theme: DEFAULT_THEME });
 const settingsCodec = createJsonCodec<Settings>(SettingsSchema);
 ```
 
-The first argument is the version, or `{ version, format }`. Pass `{}` when every default is in a tag. Each default is checked against its member's type by plain `tsc`, `typesugar check` and the editor. A default for a field that has a `@defaultValue`, and a call for a type that has a `@codec`, are errors.
+The first argument is the version, or `{ version, format }`. Pass `{}` when every default is in a tag. Each default is checked against its member's type by plain `tsc`, `typesugar check` and the editor. The exception is `undefined` for a field that doesn't
+allow it: only `typesugar check --check=expanded` reports that. A default for a field that has a `@defaultValue`, and a call for a type that has a `@codec`, are errors.
 
 `@codec` also:
 

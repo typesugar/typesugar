@@ -575,11 +575,15 @@ function literalTagArgs(
   tag: ts.JSDocTag,
   macroName: string
 ): ts.Expression[] | undefined {
-  if (!tagArgumentsMacro(ctx.sourceFile, macroName))
-    return parseJSDocMacroArgs(ctx, tag, macroName);
+  const macro = tagArgumentsMacro(ctx.sourceFile, macroName);
+  if (!macro) return parseJSDocMacroArgs(ctx, tag, macroName);
   const { args, problem } = readJSDocTagArguments(tag);
   if (!problem) return [...args];
-  ctx.reportError(problem.at, problem.message);
+  const advice = macro.tagArgumentsAdvice;
+  ctx.reportError(
+    problem.at,
+    advice && problem.reason ? `${problem.reason} ${advice}` : problem.message
+  );
   return undefined;
 }
 
