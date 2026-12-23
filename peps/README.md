@@ -76,4 +76,4 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [066](PEP-066-labeled-block-expressions.md)             | Labeled-Block Macros in Expression Position                   | Accepted (D1–D4 decided); Waves 0–3 implemented                              |
 | [068](PEP-068-compiled-pipes.md)                        | Compiling a Library's `pipe` into One Loop                    | Implemented (Waves 1-2; Wave 3 = remeda case study Stage 2)                  |
 | [069](PEP-069-contract-facts.md)                        | Contract Facts Beyond Parameter Types                         | All six waves implemented                                                    |
-| [071](PEP-071-typescript-7.md)                          | TypeScript 7 and Newer Language Features                      | Draft (decisions D1–D6 pending)                                              |
+| [071](PEP-071-typescript-7.md)                          | TypeScript 7 and Newer Language Features                      | Accepted (D1–D6 decided); nothing built yet                                  |

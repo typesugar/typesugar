@@ -286,21 +286,21 @@
     <header>
       <h1>PEP-071: a project on TypeScript 7.1</h1>
       <p>
-        From the source to errors, JavaScript and <code>.d.ts</code>, today and as proposed. Click a
-        step (or focus it and press Enter) to see today beside the proposal, with its inputs,
-        outputs, decisions and checks. Program A is the program macros query. Program B is the
-        program over the expanded text.
+        From the source to errors, JavaScript and <code>.d.ts</code>, today and as planned. Click a
+        step (or focus it and press Enter) to see today beside the plan, with its inputs, outputs,
+        decisions and checks. Program A is the program macros query. Program B is the program over
+        the expanded text.
       </p>
     </header>
     <div class="bar">
       <div class="toggle" role="group" aria-label="View">
         <button type="button" id="btn-today" aria-pressed="false">Today</button>
-        <button type="button" id="btn-prop" aria-pressed="true">Proposed</button>
+        <button type="button" id="btn-prop" aria-pressed="true">Planned</button>
       </div>
       <div class="legend">
         <span class="lg-shared">in both</span>
         <span class="lg-today">today only</span>
-        <span class="lg-prop">proposed only</span>
+        <span class="lg-prop">planned only</span>
         <span class="lg-out">output</span>
         <span class="lg-host">host / consumer</span>
       </div>
@@ -366,7 +366,7 @@
         {
           id: "trial",
           label: "Macros on 7.1",
-          sub: "a trial, Wave 5",
+          sub: "in progress, Wave 5",
           x: 20,
           y: 400,
           kind: "prop",
@@ -527,7 +527,7 @@
           prop: "<p>The same. No new file extension.</p>",
           inputs: ["The files <code>tsconfig.json</code> names"],
           outputs: ["Text for program A", "The text that errors and source maps point at"],
-          decisions: ["D3: bring back <code>.sts</code> for content mappers? Recommended: no"],
+          decisions: ["D3: <code>.sts</code> doesn't come back for content mappers"],
           checks: ["TypeScript 7.1 refuses a content mapper for <code>.ts</code> (TS18066)"],
         },
         approve: {
@@ -550,7 +550,7 @@
           inputs: ["Source text", "The project's compiler options"],
           outputs: ["Answers for macros", "Syntax errors"],
           decisions: [
-            "D1: stay on TypeScript 6 for macros",
+            "D1: macros stay on TypeScript 6 until Wave 5's results are in",
             "D4: 5.9 is dropped, because it numbers 64 type flags differently from 6.0",
           ],
           checks: [
@@ -573,15 +573,15 @@
         },
         trial: {
           title: "Macros on the 7.1 API",
-          kind: "A later trial",
+          kind: "Wave 5, beside the other waves",
           today: "<p>Doesn't exist.</p>",
-          prop: "<p>Program A would move to 7.1 too, so TypeScript 6 could go. Each question to 7.1 is a round trip to another process, so macros would have to ask in batches.</p>",
+          prop: "<p>Program A moves to 7.1 too, so TypeScript 6 can go. Each question to 7.1 is a round trip to another process, so the first step compares ways to ask fewer questions, or many at once. Every macro then goes through one layer, with TypeScript 6 or 7.1 behind it.</p>",
           inputs: ["Program A's questions"],
           outputs: ["The same expansion"],
           decisions: [
-            "D1: not the first step",
-            "Start when TypeScript 6 stops getting fixes, when users need newer syntax in files with macros, or when <code>check</code> is too slow",
-            "Go on if the output is the same and a whole <code>check</code> uses no more CPU, or at least a third less if speed was the only reason to start",
+            "Dean moved it forward on 23 December 2026: it starts now, not when a problem forces it",
+            "Dean picks how macros ask, from the comparison",
+            "TypeScript 6 stays the default engine until the output is the same and a whole <code>check</code> uses no more CPU, and Dean agrees",
           ],
           checks: [
             "1,000 sites of three rewritten macros: 155-203 ms of CPU batched, 573-950 ms one at a time, 232-350 ms on TypeScript 6",
@@ -608,7 +608,7 @@
           prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text", "<code>tsconfig.json</code>"],
           outputs: ["Raw errors", "JavaScript", "<code>.d.ts</code>"],
-          decisions: ["D1: this is the proposal", "Starts after PEP-060 item 3 W6"],
+          decisions: ["D1: the project's 7.1 checks and writes", "Starts after PEP-060 item 3 W6"],
           checks: [
             "Check corpus: the same 22 errors on 5.9 and 7.1; one is reported on the name instead of the whole import",
             "Examples, packages and ports: same errors",
@@ -660,13 +660,13 @@
           title: ".d.ts",
           kind: "Output",
           today:
-            "<p>Written by TypeScript 5.9 or 6 from a second text, with the members macros generate. It keeps <code>@opaque</code> types such as <code>Option&lt;A&gt;</code>, which the check sees as <code>A | null</code>.</p>",
-          prop: "<p>Written by the program that was checked. PEP-060 item 3 W2 keeps <code>@opaque</code> types in the text that is checked, so the second text can go.</p>",
+            "<p>Written by TypeScript 5.9 or 6 from the expanded text, with the members macros generate, but by a separate program from the one that was checked.</p>",
+          prop: "<p>Written by the program that was checked, which has kept <code>@opaque</code> types as declared since PEP-060 item 3 W2.</p>",
           inputs: ["Program B"],
           outputs: ["<code>.d.ts</code> files"],
           decisions: [],
           checks: [
-            "542 of 545 files identical to today's, from today's second text; the other three differ as plain 7.1 differs from 6.0",
+            "542 of 545 files identical to the build's of 22 December 2026; the other three differ as plain 7.1 differs from 6.0",
           ],
         },
         lsp: {
@@ -729,7 +729,7 @@
           prop: "<p>Uses <code>typesugar lsp</code>: directly where the editor speaks the language server protocol, and through our extension in VS Code.</p>",
           inputs: ["<code>typesugar lsp</code>"],
           outputs: [],
-          decisions: ["D2: build this, or keep editors on TypeScript 6"],
+          decisions: ["D2: our own server. Until it exists, editors use TypeScript 6"],
           checks: ["Wave 3: the editor integration suite passes against it"],
         },
         ed6: {
@@ -883,7 +883,7 @@
         const p = panels[id];
         document.getElementById("panel").innerHTML = `
     <h2>${p.title}</h2><div class="kind">${p.kind}</div>
-    <div class="cols"><div class="t"><h3>Today</h3>${p.today}</div><div class="p"><h3>Proposed</h3>${p.prop}</div></div>
+    <div class="cols"><div class="t"><h3>Today</h3>${p.today}</div><div class="p"><h3>Planned</h3>${p.prop}</div></div>
     <h3>Inputs</h3>${list(p.inputs)}
     <h3>Outputs</h3>${list(p.outputs)}
     <h3>Decisions</h3>${list(p.decisions)}

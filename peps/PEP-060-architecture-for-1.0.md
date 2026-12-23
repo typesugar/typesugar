@@ -45,7 +45,7 @@ first `ts.factory` access throws something opaque.
 
 This changes several answers below, most importantly the editor engine (D5), and makes
 the compiler strategy the first 1.0 decision. [PEP-071](PEP-071-typescript-7.md) tests 7.1
-and proposes how typesugar supports it.
+and decides how typesugar supports it.
 
 ## Recommendations
 
@@ -1320,8 +1320,9 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   ts-patch is dropped from `init` and the docs at 1.0 unless the Engine lands first.
 - **D4. TypeScript strategy.** _Recommended:_ typesugar owns a pinned JS TS 6.x and
   expands source-to-source; widen to `<7` now with a TS 7 guard; freeze MacroContext v1 on
-  the 5.x/6.x API; open a separate PEP for TS 7 (it is [PEP-071](PEP-071-typescript-7.md);
-  its D4 proposes TypeScript 6.0 only for the engine, which drops 5.9).
+  the 5.x/6.x API; open a separate PEP for TS 7.
+  **Decided (Dean, 2026-12-23), in [PEP-071](PEP-071-typescript-7.md) D4 and D5:** the engine brings its own
+  TypeScript 6.0.x, projects can be on 6.0 or 7.1, and 5.9 is dropped before 1.0.
 - **D5. Editor engine — the reviewers disagree.** The engine reviewer recommends the
   **tsserver plugin** (workspace TS version, project references, multi-project, works in
   every tsserver-based editor; the LSP is single-project with no references or file
@@ -1349,10 +1350,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   are plugin-first for every editor (`docs/getting-started/editor-setup.md`). TS 7 has no tsserver
   plugins; the TS 7 editor path is a follow-up PEP on 7.1 content mappers, not the
   LSP.
-  **Needs a new decision (2026-12-22):** content mappers can't serve plain `.ts`. TS 7.1.2
+  **Changed for TS 7 (Dean, 2026-12-23):** content mappers can't serve plain `.ts`. TS 7.1.2
   refuses to register `.ts`, `.tsx` or any extension that ends in one (TS18066). PEP-071 D2
-  proposes a language server in front of `tsc --lsp`. The decision to use the tsserver plugin
-  on TS 5.9 and 6 is not affected.
+  decides on a language server in front of `tsc --lsp`. The tsserver plugin stays the answer
+  on TS 6.
 - **D6. Is the Engine/Session refactor (items 2, 7) in 1.0 or 1.1?** _Recommended:_ in
   1.0 ship the `@internal` marking, one public entry-point name (so
   `TransformationPipeline` doesn't freeze), and build/watch routed through the existing
