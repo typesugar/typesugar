@@ -2521,7 +2521,7 @@ export class TransformationPipeline {
           if (manifest) dependencies.add(manifest);
           continue;
         }
-        const asked = placeOf(file, spec);
+        const asked = target ?? placeOf(file, spec);
         let now = resolved.get(asked);
         if (now === undefined) {
           const module = this.resolveNow(file, spec);

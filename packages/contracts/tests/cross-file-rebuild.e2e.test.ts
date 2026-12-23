@@ -465,7 +465,10 @@ describe("typesugar watch looks at a call again", () => {
     expect(watch.reported).toEqual([]);
   });
 
-  it("when a function called before it returns after all", () => {
+  it.each([
+    ["by its type", "(): never => {\n  throw new Error();\n}", "never", "void"],
+    ["by its body", "() => {\n  throw new Error();\n}", "throw", "new Date() || "],
+  ])("when a function called before it returns after all, %s", (_, fail, from, to) => {
     const watch = begin({
       "src/app.ts": `import { clamp } from "./clamp";
 import { fail } from "./lib";
@@ -477,9 +480,9 @@ export function level(x: number): number {
       "src/lib.ts": `export * from "./more";\n`,
       "src/more.ts": `export * from "./fail";\n`,
       "src/clamp.ts": STRICT,
-      "src/fail.ts": `export const fail = (): never => {\n  throw new Error();\n};\n`,
+      "src/fail.ts": `export const fail = ${fail};\n`,
     });
-    edit("src/fail.ts", "never", "void");
+    edit("src/fail.ts", from, to);
     watch.cycle();
     expect(watch.reported).toEqual(["app: TS9901"]);
   });
@@ -708,6 +711,34 @@ describe("a type that a proof rests on has changed", () => {
     edit(each.change.edited, "number", "any");
     watch.cycle();
     expect(isChecked(watch.codeOf("app"))).toBe(true);
+  });
+
+  it("when a module augmentation goes, in typesugar watch", () => {
+    write({
+      ...BARREL,
+      "src/box.ts": "export interface Box { [key: string]: any }\n",
+      "src/aug.ts": part("number"),
+    });
+    const options = { ...OPTIONS, isolatedModules: true };
+    const watch = new WatchProgram([APP(), at("src/aug.ts")], options);
+    watch.cycle();
+    expect(isChecked(watch.codeOf("app"))).toBe(false);
+    write({ "src/aug.ts": "export {};\n" });
+    watch.cycle();
+    expect(isChecked(watch.codeOf("app"))).toBe(true);
+  });
+
+  it("when an import of a global declaration leads to another file, in a pipeline", () => {
+    write({
+      "src/app.ts": appOfBox(),
+      "src/globals.ts": OF_OTHERS,
+      "src/size/index.ts": SIZE,
+    });
+    const pipeline = pipelineOf();
+    pipeline.addRootFile(at("src/globals.ts"));
+    expect(ask(pipeline)).toBe(false);
+    write({ "src/size.ts": SIZE.replace("number", "any") });
+    expect(ask(pipeline)).toBe(true);
   });
 
   it("and an error that a macro reported without a change goes, in typesugar watch", () => {

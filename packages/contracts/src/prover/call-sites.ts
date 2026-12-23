@@ -259,10 +259,8 @@ class CallSiteWalk extends BodyFacts {
     const isOfLibrary = this.ctx.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
     if (isOfLibrary && declaration.name?.getText() === "reject") return true;
     // Look at what follows again when the function may return: that changes what its file declares.
-    if (!isOfLibrary) {
-      const as = declaration.type ? "seen" : "used"; // without a type, its body says it
-      recordCrossFileRead(this.ctx.program, declaration.getSourceFile(), as);
-    }
+    // Where it states no type its body says it, and that is behind this file's types.
+    if (!isOfLibrary) recordCrossFileRead(this.ctx.program, declaration.getSourceFile(), "seen");
     const signature = this.checker.getSignatureFromDeclaration(declaration);
     const isLeft = ts.NodeFlags.HasImplicitReturn | ts.NodeFlags.HasExplicitReturn;
     if (!signature || (!declaration.type && declaration.flags & isLeft)) return false;
