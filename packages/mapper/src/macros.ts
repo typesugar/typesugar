@@ -43,7 +43,7 @@ export const transformIntoMacro = defineExpressionMacro({
     const config = parseConfig(ctx, configExpr, "transformInto");
 
     // 3. Build the object literal mapping expression
-    return buildMappingExpression(ctx, callExpr, sourceExpr, fromType, toType, config);
+    return buildMappingExpression(ctx, callExpr, sourceExpr, fromType, toType, config, configExpr);
   },
 });
 
@@ -93,34 +93,212 @@ export const transformArrayIntoMacro = defineExpressionMacro({
     // Generate: items.map((__item) => ({ ... }))
     // `items` stays in the caller's scope, so `await`/`yield` in it keep working.
     const itemParam = ctx.generateUniqueName("item");
-    const mappingExpr = buildObjectLiteral(
+    const scope: Scope = { hoisted: [], hoist: true };
+    const mapper = buildElementMapper(
       ctx,
       callExpr,
       itemParam,
       fromElementType,
       toElementType,
       config,
-      ""
+      "",
+      scope
     );
+    const mapOver = (items: ts.Expression) =>
+      ctx.factory.createCallExpression(
+        ctx.factory.createPropertyAccessExpression(items, "map"),
+        undefined,
+        [mapper]
+      );
 
-    return ctx.factory.createCallExpression(
-      ctx.factory.createPropertyAccessExpression(itemsExpr, "map"),
-      undefined,
-      [createArrow(ctx, itemParam, mappingExpr)]
+    if (scope.hoisted.length === 0) return mapOver(itemsExpr);
+    const itemsParam = ctx.generateUniqueName("items");
+    return bindAll(
+      ctx,
+      [{ param: itemsParam, value: itemsExpr }, ...scope.hoisted],
+      mapOver(itemsParam)
     );
   },
 });
 
-/** `(param) => body` */
+/** A value evaluated once, in the caller's scope, and read through `param` in the generated code. */
+interface Binding {
+  param: ts.Identifier;
+  value: ts.Expression;
+}
+
+/** Where the code being built will run. */
+interface Scope {
+  /** Config expressions moved out of the generated functions. Shared by every nested scope. */
+  hoisted: Binding[];
+  /**
+   * Config expressions have to move out: a `.map()` callback would evaluate them again for each
+   * element, and `await` and `yield` are not allowed in any generated function.
+   */
+  hoist: boolean;
+}
+
+/** `((p1, p2) => (body))(v1, v2)` */
+function bindAll(ctx: MacroContext, bindings: Binding[], body: ts.Expression): ts.Expression {
+  const f = ctx.factory;
+  return f.createCallExpression(
+    f.createParenthesizedExpression(
+      createArrow(
+        ctx,
+        bindings.map((b) => b.param),
+        f.createParenthesizedExpression(body)
+      )
+    ),
+    undefined,
+    bindings.map((b) => b.value)
+  );
+}
+
+/**
+ * Prepare a config expression for its place in the generated code. When the scope hoists, the parts
+ * of it that do work, or that may change, move to {@link Scope.hoisted}. Object and array literals
+ * stay, so each element of an array still gets its own.
+ */
+function placeConfigExpression(
+  ctx: MacroContext,
+  expr: ts.Expression,
+  scope: Scope
+): ts.Expression {
+  if (!scope.hoist) return expr;
+  const f = ctx.factory;
+  const hoist = (value: ts.Expression): ts.Identifier => {
+    const param = ctx.generateUniqueName("const");
+    scope.hoisted.push({ param, value });
+    return param;
+  };
+  const visit = (node: ts.Node): ts.Node => {
+    if (ts.isSpreadElement(node) && !ts.isArrayLiteralExpression(unwrap(node.expression))) {
+      // Copied, because an iterator can be read only once.
+      return f.createSpreadElement(hoist(f.createArrayLiteralExpression([node])));
+    }
+    if (ts.isPropertyAssignment(node)) {
+      const name = ts.isComputedPropertyName(node.name) ? visit(node.name) : node.name;
+      const value = visit(node.initializer) as ts.Expression;
+      return f.updatePropertyAssignment(node, name as ts.PropertyName, value);
+    }
+    if (ts.isShorthandPropertyAssignment(node)) {
+      return isStable(ctx, node.name)
+        ? node
+        : f.createPropertyAssignment(f.createIdentifier(node.name.text), hoist(node.name));
+    }
+    if (
+      ts.isObjectLiteralExpression(node) ||
+      ts.isArrayLiteralExpression(node) ||
+      ts.isSpreadAssignment(node) ||
+      ts.isSpreadElement(node) ||
+      ts.isComputedPropertyName(node) ||
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node)
+    ) {
+      return ts.visitEachChild(node, visit, undefined);
+    }
+    if (
+      !ts.isExpression(node) ||
+      (ts.isIdentifier(node) && isStable(ctx, node)) ||
+      ts.isOmittedExpression(node) ||
+      ts.isBigIntLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isRegularExpressionLiteral(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      node.kind === ts.SyntaxKind.ThisKeyword ||
+      node.kind === ts.SyntaxKind.SuperKeyword ||
+      (ts.isPrefixUnaryExpression(node) && ts.isNumericLiteral(node.operand)) ||
+      isSimpleLiteral(node)
+    ) {
+      return node;
+    }
+    return hoist(node);
+  };
+  return visit(expr) as ts.Expression;
+}
+
+/**
+ * Prepare the function of a `compute` rule. `obj.method` keeps its form, because calling it without
+ * `obj` would lose its `this`; only `obj`, and the key in `obj[key]`, are evaluated early.
+ */
+function placeComputeFunction(ctx: MacroContext, expr: ts.Expression, scope: Scope): ts.Expression {
+  let fn = unwrap(expr);
+  while (ts.isNonNullExpression(fn)) fn = unwrap(fn.expression);
+  if (!ts.isPropertyAccessExpression(fn) && !ts.isElementAccessExpression(fn)) {
+    return placeConfigExpression(ctx, expr, scope);
+  }
+  const object = fn.expression;
+  const key = ts.isElementAccessExpression(fn) ? fn.argumentExpression : undefined;
+  return ts.visitEachChild(
+    fn,
+    (child) =>
+      child === object || child === key
+        ? placeConfigExpression(ctx, child as ts.Expression, scope)
+        : child,
+    undefined
+  );
+}
+
+/** Whether an identifier always has the value it has now: anything but a `let`, `var` or parameter. */
+function isStable(ctx: MacroContext, id: ts.Identifier): boolean {
+  if (isSyntheticNode(id)) return false;
+  const symbol = ts.isShorthandPropertyAssignment(id.parent)
+    ? ctx.typeChecker.getShorthandAssignmentValueSymbol(id.parent)
+    : ctx.typeChecker.getSymbolAtLocation(id);
+  const declaration = symbol?.valueDeclaration;
+  if (!declaration) return true;
+  const holder = ts.findAncestor(
+    declaration,
+    (n) => ts.isParameter(n) || ts.isVariableDeclarationList(n) || ts.isFunctionLike(n)
+  );
+  if (!holder) return true;
+  if (ts.isParameter(holder)) return false;
+  return (
+    !ts.isVariableDeclarationList(holder) ||
+    (holder.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const
+  );
+}
+
+/** Whether an expression has an `await` or `yield` of the function around it. */
+function suspends(node: ts.Node | undefined): boolean {
+  if (!node || ts.isFunctionLike(node)) return false;
+  return (
+    ts.isAwaitExpression(node) ||
+    ts.isYieldExpression(node) ||
+    ts.forEachChild(node, (child) => suspends(child) || undefined) === true
+  );
+}
+
+/** Whether the config, at any depth, has a `collections` rule. */
+function hasCollections(configExpr: ts.Expression | undefined): boolean {
+  const lit = configExpr && unwrap(configExpr);
+  if (!lit || !ts.isObjectLiteralExpression(lit)) return false;
+  return lit.properties.some((p) => {
+    if (!ts.isPropertyAssignment(p)) return false;
+    const key = staticPropName(p.name);
+    if (key === "collections") return true;
+    const rules = key === "nested" ? unwrap(p.initializer) : undefined;
+    return (
+      rules !== undefined &&
+      ts.isObjectLiteralExpression(rules) &&
+      rules.properties.some((r) => ts.isPropertyAssignment(r) && hasCollections(r.initializer))
+    );
+  });
+}
+
+/** `(params) => body` */
 function createArrow(
   ctx: MacroContext,
-  param: ts.Identifier,
+  params: ts.Identifier[],
   body: ts.ConciseBody
 ): ts.ArrowFunction {
   return ctx.factory.createArrowFunction(
     undefined,
     undefined,
-    [ctx.factory.createParameterDeclaration(undefined, undefined, param)],
+    params.map((p) => ctx.factory.createParameterDeclaration(undefined, undefined, p)),
     undefined,
     ctx.factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
     body
@@ -136,25 +314,58 @@ function buildMappingExpression(
   sourceExpr: ts.Expression,
   fromType: ts.Type,
   toType: ts.Type,
-  config: ParsedConfig
+  config: ParsedConfig,
+  configExpr: ts.Expression | undefined
 ): ts.Expression {
   // Simple sources can be read repeatedly; anything else is bound once.
-  if (ts.isIdentifier(sourceExpr) || isSimpleLiteral(sourceExpr)) {
-    return buildObjectLiteral(ctx, callExpr, sourceExpr, fromType, toType, config, "");
-  }
+  const simple = ts.isIdentifier(sourceExpr) || isSimpleLiteral(sourceExpr);
 
   // Bind the source by passing it as the ARGUMENT of an arrow, not by declaring
   // it inside the arrow's body: `((src) => ({ ... }))(<expr>)`. The argument is
   // evaluated in the caller's scope, so an `await` or `yield` in <expr> keeps
   // its meaning; inside a non-async arrow body it would be a SyntaxError.
-  const tempName = ctx.generateUniqueName("src");
-  const objLit = buildObjectLiteral(ctx, callExpr, tempName, fromType, toType, config, "");
-  return ctx.factory.createCallExpression(
-    ctx.factory.createParenthesizedExpression(
-      createArrow(ctx, tempName, ctx.factory.createParenthesizedExpression(objLit))
-    ),
-    undefined,
-    [sourceExpr]
+  const source = simple ? sourceExpr : ctx.generateUniqueName("src");
+
+  // The object is inside a function when its source is bound, or an element rule is hoisted.
+  const scope: Scope = {
+    hoisted: [],
+    hoist: (!simple || hasCollections(configExpr)) && suspends(configExpr),
+  };
+  const objLit = buildObjectLiteral(ctx, callExpr, source, fromType, toType, config, "", scope);
+  const bindings = simple
+    ? scope.hoisted
+    : [{ param: source as ts.Identifier, value: sourceExpr }, ...scope.hoisted];
+  return bindings.length > 0 ? bindAll(ctx, bindings, objLit) : objLit;
+}
+
+/** `(item) => ({ ... })`, passing a null or undefined element through when the target accepts it. */
+function buildElementMapper(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  itemParam: ts.Identifier,
+  fromType: ts.Type,
+  toType: ts.Type,
+  config: ParsedConfig,
+  arrayLabel: string,
+  scope: Scope
+): ts.ArrowFunction {
+  const elementLabel = `${arrayLabel}[]`;
+  const from = nullishMembers(fromType);
+  checkNullability(ctx, callExpr, elementLabel, elementLabel, from, nullishMembers(toType));
+  const mapping = buildObjectLiteral(
+    ctx,
+    callExpr,
+    itemParam,
+    ctx.typeChecker.getNonNullableType(fromType),
+    toType,
+    config,
+    arrayLabel && elementLabel,
+    { hoisted: scope.hoisted, hoist: true }
+  );
+  return createArrow(
+    ctx,
+    [itemParam],
+    from.null || from.undefined ? guardNullish(ctx, itemParam, mapping) : mapping
   );
 }
 
@@ -169,15 +380,189 @@ function fieldType(ctx: MacroContext, sym: ts.Symbol): { type: ts.Type; nullable
   return { type: nonNull, nullable: isOptionalSymbol(sym) || nonNull !== full };
 }
 
-/** Which of `null` and `undefined` the field's declared type allows. */
-function nullishKinds(ctx: MacroContext, sym: ts.Symbol): { null: boolean; undefined: boolean } {
-  const type = ctx.typeChecker.getTypeOfSymbol(sym);
+/** Which of `null` and `undefined` a type or field allows. */
+interface Nullish {
+  null: boolean;
+  undefined: boolean;
+}
+
+function nullishMembers(type: ts.Type): Nullish {
   const has = (flag: ts.TypeFlags) =>
     (type.isUnion() ? type.types : [type]).some((t) => (t.flags & flag) !== 0);
-  return {
-    null: has(ts.TypeFlags.Null),
-    undefined: isOptionalSymbol(sym) || has(ts.TypeFlags.Undefined),
+  return { null: has(ts.TypeFlags.Null), undefined: has(ts.TypeFlags.Undefined) };
+}
+
+function nullishKinds(ctx: MacroContext, sym: ts.Symbol): Nullish {
+  const members = nullishMembers(ctx.typeChecker.getTypeOfSymbol(sym));
+  return { ...members, undefined: members.undefined || isOptionalSymbol(sym) };
+}
+
+const NOT_AN_OBJECT =
+  ts.TypeFlags.StringLike |
+  ts.TypeFlags.NumberLike |
+  ts.TypeFlags.BigIntLike |
+  ts.TypeFlags.BooleanLike |
+  ts.TypeFlags.ESSymbolLike |
+  ts.TypeFlags.EnumLike |
+  ts.TypeFlags.Void |
+  ts.TypeFlags.Undefined |
+  ts.TypeFlags.Null |
+  ts.TypeFlags.Never |
+  ts.TypeFlags.NonPrimitive;
+
+/** Whether types are interchangeable, such as the literal element types of `[{ x: T }, { x: T }]`. */
+function haveSameFields(ctx: MacroContext, types: readonly ts.Type[]): boolean {
+  const [first, ...rest] = types;
+  const names = (type: ts.Type) =>
+    ctx
+      .getPropertiesOfType(type)
+      .map((p) => p.name)
+      .sort()
+      .join("\n");
+  return rest.every(
+    (type) =>
+      ctx.isAssignableTo(first, type) &&
+      ctx.isAssignableTo(type, first) &&
+      names(first) === names(type)
+  );
+}
+
+/**
+ * Whether a mapped type's keys depend on a type parameter (`Partial<T>`, `Omit<T, K>`). The property
+ * list then has only the fields of the parameter's constraint. The checker has no public way to ask,
+ * but it stores the key type once the properties are resolved.
+ */
+function isGenericMappedType(type: ts.Type): boolean {
+  if (!(type.flags & ts.TypeFlags.Object)) return false;
+  if (!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped)) return false;
+  type.getProperties();
+  const isGeneric = (keys: ts.Type): boolean =>
+    (keys.flags & ts.TypeFlags.Instantiable) !== 0 ||
+    (keys.isUnionOrIntersection() && keys.types.some(isGeneric));
+  const keys = (type as { constraintType?: ts.Type }).constraintType;
+  return keys !== undefined && isGeneric(keys);
+}
+
+/**
+ * Why a target type can't be built field by field, or undefined when it can. The checker's property
+ * list is empty or partial for these types, so copying it would drop data.
+ */
+function unmappableReason(ctx: MacroContext, type: ts.Type): string | undefined {
+  const checker = ctx.typeChecker;
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
+    return "the target type is not known. Name both types: transformInto<From, To>(...).";
+  }
+  if (type.flags & NOT_AN_OBJECT) return "it is not an object type with known fields.";
+  if (type.isUnion()) {
+    if (haveSameFields(ctx, type.types)) {
+      return type.types.map((member) => unmappableReason(ctx, member)).find((reason) => reason);
+    }
+    return "a union has no single list of fields. Narrow the source, and map each case to its own type.";
+  }
+  if (type.flags & ts.TypeFlags.Instantiable) {
+    return "the fields of a type parameter are not known here.";
+  }
+  if (checker.isArrayLikeType(type)) {
+    return "it is an array. Use transformArrayInto, or a 'collections' rule for a field.";
+  }
+  if (checker.getIndexInfosOfType(type).length > 0) {
+    return "it has an index signature, whose keys are not known at compile time.";
+  }
+  if (type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0) {
+    return "it is a function type.";
+  }
+  if (isGenericMappedType(type)) return "the fields of a type parameter are not known here.";
+  if (type.isIntersection()) {
+    for (const member of type.types) {
+      if (member.flags & ts.TypeFlags.NonPrimitive) continue; // `object` adds no fields
+      const reason = unmappableReason(ctx, member);
+      if (reason) return reason;
+    }
+  }
+  return undefined;
+}
+
+/** Report a target type that can't be built field by field. Returns true when it was reported. */
+function reportUnmappable(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  toType: ts.Type,
+  targetLabel: string
+): boolean {
+  // `unknown` without null and undefined is `{}`, so it is checked before they are removed.
+  const checked =
+    toType.flags & ts.TypeFlags.Unknown ? toType : ctx.typeChecker.getNonNullableType(toType);
+  const reason = unmappableReason(ctx, checked);
+  if (!reason) return false;
+  ctx.reportError(
+    callExpr,
+    `Cannot map ${targetLabel ? `field '${targetLabel}' ` : ""}to type '${ctx.typeChecker.typeToString(toType)}': ${reason}`
+  );
+  return true;
+}
+
+/** A field keyed by a symbol: its name is the checker's internal one, not a property name. */
+function isSymbolKeyed(sym: ts.Symbol): boolean {
+  return (sym.escapedName as string).startsWith("__@");
+}
+
+/**
+ * Report a symbol-keyed target field that would lose its value. Returns true when `toProp` is
+ * symbol-keyed, so the caller skips it.
+ */
+function rejectSymbolKey(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  toProp: ts.Symbol,
+  inSource: boolean
+): boolean {
+  if (!isSymbolKeyed(toProp)) return false;
+  if (inSource || !isOptionalSymbol(toProp)) {
+    ctx.reportError(
+      callExpr,
+      `Cannot map field '${ctx.typeChecker.symbolToString(toProp)}': fields keyed by a symbol are not supported.`
+    );
+  }
+  return true;
+}
+
+/** Report a private or protected source field, unless the call is in a class that may read it. */
+function checkAccessible(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  sourceLabel: string,
+  sym: ts.Symbol
+): void {
+  const declaration = sym.valueDeclaration;
+  if (!declaration) return;
+  const name = ts.getNameOfDeclaration(declaration);
+  if (name && ts.isPrivateIdentifier(name)) {
+    ctx.reportError(callExpr, `Cannot map from source field '${sourceLabel}': it is private.`);
+    return;
+  }
+  const flags = ts.getCombinedModifierFlags(declaration);
+  const isProtected = (flags & ts.ModifierFlags.Protected) !== 0;
+  if (!isProtected && !(flags & ts.ModifierFlags.Private)) return;
+
+  const owner = ts.findAncestor(declaration, ts.isClassLike);
+  // By symbol, because a class expression's type is its constructor. A mixin's types are
+  // intersections.
+  const isOrExtendsOwner = (type: ts.Type): boolean => {
+    if (type.isIntersection()) return type.types.some(isOrExtendsOwner);
+    if (!type.symbol) return false;
+    if (type.symbol.declarations?.some((d) => d === owner)) return true;
+    const declared = ctx.typeChecker.getDeclaredTypeOfSymbol(type.symbol);
+    return (declared.getBaseTypes() ?? []).some(isOrExtendsOwner);
   };
+  for (let node: ts.Node | undefined = ts.getOriginalNode(callExpr); node; node = node.parent) {
+    if (!ts.isClassLike(node)) continue;
+    if (node === owner) return;
+    if (isProtected && isOrExtendsOwner(ctx.typeChecker.getTypeAtLocation(node))) return;
+  }
+  ctx.reportError(
+    callExpr,
+    `Cannot map from source field '${sourceLabel}': it is ${isProtected ? "protected" : "private"}.`
+  );
 }
 
 /** Whether `undefined` can be stored in a target field. */
@@ -224,22 +609,23 @@ function checkFieldAssignable(
   return true;
 }
 
-/**
- * Report an error for an optional/nullable source object mapped into a
- * required, non-nullable target object.
- */
+/** Report a source value that may be null or undefined when the target doesn't accept that. */
 function checkNullability(
   ctx: MacroContext,
   reportNode: ts.Node,
   targetLabel: string,
   sourceLabel: string,
-  fromNullable: boolean,
-  toNullable: boolean
+  from: Nullish,
+  to: Nullish
 ): void {
-  if (fromNullable && !toNullable) {
+  const rejected = [
+    ...(from.null && !to.null ? ["null"] : []),
+    ...(from.undefined && !to.undefined ? ["undefined"] : []),
+  ].join(" or ");
+  if (rejected) {
     ctx.reportError(
       reportNode,
-      `Cannot map field '${targetLabel}': source field '${sourceLabel}' may be null or undefined but the target field is required.`
+      `Cannot map field '${targetLabel}': source field '${sourceLabel}' may be ${rejected}, which the target does not accept.`
     );
   }
 }
@@ -273,10 +659,16 @@ function buildObjectLiteral(
   fromType: ts.Type,
   toType: ts.Type,
   config: ParsedConfig,
-  prefix: string
+  prefix: string,
+  scope: Scope
 ): ts.ObjectLiteralExpression {
+  const targetType = ctx.typeChecker.getNonNullableType(toType);
+  if (reportUnmappable(ctx, callExpr, toType, prefix)) {
+    return ctx.factory.createObjectLiteralExpression();
+  }
+
   const fromProps = ctx.getPropertiesOfType(fromType);
-  const toProps = ctx.getPropertiesOfType(toType);
+  const toProps = ctx.getPropertiesOfType(targetType);
   const fromByName = new Map(fromProps.map((p) => [p.name, p] as const));
   const toPropNames = new Set(toProps.map((p) => p.name));
   const resultProperties: ts.ObjectLiteralElementLike[] = [];
@@ -297,22 +689,33 @@ function buildObjectLiteral(
     const name = toProp.name;
     const targetLabel = label(prefix, name);
 
+    if (rejectSymbolKey(ctx, callExpr, toProp, fromByName.has(name))) continue;
+
     // Skip ignored target fields
     if (config.ignoreTarget.has(name)) {
+      if (!isOptionalSymbol(toProp)) {
+        ctx.reportError(
+          callExpr,
+          `ignore.target: field '${targetLabel}' is required by the target type, so it cannot be left out.`
+        );
+      }
       continue;
     }
 
     // Is it a constant?
     if (config.const.has(name)) {
       resultProperties.push(
-        f.createPropertyAssignment(createPropName(ctx, name), config.const.get(name)!)
+        f.createPropertyAssignment(
+          createPropName(ctx, name),
+          placeConfigExpression(ctx, config.const.get(name)!, scope)
+        )
       );
       continue;
     }
 
     // Is it computed?
     if (config.compute.has(name)) {
-      const computeLambda = config.compute.get(name)!;
+      const computeLambda = placeComputeFunction(ctx, config.compute.get(name)!, scope);
       const inlineCall = f.createCallExpression(
         f.createParenthesizedExpression(computeLambda),
         undefined,
@@ -326,6 +729,8 @@ function buildObjectLiteral(
     const fromSym = fromByName.get(sourceName);
     const sourceLabel = label(prefix, sourceName);
 
+    if (reportConflictingRules(ctx, callExpr, config, name, targetLabel)) continue;
+
     // Is it a collection field with sub-config?
     if (config.collections.has(name)) {
       const subConfig = parseConfig(ctx, config.collections.get(name)!, "collections");
@@ -338,43 +743,12 @@ function buildObjectLiteral(
         continue;
       }
 
+      checkAccessible(ctx, callExpr, sourceLabel, fromSym);
       const sourceArrayAccess = createPropertyAccess(ctx, sourceIdent, sourceName);
-      const from = fieldType(ctx, fromSym);
-      const to = fieldType(ctx, toProp);
-      // `Set` and `Map` have an element type too, but no `.map()`.
-      const fromElemType = ctx.typeChecker.isArrayLikeType(from.type)
-        ? getArrayElementType(ctx, from.type)
-        : undefined;
-      const toElemType = getArrayElementType(ctx, to.type);
+      const fromElemType = getArrayElementType(ctx, fieldType(ctx, fromSym).type);
+      const toElemType = getArrayElementType(ctx, fieldType(ctx, toProp).type);
 
-      if (fromElemType && toElemType) {
-        checkNullability(ctx, callExpr, targetLabel, sourceLabel, from.nullable, to.nullable);
-        const itemParam = ctx.generateUniqueName("item");
-        const elementMapping = buildObjectLiteral(
-          ctx,
-          callExpr,
-          itemParam,
-          fromElemType,
-          toElemType,
-          subConfig,
-          `${targetLabel}[]`
-        );
-        const mapCall = f.createCallExpression(
-          f.createPropertyAccessExpression(sourceArrayAccess, "map"),
-          undefined,
-          [createArrow(ctx, itemParam, elementMapping)]
-        );
-        resultProperties.push(
-          f.createPropertyAssignment(
-            createPropName(ctx, name),
-            from.nullable ? guardNullish(ctx, sourceArrayAccess, mapCall) : mapCall
-          )
-        );
-        continue;
-      }
-
-      const rules = unwrap(config.collections.get(name)!);
-      if (ts.isObjectLiteralExpression(rules) && rules.properties.length > 0) {
+      if (!fromElemType || !toElemType) {
         ctx.reportError(
           callExpr,
           `Cannot map collection field '${targetLabel}': both '${sourceLabel}' and the target field must be arrays.`
@@ -382,10 +756,29 @@ function buildObjectLiteral(
         continue;
       }
 
-      // Without rules, copy the array when it is compatible.
-      checkFieldAssignable(ctx, callExpr, targetLabel, sourceLabel, fromSym, toProp);
+      const from = nullishKinds(ctx, fromSym);
+      checkNullability(ctx, callExpr, targetLabel, sourceLabel, from, nullishKinds(ctx, toProp));
+      const mapCall = f.createCallExpression(
+        f.createPropertyAccessExpression(sourceArrayAccess, "map"),
+        undefined,
+        [
+          buildElementMapper(
+            ctx,
+            callExpr,
+            ctx.generateUniqueName("item"),
+            fromElemType,
+            toElemType,
+            subConfig,
+            targetLabel,
+            scope
+          ),
+        ]
+      );
       resultProperties.push(
-        f.createPropertyAssignment(createPropName(ctx, name), sourceArrayAccess)
+        f.createPropertyAssignment(
+          createPropName(ctx, name),
+          from.null || from.undefined ? guardNullish(ctx, sourceArrayAccess, mapCall) : mapCall
+        )
       );
       continue;
     }
@@ -402,11 +795,19 @@ function buildObjectLiteral(
         continue;
       }
 
+      checkAccessible(ctx, callExpr, sourceLabel, fromSym);
       const sourceFieldAccess = createPropertyAccess(ctx, sourceIdent, sourceName);
       // Strip null/undefined before reading properties: `T | undefined` has none.
       const from = fieldType(ctx, fromSym);
       const to = fieldType(ctx, toProp);
-      checkNullability(ctx, callExpr, targetLabel, sourceLabel, from.nullable, to.nullable);
+      checkNullability(
+        ctx,
+        callExpr,
+        targetLabel,
+        sourceLabel,
+        nullishKinds(ctx, fromSym),
+        nullishKinds(ctx, toProp)
+      );
 
       if (
         ctx.getPropertiesOfType(to.type).length > 0 &&
@@ -426,7 +827,8 @@ function buildObjectLiteral(
         from.type,
         to.type,
         subConfig,
-        targetLabel
+        targetLabel,
+        scope
       );
       resultProperties.push(
         f.createPropertyAssignment(
@@ -440,11 +842,10 @@ function buildObjectLiteral(
     // Dot-notation renamePaths below this field ("address.location": ...)
     const renamePathEntries = getRenamePaths(config, name);
     if (renamePathEntries.length > 0) {
-      const childFrom = fromByName.get(name);
       const nestedExpr = buildRenamePathsField(
         { ctx, callExpr, source: sourceIdent, fromType, prefix, guarded: new Set() },
-        childFrom,
-        [name],
+        fromSym,
+        [sourceName],
         toProp,
         renamePathEntries,
         targetLabel
@@ -479,6 +880,7 @@ function buildObjectLiteral(
 
     // Find in source
     if (fromSym) {
+      checkAccessible(ctx, callExpr, sourceLabel, fromSym);
       checkFieldAssignable(ctx, callExpr, targetLabel, sourceLabel, fromSym, toProp);
       const propAccess = createPropertyAccess(ctx, sourceIdent, sourceName);
       resultProperties.push(f.createPropertyAssignment(createPropName(ctx, name), propAccess));
@@ -493,6 +895,32 @@ function buildObjectLiteral(
   }
 
   return f.createObjectLiteralExpression(resultProperties, true);
+}
+
+/** Report a field with rules that contradict each other: applying one would silently drop the other. */
+function reportConflictingRules(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  config: ParsedConfig,
+  name: string,
+  targetLabel: string
+): boolean {
+  const below = getRenamePaths(config, name).length > 0;
+  const other = config.nested.has(name)
+    ? "nested"
+    : config.collections.has(name)
+      ? "collections"
+      : undefined;
+  const conflict =
+    other && (below || config.renamePaths.has(name))
+      ? `a '${other}' rule and a renamePaths rule`
+      : config.renamePaths.has(name) && below
+        ? "a renamePaths rule for the whole field and others below it"
+        : config.renamePaths.has(name) && config.rename.has(name)
+          ? "a 'rename' rule and a renamePaths rule"
+          : undefined;
+  if (conflict) ctx.reportError(callExpr, `Field '${targetLabel}' has ${conflict}. Keep one.`);
+  return conflict !== undefined;
 }
 
 /**
@@ -564,7 +992,7 @@ function readPath(
 
 /**
  * Walk a source path from its root, reporting a missing segment. A parent that may be null or
- * undefined is read with `?.` when the target field accepts the resulting `undefined`.
+ * undefined is read with `?.`; it is an error when the target field doesn't accept `undefined`.
  */
 function resolveSourcePath(
   root: PathRoot,
@@ -579,11 +1007,7 @@ function resolveSourcePath(
   let nullable = false;
   for (let i = 0; i < path.length; i++) {
     const part = path[i];
-    // The property list also has fields keyed by a symbol, which a lookup by name misses.
-    symbol =
-      type &&
-      (ctx.typeChecker.getPropertyOfType(type, part) ??
-        ctx.getPropertiesOfType(type).find((p) => p.name === part));
+    symbol = type ? ctx.typeChecker.getPropertyOfType(type, part) : undefined;
     if (!symbol) {
       ctx.reportError(
         root.callExpr,
@@ -591,7 +1015,15 @@ function resolveSourcePath(
       );
       return undefined;
     }
-    access = createPropertyAccess(ctx, access, part, nullable && optional);
+    if (nullable && !optional) {
+      ctx.reportError(
+        root.callExpr,
+        `renamePaths: source field '${label(root.prefix, path.slice(0, i).join("."))}' may be null or undefined, but target field '${toSym.name}' does not accept undefined.`
+      );
+      return undefined;
+    }
+    checkAccessible(ctx, root.callExpr, label(root.prefix, path.slice(0, i + 1).join(".")), symbol);
+    access = createPropertyAccess(ctx, access, part, nullable);
     const field = fieldType(ctx, symbol);
     type = field.type;
     nullable = field.nullable && !root.guarded.has(pathKey(path.slice(0, i + 1)));
@@ -613,6 +1045,9 @@ function buildRenamePathsField(
   targetLabel: string
 ): ts.Expression {
   const { ctx } = root;
+  if (reportUnmappable(ctx, root.callExpr, ctx.typeChecker.getTypeOfSymbol(toProp), targetLabel)) {
+    return ctx.factory.createObjectLiteralExpression();
+  }
   const toType = fieldType(ctx, toProp).type;
   const from = fromSym && nullishKinds(ctx, fromSym);
   const to = nullishKinds(ctx, toProp);
@@ -623,7 +1058,8 @@ function buildRenamePathsField(
   // that, the absent value is passed through instead of an object full of `undefined`.
   const passesThrough =
     from !== undefined &&
-    (from.null || from.undefined || (mayMiss && to.undefined)) &&
+    (from.null || from.undefined || mayMiss) &&
+    (!mayMiss || to.undefined) &&
     (!from.null || to.null) &&
     (!from.undefined || to.undefined) &&
     entries.every(
@@ -646,8 +1082,7 @@ function buildRenamePathsField(
 /**
  * Build one nested object level for dot-notation renamePaths: entries of length 1 are renamed here,
  * longer ones recurse one level deeper, and the remaining target fields are copied from the
- * same-named field of the source object at `levelPath`, or reported when there is none and the
- * target field is required.
+ * same-named field of the source object at `levelPath`, or reported when there is none.
  */
 function buildRenamePathsLevel(
   root: PathRoot,
@@ -691,6 +1126,7 @@ function buildRenamePathsLevel(
     }
 
     const fromSym = fromByName.get(name);
+    if (rejectSymbolKey(ctx, callExpr, toProp, fromSym !== undefined)) continue;
 
     if (deeper.length > 0) {
       const sub = buildRenamePathsField(
@@ -722,12 +1158,13 @@ function buildRenamePathsLevel(
       continue;
     }
 
-    if (!isOptionalSymbol(toProp)) {
-      ctx.reportError(
-        callExpr,
-        `Cannot map field '${targetLabel}': No matching field in source type and no renamePaths rule provided.`
-      );
-    }
+    const hint = isOptionalSymbol(toProp)
+      ? " To leave it out, use a 'nested' rule with 'ignore.target'."
+      : "";
+    ctx.reportError(
+      callExpr,
+      `Cannot map field '${targetLabel}': No matching field in source type and no renamePaths rule provided.${hint}`
+    );
   }
 
   return f.createObjectLiteralExpression(properties, true);
@@ -760,29 +1197,19 @@ function isIdentifierName(name: string): boolean {
   return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
 }
 
-/**
- * Create a property name node.
- */
-function createPropName(ctx: MacroContext, name: string): ts.Identifier | ts.StringLiteral {
+/** `name`, `"name"`, or `["__proto__"]`, which without the brackets sets the prototype. */
+function createPropName(ctx: MacroContext, name: string): ts.PropertyName {
+  if (name === "__proto__") {
+    return ctx.factory.createComputedPropertyName(ctx.factory.createStringLiteral(name));
+  }
   return isIdentifierName(name)
     ? ctx.factory.createIdentifier(name)
     : ctx.factory.createStringLiteral(name);
 }
 
-/**
- * Extract the element type from an array type.
- */
+/** The element type of an array or tuple type. */
 function getArrayElementType(ctx: MacroContext, type: ts.Type): ts.Type | undefined {
-  // Check for number index type (arrays have numeric indexer)
-  const numberIndexType = type.getNumberIndexType();
-  if (numberIndexType) return numberIndexType;
-
-  // Try type arguments if it's a generic Array<T>
-  if ((type as ts.TypeReference).typeArguments?.length) {
-    return (type as ts.TypeReference).typeArguments![0];
-  }
-
-  return undefined;
+  return ctx.typeChecker.isArrayLikeType(type) ? type.getNumberIndexType() : undefined;
 }
 
 function isSimpleLiteral(expr: ts.Expression): boolean {

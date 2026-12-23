@@ -1,7 +1,3 @@
-import type { PathOf } from "./path-types.js";
-
-export type { PathOf } from "./path-types.js";
-
 /** The element type of an array: mutable, readonly or tuple. */
 type ElementOf<T> = T extends readonly unknown[] ? T[number] : never;
 
@@ -10,6 +6,9 @@ type ElementOf<T> = T extends readonly unknown[] ? T[number] : never;
  * value isn't part of the type: `any` here, and the macro checks the fields.
  */
 type SourceOf<From, K> = K extends keyof From ? NonNullable<From[K]> : any;
+
+/** The optional fields of `T`: the only ones a value of type `T` can lack. */
+type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
 
 /**
  * Config for array-valued fields: the target field name, and the rules for its elements.
@@ -28,7 +27,10 @@ export type CollectionConfig<From, To> = {
     readonly unknown[],
     readonly unknown[],
   ]
-    ? TransformConfig<ElementOf<SourceOf<From, K>>, NonNullable<ElementOf<NonNullable<To[K]>>>>
+    ? TransformConfig<
+        NonNullable<ElementOf<SourceOf<From, K>>>,
+        NonNullable<ElementOf<NonNullable<To[K]>>>
+      >
     : never;
 };
 
@@ -67,18 +69,19 @@ export interface TransformConfig<From, To> {
   compute?: { [K in keyof To]?: (src: From) => To[K] };
 
   /**
-   * Provide constant values for target fields.
+   * Provide constant values for target fields. For an array, an expression is evaluated once, not
+   * once per element.
    * Key: the target field name.
    * Value: the constant value.
    */
   const?: { [K in keyof To]?: To[K] };
 
   /**
-   * Ignore unmapped target fields or unused source fields.
+   * `target`: optional target fields to leave out of the result. `source` has no effect.
    */
   ignore?: {
     source?: readonly (keyof From)[];
-    target?: readonly (keyof To)[];
+    target?: readonly OptionalKeys<NonNullable<To>>[];
   };
 
   /**
@@ -106,7 +109,7 @@ export interface TransformConfig<From, To> {
    * Key: target path (e.g. "address.location").
    * Value: source path (e.g. "address.city").
    * The macro checks both paths. A source path through an optional or nullable object gives
-   * `undefined` when that object is absent, for a target field that accepts `undefined`.
+   * `undefined` when that object is absent, so the target field must accept `undefined`.
    *
    * @experimental
    *
@@ -119,7 +122,7 @@ export interface TransformConfig<From, To> {
    * };
    * ```
    */
-  renamePaths?: Partial<Record<PathOf<To> | string, PathOf<From> | string>>;
+  renamePaths?: Record<string, string>;
 
   /**
    * Config for array-valued fields. Maps each array field name to the
@@ -169,7 +172,7 @@ export function transformInto<From, To>(source: From, config?: TransformConfig<F
  */
 export function transformArrayInto<From, To>(
   items: readonly From[],
-  config?: TransformConfig<From, To>
+  config?: TransformConfig<NonNullable<From>, To>
 ): To[] {
   throw new Error(
     "transformArrayInto() was called at runtime. " +
