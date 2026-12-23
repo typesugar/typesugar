@@ -13,17 +13,19 @@
  * - Async/sync effect handling (async steps resume on a microtask)
  * - Error handling with typed errors
  * - Resource safety with bracket pattern
- * - Best-effort cancellation of race/timeout losers only: the loser's pending
- *   async step's cancel function runs (IO.sleep clears its timer) and an
- *   IOCancelledError is raised into it so finalizers still run. There is no
- *   general fiber/interruption model (no fork/join, no uncancelable masks);
- *   a FromPromise step cannot stop the underlying promise.
+ * - Cancellation of race/timeout losers and of `runIOCancelable` programs: the
+ *   pending async step's cancel function runs (IO.sleep clears its timer) and an
+ *   IOCancelledError is raised into the program so finalizers still run.
+ *   `bracket` acquires and all finalizers run to the end first: a cancel that
+ *   arrives during one is delivered after it. There is no fork/join, and a
+ *   FromPromise step cannot stop the underlying promise.
  *
  * Inspired by Scala's Cats Effect IO
  */
 
 import { Either, Left, Right, isLeft, isRight } from "../data/either.js";
 import { Option, Some, None, isSome } from "../data/option.js";
+import { cancelable } from "../internal/cancelable.js";
 
 // ============================================================================
 // IO ADT Definition
@@ -69,6 +71,11 @@ interface Pure<A> {
 interface Suspend<A> {
   readonly _tag: "Suspend";
   readonly thunk: () => IO<A>;
+  /**
+   * Internal: hold back cancellation while the program runs (`"on"`), or undo
+   * one enclosing hold (`"off"`).
+   */
+  readonly mask?: "on" | "off";
 }
 
 /**
@@ -86,6 +93,11 @@ interface FlatMap<A, B> {
 interface Async<A> {
   readonly _tag: "Async";
   readonly register: (cb: (result: Either<Error, A>) => void) => void | (() => void);
+  /**
+   * Internal: the cancel function takes a callback and calls it once
+   * everything the step started has ended; the cancel is raised only then.
+   */
+  readonly cancelWaits?: true;
 }
 
 /**
@@ -368,10 +380,13 @@ export const IO = {
   },
 
   /**
-   * Traverse in parallel (for independent IOs)
+   * Traverse in parallel (for independent IOs). Fails with the first error; the
+   * other programs still run to the end. Cancelling cancels them all and waits
+   * for their finalizers. `f` throwing cancels them too, but its error is raised
+   * at once, so a resource they share can close before their finalizers run.
    */
   parTraverse<A, B>(arr: A[], f: (a: A) => IO<B>): IO<B[]> {
-    return IO.fromPromise(() => Promise.all(arr.map((a) => runIO(f(a)))));
+    return parallel(arr, f);
   },
 
   /**
@@ -387,40 +402,34 @@ export const IO = {
   race<A, B>(fa: IO<A>, fb: IO<B>): IO<Either<A, B>> {
     // The loser is cancelled (its pending async step's cancel function runs —
     // e.g. clearTimeout for IO.sleep — and IOCancelledError is raised into it
-    // so its guarantee/bracket finalizers still run).
-    return IO.async<Either<A, B>>((cb) => {
+    // so its guarantee/bracket finalizers still run). The race doesn't wait
+    // for them.
+    return asyncBranches<Either<A, B>>((cb) => {
       let settled = false;
-      let cancelA: (() => void) | undefined;
-      let cancelB: (() => void) | undefined;
-      const settle = (r: Either<Error, Either<A, B>>, loser: () => (() => void) | undefined) => {
+      const branches: Branch[] = [];
+      const settle = (r: Either<Error, Either<A, B>>, loser: number) => {
         if (settled) return;
         settled = true;
-        loser()?.();
+        branches[loser]?.(() => {});
         cb(r);
       };
-      cancelA = runIOCancelable(fa, (r) =>
-        settle(isLeft(r) ? Left(r.left) : Right(Left<A, B>(r.right)), () => cancelB)
+      branches.push(
+        runBranch(fa, (r) => settle(isLeft(r) ? Left(r.left) : Right(Left<A, B>(r.right)), 1))
       );
       if (!settled) {
-        cancelB = runIOCancelable(fb, (r) =>
-          settle(isLeft(r) ? Left(r.left) : Right(Right<A, B>(r.right)), () => cancelA)
+        branches.push(
+          runBranch(fb, (r) => settle(isLeft(r) ? Left(r.left) : Right(Right<A, B>(r.right)), 0))
         );
       }
-      return () => {
-        settled = true;
-        cancelA?.();
-        cancelB?.();
-      };
+      return branches;
     });
   },
 
   /**
-   * Both - run in parallel, wait for both
+   * Both - run in parallel, wait for both. Fails and cancels as `parTraverse` does.
    */
   both<A, B>(fa: IO<A>, fb: IO<B>): IO<[A, B]> {
-    return IO.fromPromise(() =>
-      Promise.all([runIO(fa), runIO(fb)]).then(([a, b]) => [a, b] as [A, B])
-    );
+    return parallel<IO<A | B>, A | B>([fa, fb], (io) => io) as unknown as IO<[A, B]>;
   },
 
   /**
@@ -479,45 +488,54 @@ export const IO = {
   },
 
   /**
-   * Bracket - resource safety pattern
+   * Bracket - resource safety pattern. `release` runs whenever `acquire`
+   * succeeded: after success, failure or cancellation of `use`.
+   *
+   * Only `use` can be cancelled. A cancel that arrives during `acquire` waits
+   * for it, then skips `use` and runs `release`; one that arrives during
+   * `release` waits for it. So an `acquire` that waits (for a lock, a queue)
+   * holds up the cancel, and every enclosing `release`, until it completes. The
+   * waits of `Semaphore.withPermit` and `ResourcePool.borrow` can be cancelled.
    */
   bracket<R, A>(acquire: IO<R>, use: (r: R) => IO<A>, release: (r: R) => IO<void>): IO<A> {
-    return IO.flatMap(acquire, (r) =>
-      IO.flatMap(attemptForFinalizer(use(r)), (result): IO<A> => {
-        return IO.flatMap(release(r), () => {
-          if (isLeft(result)) {
-            return IO.raiseError(result.left!);
-          }
-          return IO.pure(result.right);
-        });
-      })
+    return uncancelable(
+      IO.flatMap(acquire, (r) =>
+        IO.flatMap(
+          attemptForFinalizer(cancelable(IO.suspend(() => use(r)))),
+          (result): IO<A> =>
+            finalize(
+              result,
+              IO.suspend(() => release(r))
+            )
+        )
+      )
     );
   },
 
   /**
-   * Guarantee - always run finalizer
+   * Guarantee - always run finalizer. The finalizer cannot be cancelled.
    */
   guarantee<A>(fa: IO<A>, finalizer: IO<void>): IO<A> {
-    return IO.flatMap(attemptForFinalizer(fa), (result) => {
-      return IO.flatMap(finalizer, () => {
-        if (isLeft(result)) {
-          return IO.raiseError(result.left!);
-        }
-        return IO.pure(result.right);
-      });
-    });
+    return uncancelable(
+      IO.flatMap(attemptForFinalizer(cancelable(fa)), (result) => finalize(result, finalizer))
+    );
   },
 
   /**
-   * OnError - run an action when error occurs
+   * OnError - run an action when error occurs (cancellation included, as an
+   * `IOCancelledError`). The action cannot be cancelled.
    */
   onError<A>(fa: IO<A>, handler: (e: Error) => IO<void>): IO<A> {
-    return IO.flatMap(attemptForFinalizer(fa), (result) => {
-      if (isLeft(result)) {
-        return IO.flatMap(handler(result.left!), () => IO.raiseError(result.left!));
-      }
-      return IO.pure(result.right);
-    });
+    return uncancelable(
+      IO.flatMap(attemptForFinalizer(cancelable(fa)), (result) =>
+        isLeft(result)
+          ? finalize(
+              result,
+              IO.suspend(() => handler(result.left!))
+            )
+          : IO.pure(result.right)
+      )
+    );
   },
 
   /**
@@ -574,12 +592,24 @@ export const IO = {
   },
 
   /**
-   * Timeout - fail if IO doesn't complete in time
+   * Timeout - `None` if the IO doesn't complete in time. An `Option` is the bare
+   * value or `null`, so a result of `null` also reads as `None`: use `timeoutTo`
+   * when the IO can produce `null`.
    */
   timeout<A>(fa: IO<A>, ms: number): IO<Option<A>> {
     return IO.map(
       IO.race(fa, IO.sleep(ms)),
       (result): Option<A> => (isLeft(result) ? Some(result.left as A) : None)
+    );
+  },
+
+  /**
+   * TimeoutTo - run `fallback` if the IO doesn't complete in time
+   */
+  timeoutTo<A, B>(fa: IO<A>, ms: number, fallback: IO<B>): IO<A | B> {
+    return IO.flatMap(
+      IO.race(fa, IO.sleep(ms)),
+      (result): IO<A | B> => (isLeft(result) ? IO.pure(result.left as A) : fallback)
     );
   },
 
@@ -613,14 +643,16 @@ export const IO = {
 
 /**
  * Raised inside a fiber that was cancelled (the loser of `IO.race` /
- * `IO.timeout`). It is delivered at the fiber's pending async step so that
+ * `IO.timeout`). It is raised as soon as the fiber is outside a `bracket`
+ * acquire and every finalizer, in place of its next step, so that
  * `guarantee`/`bracket`/`onError` finalizers still run (and the error is
  * re-raised after them); `handleError` handlers, `attempt`, `redeem` and
  * `redeemWith` do NOT see it (a cancelled fiber cannot "recover").
  */
 export class IOCancelledError extends Error {
-  constructor() {
-    super("IO fiber was cancelled");
+  /** `cause`: the error of a finalizer that failed while the fiber was stopping. */
+  constructor(options?: { cause?: unknown }) {
+    super("IO fiber was cancelled", options);
     this.name = "IOCancelledError";
   }
 }
@@ -636,7 +668,8 @@ type Frame =
   | { readonly k: 0; readonly f: (a: unknown) => IO<unknown> } // continuation
   | { readonly k: 1; readonly handler: (e: Error) => IO<unknown> } // HandleError
   | { readonly k: 2 } // Attempt (user-level: skips IOCancelledError)
-  | { readonly k: 3 }; // Attempt that also catches IOCancelledError (finalizers)
+  | { readonly k: 3 } // Attempt that also catches IOCancelledError (finalizers)
+  | { readonly k: 4; readonly depth: number }; // Suspend with a mask: the depth to go back to
 
 const ATTEMPT_FRAME: Frame = { k: 2 };
 const ATTEMPT_CANCEL_FRAME: Frame = { k: 3 };
@@ -644,6 +677,32 @@ const ATTEMPT_CANCEL_FRAME: Frame = { k: 3 };
 /** Attempt for the finalizer combinators only; they must re-raise a Left. */
 function attemptForFinalizer<A>(fa: IO<A>): IO<Either<Error, A>> {
   return { _tag: "Attempt", fa, seesCancel: true } as unknown as IO<Either<Error, A>>;
+}
+
+/**
+ * Run `finalizer`, then give back `result`. If the finalizer fails its error
+ * wins, except over a cancel: a handler further out would catch that error and
+ * the cancelled fiber would carry on.
+ */
+function finalize<A>(result: Either<Error, A>, finalizer: IO<void>): IO<A> {
+  if (isRight(result)) return IO.as(finalizer, result.right);
+  const error = result.left!;
+  if (!(error instanceof IOCancelledError)) {
+    return IO.flatMap(finalizer, () => IO.raiseError(error));
+  }
+  return IO.flatMap(IO.attempt(finalizer), (done) =>
+    IO.raiseError(isLeft(done) ? new IOCancelledError({ cause: done.left }) : error)
+  );
+}
+
+/** Hold back cancellation while `fa` runs. */
+function uncancelable<A>(fa: IO<A>): IO<A> {
+  return { _tag: "Suspend", thunk: () => fa, mask: "on" };
+}
+
+/** The cancel error, with the error that was raised while the cancel was pending. */
+function cancelledBecause(cause: unknown): IOCancelledError {
+  return new IOCancelledError(cause === undefined ? undefined : { cause });
 }
 
 function toError(e: unknown): Error {
@@ -659,7 +718,8 @@ const schedule: (f: () => void) => void =
  * (unless the IO never completes). Returns a cancel function: cancelling a
  * fiber suspended at an async step calls that step's cancel function (e.g.
  * `clearTimeout` for `IO.sleep`), drops its eventual result, and raises
- * `IOCancelledError` into the fiber. Cancelling a completed fiber is a no-op.
+ * `IOCancelledError` into the fiber. In an uncancelable region the cancel waits
+ * until the region ends. Cancelling twice, or after completion, is a no-op.
  */
 function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => void {
   const stack: Frame[] = [];
@@ -667,12 +727,22 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
   // Suspension state
   let suspendToken = 0; // bumps on every suspension; stale callbacks are ignored
   let suspended = false;
-  let pendingCancel: (() => void) | undefined;
-  let cancelRequested = false;
+  let pendingCancel: (() => void) | Branch | undefined;
+  let pendingCancelWaits = false;
+  let cancelled = false;
+  let cancelRequested = false; // cancelled, but the error is not raised yet
+  let registering = false; // an async step is starting: its cancel function isn't known yet
+  let maskDepth = 0; // enclosing uncancelable regions
 
   function finish(result: Either<Error, A>): void {
     finished = true;
     cb(result);
+  }
+
+  /** The error for a held-back cancel, raised in place of `error` if there is one. */
+  function takeCancel(error?: Error): Error {
+    cancelRequested = false;
+    return error instanceof IOCancelledError ? error : cancelledBecause(error);
   }
 
   // Resume with either a value or an error; `io` non-undefined means evaluate it.
@@ -683,6 +753,12 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
     let val: unknown = value;
 
     while (true) {
+      if (cancelRequested && maskDepth === 0) {
+        current = undefined;
+        err = takeCancel(hasError ? err : undefined);
+        hasError = true;
+      }
+
       if (current !== undefined) {
         const c: IO<unknown> = current;
         current = undefined;
@@ -699,6 +775,10 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             }
             break;
           case "Suspend":
+            if (c.mask !== undefined) {
+              stack.push({ k: 4, depth: maskDepth });
+              maskDepth = c.mask === "on" ? maskDepth + 1 : Math.max(0, maskDepth - 1);
+            }
             try {
               current = c.thunk();
             } catch (e) {
@@ -726,7 +806,7 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             // Results delivered synchronously (during register) are picked up
             // after register returns, so the loop never re-enters itself.
             let syncResult: { v: unknown; e: Error | undefined } | undefined;
-            let registering = true;
+            registering = true;
             const resume = (v: unknown, e: Error | undefined): void => {
               if (token !== suspendToken || !suspended) return; // stale / duplicate
               suspended = false;
@@ -745,6 +825,7 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
                 });
                 if (typeof cancel === "function" && suspended && token === suspendToken) {
                   pendingCancel = cancel;
+                  pendingCancelWaits = c.cancelWaits === true;
                 }
               } else {
                 c.thunk().then(
@@ -757,7 +838,7 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
             }
             registering = false;
             if (syncResult === undefined) {
-              if (cancelRequested) deliverCancel();
+              if (cancelRequested && maskDepth === 0) deliverCancel();
               return; // the callback will resume the fiber
             }
             val = syncResult.v;
@@ -781,7 +862,10 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
         let frame: Frame | undefined;
         while ((frame = stack.pop()) !== undefined) {
           if (frame.k === 3) break;
-          if (frame.k !== 0 && !(err instanceof IOCancelledError)) break;
+          if (frame.k === 4) {
+            maskDepth = frame.depth;
+            if (cancelRequested && maskDepth === 0) err = takeCancel(err);
+          } else if (frame.k !== 0 && !(err instanceof IOCancelledError)) break;
         }
         if (frame === undefined) {
           finish(Left(err!) as Either<Error, A>);
@@ -815,33 +899,142 @@ function runFiber<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): () => v
         }
       } else if (frame.k === 2 || frame.k === 3) {
         val = Right(val);
+      } else if (frame.k === 4) {
+        maskDepth = frame.depth;
       }
       // k === 1 on success: handler goes out of scope, value passes through.
     }
   }
 
   function deliverCancel(): void {
-    if (!suspended || finished) return;
     cancelRequested = false;
     const cancel = pendingCancel;
     suspended = false; // invalidates the pending callback
     pendingCancel = undefined;
     suspendToken++;
+    const raise = (cause?: unknown) =>
+      schedule(() => loop(undefined, undefined, cancelledBecause(cause)));
+    if (cancel && pendingCancelWaits) return (cancel as Branch)(raise);
     try {
-      cancel?.();
+      (cancel as (() => void) | undefined)?.();
     } catch {
       /* cancel functions are best-effort */
     }
-    schedule(() => loop(undefined, undefined, new IOCancelledError()));
+    raise();
   }
 
   loop(io, undefined, undefined);
 
   return () => {
-    if (finished) return;
-    if (suspended) deliverCancel();
-    else cancelRequested = true; // delivered at the next suspension point
+    if (finished || cancelled) return;
+    cancelled = true;
+    cancelRequested = true;
+    if (suspended && !registering && maskDepth === 0) deliverCancel();
+    // Otherwise the loop raises it when it next can.
   };
+}
+
+/**
+ * Cancels a program started by `runBranch`; calls `ended` once it has stopped,
+ * with the error of a finalizer that failed on the way.
+ */
+type Branch = (ended: (cause?: unknown) => void) => void;
+
+/** Start `io` as part of another program. `cb` is not called once it is cancelled. */
+function runBranch<A>(io: IO<A>, cb: (result: Either<Error, A>) => void): Branch {
+  let hasEnded = false;
+  let onEnd: ((cause?: unknown) => void) | undefined;
+  const cancel = runFiber(io, (result) => {
+    hasEnded = true;
+    if (onEnd) onEnd(isLeft(result) ? result.left!.cause : undefined);
+    else cb(result);
+  });
+  return (ended) => {
+    if (hasEnded) return ended();
+    onEnd = ended;
+    cancel();
+  };
+}
+
+/** Cancel every branch; calls `ended` once the last has stopped. */
+function cancelAll(branches: Branch[], ended: (cause?: unknown) => void): void {
+  let running = branches.length;
+  let firstCause: unknown;
+  if (running === 0) return ended();
+  for (const cancel of branches) {
+    cancel((cause) => {
+      firstCause ??= cause;
+      if (--running === 0) ended(firstCause);
+    });
+  }
+}
+
+/**
+ * An async step made of branches. Cancelling it cancels them all and waits for
+ * their finalizers, so a resource the branches share outlives them.
+ */
+function asyncBranches<A>(register: (cb: (result: Either<Error, A>) => void) => Branch[]): IO<A> {
+  const start = (cb: (result: Either<Error, A>) => void): Branch => {
+    const branches = register(cb);
+    return (ended) => cancelAll(branches, ended);
+  };
+  return { _tag: "Async", register: start as Async<A>["register"], cancelWaits: true };
+}
+
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  ((typeof value === "object" && value !== null) || typeof value === "function") &&
+  typeof (value as { then?: unknown }).then === "function";
+
+/**
+ * Start `f(a)` for every element; the results in order, or the first error.
+ * Always resumes on a later turn, so a loop over synchronous programs still
+ * lets other work run. A result that is a promise is awaited, as `runIO` does.
+ */
+function parallel<A, B>(arr: readonly A[], f: (a: A) => IO<B>): IO<B[]> {
+  return asyncBranches((cb) => {
+    const { length } = arr; // `f` may append to it
+    const results = new Array<B>(length).fill(undefined as B);
+    const branches: Branch[] = [];
+    let running = 1; // this loop
+    let threw = false;
+    const finished = () => {
+      if (--running === 0) schedule(() => cb(Right(results)));
+    };
+    const failed = (error: Error) =>
+      schedule(() => {
+        if (!threw) cb(Left(error));
+      });
+    const succeeded = (i: number, value: B) => {
+      results[i] = value;
+      finished();
+    };
+    for (let i = 0; i < length; i++) {
+      if (!(i in arr)) continue;
+      let io: IO<B>;
+      try {
+        io = f(arr[i]);
+      } catch (e) {
+        threw = true;
+        cancelAll(branches, () => {});
+        schedule(() => cb(Left(toError(e))));
+        return branches;
+      }
+      running++;
+      branches.push(
+        runBranch(io, (result) => {
+          if (isLeft(result)) return failed(result.left!);
+          const value: unknown = result.right;
+          if (!isThenable(value)) return succeeded(i, result.right);
+          Promise.resolve(value).then(
+            (v) => succeeded(i, v as B),
+            (e) => failed(toError(e))
+          );
+        })
+      );
+    }
+    finished();
+    return branches;
+  });
 }
 
 /**

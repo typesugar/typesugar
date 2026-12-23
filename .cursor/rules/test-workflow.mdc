@@ -15,7 +15,7 @@ When fixing a specific test or file, run only the relevant subset:
 
 ```bash
 # Single file
-pnpm vitest run tests/cfg.test.ts 2>&1 | tee test-output.txt
+pnpm vitest run packages/macros/src/cfg.test.ts 2>&1 | tee test-output.txt
 
 # Name substring (matches cfg.test.ts, cfg-advanced.test.ts, etc.)
 pnpm vitest run cfg 2>&1 | tee test-output.txt

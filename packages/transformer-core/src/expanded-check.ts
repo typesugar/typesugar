@@ -39,13 +39,15 @@
 
 import * as ts from "typescript";
 import {
-  appliedDeriveTagNames,
+  isImportUsedByJSDocTag,
+  type ErasedReads,
+  isOwnSourceFile,
   isSyntheticNode,
   type RawSourceMap,
-  type ServedText,
 } from "@typesugar/core";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
+import { survivingMemberDiagnostics } from "./surviving-members.js";
 
 /** One expanded file: its printed text and how to map it back. */
 export interface ExpandedCheckFile {
@@ -55,6 +57,8 @@ export interface ExpandedCheckFile {
   readonly map: () => RawSourceMap | null;
   /** The printed span of each macro output root (origin-tags.ts), made on demand. */
   readonly origins?: () => readonly OriginSpan[];
+  /** Which of its member reads the JavaScript doesn't have (core's erased-expression.ts). */
+  readonly erasedReads?: () => ErasedReads | undefined;
   /**
    * `"written"`: `map` goes straight to the text as written (the unplugin
    * pipeline's composed map), not to A's text; the policies that read A at
@@ -94,11 +98,6 @@ export interface CheckExpandedProgramParams {
   readonly written?: (key: string) => WrittenText | undefined;
   /** Macro diagnostics, positioned in A's text: reported (mapped) and read by policy 3. */
   readonly macroDiagnostics?: readonly ts.Diagnostic[];
-  /**
-   * The text B is served for each file (W1: `opaqueTypesAsUnderlyingServed`);
-   * a `ServedText` says how offsets moved, so positions map through it.
-   */
-  readonly serve?: (fileName: string, text: string) => string | ServedText;
   /** Keys of the files whose diagnostics are collected (default: all, with global ones). */
   readonly files?: ReadonlySet<string>;
   /**
@@ -258,28 +257,19 @@ export function checkExpandedProgram(
 ): CheckExpandedProgramResult {
   const A = params.program;
   const key = params.key ?? ((f: string) => f);
-  /** Per file name: the served view when it moved offsets. */
-  const servedMoves = new Map<string, ServedText>();
-  const serve = (fileName: string, text: string): string => {
-    const served = params.serve?.(fileName, text) ?? text;
-    if (typeof served === "string") return served;
-    if (served.toServed(text.length) !== text.length || served.text.length !== text.length) {
-      servedMoves.set(fileName, served);
-    } else {
-      servedMoves.delete(fileName);
-    }
-    return served.text;
-  };
   const mapPositions = params.mapPositions !== false;
 
   // --- Program B -----------------------------------------------------------
   const base = params.host;
   const lookup = (fileName: string) => params.expanded.get(key(fileName))?.text;
-  const readFile = (fileName: string): string | undefined => {
-    const text = lookup(fileName) ?? base.readFile(fileName);
-    return text === undefined ? undefined : serve(fileName, text);
-  };
-  const reuse = params.reuse ?? A;
+  // B is served the expanded text unmodified: `@opaque` types as declared
+  // (PEP-060 item 3 Q1 (b)), with what the JavaScript erases as it was written.
+  const readFile = (fileName: string): string | undefined =>
+    lookup(fileName) ?? base.readFile(fileName);
+  // Not the files of another copy of TypeScript (`transformCode` with a program
+  // made by the caller's own): the two copies' numbering would collide.
+  const given = params.reuse ?? A;
+  const reuse = given.getSourceFiles().every(isOwnSourceFile) ? given : undefined;
   // Inherits the rest of `base` (a class instance's methods too, which a
   // spread would lose).
   const host: ts.CompilerHost = Object.create(base);
@@ -298,7 +288,7 @@ export function checkExpandedProgram(
         // host's empty lib files).
         return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
       }
-      const old = reuse.getSourceFile(fileName);
+      const old = reuse?.getSourceFile(fileName);
       if (old && old.text === text) return old;
       const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
       // Policy 4: the printer keeps a directive comment but not always on
@@ -362,6 +352,14 @@ export function checkExpandedProgram(
     }
   }
 
+  // Accessors and methods of erased types still in the expanded code, which
+  // B's declared types accept. Not filtered: no suppression rule is for them.
+  const unbroken = (fileName: string) => inScope(fileName) && !syntaxBroken.has(key(fileName));
+  const erasedReads = (fileName: string) => params.expanded.get(key(fileName))?.erasedReads?.();
+  const answered = new Set<ts.Diagnostic>();
+  const left = survivingMemberDiagnostics(A, B, unbroken, raw, erasedReads, answered);
+  raw = [...raw.filter((d) => !answered.has(d)), ...left];
+
   if (!mapPositions) {
     // B's own diagnostics in the expanded text (strictOutput), nothing of A's.
     const out = collapseDuplicates(raw, dropped);
@@ -369,9 +367,6 @@ export function checkExpandedProgram(
   }
 
   // --- Per-file state (local to this call; nothing outlives it) ------------
-  const movesByKey = new Map<string, ServedText>();
-  for (const [f, m] of servedMoves) movesByKey.set(key(f), m);
-  const movesOf = (k: string): ServedText | undefined => movesByKey.get(k);
   const fileMaps = new Map<string, FileMap | null>();
   const fileMapOf = (k: string, targetText: string): FileMap | null => {
     let fm = fileMaps.get(k);
@@ -379,9 +374,6 @@ export function checkExpandedProgram(
       const entry = params.expanded.get(k);
       const map = entry?.map();
       fm = entry && map ? buildFileMap(map, entry.text, targetText) : null;
-      // B reads the served text: the map's generated side moves with it.
-      const moved = movesOf(k);
-      if (fm && moved) fm = { ...fm, generated: fm.generated.map((g) => moved.toServed(g)) };
       fileMaps.set(k, fm);
     }
     return fm;
@@ -391,14 +383,6 @@ export function checkExpandedProgram(
     let o = originsOf.get(k);
     if (!o) {
       o = params.expanded.get(k)?.origins?.() ?? [];
-      const moved = movesOf(k);
-      if (moved) {
-        o = o.map((x) => ({
-          ...x,
-          genStart: moved.toServed(x.genStart),
-          genEnd: moved.toServed(x.genEnd),
-        }));
-      }
       originsOf.set(k, o);
     }
     return o;
@@ -456,7 +440,7 @@ export function checkExpandedProgram(
 
   // --- Policy 8: discarded code -------------------------------------------
   // An identifier the user wrote: the text as written has the same name at
-  // its mapped position (a preprocessor's own tag, `__letyield_0`, has none).
+  // its mapped position (a preprocessor's own tag, `__labelvalue_0`, has none).
   const writtenIdentifier = (aFile: ts.SourceFile, id: ts.Identifier): boolean => {
     const w = writtenOf(key(aFile.fileName)).text;
     if (!w) return true;
@@ -547,14 +531,11 @@ export function checkExpandedProgram(
     const aFile = A.getSourceFile(d.file.fileName);
     const entry = params.expanded.get(k);
     if (!entry || !aFile) {
-      // Not a file the macros changed: B's SourceFile is A's (unless the
-      // served view rewrote it), so its positions are A's.
-      const moved = movesOf(k);
-      // A's text, or A's served (a same-length view keeps A's offsets).
-      if (aFile && (moved || aFile.text.length === d.file.text.length)) {
-        const start = moved ? moved.toOriginal(d.start) : d.start;
-        const end = moved ? moved.toOriginal(d.start + (d.length ?? 0)) : start + (d.length ?? 0);
-        const placed = atWritten(d, aFile, start, Math.max(end - start, 0));
+      // Not a file the macros changed: B's SourceFile is A's, so its
+      // positions are A's.
+      if (aFile && aFile.text.length === d.file.text.length) {
+        const start = d.start;
+        const placed = atWritten(d, aFile, start, d.length ?? 0);
         if (
           params.keepAtProgramPosition &&
           !params.keepAtProgramPosition({ ...placed, file: aFile, start })
@@ -728,6 +709,27 @@ function collapseDuplicates(
   return out;
 }
 
+/**
+ * Policy 2 for one expanded file whose map goes to the text as written: where
+ * in that text a diagnostic on the expanded one belongs. For the editor, whose
+ * language service checks the expanded text itself, so that it and
+ * `checkExpandedProgram` put an error in the same place. `expandedText` is
+ * parsed here: the editor's own file may be another TypeScript's.
+ */
+export function placementInSource(
+  fileName: string,
+  expandedText: string,
+  map: RawSourceMap | null,
+  written: string
+): (start: number, length: number) => ts.TextSpan {
+  const file = ts.createSourceFile(fileName, expandedText, ts.ScriptTarget.Latest, false);
+  const fm = map && buildFileMap(map, expandedText, written);
+  return (start, length) => {
+    const placed = placeInSource({ file, start, length }, fm, [], written);
+    return { start: placed.start, length: placed.length };
+  };
+}
+
 interface Placed {
   start: number;
   length: number;
@@ -742,7 +744,7 @@ interface Placed {
  * B diagnostic `d` in an expanded file belongs.
  */
 function placeInSource(
-  d: ts.Diagnostic,
+  d: Pick<ts.Diagnostic, "file" | "start" | "length">,
   fm: FileMap | null,
   origins: readonly OriginSpan[],
   targetText: string,
@@ -1050,13 +1052,12 @@ function bindingUsedAsWritten(
   };
   collect(aFile);
   if (names.length === 0 || names.some(isSyntheticNode)) return false;
-  // Each binding the diagnostic reports must be used: by an applied JSDoc
-  // `@derive` tag (an import the tag activates, F23: TypeScript doesn't count
-  // a comment as a use), or by a reference that resolves to its symbol.
-  const tagged = appliedJSDocDeriveNames(aFile);
+  // Each binding the diagnostic reports must be used: by a JSDoc
+  // macro tag (F23: TypeScript doesn't count a comment as a use), or by a
+  // reference that resolves to its symbol.
   const pending = new Map<ts.Symbol, ts.Identifier>();
   for (const n of names) {
-    if (tagged.has(n.text) && isNamedImportBinding(n)) continue;
+    if (isImportUsedByJSDocTag(n)) continue;
     const s = checker.getSymbolAtLocation(n);
     if (!s) return false;
     pending.set(s, n);
@@ -1077,45 +1078,6 @@ function bindingUsedAsWritten(
   };
   search(aFile);
   return pending.size === 0;
-}
-
-/** An import binding a JSDoc `@derive` tag can name (not a namespace import). */
-function isNamedImportBinding(id: ts.Identifier): boolean {
-  const p = id.parent;
-  return (
-    (ts.isImportSpecifier(p) && p.name === id) ||
-    (ts.isImportClause(p) && p.name === id) ||
-    (ts.isImportEqualsDeclaration(p) && p.name === id)
-  );
-}
-
-/**
- * The names the file's applied `@derive` / `@deriving` JSDoc tags list
- * (`appliedDeriveTagNames`, the activation every reader of the tag shares),
- * on declarations at the top level or inside namespaces. The tag's syntax,
- * not a type: which names a comment lists.
- */
-const appliedDeriveNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
-function appliedJSDocDeriveNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
-  let names = appliedDeriveNamesByFile.get(sourceFile);
-  if (names) return names;
-  const found = new Set<string>();
-  const visit = (statements: readonly ts.Statement[]): void => {
-    for (const stmt of statements) {
-      if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
-        visit(stmt.body.statements);
-        continue;
-      }
-      for (const tag of ts.getJSDocTags(stmt)) {
-        const tagName = tag.tagName.text;
-        if (tagName !== "derive" && tagName !== "deriving") continue;
-        for (const n of appliedDeriveTagNames(tag)) found.add(n);
-      }
-    }
-  };
-  visit(sourceFile.statements);
-  appliedDeriveNamesByFile.set(sourceFile, (names = found));
-  return names;
 }
 
 function isBindingName(id: ts.Identifier): boolean {
@@ -1241,7 +1203,8 @@ function discardedSpans(
     const fm = fileMapOf(k, sf.text);
     if (!fm) continue;
     const origins = entry.origins?.() ?? [];
-    const invocationStarts = new Set(origins.map((o) => `${o.start}:${o.end}`));
+    const spanOf = (o: { start: number; end: number }): string => `${o.start}:${o.end}`;
+    const invocationStarts = new Set(origins.map(spanOf));
     const labeledStarts = new Set(origins.map((o) => o.start));
     const covered = (s: number, e: number) => {
       const i = lowerBound(fm.covered, s);
@@ -1251,6 +1214,16 @@ function discardedSpans(
     const hasIdentifier = (n: ts.Node): boolean =>
       (ts.isIdentifier(n) && writtenIdentifier(sf, n)) ||
       (n.forEachChild((c) => (hasIdentifier(c) ? true : undefined)) ?? false);
+    // Holds an operator a typeclass replaced (`return a * b;`), outside any
+    // macro that may have dropped it: the call it became is printed, though
+    // none of its tokens has a place in the map.
+    const holdsOperator = (n: ts.Node): boolean => {
+      const span = spanOf({ start: n.getStart(sf), end: n.end });
+      if (invocationStarts.has(span)) {
+        return ts.isBinaryExpression(n) || ts.isPrefixUnaryExpression(n);
+      }
+      return n.forEachChild((c) => (holdsOperator(c) ? true : undefined)) ?? false;
+    };
     const spans: DiscardedSpan[] = [];
     const consider = (n: ts.Node, plain = false) => {
       const s = n.getStart(sf);
@@ -1277,7 +1250,7 @@ function discardedSpans(
             continue;
           }
           const s = st.getStart(sf);
-          if (!covered(s, st.end) && hasIdentifier(st)) {
+          if (!covered(s, st.end) && hasIdentifier(st) && !holdsOperator(st)) {
             spans.push([s, st.end, false]);
             continue;
           }

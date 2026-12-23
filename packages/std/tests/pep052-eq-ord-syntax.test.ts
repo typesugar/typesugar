@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { transformCode } from "@typesugar/transformer/pipeline";
+import { transformShared } from "./shared-pipeline.js";
 import { clearResolverCache, instanceScanner } from "@typesugar/macros";
 
 beforeEach(() => {
@@ -29,7 +29,7 @@ declare const d2: Date;
 export const r = d1 === d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-eq.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).not.toMatch(/d1 === d2/);
     expect(result.code).toContain("eqDate.equals(d1, d2)");
@@ -44,7 +44,7 @@ declare const d2: Date;
 export const r = d1 === d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-eq-native.ts" });
+    const result = transformShared(code);
     expect(result.code).toContain("d1 === d2");
     expect(result.code).not.toContain("eqDate.equals");
   });
@@ -59,7 +59,7 @@ declare const d2: Date;
 export const r = d1 < d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-ord.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).not.toMatch(/d1 < d2/);
     expect(result.code).toContain("ordDate.lessThan(d1, d2)");
@@ -75,7 +75,7 @@ declare const d2: Date;
 export const r = d1 < d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-cross.ts" });
+    const result = transformShared(code);
     expect(result.code).toContain("d1 < d2");
   });
 });

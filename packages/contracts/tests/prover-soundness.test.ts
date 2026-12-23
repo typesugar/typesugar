@@ -61,8 +61,24 @@ const SPECIAL = [
 ];
 
 const VARS = ["x", "y", "z"];
-const CONSTS = ["0", "1", "-1", "0.5", "-0.5", "5", "10", "255", "300.5", "0.1", "0.2", "0.3"];
-const OPS = [">", ">=", "<", "<=", "==="];
+const CONSTS = [
+  "0",
+  "1",
+  "-1",
+  "0.5",
+  "-0.5",
+  "5",
+  "10",
+  "255",
+  "300.5",
+  "0.1",
+  "0.2",
+  "0.3",
+  // Too big for a double: these read as Infinity.
+  "1e999",
+  "-1e999",
+];
+const OPS = [">", ">=", "<", "<=", "===", "=="];
 
 function pick<T>(r: () => number, xs: readonly T[]): T {
   return xs[Math.floor(r() * xs.length)];
@@ -77,6 +93,16 @@ function randomAtom(r: () => number): string {
   if (kind < 0.8) return `${v} ${op} ${pick(r, VARS)}`;
   if (kind < 0.9) return `Number.isFinite(${v})`;
   return `${v} ${pick(r, ["+", "-"])} ${pick(r, VARS)} ${op} ${pick(r, CONSTS)}`;
+}
+
+/** Atoms with a unary minus, a negated comparison, or both (PEP-069 Wave 3). */
+function randomSignedAtom(r: () => number): string {
+  const side = () => {
+    const kind = r();
+    return kind < 0.4 ? `-${pick(r, VARS)}` : kind < 0.7 ? pick(r, VARS) : pick(r, CONSTS);
+  };
+  const atom = r() < 0.75 ? `${side()} ${pick(r, OPS)} ${side()}` : randomAtom(r);
+  return r() < 0.5 ? `!(${atom})` : atom;
 }
 
 function randomGoal(r: () => number): string {
@@ -113,47 +139,79 @@ function assignments(r: () => number, n: number): Array<Record<string, number>> 
   return out;
 }
 
-describe("prover soundness fuzz", () => {
-  it("never proves a goal falsified by an assignment that satisfies the facts", () => {
-    const r = mulberry32(0xc0ffee);
-    const envs = assignments(r, 4000);
-    // Exhaustive small cross product of the special values, too.
-    for (const x of SPECIAL) for (const y of SPECIAL) envs.push({ x, y, z: pick(r, SPECIAL) });
+/** Prove random goals from random facts; every proven goal must hold wherever the facts do. */
+function fuzz(
+  seed: number,
+  fact: (r: () => number) => string,
+  goal: (r: () => number) => string
+): { unsound: string[]; proven: Set<string> } {
+  const r = mulberry32(seed);
+  const envs = assignments(r, 4000);
+  // Exhaustive small cross product of the special values, too.
+  for (const x of SPECIAL) for (const y of SPECIAL) envs.push({ x, y, z: pick(r, SPECIAL) });
 
-    const unsound: string[] = [];
-    let proven = 0;
-    for (let i = 0; i < 2500; i++) {
-      const nFacts = 1 + Math.floor(r() * 3);
-      const facts: TypeFact[] = [];
-      for (let j = 0; j < nFacts; j++) {
-        const p = r() < 0.3 ? `${randomAtom(r)} && ${randomAtom(r)}` : randomAtom(r);
-        facts.push({ variable: "x", predicate: p });
-      }
-      const goal = randomGoal(r);
-      const results = [
-        ["tryProve", tryProve(goal, facts)],
-        ["tryLinearArithmetic", tryLinearArithmetic(goal, facts)],
-        ["tryAlgebraicProof", tryAlgebraicProof(goal, facts)],
-      ] as const;
-      for (const [name, res] of results) {
-        if (!res.proven) continue;
-        proven++;
-        const cex = envs.find(
-          (env) => facts.every((f) => evalPred(f.predicate, env)) && !evalPred(goal, env)
+  const unsound: string[] = [];
+  const proven = new Set<string>();
+  for (let i = 0; i < 2500; i++) {
+    const facts: TypeFact[] = Array.from({ length: 1 + Math.floor(r() * 3) }, () => ({
+      variable: "x",
+      predicate: r() < 0.3 ? `${fact(r)} && ${fact(r)}` : fact(r),
+    }));
+    const claim = goal(r);
+    const results = [
+      ["tryProve", tryProve(claim, facts)],
+      ["tryLinearArithmetic", tryLinearArithmetic(claim, facts)],
+      ["tryAlgebraicProof", tryAlgebraicProof(claim, facts)],
+    ] as const;
+    for (const [name, res] of results) {
+      if (!res.proven) continue;
+      const what = `${name}: ${facts.map((f) => f.predicate).join(" ; ")} |- ${claim}`;
+      proven.add(what);
+      const cex = envs.find(
+        (env) => facts.every((f) => evalPred(f.predicate, env)) && !evalPred(claim, env)
+      );
+      if (cex) {
+        const shown = JSON.stringify(cex, (_k, v) =>
+          typeof v === "number" && !Number.isFinite(v) ? String(v) : v
         );
-        if (cex) {
-          unsound.push(
-            `${name}: ${facts.map((f) => f.predicate).join(" ; ")} |- ${goal}  cex=${JSON.stringify(
-              cex,
-              (_k, v) => (typeof v === "number" && !Number.isFinite(v) ? String(v) : v)
-            )} (${res.reason})`
-          );
-        }
+        unsound.push(`${what}  cex=${shown} (${res.reason})`);
       }
     }
+  }
+  return { unsound, proven };
+}
+
+describe("prover soundness fuzz", () => {
+  it("never proves a goal falsified by an assignment that satisfies the facts", () => {
+    const { unsound, proven } = fuzz(0xc0ffee, randomAtom, randomGoal);
     expect(unsound.slice(0, 10)).toEqual([]);
-    // Sanity: the fuzz is not vacuous — the prover does prove things.
-    expect(proven).toBeGreaterThan(50);
+    // Sanity: the fuzz is not vacuous: the prover does prove things.
+    expect(proven.size).toBeGreaterThan(50);
+  });
+
+  it("nor with unary minus and negated comparisons", () => {
+    const { unsound, proven } = fuzz(0xbeef, randomSignedAtom, (r) =>
+      r() < 0.8 ? randomSignedAtom(r) : randomGoal(r)
+    );
+    expect(unsound.slice(0, 10)).toEqual([]);
+    const uses = (shape: RegExp) => [...proven].filter((p) => shape.test(p)).length;
+    expect(uses(/\|- .*-[xyz]/)).toBeGreaterThan(20);
+    expect(uses(/!\(.*\|-/)).toBeGreaterThan(20);
+  });
+});
+
+describe("prover: facts about values that are not numbers", () => {
+  it('v == 5 holds for "5", so it does not prove v === 5', () => {
+    const facts = [{ variable: "x", predicate: "x == 5" }];
+    expect(tryProve("x === 5", facts).proven).toBe(false);
+    expect(tryProve("x == 5", facts).proven).toBe(true);
+    expect(tryProve("x > 4", facts).proven).toBe(true); // "5" > 4
+  });
+
+  it("TRUE is an identifier, not true", () => {
+    expect(tryProve("TRUE", []).proven).toBe(false);
+    expect(tryProve("True", []).proven).toBe(false);
+    expect(tryProve(" true ", []).proven).toBe(true);
   });
 });
 
@@ -186,6 +244,22 @@ describe("prover: reviewer counterexamples are no longer proven", () => {
     // unsound legacy algebraic numeric rules
     ["2 * x > x", ["x > 0"]],
     ["x * y > 0", ["x > 0", "y > 0"]],
+    // a literal too big for a double bounds nothing
+    ["x < 1e999", ["x <= 1e999"]],
+    ["x > -1e999", ["x >= -1e999"]],
+    ["x < y", ["x <= 1e999", "y >= 1e999"]],
+    ["x <= 1e999", ["x > 0"]],
+    // a comparison that is false says nothing of NaN, of either side
+    ["x >= 0", ["!(x < 0)"]],
+    ["x >= y", ["!(x < y)"]],
+    ["x >= y", ["!(x < y)", "x > 0"]],
+    ["x >= 0", ["!(x < 0)", "!(x > 9)"]],
+    ["x !== 0", ["!(x < 0)", "Number.isFinite(x)"]],
+    // unary minus
+    ["-x >= 0", ["x <= 0 || x > 5"]],
+    ["-x > 0", ["x <= 0"]],
+    ["-x >= y", ["x <= 0", "y <= 0"]],
+    ["x === -5", ["-x == 5"]],
   ];
   for (const [goal, preds] of cases) {
     it(`does not prove ${goal} from ${JSON.stringify(preds)}`, () => {
@@ -212,6 +286,15 @@ describe("prover: sound goals are still proven", () => {
     ["x + 1 > 0", ["x >= 0"]],
     ["x > y", ["x > 0", "y < 0"]],
     ["x === 5", ["x >= 5 && x <= 5"]],
+    ["-x >= 0", ["x < 0"]],
+    ["-x > -5", ["x < 5"]],
+    ["0 <= -x", ["x <= 0"]],
+    ["-x < -y", ["x > y"]],
+    ["x < -5", ["-x > 5"]],
+    ["x >= 0", ["!(x < 0)", "Number.isFinite(x)"]],
+    ["x >= y", ["!(x < y)", "x > 0", "y > 0"]],
+    ["!(x < 0)", ["x > 0"]],
+    ["!(x + y < 0)", ["x >= 0", "y >= 0"]],
   ];
   for (const [goal, preds] of cases) {
     it(`proves ${goal} from ${JSON.stringify(preds)}`, () => {

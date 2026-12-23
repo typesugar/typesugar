@@ -1,5 +1,5 @@
 //! Design by Contract
-//! @contract transforms requires:/ensures: blocks into runtime checks
+//! @contract transforms requires:/ensures:/assert: blocks into runtime checks
 
 import "typesugar/required";
 import "@typesugar/contracts";
@@ -9,7 +9,7 @@ import "@typesugar/contracts/syntax";
 
 const MAX_BALANCE = comptime(() => 1_000_000);
 
-// @contract parses requires:/ensures: labeled blocks and generates checks
+// @contract parses requires:/ensures:/assert: labeled blocks and generates checks
 // 👀 Check JS Output: label blocks become if-throw statements
 /** @contract */
 function transfer(from: number, to: number, amount: number): [number, number] {
@@ -33,6 +33,23 @@ try {
   transfer(100, 500, 200);
 } catch (e: any) {
   console.log("Insufficient:", e.message);
+}
+
+// assert: checks a condition at one point of the body, in any of its blocks
+function average(values: number[]): number {
+  let sum = 0;
+  for (const value of values) {
+    assert: { (Number.isFinite(value), "every value must be finite"); }
+    sum += value;
+  }
+  return values.length === 0 ? 0 : sum / values.length;
+}
+
+console.log("\nAverage:", average([1, 2, 3]));
+try {
+  average([1, NaN]);
+} catch (e: any) {
+  console.log("Not finite:", e.message);
 }
 
 // Inline contracts for quick validation

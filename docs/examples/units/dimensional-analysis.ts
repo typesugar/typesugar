@@ -1,33 +1,22 @@
 //! Dimensional Analysis
-//! units macro + type-safe physical quantities
+//! Energy ÷ power is time, and TypeScript checks it
 
 import "typesugar/required";
-import { units, meters, seconds, kilograms, newtons } from "@typesugar/units";
-// units`...` is a compile-time macro that parses unit literals
-// 👀 Check JS Output: units`100 meters` → meters(100)
-const marathon = units`42195 meters`;
-const time = units`7299 seconds`;
+import { units, kilojoules, minutes } from "@typesugar/units";
+import type { Unit, Energy, Power, Time } from "@typesugar/units";
 
-console.log("Marathon:", marathon.toString());
-console.log("Time:", time.toString());
+// 👀 Check JS Output: units`11 kW` → kilowatts(11)
+const charger: Unit<Power> = units`11 kW`;
+const battery: Unit<Energy> = units`216000 kJ`; // a 60 kWh car battery
+const stop: Unit<Time> = units`45 min`;
 
-// Type-safe arithmetic: .div() produces Velocity type
-const speed = marathon.div(time);
-console.log("Speed:", speed.toString());
+function chargeTime(energy: Unit<Energy>, power: Unit<Power>): Unit<Time> {
+  return energy.div(power);
+}
 
-// Force = mass × acceleration (F = ma)
-const mass = kilograms(75);
-const gravity = units`9.81 m/s^2`;
-const weight = mass.mul(gravity);
-console.log("\nWeight:", weight.toString());
+console.log("Full charge:", Math.round(chargeTime(battery, charger).in(minutes)), "min");
+console.log("Added in 45 min:", charger.mul(stop).to(kilojoules).toString());
+console.log("Enough for a full charge?", stop >= chargeTime(battery, charger));
 
-// Unit-safe addition: can only add same dimensions
-const leg1 = units`10000 meters`;
-const leg2 = units`5000 meters`;
-const total = leg1.add(leg2);
-console.log("Total distance:", total.toString());
-
-// Compile error if you try: meters(10).add(seconds(5))
-// The type system prevents dimension mismatches at compile time
-
-// Try: change "meters" to "km" and watch the macro output change
+// Try: swap the arguments, and TypeScript stops you
+// chargeTime(charger, battery); // ✗ Unit<Power> is not Unit<Energy>

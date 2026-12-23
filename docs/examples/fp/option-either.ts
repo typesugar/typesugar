@@ -1,39 +1,31 @@
 //! Option — Zero-Cost
-//! Some(x) is x, None is null. Dot-syntax compiles to null checks.
+//! Read a port from the environment. At runtime an Option is the value or null.
 
 import "typesugar/required";
-import { Some, None } from "@typesugar/fp";
-import type { Option } from "@typesugar/fp";
+import { Option, Some, None } from "@typesugar/fp";
+import { match } from "@typesugar/std";
 
-// Some(42) IS 42 at runtime. None IS null. No wrapper objects.
-const user: Option<string> = Some("Alice");
-const missing: Option<string> = None;
+const parsePort = (s: string): Option<number> => {
+  const n = Number(s);
+  return Number.isInteger(n) && n > 0 && n < 65536 ? Some(n) : None;
+};
 
-// 👀 Check JS Output — .map().filter().getOrElse() becomes null checks
-const greeting = Some("Alice")
-  .map(name => `Hello, ${name}!`)
-  .filter(s => s.length < 50)
-  .getOrElse(() => "Hello, stranger!");
+// Unset, empty and invalid all end as None; none of them needs its own if.
+// 👀 Check JS Output: .map() and .flatMap() are plain function calls, with no wrapper object.
+const port = (env: Record<string, string | undefined>): Option<number> =>
+  Option.fromNullable(env.PORT)
+    .map((s) => s.trim())
+    .flatMap(parsePort);
 
-console.log(greeting); // "Hello, Alice!"
+// match() on an Option compiles to a null check.
+const describe = (p: Option<number>): string =>
+  match(p).case(Some(n)).then(`listening on ${n}`).case(None).then("no valid PORT, using 8080");
 
-// Safe config lookup — chain handles missing keys gracefully
-function findPort(env: Record<string, string>): Option<number> {
-  return Some(env["PORT"])
-    .map(s => parseInt(s, 10))
-    .filter(n => !isNaN(n) && n > 0);
-}
+console.log(describe(port({ PORT: " 3000 " }))); // listening on 3000
+console.log(describe(port({ PORT: "http" }))); // no valid PORT, using 8080
+console.log(describe(port({}))); // no valid PORT, using 8080
 
-const port = findPort({ PORT: "3000" }).getOrElse(() => 8080);
-const fallback = findPort({}).getOrElse(() => 8080);
-console.log("port:", port);         // 3000
-console.log("fallback:", fallback); // 8080
+// Outside match(), getOrElse gives the value or a default.
+console.log(port({}).getOrElse(() => 8080)); // 8080
 
-// .fold() — extract with handlers for both cases
-const label = Some("admin").fold(
-  () => "no role",
-  role => `role: ${role}`
-);
-console.log(label); // "role: admin"
-
-// Try: change Some("Alice") to None and watch the output change
+// Try: accept "http" as 80 in parsePort and watch the second line change

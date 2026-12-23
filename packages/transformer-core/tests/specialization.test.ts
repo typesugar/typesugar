@@ -76,7 +76,7 @@ function registerTestInstance(
     }
   }
   if (!decl) throw new Error(`test program does not declare '${dictName}'`);
-  registerInstanceMethodsFromAST(decl, brand, methods);
+  registerInstanceMethodsFromAST(program, decl, brand, methods);
 }
 
 import {
@@ -1026,7 +1026,7 @@ export namespace Result {
   function specialize(
     main: string,
     callee: string
-  ): { result: ts.Expression | undefined; hoisted: string } {
+  ): { result: ts.Expression | undefined; hoisted: string; warnings: string[] } {
     const ctx = makeMultiFileCtx({
       "main.ts": main,
       "option.ts": OPTION,
@@ -1045,7 +1045,7 @@ export namespace Result {
       .getHoistedDeclarations()
       .map((d) => printNode(d))
       .join("\n");
-    return { result, hoisted };
+    return { result, hoisted, warnings: ctx.getDiagnostics().map((d) => d.message) };
   }
 
   it("leaves a third-party class Result with static ok/err alone", () => {
@@ -1172,6 +1172,25 @@ const e: Res<number> = parse("1");`,
     expect(hoisted).toContain('_tag: "Right"');
   });
 
+  it("leaves a call alone when the body has something a copy would not get rewritten", () => {
+    const code = (args: string, marker = "") => `import { Result, ok, err } from "./myresult";
+import { Option } from "./option";
+declare function implicit(): any;
+function pad(n: number, by: number = implicit()): number { return n + by; }
+function parse(s: string): Result<number, string> { return s ? ok(pad(${args})) : err("empty"); }
+${marker}
+const o: Option<number> = parse("1");`;
+    const { result, warnings } = specialize(code("s.length"), "parse");
+    expect(result).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(
+      /TS9602.*calls pad\(\) without its = implicit\(\) argument.*keeps returning a MyResult/
+    );
+    const quiet = specialize(code("s.length", "// @no-specialize-warn"), "parse");
+    expect([quiet.result, quiet.warnings]).toEqual([undefined, []]);
+    expect(specialize(code("s.length, 1"), "parse").result).toBeDefined();
+  });
+
   it("sees through a local type alias of a union source (type R<A> = Result<A, string>)", () => {
     registerResultSource({
       name: "UnionResult",
@@ -1296,7 +1315,7 @@ describe("tryInlineDerivedInstanceCall", () => {
       params: ["a"],
     });
     // Registered by declaration identity (as @impl does).
-    registerInstanceMethodsFromAST(decl, "X", methods);
+    registerInstanceMethodsFromAST(program, decl, "X", methods);
     const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
     const call = findFirstCall(sourceFile)!;
     const result = tryInlineDerivedInstanceCall(ctx, call);
