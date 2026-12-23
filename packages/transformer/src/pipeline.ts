@@ -1328,8 +1328,8 @@ export class TransformationPipeline {
   private outOfProject: TransformationPipeline | undefined;
   /** True for such a side pipeline (it never spawns further ones). */
   private isOutOfProjectPipeline = false;
-  /** Cached transformer factory - reused across all file transforms */
-  private cachedTransformerFactory: ts.TransformerFactory<ts.SourceFile> | null = null;
+  /** Gives the transformer factory, reused across all file transforms, or throws what stopped it */
+  private cachedTransformerFactory: (() => ts.TransformerFactory<ts.SourceFile>) | null = null;
   /** What each file imports itself, for the Program it was read from */
   private imports:
     | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
@@ -2272,22 +2272,28 @@ export class TransformationPipeline {
 
   /**
    * The transformer factory for the current program (created once per
-   * program; creating it loads the program's macro packages).
+   * program; creating it loads the program's macro packages, and throws
+   * when one of them isn't approved).
    */
   private ensureTransformerFactory(): ts.TransformerFactory<ts.SourceFile> {
     this.ensureProgram();
     if (!this.cachedTransformerFactory) {
       profiler.start("macroTransformerFactory");
-      this.cachedTransformerFactory = macroTransformerFactory(
-        this.program!,
-        this.transformerConfig
-      );
+      try {
+        const factory = macroTransformerFactory(this.program!, this.transformerConfig);
+        this.cachedTransformerFactory = () => factory;
+      } catch (error) {
+        // The same for every file of this program, and finding it again reads all their imports.
+        this.cachedTransformerFactory = () => {
+          throw error;
+        };
+      }
       const factoryMs = profiler.end("macroTransformerFactory");
       if (PROFILING_ENABLED && factoryMs > 100) {
         console.log(`[profiler] macroTransformerFactory: ${factoryMs.toFixed(1)}ms`);
       }
     }
-    return this.cachedTransformerFactory;
+    return this.cachedTransformerFactory();
   }
 
   private getSourceFile(fileName: string, code: string): ts.SourceFile | undefined {

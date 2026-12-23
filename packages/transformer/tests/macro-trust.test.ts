@@ -849,4 +849,20 @@ describe("each project's pipeline keeps its own config", () => {
       expect(errorsIn(pipeline)).toEqual([]);
     }
   );
+
+  it("a refusal is worked out once for a program, and holds for all its files", () => {
+    write("tsconfig.json", TSCONFIG);
+    const use = write("src/use.ts", `import "acme-dep";\nexport const y = 1;\n`);
+    const other = write("src/other.ts", `export const z = 1;\n`);
+    macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+    const pipeline = createPipeline(path.join(root, "tsconfig.json"));
+    const errorsIn = (file: string) => pipeline.transform(file).diagnostics.map((d) => d.message);
+    const refusal = errorsIn(use);
+    expect(refusal).toEqual([expect.stringContaining("acme-dep")]);
+    write("node_modules/acme-dep/package.json", { name: "acme-dep", main: "index.js" });
+    resetLoadedPackages();
+    expect(errorsIn(other)).toEqual(refusal);
+    pipeline.invalidate(use);
+    expect([errorsIn(use), errorsIn(other)]).toEqual([[], []]);
+  });
 });
