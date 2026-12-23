@@ -159,6 +159,49 @@ par: {
     expect(other.code).toContain(OTHER_MARKER);
   });
 
+  describe("the import that a TS9224 hint offers to add", () => {
+    const fixesOf = (code: string) => {
+      // Inside the package, so that std's syntax modules resolve from it.
+      const fileName = new URL("./pep066-hint.virtual.ts", import.meta.url).pathname;
+      // Another package's `yield:` above gets a hint of its own.
+      const hint = transformCode(code, { fileName }).diagnostics.find(
+        (d) => d.code === 9224 && !d.message.includes("'yield:'")
+      );
+      return (hint?.data?.fixes ?? []).map((f) => ({
+        text: f.edits.map((e) => e.newText.trim()).join(),
+        isApplied: f.preferred && f.safe,
+      }));
+    };
+    const LET = `let: {\n  x << [1];\n}\nyield: { x }\n`;
+    const ADD_DO = `import "@typesugar/std/syntax/do";`;
+
+    it("is applied when it is the only one", () => {
+      expect(fixesOf(LET)).toEqual([{ text: ADD_DO, isApplied: true }]);
+    });
+
+    it("is left to a person when it brings in a label the file has from elsewhere", () => {
+      expect(fixesOf(`import "${OTHER_MODULE}";\n${LET}`)).toEqual([
+        { text: ADD_DO, isApplied: false },
+      ]);
+      expect(fixesOf(`import "${YIELD_MODULE}";\n${LET}`)).toEqual([
+        { text: ADD_DO, isApplied: false },
+      ]);
+    });
+
+    it("is one of the project's own packages, and not another that offers the label", () => {
+      const PAR = `par: {\n  a << [1];\n}\nyield: { a }\n`;
+      expect(fixesOf(PAR)).toEqual([{ text: ADD_DO, isApplied: true }]);
+    });
+
+    it("is one of several, for a comprehension used as an expression", () => {
+      const code = `export const f = () => par: {\n  a << [1];\n}\nyield: { a }\n`;
+      expect(fixesOf(code)).toEqual([
+        { text: ADD_DO, isApplied: false },
+        { text: `import "${OTHER_MODULE}";`, isApplied: false },
+      ]);
+    });
+  });
+
   it("a label that is another label's continuation conflicts (TS9227)", () => {
     const code = `
 import "@typesugar/std/syntax/do";

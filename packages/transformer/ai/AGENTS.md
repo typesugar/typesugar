@@ -10,7 +10,8 @@ the work, and no runtime cost.
 
 **Full documentation for LLMs:** <https://typesugar.org/llms.txt> (index) ·
 <https://typesugar.org/llms-full.txt> (entire corpus in one file).
-**Every diagnostic:** <https://typesugar.org/errors/> (one page per code).
+**Every diagnostic:** `npx typesugar explain TS9001` (offline), or
+<https://typesugar.org/errors/> (one page per code).
 
 ### Setup invariants — do not break these
 
@@ -132,17 +133,25 @@ almost always visible in the expansion:
 ```bash
 npx typesugar doctor            # is the pipeline even wired up correctly?
 npx typesugar expand src/x.ts --diff   # what did the macro ACTUALLY generate?
-npx typesugar check             # type-check with pre-transform noise filtered
+npx typesugar check --json      # type-check; one JSON document on stdout
+npx typesugar explain TS9001    # what an error code means (offline)
+npx typesugar fix               # apply the fixes typesugar is sure of
 ```
+
+`check --json` gives each error's position, notes, help, explanation and
+`fixes` (text edits). Run `fix` first (`--dry-run` shows a diff); it applies the
+fixes marked `preferred` and `safe`, takes back any that add an error, and
+reports what remains. Run the tests afterwards. Review any other fix in `fixes`
+before you apply it.
 
 - **"My macro didn't expand"** → the emitted code still contains
   `comptime(...)`/`@derive`, or a stub threw at runtime. Check, in order: is
   the plugin in the bundler config? is the build `typesugar build` rather than a
   plain `tsc` (or, if the project patches `tsc`, did `ts-patch` run; `doctor`
   says)? is the macro's package imported? Then `expand --diff` to confirm.
-- **A `TS9xxx` diagnostic** → every code has a page:
-  `https://typesugar.org/errors/TS9001` (etc.), with a worked example and
-  fix. Read it rather than guessing.
+- **A `TS9xxx` diagnostic** → run `npx typesugar explain TS9001` (any code)
+  rather than guessing. It needs no network. Each code also has a page with a
+  worked example: `https://typesugar.org/errors/TS9001`.
 - **The editor disagrees with the build** → the tsconfig `plugins` entry is
   missing, or the editor is not using the workspace TypeScript version.
 

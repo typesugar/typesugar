@@ -64,6 +64,8 @@ export {
 
 // Diagnostics System
 export * from "./diagnostics.js";
+export * from "./diagnostic-data.js";
+export * from "./import-fixes.js";
 
 // TypeScript-major guard (PEP-060 item 1): every host calls this once before
 // its first compiler-API access, so TypeScript 7 fails with one clear message.
@@ -126,6 +128,7 @@ export {
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
   registerProgramHost,
+  resolveModuleFileName,
   resolveModuleInProgram,
   unresolvedImportRef,
   packageNameOfSpecifier,

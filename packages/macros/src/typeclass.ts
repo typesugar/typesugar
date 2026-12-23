@@ -61,6 +61,7 @@
 import * as ts from "typescript";
 import { defineAttributeMacro, defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import {
+  type DiagnosticFix,
   MacroContext,
   parseTypeInstantiation,
   isSyntheticNode,
@@ -89,6 +90,7 @@ import {
   type ResolutionTrace,
 } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
+import { declareInstanceFix, missingInstancesFix, summonToDerivedFix } from "./instance-fixes.js";
 import { globalResolutionScope, cloneNodeDeep, unresolvedImportRef } from "@typesugar/core";
 import { TS9001, TS9005, TS9008, TS9010, TS9011, TS9106, TS9107, TS9305 } from "@typesugar/core";
 import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
@@ -2528,14 +2530,27 @@ export function summonInstanceExpression(
   if (derivationResult.expression) {
     // Deprecated (TS9009): summon will find instances only. The instance
     // belongs in a declaration, `derived<TC<T>>()`, which other files find.
-    warnDerivedInPlace(
-      ctx,
-      errorNode,
-      tcName,
-      typeName,
-      ts.isCallExpression(errorNode) && topLevelConstInitialized(errorNode) !== undefined
+    const derived = derivationResult.expression;
+    const isCall = ts.isCallExpression(errorNode);
+    const isInitializer = isCall && topLevelConstInitialized(errorNode) !== undefined;
+    const instanceType = (): ts.Type | undefined =>
+      isSyntheticNode(innerType) ? undefined : ctx.typeChecker.getTypeFromTypeNode(innerType);
+    warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, () =>
+      isInitializer && isCall
+        ? summonToDerivedFix(ctx, errorNode, typeclass, instanceType())
+        : isSyntheticNode(typeArg)
+          ? undefined
+          : declareInstanceFix(
+              ctx,
+              errorNode,
+              typeArg,
+              typeclass,
+              instanceType(),
+              typeName,
+              derived
+            )
     );
-    return derivationResult.expression;
+    return derived;
   }
 
   // 3. No instance found — compile error with resolution trace
@@ -2546,7 +2561,8 @@ export function summonInstanceExpression(
   };
 
   const traceNotes = formatResolutionTrace(trace);
-  const helpMessage = generateHelpFromTrace(trace, tcName, typeName);
+  const remedy = missingInstancesRemedy(ctx, typeclass, derivationResult);
+  const helpMessage = remedy.help ?? generateHelpFromTrace(trace, tcName, typeName);
 
   const builder = ctx
     .diagnostic(TS9001)
@@ -2602,8 +2618,24 @@ export function summonInstanceExpression(
     builder.help(helpText);
   }
 
-  builder.emit();
+  builder.fix(remedy.fix).emit();
   return undefined;
+}
+
+/** How to supply the field instances a failed derivation lacked. */
+function missingInstancesRemedy(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  result: DerivationResult
+): { help?: string; fix?: DiagnosticFix } {
+  if (!result.failedFieldTypes?.length) return {};
+  const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
+  return missingInstancesFix(
+    ctx,
+    typeclass,
+    result.failedFieldTypes,
+    tryDeriveForFix(ctx, typeclass)
+  );
 }
 
 // ============================================================================
@@ -3098,9 +3130,11 @@ function derivedInstanceExpression(
     })) {
       builder.note(n);
     }
+    const remedy = missingInstancesRemedy(ctx, typeclass, result);
     builder
+      .fix(remedy.fix)
       .help(
-        `Put a ${tcName}<${f.type}> instance in scope here (declare one, or derived<${tcName}<${f.type}>>() ` +
+        `${remedy.help ? `${remedy.help}\n    Or: ` : ""}Put a ${tcName}<${f.type}> instance in scope here (declare one, or derived<${tcName}<${f.type}>>() ` +
           `when it can be derived), or write ${tcName}<${typeText}> by hand with /** @impl ${tcName}<${typeText}> */.`
       )
       .emit();
@@ -3436,7 +3470,9 @@ export class GenericDeriveError extends Error {
   constructor(
     readonly typeclass: string,
     readonly typeName: string,
-    readonly traceNotes: string[]
+    readonly traceNotes: string[],
+    /** How to supply the instances its fields lack, when that is known. */
+    readonly remedy: { help?: string; fix?: DiagnosticFix } = {}
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3458,12 +3494,13 @@ export function reportGenericDeriveFailure(
   error: unknown
 ): void {
   if (error instanceof GenericDeriveError) {
-    ctx
+    const builder = ctx
       .diagnostic(TS9106)
       .at(node)
       .withArgs({ typeclass: error.typeclass, type: error.typeName })
-      .note(error.traceNotes.join("\n"))
-      .emit();
+      .note(error.traceNotes.join("\n"));
+    if (error.remedy.help) builder.help(error.remedy.help);
+    builder.fix(error.remedy.fix).emit();
     return;
   }
   ctx.reportError(node, `GenericDerivation failed for ${deriveName}: ${error}`);
@@ -3522,7 +3559,8 @@ export function tryExpandGenericDerive(
       attempts: result.trace,
       finalResult: "failed",
     });
-    throw new GenericDeriveError(deriveName, typeName, notes);
+    const remedy = missingInstancesRemedy(ctx, typeclass, result);
+    throw new GenericDeriveError(deriveName, typeName, notes, remedy);
   }
 
   const uncap = deriveName.charAt(0).toLowerCase() + deriveName.slice(1);

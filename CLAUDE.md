@@ -234,7 +234,7 @@ If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label,
 operator), either resolve it through the file's imports or add it here as a further
 exception with its reason.
 
-Label lookups keyed by bare name that remain, each for a stated reason:
+Lookups keyed by a bare name that remain, each for a stated reason:
 
 - `MacroRegistry.findLabelMacros(label)`: only to word the TS9224 hint for a label the
   file does NOT import (which packages offer it). It never decides what a label means;
@@ -243,6 +243,11 @@ Label lookups keyed by bare name that remain, each for a stated reason:
   gated by `comprehension-gate.ts`) matches the literal labels `let`/`seq`/`par`/`all`,
   because it rewrites text before there is an AST to resolve. The gate requires the
   file's imports to bind one of those names; PEP-066 Wave 1 replaces the rewrite.
+- `modulesExporting(name)` (`@typesugar/core` `import-fixes.ts`): which typesugar
+  package to suggest for a name the file uses and nothing declares (TS2304, TS9060).
+  There is no declaration to resolve. It only words a suggested import, which
+  `typesugar fix` applies unasked only when the export index has the name, the file
+  already uses typesugar, and no other module the project uses exports the name.
 
 ## Calling the type checker on macro-generated nodes
 
