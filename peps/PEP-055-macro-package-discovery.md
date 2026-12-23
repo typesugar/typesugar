@@ -369,6 +369,11 @@ imports of a workspace package by name still go through the gate (they
 resolve through a `node_modules` link); only relative imports are project
 code.
 
+**Limit of the gate (2026-12-24, Dean).** The gate in item 1 goes by name. It
+decides which macro packages run, and doesn't stop a malicious dependency that
+takes the name of a trusted package. `SECURITY.md` says so, and there is no
+further rule for it: it would add friction for every project.
+
 ### What does NOT change
 
 - Macro registration itself (`globalRegistry.register`, `MacroDefinition`,
