@@ -51,8 +51,8 @@ output; the warning only appears in tooling that runs **without** TypeSugar's
 diagnostic filter (see below).
 
 † On a function declaration, JSDoc dispatches only the attribute macros that
-target functions, such as `/** @tailrec */`, `/** @extension */` and
-`/** @cfgAttr("debug") */`. Any other
+target functions, such as `/** @tailrec */`, `/** @extension */`,
+`/** @cfgAttr("debug") */` and `/** @effect("io") */`. Any other
 macro tag on a function (`/** @typeclass */`, …) is ignored with the warning
 "JSDoc macro tag @X is not supported on a function declaration and was
 ignored." `@derive` on a function, a `const` or an `enum` is an error,
@@ -99,8 +99,33 @@ function sum(n: number, acc = 0): number {
 ```
 
 **Rule of thumb:** use the decorator form on classes and their members, and the
-JSDoc form on everything else (interfaces, functions, type aliases). A tag on a
+JSDoc form on everything else (interfaces, functions, type aliases). On a class
+member, `@cfgAttr`, `@effect` and `@pure` also work as tags. Any other tag on a
 method or property runs no macro (`@op`, which `@typeclass` reads, is not one).
+
+### Arguments in a tag
+
+A tag passes string, number and boolean literals to its macro, and objects and lists of them:
+
+```typescript
+import "typesugar";
+import "@typesugar/type-system";
+
+/** @cfgAttr("debug") */
+function dump(): void {}
+
+/** @effect("io", "async") Text after the list is description. */
+function save(): void {}
+```
+
+Start the list directly after the tag's name. It can run over several lines of the comment.
+
+TypeScript doesn't check a comment, so any other expression is an error at the argument:
+a name, a call, a function, a template with `${…}`, `null` or `undefined`. Pass it to a decorator on a
+class or class member, or use a function call such as `cfg(condition, value)`. The macro doesn't run
+until the error is fixed.
+
+These tags have a syntax of their own: `@derive`, `@typeclass`, `@impl`, `@opaque` and `@adt`.
 
 ## Why TS1206 happens
 

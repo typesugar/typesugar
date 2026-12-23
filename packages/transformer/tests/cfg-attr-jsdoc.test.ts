@@ -85,7 +85,9 @@ function dump() {}`,
       ["@cfgAttr", /exactly one argument/],
       ["@cfgAttr()", /exactly one argument/],
       ['@cfgAttr("a", "b")', /exactly one argument/],
-      ["@cfgAttr(DEBUG)", /must be a string literal/],
+      ["@cfgAttr(true)", /must be a string literal/],
+      ["@cfgAttr(DEBUG)", /quote it: "DEBUG"/],
+      ["@cfgAttr(`${A}`)", /isn't one/],
     ] as const) {
       const found = errors(`/** ${tag} */\nfunction dump() {}`, false);
       expect(found, tag).toHaveLength(1);
@@ -111,6 +113,67 @@ function dump() {}`,
     const code = `/** @cfgAttr("debug") */\nfunction f() { return "on"; }\n/** @cfgAttr("!debug") */\nfunction f() { return "off"; }`;
     expect(run(code, "f()", true)).toBe("on");
     expect(run(code, "f()", false)).toBe("off");
+  });
+
+  it("reports an argument it can't pass at that argument", () => {
+    const source = `import "typesugar";\n/**\n * Text.\n * @cfgAttr(DEBUG)\n */\nfunction f() {}`;
+    const [found] = transformCode(source, { fileName: "/virtual/cfg-attr-at.ts" }).diagnostics;
+    expect(source.slice(found!.start, found!.start! + found!.length!)).toBe("DEBUG");
+  });
+
+  describe("on a class member", () => {
+    const members: Array<[string, string, string]> = [
+      ["a method", "dump() { return 1; }", `"dump" in new C()`],
+      ["a static method", "static dump() { return 1; }", `"dump" in C`],
+      ["a getter", "get dump() { return 1; }", `"dump" in new C()`],
+      ["a setter", "set dump(v: number) {}", `"dump" in new C()`],
+      ["a field", "dump = 1;", `"dump" in new C()`],
+      ["a static field", "static dump = 1;", `"dump" in C`],
+    ];
+    for (const [name, member, probe] of members) {
+      it(`removes ${name} as the decorator does`, () => {
+        for (const mark of [`/** @cfgAttr("debug") */`, `@cfgAttr("debug")`]) {
+          const code = `class C {\n${mark}\n${member}\nother = 2;\n}`;
+          expect(run(code, probe, true), mark).toBe(true);
+          expect(run(code, probe, false), mark).toBe(false);
+          expect(run(code, "new C().other", false), mark).toBe(2);
+        }
+      });
+    }
+
+    it("expands what is inside a member it keeps", () => {
+      const code = `import { cfg } from "typesugar";\nclass C {\n/** @cfgAttr("debug") */\nf() { return cfg("debug", "on", "off"); }\n}`;
+      expect(run(code, "new C().f()", true)).toBe("on");
+    });
+
+    it("works in a class that another macro rebuilds", () => {
+      const code = `import { derive, Clone } from "typesugar";\n/** @derive(Clone) */\nclass C {\na = 1;\n/** @cfgAttr("debug") */\nf() { return 1; }\n}`;
+      expect(run(code, `"f" in new C()`, false)).toBe(false);
+      expect(run(code, `"f" in new C()`, true)).toBe(true);
+    });
+
+    it("reports an overloaded method, and one it can't remove", () => {
+      const overloaded = `class C {\n/** @cfgAttr("debug") */\nf(a: string): void;\nf(a: unknown): void {}\n}`;
+      expect(errors(overloaded, false)).toEqual([expect.stringMatching(/overloads/)]);
+      const ctor = `class C {\n/** @cfgAttr("debug") */\nconstructor() {}\n}`;
+      expect(errors(ctor, false)).toEqual([
+        expect.stringMatching(/a method, an accessor or a field/),
+      ]);
+      const name = `class C {\n/** @cfgAttr(DEBUG) */\nf() {}\n}`;
+      expect(errors(name, false)).toEqual([expect.stringMatching(/quote it/)]);
+    });
+
+    it("picks one of two methods with the same name", () => {
+      const code = `class C {\n/** @cfgAttr("debug") */\nf() { return "on"; }\n/** @cfgAttr("!debug") */\nf() { return "off"; }\n}`;
+      expect(run(code, "new C().f()", true)).toBe("on");
+      expect(run(code, "new C().f()", false)).toBe("off");
+    });
+
+    it("tells a static method from an instance method of the same name", () => {
+      const code = `class C {\n/** @cfgAttr("debug") */\nf() {}\nstatic f() {}\n}`;
+      expect(run(code, `"f" in new C()`, false)).toBe(false);
+      expect(run(code, `"f" in C`, false)).toBe(true);
+    });
   });
 
   it("reports a variable, whichever way the condition goes", () => {

@@ -25,6 +25,9 @@
  * // - Prefer constant evaluation strategy
  * // - Warn if falling back to runtime
  *
+ * // The same as a JSDoc tag, which is valid TypeScript:
+ * // /** @decidable("compile-time", "constant") *\/
+ *
  * // Mark as runtime-only (no warnings on fallback)
  * @decidable("runtime", "algebra")
  * type DynamicCheck = Refined<string, "DynamicCheck">;
@@ -32,7 +35,13 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry, MacroContext, withJsDocTag } from "@typesugar/core";
+import {
+  defineAttributeMacro,
+  globalRegistry,
+  isJSDocTagDecorator,
+  MacroContext,
+  withJsDocTag,
+} from "@typesugar/core";
 import type { Decidability, ProofStrategy } from "../prover/type-facts.js";
 
 /**
@@ -52,6 +61,7 @@ const VALID_STRATEGIES: readonly ProofStrategy[] = ["constant", "type", "algebra
 
 export const decidableAttribute = defineAttributeMacro({
   name: "decidable",
+  module: "@typesugar/contracts",
   description:
     "Annotates a refinement type with its decidability level and preferred proof strategy.",
   validTargets: ["type"],
@@ -62,6 +72,10 @@ export const decidableAttribute = defineAttributeMacro({
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
+    const isTag = isJSDocTagDecorator(decorator);
+    // `@decidable compile-time constant`: the prover reads and checks the words.
+    if (isTag && args.length === 0) return target;
+
     // Validate arguments: @decidable(decidability, strategy?)
     if (args.length < 1 || args.length > 2) {
       ctx.reportError(
@@ -111,6 +125,8 @@ export const decidableAttribute = defineAttributeMacro({
       ctx.reportError(decorator, "@decidable applies to a refined type alias");
       return stripDecorator(ctx, target, decorator);
     }
+    // The prover reads the tag as it is written, here and in the `.d.ts`.
+    if (isTag) return target;
     return withJsDocTag(
       stripDecoratorFromTypeAlias(ctx, target, decorator),
       target,

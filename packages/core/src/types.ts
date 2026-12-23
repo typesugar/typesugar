@@ -441,10 +441,17 @@ export interface AttributeMacro extends MacroDefinitionBase {
   /**
    * Check a class member or object-literal property that carries this macro as
    * a JSDoc tag (`/** @pure *\/ size() {...}`). A JSDoc tag on a member expands
-   * nothing: only declarations dispatch `expand`. So a macro whose tag is a
-   * promise about the member checks it here, and reports what it finds.
+   * nothing, unless the macro sets `expandsTaggedMembers`. So a macro whose tag
+   * is a promise about the member checks it here, and reports what it finds.
    */
   checkMember?(ctx: MacroContext, member: ts.Node): void;
+
+  /**
+   * Run `expand` for a JSDoc tag on a class method, accessor or field, as for
+   * a decorator there. Off by default: a macro that takes a `const` or a
+   * function may not know what to do with a member.
+   */
+  expandsTaggedMembers?: boolean;
 }
 
 export type AttributeTarget =

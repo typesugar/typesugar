@@ -247,6 +247,13 @@ export {
 } from "./derive-activation.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
 
+// The literal arguments of a JSDoc macro tag
+export {
+  isJSDocTagDecorator,
+  readJSDocTagArguments,
+  type JSDocTagArguments,
+} from "./jsdoc-tag-args.js";
+
 // JSDoc tags left behind by an attribute macro
 export { hasJsDocTag, withJsDocTag, withJsDocTags } from "./jsdoc-tags.js";
 

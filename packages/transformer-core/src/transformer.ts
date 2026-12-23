@@ -99,7 +99,7 @@ import {
 } from "./specialization.js";
 
 import {
-  checkTaggedMember,
+  applyMemberTags,
   hasJSDocMacroTags as hasJSDocMacroTagsFn,
   tryExpandJSDocMacros as tryExpandJSDocMacrosFn,
   isJSDocTagAtLineStart,
@@ -1504,7 +1504,18 @@ class MacroTransformer {
     // Before a decorator or a contract block rebuilds the member.
     if ((ts.isClassElement(node) || ts.isPropertyAssignment(node)) && !this.isJSDocExpanded(node)) {
       this.markJSDocExpanded(node);
-      checkTaggedMember(this.ctx, node);
+      const replaced = applyMemberTags(
+        this.ctx,
+        this.verbose,
+        node,
+        this.appliedTagNames,
+        this.attributeExpansionRecorder(node)
+      );
+      // Its decorators, and the macros inside it, are still to expand.
+      if (replaced) {
+        this.markJSDocExpanded(replaced);
+        return this.visit(replaced);
+      }
     }
 
     if (this.hasDecorators(node)) {
