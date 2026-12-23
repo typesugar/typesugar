@@ -273,9 +273,6 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   }
 
   const jsOptions = withoutDeclarations({ ...parsed.options, noEmit: true }, configDir);
-  // This program has no say in the layout, which is decided below: without a
-  // `rootDir`, TypeScript 6 would reject a source outside the tsconfig's folder.
-  jsOptions.rootDir ??= path.parse(configDir).root;
   const host = createPreprocessingHost(jsOptions);
   const program = ts.createProgram(parsed.fileNames, jsOptions, host);
 
@@ -286,6 +283,12 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   });
 
   let sourceDiagnostics: readonly ts.Diagnostic[] = ts.getPreEmitDiagnostics(program);
+  if (jsOptions.rootDir === undefined) {
+    // TypeScript 6 takes the tsconfig's folder and rejects a source outside it
+    // (TS6059). The layout is decided below. Don't set a `rootDir` here instead:
+    // it also decides how a package's import of itself resolves.
+    sourceDiagnostics = sourceDiagnostics.filter((d) => d.code !== 6059);
+  }
   if (getDiagnosticSuppressionRules().length > 0) {
     // Filtered before the expansion below: register the @opaque types first.
     ensureTypeRewriteProviders();

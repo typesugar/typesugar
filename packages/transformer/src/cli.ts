@@ -606,14 +606,13 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.P
   let errorCount = 0;
   for (const diagnostic of diagnostics) {
     const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
+    const prefix = diagnostic.category === ts.DiagnosticCategory.Error ? "error" : "warning";
+    const coded = `${prefix} TS${diagnostic.code}: ${message}`;
 
     if (diagnostic.file && diagnostic.start !== undefined) {
       const { line, character } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start);
       const fileName = diagnostic.file.fileName;
-      const prefix = diagnostic.category === ts.DiagnosticCategory.Error ? "error" : "warning";
-      console.error(
-        `${fileName}(${line + 1},${character + 1}): ${prefix} TS${diagnostic.code}: ${message}`
-      );
+      console.error(`${fileName}(${line + 1},${character + 1}): ${coded}`);
       const help =
         program && !isTypesugar(diagnostic)
           ? tsErrorHelp(
@@ -625,7 +624,8 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.P
           : undefined;
       if (help) console.error(`  = help: ${help}`);
     } else {
-      console.error(message);
+      // `nothingChecked` below has no code.
+      console.error(diagnostic.code === 0 ? message : coded);
     }
 
     if (diagnostic.category === ts.DiagnosticCategory.Error) {

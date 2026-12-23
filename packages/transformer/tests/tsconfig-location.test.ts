@@ -67,7 +67,31 @@ import { Box as ByName } from "self-pkg";
 export const box: Here = new ByName();
 export const n: number = thing;
 `,
+  ...withoutRootDir("unbuilt"),
+  ...withoutRootDir("stale"),
+  // Not what the source says now.
+  "stale/dist/src/index.d.ts": "export declare const a: string;\n",
 };
+
+/** A package whose test imports it by name. The `rootDir` it lacks is what leads back to `src/`. */
+function withoutRootDir(name: string): Record<string, string> {
+  const { rootDir: _, ...rest } = compilerOptions;
+  return {
+    [`${name}/tsconfig.json`]: JSON.stringify({
+      compilerOptions: { ...rest, outDir: "dist", types: [] },
+      include: ["src", "test"],
+    }),
+    [`${name}/package.json`]: JSON.stringify({
+      name,
+      type: "module",
+      exports: { ".": { types: "./dist/src/index.d.ts", default: "./dist/src/index.js" } },
+    }),
+    [`${name}/src/index.ts`]: "export const a: number = 1;\n",
+    [`${name}/test/use.ts`]: `import { a } from "${name}";
+export const b: ${name === "stale" ? "string" : "number"} = a;
+`,
+  };
+}
 
 let dir: string;
 
@@ -179,5 +203,26 @@ describe("an option that needs another one", options, () => {
     expect(tsc).toEqual([wrongOption, wrongOption]);
     expect(source).toEqual([...expected, ...tsc]);
     expect(expanded).toEqual([...expected, ...tsc]);
+  });
+});
+
+describe("a package without a rootDir that imports itself by name", options, () => {
+  // TypeScript 5.9 can't tell where `src/` is and stops there. 6 takes the tsconfig's folder.
+  const ambiguous = ts.version.startsWith("5.");
+  it.each([
+    ["unbuilt", ambiguous ? ["TS2209"] : []],
+    ["stale", ambiguous ? ["TS2209"] : ["use.ts(2,14) TS2322"]],
+  ])("%s: tsc, check and emitDeclarations", async (name, errors) => {
+    const project = `${name}/tsconfig.json`;
+    const [tsc, check] = await Promise.all([
+      run(tscPath, "--noEmit", "--pretty", "false", "-p", project),
+      run(cliPath, "check", "--project", project),
+    ]);
+    const { diagnostics, files } = emitDeclarations({ cwd: dir, project });
+    expect(tsc).toEqual(errors);
+    // typesugar goes on to the files, which tsc doesn't.
+    expect(check).toEqual(expect.arrayContaining(errors));
+    expect(listed(diagnostics)).toEqual(check);
+    expect(files).toHaveLength(errors.length === 0 ? 2 : 0);
   });
 });
