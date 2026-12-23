@@ -185,7 +185,7 @@ interface RolledBackFix extends AppliedFix {
   reason: string;
 }
 
-/** A fix still to try; `reason` is the error that it, or another taken back with it, adds. */
+/** A fix still to try; `reason` is an error that it may have added. */
 interface UntriedFix extends AppliedFix {
   reason?: string;
 }
@@ -504,7 +504,10 @@ export class Fixer {
       )
         continue;
       if (!mayTry(key)) {
-        isDeriveWaiting ||= fix.id === "add-derive";
+        // One not in the queue can't be applied, so nothing waits for it.
+        isDeriveWaiting ||=
+          fix.id === "add-derive" &&
+          this.suspects.some((group) => group.fixes.some((a) => a.key === key));
         continue;
       }
       const proposal = this.propose(fix, accepted);

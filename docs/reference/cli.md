@@ -343,8 +343,8 @@ missing name had hidden. The check can't see a change in what the program does, 
 after `fix`.
 
 Each try is a round. If `--max-rounds` stops the search, the fixes left are printed as `Still to
-try`, and `--json` lists them in `untried`. One that was taken back with others has the error that
-one of them adds. Run `fix` with a higher `--max-rounds` to finish the search.
+try`, and `--json` lists them in `untried`. One that may have added an error has that error. Run `fix` with
+a higher `--max-rounds` to finish the search.
 
 | Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |

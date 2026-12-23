@@ -223,6 +223,21 @@ describe("a round that adds an error", () => {
     expect(kept().sort()).toEqual(["derive", "instance", "other"]);
   });
 
+  it("tries instances apart when one adds an error and the @derive can't be applied", () => {
+    const { fixer, round } = startUses("a\nb\nc\n", [
+      { at: 0, name: "derive", id: "add-derive", to: "../outside.ts" },
+      { at: 2, name: "bad", id: "declare-derived-instance" },
+      { at: 4, name: "good", id: "declare-derived-instance" },
+    ]);
+    expect(round()).toBe(2);
+    fixer.rollBack([elsewhere]);
+    expect(round()).toBe(1);
+    fixer.rollBack([elsewhere]);
+    expect(dropped(fixer)).toEqual(["bad"]);
+    expect([round(), round()]).toEqual([1, 0]);
+    expect(fixer.applied.map((a) => a.fix.description)).toEqual(["good"]);
+  });
+
   it.each([
     ["before", { other: 4, instance: 2 }],
     ["after", { other: 2, instance: 4 }],

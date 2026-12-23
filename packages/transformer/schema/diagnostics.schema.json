@@ -445,7 +445,7 @@
                 "type": "string"
               },
               "reason": {
-                "description": "For a fix that was tried and taken back with others: the error one of them adds.",
+                "description": "For a fix that may have added an error: that error.",
                 "type": "string"
               }
             },
