@@ -41,22 +41,10 @@ suite("Extension Activation", () => {
     }
   });
 
-  test("Extension deactivates cleanly", async () => {
-    const ext = vscode.extensions.getExtension(EXTENSION_ID);
-    if (ext && !ext.isActive) {
-      await ext.activate();
-    }
-
-    // Deactivation happens automatically, but we can verify no errors
-    // by checking the extension is still in a good state
-    assert.ok(ext, "Extension should still be accessible");
-  });
-
   test("Commands do not throw when no active editor", async () => {
     // Close all editors
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
 
-    // These should not throw, just show warnings
     await assert.doesNotReject(
       Promise.resolve(vscode.commands.executeCommand("typesugar.expandMacro")),
       "expandMacro should not throw without editor"

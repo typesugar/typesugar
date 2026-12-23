@@ -165,6 +165,7 @@ describe("Mod", () => {
       expect(isPrime(1)).toBe(false);
       expect(isPrime(4)).toBe(false);
       expect(isPrime(9)).toBe(false);
+      for (const n of [NaN, 2.5, 7.5, Infinity]) expect(isPrime(n), String(n)).toBe(false);
     });
 
     it("gcd", () => {
@@ -182,6 +183,21 @@ describe("Mod", () => {
       expect(totient(7)).toBe(6);
       expect(totient(10)).toBe(4);
       expect(totient(12)).toBe(4);
+    });
+
+    it("gcd and totient reject non-finite numbers", () => {
+      expect(() => gcd(Infinity, 3)).toThrow(RangeError);
+      expect(() => gcd(3, NaN)).toThrow(RangeError);
+      expect(() => gcd(3, Infinity)).toThrow(RangeError);
+      expect(gcd(Infinity, 0)).toBe(Infinity);
+      expect(() => totient(Infinity)).toThrow(RangeError);
+    });
+
+    it("Z/1Z has the single element 0, which is a unit", () => {
+      expect(modOne(1)).toEqual(mod(1, 1));
+      expect(modPow(mod(0, 1), 0)).toEqual(mod(0, 1));
+      expect(modUnits(1)).toEqual([mod(0, 1)]);
+      expect(modUnits(1)).toHaveLength(totient(1));
     });
   });
 

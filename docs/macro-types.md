@@ -128,7 +128,7 @@ const query = sql`SELECT * FROM users WHERE id = ${userId}`;
 // regex — compile-time validated regex
 const pattern = regex`^[a-z]+@[a-z]+\.[a-z]{2,}$`;
 
-// html — XSS-safe HTML templates
+// html — escapes values for text and plain-text quoted attributes
 const page = html`<div>${userInput}</div>`;
 
 // units — type-safe physical units
@@ -188,6 +188,14 @@ const all = par: {
 }
 yield: ({ user, config, posts });
 // Compiles to Promise.all([...]).then(([user, config, posts]) => ...)
+
+// Inside an expression
+render(
+  let: {
+    n << [1, 2];
+  }
+  yield: { n * 10 }
+);
 ```
 
 ### Syntax in `let:` Blocks

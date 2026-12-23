@@ -17,29 +17,19 @@ import * as std from "@typesugar/std";
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 
-import { TransformationPipeline } from "@typesugar/transformer";
+import { sharedPipeline } from "./shared-pipeline.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-let counter = 0;
+const FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "__std_ops.ts");
 
 function transform(code: string) {
-  const fileName = path.resolve(here, `__std_ops_${counter++}.ts`);
-  const pipeline = new TransformationPipeline(
-    {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: true,
-      skipLibCheck: true,
-      lib: ["lib.es2023.d.ts"],
-    },
-    [fileName],
-    {
-      readFile: (f) => (f === fileName ? code : ts.sys.readFile(f)),
-      fileExists: (f) => f === fileName || ts.sys.fileExists(f),
-    }
-  );
-  return pipeline.transform(fileName);
+  return sharedPipeline(new Map([[FILE, code]]), FILE, {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    skipLibCheck: true,
+    lib: ["lib.es2023.d.ts"],
+  }).transform(FILE);
 }
 
 function run(code: string) {

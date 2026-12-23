@@ -389,9 +389,11 @@ export interface AttributeMacro extends MacroDefinitionBase {
   /**
    * Labels that implicitly trigger this attribute macro on an enclosing
    * function/method, even without an explicit decorator. When the transformer
-   * sees a function or method whose body contains a top-level labeled block
-   * (e.g. `requires:` / `ensures:`) matching one of these labels, it applies
-   * this attribute macro as if the function were decorated with it.
+   * sees a function or method whose body contains a labeled block matching one
+   * of these labels, at any depth outside nested functions (`requires:` at the
+   * top, `assert:` inside an `if`), it applies this attribute macro as if the
+   * function were decorated with it. Where a label may stand is the macro's
+   * to check.
    *
    * Used by `@contract` so the documented `requires:`/`ensures:` block form
    * works without an explicit `@contract` decorator. The macro only activates
@@ -435,6 +437,14 @@ export interface AttributeMacro extends MacroDefinitionBase {
     target: ts.Node,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[];
+
+  /**
+   * Check a class member or object-literal property that carries this macro as
+   * a JSDoc tag (`/** @pure *\/ size() {...}`). A JSDoc tag on a member expands
+   * nothing: only declarations dispatch `expand`. So a macro whose tag is a
+   * promise about the member checks it here, and reports what it finds.
+   */
+  checkMember?(ctx: MacroContext, member: ts.Node): void;
 }
 
 export type AttributeTarget =
@@ -607,7 +617,9 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * but aware that the value may be lazy (Effect, Iterable, etc.) and is
    * therefore almost certainly a bug.
    *
-   * Default: false (no warning — for side-effecting labeled blocks).
+   * Default: false (no warning — for side-effecting labeled blocks). Implied
+   * by {@link expandExpression}; set it only for a macro whose `expand`
+   * returns an expression statement.
    */
   valueProducing?: boolean;
 
@@ -641,7 +653,8 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
   erasableSyntaxModule?: boolean;
 
   /**
-   * Expand the labeled block macro
+   * Expand the labeled block to statements. A macro defines this,
+   * {@link expandExpression}, or both.
    * @param ctx - The macro context
    * @param mainBlock - The main labeled statement (e.g., `let: { ... }`, or
    *   `match: switch (...) { ... }` for a `statement: "switch"` macro)
@@ -649,11 +662,32 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * @returns The expansion. On failure, report the error and return `mainBlock`
    *   unchanged: the transformer then keeps the continuation after it.
    */
-  expand(
+  expand?(
     ctx: MacroContext,
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
   ): ts.Statement | ts.Statement[];
+
+  /**
+   * Expand the labeled block to a value (PEP-066). With this, the label works
+   * in expression position: a `const`/`let` initializer, after `return`, as
+   * an arrow body and after `export default` (`const r = sum: { ... }`). The
+   * transformer puts the expression there.
+   *
+   * On its own at statement position, the block uses {@link expand} when the
+   * macro has one; otherwise the expression is emitted as a statement, with
+   * the TS9222 warning that its value is discarded.
+   *
+   * Only for labels on a block (not `statement: "switch"`).
+   *
+   * @returns The value. On failure, report the error and return `undefined`:
+   *   the source is left as it was. Throw only for bugs.
+   */
+  expandExpression?(
+    ctx: MacroContext,
+    mainBlock: ts.LabeledStatement,
+    continuation: ts.LabeledStatement | undefined
+  ): ts.Expression | undefined;
 }
 
 /**
@@ -786,6 +820,9 @@ export interface MacroDiagnostic {
 
   /** Optional fix suggestion */
   suggestion?: string;
+
+  /** Notes, help and fixes, set by DiagnosticBuilder */
+  data?: import("./diagnostic-data.js").DiagnosticData;
 }
 
 // TaggedTemplateMacro is now TaggedTemplateMacroDef, defined above alongside other macro types

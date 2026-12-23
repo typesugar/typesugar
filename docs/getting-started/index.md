@@ -156,9 +156,7 @@ This checks:
 - TypeScript and `@typesugar/transformer` installation
 - tsconfig.json transformer and language-service plugin configuration
 - `skipLibCheck` and macro registration
-- ts-patch and its `prepare` script (skipped when `unplugin-typesugar` is a
-  dependency; they only matter if you build with a patched `tsc`)
-- Package version consistency
+- ts-patch and its `prepare` script (only if you build with a patched `tsc`)
 - Bundler plugin setup
 
 ## What's Next?

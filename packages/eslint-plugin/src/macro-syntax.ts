@@ -17,6 +17,7 @@ import * as ts from "typescript";
 const MACRO_LABELS = new Set([
   "requires",
   "ensures",
+  "assert",
   "let",
   "seq",
   "par",

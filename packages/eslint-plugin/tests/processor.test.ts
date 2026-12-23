@@ -84,6 +84,19 @@ export function half(n: number) {
   return n / 2;
 }
 `,
+  "assert: blocks anywhere in a body": `
+import "@typesugar/contracts/syntax";
+
+const LIMIT = 10;
+export function countDown(n: number) {
+  if (n > 9) assert: { n < LIMIT; }
+  while (n > 5) {
+    assert: { n > 5; }
+    n--;
+  }
+  return n;
+}
+`,
   "a do-notation block with a guard": `
 import "@typesugar/std/syntax/do";
 

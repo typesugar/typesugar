@@ -310,7 +310,7 @@
           wave: "Today, unchanged",
           today:
             "The only source. <code>extractTypeFacts</code> reads each parameter's refined type (<code>@refinement</code>, <code>@widens</code>) through the checker.",
-          prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted.",
+          prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted. A refinement of an object or array gives facts only if its type says <code>@frozen</code>, because <code>xs.pop()</code> is legal on a <code>NonEmptyArray</code>.",
           inputs: "Parameter type annotations.",
           outputs: "Facts at function entry.",
           decisions:
