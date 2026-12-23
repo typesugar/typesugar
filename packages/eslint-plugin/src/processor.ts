@@ -86,6 +86,7 @@ function isMacroArtefact(
   return (
     syntax.usedNames.has(name) ||
     (syntax.importedNames.has(offset) && syntax.calledMembers.has(name)) ||
+    syntax.usedExtensions.has(offset) ||
     isInTypesugarImport(syntax.imports, offset)
   );
 }

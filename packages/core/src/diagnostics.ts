@@ -1496,7 +1496,7 @@ Usage:
   registerExtensions("number", NumberOps);
 
 This makes the functions of NumberOps whose first parameter accepts a number available as
-methods on it, in this file only. Prefer /** @extension */ on the namespace; another file
+methods on it, in this file only. Prefer /** @extension */ on the object; another file
 imports it with an @extension tag on the import.`,
   seeAlso: "https://typesugar.org/errors/TS9402",
 };
