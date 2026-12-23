@@ -18,6 +18,7 @@
 
 import * as ts from "typescript";
 import { collectValueReferences, commentPlaceholderFor } from "./import-resolution.js";
+import { isProjectSource } from "./project-source.js";
 
 /** The import to write in an application. */
 export const REQUIRED_GUARD_MODULE = "typesugar/required";
@@ -98,15 +99,13 @@ const coveredByProgram = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
 function coveredFiles(program: ts.Program): ReadonlySet<ts.SourceFile> {
   const cached = coveredByProgram.get(program);
   if (cached) return cached;
-  const isProjectSource = (file: ts.SourceFile): boolean =>
-    !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file);
-  const files = program.getSourceFiles().filter(isProjectSource);
+  const files = program.getSourceFiles().filter((f) => isProjectSource(program, f));
   const covered = new Set(files.filter((f) => f.statements.some(isRequiredGuardImport)));
   if (covered.size > 0) {
     const loadedBy = new Map<ts.SourceFile, ts.SourceFile[]>();
     for (const file of files) {
       for (const target of loadedFiles(file, program)) {
-        if (!isProjectSource(target)) continue;
+        if (!isProjectSource(program, target)) continue;
         const importers = loadedBy.get(target);
         if (importers) importers.push(file);
         else loadedBy.set(target, [file]);

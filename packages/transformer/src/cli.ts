@@ -27,7 +27,6 @@ import {
   captureExpandedSource,
   emitExpandedDeclarations,
   expandProgramSources,
-  isLinkedSource,
   preprocessHKTForProgram as preprocessForProgram,
   wantsDeclarations,
   withoutDeclarations,
@@ -81,6 +80,7 @@ import {
   checkExpandedProgram,
   createPositionMapper,
   ensureTypeRewriteProviders,
+  isLinkedSource,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
   type WrittenText,
@@ -583,11 +583,7 @@ function expandLinkedSources(
   expandedSources: Map<string, ExpandedCheckFile>,
   macroReferenced: Map<string, ReadonlySet<string>>
 ): void {
-  const include = (file: ts.SourceFile): boolean => {
-    if (!isLinkedSource(program, file)) return false;
-    expandedSources.delete(path.resolve(file.fileName)); // the last watch cycle's
-    return true;
-  };
+  const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
   const after = [captureMacroReferencedImports(program, macroReferenced)];
   const expanded = expandProgramSources(program, transformerFactory, { include, after });
   for (const [f, file] of expanded) expandedSources.set(f, file);
@@ -1733,9 +1729,6 @@ function watch(options: CliOptions): void {
             // --check=expanded expands every file itself.
             expandedMode ? undefined : expand
           );
-      if (!expandedMode) {
-        expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
-      }
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the
@@ -1745,10 +1738,7 @@ function watch(options: CliOptions): void {
       );
       // --check=expanded: the expanded check expands the program again and
       // reports the macro errors from that, mapped as B's are.
-      const macroErrors = [
-        ...crossFileEmitter.diagnostics(),
-        ...transformerState.takeDiagnostics(),
-      ];
+      const macroErrors = crossFileEmitter.diagnostics();
       report(
         dedupeDiagnostics([
           ...preprocessorDiagnostics(

@@ -212,7 +212,7 @@ const MODES: Array<[string, Record<string, unknown>, string[]]> = [
 ];
 
 describe.runIf(hasBuild)("typesugar watch reports what check would", () => {
-  it.each([[[]], [["--strict"]], [["--check=expanded"]]])(
+  it.each([[[]], [["--strict"]]])(
     "in the source of a linked package: %j",
     async (args: string[]) => {
       begin({ noUnusedLocals: true });

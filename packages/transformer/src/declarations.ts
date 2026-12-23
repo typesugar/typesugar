@@ -28,12 +28,12 @@ import {
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
-import { isScannedFile } from "./macro-loader.js";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import {
   ensureTypeRewriteProviders,
+  isProjectSource,
   type ExpandedCheckFile,
   type OriginSpan,
 } from "@typesugar/transformer-core";
@@ -141,14 +141,6 @@ export function captureExpandedSource(
 }
 
 /**
- * Is `file` the source of a package that is linked into `node_modules`, such as a
- * workspace package? It is checked with the project, but TypeScript emits nothing for it.
- */
-export function isLinkedSource(program: ts.Program, file: ts.SourceFile): boolean {
-  return isScannedFile(file) && program.isSourceFileFromExternalLibrary(file);
-}
-
-/**
  * Expand every source file of `program` (or those that `include` accepts)
  * without emitting JavaScript, and return the checked text of the files the
  * macros changed (none when `print` is false: the expansion then runs only for
@@ -170,7 +162,7 @@ export function expandProgramSources(
   const transformers = [transformerFactory, ...(options.after ?? [])];
   if (options.print !== false) transformers.push(captureExpandedSource(program, expanded));
   for (const sourceFile of program.getSourceFiles()) {
-    if (!isScannedFile(sourceFile) || options.include?.(sourceFile) === false) continue;
+    if (!isProjectSource(program, sourceFile) || options.include?.(sourceFile) === false) continue;
     ts.transform(sourceFile, transformers, program.getCompilerOptions()).dispose();
   }
   return expanded;
