@@ -2,6 +2,7 @@ import { defineConfig } from "vitest/config";
 import typesugar from "unplugin-typesugar/vite";
 import path from "path";
 import { fileURLToPath } from "url";
+import TimedSequencer from "./scripts/timed-sequencer";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -76,6 +77,9 @@ export default defineConfig({
         execArgv: ["--max-old-space-size=2048"],
       },
     },
+
+    // Locally, vitest's own order: the last run's failures first.
+    sequence: process.env.CI ? { sequencer: TimedSequencer } : {},
 
     typecheck: {
       enabled: false,
