@@ -4,11 +4,38 @@
  */
 import { describe, it, expect, afterAll } from "vitest";
 import * as ts from "typescript";
+import { defineAttributeMacro, globalRegistry, isImportUsedByJSDocTag } from "@typesugar/core";
 import { setCfgConfig } from "@typesugar/macros";
 import "../../contracts/src/macros.js";
 import "../../effect/src/macros.js";
 import "../../type-system/src/macros.js";
 import { transformCode } from "../src/pipeline.js";
+
+/** A third-party macro that rebuilds a method: `@tagged("t")` adds a first statement. */
+globalRegistry.register(
+  defineAttributeMacro({
+    name: "tagged",
+    module: "tagged-macros",
+    validTargets: ["method"],
+    expandsTaggedMembers: true,
+    expand(ctx, _decorator, target, args) {
+      if (!ts.isMethodDeclaration(target) || !target.body) return target;
+      const f = ctx.factory;
+      const first = f.createExpressionStatement(f.createVoidExpression(args[0]));
+      return f.updateMethodDeclaration(
+        target,
+        target.modifiers,
+        target.asteriskToken,
+        target.name,
+        target.questionToken,
+        target.typeParameters,
+        target.parameters,
+        target.type,
+        f.updateBlock(target.body, [first, ...target.body.statements])
+      );
+    },
+  })
+);
 
 afterAll(() => setCfgConfig({}));
 
@@ -22,6 +49,13 @@ function expand(source: string) {
   const file = ts.createSourceFile("o.ts", code, ts.ScriptTarget.Latest);
   const types = ts.createPrinter({ removeComments: true }).printFile(file);
   return { js, types: types.replace(/\s+/g, " "), errors };
+}
+
+/** The source text that each error is reported at. */
+function errorPlaces(source: string): string[] {
+  return transformCode(source, { fileName: "/virtual/jsdoc-tag-forms.ts" })
+    .diagnostics.filter((d) => d.severity === "error")
+    .map((d) => source.slice(d.start, d.start! + d.length!));
 }
 
 const EFFECT = `import { Effect } from "effect";\nimport "@typesugar/effect";\n`;
@@ -96,6 +130,23 @@ describe("a macro's JSDoc tag does what its decorator does", () => {
     const inClass = (mark: string) => expand(`${TYPES}export class C {\n${mark}\n${member}\n}\n`);
     expect(inClass(`/** @${macro} */`)).toEqual(inClass(`@${macro}`));
   });
+
+  it("passes the arguments of a third-party macro, and expands what is in the member it gives", () => {
+    setCfgConfig({ debug: true });
+    const { js, errors } = expand(
+      `import "tagged-macros";\nimport { cfg } from "typesugar";\nexport class C {\n/** @tagged({ a: [-1, true] }) */\nf() { return cfg("debug", "on", "off"); }\n}\n`
+    );
+    expect(errors).toEqual([]);
+    expect(js.replace(/\s+/g, " ")).toContain('f() { void { a: [-1, true] }; return "on"; }');
+  });
+
+  it("does nothing on a class member for a macro that doesn't expand there", () => {
+    const inClass = (mark: string) =>
+      expand(
+        `${SUGAR}export class C {\n${mark}\nf(n: number): number { return n ? this.f(n - 1) : 0; }\n}\n`
+      );
+    expect(inClass("/** @tailrec */")).toEqual(inClass(""));
+  });
 });
 
 describe("an import that only a class member's tag uses", () => {
@@ -104,11 +155,26 @@ describe("an import that only a class member's tag uses", () => {
     ["effect", `effect("io")`, "@typesugar/type-system"],
     ["pure", "pure", "@typesugar/type-system"],
   ])("is removed with the macro: %s", (name, macro, module) => {
-    const { js } = expand(
-      `import { ${name} } from "${module}";\nexport class C {\n/** @${macro} */\nf() { return 1; }\n}\n`
+    const source = `import { ${name} } from "${module}";\nexport class C {\n/** @${macro} */\nf() { return 1; }\n}\n`;
+    setCfgConfig({ debug: false });
+    // Not from `js`: TypeScript drops an unused import itself.
+    const { types } = expand(source);
+    expect(types).toContain("f()");
+    expect(types).not.toContain("import");
+  });
+
+  it.each([
+    [`cfgAttr("!debug")`, true],
+    ["deprecated", false],
+  ])("counts as used by the tag @%s: %s", (tag, used) => {
+    const file = ts.createSourceFile(
+      "/virtual/used.ts",
+      `import { cfgAttr } from "typesugar";\nclass C {\n/** @${tag} */\nf() {}\n}\n`,
+      ts.ScriptTarget.Latest,
+      /* setParentNodes */ true
     );
-    expect(js).toContain("f()");
-    expect(js).not.toContain("import");
+    const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
+    expect(isImportUsedByJSDocTag((bindings as ts.NamedImports).elements[0].name)).toBe(used);
   });
 });
 
@@ -125,6 +191,12 @@ describe("a tag's argument that is not a literal", () => {
     expect(tag.types).toBe(plain.types);
   });
 
+  it("is where the error is", () => {
+    expect(
+      errorPlaces(`${TYPES}/**\n * Saves.\n * @effect("io", KIND)\n */\nfunction f() {}\n`)
+    ).toEqual(["KIND"]);
+  });
+
   it("is left alone where the file doesn't import the macro", () => {
     expect(expand(`/** @effect(CONST) */\nexport function f() {}\n`).errors).toEqual([]);
   });
@@ -132,5 +204,7 @@ describe("a tag's argument that is not a literal", () => {
   it("is text for a macro that reads its own", () => {
     const source = `${SUGAR}/** @adt { None: null } */\ntype O<A> = Some<A> | None;\ninterface Some<A> { value: A }\ninterface None {}\n`;
     expect(expand(source).errors).toEqual([]);
+    const opaque = `${SUGAR}/** @opaque(string | null) */\nexport interface Name { trim(): string }\n`;
+    expect(expand(opaque).errors).toEqual([]);
   });
 });

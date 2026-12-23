@@ -173,7 +173,14 @@ function dump() {}`,
       const code = `class C {\n/** @cfgAttr("debug") */\nf() {}\nstatic f() {}\n}`;
       expect(run(code, `"f" in new C()`, false)).toBe(false);
       expect(run(code, `"f" in C`, false)).toBe(true);
+      // The overloads are the static method's.
+      const overloaded = `class C {\n/** @cfgAttr("debug") */\nf() {}\nstatic f(a: string): void;\nstatic f(a: unknown): void {}\n}`;
+      expect(run(overloaded, `"f" in new C()`, false)).toBe(false);
     });
+  });
+
+  it("leaves the tag of a macro that isn't loaded alone, whatever is in it", () => {
+    expect(errors(`/** @schema(DB) */\ninterface Db {}`, true)).toEqual([]);
   });
 
   it("reports a variable, whichever way the condition goes", () => {

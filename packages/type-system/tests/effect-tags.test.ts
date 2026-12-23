@@ -1,7 +1,8 @@
 /** `/** @effect("io") *\/` says what `@effect("io")` says, about the function and to its callers. */
 import { describe, it, expect } from "vitest";
 import "../src/macros.js";
-import { transformCode } from "../../transformer/src/pipeline.js";
+import * as ts from "typescript";
+import { TransformationPipeline, transformCode } from "../../transformer/src/pipeline.js";
 
 let counter = 0;
 function errorsOf(source: string): string[] {
@@ -31,6 +32,39 @@ describe("@effect as a JSDoc tag", () => {
     expect(errorsOf(source)).toEqual([
       expect.stringMatching(/@pure function 'f' cannot call @effect\("io"\) function 'log'/),
     ]);
+  });
+
+  it.each([
+    ["a .d.ts, which may have lost the import", "lib.d.ts", "", true],
+    ["a file that imports the macros", "lib.ts", `import "@typesugar/type-system";\n`, true],
+    ["not from a file that doesn't", "lib.ts", "", false],
+  ])("is read from another file: %s", (_, name, imports, read) => {
+    const body = name.endsWith(".d.ts") ? ";" : " {}";
+    const declare = name.endsWith(".d.ts") ? "declare " : "";
+    const main = "/virtual/effect-tags/main.ts";
+    const files = new Map([
+      [
+        main,
+        `import { pure } from "@typesugar/type-system";\nimport { log } from "./lib";\n/** @pure */\nexport function f() { log(); }\n`,
+      ],
+      [
+        `/virtual/effect-tags/${name}`,
+        `${imports}/** @effect("io") */\nexport ${declare}function log(): void${body}\n`,
+      ],
+    ]);
+    const options = { moduleResolution: ts.ModuleResolutionKind.Bundler, noEmit: true };
+    const pipeline = new TransformationPipeline(
+      { ...options, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      [...files.keys()],
+      {
+        readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
+        fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
+      }
+    );
+    const errors = pipeline.transform(main).diagnostics.filter((d) => d.severity === "error");
+    expect(errors.map((d) => d.message)).toEqual(
+      read ? [expect.stringMatching(/cannot call @effect\("io"\) function 'log'/)] : []
+    );
   });
 
   it("must name the effects of what a function or method calls", () => {

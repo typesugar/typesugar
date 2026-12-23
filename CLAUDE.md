@@ -289,6 +289,9 @@ JSDoc tags matched by bare name, for a stated reason:
 - `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
   the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
   decorator form is resolved to `@typesugar/type-system`'s export.
+- `OWN_TEXT_TAGS` (`transformer-core/src/macro-helpers.ts`), the tags whose macro reads the
+  tag's own text (`@opaque`, `@impl`, `@adt`, …): only how the text after a tag is parsed, once
+  the dispatcher has decided which macro the tag names.
 
 ## Calling the type checker on macro-generated nodes
 
