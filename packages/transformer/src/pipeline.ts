@@ -2042,7 +2042,7 @@ export class TransformationPipeline {
       const program = this.getProgram();
       const reached = program
         .getSourceFiles()
-        .filter((file) => isProjectSource(program, file) && !ts.isJsonSourceFile(file));
+        .filter((file) => isProjectSource(program, file) && !file.fileName.endsWith(".json"));
       for (const fileName of [...this.fileNames, ...reached.map((file) => file.fileName)]) {
         const normalized = path.normalize(fileName);
         if (done.has(normalized)) continue;
