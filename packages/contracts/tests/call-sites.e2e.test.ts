@@ -15,7 +15,7 @@ import { ContractProject } from "./helpers/contract-project.js";
 const HEADER = `import "@typesugar/contracts/syntax";
 import { contract } from "@typesugar/contracts";
 import { comptime } from "@typesugar/macros";
-import type { Finite, Positive } from "@typesugar/type-system";
+import type { Finite, Positive, Vec } from "@typesugar/type-system";
 import { abs, below, clamp, even, fail, later, named, percent, percent as share, room, Range } from "./lib.js";
 import * as lib from "./lib.js";
 import { again } from "./barrel.js";
@@ -96,6 +96,10 @@ const BROKEN: Record<string, Case> = {
     args: [1],
   },
   "a refined parameter": { f: `(n: Positive): number { return below(n); }`, args: [1] },
+  "an element of a frozen array of refined values, after other calls": {
+    f: `(v: Vec<Positive, number>): number { let s = 0; for (const n of v) { s += abs(n); s += below(n); } return s; }`,
+    args: [[1]],
+  },
   "what another function ensures": {
     f: `(n: number): number { const v = abs(n); return below(v); }`,
     args: [1],
@@ -573,7 +577,7 @@ function g(n: number, k: bigint, s: string, lo: number): number { requires: { 5n
   "two cases for one body": {
     f: `(n: number): number { switch (n) { case 200: case 300: return percent(n); default: return 0; } }`,
   },
-  "a refined element: a call may change the array": {
+  "a refined element: a caller may have changed the array": {
     f: `(ns: readonly Positive[]): number { let s = 0; for (const n of ns) s += below(n); return s; }`,
   },
 };

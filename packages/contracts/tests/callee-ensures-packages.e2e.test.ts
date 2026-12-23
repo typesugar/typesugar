@@ -24,7 +24,7 @@ afterAll(() => projects.forEach((p) => p.dispose()));
 const GEOMETRY = `import "@typesugar/contracts/syntax";
 import { contract, forall, old } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
-import type { Finite, Positive } from "@typesugar/type-system";
+import type { Finite, Positive, Vec } from "@typesugar/type-system";
 
 /** Keeps \`x\` between two bounds. */
 export function clamp(x: Finite, lo: number, hi: number): number {
@@ -44,7 +44,7 @@ export function volumePercent(level: Finite): number {
 @pure
 export function level(n: number): number { ensures: (r) => { r >= 0; r >= old(n); } return n; }
 export async function later(n: number): Promise<number> { ensures: { result >= 0; } return n; }
-export function first(xs: readonly Positive[]): number { ensures: { result >= 0; } for (const x of xs) return x; return 0; }
+export function first(xs: Vec<Positive, number>): number { ensures: { result >= 0; } for (const x of xs) return x; return 0; }
 export function above(xs: readonly number[], n: number): number {
   requires: { forall(xs, (x) => x > 0); }
   ensures: { result >= 0; forall(xs, (x) => x > 0); }
@@ -70,7 +70,7 @@ export const use = hidden;
 
 const CONSUMER = `import "@typesugar/contracts/syntax";
 import { forall } from "@typesugar/contracts";
-import type { Finite, Positive } from "@typesugar/type-system";
+import type { Finite, Positive, Vec } from "@typesugar/type-system";
 import { above, first, clamp, volumePercent as volume, level, later, Range, quoted, local, over, sums, renamed, use } from "./geometry/index.js";
 export function volumes(x: Finite): number { const v = volume(x); assert: { v <= 100; } return v; }
 export function levels(n: number): number { const v = level(n); assert: { v >= 0; } return v; }
@@ -81,7 +81,7 @@ export function quotes(s: string): string { const v = quoted(s); assert: { v.len
 export function locals(n: number): number { const v = local(n); assert: { v >= 1; } return v; }
 export function overs(n: number): number { const v = over(n); assert: { v >= 0; } return v; }
 export function renameds(n: number): number { const v = renamed(n); assert: { v >= 0; } return v; }
-export function firsts(xs: readonly Positive[]): number { const v = first(xs); assert: { v >= 0; } return v; }
+export function firsts(xs: Vec<Positive, number>): number { const v = first(xs); assert: { v >= 0; } return v; }
 export function aboves(xs: readonly number[]): number { const v = above(xs, 1); assert: { v >= 0; } return v; }
 export function alls(xs: readonly number[]): number { const v = above(xs, 1); assert: { forall(xs, (x) => x > 0); } return v; }
 export function uses(n: number): number { const v = use(n); assert: { v >= 0; } return v; }

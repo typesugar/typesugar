@@ -373,7 +373,13 @@ class Generator {
   /** Something that changes an element of `array`, often one a loop has yet to reach. */
   private spoiling(array: string, says: string): string {
     if (/\bx\b/.test(says) && this.random() < 0.6) return `x = ${this.value()};`;
-    const same = array === "ps" ? ["qs"] : [array, array, "xs", "ys", "bag.list"];
+    // Nothing changes `vs`, a frozen array.
+    const same =
+      array === "vs"
+        ? ["xs", "ys", "qs"]
+        : array === "ps"
+          ? ["qs"]
+          : [array, array, "xs", "ys", "bag.list"];
     const a = this.pick(same);
     return this.pick([
       `${a}[1] = -1;`,
@@ -421,7 +427,7 @@ class Generator {
    * before, between or after.
    */
   private quantified(body: () => string, inLoop: boolean): string {
-    const array = this.pick(["xs", "xs", "xs", "ys", "ps", "bag.list"]);
+    const array = this.pick(["xs", "xs", "xs", "ys", "ps", "vs", "bag.list"]);
     const says =
       this.random() < 0.5 ? this.ofElement() : this.pick(["E > 0", "E > 0", "E >= 0", "E < 5"]);
     const maybe = (p: number): string =>
@@ -433,7 +439,8 @@ class Generator {
       return pure.replace(/\bE\b/g, e).replace(/\bI\b/g, i);
     };
     // Sometimes of another array, which may be the same one.
-    const other = (): string => (this.random() < 0.85 ? array : this.pick(["xs", "ys", "ps"]));
+    const other = (): string =>
+      this.random() < 0.85 ? array : this.pick(["xs", "ys", "ps", "vs"]);
     const use = this.pick([
       () => {
         const declare = this.random() < 0.8 ? "const" : "let";
@@ -551,6 +558,7 @@ const ${name} = (x: number): number => [x].map(${name}$none.m)[0];`,
         ? this.pick([
             "forall(xs, (e) => e > 0)",
             "forall(ps, (e) => e > 0)",
+            "forall(vs, (e) => e > 0)",
             "forall(ys, (e) => e < k)",
           ])
         : this.random() < 0.4
@@ -563,9 +571,9 @@ const ${name} = (x: number): number => [x].map(${name}$none.m)[0];`,
     // Sometimes the precondition again, which holds unless the body changes something.
     if (known.length > 0 && this.random() < 0.5) post = known[0];
     if (hasArrays && this.random() < 0.3)
-      post = this.pick(["forall(xs, (e) => e > 0)", "forall(ps, (e) => e > 0)"]);
+      post = this.pick(["xs", "ps", "vs"].map((array) => `forall(${array}, (e) => e > 0)`));
     const head = isAsync ? "export async function" : "export function";
-    return `${head} ${name}(n: number, k: number, b: Box, c: Box, xs: number[], ys: number[], ps: Positive[]): ${isAsync ? "Promise<number>" : "number"} {
+    return `${head} ${name}(n: number, k: number, b: Box, c: Box, xs: number[], ys: number[], ps: Positive[], vs: Vec<Positive, number>): ${isAsync ? "Promise<number>" : "number"} {
       ${known.length > 0 ? `requires: { ${requires}; }` : ""}
       ${this.random() < 0.6 ? `ensures: { ${post}; }` : ""}
       const sly: Set<number> = new Sly(b);
@@ -632,7 +640,7 @@ function outcomeOf(
   }
 }
 
-/** The arguments `(n, k, b, c, xs, ys, ps)` of a random function. */
+/** The arguments `(n, k, b, c, xs, ys, ps, vs)` of a random function. */
 function inputs(
   numbers: readonly number[],
   states: readonly number[],
@@ -643,12 +651,22 @@ function inputs(
     for (const k of [-1, 1, NaN]) {
       for (const state of states) {
         for (const xs of arrays) {
-          out.push(() => [n, k, { n: state }, { n: 1 }, [...xs], [...xs, -1], [1, 2]]);
-          // `b` and `c` the same object, and `xs` and `ys` the same array.
+          out.push(() => [
+            n,
+            k,
+            { n: state },
+            { n: 1 },
+            [...xs],
+            [...xs, -1],
+            [1, 2],
+            Object.freeze([1, 2]),
+          ]);
+          // `b` and `c` the same object, `xs` and `ys` the same array, and `ps`
+          // written through a wider type before the call.
           out.push(() => {
             const box = { n: state };
             const both = [...xs];
-            return [n, k, box, box, both, both, xs.length > 1 ? [3] : []];
+            return [n, k, box, box, both, both, xs.length > 1 ? [-3] : [], Object.freeze([])];
           });
         }
       }
@@ -680,7 +698,7 @@ function writePrograms(options: Options, calls?: Call[]) {
   const files = {
     "programs.ts": `import "@typesugar/contracts/syntax";
 import { exists, forall, range } from "@typesugar/contracts";
-import { Finite, NonNegative, Positive } from "@typesugar/type-system";
+import { Finite, NonNegative, Positive, type Vec } from "@typesugar/type-system";
 interface Box { n: number }
 interface Mixed { v: number | string }
 interface Taker { m(p: number): number }
