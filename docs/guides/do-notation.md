@@ -13,17 +13,32 @@ Naming convention:
 - `let:` / `seq:` use the `FlatMap` typeclass (resolved from instances in scope)
 - `par:` / `all:` use the `ParCombine` typeclass (resolved from instances in scope)
 
-## Activation
+## Importing the labels
 
-Label syntax is import-scoped (PEP-052) — the comprehension labels only expand in files that import the activation marker:
+The comprehension labels are imported names (PEP-066 §6): they expand only in files that import them. Import them all, under their own names:
 
 ```typescript
 import "@typesugar/std/syntax/do";
 ```
 
-The import is removed from the compiled output, so do-notation adds no runtime dependency on `@typesugar/std`. When a comprehension calls one of std's instances (the static-style `Iterable` and `AsyncIterable` ones), the output imports that instance by name.
+or one at a time, under a name of your choosing (`let` itself can't be imported under its own name, since `import { let }` is a syntax error in a module):
 
-Without this import the labels are left as ordinary JavaScript and the compiler warns (TS9224: `'let:' matches the letYield macro, but its label syntax is not activated in this file`) with a hint naming the import to add. Ordinary loop labels that happen to collide with a macro label (e.g. `all: for (...)`) are never hijacked and produce no warning.
+```typescript
+import { let as doLet } from "@typesugar/std/syntax/do";
+
+doLet: {
+  x << [1, 2, 3];
+}
+yield: {
+  x * 2;
+}
+```
+
+The continuations (`yield:`, `pure:`, `return:`) come with their main label. A named import beats a side-effect import of the same label, and two packages offering the same label conflict only in a file that imports both (TS9227). Renamed labels work in statement position; the expression-position form (`const f = (x) => let: { ... } yield: { ... }`) still needs the labels under their own names until PEP-066 Wave 1.
+
+The imports are removed from the compiled output, so do-notation adds no runtime dependency on `@typesugar/std`. When a comprehension calls one of std's instances (the static-style `Iterable` and `AsyncIterable` ones), the output imports that instance by name.
+
+Without an import the labels are left as ordinary JavaScript and the compiler warns (TS9224: `'let:' matches the letYield macro, but this file does not import it`) with a hint naming the import to add. Ordinary loop labels that happen to collide with a macro label (e.g. `all: for (...)`) are never hijacked and produce no warning.
 
 ### Instance Scoping
 
@@ -39,7 +54,7 @@ If a comprehension's type has no instance in scope, the compiler errors (TS9225:
 ## Quick Start
 
 ```typescript
-import "@typesugar/std/syntax/do"; // activate let:/seq:/par:/all: label syntax
+import "@typesugar/std/syntax/do"; // the let:/seq:/par:/all: labels
 import { Option, Some, None } from "@typesugar/fp";
 
 // Sequential: each binding can depend on previous bindings
