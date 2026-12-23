@@ -17,7 +17,12 @@ import {
   parseConfigFile,
   unwrapConfig,
 } from "./config-object.js";
-import { chosenTypeScript, tsPatchScripts, type ProjectTypeScript } from "./project-packages.js";
+import {
+  cannotRunPlugins,
+  chosenTypeScript,
+  tsPatchScripts,
+  type ProjectTypeScript,
+} from "./project-packages.js";
 import { readTsConfigPlugins } from "./tsconfig-utils.js";
 
 interface PackageJson {
@@ -394,21 +399,22 @@ function patchPackageJson(cwd: string): boolean {
 
 /**
  * Take out of the `prepare` script what `patchPackageJson` put there, in a project that has moved
- * to TypeScript 7: ts-patch crashes on it, and with it every install. False if there is nothing to
- * take out.
+ * to TypeScript 7: ts-patch crashes on it, and with it every install. False if nothing was taken
+ * out: there was nothing, or package.json can't be written.
  */
 function dropTsPatch(cwd: string): boolean {
   if ((chosenTypeScript(cwd)?.major ?? 6) <= 6) return false;
   let removed = false;
-  editPackageJson(cwd, (pkg) => {
+  const saved = editPackageJson(cwd, (pkg) => {
     const [first, ...rest] = pkg.scripts?.prepare?.split(" && ") ?? [];
     if (first !== PATCH_COMMAND) return;
     removed = true;
     const { prepare: _, ...others } = pkg.scripts!;
     pkg.scripts = rest.length > 0 ? { ...pkg.scripts, prepare: rest.join(" && ") } : others;
   });
-  if (removed) success('Removed ts-patch from the "prepare" script: it crashes on TypeScript 7');
-  return removed;
+  if (!removed || !saved) return false;
+  success('Removed ts-patch from the "prepare" script: it crashes on TypeScript 7');
+  return true;
 }
 
 function editPackageJson(cwd: string, edit: (pkg: PackageJson) => void): boolean {
@@ -950,6 +956,8 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
     } catch {
       // Yarn 1 and bun run the `prepare` script here, on the TypeScript that they just installed.
       if (dropTsPatch(cwd)) return install(installCmd);
+      const typescript = chosenTypeScript(cwd);
+      if (cannotRunPlugins(typescript)) reportLeftovers(cwd, typescript);
       error("Package installation failed, so init stopped there.");
       log(`\nFix the error above and run typesugar init again. The command was:\n  ${installCmd}`);
       process.exit(1);

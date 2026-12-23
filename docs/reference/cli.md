@@ -607,8 +607,8 @@ typesugar doctor [options]
 - package.json exists
 - TypeScript version: warns if the project's own is older than 6, or is 7 and something in the
   project needs 6 (the editor plugin in `tsconfig.json`, ts-patch, ts-loader)
-- On TypeScript 7, scripts that run ts-patch, which crashes there, in the project or in its
-  workspace's root
+- On TypeScript 7, scripts that run ts-patch, which crashes there: the project's, and its
+  workspace root's if the TypeScript is installed there
 - Macro packages from outside typesugar: warns if this Node.js can't run them next to
   TypeScript 7
 - tsconfig.json exists

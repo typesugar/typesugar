@@ -216,6 +216,23 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
         expect(pm.calls().join("\n")).not.toMatch(/npm install.*ts-patch/);
       });
 
+      it.each([
+        ["one it doesn't touch", "husky && ts-patch install -s", 0o644],
+        ["one it can't write", "ts-patch install -s", 0o444],
+      ])("7: stops at a failing install and names its script: %s", (_, prepare, mode) => {
+        writeManifest({
+          scripts: { prepare },
+          devDependencies: { typescript: "^7.1.2", "ts-patch": "^4.0.1" },
+        });
+        fs.chmodSync(manifest(), mode);
+        fs.appendFileSync(fakeNpm(), "exit 1\n");
+        const { status, output } = runCli(["init", "--yes", "--no-ai"], tmpDir, pm.env);
+        expect(status).toBe(1);
+        expect(pm.calls().filter((c) => c.startsWith("npm install"))).toHaveLength(1);
+        expect(output).toContain("which can't run typesugar here: prepare\n");
+        expect(scripts()).toEqual({ prepare });
+      });
+
       it("names the ts-patch of the workspace that has the TypeScript", () => {
         writeManifest({
           scripts: { prepare: "ts-patch install -s" },
