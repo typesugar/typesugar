@@ -485,9 +485,6 @@ A condition of `f` is used when all of these hold. Otherwise the caller's check 
 - **The check of `f` ran or was proven.** One that `mode` or `strip` dropped is not used, so a check in the caller
   still catches a wrong result.
 - **`f` doesn't lead back to the caller.** A proof about a recursive function doesn't use what the function itself promises.
-- **In the function's own file, no argument is an object that could be a typeclass instance**: a `const` holding an object
-  literal, or an object read from a property or a call without arguments. typesugar may replace such a call with a
-  copy of the function that has no checks.
 
 A function has no promises for its callers when its file activates or declares a typeclass with operators, or
 contains the text `no typesugar`, or when it is a generator or has another macro or decorator on it.
