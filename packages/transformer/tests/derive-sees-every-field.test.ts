@@ -444,23 +444,41 @@ ${longs("{ n: 1, note }")}`
   });
 
   it("an instance for another type serves a member whose type contains ever larger ones", () => {
-    for (const [i, inner] of ["Tree<T[]>", "Tree<Tree<T>>", "Tree<[T]>"].entries()) {
+    const trees = [
+      ...["Tree<T[]>", "Tree<Tree<T>>", "Tree<[T]>"].map(
+        (t) => `interface Tree<T> { v: T; a?: ${t} }`
+      ),
+      `type Tree<T> = { v: T } & { a?: Tree<T[]> };`,
+      `interface Tree<T> { v: T; a?: Tree<{ a: T }>; b?: Tree<{ b: T }>; c?: Tree<{ c: T }> }`,
+    ];
+    for (const [i, tree] of trees.entries()) {
       expect(
         outcome(
           `ever-larger-${i}`,
           `interface P { n: number }
 interface Q { n: number }
-interface Tree<T> { v: T; next?: ${inner} }
+${tree}
+${tree.replaceAll("Tree", "Other")}
 interface A { kind: "a"; t: Tree<P> }
 /** @impl Eq<A> */
 export const eqA: Eq<A> = { equals: (a, b) => a.t.v.n === b.t.v.n, notEquals: (a, b) => a.t.v.n !== b.t.v.n };
-interface X { kind: "a"; t: Tree<Q> }
+interface X { kind: "a"; t: Other<Q> }
 /** @derive(Eq) */ type U = X | { kind: "b" };
 const x = (n: number): U => ({ kind: "a", t: { v: { n } } });
 const result = [U.Eq.equals(x(1), x(1)), U.Eq.equals(x(1), x(2))];`
         )
       ).toEqual([true, false]);
     }
+    // One that is only written deep has an end, which counts.
+    const deep = (innermost: string) => "Box<".repeat(12) + innermost + ">".repeat(12);
+    expect(
+      errorsOf(`interface Box<T> { v: T }
+interface A { kind: "a"; t: ${deep("{ n: number }")} }
+/** @impl Eq<A> */
+export const eqA: Eq<A> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
+interface X { kind: "a"; t: ${deep("{ n: number; note?: string }")} }
+/** @derive(Eq) */ type U = X | { kind: "b" };`)
+    ).not.toEqual([]);
   });
 
   it("an instance for another type that reads all of a union's member still serves it", () => {
@@ -580,6 +598,16 @@ const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("
 /** @derive(Eq) */ interface Group { by: User; team: Team }
 /** @derive(Eq) */ interface User { id: number; name?: string }
 const by = (name: string): Group => ({ by: { id: 1, name }, team: { id: 1 } });
+const result = [Group.Eq.equals(by("a"), by("a")), Group.Eq.equals(by("a"), by("b"))];`
+      )
+    ).toEqual([true, false]);
+    expect(
+      outcome(
+        "own-default-export",
+        `/** @derive(Eq) */ interface Team { id: number }
+/** @derive(Eq) */ interface Group { by: User }
+/** @derive(Eq) */ export default interface User { id: number; name?: string }
+const by = (name: string): Group => ({ by: { id: 1, name } });
 const result = [Group.Eq.equals(by("a"), by("a")), Group.Eq.equals(by("a"), by("b"))];`
       )
     ).toEqual([true, false]);

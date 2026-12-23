@@ -1749,17 +1749,17 @@ function valueImportOf(sf: ts.SourceFile, name: string): boolean {
  */
 function valueNameOf(ctx: MacroContext, symbol: ts.Symbol): string | undefined {
   const { typeChecker: checker, sourceFile: sf } = ctx;
-  const here = symbol.declarations?.filter((d) => d.getSourceFile().fileName === sf.fileName) ?? [];
+  const isType = (d: ts.Node) =>
+    ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d) || ts.isTypeAliasDeclaration(d);
+  const here = (symbol.declarations ?? [])
+    .filter(isType)
+    .filter((d) => d.getSourceFile().fileName === sf.fileName);
   if (here.length > 0) {
+    // The symbol of an `export default` is named `default`.
+    const name = here[0].name?.text;
     // One in a namespace may have the name of another at the top of the file.
-    const top = sf.statements.find(
-      (s) =>
-        (ts.isInterfaceDeclaration(s) ||
-          ts.isClassDeclaration(s) ||
-          ts.isTypeAliasDeclaration(s)) &&
-        s.name?.text === symbol.name
-    );
-    return !top || here.some((d) => d.pos === top.pos) ? symbol.name : undefined;
+    const top = sf.statements.filter(isType).find((s) => s.name?.text === name);
+    return !top || here.some((d) => d.pos === top.pos) ? name : undefined;
   }
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !stmt.importClause || stmt.importClause.isTypeOnly) {
@@ -2062,21 +2062,51 @@ interface Asked {
   open: boolean;
 }
 
-/** Open questions about instantiations of the same two types, before the next one counts as a yes. */
-const MAX_NESTED_QUESTIONS = 10;
+/** Questions open inside each other about instantiations of the same two types, before one is a yes. */
+const MAX_NESTED_ALIKE = 4;
+/** Questions open at once, and in all, before the next one is a no. */
+const MAX_OPEN_QUESTIONS = 100;
+const MAX_QUESTIONS = 2000;
+
+/** What declares a type of which there are several instantiations. A library's hold what they are given. */
+function genericOf(ctx: MacroContext, t: ts.Type): ts.Symbol | undefined {
+  if (t.aliasSymbol) return t.aliasSymbol;
+  return t.symbol && !ctx.typeChecker.isTupleType(t) && !isLibType(ctx, t) ? t.symbol : undefined;
+}
+
+/** Is `t` among the type arguments of `outer`, or of those, as `A` is in `Box<Box<A>>`? */
+function isGivenTo(checker: ts.TypeChecker, outer: ts.Type, t: ts.Type, depth = 20): boolean {
+  if (depth === 0) return false;
+  const args = outer.aliasSymbol ? outer.aliasTypeArguments : typeArgumentsOf(checker, outer);
+  return args?.some((a) => a === t || isGivenTo(checker, a, t, depth - 1)) ?? false;
+}
 
 /**
  * The answer to the question `about`, worked out once. A no also drops each
  * yes given since the question was opened, which may rest on it. A type can
  * contain larger instantiations of itself without end (`Tree<T[]>` in
- * `Tree<T>`), so nested questions about the same two types end with a yes.
+ * `Tree<T>`): once a few of them have been compared, the next is a yes.
  */
-function ask(seen: Asked[], about: Asked["about"], answer: () => boolean): boolean {
+function ask(
+  ctx: MacroContext,
+  seen: Asked[],
+  about: Asked["about"],
+  answer: () => boolean
+): boolean {
   const before = seen.find((s) => s.about.every((x, i) => x === about[i]));
   if (before) return before.yes;
-  const [a, b] = [about[0].symbol, about[1].symbol];
-  const nested = seen.filter((s) => s.open && s.about[0].symbol === a && s.about[1].symbol === b);
-  if (a && b && nested.length >= MAX_NESTED_QUESTIONS) return true;
+  const open = seen.filter((s) => s.open);
+  if (open.length >= MAX_OPEN_QUESTIONS || seen.length >= MAX_QUESTIONS) return false;
+  const [a, b] = about;
+  const [ofA, ofB] = [genericOf(ctx, a), genericOf(ctx, b)];
+  const alike = open.filter(
+    ({ about: [x, y] }) =>
+      genericOf(ctx, x) === ofA &&
+      genericOf(ctx, y) === ofB &&
+      !isGivenTo(ctx.typeChecker, x, a) &&
+      !isGivenTo(ctx.typeChecker, y, b)
+  );
+  if (ofA && ofB && alike.length >= MAX_NESTED_ALIKE) return true;
   const asked: Asked = { about, yes: true, open: true };
   const next = seen.push(asked);
   const yes = answer();
@@ -2090,7 +2120,7 @@ function ask(seen: Asked[], about: Asked["about"], answer: () => boolean): boole
 /** Does code for `own` read every field of `value`, a type that values of `own` pass for? */
 function readsAll(ctx: MacroContext, own: ts.Type, value: ts.Type, seen: Asked[] = []): boolean {
   if (own === value || isPrimitiveLike(value)) return true;
-  return ask(seen, [own, value], () => readsParts(ctx, own, value, seen));
+  return ask(ctx, seen, [own, value], () => readsParts(ctx, own, value, seen));
 }
 
 /** {@link readsAll} for two types that aren't the same. */
@@ -2199,7 +2229,7 @@ function sameFields(
     if (x === y && fileA === fileB) return true;
     const [p, q] = [splitNullable(ctx, x), splitNullable(ctx, y)];
     if (p.nullable !== q.nullable) return false;
-    return ask(seen, [x, y, fileA, fileB], () => {
+    return ask(ctx, seen, [x, y, fileA, fileB], () => {
       const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
       if (ofX && ofY) {
         if (ofX.origin && ofX.origin === ofY.origin) return true;
