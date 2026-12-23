@@ -461,10 +461,10 @@ export interface AttributeMacro extends MacroDefinitionBase {
   checkMember?(ctx: MacroContext, member: ts.Node): void;
 
   /**
-   * This macro has no JSDoc tag, since it needs an argument that a tag can't
-   * pass: `/** @invariant the balance is never negative *\/` is documentation.
+   * `"decorator"`: the macro has no JSDoc tag. A tag of its name is then
+   * documentation, such as `/** @invariant the balance is never negative *\/`.
    */
-  decoratorOnly?: boolean;
+  form?: "decorator";
 }
 
 export type AttributeTarget =

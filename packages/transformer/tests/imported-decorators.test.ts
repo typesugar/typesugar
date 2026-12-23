@@ -17,8 +17,9 @@ const sourceOf = (name: string) =>
 const umbrella = sourceOf("typesugar");
 const std = sourceOf("std");
 
+/** Transforms the last of `files`, in {@link DIR} unless their names are full paths. */
 function transform(files: Record<string, string>, paths: Record<string, string[]> = {}) {
-  const project = new Map(Object.entries(files).map(([f, text]) => [path.join(DIR, f), text]));
+  const project = new Map(Object.entries(files).map(([f, text]) => [path.resolve(DIR, f), text]));
   const { code, diagnostics } = new TransformationPipeline(
     {
       target: ts.ScriptTarget.ES2022,
@@ -41,7 +42,7 @@ function transform(files: Record<string, string>, paths: Record<string, string[]
       readFile: (f) => project.get(f) ?? ts.sys.readFile(f),
       fileExists: (f) => project.has(f) || ts.sys.fileExists(f),
     }
-  ).transform(path.join(DIR, "a.ts"));
+  ).transform([...project.keys()].at(-1)!);
   return { code, errors: diagnostics.map((d) => d.message) };
 }
 
@@ -60,6 +61,15 @@ describe("decorators named like typesugar's", () => {
     });
     expect(result.errors).toEqual([]);
     expect(result.code).toContain(uses);
+  });
+
+  it("stay in a file of a macro package too", () => {
+    const file = fileURLToPath(new URL("./own.virtual.ts", import.meta.url));
+    const { code } = transform({
+      "ember.d.ts": own("export declare const"),
+      [file]: `import { ${NAMES.join(", ")} } from "@ember/service";\n${uses}`,
+    });
+    expect(code).toContain(uses);
   });
 
   it("stay when the import gives them the name", () => {
@@ -169,23 +179,107 @@ export class A { constructor(public x: number) {} }`,
   expect(code).not.toContain("@derive");
 });
 
-it("a macro is its package's when another package types it", () => {
-  globalRegistry.register(
-    defineAttributeMacro({
-      name: "deco",
-      module: "@acme/macros",
-      validTargets: ["class"],
-      expand: (ctx) => ctx.factory.createEmptyStatement(),
-    })
-  );
-  const { code } = transform(
-    {
-      "stubs.d.ts": `export declare const deco: any;`,
-      "a.ts": `import { deco } from "@acme/macros";\n@deco\nexport class A {}`,
-    },
-    { "@acme/macros": ["stubs.d.ts"] }
-  );
-  expect(code).not.toContain("class A");
+it.each([
+  ["the same file", ""],
+  ["another file", "export {};\n"],
+])("a file can use a macro name that `declare global` types in %s", (_, other) => {
+  const declared = `declare global { function derive(...typeclasses: unknown[]): any }\n`;
+  const { code } = transform({
+    "globals.ts": other && other + declared,
+    "a.ts": `import type { Eq } from "typesugar";
+${other ? "" : declared}@derive(Eq)
+export class A { constructor(public x: number) {} }`,
+  });
+  expect(code).not.toContain("@derive");
+});
+
+describe("the macros of other packages", () => {
+  let expanded: string[] = [];
+  const define = (name: string, module?: string, expandAfter?: string[]) =>
+    globalRegistry.register(
+      defineAttributeMacro({
+        name,
+        module,
+        expandAfter,
+        validTargets: ["class"],
+        expand(_ctx, _decorator, target) {
+          expanded.push(name);
+          if (name === "thrown") throw new Error("no");
+          return target;
+        },
+      })
+    );
+  for (const name of ["logged", "first", "thrown"]) define(name);
+  define("second", undefined, ["first"]);
+  for (const name of ["deco", "derive"]) define(name, "@acme/macros");
+
+  const acme = { "@acme/macros": ["acme.d.ts"] };
+  const expansionsOf = (files: Record<string, string>, use: string) => {
+    expanded = [];
+    const uses = `${use}\nexport class A {}`;
+    const result = transform({ ...files, "a.ts": uses }, acme);
+    return { ...result, expanded };
+  };
+
+  it.each([
+    [`export default function logged(..._: unknown[]): any {}`, `import logged from "./m.js";`],
+    [
+      `const impl = (..._: unknown[]): any => {};\nexport { impl as logged };`,
+      `import { logged } from "./m.js";`,
+    ],
+  ])("expand when they are registered without a module: %s", (module, imports) => {
+    const { code, expanded } = expansionsOf({ "m.ts": module }, `${imports}\n@logged`);
+    expect(expanded).toEqual(["logged"]);
+    expect(code).not.toContain("@logged");
+  });
+
+  it("not when another function is imported under the macro's name", () => {
+    const { code, expanded } = expansionsOf(
+      { "m.ts": `export const mine = (..._: unknown[]): any => {};` },
+      `import { mine as logged } from "./m.js";\n@logged`
+    );
+    expect(expanded).toEqual([]);
+    expect(code).toContain("@logged");
+  });
+
+  it("expand beside a decorator of the project's own, which stays", () => {
+    const { code, expanded } = expansionsOf(
+      { "m.ts": `export const logged: any = 0;\nexport const opaque: any = 0;` },
+      `import { logged, opaque } from "./m.js";\n@logged\n@opaque`
+    );
+    expect(expanded).toEqual(["logged"]);
+    expect(code).toContain("\n@opaque\nexport class A");
+  });
+
+  it("expand in the order of `expandAfter`, and an error names the macro", () => {
+    const m = ["first", "second", "thrown"].map((n) => `export const ${n}: any = 0;`).join("\n");
+    const { errors, expanded } = expansionsOf(
+      { "m.ts": m },
+      `import { first, second, thrown } from "./m.js";\n@second\n@first\n@thrown`
+    );
+    expect(expanded).toEqual(["first", "second", "thrown"]);
+    expect(errors).toEqual([expect.stringContaining("@thrown macro expansion failed: no")]);
+  });
+
+  it.each([
+    ["types them elsewhere", `export declare const deco: any;`, `import { deco }`],
+    ["has them as its default export", `declare const d: any;\nexport default d;`, `import deco`],
+  ])("expand when the package %s", (_, types, imports) => {
+    const { expanded } = expansionsOf(
+      { "acme.d.ts": types },
+      `${imports} from "@acme/macros";\n@deco`
+    );
+    expect(expanded).toEqual(["deco"]);
+  });
+
+  it.each(["derive", "derive as d"])("one named derive isn't typesugar's: { %s }", (specifier) => {
+    const { errors, expanded } = expansionsOf(
+      { "acme.d.ts": `export declare const derive: any;` },
+      `import { ${specifier} } from "@acme/macros";\n@${specifier.split(" ").pop()}(1)`
+    );
+    expect(errors).toEqual([]);
+    expect(expanded).toEqual(["derive"]);
+  });
 });
 
 describe("@derive under another name", () => {

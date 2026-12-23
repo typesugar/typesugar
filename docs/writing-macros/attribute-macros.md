@@ -34,6 +34,10 @@ globalRegistry.register(
 `validTargets` is required. The possible values are `"class"`, `"method"`, `"property"`,
 `"function"`, `"parameter"`, `"interface"` and `"type"`.
 
+A macro with a `module` can also be written as a JSDoc tag, `/** @myMacro */`, in a file that
+imports that module. Set `form: "decorator"` if the macro makes no sense as a tag, for example
+because it needs a function as an argument. A tag of its name is then documentation.
+
 The transformer removes the `@myMacro` decorator from the output even if `expand` returns
 the target unchanged, so the placeholder never runs. Users still need a placeholder to
 import, so their editor accepts the decorator:

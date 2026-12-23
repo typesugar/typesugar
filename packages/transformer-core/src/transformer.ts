@@ -27,7 +27,7 @@ import {
 
 import {
   tagParts,
-  decoratorMacroName,
+  decoratorMacro,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -35,6 +35,7 @@ import {
   ExpressionMacro,
   AttributeMacro,
   globalResolutionScope,
+  isDeriveName,
   isInOptedOutScope,
   isMacroOptedOut,
   isSyntheticNode,
@@ -2415,35 +2416,39 @@ class MacroTransformer {
     }
     const declaration: ts.Node = varStmt ? varStmt.declarationList.declarations[0] : node;
 
-    // The decorators, as sources for the shared dispatcher (attribute-dispatch.ts).
-    const sources: AttributeSource[] = decorators.map((decorator) => {
+    // The decorators that name a macro, as sources for the shared dispatcher
+    // (attribute-dispatch.ts). The others stay.
+    const sources = new Map<ts.Decorator, AttributeSource>();
+    for (const decorator of decorators) {
       const { macroName, args, identNode } = parseDecorator(decorator);
-      return {
-        // None for a decorator that isn't a macro's, so that nothing looks it up by name.
-        macroName:
-          identNode && isNodeInProgram(this.ctx.program, identNode)
-            ? (decoratorMacroName(this.ctx.typeChecker, identNode) ?? "")
-            : macroName,
+      const macro =
+        identNode && isNodeInProgram(this.ctx.program, identNode)
+          ? decoratorMacro(this.ctx.typeChecker, identNode)
+          : { name: macroName, isDerive: isDeriveName(macroName) };
+      if (!macro) continue;
+      sources.set(decorator, {
+        macroName: macro.name,
+        isDerive: macro.isDerive,
         args,
         identNode,
         decorator,
         reportAt: decorator,
         optOutAt: decorator,
-      };
-    });
+      });
+    }
     const expansion = expandAttributeSources(
       this.ctx,
       this.verbose,
       declaration,
       declaration,
-      sources,
+      [...sources.values()],
       {
         // The bare-name fallback picks among same-named macros of several
         // modules by the file's imports (lookupMacroByName), as every other
         // bare-name site does.
         resolve: ({ macroName, identNode }) => {
           const resolved = identNode
-            ? this.resolveMacroFromSymbol(identNode, macroName, "attribute")
+            ? this.resolveMacroFromSymbol(identNode, identNode.text, "attribute")
             : undefined;
           if (resolved) return resolved as AttributeMacro;
           return lookupMacroByName(this.ctx.sourceFile, macroName, "attribute") as
@@ -2458,9 +2463,10 @@ class MacroTransformer {
     let currentNode = expansion.target;
     const extraStatements = expansion.extras;
     const attributeExtras = expansion.visitExtras;
-    const remainingDecorators = decorators.filter((d) =>
-      expansion.unhandled.some((u) => u.decorator === d)
-    );
+    const remainingDecorators = decorators.filter((d) => {
+      const source = sources.get(d);
+      return !source || expansion.unhandled.includes(source);
+    });
     const wasTransformed = expansion.transformed;
 
     if (!wasTransformed) return undefined;

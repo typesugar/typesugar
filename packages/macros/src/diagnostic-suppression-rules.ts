@@ -36,7 +36,7 @@ import {
   scanImportsForScope,
   globalRegistry,
   isInOptedOutScope,
-  decoratorMacroName,
+  decoratorMacro,
   deriveNamesOf,
   isImportUsedByJSDocTag,
   isLabelValueTag,
@@ -1332,7 +1332,7 @@ export function createMacroDecoratorRule(): DiagnosticSuppressionRule {
         if (ts.isDecorator(current)) {
           const expr = current.expression;
           const callee = ts.isCallExpression(expr) ? expr.expression : expr;
-          const name = ts.isIdentifier(callee) ? decoratorMacroName(checker, callee) : undefined;
+          const name = ts.isIdentifier(callee) ? decoratorMacro(checker, callee)?.name : undefined;
           // A name in the table, or any registered attribute macro
           // (`@reflect` from @typesugar/reflect was missing from the table,
           // so `typesugar check` reported TS1206 on its documented

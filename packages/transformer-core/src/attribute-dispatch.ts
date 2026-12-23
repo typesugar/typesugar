@@ -26,8 +26,10 @@ import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
 
 /** One attribute-macro use: a decorator, or a JSDoc tag. */
 export interface AttributeSource {
-  /** The macro name as written (`derive`, `reflect`, ...). */
+  /** The macro's name (`derive`, `reflect`, ...), whatever an import calls it. */
   macroName: string;
+  /** Is it typesugar's `@derive`? Another package can have a macro of that name. */
+  isDerive: boolean;
   args: ts.Expression[];
   /** The decorator `expand` receives: the real one, or one synthesized from the tag. */
   decorator: ts.Decorator;
@@ -40,7 +42,7 @@ export interface AttributeSource {
    */
   optOutAt: ts.Node;
   /** A real decorator's identifier, resolved through the checker; none for a tag. */
-  identNode?: ts.Node;
+  identNode?: ts.Identifier;
   /**
    * A `@derive` written as documentation (`@derive Eq, then ...`): applied to
    * a type declaration, but never reported (TS9102) on anything else.
@@ -101,7 +103,7 @@ export function expandAttributeSources(
   for (const source of sortSourcesByDependency(ctx.sourceFile, sources)) {
     const { macroName, args } = source;
 
-    if (macroName === "derive" || macroName === "deriving") {
+    if (source.isDerive) {
       // @derive(Eq, Clone, ...) is handled here: no attribute macro named
       // "derive" exists to look up (PEP-032 deleted it); individual derives
       // are registered under globalRegistry.getDerive.
