@@ -2157,8 +2157,7 @@ export class TransformationPipeline {
       const { fileName, text } = file;
       const normalized = path.normalize(fileName);
       if (currentEffectiveHashes.has(normalized)) continue;
-      if (/[\\/]node_modules[\\/]/.test(fileName) || program.isSourceFileDefaultLibrary(file))
-        continue;
+      if (isInstalled(fileName) || program.isSourceFileDefaultLibrary(file)) continue;
       currentEffectiveHashes.set(normalized, hashContent(text));
       notExpanded.push(normalized);
     }
@@ -2932,7 +2931,7 @@ export class TransformationPipeline {
         .flatMap((f) => manifestOf(f.fileName) ?? []);
       const imports = own
         .flatMap((f) => this.importsOf(f))
-        .filter(([, , to]) => to !== null && !to.includes("node_modules"));
+        .filter(([, , to]) => to !== null && !isInstalled(to));
       const files = new Set([...own, ...installed]);
       behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
     }
@@ -3086,12 +3085,15 @@ function hashOfHeld(file: ts.SourceFile): string {
 const pathOf = (module: ts.ResolvedModule | undefined): string | null =>
   module ? path.normalize(module.resolvedFileName) : null;
 
+/** Is `file` in a folder named `node_modules`? */
+const isInstalled = (file: string): boolean => /[\\/]node_modules[\\/]/.test(file);
+
 /**
  * Is this a file of the project, and not of an installed package? One of a
  * workspace package is: its `node_modules` entry is a link to where it is edited.
  */
 const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
-  module !== undefined && !pathOf(module)!.includes("node_modules");
+  module !== undefined && !isInstalled(pathOf(module)!);
 
 const isManifest = (file: string): boolean => path.basename(file) === "package.json";
 

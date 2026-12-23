@@ -143,10 +143,14 @@ export const m: number = k;
   it("can be in a folder whose name only ends in node_modules", () => {
     fs.mkdirSync(path.join(dir, "old_node_modules"), { recursive: true });
     write({
-      "entry.ts": `export { list } from "./old_node_modules/list.js";\n`,
+      "entry.ts": `import { list } from "./old_node_modules/list.js";\nexport const n: number[] = list;\n`,
       "old_node_modules/list.ts": LIST,
     });
-    expect(errorsOf(open())).toEqual([]);
+    const pipeline = open();
+    expect(errorsOf(pipeline)).toEqual([]);
+    write({ "old_node_modules/list.ts": `export const list = "none";\n` });
+    pipeline.invalidate(path.join(dir, "old_node_modules/list.ts"));
+    expect(errorsOf(pipeline)).toEqual(["entry.ts:2 TS2322"]);
   });
 
   it("can be JavaScript or JSON", () => {
