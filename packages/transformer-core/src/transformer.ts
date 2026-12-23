@@ -109,10 +109,16 @@ import {
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
-  tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
 } from "./rewriting.js";
+import {
+  tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
+  enterLink,
+  finishErasure,
+  finishExponent,
+} from "./opaque-accessor.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
 
 /**
@@ -571,6 +577,16 @@ class MacroTransformer {
   // ---------------------------------------------------------------------------
 
   visit(node: ts.Node): ts.Node | ts.Node[] {
+    const scopes = generatedScopesOf(this.ctx);
+    if (!scopes.enter(node)) return this.visitInScope(node);
+    try {
+      return this.visitInScope(node);
+    } finally {
+      scopes.leave();
+    }
+  }
+
+  private visitInScope(node: ts.Node): ts.Node | ts.Node[] {
     const preVisited = this.preVisitedArgs.get(node);
     if (preVisited !== undefined) {
       this.preVisitedArgs.delete(node);
@@ -652,7 +668,10 @@ class MacroTransformer {
     for (let i = spine.length - 1; i >= 0; i--) {
       const level = spine[i];
       const right = ts.visitNode(level.right, visitor, ts.isExpression)!;
-      result = this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right);
+      result = finishExponent(
+        this.ctx.factory,
+        this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
+      );
     }
     return result;
   }
@@ -682,7 +701,9 @@ class MacroTransformer {
       return transformed;
     }
 
-    return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+    enterLink(this.ctx, node);
+    const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+    return finishErasure(this.ctx, node, visited);
   }
 
   /**
@@ -1392,9 +1413,10 @@ class MacroTransformer {
 
   private tryTransform(node: ts.Node): ts.Node | ts.Node[] | undefined {
     // `@opaque` annotations are kept as written in every position (PEP-019's
-    // stripping is gone): expanded code is checked against the runtime view
-    // of opaque types (opaqueTypesAsUnderlying), and declarations emitted
-    // from the expanded program keep the types the author wrote.
+    // stripping is gone): the text that is type-checked still has what the
+    // JavaScript erases, against opaque types as declared (PEP-060 item 3 W2,
+    // core's erased-expression.ts), and declarations emitted from the expanded program keep
+    // the types the author wrote.
 
     // `export const cloneFeature = derived<Clone<Feature>>();` expands to the
     // derived object; the declaration keeps the instance type as its
@@ -1713,31 +1735,25 @@ class MacroTransformer {
       }
     }
 
-    // Accessor erasure -- `x.value` -> `x` (non-call property access). Skip when
-    // the property access is the callee of a call expression (that's a method
-    // call, handled by tryRewriteExtensionMethodFn/tryRewriteOpaqueMethodCallFn
-    // above). node.parent may be undefined on synthetic nodes.
+    // Accessor erasure -- `x.value` -> `x`, also where the value is called
+    // (`x.value(1)` -> `x(1)`). A method call was handled above.
     if (ts.isPropertyAccessExpression(node)) {
-      const isCallCallee =
-        node.parent != null && ts.isCallExpression(node.parent) && node.parent.expression === node;
-      if (!isCallCallee) {
-        const accessorResult = tryEraseOpaqueAccessorFn(
-          this.ctx,
-          this.verbose,
-          this.visit.bind(this),
-          node
-        );
-        if (accessorResult !== undefined) {
-          if (this.expansionTracker) {
-            this.expansionTracker.recordExpansion(
-              node.name.text,
-              node,
-              this.ctx.sourceFile,
-              "(accessor erasure)"
-            );
-          }
-          return accessorResult;
+      const accessorResult = tryEraseOpaqueAccessorFn(
+        this.ctx,
+        this.verbose,
+        this.visit.bind(this),
+        node
+      );
+      if (accessorResult !== undefined) {
+        if (this.expansionTracker) {
+          this.expansionTracker.recordExpansion(
+            node.name.text,
+            node,
+            this.ctx.sourceFile,
+            "(accessor erasure)"
+          );
         }
+        return accessorResult;
       }
     }
 
