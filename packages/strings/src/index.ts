@@ -35,9 +35,9 @@ export function regex(_strings: TemplateStringsArray, ..._values: unknown[]): Re
 }
 
 /**
- * Create HTML, escaping each value for text and quoted attributes. It does not
- * protect a value in a URL, an event handler, a script, a style, an unquoted
- * attribute or a tag.
+ * Create HTML, escaping each value for where it lands: text, a plain-text quoted
+ * attribute, or a URL whose scheme is checked. A value anywhere else, or one that
+ * isn't a string, number or bigint, is a compile error.
  *
  * This is a runtime placeholder that throws if the transformer is not applied.
  *
@@ -102,4 +102,18 @@ export function __typesugar_escapeHtml(str: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+/**
+ * Escapes a value that is a whole URL, or the start of one, and replaces it when
+ * its scheme isn't http, https, mailto or tel. Referenced by code the `html`
+ * macro generates.
+ */
+export function __typesugar_escapeUrl(value: unknown): string {
+  const url = String(value);
+  // Browsers drop these characters before they read the scheme.
+  const read = url.replace(/^[\0-\x20]+|[\t\n\r]/g, "");
+  const scheme = /^([^/?#:]*):/.exec(read);
+  const allowed = !scheme || /^(?:https?|mailto|tel)$/i.test(scheme[1]);
+  return allowed ? __typesugar_escapeHtml(url) : "about:invalid#blocked";
 }
