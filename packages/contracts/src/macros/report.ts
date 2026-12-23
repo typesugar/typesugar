@@ -14,10 +14,11 @@ import {
   type ContractConditionRecord,
   type MacroContext,
 } from "@typesugar/core";
+import type { BodyProof } from "../prover/body-facts.js";
 import type { ProofResult } from "../prover/index.js";
 
-/** `kept`, `stripped`, or the proof a check was removed by. */
-export type ConditionOutcome = "kept" | "stripped" | ProofResult;
+/** `kept`, `stripped`, or the proof a check was removed by, or guarded if the proof says so. */
+export type ConditionOutcome = "kept" | "stripped" | BodyProof;
 
 /**
  * Record the outcome for `condition`, the condition as the user wrote it.
@@ -42,7 +43,7 @@ export function recordOutcome(
     kind,
     owner: ownerName(owner ? (positioned(owner) ?? owner) : undefined),
     condition: textOf(condition, file),
-    outcome: typeof outcome === "string" ? outcome : "removed",
+    outcome: typeof outcome === "string" ? outcome : outcome.guards?.length ? "guarded" : "removed",
     method: proof?.method,
     trusts: proof?.trusts ?? [],
   });

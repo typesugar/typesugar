@@ -533,6 +533,21 @@ An `exists`, and a `forall` over a `range`, is proven only by the same condition
 What a `forall` says lasts like any other fact about an element: until something runs that could change an object. What the
 type of a frozen array says of its elements lasts for the whole function.
 
+**A `forall` proven from the type of a frozen array is guarded, not removed.** Code that isn't type-checked can pass an
+array that isn't frozen, so the check becomes:
+
+```js
+if (!Object.isFrozen(xs) && !forall(xs, (x) => x > 0)) throw new PreconditionError("...");
+```
+
+- A frozen array skips the loop. The guard takes 5 to 25 ns however long the array is (Node 22), where the loop takes about
+  2 µs for 1,000 numbers. Any other array gets the full check.
+- The guard says that the array can't change now, not that its elements were ever tested: one that was wrong when the array
+  was frozen is not found. Nor is a value that isn't an object, because `Object.isFrozen("ab")` and
+  `Object.isFrozen(undefined)` are `true`.
+- A condition with no loop, such as `xs[0] > 0` or `i.lo <= i.hi`, is still removed: the guard would cost as much as the
+  check. So is a `forall` proven from one that ran or was guarded before it.
+
 **The type `readonly Positive[]` proves nothing about the elements**, and neither does `Positive[]` or a tuple.
 TypeScript lets a caller write to the array through a wider type, with no cast, before the call:
 
@@ -550,7 +565,7 @@ ns[0] = -5;
 total(ps);
 ```
 
-To have the check proven, take a `Frozen<Positive[]>`, and freeze the values once they are checked:
+To skip the loop, take a `Frozen<Positive[]>`, and freeze the values once they are checked:
 `total(freeze(levels.map((l) => Positive.refine(l))))`, with both names from `@typesugar/type-system`. A `Positive[]` is then
 a type error.
 
@@ -623,11 +638,11 @@ export declare function clamp(x: Finite, lo: number, hi: number): number;
 `@contractRequires` is for [calls that break a precondition](#calls-that-break-a-precondition). `@contractStatus` is about
 all the function's `ensures:` conditions together:
 
-| Status     | Means                                                | Callers use it |
-| ---------- | ---------------------------------------------------- | -------------- |
-| `proven`   | every condition was proven                           | yes            |
-| `checked`  | every condition was proven or is checked at run time | yes            |
-| `stripped` | configuration dropped the check of one not proven    | no             |
+| Status     | Means                                                                                 | Callers use it |
+| ---------- | ------------------------------------------------------------------------------------- | -------------- |
+| `proven`   | every condition was proven, some perhaps [guarded](#what-a-forall-says-of-an-element) | yes            |
+| `checked`  | every condition was proven or is checked at run time                                  | yes            |
+| `stripped` | configuration dropped the check of one not proven                                     | no             |
 
 The words after it are what the proofs [trusted](#what-a-removed-check-trusts). With `removeComments: true`,
 TypeScript leaves the tags out, and callers keep their checks.
@@ -726,29 +741,37 @@ there whatever the package's build did with its checks.
 
 ### What a removed check trusts
 
-A removed check is only as good as the facts that proved it. To see them, run:
+A removed check is only as good as the facts that proved it, and so is a [guarded](#what-a-forall-says-of-an-element) one
+that is skipped. To see them, run:
 
 ```bash
 typesugar check --contracts-report        # =json for CI
 ```
 
 ```
-🧊 Contracts: 2 checks removed by proof, 1 kept, 0 stripped by configuration
+🧊 Contracts: 2 checks removed by proof, 1 guarded, 1 kept, 0 stripped by configuration
 
 Removed checks, and what each one trusts:
   src/area.ts:6:5  area requires width > 0  [linear]
       refined-parameter width: Positive, so width > 0 && Number.isFinite(width)
+
+1 more removed check trusts nothing outside the code itself (--verbose lists them).
+
+Guarded checks, skipped when the array is frozen. That says it can't change now, not that its elements were ever tested, so each one trusts:
+  src/area.ts:16:5  total requires forall(xs, (x) => x > 0)  [type]
+      refined-element xs: Frozen<Positive[]>, so element > 0 && Number.isFinite(element)
+      object-state, so element > 0 && Number.isFinite(element)
 ```
 
-| Source               | Holds because                                                                                                                | Fails when                                                                                                                                                                    |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or frozen when it was made) | it was made by one of the routes below, it is a copy that isn't frozen (see below), or JavaScript passed it                                                                   |
-| `body`               | a branch, an early exit or a check that ran says so                                                                          | never, if the prover is right                                                                                                                                                 |
-| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                                    | the property is a getter behind a type that says it is a field, the object is a `Proxy`, or an array's class has its own iterator behind a type that says it is a plain array |
-| `refined-element`    | the type of a frozen array says that each element was made by a refinement                                                   | an element was wrong or missing when the frozen array was made, the array is a copy that isn't frozen (see below), or an element was made by one of the routes below          |
-| `callee-ensures`     | the check of the function that was called ran, or was proven                                                                 | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code                                           |
-| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                                   | the rule is wrong                                                                                                                                                             |
-| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                                  | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                                                                 |
+| Source               | Holds because                                                                                                                | Fails when                                                                                                                                                                                     |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or frozen when it was made) | it was made by one of the routes below, it is a copy that isn't frozen (see below), or JavaScript passed it                                                                                    |
+| `body`               | a branch, an early exit or a check that ran says so                                                                          | never, if the prover is right                                                                                                                                                                  |
+| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                                    | the property is a getter behind a type that says it is a field, the object is a `Proxy`, or an array's class has its own iterator behind a type that says it is a plain array                  |
+| `refined-element`    | the type of a frozen array says that each element was made by a refinement                                                   | an element was wrong or missing when the frozen array was made, the array is a copy that isn't frozen (see below; a guarded check finds it), or an element was made by one of the routes below |
+| `callee-ensures`     | the check of the function that was called ran, or was proven                                                                 | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code                                                            |
+| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                                   | the rule is wrong                                                                                                                                                                              |
+| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                                  | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                                                                                  |
 
 For `callee-ensures` the report names the function, whether its condition was proven or is checked, what a proof of
 it trusted in turn, and the package when it came from a `.d.ts`:

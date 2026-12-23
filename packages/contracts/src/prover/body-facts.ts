@@ -65,6 +65,8 @@ export interface Fact {
 /** What is known of every element of an array, holes included. */
 interface ElementFacts {
   readonly array: Term;
+  /** Is it the array's type that says it, not a check that ran? */
+  readonly isFromType?: boolean;
   /** What that says of `element`, which is one of them (at `index`, if that is known). */
   of(element: Term, index: Term | undefined, holds: Place["holds"]): readonly Fact[];
 }
@@ -84,8 +86,22 @@ interface Exit {
 /** A condition that held when it was checked, and what that relies on. */
 export interface HeldCondition {
   readonly condition: ts.Expression;
-  /** What a proof trusted, when the check was removed. Empty when it ran. */
+  /** What a proof trusted, when the check was removed or guarded. Empty when it ran. */
   readonly trusts: readonly TrustedFact[];
+}
+
+/** A proof about the code of a function. */
+export interface BodyProof extends ProofResult {
+  /**
+   * The arrays, as the condition writes them, whose type proved a `forall` over
+   * them. Code that isn't type-checked can pass one that isn't frozen, so the
+   * check is skipped only for arrays that are: it is guarded, not removed. A
+   * `forall` proven from a check that ran before it needs no guard of its own.
+   *
+   * Each means the same outside the `forall`: an element of another array, which
+   * is all that a predicate's parameter can name, has no facts from its type.
+   */
+  readonly guards?: readonly ts.Expression[];
 }
 
 export interface BodyHooks {
@@ -96,7 +112,7 @@ export interface BodyHooks {
    */
   assertion(
     block: ts.LabeledStatement,
-    prove: (condition: ts.Expression, held: readonly HeldCondition[]) => ProofResult | undefined
+    prove: (condition: ts.Expression, held: readonly HeldCondition[]) => BodyProof | undefined
   ): readonly HeldCondition[];
   /** Does this build check, or prove, every `ensures:` condition? */
   areEnsuresChecked(): boolean;
@@ -162,7 +178,7 @@ export class BodyFacts {
   // -------------------------------------------------------------------------
 
   /** Prove a precondition from the types of the parameters. */
-  provePrecondition(condition: ts.Expression): ProofResult | undefined {
+  provePrecondition(condition: ts.Expression): BodyProof | undefined {
     const place: Place = { outside: this.root, holds: (predicate) => this.entry.has(predicate) };
     return this.prove(this.terms.condition(condition, true, place), this.entry);
   }
@@ -171,9 +187,9 @@ export class BodyFacts {
   provePostcondition(
     condition: ContractCondition,
     resultName: string | undefined
-  ): ProofResult | undefined {
+  ): BodyProof | undefined {
     if (!this.exits?.length) return undefined;
-    const proofs: ProofResult[] = [];
+    const proofs: BodyProof[] = [];
     for (const { value, state, isLast } of this.exits) {
       const place: Place = {
         outside: this.root,
@@ -200,7 +216,7 @@ export class BodyFacts {
   protected prove(
     goal: ReadonlyArray<Term | undefined>,
     state: ReadonlyMap<string, Fact>
-  ): ProofResult | undefined {
+  ): BodyProof | undefined {
     const terms = goal.flatMap((term) => (term ? [term] : []));
     if (terms.length === 0 || terms.length < goal.length) return undefined;
     const plain = terms.filter((term) => !term.forEach);
@@ -231,12 +247,12 @@ export class BodyFacts {
    * is known of every element: then it is true of each.
    */
   private proveForEach(
-    { array, takesIndex, of }: ForEach,
+    { array, written, takesIndex, of }: ForEach,
     state: ReadonlyMap<string, Fact>
-  ): ProofResult | undefined {
+  ): BodyProof | undefined {
     // `forall(rows[0], ...)` throws when there is no `rows[0]`, unless another did not.
     const mayThrow = this.terms.mayBeAbsent(array.expr) || this.terms.mayThrow(array.expr);
-    if (mayThrow && !this.isAboutElementsOf(state, array)) return undefined;
+    if (mayThrow && this.factsAbout(state, array).length === 0) return undefined;
     const element = this.terms.anyElement(array);
     if (!element) return undefined;
     const index = this.terms.anyIndex(array);
@@ -246,10 +262,14 @@ export class BodyFacts {
         this.add(known, this.byDefinition(term));
     }
     for (const fact of this.elementFacts(state, array, element, index)) this.add(known, fact);
-    return this.prove(
+    const proof = this.prove(
       of(element, index, (predicate) => known.has(predicate)),
       known
     );
+    const isFromType =
+      this.factsAbout(state, array).some((forEach) => forEach.isFromType) &&
+      proof?.trusts?.some((trust) => trust.source === "refined-element");
+    return proof && isFromType ? { ...proof, guards: [written, ...(proof.guards ?? [])] } : proof;
   }
 
   /** `state` with what it says of the elements that `terms` read, where they are in bounds. */
@@ -260,7 +280,7 @@ export class BodyFacts {
     const known = new Map(state);
     for (const name of new Set(terms.flatMap((term) => [...freeRoots(term.expr)]))) {
       const read = this.terms.elementNamed(name);
-      if (!read || !this.isAboutElementsOf(state, read.object)) continue;
+      if (!read || this.factsAbout(state, read.object).length === 0) continue;
       const { object: array, index } = read;
       const holds = (predicate: string): boolean => state.has(predicate);
       const here = new Map(state);
@@ -276,9 +296,12 @@ export class BodyFacts {
     return known;
   }
 
-  private isAboutElementsOf(state: ReadonlyMap<string, Fact>, array: Term): boolean {
+  /** What `state` says of every element of `array`. */
+  private factsAbout(state: ReadonlyMap<string, Fact>, array: Term): ElementFacts[] {
     const key = exprKey(array.expr);
-    return [...state.values()].some((f) => f.forEach && exprKey(f.forEach.array.expr) === key);
+    return [...state.values()].flatMap(({ forEach }) =>
+      forEach && exprKey(forEach.array.expr) === key ? [forEach] : []
+    );
   }
 
   /** What `state` says of `element`, one of `array`'s. */
@@ -288,11 +311,8 @@ export class BodyFacts {
     element: Term,
     index: Term | undefined
   ): Fact[] {
-    const key = exprKey(array.expr);
     const holds = (predicate: string): boolean => state.has(predicate);
-    return [...state.values()].flatMap(({ forEach }) =>
-      forEach && exprKey(forEach.array.expr) === key ? forEach.of(element, index, holds) : []
-    );
+    return this.factsAbout(state, array).flatMap((forEach) => forEach.of(element, index, holds));
   }
 
   /** The facts connected to the goal through the variables they share. */
@@ -471,7 +491,7 @@ export class BodyFacts {
       variables: array.variables,
       // The array is frozen, and its elements are primitives.
       untilEffect: false,
-      forEach: { array, of },
+      forEach: { array, isFromType: true, of },
     };
   }
 
@@ -853,8 +873,13 @@ function relyingOnBoth(a: TypeFact, b: TypeFact): TypeFact {
 }
 
 /** One proof of all that `proofs` prove. */
-function together(proofs: readonly ProofResult[]): ProofResult {
-  return { ...proofs[0], trusts: withoutRepeats(proofs.flatMap((proof) => proof.trusts ?? [])) };
+function together(proofs: readonly BodyProof[]): BodyProof {
+  const guards = proofs.flatMap((proof) => proof.guards ?? []);
+  return {
+    ...proofs[0],
+    trusts: withoutRepeats(proofs.flatMap((proof) => proof.trusts ?? [])),
+    guards: [...new Map(guards.map((guard) => [unwrap(guard).getText(), guard])).values()],
+  };
 }
 
 const withoutRepeats = (trusts: readonly TrustedFact[]): TrustedFact[] => [

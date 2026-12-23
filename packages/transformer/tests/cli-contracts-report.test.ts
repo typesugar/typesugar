@@ -19,7 +19,7 @@ const hasBuild = fs.existsSync(cliPath);
 
 const MAIN = `import "typesugar/required";
 import "@typesugar/contracts/syntax";
-import { unsafeRefine, type Port, type Positive } from "@typesugar/type-system";
+import { unsafeRefine, type Port, type Positive, type Vec } from "@typesugar/type-system";
 
 export function area(width: Positive, height: Positive): number {
   requires: {
@@ -31,6 +31,12 @@ export function area(width: Positive, height: Positive): number {
 }
 
 export const port = unsafeRefine<Port>(80);
+
+import { forall } from "@typesugar/contracts";
+export function total(xs: Vec<Positive, number>): number {
+  requires: forall(xs, (x) => x > 0);
+  return xs.reduce((sum, x) => sum + x, 0);
+}
 `;
 
 describe.runIf(hasBuild)("typesugar check --contracts-report", () => {
@@ -74,10 +80,18 @@ describe.runIf(hasBuild)("typesugar check --contracts-report", () => {
   it("lists each removed check and what it trusts", () => {
     const { status, stdout, stderr } = cli("check", "--contracts-report");
     expect(status, stderr).toBe(0);
-    expect(stdout).toContain("2 checks removed by proof, 1 kept, 0 stripped by configuration");
+    expect(stdout).toContain(
+      "2 checks removed by proof, 1 guarded, 1 kept, 0 stripped by configuration"
+    );
     expect(stdout).toContain("src/main.ts:7:5  area requires width > 0  [");
     expect(stdout).toMatch(/refined-parameter width: Positive, so .*width > 0/);
     expect(stdout).toContain("1 more removed check trusts nothing");
+    expect(stdout).toContain(
+      "Guarded checks, skipped when the array is frozen. That says it can't change now, not that " +
+        "its elements were ever tested, so each one trusts:\n" +
+        "  src/main.ts:18:13  total requires forall(xs, (x) => x > 0)  ["
+    );
+    expect(stdout).toMatch(/refined-element xs: Vec<Positive, number>, so .*x > 0/);
     expect(stdout).toContain("src/main.ts:14:21  unsafeRefine: Port");
     expect(stdout).not.toContain("height < 100");
   });
@@ -87,11 +101,12 @@ describe.runIf(hasBuild)("typesugar check --contracts-report", () => {
     expect(status, stderr).toBe(0);
     const report = JSON.parse(stdout) as ContractsReportJson;
     expect(report.version).toBe(1);
-    expect(report.totals).toEqual({ removed: 2, kept: 1, stripped: 0 });
+    expect(report.totals).toEqual({ removed: 2, guarded: 1, kept: 1, stripped: 0 });
     expect(report.conditions.map((c) => [c.line, c.condition, c.outcome])).toEqual([
       [7, "width > 0", "removed"],
       [8, "height < 100", "kept"],
       [9, "1 < 2", "removed"],
+      [18, "forall(xs, (x) => x > 0)", "guarded"],
     ]);
     expect(report.conditions[0].trusts.map((t) => t.source)).toEqual(["refined-parameter"]);
   });

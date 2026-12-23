@@ -41,7 +41,10 @@ declare class Marked { private readonly [__frozen__]: true }
 type Forged = Refined<readonly Positive[], "Forged"> & Marked;
 `;
 
-/** Every check but the \`requires:\` is proven. */
+/**
+ * Every check but the `requires:` is proven. A `forall` proven from the type of a
+ * frozen array is guarded (`guarded-forall.e2e.test.ts`), and the rest removed.
+ */
 const REMOVED: Record<string, string> = {
   // --- the elements of a for…of ------------------------------------------------
   "firstAbove, the example in the guide": `(levels: readonly number[], threshold: number): number { requires: { (forall(levels, (l) => l >= 0 && l <= 100), "level out of range"); } ensures: { (result >= -1 && result <= 100, "result out of range"); } for (const l of levels) { if (l >= threshold) return l; } return -1; }`,
@@ -744,11 +747,28 @@ const conditionsOf = (file: string): ContractConditionRecord[] => {
   );
 };
 
+/** Those of `REMOVED` with a `forall` that the type of a frozen array proves. */
+const GUARDED = [
+  "the elements' refined type, in a Vec",
+  "what the elements' refined type widens to",
+  "a Vec under another name",
+  "a Vec in an inline import",
+  "a frozen array",
+  "an array frozen twice",
+  "a frozen tuple",
+  "a frozen array type of the user's",
+  "elements of a frozen array, once something has run",
+];
+
 describe("a check that a forall proves is removed", () => {
   it.each(Object.keys(REMOVED))("%s", (name) => {
     const conditions = conditionsOf(fileOf.get(name)!).filter((c) => c.kind !== "requires");
     expect(conditions.length).toBeGreaterThan(0);
-    expect(conditions.filter((c) => c.outcome !== "removed").map((c) => c.condition)).toEqual([]);
+    const isGuarded = (condition: string): boolean =>
+      GUARDED.includes(name) && condition.startsWith("forall(");
+    expect(conditions.map((c) => [c.condition, c.outcome])).toEqual(
+      conditions.map((c) => [c.condition, isGuarded(c.condition) ? "guarded" : "removed"])
+    );
   });
 });
 
@@ -810,7 +830,7 @@ describe("an array written through a wider type", () => {
     const conditions = conditionsOf("aliases.ts");
     expect(conditions.map((c) => [c.owner, c.outcome])).toEqual([
       ["total", "kept"],
-      ["totalOf", "removed"],
+      ["totalOf", "guarded"],
     ]);
     const { right, written, copied, guarded, frozen } = project.load("aliases.ts");
     expect(right()).toEqual([3, 3]);

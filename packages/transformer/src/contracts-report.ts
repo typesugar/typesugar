@@ -1,7 +1,7 @@
 /**
  * `typesugar check --contracts-report` (PEP-069 Wave 2): which contract
- * checks the prover removed, and what each removal trusts. And how many calls
- * of a function are proven to meet its `requires` (Wave 6).
+ * checks the prover removed or guarded, and what each of those trusts. And how
+ * many calls of a function are proven to meet its `requires` (Wave 6).
  *
  * The macros record it as they expand (`@typesugar/core`'s
  * contracts-report.ts); this only prints it.
@@ -53,7 +53,7 @@ interface Place {
 /** The whole report as `--contracts-report=json` prints it. */
 export interface ContractsReportJson {
   version: 1;
-  totals: { removed: number; kept: number; stripped: number };
+  totals: Record<ContractConditionRecord["outcome"], number>;
   conditions: Array<Place & Omit<ContractConditionRecord, keyof ReportSite>>;
   /** The `requires` of functions in other packages that are called here. */
   publishedRequires: PublishedRequires[];
@@ -70,7 +70,12 @@ export function contractsReportJson(
   const place = (site: ReportSite): Place => placeOf(site, options);
   return {
     version: 1,
-    totals: { removed: count("removed"), kept: count("kept"), stripped: count("stripped") },
+    totals: {
+      removed: count("removed"),
+      guarded: count("guarded"),
+      kept: count("kept"),
+      stripped: count("stripped"),
+    },
     conditions: conditions.map(({ file, start, length, ...rest }) => ({
       ...place({ file, start, length }),
       ...rest,
@@ -111,22 +116,24 @@ export function formatContractsReport(
   report: ContractsReportJson,
   { verbose, proving }: { verbose: boolean; proving: boolean }
 ): string {
-  const { removed, kept, stripped } = report.totals;
+  const { removed, guarded, kept, stripped } = report.totals;
   const lines = [
     `🧊 Contracts: ${removed} ${removed === 1 ? "check" : "checks"} removed by proof, ` +
-      `${kept} kept, ${stripped} stripped by configuration`,
+      `${guarded} guarded, ${kept} kept, ${stripped} stripped by configuration`,
   ];
   const at = (p: Place): string => `${p.file}:${p.line}:${p.column}`;
-
-  const proven = report.conditions.filter((c) => c.outcome === "removed");
-  const listed = verbose ? proven : proven.filter((c) => !trustsNothing(c.trusts));
-  if (listed.length > 0) {
-    lines.push("", "Removed checks, and what each one trusts:");
-    for (const c of listed) {
+  const listChecks = (title: string, checks: typeof report.conditions): void => {
+    if (checks.length === 0) return;
+    lines.push("", title);
+    for (const c of checks) {
       lines.push(`  ${at(c)}  ${c.owner} ${c.kind} ${c.condition}  [${c.method ?? "proven"}]`);
       for (const fact of c.trusts) lines.push(`      ${describe(fact)}`);
     }
-  }
+  };
+
+  const proven = report.conditions.filter((c) => c.outcome === "removed");
+  const listed = verbose ? proven : proven.filter((c) => !trustsNothing(c.trusts));
+  listChecks("Removed checks, and what each one trusts:", listed);
   const unlisted = proven.length - listed.length;
   if (unlisted > 0) {
     lines.push(
@@ -135,6 +142,11 @@ export function formatContractsReport(
         `outside the code itself (--verbose lists them).`
     );
   }
+  listChecks(
+    "Guarded checks, skipped when the array is frozen. That says it can't change now, not that " +
+      "its elements were ever tested, so each one trusts:",
+    report.conditions.filter((c) => c.outcome === "guarded")
+  );
 
   const called = [
     ...report.conditions.flatMap(({ callSites, ...c }) =>

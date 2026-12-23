@@ -206,6 +206,7 @@ const Interval = frozen(
 - A copy can keep the type and not be frozen: `structuredClone(i)`, `Object.assign({}, i)`, and `{ ...x }` where `x` is of a
   type parameter bound to a frozen type. These are errors, unless a type written for the copy isn't frozen
   (`Interval.refine(structuredClone(i))`). So are a cast and an `any` that reach a frozen type, as for refined ones.
+- A `forall` proven from the type of a frozen array is guarded, not removed (Dean, 23 Dec 2026; see Wave 5).
 
 **Who can call it.** TypeScript compares method parameters both ways round, so a method's
 `by: Positive` can be reached with any number through the class or interface member it overrides or
@@ -220,7 +221,7 @@ is a documented hole (below).
 
 Outputs:
 
-- `typesugar check --contracts-report` (and `json` for CI) lists every removed check: file, line,
+- `typesugar check --contracts-report` (and `json` for CI) lists every removed or guarded check: file, line,
   condition, method, and the sources it used. A `callee-ensures` source read from a `.d.ts` names its
   package. Checks proven from `body` facts alone are counted, not listed, unless `--verbose`.
 - The report also lists every `unsafeRefine` and `unsafeFrozenRefine` site and every refinement defined in the project,
@@ -582,7 +583,7 @@ function normalise(weights: readonly number[]): number[] {
 
 - **As a goal.** `forall(xs, (x) => P(x))` is proven when `P(x)` follows from the facts of `xs`'s
   element type when `xs` is frozen (`Frozen<Positive[]>` gives `x > 0`, with `refined-element`), or from another `forall` fact
-  over the same `xs`. `exists` as a goal is rarely provable and is usually a runtime check.
+  over the same `xs`. One proven from the type is guarded. `exists` as a goal is rarely provable and is usually a runtime check.
 - **In the prover.** Facts are strings (`TypeFact.predicate`, parsed by `prover/expr.ts`), so a `forall` is
   recognised from the AST when the fact is collected (resolving the callee symbol). It is stored under a name
   of its own, with what it says of an element, and never matched by its printed name. Quantified conditions are
@@ -628,9 +629,23 @@ nothing, not even on entry: `const ns: number[] = ps; ns[0] = -5; total(ps)` com
 see it. A type guard does the same the other way round (`ns.every(isPositive)` makes `ns` a `Positive[]`). With the
 check removed, such a program would do something else than with proving off. Tracking aliases was rejected because it
 can't see through a call, and an error for the widening because it would refuse ordinary code.
-What the type of a frozen array says of its elements lasts for the whole function. The removal has a source of its own,
+What the type of a frozen array says of its elements lasts for the whole function. The proof has a source of its own,
 `refined-element`, since freezing the array didn't check them: `freeze(ps)` keeps a wrong element, or a hole
 (`new Array<Positive>(3)`). A copy that isn't frozen may have the type too, from a function that copies a `T` and returns it as a `T`; the guide lists both.
+
+_A guard, not a removal_ (Dean, 23 Dec 2026). A `forall` proven from the type of a frozen array becomes
+`if (!Object.isFrozen(xs) && !forall(xs, …)) throw …`. The loop is all that the proof saves, and the guard costs 5 to 25 ns
+however long the array is, so an array that code without type checks passes unfrozen can get its full check. A condition with no
+loop is still removed, because the guard costs as much as it does.
+
+- With several arrays in one condition, the check is skipped only when every one is frozen.
+- The guard calls the global `Object`, as `globalThis.Object` where the file has an `Object` of its own. Where it has a
+  `globalThis` too, the check stays whole.
+- A later proof may use the `forall` as if its check had run. If the array isn't frozen, it did run, and the fact ends at the
+  next effect. If it is, the elements are those it was frozen with, and the proof trusts `refined-element`, as it did
+  already. So the same `forall` with nothing run in between is removed, and after an effect it is guarded again.
+- The report counts and lists these as `guarded`. A caller sees `@contractStatus proven`, with `refined-element`.
+- `Object.isFrozen` is true of a string, a number or `undefined`, so a wrong value of those kinds is not checked.
 
 _Two additions to Wave 3._ A goal `a || b` is proven when either side is: a search promises `result === -1 || result >= 0`. And a
 `requires:` is tried against the facts of the parameters' element types.
@@ -926,7 +941,7 @@ The report shows what the removals relied on, and how many calls are proven to m
 
 ```text
 $ typesugar check --contracts-report
-🧊 Contracts: 4 checks removed by proof, 2 kept, 0 stripped by configuration
+🧊 Contracts: 4 checks removed by proof, 0 guarded, 2 kept, 0 stripped by configuration
 
 Removed checks, and what each one trusts:
   volume.ts:12:5  clamp ensures result >= lo  [linear]

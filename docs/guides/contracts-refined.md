@@ -146,7 +146,7 @@ import { freeze, Positive, type Frozen } from "@typesugar/type-system";
 function total(xs: Frozen<Positive[]>): number {
   requires: {
     forall(xs, (x) => x > 0);
-  } // Elided with proveAtCompileTime
+  } // Skipped with proveAtCompileTime, unless plain JavaScript passes an array that isn't frozen
   return xs.reduce((sum, x) => sum + x, 0);
 }
 

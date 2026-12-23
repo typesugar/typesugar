@@ -393,8 +393,8 @@ OPTIONS:
   --emit-expanded <dir>  Also write every source file's expanded text under <dir>, as
                          type-checked: Some(x) and m.value on an @opaque type stay.
                          For the code that runs, see expand [build/check]
-  --contracts-report     List the contract checks the prover removed and what each
-                         removal trusts; =json for CI [check]
+  --contracts-report     List the contract checks the prover removed or guarded and
+                         what each one trusts; =json for CI [check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
   --json                 One JSON document on stdout, messages on stderr
                          [build/check]
