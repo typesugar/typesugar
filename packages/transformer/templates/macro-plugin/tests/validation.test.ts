@@ -1,62 +1,31 @@
 import { describe, it, expect } from "vitest";
-import { expandCode } from "@typesugar/testing";
+import { expand, run } from "./helpers.js";
+import "../src/macros/index.js";
 
-describe("@derive(Validation) macro", () => {
-  it("expands to validation methods", async () => {
-    await import("../src/macros/index.js");
-
-    const source = `
+describe("@derive(Validation)", () => {
+  it("generates a function that lists what is wrong", () => {
+    const logs = run(`
       import { derive } from "@typesugar/derive";
       import { Validation } from "my-typesugar-macros";
 
       @derive(Validation)
-      class User {
-        name: string;
-        age: number;
-      }
-    `;
+      interface User { name: string; age: number }
 
-    const result = await expandCode(source);
-
-    // Should generate validate method
-    expect(result).toContain("validate");
-    expect(result).toContain("isValid");
-    expect(result).toContain("errors");
+      console.log(JSON.stringify(validateUser({ name: "Alice", age: 30 })));
+      console.log(JSON.stringify(validateUser(JSON.parse('{ "name": "Bob", "age": "30" }'))));
+    `);
+    expect(logs).toEqual(["[]", '["age must be a number"]']);
   });
 
-  it("runtime validation works correctly", () => {
-    // Simulated generated code
-    class User {
-      name: string;
-      age: number;
+  it("reports a union", () => {
+    const { errors } = expand(`
+      import { derive } from "@typesugar/derive";
+      import { Validation } from "my-typesugar-macros";
 
-      constructor(name: string, age: number) {
-        this.name = name;
-        this.age = age;
-      }
-
-      validate(): string[] {
-        const errors: string[] = [];
-        if (typeof this.name !== "string") {
-          errors.push("name must be a string");
-        }
-        if (typeof this.age !== "number" || isNaN(this.age)) {
-          errors.push("age must be a valid number");
-        }
-        return errors;
-      }
-
-      isValid(): boolean {
-        return this.validate().length === 0;
-      }
-    }
-
-    const validUser = new User("Alice", 30);
-    expect(validUser.isValid()).toBe(true);
-    expect(validUser.validate()).toEqual([]);
-
-    const invalidUser = new User("Bob", NaN);
-    expect(invalidUser.isValid()).toBe(false);
-    expect(invalidUser.validate()).toContain("age must be a valid number");
+      @derive(Validation)
+      type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
+    `);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("Validation can only be derived");
   });
 });

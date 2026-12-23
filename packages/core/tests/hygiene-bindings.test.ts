@@ -110,6 +110,27 @@ describe("core #15: type-only and default imports are not value imports of the n
   });
 });
 
+describe("ensureImport of a module's default export", () => {
+  it("reuses the file's value default import", () => {
+    const cache = cacheFor(`import P from "./point";`);
+    expect(cache.ensureImport("default", "./point").text).toBe("P");
+    expect(cache.hasPendingImports()).toBe(false);
+  });
+
+  // `import { default }` binds nothing and is a syntax error.
+  it.each([
+    ["not imported", `import { mk } from "./point";`],
+    ["import type", `import type P from "./point";`],
+    ["another module's default", `import P from "./other";`],
+    ["shadowed by a local", `import P from "./point"; function f(P: number) {}`],
+  ])("%s → an aliased import", (_label, src) => {
+    const cache = cacheFor(src);
+    const ref = cache.ensureImport("default", "./point");
+    expect(ref.text).toMatch(/^__default_ts\d+__$/);
+    expect(printImports(cache)).toEqual([`import { default as ${ref.text} } from "./point";`]);
+  });
+});
+
 describe("core #26: ensureImport never binds a name twice", () => {
   it("two modules wanting bare `map` get distinct bindings", () => {
     const cache = cacheFor(`export {};`);

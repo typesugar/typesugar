@@ -16,6 +16,9 @@
  * checker to its declaration, and that declaration to the one of the program
  * the macros saw (A), whose type-rewrite index says which types are erased.
  * B's own index can't: an `@adt` alias is already expanded there.
+ *
+ * The opposite is reported too: a member erased by the type of another
+ * variable, where the value isn't an erased one (`isWronglyErased`).
  */
 
 import * as ts from "typescript";
@@ -230,11 +233,12 @@ export function survivingMemberDiagnostics(
       const [start, end] = [value.getStart(sf), value.end];
       if (errors.some((d) => d.start === start && d.start + (d.length ?? 0) === end)) return;
       if (isSuppressed(sf, start)) return;
-      out.push(diagnosticAt(TS9230, sf, value, found.name, found.type, "so the copy has none"));
+      const message = messageOf(TS9230, found.name, found.type, "so the copy has none");
+      out.push(diagnosticAt(TS9230, sf, value, message));
     };
 
     const reads = erasedReads?.(sf.fileName);
-    const { nodes: gone, unknown } = findErasedReads(sf, reads ?? {});
+    const { nodes: gone, unsure, unknown } = findErasedReads(sf, reads ?? {});
     if (unknown.size > 0) {
       // Say what was skipped (CLAUDE.md).
       console.error(
@@ -299,11 +303,37 @@ export function survivingMemberDiagnostics(
         return;
       }
       if (isSuppressed(sf, start)) return;
-      out.push(diagnosticAt(TS9228, sf, nameNode, name, found));
+      out.push(diagnosticAt(TS9228, sf, nameNode, messageOf(TS9228, name, found)));
+    };
+
+    /**
+     * Was `n` erased from a value that isn't known to be an erased one? A macro
+     * can bind a name that the checker of A takes for another variable.
+     */
+    const isWronglyErased = (n: ts.PropertyAccessExpression): boolean => {
+      if (!unsure.has(n)) return false;
+      const name = n.name.text;
+      const type = checker.getNonNullableType(checker.getTypeAtLocation(n.expression));
+      if (type.flags & ts.TypeFlags.Never) return false;
+      // An unknown member is reported by TypeScript.
+      if (errors.some((d) => d.start === n.name.getStart(sf))) return false;
+      return (type.isUnion() ? type.types : [type]).some((part) => {
+        let isErased = false;
+        forEachTypeWithin(checker, part, (t) => {
+          const entry = erasedTypeOf(t)?.entry;
+          isErased ||= !!(entry?.accessors?.has(name) || entry?.methods?.has(name));
+          return isErased;
+        });
+        return !isErased;
+      });
     };
 
     const visit = (n: ts.Node): void => {
-      if (ts.isSpreadAssignment(n)) {
+      if (ts.isPropertyAccessExpression(n) && isWronglyErased(n)) {
+        if (!isSuppressed(sf, n.name.getStart(sf))) {
+          out.push(diagnosticAt(TS9228, sf, n.name, lostMessage(n.name.text)));
+        }
+      } else if (ts.isSpreadAssignment(n)) {
         const after = n.parent.properties.slice(n.parent.properties.indexOf(n) + 1);
         const given = after.flatMap((p) => p.name ?? []);
         // `({ ...rest } = b)` takes from b; its target isn't copied.
@@ -374,10 +404,7 @@ export function survivingMemberDiagnostics(
           file,
           use.start,
           use.end,
-          use.member,
-          use.type.kind,
-          use.type.entry.typeName,
-          `which '${use.targetText}' requires`
+          messageOf(TS9230, use.member, use.type, `which '${use.targetText}' requires`)
         ),
       ];
     });
@@ -585,25 +612,30 @@ function isUnchecked(file: ts.SourceFile): boolean {
 // The diagnostic
 // ---------------------------------------------------------------------------
 
+function messageOf(
+  descriptor: DiagnosticDescriptor,
+  member: string,
+  { kind, entry }: ErasedType,
+  consequence = ""
+): string {
+  const values: Record<string, string> = { member, kind, type: entry.typeName, consequence };
+  return descriptor.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]);
+}
+
+function lostMessage(member: string): string {
+  return (
+    `'${member}' was erased as a member of an @opaque type, but the value it is read from isn't known to ` +
+    `be of one: a macro binds a name that another variable in scope has. Rename one`
+  );
+}
+
 function diagnosticAt(
   descriptor: DiagnosticDescriptor,
   file: ts.SourceFile,
   node: ts.Node,
-  member: string,
-  { kind, entry }: ErasedType,
-  consequence = ""
+  messageText: string
 ): ts.Diagnostic {
-  const start = node.getStart(file);
-  return diagnosticOver(
-    descriptor,
-    file,
-    start,
-    node.end,
-    member,
-    kind,
-    entry.typeName,
-    consequence
-  );
+  return diagnosticOver(descriptor, file, node.getStart(file), node.end, messageText);
 }
 
 function diagnosticOver(
@@ -611,12 +643,8 @@ function diagnosticOver(
   file: ts.SourceFile,
   start: number,
   end: number,
-  member: string,
-  kind: string,
-  type: string,
-  consequence: string
+  messageText: string
 ): ts.Diagnostic {
-  const values: Record<string, string> = { member, kind, type, consequence };
   return {
     file,
     start,
@@ -624,7 +652,7 @@ function diagnosticOver(
     category: ts.DiagnosticCategory.Error,
     code: descriptor.code,
     source: "typesugar",
-    messageText: descriptor.messageTemplate.replace(/\{(\w+)\}/g, (_, k: string) => values[k]),
+    messageText,
   };
 }
 

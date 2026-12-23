@@ -12,9 +12,14 @@ import * as schemaModule from "../schema.js";
 // @ts-ignore -- load the transformer's built pipeline directly
 import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
 
-const FILE = path.resolve(__dirname, "../../__validate_spec_input.ts");
+const fileOf = (name: string) => path.resolve(__dirname, `../../__validate_spec_${name}.ts`);
 
-function expand(src: string): { code: string; errors: string[]; warnings: string[] } {
+/** Both sources are modules of one program. */
+function program(sources: Record<string, string>): (name: string) => {
+  code: string;
+  errors: string[];
+} {
+  const files = new Map(Object.entries(sources).map(([name, src]) => [fileOf(name), src]));
   const pipeline = new TransformationPipeline(
     {
       target: ts.ScriptTarget.Latest,
@@ -23,19 +28,20 @@ function expand(src: string): { code: string; errors: string[]; warnings: string
       strict: true,
       skipLibCheck: true,
     },
-    [FILE],
+    [...files.keys()],
     {
-      readFile: (f: string) => (f === FILE ? src : ts.sys.readFile(f)),
-      fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
+      readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
+      fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
     }
   );
-  const r = pipeline.transform(FILE);
-  const diags: any[] = r.diagnostics ?? [];
-  const msg = (d: any) => String(d.message ?? d.messageText);
-  return {
-    code: r.code,
-    errors: diags.filter((d) => d.severity === "error").map(msg),
-    warnings: diags.filter((d) => d.severity === "warning").map(msg),
+  return (name) => {
+    const r = pipeline.transform(fileOf(name));
+    return {
+      code: r.code,
+      errors: (r.diagnostics ?? [])
+        .filter((d: any) => d.severity === "error")
+        .map((d: any) => String(d.message ?? d.messageText)),
+    };
   };
 }
 
@@ -52,7 +58,8 @@ function run(code: string): Record<string, any> {
   return mod.exports;
 }
 
-const SRC = `import { nativeSchema, type NativeSchema } from "./src/schema.js";
+const expand = program({
+  native: `import { nativeSchema, type NativeSchema } from "./src/schema.js";
 interface User { name: string }
 const isUser = (value: unknown): value is User =>
   typeof value === "object" && value !== null && typeof (value as any).name === "string";
@@ -61,11 +68,22 @@ function processBody<A>(S: NativeSchema, schema: (v: unknown) => v is A, data: u
 }
 export const ok = processBody(nativeSchema, isUser, { name: "x" });
 export const bad = () => processBody(nativeSchema, isUser, 42);
-`;
+`,
+  generic: `import { nativeSchema, type Schema } from "./src/schema.js";
+import type { Kind } from "@typesugar/type-system";
+interface User { name: string }
+const isUser = (value: unknown): value is User =>
+  typeof value === "object" && value !== null && typeof (value as any).name === "string";
+function processBody<F, A>(S: Schema<F>, schema: Kind<F, A>, data: unknown): A {
+  return S.parse(schema, data);
+}
+export const ok = processBody(nativeSchema, isUser, { name: "x" });
+`,
+});
 
 describe("docs C#25: nativeSchema auto-specializes", () => {
   it("processBody(nativeSchema, isUser, data) is specialized and still validates", () => {
-    const r = expand(SRC);
+    const r = expand("native");
     expect(r.errors).toEqual([]);
     // The dictionary argument is gone: the call was specialized.
     expect(r.code).not.toMatch(/processBody\(nativeSchema/);
@@ -75,16 +93,7 @@ describe("docs C#25: nativeSchema auto-specializes", () => {
   });
 
   it("the guide's generic Schema<F> form specializes too", () => {
-    const r = expand(`import { nativeSchema, type Schema } from "./src/schema.js";
-import type { Kind } from "@typesugar/type-system";
-interface User { name: string }
-const isUser = (value: unknown): value is User =>
-  typeof value === "object" && value !== null && typeof (value as any).name === "string";
-function processBody<F, A>(S: Schema<F>, schema: Kind<F, A>, data: unknown): A {
-  return S.parse(schema, data);
-}
-export const ok = processBody(nativeSchema, isUser, { name: "x" });
-`);
+    const r = expand("generic");
     expect(r.errors).toEqual([]);
     expect(r.code).not.toMatch(/processBody\(nativeSchema/);
     expect(run(r.code).ok).toEqual({ name: "x" });

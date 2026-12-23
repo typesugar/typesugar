@@ -1,5 +1,5 @@
 import type { Codec, FieldMeta, Schema } from "./types.js";
-import { cloneDefault, fieldsAtVersion, generateMigrations } from "./schema.js";
+import { cloneDefault, fieldsAtVersion, generateMigrations, migrateToCurrent } from "./schema.js";
 
 /** Version field embedded in JSON payloads. */
 const VERSION_KEY = "__v";
@@ -28,7 +28,7 @@ export function createJsonCodec<T>(schema: Schema): Codec<T> {
     schema,
 
     encode(value: T): string {
-      return encodeJson(value as Record<string, unknown>, schema);
+      return encodeJson(value as Record<string, unknown>, schema, currentFields);
     },
 
     decode(data: string | Uint8Array): T {
@@ -47,23 +47,7 @@ export function createJsonCodec<T>(schema: Schema): Codec<T> {
       const json = typeof data === "string" ? data : new TextDecoder().decode(data);
       const parsed = JSON.parse(json) as Record<string, unknown>;
       const version = typeof parsed[VERSION_KEY] === "number" ? parsed[VERSION_KEY] : 1;
-      let record = stripVersionField(parsed);
-
-      if (version > schema.version) {
-        throw new Error(
-          `Cannot decode v${version} data with a v${schema.version} codec. ` +
-            `Upgrade the codec schema to v${version} or later.`
-        );
-      }
-
-      if (version < schema.version) {
-        for (const step of history.migrations) {
-          if (step.from >= version && step.to <= schema.version) {
-            record = step.migrate(record);
-          }
-        }
-      }
-
+      const record = migrateToCurrent(schema, history, stripVersionField(parsed), version);
       return reviveFields(record, currentFields) as T;
     },
   };
@@ -75,11 +59,14 @@ function encodeField(field: FieldMeta, v: unknown): unknown {
   return v;
 }
 
-function encodeJson(value: Record<string, unknown>, schema: Schema): string {
-  const activeFields = fieldsAtVersion(schema, schema.version);
+function encodeJson(
+  value: Record<string, unknown>,
+  schema: Schema,
+  fields: readonly FieldMeta[]
+): string {
   const output: Record<string, unknown> = { [VERSION_KEY]: schema.version };
 
-  for (const field of activeFields) {
+  for (const field of fields) {
     const v = value[field.name];
     if (v !== undefined) {
       output[field.name] = encodeField(field, v);
@@ -106,7 +93,11 @@ function reviveFields(
       }
       record[field.name] = d;
     } else if (field.type === "bigint") {
-      record[field.name] = BigInt(v);
+      try {
+        record[field.name] = BigInt(v);
+      } catch {
+        throw new Error(`Field "${field.name}": invalid bigint string ${JSON.stringify(v)}`);
+      }
     }
   }
   return record;

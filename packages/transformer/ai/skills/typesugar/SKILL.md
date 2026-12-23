@@ -21,6 +21,8 @@ runtime library, no runtime cost.
 
 **Authoritative docs, machine-readable:**
 
+- `npx typesugar explain TS9001` — what an error code means and how to fix it
+  (offline; try it before the web pages)
 - <https://typesugar.org/llms.txt> — index of every page
 - <https://typesugar.org/llms-full.txt> — the entire corpus in one file
 - <https://typesugar.org/errors/> — one page per diagnostic code, with fixes
@@ -35,8 +37,16 @@ command away. **Do this first**, before reading runtime code or hypothesizing:
 ```bash
 npx typesugar doctor                    # is the pipeline wired up at all?
 npx typesugar expand src/file.ts --diff # what did the macro ACTUALLY generate?
-npx typesugar check                     # type-check, pre-transform noise filtered
+npx typesugar check --json              # type-check; one JSON document on stdout
+npx typesugar explain TS9001            # what an error code means (offline)
+npx typesugar fix                       # apply the fixes typesugar is sure of
 ```
+
+For type errors, run `fix` first (`--dry-run` shows a diff). It applies the
+fixes that `check --json` marks `preferred` and `safe`, checks again, takes back
+any that add an error, and reports what remains. Run the tests afterwards. Each
+remaining diagnostic has its position, notes, help, explanation and any other
+`fixes`; review those before applying them.
 
 Most "typesugar is broken" reports are one of:
 
@@ -45,7 +55,7 @@ Most "typesugar is broken" reports are one of:
 | Macro call survives into the output; stub throws | The plugin is not in the bundler config, or the build is a plain `tsc` (not `typesugar build`) | `typesugar doctor`                         |
 | Editor errors on valid macro code                | tsconfig `plugins` entry missing / wrong TS version                                            | `typesugar doctor`, then reload the editor |
 | `tsc --noEmit` errors but the build is fine      | Raw `tsc` sees pre-expansion code (e.g. `TS1206`)                                              | Use `typesugar check` instead              |
-| A `TS9xxx` error                                 | A real macro-level diagnostic                                                                  | Read `typesugar.org/errors/TS9xxx`         |
+| A `TS9xxx` error                                 | A real macro-level diagnostic                                                                  | `typesugar explain TS9xxx`                 |
 | Instance "not found" for a type in another file  | Resolution is scope-based — it must be **imported**                                            | `typesugar expand --diff`                  |
 
 ## Setup invariants — violating these silently breaks expansion

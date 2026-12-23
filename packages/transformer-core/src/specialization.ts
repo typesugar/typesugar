@@ -19,13 +19,13 @@ import {
   getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
-  readsOpaqueMember,
   getResultAlgebras,
   getResultSources,
   resultAlgebraKey,
   analyzeForFlattening,
   flattenReturnsToExpression,
   getInstanceName,
+  rewrittenSyntax,
   tryExtractInstanceFromSource as sharedTryExtractInstanceFromSource,
   collectMethodFreeNames,
   collectMethodLocalBindings,
@@ -33,7 +33,6 @@ import {
   getOpMapForTypeclass,
   isImplicitDefault,
   implicitFillInTarget,
-  valueParameters,
   dictionaryOperatorDispatch,
   activatedOperatorTypeclasses,
   type DictMethod,
@@ -56,7 +55,9 @@ import {
   followTypeclassSymbol,
   resolveModuleInProgram,
   TS9602,
+  type MacroDefinition,
 } from "@typesugar/core";
+import { resolveMacroFromSymbol } from "./import-resolution.js";
 
 // ---------------------------------------------------------------------------
 // Void return type detection
@@ -283,9 +284,18 @@ function methodFreeNameMismatch(
   if (!method.node) return {};
   if (!location) return undefined;
   let locals: Set<string> | undefined;
+  const ownName = ownNameOf(method);
   for (const name of collectMethodFreeNames(method.node)) {
     const actual = resolveValueAt(ctx, name, location);
     if (actual === "error") return { name };
+    // A function's own name (`function sh(t) { … sh(t.l) … }`) is bound by the
+    // function, which inlining drops.
+    if (name === ownName) {
+      if (method.declaration && actual?.declarations?.some((d) => d === method.declaration)) {
+        continue;
+      }
+      return { name };
+    }
     const expected = method.freeSymbols?.get(name);
     if (expected) {
       if (!actual) return { name, notInScope: true };
@@ -833,8 +843,8 @@ function isTypesugarPrimitive(ctx: MacroContextImpl, symbol: ts.Symbol, at: ts.N
 /**
  * The instance registered for exactly the declaration `symbol` resolves to
  * (through an import alias). Registry shape (CLAUDE.md): macros'
- * `getInstanceMethodsForDeclaration` is a WeakMap keyed by declaration
- * identity, a cache behind source extraction (which every caller tries
+ * `getInstanceMethodsForDeclaration` is a WeakMap keyed by program and
+ * declaration identity, a cache behind source extraction (which every caller tries
  * first), so it never conflates same-named instances.
  */
 function methodsForResolvedDeclaration(
@@ -851,7 +861,7 @@ function methodsForResolvedDeclaration(
     }
   }
   for (const decl of target.declarations ?? []) {
-    const entry = getInstanceMethodsForDeclaration(decl);
+    const entry = getInstanceMethodsForDeclaration(ctx.program, decl);
     if (entry) return entry;
   }
   return undefined;
@@ -1759,71 +1769,52 @@ function instanceIdentity(ctx: MacroContextImpl, arg: ts.Expression, fallback: s
   return `name:${fallback}`;
 }
 
+/** {@link whyNotCopied} by function, per program: asked at every call of the function. */
+const notCopiedReasons = new WeakMap<ts.Program, WeakMap<ts.Node, string | undefined>>();
+
 /**
- * The name of a call in `fn`'s body that leaves an `= implicit()` parameter
- * unfilled (`sortWith(items)` inside a function that itself takes
- * `ord: Ord<T> = implicit()`), if any. The hoisted specialization is a copy of
- * the ORIGINAL body, which is never run through implicit resolution, and it
- * drops the dictionary parameter such calls would receive by propagation, so
- * specializing would leave them calling `implicit()` at runtime.
+ * Why a specialized copy of `fn`, a function of this file, would not do what
+ * `fn` does (see `rewrittenSyntax` in @typesugar/macros), as the clause of a
+ * message, or undefined when it would. An `= implicit()` default is no
+ * reason: the call has filled that parameter in. An operator that calls one of
+ * the function's own dictionaries is rewritten in the copied body only, not in
+ * a parameter's default.
  */
-function findUnfilledImplicitCall(
+function whyNotCopied(
   ctx: MacroContextImpl,
   fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
 ): string | undefined {
-  let found: string | undefined;
-  const visit = (n: ts.Node): void => {
-    if (found) return;
-    if (ts.isCallExpression(n) && !isSyntheticNode(n)) {
-      try {
-        const decl = ctx.typeChecker.getResolvedSignature(n)?.getDeclaration() as
-          | ts.SignatureDeclaration
-          | undefined;
-        const params = decl?.parameters ? valueParameters(decl) : undefined;
-        if (params) {
-          for (let i = filledArgumentCount(ctx, n); i < params.length; i++) {
-            if (isImplicitDefault(params[i].initializer)) {
-              found = ts.isIdentifier(n.expression)
-                ? n.expression.text
-                : ts.isPropertyAccessExpression(n.expression)
-                  ? n.expression.name.text
-                  : "a call";
-              return;
-            }
-          }
-        }
-      } catch (error) {
-        warnCheckerFailure(ctx, n, "auto-specialization (implicit-call check)", error);
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  if (fn.body) visit(fn.body);
-  return found;
-}
+  let reasons = notCopiedReasons.get(ctx.program);
+  if (!reasons) notCopiedReasons.set(ctx.program, (reasons = new WeakMap()));
+  if (reasons.has(fn)) return reasons.get(fn);
 
-/**
- * How many leading parameters `call`'s arguments are sure to fill. A spread
- * argument (`f(...args)`) fills as many as its tuple type's required
- * elements, not one: TypeScript only accepts a spread into non-rest
- * parameters when it is a tuple. A spread of anything else (an array into a
- * rest parameter) ends the count, so later parameters count as unfilled — the
- * cautious answer, which keeps dictionary passing.
- */
-function filledArgumentCount(ctx: MacroContextImpl, call: ts.CallExpression): number {
-  let count = 0;
-  for (const arg of call.arguments) {
-    if (!ts.isSpreadElement(arg)) {
-      count++;
-      continue;
-    }
-    const type = ctx.typeChecker.getTypeAtLocation(arg.expression);
-    if (!ctx.typeChecker.isTupleType(type)) return count;
-    const tuple = (type as ts.TypeReference).target as ts.TupleType;
-    count += tuple.minLength;
-    if (tuple.hasRestElement || tuple.minLength < tuple.fixedLength) return count;
+  const cache = new Map<string, MacroDefinition | null>();
+  const isMacro = (callee: ts.Node, name: string): boolean =>
+    (["expression", "tagged-template"] as const).some(
+      (kind) =>
+        resolveMacroFromSymbol(
+          ctx.typeChecker,
+          ctx.sourceFile,
+          cache,
+          callee,
+          name,
+          kind,
+          undefined,
+          ctx.program
+        ) !== undefined
+    );
+  const host = { typeChecker: ctx.typeChecker, program: ctx.program, isMacro };
+  const onFailure = (at: ts.Node, error: unknown): void =>
+    warnCheckerFailure(ctx, at, "specializing the function this is in", error);
+  let reason: string | undefined;
+  for (const { name, initializer } of fn.parameters) {
+    reason ??= rewrittenSyntax(host, name, onFailure); // `{ same = a === b }`
+    if (!initializer || isImplicitDefault(initializer)) continue;
+    reason ??= rewrittenSyntax(host, initializer, onFailure);
   }
-  return count;
+  reason ??= fn.body && rewrittenSyntax({ ...host, fillsDictionaries: true }, fn.body, onFailure);
+  reasons.set(fn, reason);
+  return reason;
 }
 
 /**
@@ -2097,31 +2088,11 @@ export function tryAutoSpecialize(
     return undefined;
   }
 
-  // The copy has no positions to ask the checker about, so `n.value` on an
-  // @opaque `n` would stay in it.
-  if (readsOpaqueMember(ctx, fnBody)) {
+  const notCopied = whyNotCopied(ctx, fnBody);
+  if (notCopied) {
     if (!suppressWarnings) {
-      skippedSpecialization(
-        ctx,
-        node,
-        fnName,
-        `its body reads a member of an @opaque or @adt type, which is erased only in the ` +
-          `original; falling back to dictionary passing.`
-      );
-    }
-    return undefined;
-  }
-
-  const unfilledImplicitCall = findUnfilledImplicitCall(ctx, fnBody);
-  if (unfilledImplicitCall) {
-    if (!suppressWarnings) {
-      skippedSpecialization(
-        ctx,
-        node,
-        fnName,
-        `its body calls ${unfilledImplicitCall}() without its = implicit() argument, which the ` +
-          `specialized copy could not pass on; falling back to dictionary passing.`
-      );
+      const instead = "falling back to dictionary passing.";
+      skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
     }
     return undefined;
   }
@@ -2669,6 +2640,15 @@ export function tryReturnTypeDrivenSpecialize(
     return undefined;
   }
 
+  const notCopied = whyNotCopied(ctx, fnBody);
+  if (notCopied) {
+    if (specializeMarker(realLocation(node) ?? node) === undefined) {
+      const instead = `the call keeps returning a ${source.name}.`;
+      skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
+    }
+    return undefined;
+  }
+
   const fnSymbolId = calleeCacheId(ctx, node);
   const cacheKey =
     fnSymbolId === undefined
@@ -2717,7 +2697,14 @@ export function tryReturnTypeDrivenSpecialize(
 // Derived instance call inlining (Wave 4 — PEP-019)
 // ---------------------------------------------------------------------------
 
-const MAX_RECURSIVE_INLINE_DEPTH = 10;
+/**
+ * How far the instance calls in one inlined body are followed: this many
+ * bodies inside each other, and this many calls in all. {@link callsItself}
+ * ends what has no end; these are for bodies that call others so often that
+ * the output explodes (each of 20 methods calling the next one twice).
+ */
+const MAX_RECURSIVE_INLINE_DEPTH = 50;
+const MAX_NESTED_INLINED_CALLS = 500;
 
 /**
  * Try to inline a direct method call on a known typeclass instance.
@@ -3015,32 +3002,50 @@ function isEffectFreeSyntax(e: ts.Expression): boolean {
  * nested receivers are synthetic copies; they are resolved by name at the
  * original call site (`location`), which `methodFreeNamesResolveSameAt` has
  * already verified binds them to the same declarations the method body saw.
+ * Names the expression itself binds (`bound`: a local of an inlined body, a
+ * parameter of one applied as an IIFE) don't mean there what they mean at
+ * `location`, so a call through one, or of a body that reads one, is left.
+ *
+ * A call to a method that can reach itself (a list's `Show` showing its tail)
+ * stays a call: see {@link callsItself}.
  */
 function recursivelyInlineInstanceCalls(
   ctx: MacroContextImpl,
   node: ts.Expression,
   depth: number,
-  location: ts.Node | undefined
+  location: ts.Node | undefined,
+  outerBound: ReadonlySet<string> = new Set(),
+  budget: { calls: number } = { calls: MAX_NESTED_INLINED_CALLS }
 ): ts.Expression {
   if (depth >= MAX_RECURSIVE_INLINE_DEPTH) return node;
+  const bound = new Set(outerBound);
+  collectBoundNames(node, bound);
+
+  /** The known instance `id` names, if `bound` doesn't hide it. */
+  const instanceNamed: InstanceOf = (id) =>
+    bound.has(id.text) ? undefined : resolveDictForIdentifier(ctx, id, location, true)?.methods;
 
   function visit(n: ts.Node): ts.Node {
-    if (
+    const method =
       ts.isCallExpression(n) &&
       ts.isPropertyAccessExpression(n.expression) &&
-      ts.isIdentifier(n.expression.expression)
+      ts.isIdentifier(n.expression.expression) &&
+      budget.calls > 0
+        ? instanceNamed(n.expression.expression)?.get(n.expression.name.text)
+        : undefined;
+    if (
+      method &&
+      ![...bound].some((name) => method.freeSymbols?.has(name) || callsByOwnName(method, name)) &&
+      !callsItself(ctx, method, n as ts.CallExpression, instanceNamed) &&
+      methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
-      const methName = n.expression.name.text;
-      const methodMap = resolveDictForIdentifier(ctx, n.expression.expression, location, true);
-      const method = methodMap?.methods.get(methName);
-      if (method && methodFreeNamesResolveSameAt(ctx, method, location)) {
-        const inlined = inlineMethod(ctx, method, Array.from(n.arguments));
-        const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, n);
-        const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
-        if (reexpressed) {
-          const deeper = recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location);
-          return ts.visitEachChild(deeper, visit, ctx.transformContext);
-        }
+      const call = n as ts.CallExpression;
+      const inlined = inlineMethod(ctx, method, Array.from(call.arguments));
+      const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, call);
+      const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
+      if (reexpressed) {
+        budget.calls--;
+        return recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location, bound, budget);
       }
     }
 
@@ -3048,6 +3053,299 @@ function recursivelyInlineInstanceCalls(
   }
 
   return ts.visitNode(node, visit) as ts.Expression;
+}
+
+/** The name a method that is a named function calls itself by. */
+function ownNameOf({ node }: DictMethod): string | undefined {
+  return node && (ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node))
+    ? node.name?.text
+    : undefined;
+}
+
+/** Is `name` the method's own function name, and does its body read it? */
+function callsByOwnName(method: DictMethod, name: string): boolean {
+  return (
+    name === ownNameOf(method) &&
+    method.node !== undefined &&
+    collectMethodFreeNames(method.node).has(name)
+  );
+}
+
+/** Add every name a variable, parameter, function, class or enum within `node` declares. */
+function collectBoundNames(node: ts.Node, into: Set<string>): void {
+  const visit = (n: ts.Node): void => {
+    if (
+      (ts.isVariableDeclaration(n) ||
+        ts.isParameter(n) ||
+        ts.isBindingElement(n) ||
+        ts.isFunctionDeclaration(n) ||
+        ts.isFunctionExpression(n) ||
+        ts.isClassLike(n) ||
+        ts.isEnumDeclaration(n)) &&
+      n.name &&
+      ts.isIdentifier(n.name)
+    ) {
+      into.add(n.name.text);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+}
+
+/** The methods of the known instance that a name stands for. */
+type InstanceOf = (id: ts.Identifier) => DictMethodMap["methods"] | undefined;
+
+/**
+ * Can `call`, one of `method`, reach `method` again through the instance
+ * methods it refers to, or those the arguments carry into it
+ * (`S.run(S, x)` with `run: (self, x) => … self.run(self, x.next)`)?
+ * Inlining one inside another body has no end, and when several instances call
+ * each other (the types of a syntax tree) it multiplies at every step. Methods
+ * are compared by declaration: extracting an instance twice gives two objects.
+ * One without a declaration is a primitive's, which refers to no instance.
+ */
+function callsItself(
+  ctx: MacroContextImpl,
+  method: DictMethod,
+  call: ts.CallExpression,
+  instanceNamed: InstanceOf
+): boolean {
+  const seen = new Set<ts.Node>();
+  const leadsBack = (methods: ReadonlyMap<ts.Node, DictMethod>): boolean => {
+    for (const [declaration, next] of methods) {
+      if (declaration === method.declaration) return true;
+      if (seen.has(declaration)) continue;
+      seen.add(declaration);
+      if (leadsBack(methodsReferredTo(ctx, next))) return true;
+    }
+    return false;
+  };
+  if (!method.declaration) return false;
+  if (leadsBack(methodsReferredTo(ctx, method))) return true;
+  const carried = new Map<ts.Node, DictMethod>();
+  call.arguments.forEach((a, i) =>
+    forEachMethodNamedIn(
+      a,
+      (id, use) => {
+        const methods = instanceNamed(id);
+        if (methods) use(methods);
+      },
+      (m) => m.declaration && carried.set(m.declaration, m),
+      () => methodsReadFrom(ctx, method, call, i)
+    )
+  );
+  return leadsBack(carried);
+}
+
+/**
+ * The instance methods that `n`, an argument, can carry into a body: all of an
+ * instance it names, or those `reads` says are called there, and one it names
+ * itself (`showList.show`).
+ */
+function forEachMethodNamedIn(
+  n: ts.Node,
+  withMethodsOf: (id: ts.Identifier, use: (methods: DictMethodMap["methods"]) => void) => void,
+  use: (method: DictMethod) => void,
+  reads?: () => ReadonlySet<string> | undefined
+): void {
+  // A call's own arguments are counted where that call is visited.
+  if (ts.isCallExpression(n) || ts.isTypeNode(n)) return;
+  if (ts.isIdentifier(n)) {
+    withMethodsOf(n, (methods) => {
+      const called = reads?.();
+      for (const [name, m] of methods) if (!called || called.has(name)) use(m);
+    });
+  } else if (ts.isPropertyAccessExpression(n)) {
+    const { expression, name } = n;
+    if (ts.isIdentifier(expression)) {
+      withMethodsOf(expression, (methods) => {
+        const named = methods.get(name.text);
+        if (named) use(named);
+      });
+    } else forEachMethodNamedIn(expression, withMethodsOf, use);
+  } else ts.forEachChild(n, (c) => forEachMethodNamedIn(c, withMethodsOf, use));
+}
+
+interface MethodReferences {
+  readonly found: Map<ts.Node, DictMethod>;
+  /** Names with no known methods so far: each returns true once it has them. */
+  unknown: (() => boolean)[];
+}
+
+/** {@link methodsReferredTo}'s answers, per file being transformed, by declaration. */
+const methodReferences = new WeakMap<MacroContextImpl, Map<ts.Node, MethodReferences>>();
+
+/**
+ * The instance methods that calls in `method`'s inlined body can name, by
+ * declaration: those it calls, and those an argument carries into a body that
+ * is inlined too. `foldList.fold(tail, showList.show)` is a call of
+ * `showList.show` once `fold`'s parameter is replaced, and so is
+ * `F.fold(tail, showList.show)` once the parameter `F` is. A plain function's
+ * parameters are never replaced, so its arguments don't count.
+ *
+ * Read from the method's declaration, where the checker says what each name
+ * is; the copy that is inlined has only their text. A `let` instance is known
+ * only once `@impl` has registered it, so names without methods are asked
+ * about again.
+ */
+function methodsReferredTo(
+  ctx: MacroContextImpl,
+  method: DictMethod
+): ReadonlyMap<ts.Node, DictMethod> {
+  const { declaration } = method;
+  if (!declaration) return new Map();
+  let known = methodReferences.get(ctx);
+  if (!known) methodReferences.set(ctx, (known = new Map()));
+  let references = known.get(declaration);
+  if (!references) {
+    known.set(declaration, (references = { found: new Map(), unknown: [] }));
+    collectMethodReferences(ctx, declaration, references);
+  } else if (references.unknown.length > 0) {
+    references.unknown = references.unknown.filter((isKnownNow) => !isKnownNow());
+  }
+  return references.found;
+}
+
+function collectMethodReferences(
+  ctx: MacroContextImpl,
+  declaration: ts.Node,
+  { found, unknown }: MethodReferences
+): void {
+  const add = (m: DictMethod): void => {
+    if (m.declaration) found.set(m.declaration, m);
+  };
+  const withMethodsOf = (id: ts.Identifier, use: (methods: DictMethodMap["methods"]) => void) => {
+    const methods = methodsOfInstance(ctx, id);
+    if (methods) return use(methods);
+    const symbol = valueSymbolOf(ctx, id);
+    const declared = symbol?.declarations?.[0];
+    if (symbol && declared && !ts.isParameter(declared) && !ts.isBindingElement(declared)) {
+      unknown.push(() => {
+        const registered = methodsForResolvedDeclaration(ctx, symbol);
+        if (registered) use(registered.methods);
+        return registered !== undefined;
+      });
+    }
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isCallExpression(n)) {
+      const callee = n.expression;
+      if (isReadFromParameterOf(ctx, callee, declaration)) {
+        n.arguments.forEach((a) => forEachMethodNamedIn(a, withMethodsOf, add));
+      } else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+        withMethodsOf(callee.expression, (methods) => {
+          const called = methods.get(callee.name.text);
+          if (!called) return;
+          add(called);
+          n.arguments.forEach((a, i) =>
+            forEachMethodNamedIn(a, withMethodsOf, add, () => methodsReadFrom(ctx, called, n, i))
+          );
+        });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(declaration);
+}
+
+/** The methods of the instance that the source identifier `id` names, if it is a known one. */
+function methodsOfInstance(
+  ctx: MacroContextImpl,
+  id: ts.Identifier
+): DictMethodMap["methods"] | undefined {
+  // Asked about the name that declares it: for `{ x }` the checker takes
+  // the name written there for the property's.
+  const declared = valueSymbolOf(ctx, id)?.declarations?.[0];
+  const name = declared && ts.getNameOfDeclaration(declared);
+  return name && ts.isIdentifier(name)
+    ? resolveDictForIdentifier(ctx, name, undefined, true)?.methods
+    : undefined;
+}
+
+/** Is `e` a parameter of `fn`, or something read from or returned by one (`V.via`, `V().via`)? */
+function isReadFromParameterOf(ctx: MacroContextImpl, e: ts.Expression, fn: ts.Node): boolean {
+  let root = e;
+  while (
+    ts.isPropertyAccessExpression(root) ||
+    ts.isElementAccessExpression(root) ||
+    ts.isCallExpression(root) ||
+    ts.isParenthesizedExpression(root) ||
+    ts.isNonNullExpression(root) ||
+    ts.isAsExpression(root)
+  ) {
+    root = root.expression;
+  }
+  if (!ts.isIdentifier(root)) return false;
+  let declared: ts.Node | undefined = valueSymbolOf(ctx, root)?.valueDeclaration;
+  while (declared && (ts.isBindingElement(declared) || ts.isBindingName(declared))) {
+    declared = declared.parent;
+  }
+  return !!declared && ts.isParameter(declared) && declared.parent === fn;
+}
+
+/**
+ * The members `callee` reads from the parameter that `call`'s argument at
+ * `index` is for, when all it does with it is read members (`M.combine`) or
+ * pass it to a known instance method that only does that. Undefined when the
+ * parameter is used in any other way (stored, destructured) or can't be told:
+ * any member may then be called.
+ */
+function methodsReadFrom(
+  ctx: MacroContextImpl,
+  callee: DictMethod,
+  call: ts.CallExpression,
+  index: number,
+  asked: Set<ts.Node> = new Set()
+): ReadonlySet<string> | undefined {
+  const fn = callee.declaration;
+  if (!fn || !ts.isFunctionLike(fn) || call.arguments.some(ts.isSpreadElement)) return undefined;
+  const isThis = (p: ts.ParameterDeclaration): boolean =>
+    ts.isIdentifier(p.name) && p.name.escapedText === "this";
+  const parameter = fn.parameters.filter((p) => !isThis(p))[index];
+  if (!parameter || !ts.isIdentifier(parameter.name) || parameter.dotDotDotToken) return undefined;
+  const { name } = parameter;
+  const symbol = valueSymbolOf(ctx, name);
+  const read = new Set<string>();
+  // Passed round in a circle: what it reads is being collected already.
+  if (asked.has(parameter)) return read;
+  asked.add(parameter);
+  const isOnlyReadBy = (next: ts.Node, n: ts.Identifier): boolean => {
+    if (!ts.isCallExpression(next) || next.expression === n) return false;
+    const { expression } = next;
+    if (!ts.isPropertyAccessExpression(expression) || !ts.isIdentifier(expression.expression)) {
+      return false;
+    }
+    const called = methodsOfInstance(ctx, expression.expression)?.get(expression.name.text);
+    const there = called && methodsReadFrom(ctx, called, next, next.arguments.indexOf(n), asked);
+    there?.forEach((member) => read.add(member));
+    return there !== undefined;
+  };
+  const onlyReads = (n: ts.Node): boolean => {
+    if (ts.isTypeNode(n)) return true;
+    if (ts.isIdentifier(n) && n !== name && n.text === name.text) {
+      const other = valueSymbolOf(ctx, n);
+      if (symbol && other && other !== symbol) return true;
+      if (!ts.isPropertyAccessExpression(n.parent) || n.parent.expression !== n) {
+        return isOnlyReadBy(n.parent, n);
+      }
+      read.add(n.parent.name.text);
+      return true;
+    }
+    return !ts.forEachChild(n, (c) => !onlyReads(c));
+  };
+  return onlyReads(fn) ? read : undefined;
+}
+
+/** The symbol of the value a source identifier names; of `{ x }`'s, `x`'s and not the property's. */
+function valueSymbolOf(ctx: MacroContextImpl, id: ts.Identifier): ts.Symbol | undefined {
+  try {
+    return ts.isShorthandPropertyAssignment(id.parent)
+      ? ctx.typeChecker.getShorthandAssignmentValueSymbol(id.parent)
+      : ctx.typeChecker.getSymbolAtLocation(id);
+  } catch (error) {
+    warnCheckerFailure(ctx, id, `resolving '${id.text}' in an instance method`, error);
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------------------

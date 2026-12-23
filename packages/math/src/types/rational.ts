@@ -13,6 +13,7 @@
  */
 
 import type { Numeric, Fractional, Ord } from "@typesugar/std";
+import { roundDiv } from "./rounding.js";
 
 /**
  * Exact rational number represented as num/den.
@@ -101,92 +102,99 @@ export function rat(num: number, den: number = 1): Rational {
 }
 
 /**
- * Convert a floating-point number to a rational approximation.
- * Uses continued fraction expansion to find the best approximation
- * within the given denominator bound.
+ * Convert a number to a short rational that converts back to exactly the same
+ * number (0.1 is 1/10), or, if that needs a denominator above `maxDenominator`,
+ * to the closest rational within the bound.
  *
  * @param n - Number to convert
  * @param maxDenominator - Maximum denominator allowed (default: 1000000)
  * @returns Rational approximation of n
  */
 export function fromNumber(n: number, maxDenominator: bigint = 1000000n): Rational {
+  if (maxDenominator < 1n && !Number.isInteger(n)) {
+    throw new RangeError(`fromNumber: maxDenominator must be at least 1, got ${maxDenominator}`);
+  }
+  return approximate(n, maxDenominator < 1n ? 1n : maxDenominator);
+}
+
+/** The exact value of a finite double as a fraction with a positive denominator. */
+function exactFraction(n: number): [bigint, bigint] {
+  let den = 1n;
+  while (!Number.isInteger(n)) {
+    n *= 2; // exact: only the exponent changes
+    den *= 2n;
+  }
+  return [BigInt(n), den];
+}
+
+function approximate(n: number, maxDenominator: bigint): Rational {
   if (!Number.isFinite(n)) {
     throw new RangeError("fromNumber: cannot convert non-finite number");
   }
-
-  if (Number.isInteger(n)) {
-    return rational(BigInt(n), 1n);
+  if (n < 0) {
+    const r = approximate(-n, maxDenominator);
+    return { num: -r.num, den: r.den };
   }
 
-  const negative = n < 0;
-  n = Math.abs(n);
-
-  // Continued fraction expansion
-  // We compute successive convergents p[k]/q[k] until q exceeds maxDenominator
-  let p0 = 0n;
-  let q0 = 1n;
-  let p1 = 1n;
-  let q1 = 0n;
-
-  let x = n;
-  const maxIterations = 100;
-
-  for (let i = 0; i < maxIterations; i++) {
-    const a = BigInt(Math.floor(x));
-
-    // Compute next convergent: p[k] = a[k] * p[k-1] + p[k-2]
-    const p2 = a * p1 + p0;
-    const q2 = a * q1 + q0;
-
+  // Continued fraction expansion in bigint: a floating-point remainder loses
+  // the later terms, and an absolute tolerance would call small numbers zero.
+  const [num, den] = exactFraction(n);
+  let [p0, q0, p1, q1] = [0n, 1n, 1n, 0n];
+  let [a, b] = [num, den];
+  while (b !== 0n) {
+    const term = a / b;
+    const q2 = q0 + term * q1;
     if (q2 > maxDenominator) {
-      // q2 exceeds limit; find best semi-convergent
-      // The last valid convergent is p1/q1
-      // We can try a semi-convergent with a smaller a value
-      const aMax = (maxDenominator - q0) / q1;
-      if (aMax > 0n) {
-        const pSemi = aMax * p1 + p0;
-        const qSemi = aMax * q1 + q0;
-
-        // Compare semi-convergent with last convergent
-        const errSemi = Math.abs(Number(pSemi) / Number(qSemi) - n);
-        const errLast = Math.abs(Number(p1) / Number(q1) - n);
-
-        if (errSemi < errLast) {
-          return normalize(negative ? -pSemi : pSemi, qSemi);
-        }
-      }
-      return normalize(negative ? -p1 : p1, q1);
+      // Closest within the bound: the last convergent or this semiconvergent.
+      const k = (maxDenominator - q0) / q1;
+      const ps = p0 + k * p1;
+      const qs = q0 + k * q1;
+      const errLast = abs(p1 * den - num * q1) * qs;
+      const errSemi = abs(ps * den - num * qs) * q1;
+      return errSemi < errLast ? { num: ps, den: qs } : { num: p1, den: q1 };
     }
-
-    // Check if we've converged
-    const approx = Number(p2) / Number(q2);
-    if (Math.abs(approx - n) < 1e-15) {
-      return normalize(negative ? -p2 : p2, q2);
-    }
-
-    // Prepare for next iteration
-    p0 = p1;
-    q0 = q1;
-    p1 = p2;
-    q1 = q2;
-
-    // Compute fractional part for next coefficient
-    const frac = x - Math.floor(x);
-    if (frac < 1e-15) {
-      break;
-    }
-    x = 1 / frac;
+    [p0, q0, p1, q1] = [p1, q1, p0 + term * p1, q2];
+    [a, b] = [b, a - term * b];
+    if (toNumber({ num: p1, den: q1 }) === n) break;
   }
+  return { num: p1, den: q1 };
+}
 
-  return normalize(negative ? -p1 : p1, q1);
+function abs(x: bigint): bigint {
+  return x < 0n ? -x : x;
 }
 
 /**
- * Convert a rational to a floating-point number.
- * May lose precision for large numerators/denominators.
+ * Convert a rational to the nearest floating-point number, whatever the size
+ * of its numerator and denominator.
  */
 export function toNumber(r: Rational): number {
-  return Number(r.num) / Number(r.den);
+  const num = Number(r.num);
+  const den = Number(r.den);
+  if (Number.isSafeInteger(num) && Number.isSafeInteger(den)) return num / den;
+
+  // Scale so that the integer quotient keeps at least 60 significant bits.
+  const bits = (x: bigint): number => x.toString(16).length * 4;
+  let n = abs(r.num);
+  let d = r.den;
+  const shift = 68 - (bits(n) - bits(d));
+  if (shift > 0) n <<= BigInt(shift);
+  else d <<= BigInt(-shift);
+  let q = n / d;
+  if (n % d !== 0n) q |= 1n; // keep a tie from hiding a non-zero remainder
+  // A subnormal has fewer than 53 bits, so round once to its last place, 2^-1074.
+  const drop = shift - 1074;
+  if (drop > 0 && q < 1n << BigInt(53 + drop)) {
+    const units = Number(roundDiv(q, 1n << BigInt(drop))) * Number.MIN_VALUE;
+    return r.num < 0n ? -units : units;
+  }
+  let result = Number(q);
+  // 2 ** -shift can itself overflow or underflow, so apply it in steps.
+  let e = -shift;
+  for (; e < -1000 && result !== 0; e += 1000) result *= 2 ** -1000;
+  for (; e > 1000 && result !== Infinity; e -= 1000) result *= 2 ** 1000;
+  if (result !== 0 && result !== Infinity) result *= 2 ** e;
+  return r.num < 0n ? -result : result;
 }
 
 /**

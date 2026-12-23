@@ -2,19 +2,18 @@
 
 Custom macros for typesugar.
 
-## Features
-
-- `logged()` — Wraps functions with logging
-- `memo()` — Memoizes pure functions
-- `@derive(Validation)` — Generates validation methods
+- `logged(fn)` logs each call's arguments and result
+- `memo(fn)` remembers a pure function's results
+- `@derive(Validation)` on `User` generates `validateUser(value)`
 
 ## Installation
 
 ```bash
 npm install my-typesugar-macros
+npx typesugar approve-macros   # once: allow this package's macros to run at build time
 ```
 
-**Requires:** Users need `@typesugar/transformer` configured.
+Your project needs the typesugar transformer, for example `unplugin-typesugar`.
 
 ## Usage
 
@@ -22,66 +21,49 @@ npm install my-typesugar-macros
 import { logged, memo, Validation } from "my-typesugar-macros";
 import { derive } from "@typesugar/derive";
 
-// logged - adds console logging
 const add = logged((a: number, b: number) => a + b);
-add(1, 2); // logs: "Call: 1 2" and "Result: 3"
+add(1, 2); // logs "Call: 1 2", then "Result: 3"
 
-// memo - caches results
-const fib = memo((n: number): number => {
-  if (n <= 1) return n;
-  return fib(n - 1) + fib(n - 2);
-});
-fib(50); // Fast! Uses memoization
+const fib = memo((n: number): number => (n <= 1 ? n : fib(n - 1) + fib(n - 2)));
+fib(50); // each value is computed once
 
-// @derive(Validation) - generates validate()
 @derive(Validation)
-class User {
+interface User {
   name: string;
   age: number;
 }
 
-const user = new User("Alice", 30);
-user.isValid(); // true
-user.validate(); // []
+validateUser({ name: "Alice", age: 30 }); // []
 ```
 
 ## Development
 
 ```bash
 npm install
+npm test              # expands the macros and runs the result
 npm run build
-npm test
+npm run example       # examples/usage.ts, with the built macros
 ```
+
+After you rename the package, change `packageName` in `src/macros/index.ts` to match.
 
 ## Project Structure
 
 ```
 src/
-  index.ts         # Runtime placeholders & exports
+  index.ts         # Runtime entry: the placeholders users import
   macros/
-    index.ts       # Macro implementations (for transformer)
+    index.ts       # Macro entry: loaded by the transformer at build time
+examples/
+  usage.ts
 tests/
-  logged.test.ts
-  memo.test.ts
-  validation.test.ts
 ```
 
-## How It Works
-
-1. **Runtime placeholders** (`src/index.ts`): TypeScript declarations that provide types
-2. **Macro implementations** (`src/macros/index.ts`): Actual compile-time transformations
-
-The transformer loads `my-typesugar-macros/macros` and replaces placeholder calls.
-
-## Publishing
-
-```bash
-npm version patch
-npm publish
-```
+The transformer finds the macro entry through `"typesugar": { "macros": "./macros" }` in
+package.json.
 
 ## See Also
 
-- [Writing Macros Guide](https://typesugar.org/writing-macros/)
+- [Writing Macros](https://typesugar.org/writing-macros/)
 - [Testing Macros](https://typesugar.org/writing-macros/testing-macros)
 - [Publishing Macros](https://typesugar.org/writing-macros/publishing-macros)
