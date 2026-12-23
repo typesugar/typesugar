@@ -1,5 +1,5 @@
 ---
-"@typesugar/macros": patch
+"@typesugar/macros": minor
 "@typesugar/transformer-core": patch
 ---
 
