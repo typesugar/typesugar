@@ -8,13 +8,7 @@
  * ## Quick Start
  *
  * ```typescript
- * import {
- *   type Law,
- *   type LawSet,
- *   defineLaw,
- *   verifyLaws,
- *   laws,
- * } from "@typesugar/contracts/laws";
+ * import { defineLaw, laws } from "@typesugar/contracts";
  *
  * // 1. Define an interface
  * interface Stack<T> {
@@ -24,7 +18,7 @@
  * }
  *
  * // 2. Define laws for the interface
- * function stackLaws<T>(stack: Stack<T>, eq: Eq<T>): LawSet {
+ * function stackLaws<T>(stack: Stack<T>, eq: Eq<T>) {
  *   return [
  *     defineLaw({
  *       name: "pop-after-push",
@@ -38,14 +32,14 @@
  *   ];
  * }
  *
- * // 3. Verify laws on an implementation
- * @laws(stackLaws, { arbitrary: arbString })
+ * // 3. Test the laws of an implementation, in a test file
  * const myStack: Stack<string> = new ArrayStack();
+ * laws(myStack, stackLaws, { eq: eqString, arbitrary: arbString });
  * ```
  *
  * ## Verification Modes
  *
- * Configure via `laws.mode`:
+ * For the `@laws` decorator, configured via `laws.mode`:
  * - `false` (default): No verification, decorators erased
  * - `"compile-time"`: Static verification using the prover
  * - `"property-test"`: Generate forAll() property tests

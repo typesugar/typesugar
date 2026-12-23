@@ -8,11 +8,10 @@
  * ## Usage
  *
  * ```typescript
- * import { laws } from "@typesugar/contracts/laws";
- * import type { Law, LawSet } from "@typesugar/contracts/laws";
+ * import { laws } from "@typesugar/contracts";
  *
  * // Define laws for your interface
- * function cacheLaws<K, V>(cache: Cache<K, V>, eq: Eq<V>): LawSet {
+ * function cacheLaws<K, V>(cache: Cache<K, V>, eq: Eq<V>) {
  *   return [
  *     {
  *       name: "get-after-set",
@@ -23,13 +22,17 @@
  * }
  *
  * // Verify laws on an instance
- * @laws(cacheLaws, { arbitrary: arbCache })
  * const myCache: Cache<string, number> = new LRUCache();
+ * laws(myCache, cacheLaws, { eq: eqNumber, arbitrary: arbKeyOrValue });
  * ```
+ *
+ * The call is a real function that registers the tests (PEP-070 D2).
+ * `@laws(cacheLaws, { mode: "property-test", … })` on the declaration generates
+ * them instead. A decorator on a `const` is not valid TypeScript.
  *
  * ## Configuration
  *
- * The macro reads from `laws.mode` config:
+ * The decorator reads from `laws.mode` config:
  * - `false` (default): Erased completely
  * - `"compile-time"`: Static verification via prover
  * - `"property-test"`: Generate forAll() tests
@@ -38,7 +41,13 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import {
+  defineAttributeMacro,
+  defineExpressionMacro,
+  globalRegistry,
+  isStrayDecoratorCall,
+  ownTestFunctionInScope,
+} from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import type { VerificationMode, UndecidableAction, LawsDecoratorOptions } from "../laws/types.js";
 import { getLawsConfig } from "../laws/verify.js";
@@ -120,6 +129,51 @@ export const lawsAttribute = defineAttributeMacro({
 });
 
 // ============================================================================
+// laws(instance, lawGenerator, options) Expression Macro
+// ============================================================================
+
+/**
+ * The function itself registers the tests; this adds, as its last argument,
+ * what a function can't know: the file's own `describe` and `it`, and the
+ * instance as written, for the title.
+ */
+export const lawsMacro = defineExpressionMacro({
+  name: "laws",
+  module: "@typesugar/contracts",
+  cacheable: false, // depends on the names in scope at the call
+  description: "Test that a value obeys a set of laws",
+
+  expand(
+    ctx: MacroContext,
+    callExpr: ts.CallExpression,
+    args: readonly ts.Expression[]
+  ): ts.Expression {
+    if (isStrayDecoratorCall(ctx, callExpr)) {
+      const generator = args.length > 0 ? safeText(args[0]).replace(/\s+/g, " ") : "myLaws";
+      ctx.reportError(
+        callExpr,
+        `laws needs the instance to test: laws(instance, ${generator}, …). ` +
+          "This call only makes a decorator, so it tests nothing."
+      );
+      return callExpr;
+    }
+    // Fewer arguments are the decorator's, or an error the function throws;
+    // four are this macro's own output.
+    if (args.length !== 3 || args.some(ts.isSpreadElement)) return callExpr;
+    const f = ctx.factory;
+    const context: ts.ObjectLiteralElementLike[] = (["describe", "it"] as const)
+      .filter((name) => ownTestFunctionInScope(ctx, callExpr, name))
+      .map((name) => f.createShorthandPropertyAssignment(name));
+    const name = safeText(args[0]).replace(/\s+/g, " ");
+    context.push(f.createPropertyAssignment("name", f.createStringLiteral(name)));
+    return f.updateCallExpression(callExpr, callExpr.expression, callExpr.typeArguments, [
+      ...args,
+      f.createObjectLiteralExpression(context),
+    ]);
+  },
+});
+
+// ============================================================================
 // Mode Expansions
 // ============================================================================
 
@@ -176,7 +230,7 @@ function expandPropertyTest(
     ctx.reportError(
       decorator,
       "@laws in property-test mode requires an 'arbitrary' option. " +
-        "Example: @laws(myLaws, { arbitrary: arbMyType })"
+        'Example: @laws(myLaws, { mode: "property-test", arbitrary: arbMyType })'
     );
     return [stripDecorator(ctx, target, decorator)];
   }
@@ -190,7 +244,7 @@ function expandPropertyTest(
   //       for (let _i = 0; _i < N; _i++) {
   //         const _args = [];
   //         for (let _j = 0; _j < _law.arity; _j++) _args.push(arb.arbitrary());
-  //         if (!_law.check(..._args))
+  //         if (!(_law.check as (...args: unknown[]) => boolean)(..._args))
   //           throw new Error(`Law '${_law.name}' failed for: ${JSON.stringify(_args)}`);
   //       }
   //     });
@@ -269,9 +323,29 @@ function expandPropertyTest(
       countedLoop(jId, f.createPropertyAccessExpression(lawId, "arity"), pushArb),
       f.createIfStatement(
         f.createLogicalNot(
-          f.createCallExpression(f.createPropertyAccessExpression(lawId, "check"), undefined, [
-            f.createSpreadElement(argsId),
-          ])
+          f.createCallExpression(
+            // The cast is for laws with typed parameters.
+            f.createParenthesizedExpression(
+              f.createAsExpression(
+                f.createPropertyAccessExpression(lawId, "check"),
+                f.createFunctionTypeNode(
+                  undefined,
+                  [
+                    f.createParameterDeclaration(
+                      undefined,
+                      f.createToken(ts.SyntaxKind.DotDotDotToken),
+                      "args",
+                      undefined,
+                      f.createArrayTypeNode(f.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword))
+                    ),
+                  ],
+                  f.createKeywordTypeNode(ts.SyntaxKind.BooleanKeyword)
+                )
+              )
+            ),
+            undefined,
+            [f.createSpreadElement(argsId)]
+          )
         ),
         failure
       ),
@@ -440,3 +514,4 @@ function stripDecorator(
 // ============================================================================
 
 globalRegistry.register(lawsAttribute);
+globalRegistry.register(lawsMacro);

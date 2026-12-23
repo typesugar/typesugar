@@ -30,6 +30,22 @@ const bob = userCodec.decodeAny('{"__v": 1, "name": "Bob"}');
 // { name: "Bob", email: "", theme: "light" }
 ```
 
+With the typesugar transformer, the schema can come from a type:
+
+```typescript
+import { codecSchema, createJsonCodec } from "@typesugar/codec";
+
+interface User {
+  name: string;
+  /** @since(2) @defaultValue("") */
+  email: string;
+}
+
+// {} holds defaults that aren't literals, such as { email: DEFAULT_EMAIL }
+const UserSchema = codecSchema<User>(2, {});
+const codec = createJsonCodec<User>(UserSchema);
+```
+
 ## Documentation
 
 - [Versioned Codecs guide](https://typesugar.org/guides/codec) -- full reference

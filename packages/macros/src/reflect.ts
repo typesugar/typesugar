@@ -29,7 +29,12 @@
 
 import * as ts from "typescript";
 import { defineExpressionMacro, defineAttributeMacro, globalRegistry } from "@typesugar/core";
-import { MacroContext, AttributeTarget, isSyntheticNode } from "@typesugar/core";
+import {
+  MacroContext,
+  AttributeTarget,
+  isComputedReadonly,
+  isSyntheticNode,
+} from "@typesugar/core";
 
 const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
 const dummySource = ts.createSourceFile("__dummy__.ts", "", ts.ScriptTarget.Latest);
@@ -449,14 +454,10 @@ function ownMemberNames(checker: ts.TypeChecker, type: ts.Type): Set<ts.__String
 /**
  * Is the field readonly, as the checker has it? Its declaration alone doesn't
  * say: a mapped, intersected, spread or `as const` type's field has the
- * modifiers the checker computed, which only the symbol's internal flags hold.
+ * modifiers the checker computed.
  */
 function isReadonly(prop: ts.Symbol): boolean {
-  const CheckFlagsReadonly = 1 << 3;
-  const { links } = prop as unknown as { links?: { checkFlags?: number } };
-  if (prop.flags & ts.SymbolFlags.Transient && (links?.checkFlags ?? 0) & CheckFlagsReadonly) {
-    return true;
-  }
+  if (isComputedReadonly(prop)) return true;
   if (prop.flags & ts.SymbolFlags.EnumMember) return true;
   if (prop.flags & ts.SymbolFlags.Accessor) return !(prop.flags & ts.SymbolFlags.SetAccessor);
   // Without a value declaration the field is computed, and the flag has said no.

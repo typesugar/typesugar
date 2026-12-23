@@ -423,6 +423,12 @@ or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`,
 `async` exports are value wrappers that tag a value with the `Pure<T>`, `IO<T>` and
 `Async<T>` types.
 
+`@effect` works as a JSDoc tag too, on a function or a method: `/** @effect("io") */`. Without
+parentheses, `/** @effect Clears the cache. */`, it is documentation; `/** @effect io */`, where all of
+the text is names of built-in effects, gives a warning. The names are yours to choose, so a
+misspelled one is a new effect, not an error. Callers in other
+files see the tag if the file it is in imports `@typesugar/type-system`, or is a `.d.ts`.
+
 The macro replaces `@pure` with the JSDoc tag `/** @pure */`, which a published `.d.ts` keeps. You can
 write the tag yourself, also on a `const`, a class member or an object property: the macro checks a function
 written there, and takes the tag as a promise when it holds a call's result (`const isEven = memo(...)`). A

@@ -64,6 +64,31 @@ const result = safeParse(optionMonad, "42", parseInt);
     expect(result.code).toContain("!== null ?");
   });
 
+  it.each([
+    ["using", ""],
+    ["await using", "async "],
+  ])("copies a function that has a `%s`", (using, modifier) => {
+    const code = `
+interface Eq<A> { equals(a: A, b: A): boolean }
+/** @impl Eq<number> */
+const numberEq: Eq<number> = { equals: (a, b) => a === b };
+declare function open(): Disposable & AsyncDisposable;
+${modifier}function same<A>(E: Eq<A>, x: A, y: A) {
+  ${using} _ = open();
+  if (x === null) return false;
+  return E.equals(x, y);
+}
+export const result = same(numberEq, 1, 2);
+    `;
+    const result = transformCode(code, { fileName: "auto-spec-using.ts" });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toMatch(
+      new RegExp(
+        `const __typesugar___same_\\w+ = .*{\\s*${using} _ = open\\(\\);[^}]*return x === y;`
+      )
+    );
+  });
+
   it("works without runtime registry calls", () => {
     // This test verifies that auto-specialization works purely from source
     const code = `

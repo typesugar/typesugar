@@ -1338,6 +1338,36 @@ Not reported:
   seeAlso: "https://typesugar.org/errors/TS9230",
 };
 
+export const TS9231: DiagnosticDescriptor = {
+  code: 9231,
+  severity: "warning",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "'{name}' in this pattern is a new name that matches any value, not the constant '{name}'",
+  explanation: `A name in a pattern of a match() chain binds the value that is there. It is
+never compared with a variable of the same name, so an arm written to test for
+a constant matches everything:
+
+  const ADMIN = "admin";
+  match(role).case(ADMIN).then(1).else(0);   // always 1
+
+Reported for the name of a const that holds one known value, on its own or
+inside a pattern: { role: ADMIN }, [ADMIN, rest], Some(ADMIN). Not where the
+name must be meant to bind: the value has a type that can't equal the constant,
+or the arm's own .if() reads the name.
+
+Fix one of:
+1. Compare in a guard:
+     match(role).case(v).if(v === ADMIN).then(1).else(0)
+     .case({ role: v }).if(v === ADMIN)
+   An arm with a guard covers no value, so the match may need an .else().
+2. Write the literal, .case("admin"), or a member of an enum or of an
+   "as const" object, .case(Role.Admin): both are compared, and count towards
+   covering a type that lists its values ("admin" | "user").
+3. If the arm is meant to match any value, use a name that no constant has.`,
+  seeAlso: "https://typesugar.org/errors/TS9231",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -1466,7 +1496,7 @@ Usage:
   registerExtensions("number", NumberOps);
 
 This makes the functions of NumberOps whose first parameter accepts a number available as
-methods on it, in this file only. Prefer /** @extension */ on the namespace; another file
+methods on it, in this file only. Prefer /** @extension */ on the object; another file
 imports it with an @extension tag on the import.`,
   seeAlso: "https://typesugar.org/errors/TS9402",
 };
@@ -1906,6 +1936,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9228, TS9228],
   [9229, TS9229],
   [9230, TS9230],
+  [9231, TS9231],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

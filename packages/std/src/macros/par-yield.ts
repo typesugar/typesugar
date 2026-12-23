@@ -111,6 +111,7 @@ import {
   importSelfReceiver,
   bindTypeOf,
 } from "./comprehension-utils.js";
+import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
 // ============================================================================
 // par:/yield: Labeled Block Macro
@@ -181,6 +182,17 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       return undefined;
     }
 
+    const checked = (built: ts.Expression, doMeta?: DoNotationMeta): ts.Expression | undefined =>
+      reportSuspensionsInCallbacks(ctx, built, {
+        label,
+        sequentialLabel: sequentialLabelFor(ctx, label),
+        steps,
+        result: returnExpr,
+        doMeta,
+      })
+        ? undefined
+        : built;
+
     // Infer the type constructor from the first bind step
     const firstBind = steps.find((s): s is BindStep => s.kind === "bind")!;
     // A bind of a stored comprehension is typed as that comprehension's own bind.
@@ -238,12 +250,10 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
         const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
-        const result = buildFlatMapParCombine(ctx, steps, returnExpr, meta);
-        return result;
+        return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
       // Otherwise the generic applicative chain (types with .map/.ap methods).
-      const result = buildApplicativeChain(ctx, steps, returnExpr);
-      return result;
+      return checked(buildApplicativeChain(ctx, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {
       ctx.reportWarning(
@@ -262,21 +272,29 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // 3. The generic applicative chain.
     if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName);
-      const result = buildStaticAllParCombine(ctx, steps, returnExpr, meta);
-      return result;
+      return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
     const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
     const result = parCombineBuilder
       ? parCombineBuilder(ctx, steps, returnExpr)
       : buildApplicativeChain(ctx, steps, returnExpr);
 
-    return result;
+    return checked(result, scoped.doMeta);
   },
 });
 
 // ============================================================================
 // Step Extraction (par:-specific)
 // ============================================================================
+
+/**
+ * The sequential label paired with a parallel one, to suggest in an error. By
+ * the label's own name: a file may import `all` as something else.
+ */
+function sequentialLabelFor(ctx: MacroContext, label: string): string {
+  const ownName = ctx.labelBinding(label)?.exportName ?? label;
+  return ownName === "all" ? "let" : "seq";
+}
 
 /**
  * Extract only bind and map steps from a `par:` / `all:` block.
@@ -289,10 +307,7 @@ export function extractParSteps(
   block: ts.Block,
   label: string = "par"
 ): (BindStep | MapStep)[] | undefined {
-  // Suggest the sequential label paired with this one's own name (a file
-  // may import `all` as something else, PEP-066 §6).
-  const ownName = ctx.labelBinding(label)?.exportName ?? label;
-  const seqLabel = ownName === "all" ? "let" : "seq";
+  const seqLabel = sequentialLabelFor(ctx, label);
   const steps: (BindStep | MapStep)[] = [];
 
   for (const stmt of block.statements) {
@@ -392,10 +407,7 @@ export function validateIndependence(
   steps: (BindStep | MapStep)[],
   label: string = "par"
 ): boolean {
-  // Suggest the sequential label paired with this one's own name (a file
-  // may import `all` as something else, PEP-066 §6).
-  const ownName = ctx.labelBinding(label)?.exportName ?? label;
-  const seqLabel = ownName === "all" ? "let" : "seq";
+  const seqLabel = sequentialLabelFor(ctx, label);
   const boundNames = new Set<string>();
   let valid = true;
 

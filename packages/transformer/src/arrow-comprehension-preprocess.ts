@@ -167,7 +167,7 @@ export function preprocessLabelExpressions(
       case "block-return":
         if (placement.start < start) {
           // `return COMP;` — the `;` closing the return goes inside the block.
-          s.overwrite(placement.start, start, "{ ");
+          s.overwrite(placement.start, placement.start + "return".length, "{");
           const semi = source.slice(end).match(/^[ \t]*;/);
           s.appendRight(end + (semi ? semi[0].length : 0), `${sep} return ${tag}; }`);
         } else {
@@ -176,7 +176,12 @@ export function preprocessLabelExpressions(
         }
         break;
       case "hoist": {
-        s.overwrite(placement.start, start, placement.lead);
+        // The text that the block is the value of goes after it; a directive
+        // between the two (`@ts-expect-error`) stays, to keep its line.
+        if (placement.comma !== undefined) {
+          s.overwrite(placement.comma, placement.comma + 1, ";");
+        }
+        s.remove(placement.start, placement.valueStart);
         // Close the moved declaration unless the source already does (`;`)
         // or continues it (`, other = …`).
         const after = source.slice(end).match(NEXT_SEPARATOR)?.[1];
@@ -364,9 +369,10 @@ type Placement =
   | { kind: "block-return"; start: number }
   /**
    * `<prefix>COMP` → `COMP; <prefix>__tag` (`export default `, `const r = `).
-   * `lead` is what to leave before the block (it ends the declarators before it).
+   * The prefix is the text from `start` to `valueStart`, after which there can
+   * be a directive; `comma` ends the declarators before it, if there are any.
    */
-  | { kind: "hoist"; start: number; prefix: string; lead: string }
+  | { kind: "hoist"; start: number; valueStart: number; prefix: string; comma?: number }
   /** `COMP` → `(() => { COMP; return __tag; })()`, in place. */
   | { kind: "wrap"; async: boolean }
   | { kind: "unsupported"; why: string };
@@ -700,8 +706,15 @@ function shifted<T extends LabeledBlock>(block: T, by: number): T {
   if (moved.bareReturn !== undefined) moved.bareReturn += by;
   if ("placement" in moved) {
     const placement = moved.placement as Placement;
-    if ("start" in placement) {
+    if (placement.kind === "block-return") {
       (moved as unknown as PlacedBlock).placement = { ...placement, start: placement.start + by };
+    } else if (placement.kind === "hoist") {
+      (moved as unknown as PlacedBlock).placement = {
+        ...placement,
+        start: placement.start + by,
+        valueStart: placement.valueStart + by,
+        ...(placement.comma !== undefined && { comma: placement.comma + by }),
+      };
     }
   }
   moved.inner = block.inner.map((b) => shifted(b, by));
@@ -914,13 +927,15 @@ function placementOf(
   if (parent && ts.isReturnStatement(parent)) {
     return { kind: "block-return", start: parent.getStart(sf) };
   }
+  // A directive before the block stays there, for the line below it. Another
+  // comment goes with the text before it (`= /* #__PURE__ */ let: …`).
+  const hasDirective =
+    node && /@ts-(expect-error|ignore)/.test(sf.text.slice(node.pos, block.start));
+  const valueStart = hasDirective ? node.pos : block.start;
+  const textFrom = (start: number) => sf.text.slice(start, valueStart) + (hasDirective ? " " : "");
   if (parent && ts.isExportAssignment(parent)) {
-    return {
-      kind: "hoist",
-      start: parent.getStart(sf),
-      prefix: "export default ",
-      lead: "",
-    };
+    const start = parent.getStart(sf);
+    return { kind: "hoist", start, valueStart, prefix: textFrom(start) };
   }
   // A later declarator (`const a = f(), r = let: {...}`) splits the statement
   // there, so `f()` still runs first.
@@ -928,18 +943,16 @@ function placementOf(
   if (statement && ts.isVariableStatement(statement) && isStatementList(statement.parent)) {
     const decls = statement.declarationList.declarations;
     const index = decls.indexOf(parent as ts.VariableDeclaration);
-    const declStart = decls[index].getStart(sf);
-    const start = index === 0 ? statement.getStart(sf) : decls[index - 1].end;
+    const start = (index === 0 ? statement : decls[index]).getStart(sf);
     // Not when the text to move has a block itself (`const { a = () => sum: {…} } = sum: {…}`).
     if (!blocks.some((other) => other.start >= start && other.start < block.start)) {
-      return {
-        kind: "hoist",
-        start,
-        prefix:
-          sf.text.slice(statement.getStart(sf), decls[0].getStart(sf)) +
-          sf.text.slice(declStart, block.start),
-        lead: index === 0 ? "" : "; ",
-      };
+      const prefix = textFrom(start);
+      if (index === 0) return { kind: "hoist", start, valueStart, prefix };
+      const { kind, start: comma } = tokenAt(sf.text, decls[index - 1].end);
+      if (kind === ts.SyntaxKind.CommaToken) {
+        const keywords = wordsIn(sf.text.slice(statement.getStart(sf), decls[0].getStart(sf)));
+        return { kind: "hoist", start, valueStart, prefix: `${keywords} ${prefix}`, comma };
+      }
     }
   }
   if (block.effects.yields) {
@@ -1074,6 +1087,19 @@ function tokenAt(text: string, position: number): { kind: ts.SyntaxKind; start: 
   scanner.setTextPos(position);
   const kind = scanner.scan();
   return { kind, start: scanner.getTokenStart() };
+}
+
+/** The tokens of `text` without the comments between them: `export const`. */
+function wordsIn(text: string): string {
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    /*skipTrivia*/ true,
+    ts.LanguageVariant.Standard,
+    text
+  );
+  const words: string[] = [];
+  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) words.push(scanner.getTokenText());
+  return words.join(" ");
 }
 
 function isTypeNode(node: ts.Node): boolean {

@@ -737,8 +737,7 @@ check fails either way.
 
 _Neither the mode nor the callee's build matters._ The error is there with `mode: "none"`, with the preconditions
 stripped, and for a package built without checks. Then nothing stops the wrong call at run time, so the error is worth more. It is
-also there for a call in the callee's own file, though `specialize` may put a copy without checks in its place (Wave 4 gives no
-facts there): the call breaks the contract either way.
+also there for a call in the callee's own file.
 
 _Facts come from what does run._ A check that this build strips says nothing to the calls after it, so
 fewer broken calls are found with `mode: "none"`.
