@@ -31,7 +31,7 @@ export interface TrustedFact {
 
 /** One contract condition, and what became of its check. */
 export interface ContractConditionRecord extends ReportSite {
-  readonly kind: "requires" | "ensures" | "invariant";
+  readonly kind: "requires" | "ensures" | "assert" | "invariant";
   /** The function, method or class the condition is written on. */
   readonly owner: string;
   readonly condition: string;

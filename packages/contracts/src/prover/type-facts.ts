@@ -22,6 +22,8 @@
  * NOTE (PEP-050): this module is runtime-pure and must NOT import `typescript`.
  */
 
+import type { TrustedFact } from "@typesugar/core";
+
 /**
  * Decidability level for a predicate.
  * Inspired by Coq's termination/decidability requirements.
@@ -39,8 +41,12 @@ export type ProofStrategy = "constant" | "type" | "algebra" | "linear";
  * on ("What a removed check trusts").
  *
  * - `refined-parameter`: the refined type of a parameter.
+ * - `body`: a branch taken, a check that ran, or a constant, about names
+ *   nothing has assigned since.
+ * - `object-state`: a property or element, read again with nothing in between
+ *   that could change it.
  */
-export type FactSource = "refined-parameter";
+export type FactSource = "refined-parameter" | "body" | "object-state";
 
 /**
  * What kind of value a variable or property holds. The order rules hold for
@@ -66,6 +72,11 @@ export interface TypeFact {
   refinement?: string;
   /** Why it is believed; unset for a fact given by hand (`tryProve(goal, facts)`) */
   source?: FactSource;
+  /**
+   * What the fact relies on, where that is more than `source` says: a fact
+   * from a condition that was itself proven relies on what that proof used.
+   */
+  trusts?: readonly TrustedFact[];
   /** How that refined type's predicate is decided, if it says */
   decidability?: Decidability;
 }

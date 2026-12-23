@@ -1,8 +1,8 @@
 /**
  * @contract — Attribute Macro for Function Contracts
  *
- * Activates `requires:` and `ensures:` labeled block parsing inside
- * the decorated function. Generates runtime checks (strippable) and
+ * Activates `requires:`, `ensures:` and `assert:` labeled block parsing
+ * inside the decorated function. Generates runtime checks (strippable) and
  * attempts compile-time proofs.
  *
  * @example
@@ -31,10 +31,12 @@ import {
   type AttributeTarget,
 } from "@typesugar/core";
 import { shouldEmitCheck, getContractConfig } from "../config.js";
-import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/contract-block.js";
+import { parseContractBlocks, contractLabelKindIn } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
+import { BodyFacts, type HeldCondition } from "../prover/body-facts.js";
 import { constantCondition } from "../prover/constant.js";
-import { tryProve } from "../prover/index.js";
+import { tryProve, type ProofResult } from "../prover/index.js";
+import { assertBlocksIn, replaceAssertBlocks } from "./assert.js";
 import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
 import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
@@ -43,16 +45,16 @@ import type { ContractCondition } from "../parser/predicate.js";
 export const contractAttribute = defineAttributeMacro({
   name: "contract",
   description:
-    "Enable requires:/ensures: contract blocks on a function. " +
+    "Enable requires:/ensures:/assert: contract blocks on a function. " +
     "Generates runtime checks (strippable) and attempts compile-time proofs.",
   validTargets: ["function", "method"] as AttributeTarget[],
-  // Functions/methods containing `requires:`/`ensures:` labeled blocks are
-  // treated as if decorated with @contract, so the documented block form works
+  // Functions/methods containing `requires:`/`ensures:`/`assert:` labeled blocks
+  // are treated as if decorated with @contract, so the documented block form works
   // without an explicit decorator. Only active when @typesugar/contracts is
   // loaded (which is what registers this macro). The labels in arrow
   // functions, function expressions, constructors and accessors are reported
   // as errors by the transformer (they are not contract targets).
-  triggerLabels: ["requires", "ensures"],
+  triggerLabels: ["requires", "ensures", "assert"],
   syntaxModule: "@typesugar/contracts/syntax",
 
   expand(
@@ -72,11 +74,9 @@ export const contractAttribute = defineAttributeMacro({
     const report = reportTo(ctx);
 
     // Parse requires:/ensures: blocks from the function body
-    const parsed = parseContractBlocks(
-      fn.body,
-      report,
-      contractLabelKindIn(ctx, ["requires", "ensures", ...bodyLabels(fn.body)])
-    );
+    const labelKind = contractLabelKindIn(ctx, fn.body);
+    const parsed = parseContractBlocks(fn.body, report, labelKind);
+    const assertBlocks = assertBlocksIn(fn.body, labelKind, report);
 
     if (fn.asteriskToken && (parsed.requires.length > 0 || parsed.ensures.length > 0)) {
       // A generator's body cannot be wrapped (yield is not allowed in the
@@ -110,16 +110,46 @@ export const contractAttribute = defineAttributeMacro({
     const pure = [
       areAllPure(parsed.requires),
       ...parsed.ensures.map((e) => areAllPure(e.conditions, boundName(e))),
+      ...[...assertBlocks.values()].map((conditions) => areAllPure(conditions)),
     ].every(Boolean);
     const prove = config.proveAtCompileTime && pure;
 
     // --- Precondition checks (entry state: parameter facts are valid) ---
     const preChecks: ts.Statement[] = [];
+    const preconditions: HeldCondition[] = [];
     for (const condition of parsed.requires) {
-      const check = generateConditionCheck(ctx, condition, "precondition", fn, {
+      const { check, held } = generateConditionCheck(ctx, condition, "precondition", fn, {
         prove,
       });
       if (check) preChecks.push(check);
+      if (held) preconditions.push(held);
+    }
+
+    // --- Assertions, and what is known at each point of the body ---
+    const assertChecks = new Map<ts.LabeledStatement, ts.Statement[]>();
+    const checkAssertBlock = (
+      block: ts.LabeledStatement,
+      proveHere?: (e: ts.Expression, held: readonly HeldCondition[]) => ProofResult | undefined
+    ): HeldCondition[] => {
+      const checks: ts.Statement[] = [];
+      const holding: HeldCondition[] = [];
+      for (const condition of assertBlocks.get(block) ?? []) {
+        const { check, held } = generateConditionCheck(ctx, condition, "assertion", fn, {
+          prove,
+          proveInBody: proveHere && (() => proveHere(condition.expression, holding)),
+        });
+        if (check) checks.push(check);
+        if (held) holding.push(held);
+      }
+      assertChecks.set(block, checks);
+      return holding;
+    };
+    const bodyFacts = prove
+      ? BodyFacts.read(ctx, fn, { preconditions, labelKind, assertion: checkAssertBlock })
+      : undefined;
+    // Those the walk did not reach: no proving, a body it can't read, dead code.
+    for (const block of assertBlocks.keys()) {
+      if (!assertChecks.has(block)) checkAssertBlock(block);
     }
 
     // --- Postcondition checks ---
@@ -141,12 +171,17 @@ export const contractAttribute = defineAttributeMacro({
       const checks: ts.Statement[] = [];
       for (const condition of ensuresBlock.conditions) {
         const { rewritten, captures } = extractOldCaptures(ctx, condition.expression, bindName);
-        const check = generateConditionCheck(
+        const { check } = generateConditionCheck(
           ctx,
           { ...condition, expression: rewritten },
           "postcondition",
           fn,
-          { prove, exclude, written: condition.expression }
+          {
+            prove,
+            proveInBody: () => bodyFacts?.provePostcondition(condition, bindName),
+            exclude,
+            written: condition.expression,
+          }
         );
         if (check) {
           checks.push(check);
@@ -175,6 +210,7 @@ export const contractAttribute = defineAttributeMacro({
 
     // --- Reconstruct function body ---
     const factory = ctx.factory;
+    const body = replaceAssertBlocks(ctx, parsed.body, assertChecks);
     let newBodyStatements: ts.Statement[];
 
     if (postBlocks.length > 0) {
@@ -192,7 +228,7 @@ export const contractAttribute = defineAttributeMacro({
             // result keeps its precise type (a tuple is not widened).
             fn.type,
             factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-            factory.createBlock(parsed.body, true)
+            factory.createBlock(body, true)
           )
         ),
         undefined,
@@ -221,7 +257,7 @@ export const contractAttribute = defineAttributeMacro({
         factory.createReturnStatement(resultVar),
       ];
     } else {
-      newBodyStatements = [...preChecks, ...allOldCaptures, ...parsed.body];
+      newBodyStatements = [...preChecks, ...allOldCaptures, ...body];
     }
 
     const newBody = factory.createBlock(newBodyStatements, true);
@@ -265,68 +301,97 @@ export const contractAttribute = defineAttributeMacro({
 // Helpers
 // ============================================================================
 
-/**
- * Generate a runtime check statement for a contract condition.
- * Returns undefined if the condition is proven or stripping is enabled.
- */
+type CheckKind = "precondition" | "postcondition" | "assertion";
+
+/** What each kind of check is called, and stripped with. */
+const CHECKS = {
+  precondition: {
+    label: "requires",
+    title: "Precondition",
+    error: "PreconditionError",
+    strippedWith: "precondition",
+  },
+  postcondition: {
+    label: "ensures",
+    title: "Postcondition",
+    error: "PostconditionError",
+    strippedWith: "postcondition",
+  },
+  assertion: {
+    label: "assert",
+    title: "Assertion",
+    error: "AssertionError",
+    strippedWith: "precondition",
+  },
+} as const;
+
+/** A condition's check, and what is known once it has run. */
+interface CheckedCondition {
+  /** Undefined if the condition is proven or stripped. */
+  check?: ts.Statement;
+  /** Undefined if it is stripped: nothing says that it holds. */
+  held?: HeldCondition;
+}
+
+/** Generate the runtime check for a contract condition, unless it needs none. */
 function generateConditionCheck(
   ctx: MacroContext,
   condition: ContractCondition,
-  type: "precondition" | "postcondition",
+  kind: CheckKind,
   fn: ts.FunctionDeclaration | ts.MethodDeclaration,
   opts: {
     prove: boolean;
     exclude?: ReadonlySet<string>;
+    /** Try to prove it from what is known where it runs (`prover/body-facts.ts`). */
+    proveInBody?: () => ProofResult | undefined;
     /** The condition as written, where `condition` holds a rewritten one. */
     written?: ts.Expression;
   }
-): ts.Statement | undefined {
+): CheckedCondition {
+  const { label, title, error, strippedWith } = CHECKS[kind];
+  const written = opts.written ?? condition.expression;
   const record = (outcome: ConditionOutcome): void =>
-    recordOutcome(
-      ctx,
-      type === "precondition" ? "requires" : "ensures",
-      fn,
-      opts.written ?? condition.expression,
-      outcome
-    );
-  if (!shouldEmitCheck(type)) {
+    recordOutcome(ctx, label, fn, written, outcome);
+  if (!shouldEmitCheck(strippedWith)) {
     record("stripped");
-    return undefined;
+    return {};
   }
+  const removed = (proof: ProofResult): CheckedCondition => {
+    record(proof);
+    return { held: { condition: written, trusts: proof.trusts ?? [] } };
+  };
 
+  // An `assert:` runs where it is written, so its names mean what they say.
+  const constant = constantCondition(
+    ctx,
+    condition.expression,
+    kind === "assertion" ? {} : { outside: fn, bound: opts.exclude }
+  );
   // Try compile-time proof
   if (opts.prove) {
-    const proof = tryProve(ctx, condition, fn, { exclude: opts.exclude });
-    if (proof.proven) {
-      record(proof);
-      return undefined;
+    const inBody = constant !== undefined ? undefined : opts.proveInBody?.();
+    if (inBody) return removed(inBody);
+    // The parameters' facts are text about their names, which a block of the
+    // body can give to other variables: not for an `assert:`.
+    if (kind !== "assertion") {
+      const proof = tryProve(ctx, condition, fn, { exclude: opts.exclude });
+      if (proof.proven) return removed(proof);
     }
   }
 
   // Try constant evaluation
-  const constant = constantCondition(ctx, condition.expression, fn, opts.exclude);
-  if (constant === true) {
-    record(STATICALLY_TRUE);
-    return undefined;
-  }
+  if (constant === true) return removed(STATICALLY_TRUE);
   if (constant === false) {
-    ctx.reportError(
-      condition.expression,
-      `${type === "precondition" ? "Precondition" : "Postcondition"} is statically false: ${condition.sourceText}`
-    );
+    ctx.reportError(condition.expression, `${title} is statically false: ${condition.sourceText}`);
   }
 
   record("kept");
-  const label = type === "precondition" ? "Precondition" : "Postcondition";
-  const message = condition.message ?? `${label} failed: ${condition.sourceText}`;
-  const errorClass = ctx.ensureImport(
-    type === "precondition" ? "PreconditionError" : "PostconditionError",
-    "@typesugar/contracts"
-  );
+  const message = condition.message ?? `${title} failed: ${condition.sourceText}`;
+  const errorClass = ctx.ensureImport(error, "@typesugar/contracts");
 
   // Generate: if (!(condition)) throw new PreconditionError(message);
   const factory = ctx.factory;
-  return factory.createIfStatement(
+  const check = factory.createIfStatement(
     factory.createPrefixUnaryExpression(
       ts.SyntaxKind.ExclamationToken,
       factory.createParenthesizedExpression(condition.expression)
@@ -337,6 +402,7 @@ function generateConditionCheck(
       ),
     ])
   );
+  return { check, held: { condition: written, trusts: [] } };
 }
 
 /**

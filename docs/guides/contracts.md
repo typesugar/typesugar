@@ -5,7 +5,7 @@ The `@typesugar/contracts` package provides Eiffel/Dafny-style Design by Contrac
 ## Basic Usage
 
 ```typescript
-import "@typesugar/contracts/syntax"; // activate requires:/ensures: block syntax
+import "@typesugar/contracts/syntax"; // activate requires:/ensures:/assert: block syntax
 import { requires, ensures, invariant, old } from "@typesugar/contracts";
 
 function divide(a: number, b: number): number {
@@ -21,7 +21,7 @@ function divide(a: number, b: number): number {
 
 ### Activation
 
-The bare block form is import-scoped (PEP-052): `requires:`/`ensures:` blocks
+The bare block form is import-scoped (PEP-052): `requires:`/`ensures:`/`assert:` blocks
 only apply `@contract` in files that import the activation marker,
 `import "@typesugar/contracts/syntax";`. Without it the labels are left as
 ordinary JavaScript and the compiler warns (TS9224) with a hint naming the
@@ -30,7 +30,7 @@ import. The explicit `@contract` decorator needs no marker — importing the
 
 ### Block form vs. inline form
 
-A function containing `requires:`/`ensures:` labeled blocks is treated as if it
+A function containing `requires:`/`ensures:`/`assert:` labeled blocks is treated as if it
 were decorated with [`@contract`](#block-style) — no decorator is required
 (in files that import `@typesugar/contracts/syntax`). The
 block form is the recommended way to write postconditions:
@@ -54,15 +54,18 @@ function withdraw(account: Account, amount: Positive): number {
 
 Rules for the block form:
 
-- Each statement in a `requires:`/`ensures:` block is one condition — an
+- Each statement in a `requires:`/`ensures:`/`assert:` block is one condition — an
   expression statement, optionally `(condition, "message");`. The message must
   be a string literal (anything else is a warning and the default message is
-  used). Any other statement (`const`, `if`, ...) is a compile error.
+  used). Any other statement (`const`, `if`, ...) is a compile error. A single condition needs no
+  braces: `requires: amount > 0;`.
+- `requires:` and `ensures:` belong at the top level of the function body. Inside another block
+  (an `if`, a loop) they are a compile error; use [`assert:`](#assertions-assert) there.
 - Blocks are supported in function declarations and methods (including
   `async` ones — postconditions see the awaited value). In arrow functions,
   function expressions, constructors and accessors the labels are a compile
   error, and `@contract` on a generator function is an error.
-- A failed check throws `PreconditionError` / `PostconditionError` (both
+- A failed check throws `PreconditionError`, `PostconditionError` or `AssertionError` (all
   extend `ContractError`); `@invariant` throws `InvariantError`. The
   transformer adds the import from `@typesugar/contracts`.
 
@@ -76,7 +79,7 @@ postcondition.
 
 A check disappears when it is proven or when `mode` strips it, and any side effect in its condition
 would disappear with it. So a condition that can have one is a compile error, in every form:
-`requires:`, `ensures:`, inline `requires()`/`ensures()` and `@invariant`.
+`requires:`, `ensures:`, `assert:`, inline `requires()`/`ensures()` and `@invariant`.
 
 ```typescript
 requires: {
@@ -260,6 +263,36 @@ function withdraw(account: Account, amount: Positive): Balance {
 }
 ```
 
+## Assertions (assert)
+
+An `assert:` block states what holds at one point of the body. It can stand in any block of the function:
+
+```typescript
+import "@typesugar/contracts/syntax";
+import type { Finite } from "@typesugar/type-system";
+
+function clampToByte(n: Finite): number {
+  ensures: {
+    result >= 0;
+    result <= 255;
+  }
+  if (n < 0) return 0;
+  assert: {
+    (n >= 0, "negatives are handled above");
+  }
+  if (n > 255) return 255;
+  return n;
+}
+```
+
+A condition that fails throws `AssertionError`. With `proveAtCompileTime`, a condition that is proven at that
+point leaves no code, as all three do here. Either way the statements after it can rely on it, so an
+`assert:` is also how you give the prover a step it does not find itself.
+
+`mode` strips assertions together with preconditions. A nested function has its own contract: an `assert:`
+in a function declaration belongs to that function, and one in an arrow function or function expression is a
+compile error.
+
 ## Class Invariants
 
 `@invariant` decorators enforce class-level constraints:
@@ -333,7 +366,8 @@ for proven conditions.
 The prover runs layers in order, stopping at the first success:
 
 1. **Constant evaluation** — Static values, `comptime()` results
-2. **Type deduction** — Facts from `Refined<T, Brand>` parameter types
+2. **Type deduction** — Facts from `Refined<T, Brand>` parameter types and from the
+   [function body](#facts-from-the-function-body)
 3. **Algebraic rules** — Equational laws (identity, associativity,
    commutativity), only when a fact asserts the property for that exact
    operation (e.g. `commutative(add)`)
@@ -342,15 +376,71 @@ The prover runs layers in order, stopping at the first success:
 Proving is opt-in (`proveAtCompileTime: true`) and **experimental**. Because a
 proven condition has its runtime check removed, the prover is deliberately
 conservative: it only reasons about comparisons between variables and numeric
-literals (plus two-term sums/differences, with IEEE floating-point–aware
+literals (plus negation and two-term sums/differences, with IEEE floating-point–aware
 rules), treats facts from refined parameter types as holding at function
 entry, and takes none from a parameter whose value can change after it was
 refined (an array or object, unless its type is
 [`@frozen`](/guides/contracts-refined#values-that-can-change)) or that
 [can receive a value its type excludes](/guides/contracts-refined#parameters-that-give-no-facts),
-`undefined` included. For postconditions it also ignores facts about parameters that are
-reassigned in the body, are not of a primitive type, or are shadowed by the
-result name, and about parameters that another parameter's default value assigns. Anything else falls back to a runtime check.
+`undefined` included, or that another parameter's default value assigns. Anything else falls back to a runtime check.
+
+### Facts from the function body
+
+A postcondition or an `assert:` is proven from what holds where it runs:
+
+- **branches**: the condition of an `if`, a ternary, a `while` or a `for`, inside it;
+- **early exits**: after `if (n < 0) return 0;`, that `n < 0` is false;
+- **checks that ran**: a `requires:` or an earlier `assert:`, unless `mode` stripped it;
+- **constants**: `const MAX = 100` or `const SIZE = comptime(...)`, declared in the same file.
+
+A postcondition is proven at every `return`, with the returned expression in place of `result`. If one
+`return` can't be proven, the check stays for all of them.
+
+```typescript
+function magnitude(n: Finite): number {
+  ensures: {
+    result >= 0; // proven: -n where n < 0, and n where it is not
+  }
+  return n < 0 ? -n : n;
+}
+```
+
+With `n: number` that check stays, because `n` may be `NaN`: neither `NaN < 0` nor `NaN >= 0` is true.
+The same goes for every comparison known only to be false. Declare the parameter `Finite`, or test
+`Number.isFinite(n)` first.
+
+How long a fact lasts depends on what it is about:
+
+| About                                                         | Lasts until                                                      |
+| ------------------------------------------------------------- | ---------------------------------------------------------------- |
+| a `const`, or a parameter never assigned, of a primitive type | the end of its scope                                             |
+| a `let`, `var` or assigned parameter                          | it is assigned. If a nested function assigns it, it has no facts |
+| a property or an element (`box.n`, `xs[i]`)                   | anything runs that could change an object (see below)            |
+| the `length` of a string or a `Vec`                           | the string or `Vec` does                                         |
+| a variable from outside the function that is not a `const`    | it has no facts                                                  |
+
+Any object may be changed by a call, `new`, `await`, a write to a property, iterating anything but a string, or a `using`
+variable when its block, loop or `switch` ends. The only calls that change nothing are the built-in functions a condition may
+call, on a primitive or a global object and with primitive arguments: `s.trim()`, `Math.max(a, b)`. `m.get(key)` and
+`xs.includes(1)` may run a subclass's own method.
+
+A test of a property's type lasts as long as any other fact about it. In `if (typeof o.n === "number" && o.n > 5)`,
+`o.n` is a number until something runs that could change `o`. After that it has the type it is declared with, even
+where TypeScript still says `number`. The prover knows `typeof`, comparison with `undefined` or `null`, a test of
+the value itself (`if (o.n)`), and a literal tag (`r.kind === "ok"`). It doesn't use `instanceof`, a type guard or
+`switch (r.kind)` to narrow a property.
+
+After an `if`, what holds on both paths is kept. Into a loop, a `switch` or a `try`, and out of it, go only the
+facts that nothing inside can end. The prover finds no loop invariants.
+
+The body gives no facts at all, and every check in it stays unless the parameter types prove it, when:
+
+- the program is compiled without `strictNullChecks`, or the body uses `eval` or `arguments`;
+- the function is a public method of an `@invariant` class, whose body the invariant's check wraps;
+- the file activates or declares a typeclass with operators, because `a === b` may then call an instance.
+
+A body that contains another macro which could expand to a `return`, such as a `let:` block or `match()`, keeps
+its postconditions' checks.
 
 ### What a removed check trusts
 
@@ -371,10 +461,13 @@ Removed checks, and what each one trusts:
 | Source               | Holds because                                                                                                  | Fails when                                                                                    |
 | -------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, or JavaScript passed it                               |
+| `body`               | a branch, an early exit or a check that ran says so                                                            | never, if the prover is right                                                                 |
+| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                      | the property is a getter behind a type that says it is a field, or the object is a `Proxy`    |
 | `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                             |
 | `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given |
 
-A check on a constant (`1 < 2`) trusts nothing; the report counts those and lists them with `--verbose`.
+A check on a constant (`1 < 2`) trusts nothing, and one proven from `body` facts alone trusts nothing outside
+the function; the report counts those and lists them with `--verbose`.
 Every removal also trusts the prover itself. A fuzz test in the package looks for values that satisfy the
 facts and break a proven condition.
 
@@ -436,6 +529,10 @@ A value that was right and has changed:
   so can an `await`, a write through another name for the object, `xs.reverse()`, a getter that gives a new value
   each time, and, for a `let`, a function that assigns it. The same goes for a union told apart by its tag
   (`if (r.kind === "ok") { reset(r); take(r.value); }`).
+
+- **A copy made after the change.** The prover forgets what `typeof o.n === "number"` told it when a call changes `o`,
+  but `const a = o.n` after that call still has the type `number`, and the prover believes the type of a variable. Copy
+  first, then test the copy.
 
 - **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, and so
   does passing `positives` to a function that takes `number[]` and writes to it. A property is the same:
@@ -745,11 +842,14 @@ export default {
 };
 ```
 
-| Mode           | Preconditions | Postconditions | Invariants |
-| -------------- | ------------- | -------------- | ---------- |
-| `"full"`       | Emitted       | Emitted        | Emitted    |
-| `"assertions"` | Stripped      | Stripped       | Emitted    |
-| `"none"`       | Stripped      | Stripped       | Stripped   |
+| Mode           | `requires:` and `assert:` | `ensures:` | `@invariant` |
+| -------------- | ------------------------- | ---------- | ------------ |
+| `"full"`       | Emitted                   | Emitted    | Emitted      |
+| `"assertions"` | Stripped                  | Stripped   | Emitted      |
+| `"none"`       | Stripped                  | Stripped   | Stripped     |
+
+`"assertions"` keeps class invariants only, despite its name. `contracts.strip.preconditions` strips `assert:`
+too. A stripped check is never a fact for another proof.
 
 ### Via Environment Variable
 
@@ -898,7 +998,7 @@ packages/contracts/src/
     linear.ts           # Fourier-Motzkin solver
     certificate.ts      # Proof certificates
   parser/
-    contract-block.ts   # Parse requires:/ensures: blocks
+    contract-block.ts   # Parse requires:/ensures:/assert: blocks
     predicate.ts        # Normalize predicates
 ```
 

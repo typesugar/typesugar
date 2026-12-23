@@ -36,6 +36,7 @@ import {
   isInOptedOutScope,
   isMacroOptedOut,
   isSyntheticNode,
+  labeledStatementsIn,
   preserveSourceMap,
   ExpansionTracker,
   MacroExpansionCache,
@@ -752,8 +753,8 @@ class MacroTransformer {
   }
 
   /**
-   * Report an error for a top-level, block-shaped trigger label (e.g. a
-   * contract's `requires:` / `ensures:`) in a function-like node that the
+   * Report an error for a block-shaped trigger label (e.g. a contract's
+   * `requires:` / `assert:`), at any depth, in a function-like node that the
    * implicit trigger-label dispatch does not support (arrow functions,
    * function expressions, constructors, accessors). Only fires when the
    * label's macro is activated for this file, so ordinary labels in files
@@ -770,8 +771,7 @@ class MacroTransformer {
     const body = (node as ts.FunctionLikeDeclaration).body;
     if (!body || !ts.isBlock(body) || isSyntheticNode(node)) return;
 
-    for (const stmt of body.statements) {
-      if (!ts.isLabeledStatement(stmt)) continue;
+    for (const stmt of labeledStatementsIn(body)) {
       const macro = getActivatedTriggerLabel(this.ctx, stmt)?.macro;
       if (!macro) continue;
       this.ctx.reportError(
@@ -2514,8 +2514,9 @@ class MacroTransformer {
 
   /**
    * Implicitly apply a trigger-label attribute macro (e.g. @contract) to a
-   * function/method whose body contains a matching top-level labeled block
-   * (e.g. `requires:` / `ensures:`), as if it were explicitly decorated.
+   * function/method whose body contains a matching labeled block at any depth
+   * (`requires:` at the top, `assert:` inside an `if`), as if it were
+   * explicitly decorated. The macro decides where each label may stand.
    *
    * This makes the documented contract-block form work without an explicit
    * `@contract` decorator. It only fires when a package registering a macro
@@ -2534,15 +2535,14 @@ class MacroTransformer {
       return undefined;
     }
 
-    // Find the first top-level labeled statement whose label the file's
+    // Find the first labeled statement of the function whose label the file's
     // imports bind to a trigger-label attribute macro (PEP-066 §6). Only
     // contract-block-shaped bodies qualify (`label: { ... }` or
     // `label: (result) => { ... }`), so ordinary loop/break labels like
     // `requires: for (...)` are never hijacked.
     let macro: AttributeMacro | undefined;
     const hintedUnactivated = new Set<AttributeMacro>();
-    for (const stmt of body.statements) {
-      if (!ts.isLabeledStatement(stmt)) continue;
+    for (const stmt of labeledStatementsIn(body)) {
       const activated = getActivatedTriggerLabel(this.ctx, stmt);
       if (activated) {
         macro = activated.macro;

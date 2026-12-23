@@ -98,6 +98,35 @@ describe("implicit trigger-label attribute macro dispatch", () => {
     expect(hint).toBeDefined();
   });
 
+  it("applies the macro to a lone expression, and to a label at any depth", () => {
+    for (const [i, body] of [
+      "ensures: amount > 0;",
+      "if (amount > 0) { ensures: { amount > 1; } }",
+      "for (;;) switch (amount) { case 1: try {} finally { ensures: { amount > 1; } } }",
+    ].entries()) {
+      const result = transformCode(
+        `import "${SYNTAX_MODULE}";\nfunction f(amount: number) { ${body} }`,
+        { fileName: `implicit-label-deep-${i}.ts` }
+      );
+      expect(result.code, body).toContain(MARKER);
+    }
+  });
+
+  it("leaves a function alone for the label of a function or class inside it", () => {
+    const result = transformCode(
+      `
+      import "${SYNTAX_MODULE}";
+      export function outer(amount: number): number {
+        class Inner { m(k: number) { ensures: { k > 0; } } }
+        const kept = "outer stays";
+        return amount;
+      }
+      `,
+      { fileName: "implicit-label-inner.ts" }
+    );
+    expect(result.code).toContain("outer stays");
+  });
+
   it("does not hijack an ordinary (non-block-shaped) label with the same name", () => {
     const fileName = "implicit-label-3.ts";
 

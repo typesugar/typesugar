@@ -20,7 +20,9 @@
  *    a numeric literal or a variable path (`x`, `s.length`). Facts are split
  *    on TOP-LEVEL `&&` only (parsed, never `split("&&")`); any other conjunct
  *    (disjunctions, `%`, calls, `*`, ...) is ignored — dropping a fact can
- *    only make the prover prove less.
+ *    only make the prover prove less. Two shapes are rewritten to an atom:
+ *    `-x op c` to `x flip(op) -c` (negating a double is exact), and
+ *    `!(A op B)` to the opposite comparison, under rule 3.
  *
  * 2. **Fourier-Motzkin over these atoms only.** Every atom becomes a
  *    constraint with unit coefficients: either a bound `±v (<|<=) c` or a
@@ -36,7 +38,9 @@
  *    in at least one used fact atom is known not to be NaN. A goal is only
  *    attempted when every variable it mentions is mentioned by some used fact
  *    atom (otherwise e.g. `x <= x` would "normalise" to `0 <= 0` and be
- *    proven, but is false for NaN).
+ *    proven, but is false for NaN). For the same reason the fact `!(x < y)`
+ *    is `x >= y` only when other facts show that neither side is NaN, and
+ *    never shows it itself. As a goal, `!(x < y)` follows from `x >= y`.
  *
  * 4. **Sums/differences** (`a + b op c`, `a - b op c`, one side a literal)
  *    are NOT fed to Fourier-Motzkin — `fl(a + b)` is not `a + b`, and
@@ -125,11 +129,56 @@ interface Atom {
   loose?: boolean;
 }
 
+/** `a op b` as `b flip(op) a`, or as `-a flip(op) -b`. */
+const FLIPPED: Record<CmpOp, CmpOp> = { "<": ">", "<=": ">=", ">": "<", ">=": "<=", "===": "===" };
+
+/** The comparison that holds when `a op b` does not, for operands that are not NaN. */
+const OPPOSITE: Record<string, "<" | "<=" | ">" | ">=" | undefined> = {
+  "<": ">=",
+  "<=": ">",
+  ">": "<=",
+  ">=": "<",
+};
+
+/** `x` for `-x`. */
+function negatedTerm(e: Expr): Term | undefined {
+  if (e.kind !== "unary" || e.op !== "-") return undefined;
+  const term = toTerm(e.arg);
+  return term?.kind === "var" ? term : undefined;
+}
+
+/**
+ * `-x op c`, `c op -x` and `-x op -y` with the minus moved to the other side.
+ * Unary minus makes a number of its operand, so an equality only says so much
+ * of `x` as `x == c` does: it is loose.
+ */
+function toNegatedAtom(e: Expr & { kind: "binary" }): Atom | undefined {
+  if (!CMP_OPS.has(e.op)) return undefined;
+  const [l, r] = [negatedTerm(e.left), negatedTerm(e.right)];
+  const side = (negated: Term | undefined, written: Expr): Term | undefined => {
+    if (negated) return negated;
+    const term = toTerm(written);
+    return term?.kind === "num" ? { kind: "num", value: -term.value } : undefined;
+  };
+  const left = side(l, e.left);
+  const right = side(r, e.right);
+  if (!(l || r) || !left || !right) return undefined;
+  const op = FLIPPED[e.op as CmpOp];
+  return { left, op, right, ...(op === "===" ? { loose: true } : {}) };
+}
+
+/** `!(a < b)` as `a >= b`: true of operands that are not NaN. */
+function opposite(e: Expr): Expr | undefined {
+  if (e.kind !== "unary" || e.op !== "!" || e.arg.kind !== "binary") return undefined;
+  const op = OPPOSITE[e.arg.op];
+  return op && { ...e.arg, op };
+}
+
 function toAtom(e: Expr): Atom | undefined {
   if (e.kind !== "binary") return undefined;
   const left = toTerm(e.left);
   const right = toTerm(e.right);
-  if (!left || !right) return undefined;
+  if (!left || !right) return toNegatedAtom(e);
   if (CMP_OPS.has(e.op)) return { left, op: e.op as CmpOp, right };
   // `v == 5`: loose equality with a NUMERIC LITERAL compares ToNumber(v), the
   // same coercion the relational operators apply against a literal, so it is
@@ -276,6 +325,17 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
     usedFacts: [],
     conjunctKeys: new Map(),
   };
+  // Shown not to be NaN by something other than a loose `v == 5`, which "5" passes.
+  const comparable = new Set<string>();
+  const negated: Array<{ atom: Atom; fact: TypeFact }> = [];
+  const use = (atom: Atom, fact: TypeFact): void => {
+    for (const k of atomConstraints(atom, fact.predicate)) {
+      base.constraints.push(atom.loose ? { ...k, loose: true } : k);
+    }
+    for (const t of [atom.left, atom.right]) {
+      if (t.kind === "num" && Number.isFinite(t.value)) base.constants.add(t.value);
+    }
+  };
   const unordered = new Set<string>();
   for (const fact of facts) {
     for (const [path, type] of Object.entries(fact.valueTypes ?? {})) {
@@ -283,6 +343,8 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
       if (type === "other") unordered.add(path);
     }
   }
+  const isUnordered = (atom: Atom): boolean =>
+    [...termVars(atom.left), ...termVars(atom.right)].some((v) => unordered.has(v));
   for (const fact of facts) {
     const e = parsePredicate(fact.predicate);
     if (!e) continue;
@@ -290,31 +352,37 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
     for (const part of conjuncts(e)) {
       base.conjunctKeys.set(exprKey(part), fact);
       const atom = toAtom(part);
-      if (atom && [...termVars(atom.left), ...termVars(atom.right)].some((v) => unordered.has(v))) {
-        continue;
-      }
+      if (atom && isUnordered(atom)) continue;
       if (atom) {
-        for (const k of atomConstraints(atom, fact.predicate)) {
-          base.constraints.push(atom.loose ? { ...k, loose: true } : k);
-        }
-        for (const t of [atom.left, atom.right]) {
-          if (t.kind === "var") base.mentioned.add(t.name);
-          else if (Number.isFinite(t.value)) base.constants.add(t.value);
+        use(atom, fact);
+        for (const v of [...termVars(atom.left), ...termVars(atom.right)]) {
+          base.mentioned.add(v);
+          if (!atom.loose) comparable.add(v);
         }
         used = true;
         continue;
       }
+      const opposed = opposite(part);
+      const oppositeAtom = opposed && toAtom(opposed);
+      if (oppositeAtom && !isUnordered(oppositeAtom)) negated.push({ atom: oppositeAtom, fact });
       if (part.kind === "call" && part.args.length === 1) {
         const callee = variablePath(part.callee);
         const arg = variablePath(part.args[0]);
         if (callee && arg && FINITE_PREDICATES.has(callee)) {
           base.finite.add(arg);
           base.mentioned.add(arg);
+          comparable.add(arg);
           used = true;
         }
       }
     }
     if (used) base.usedFacts.push(fact);
+  }
+  for (const { atom, fact } of negated) {
+    if (![...termVars(atom.left), ...termVars(atom.right)].every((v) => comparable.has(v)))
+      continue;
+    use(atom, fact);
+    if (!base.usedFacts.includes(fact)) base.usedFacts.push(fact);
   }
   return base;
 }
@@ -501,6 +569,8 @@ function proveConjunct(base: FactBase, part: Expr): { rule: string; why: string 
     const why = proveSum(base, sum);
     if (why) return { rule: "linear_sum_bounds", why };
   }
+  const opposed = opposite(part);
+  if (opposed) return proveConjunct(base, opposed);
   return undefined;
 }
 

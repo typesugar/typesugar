@@ -268,7 +268,7 @@ npx typesugar doctor
 | `@typesugar/reflect`   | `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()`, `@reflect`                                           |
 | `@typesugar/sql`       | `sql` tagged template                                                                                      |
 | `@typesugar/typeclass` | `@typeclass`, `@impl`, `@derive`, `summon<T>()`, `derived<T>()`                                            |
-| `@typesugar/contracts` | `requires:`, `ensures:`, `invariant:`                                                                      |
+| `@typesugar/contracts` | `requires:`, `ensures:`, `assert:`, `@invariant`                                                           |
 | `@typesugar/std`       | `match()` (fluent pattern matching, `match: switch`), extension methods                                    |
 | `@typesugar/fp`        | `Option`, `Either`, `IO`, `List`                                                                           |
 

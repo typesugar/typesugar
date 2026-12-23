@@ -389,9 +389,11 @@ export interface AttributeMacro extends MacroDefinitionBase {
   /**
    * Labels that implicitly trigger this attribute macro on an enclosing
    * function/method, even without an explicit decorator. When the transformer
-   * sees a function or method whose body contains a top-level labeled block
-   * (e.g. `requires:` / `ensures:`) matching one of these labels, it applies
-   * this attribute macro as if the function were decorated with it.
+   * sees a function or method whose body contains a labeled block matching one
+   * of these labels, at any depth outside nested functions (`requires:` at the
+   * top, `assert:` inside an `if`), it applies this attribute macro as if the
+   * function were decorated with it. Where a label may stand is the macro's
+   * to check.
    *
    * Used by `@contract` so the documented `requires:`/`ensures:` block form
    * works without an explicit `@contract` decorator. The macro only activates
