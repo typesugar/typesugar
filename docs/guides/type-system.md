@@ -396,7 +396,9 @@ assertPure(() => add(1, 2));
 - a write to a property or element (`o.n = 1`, `xs[0] = 1`, `delete o.n`), unless the function created
   the object and holds it in a `const` (`const seen = {}`, `const copy = xs.slice()`,
   `const o = Object.assign({}, p)`, `new Uint8Array(n)`). A write one level down (`table[i][j] = 1`,
-  `groups[k].n++`) is allowed when everything the function puts in the `const` is new too.
+  `groups[k].n++`) is allowed when everything the function puts in the `const` is new too, and nothing
+  else can put something in it: don't pass it on, call a method on what `table.sort()` or
+  `table.reverse()` returns, or read the third parameter of a `table.forEach` callback.
 
 An instance of your own class does not count as created, since its constructor and setters can do anything.
 Nor does an object held in a `let`. Build the value first and pass it to the constructor, or use a `const`.

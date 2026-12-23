@@ -107,7 +107,8 @@ call included:
     iterator made in the condition (`m.values().every(...)`, but not `flatMap`, whose function may return
     another iterator), and `.test` on a regular expression without the `g` or `y` flag, written in place
     or held in a `const`;
-  - `old(...)` and `comptime(...)`.
+  - `old(...)`, `comptime(...)`, and [`forall`, `exists` and `range`](#every-element-of-an-array-forall-exists), whose
+    predicate must be pure too.
 
 ```typescript
 /** @pure */
@@ -293,6 +294,59 @@ point leaves no code, as all three do here. Either way the statements after it c
 in a function declaration belongs to that function, and one in an arrow function or function expression is a
 compile error.
 
+## Every Element of an Array (forall, exists)
+
+`forall(xs, predicate)` is true when the predicate holds of every element of an array, and `exists(xs, predicate)` when
+it holds of at least one:
+
+```typescript
+import "@typesugar/contracts/syntax";
+import { forall } from "@typesugar/contracts";
+
+/** The first level at or above `threshold`, or -1. */
+function firstAbove(levels: readonly number[], threshold: number): number {
+  requires: {
+    (forall(levels, (l) => l >= 0 && l <= 100), "level out of range"); // reads every level: O(n)
+  }
+  ensures: {
+    (result >= -1 && result <= 100, "result out of range"); // proven, from the forall
+  }
+  for (const l of levels) {
+    if (l >= threshold) return l;
+  }
+  return -1;
+}
+```
+
+**The check costs O(n) on every call**: it runs the predicate on each element until one settles the answer. For 1,000
+numbers that is about 1.5 µs (Node, a one-comparison predicate). In a function that itself reads only a few elements,
+the check can cost more than the work. Then assert the elements you read instead (`assert: xs[i] >= 0;`), or strip the
+check in production with [`mode`](#configuration).
+
+Both also take a range of integers: `forall(range(from, to), (i) => ...)` runs from `from` up to `to`, which it leaves out.
+
+```typescript
+forall(range(1, xs.length), (i) => xs[i - 1] <= xs[i]); // sorted
+forall(xs, (x, i) => i === 0 || xs[i - 1] <= x); // the same: a predicate may take the index
+```
+
+What they do at run time:
+
+- They read every index from 0 up to the length. A hole in a sparse array is `undefined`, as `for…of` reads it;
+  `xs.every(...)` skips holes.
+- Of an empty array, `forall` is true and `exists` is false.
+- The predicate's result counts as an `if` would count it: `(p) => p.name` is false for an empty name.
+- They take a `range`, or anything with a length and indexes: an array, a tuple, a typed array or a string. TypeScript
+  rejects a `Map` or a `Set`, and where it has no type to go by (`result` in a postcondition), it throws a `TypeError`.
+  Spread it: `forall([...set], ...)`.
+- `range(2, 2)`, `range(3, 0)` and a range with a `NaN` bound have no integers. Of fractions, `range(0.5, 3)` is 1 and 2.
+  A bound that no loop could reach, such as `Infinity`, throws a `RangeError`.
+
+They are ordinary functions, so they work under another name, without the transformer and outside a contract. A failed
+check doesn't say which element broke it; for that, use an `assert:` in the loop.
+
+What the prover does with them is under [What a `forall` says of an element](#what-a-forall-says-of-an-element).
+
 ## Class Invariants
 
 `@invariant` decorators enforce class-level constraints:
@@ -444,6 +498,66 @@ The body gives no facts at all, and every check in it stays unless the parameter
 A body that contains another macro which could expand to a `return`, such as a `let:` block or `match()`, keeps
 its postconditions' checks.
 
+### What a `forall` says of an element
+
+A `forall` that ran, or that an `if` tested, gives its predicate for each element read in one of these ways:
+
+- the variable of a loop, `for (const x of xs)`, when nothing in the loop could change an object or assign a variable the
+  predicate uses. Any call or `new` in the loop could, even in `throw new Error(...)`;
+- `xs[i]`, with `i` proven to be an integer from 0 up to the length.
+
+```typescript
+function pick(xs: readonly number[], i: Int): number {
+  requires: {
+    forall(xs, (x) => x > 0);
+  }
+  ensures: {
+    result >= 0;
+  }
+  if (i < 0 || i >= xs.length) return 0;
+  return xs[i]; // proven: i is in bounds, and every element is above 0
+}
+```
+
+A constant index works too: `xs[0]` after `if (xs.length === 0) return 0;`. The `i` of `for (let i = 0; ...)` doesn't, because
+that takes a loop invariant. Use `for…of`, or start the loop with `assert: { Number.isInteger(i) && i >= 0; }`.
+
+A `forall` is itself proven when its predicate follows, for any element, from:
+
+- another `forall` over the same array: from `forall(xs, (x) => x > 1)`, `forall(xs, (x) => x >= 0)`;
+- the type of the elements, when the array is a parameter of a [`@frozen`](/guides/contracts-refined#values-that-can-change)
+  type: `v: Vec<Positive, 3>` proves `forall(v, (x) => x > 0)`. It gives `x > 0` for an element read as above, too.
+
+An `exists`, and a `forall` over a `range`, is proven only by the same condition over the same values.
+
+What a `forall` says lasts like any other fact about an element: until something runs that could change an object. What the
+type of a frozen array says of its elements lasts for the whole function.
+
+**The type `readonly Positive[]` proves nothing about the elements**, and neither does `Positive[]` or a tuple.
+TypeScript lets a caller write to the array through a wider type, with no cast, before the call:
+
+```typescript
+function total(xs: readonly Positive[]): number {
+  requires: {
+    forall(xs, (x) => x > 0); // stays, and throws below
+  }
+  return xs.reduce((sum, x) => sum + x, 0);
+}
+
+const ps = [Positive.refine(1), Positive.refine(2)];
+const ns: number[] = ps;
+ns[0] = -5;
+total(ps);
+```
+
+To have the check proven, take a `Vec<Positive, N>`, or a `Vec<Positive, number>` for any length, and freeze the values
+once they are checked: `Vec.from(levels.map((l) => Positive.refine(l)))`.
+
+The prover reads a predicate that is written in the call and only returns an expression. It keeps the check, and learns
+nothing, when the predicate is passed by name or calls a function of yours, `@pure` or not, and when the array is of
+a class that extends `Array`. The type may be an array, a tuple, or one that only adds properties to them, such as `Vec`
+or `NonEmptyArray`.
+
 ### What a called function promises
 
 After `const v = f(a)`, the `ensures:` of `f` holds for `v`:
@@ -479,7 +593,7 @@ A condition of `f` is used when all of these hold. Otherwise the caller's check 
   (`ns.f(a)`) is not used either.
 - **The condition is about the result and the parameters alone**, and they are numbers, strings or booleans. It
   may use literals, operators and the [built-ins a condition may call](#conditions-must-be-pure). One about an
-  object, a constant of its module or a parameter that `f` assigns is not used.
+  object, a constant of its module or a parameter that `f` assigns is not used, nor is a `forall` or an `exists`.
 - **Each argument it mentions is a literal, a `const` or a parameter never assigned**, declared with the
   parameter's type. In `clamp(level, 0, box.max)`, `result >= lo` is used and `result <= hi` is not.
 - **The check of `f` ran or was proven.** One that `mode` or `strip` dropped is not used, so a check in the caller
@@ -497,6 +611,7 @@ the build writes what callers may use into the JSDoc of each exported function:
 
 ```typescript
 /**
+ * @contractRequires lo <= hi
  * @contractEnsures result >= lo
  * @contractEnsures result <= hi
  * @contractStatus proven refined-parameter
@@ -504,7 +619,8 @@ the build writes what callers may use into the JSDoc of each exported function:
 export declare function clamp(x: Finite, lo: number, hi: number): number;
 ```
 
-`@contractStatus` is about all the function's conditions together:
+`@contractRequires` is for [calls that break a precondition](#calls-that-break-a-precondition). `@contractStatus` is about
+all the function's `ensures:` conditions together:
 
 | Status     | Means                                                | Callers use it |
 | ---------- | ---------------------------------------------------- | -------------- |
@@ -516,9 +632,96 @@ The words after it are what the proofs [trusted](#what-a-removed-check-trusts). 
 TypeScript leaves the tags out, and callers keep their checks.
 
 **When a promise changes**, the files that relied on it are built again by `typesugar watch`, the bundler plugins
-and the editor. A [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) decides by itself what to
-build again, and doesn't see the change. So with `--incremental`, `composite`, `--watch` or `--build` it uses
-only the promises of functions in the caller's own file.
+and the editor. The same goes for the types a file uses, for a `@refinement`, `@widens`, `@decidable`, `@frozen` or
+`@pure` tag, for a `requires:` that a called function gains, and for an import that now leads to another file. A
+workspace package counts as part of the project. For an installed package the bundler plugins and the editor look at its
+`package.json`: after editing its files in place, restart them, and delete the folder of the disk cache if you use one.
+Do the same after adding a file that declares a global type which a file already used: until then that type was an error,
+and the bundler plugins keep the output they had.
+
+A [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) decides by itself what to
+build again, and doesn't see such a change. So with `--incremental`, `composite`, `--watch` or `--build` it uses
+only the promises of functions in the caller's own file. It can still miss a changed tag of a refined type that a file
+imports indirectly: build without `--incremental` after such a change. Don't let `typesugar watch` and a ts-patched
+`tsc --incremental` write to the same output folder: `tsc` would leave alone files whose promises have changed.
+
+### Calls that break a precondition
+
+With `proveAtCompileTime`, a call that breaks the `requires:` of the function it calls is an error:
+
+```typescript
+export function setVolume(level: Finite): number {
+  return clamp(level, 100, 0);
+  // ✗ error TS9901: This call breaks a precondition of clamp: it requires lo <= hi,
+  //   but lo is 100 and hi is 0
+}
+```
+
+The error means that the condition is false every time the call runs. What is known at the call decides that: the
+arguments, the branch it is in, checks that ran before it, the types of refined parameters and what other functions promise.
+
+```typescript
+function percent(n: number): string {
+  requires: {
+    n >= 0 && n <= 100;
+  }
+  return `${n}%`;
+}
+
+export function show(n: number): string {
+  if (n > 100) return percent(n); // ✗ error: n > 100
+  if (n < 0) return "none";
+  return percent(n); // ✓ no error: the function checks n when it runs
+}
+```
+
+There is no error when the condition may be true, in code that can't run (after a `return`, or in a branch that a
+refined type rules out, such as `if (n < 0)` with `n: Positive`), or for a call that can't be read:
+
+- the arguments that the condition mentions must be literals, `comptime` values, `const`s, or parameters never assigned;
+- the condition must be about parameters alone, and they must be numbers, strings or booleans;
+- the function must be one that callers can [use the promises of](#what-a-called-function-promises): a function of a
+  module or a static method, with no other macro on it.
+
+**If the error looks wrong**, read its notes. They list each fact it relies on that comes from a type, another function or
+an object, such as `the type of count, Positive, for count > 0 (refined-parameter)`. A cast in untyped code can make such a fact
+false. [What a removed check trusts](#what-a-removed-check-trusts) says how each kind can be wrong. Three more cases have no note:
+
+- **Code that only TypeScript's own types rule out**, such as the `default` of a `switch` that has a `case` for every
+  member of a union. The call never runs, but it would fail if it did. Throw there instead, or meet the condition.
+- **A function declared to return `never` that does return.** Nothing is expected to get past a call of it, so a later call
+  that is right can be reported.
+- **A function that a test replaces** (`vi.mock`). The call is judged by the function that is declared.
+
+**A test that breaks a contract on purpose** says so with a comment on the line above the call:
+
+```typescript
+it("rejects bounds in the wrong order", () => {
+  expect(() =>
+    // @ts-expect-error clamp requires lo <= hi
+    clamp(5, 100, 0)
+  ).toThrow(PreconditionError);
+});
+```
+
+Check such a file with `typesugar check` or in the editor. Plain `tsc` doesn't run the prover, so it calls the comment
+unused, and so do a [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) and `typesugar check` without `proveAtCompileTime`.
+
+**Nothing about the output changes.** The function's check stays, whether the call is proven or not. The error doesn't
+depend on `mode` or `strip`: a call is as wrong in a build without checks.
+
+`typesugar check --contracts-report` counts the calls of each function that has a `requires:`. A call that never runs, or
+can't be read, counts as unknown:
+
+```
+Calls, and whether they are proven to meet a precondition:
+  src/clamp.ts:3:5  clamp requires lo <= hi  call sites: 4 proven, 1 unknown, 0 violated
+```
+
+To see the unknown ones in the build as warnings ([TS9902](/errors/TS9902)), set `contracts.warnOnUnprovenCallSite: "warn"`.
+
+**Other packages.** The build writes the conditions that callers can use into the `.d.ts`, as `@contractRequires` tags. They are
+there whatever the package's build did with its checks.
 
 ### What a removed check trusts
 
@@ -536,14 +739,15 @@ Removed checks, and what each one trusts:
       refined-parameter width: Positive, so width > 0 && Number.isFinite(width)
 ```
 
-| Source               | Holds because                                                                                                  | Fails when                                                                                                                          |
-| -------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, or JavaScript passed it                                                                     |
-| `body`               | a branch, an early exit or a check that ran says so                                                            | never, if the prover is right                                                                                                       |
-| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                      | the property is a getter behind a type that says it is a field, or the object is a `Proxy`                                          |
-| `callee-ensures`     | the check of the function that was called ran, or was proven                                                   | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code |
-| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                                                                   |
-| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                       |
+| Source               | Holds because                                                                                                  | Fails when                                                                                                                                                                    |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, it is a copy that isn't frozen (see below), or JavaScript passed it                                                                   |
+| `body`               | a branch, an early exit or a check that ran says so                                                            | never, if the prover is right                                                                                                                                                 |
+| `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                      | the property is a getter behind a type that says it is a field, the object is a `Proxy`, or an array's class has its own iterator behind a type that says it is a plain array |
+| `refined-element`    | the type of a `@frozen` array says that each element was made by a refinement                                  | an element was wrong or missing when the frozen array was made, the array is a copy that isn't frozen (see below), or an element was made by one of the routes below          |
+| `callee-ensures`     | the check of the function that was called ran, or was proven                                                   | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code                                           |
+| `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                                                                                                             |
+| `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                                                                 |
 
 For `callee-ensures` the report names the function, whether its condition was proven or is checked, what a proof of
 it trusted in turn, and the package when it came from a `.d.ts`:
@@ -620,9 +824,16 @@ A value that was right and has changed:
   but `const a = o.n` after that call still has the type `number`, and the prover believes the type of a variable. Copy
   first, then test the copy.
 
-- **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, and so
-  does passing `positives` to a function that takes `number[]` and writes to it. A property is the same:
-  `const n: { p: number } = o; n.p = -5`. So is a cast of the object or an `any`: `(o as any).p = -5`.
+- **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, which
+  `take(positives[0])` then passes as a `Positive`. So does passing `positives` to a function that takes `number[]`
+  and writes to it. A property is the same: `const n: { p: number } = o; n.p = -5`. So is a cast of the object or an
+  `any`: `(o as any).p = -5`.
+- **An array that already held something else** when a frozen one was made from it. `Vec.from(positives, 3)` checks the
+  length and not the elements, so it keeps what was written through a wider alias, and holes, whose elements are
+  `undefined`: those of `new Array<Positive>(3)`, or of an empty array after `ps[1] = p`.
+- **A copy that has a frozen value's type and isn't frozen**: `structuredClone(v)`, `Object.assign([], v)`, or what a
+  function that takes a `T` and returns a `T` makes of it. A write through a wider alias of the copy then changes what
+  its type says. Make the copy with `Vec.from`.
 - **`Object.assign(o, { level: -5 })`**, `Object.defineProperty`, and spreading a `Partial<Config>` whose property is
   `undefined`.
 - **A getter behind a type that calls it a field**, in a [`@frozen`](/guides/contracts-refined#values-that-can-change)
@@ -816,7 +1027,8 @@ conjuncts of the forms below are used, anything else is ignored):
   `NaN`, for which even `x <= x` is false)
 
 Products (`x * y > 0` fails on underflow), `2 * x > x` (fails for `Infinity`),
-`%`, and disjunctions are not proven.
+`%`, and disjunctions are not proven. (In a function's body, a condition `a || b` is proven when either side is. When only `b` is, the check
+stays if reading `a` could throw: `xs[0].n > 0 || ok` does for an empty `xs`, and so does `x.n > 0 || ok` after `const x = xs[0]`.)
 
 ## Proof Certificates
 
@@ -931,6 +1143,7 @@ export default {
   contracts: {
     mode: "full", // "full" | "assertions" | "none"
     proveAtCompileTime: true,
+    warnOnUnprovenCallSite: "off", // "warn": report calls not proven to meet a `requires:`
     decidabilityWarnings: {
       warnOnFallback: "warn",
       warnOnSMT: "off",
@@ -1034,6 +1247,9 @@ Zero runtime overhead.
 - `requires(condition, message?)` — Precondition check
 - `ensures(condition, message?)` — Postcondition check
 - `old(expression)` — Capture pre-call value
+- `forall(xs, predicate)` — Does the predicate hold of every element of an array, or integer of a `range`?
+- `exists(xs, predicate)` — Does it hold of at least one?
+- `range(from, to)` — The integers from `from` up to `to`, which is left out
 - `comptime(() => expr)` — Compile-time expression evaluation (import it from `typesugar`; `@typesugar/contracts` does not re-export it)
 
 ### Construct Reference
@@ -1095,6 +1311,8 @@ packages/contracts/src/
     algebra.ts          # Algebraic proof rules
     linear.ts           # Fourier-Motzkin solver
     certificate.ts      # Proof certificates
+    body-facts.ts       # Facts at each point of a function's body
+    quantifiers.ts      # Finds calls of forall, exists and range
   parser/
     contract-block.ts   # Parse requires:/ensures:/assert: blocks
     predicate.ts        # Normalize predicates

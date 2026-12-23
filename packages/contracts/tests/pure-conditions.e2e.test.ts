@@ -238,6 +238,22 @@ export function late(xs: number[]): void { ensures: { xs.every((v, i) => v === o
 export function returned(x: N): N { ensures: { result.n > old(result.n); } return x; }
 export class C { n = 1; f(xs: number[]): void { ensures: { xs.every(function (this: C) { return old(this.n) === 1; }, this); } } }
 `,
+  // Each is an error, and the output still has to parse.
+  "old-await.ts": `${HEADER}
+type Later = Promise<number>;
+const twice = async (p: Later): Later => 2 * (await p);
+export async function direct(o: { n: Later }): Later { ensures: { old(await o.n) === 1; } o.n = twice(o.n); return o.n; }
+export async function deeper(o: { n: Later }): Later { ensures: { o !== null && old([(await o.n) + 1, 0])[0] === 2; } o.n = twice(o.n); return o.n; }
+export async function called(o: { n: Later }): Later { ensures: { old(String(await twice(o.n))).length === 1; } return o.n; }
+export async function computed(o: { n: Later }): Later { ensures: { "1" in old({ [await o.n]() {} }); } return o.n; }
+export async function inCallback(xs: Later[]): Later { ensures: { xs.map(async (x) => old(await xs[0]) === (await x)).length === 1; } return 1; }
+export function inAsyncCallback(xs: Later[]): number { ensures: { xs.map(async () => old(await xs[0])).length === 1; } return 1; }
+export class Box2 { n: Later = Promise.resolve(1); async f(): Later { ensures: { old(await this.n) === 1; } this.n = twice(this.n); return this.n; } }
+`,
+  // Its own function awaits, not the condition.
+  "old-async-callback.ts": `${HEADER}
+export function f(xs: Promise<number>[]): number { ensures: { old(xs.map(async (x) => await x)).length === 1; } return 1; }
+`,
   // What the guard keeps the condition from reading, old() must not read out loud.
   "old-guarded.ts": `${HEADER}
 type N = { n: number; next?: N };
@@ -485,6 +501,30 @@ describe("old() runs at entry", () => {
     expect(() => m.filled([])).toThrow(TypeError);
     expect(() => m.own([])).toThrow(RangeError);
     expect(m.own([{ n: 1 }])).toBe(1);
+  });
+
+  it("and one that awaits is an error whose output parses", async () => {
+    const parse = (file: string) => {
+      const out = project.transform(file);
+      const { diagnostics } = ts.transpileModule(out.code, {
+        reportDiagnostics: true,
+        compilerOptions: project.options,
+      });
+      expect(diagnostics!.map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "))).toEqual(
+        []
+      );
+      return out;
+    };
+    const { errors } = parse("old-await.ts");
+    expect(errors.filter((e) => /must be pure: this one awaits/.test(e))).toHaveLength(8);
+    const m = project.load("old-await.ts");
+    const box = (): object => ({ n: Promise.resolve(1) });
+    // The value is still the one at entry.
+    expect(await m.direct(box())).toBe(2);
+    expect(await m.deeper(box())).toBe(2);
+    expect(await new m.Box2().f()).toBe(2);
+    expect(await m.computed(box())).toBe(1);
+    expect(parse("old-async-callback.ts").code).toMatch(/captureOld\(/);
   });
 
   it("and the value is the one at entry", () => {

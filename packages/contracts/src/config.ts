@@ -65,6 +65,12 @@ export interface ContractConfig {
   proveAtCompileTime: boolean;
 
   /**
+   * When proving, warn of each call whose `requires` could not be proven. A
+   * call proven to break one is an error whatever this says.
+   */
+  warnOnUnprovenCallSite: "off" | "warn";
+
+  /**
    * Fine-grained control per contract type.
    * When a key is true, that contract type is stripped; `preconditions`
    * covers `assert:` blocks too.
@@ -177,6 +183,7 @@ export function getContractConfig(): ContractConfig {
     return {
       mode: c.mode ?? "full",
       proveAtCompileTime: c.proveAtCompileTime ?? false,
+      warnOnUnprovenCallSite: c.warnOnUnprovenCallSite ?? "off",
       strip: {
         preconditions: c.strip?.preconditions ?? false,
         postconditions: c.strip?.postconditions ?? false,
@@ -190,6 +197,7 @@ export function getContractConfig(): ContractConfig {
   const defaultConfig: ContractConfig = {
     mode: "full",
     proveAtCompileTime: false,
+    warnOnUnprovenCallSite: "off",
     strip: {},
     proverPlugins,
     decidabilityWarnings: { ...DEFAULT_DECIDABILITY },
@@ -228,6 +236,9 @@ export function setContractConfig(contractConfig: Partial<ContractConfig>): void
     if (contractConfig.mode !== undefined) contracts.mode = contractConfig.mode;
     if (contractConfig.proveAtCompileTime !== undefined) {
       contracts.proveAtCompileTime = contractConfig.proveAtCompileTime;
+    }
+    if (contractConfig.warnOnUnprovenCallSite !== undefined) {
+      contracts.warnOnUnprovenCallSite = contractConfig.warnOnUnprovenCallSite;
     }
     if (contractConfig.strip !== undefined) {
       contracts.strip = {

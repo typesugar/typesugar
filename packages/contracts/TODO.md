@@ -24,5 +24,5 @@
 
 ### Contract System Improvements
 
-- [ ] [2026-02-21] Cross-function contract propagation — if `f` calls `g` and `g` has a precondition, verify that `f`'s context satisfies it (inter-procedural analysis)
+- [x] [2026-02-21] Cross-function contract propagation — if `f` calls `g` and `g` has a precondition, verify that `f`'s context satisfies it (PEP-069 Waves 4 and 6)
 - [ ] [2026-02-21] `@transactional` attribute macro — wraps database operations in transactions, rolls back on exception; compose with `@contract` so postconditions are checked before commit

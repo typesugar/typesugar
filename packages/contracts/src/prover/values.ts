@@ -20,7 +20,7 @@ const KINDS: ReadonlyArray<readonly [Kind, ts.TypeFlags]> = [
 ];
 
 /** Every member of a union, or a member of an intersection (`number & { brand }`). */
-function hasFlags(type: ts.Type, flags: ts.TypeFlags): boolean {
+export function hasFlags(type: ts.Type, flags: ts.TypeFlags): boolean {
   if (type.flags & flags) return true;
   if (type.isUnion()) return type.types.every((t) => hasFlags(t, flags));
   return type.isIntersection() && type.types.some((t) => hasFlags(t, flags));
@@ -62,12 +62,4 @@ export function unwrap(node: ts.Expression): ts.Expression {
     node = node.expression;
   }
   return node;
-}
-
-/** Is `type` an array, a tuple or a string, which can be iterated without running code? */
-export function isArrayOrString(checker: ts.TypeChecker, type: ts.Type): boolean {
-  if (type.isUnion()) return type.types.every((t) => isArrayOrString(checker, t));
-  if (hasFlags(type, ts.TypeFlags.StringLike)) return true;
-  if (type.isIntersection()) return type.types.some((t) => isArrayOrString(checker, t));
-  return checker.isArrayType(type) || checker.isTupleType(type);
 }
