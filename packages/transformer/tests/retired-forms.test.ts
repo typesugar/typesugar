@@ -322,6 +322,7 @@ ${call}`;
   });
 
   const IMPORTS = `import { registerExtension, registerExtensions } from "typesugar";\n`;
+  const HALF = `function half(n: number): number { return n / 2; }\n`;
 
   it.each([
     [
@@ -356,6 +357,23 @@ ${call}`;
     unfixed(`${IMPORTS}${declaration}\nregisterExtensions("number", Ops);`, MANY);
   });
 
+  it("the call for the other kind of value is left", () => {
+    unfixed(`${IMPORTS}const Ops = { half };\nregisterExtension("number", Ops);\n${HALF}`, ONE);
+    unfixed(`${IMPORTS}${HALF}registerExtensions("number", half);\n`, MANY);
+  });
+
+  it("a call for an import doesn't decide which declaration wins", () => {
+    const Ops = `const Ops = { basename: (s: string): string => s + "!" };\n`;
+    const use = `export const a = "a/b".basename();\n`;
+    const { retired } = transform(
+      `import { basename } from "node:path";\n${IMPORTS}${Ops}registerExtension("string", basename);\nregisterExtensions("string", Ops);\n${use}`
+    );
+    expect(retired.map((d) => d.data!.fixes.map((f) => f.description))).toEqual([
+      ["Delete registerExtension(), which does nothing here"],
+      ["Replace registerExtensions() with /** @extension */ tags"],
+    ]);
+  });
+
   it("the calls stay when another declaration would win", () => {
     const Plain = `const Plain = { show: (n: number): string => String(n) };\n`;
     const Money = `const Money = { show: (n: number): string => "$" + n.toFixed(2) };\n`;
@@ -386,6 +404,13 @@ ${rows}registerExtension("Array", first)
     expect(text).toBe(
       `${rows.replace("function", "/** @extension */\nfunction")};[1].forEach((x) => rows.push([x]))\n`
     );
+    // With a semicolon of its own, it needs no other.
+    const n = `const n = 4;\n`;
+    const own = (tag: string, call: string) =>
+      `import { registerExtension } from "typesugar";\n${tag}${HALF}${n}${call}(n).half();\nexport {};\n`;
+    expect(fixed(own("", `registerExtension("number", half);\n`)).text).toBe(
+      own("/** @extension */\n", "").replace(/^import .*\n/, "")
+    );
   });
 
   it("a call or an import with a comment of its own stays", () => {
@@ -414,6 +439,12 @@ ${rows}registerExtension("Array", first)
       message:
         "`registerExtensions` is a retired form: delete the call, it does nothing for an import",
       fixes: [{ description: "Delete registerExtensions(), which does nothing here" }],
+    });
+    // The help of one without a fix.
+    const { retired: own } = transform(`${text}// @ts-ignore\nregisterExtensions("string", p);\n`);
+    expect(own[0].data).toMatchObject({
+      help: expect.stringMatching(/^Delete the call\. A function that a file imports/),
+      fixes: [],
     });
   });
 });

@@ -96,7 +96,7 @@ function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix |
     if (!isImported) {
       const target = taggable(typeChecker, declaration, arg, name);
       if (!target) continue;
-      if (!tags.has(target) && !hasExtensionMarker(target)) {
+      if (!hasExtensionMarker(target)) {
         const edit = jsDocTagEdit(sourceFile, target, ["@extension"]);
         if (!edit) continue;
         tags.set(target, edit);
