@@ -152,15 +152,16 @@ The typeclass and the type are compared through the checker, as for any instance
 a local of the same name shadows the parameter (`const S = ...` in a nested callback),
 the parameter is not passed: the instance is resolved from scope instead, with a warning.
 
-A value of type `A` that you narrowed, awaited or read through `any` still gets the
-parameter for `A`: `value ? print(value) : …`. When two parameters could be meant (`Show<A>`
-and `Show<B>`, for a value of type `any`), the call is an error, and you pass the instance.
+A value of type `A` that you narrowed or awaited still gets the parameter for `A`:
+`value ? print(value) : …`. So does every value of type `any`, with a warning, because
+nothing says that it is an `A`. When something else could be meant too (a second parameter
+`Show<B>`, or an instance `Show<any>` in scope), the call is an error, and you pass the instance.
 
 The type is the one TypeScript infers for the call, wherever it comes from: an argument, a property of one (`f<A>(o: { v: A }, S: Show<A> = implicit())`), a callback's return type, or the type the result is assigned to. `S` can also ask for a type built from the parameter, such as `Show<A[]>`.
 
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
 
-A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, an instance for exactly the types of the call comes first. Otherwise its first type must be the same, and the others must fit: a `Convert<string, string[]>` serves a call that needs a `string[] | null`. Two that fit equally well are an error.
+A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, an instance for exactly the types of the call comes first. Otherwise its first type must be the same, and the others must fit how the typeclass uses them: what the instance returns must be what the call needs, and it must take what the call passes. A `Convert<string, string[]>` serves a call that needs a `string[] | null`. A typeclass that both returns and takes the type needs the same one. Two that fit equally well are an error.
 
 An `@impl` tag is a comment, and only names and literals are read from it (`Show<Item>`, `Unit<number, "km">`). Annotate an instance for any other type:
 
@@ -169,9 +170,9 @@ An `@impl` tag is a comment, and only names and literals are read from it (`Show
 const showItems: Show<Item[]> = { show: (items) => `${items.length} items` };
 ```
 
-Without the annotation, the types of the instance's own members decide, and an instance whose `show` takes `any` isn't used.
+Without the annotation, the types of the instance's own members decide. An instance whose `show` takes another type than `Item[]`, such as `any`, `unknown` or `readonly Item[]`, isn't used.
 
-`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that calls a function of yours, which calls `implicit()` and does something else too, isn't filled in: that is an error at the call.
+`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: that is an error at a call that needs them.
 
 ### Lists of Mixed Types {#mixed-lists}
 
