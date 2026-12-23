@@ -102,6 +102,21 @@ describe("pipeline: a file read by a macro is a dependency", () => {
     expect(r2.diagnostics.some((d) => d.severity === "error")).toBe(true);
   });
 
+  it("re-expands when the read file is saved while its reader is transformed", () => {
+    const text = write("greeting.txt", "hello");
+    const main = write("main.ts", `${INCLUDE}export const g = includeStr("./greeting.txt");\n`);
+    const p = pipeline(main);
+    const internals = p as unknown as { runMacroTransformer(...args: unknown[]): unknown };
+    const run = internals.runMacroTransformer.bind(p);
+    vi.spyOn(internals, "runMacroTransformer").mockImplementationOnce((...args) => {
+      const result = run(...args);
+      fs.writeFileSync(text, "goodbye");
+      return result;
+    });
+    expect(p.transform(main).code).toContain(`"hello"`);
+    expect(p.transform(main).code).toContain(`"goodbye"`);
+  });
+
   it("a disk-cache entry is not served after the read file changes", () => {
     const cache = path.join(dir, ".cache");
     const text = write("greeting.txt", "hello");
@@ -172,8 +187,9 @@ function lsServing(main: string) {
   };
   const watched = new Map<string, () => void>();
   const markAsDirty = vi.fn();
+  const inner = ts.createLanguageService(host);
   const info = {
-    languageService: ts.createLanguageService(host),
+    languageService: inner,
     languageServiceHost: host,
     project: {
       getProjectName: () => "/filedeps-project/tsconfig.json",
@@ -193,6 +209,9 @@ function lsServing(main: string) {
   } as unknown as ts.server.PluginCreateInfo;
   const ls = init({ typescript: ts }).create(info);
   return {
+    ls,
+    /** The service the plugin wraps. */
+    inner,
     // What the editor's checker sees, not the plugin's snapshot.
     programText: () => ls.getProgram()!.getSourceFile(main)!.text,
     watched,
@@ -209,6 +228,21 @@ describe("language service: a file read by a macro is a dependency", () => {
     // A different size, so the check holds even where mtime is coarse.
     fs.writeFileSync(text, "goodbye!");
     expect(programText()).toContain(`"goodbye!"`);
+  });
+
+  it("an answer given while the read file is saved has the positions of its own text", () => {
+    const text = write("greeting.txt", "hello");
+    const source = `${INCLUDE}export const g = includeStr("./greeting.txt"), after = 1;\n`;
+    const main = write("main.ts", source);
+    const { ls, inner } = lsServing(main);
+    const start = source.indexOf("after");
+    const answer = inner.getQuickInfoAtPosition.bind(inner);
+    inner.getQuickInfoAtPosition = (...args) => {
+      const info = answer(...args);
+      fs.writeFileSync(text, "a much longer greeting than before");
+      return info;
+    };
+    expect(ls.getQuickInfoAtPosition(main, start)?.textSpan).toEqual({ start, length: 5 });
   });
 
   it("watches the read file and marks the project dirty when it changes", () => {
