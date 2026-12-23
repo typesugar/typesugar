@@ -155,22 +155,27 @@ Import-scoped resolution tracks the `module` and `exportName` fields on `MacroDe
 
 Labeled-block macros (`let:`/`seq:`, `par:`/`all:`) and attribute-macro trigger
 labels (`requires:`/`ensures:` implicitly applying `@contract`) are gated on
-activation (PEP-052), the same rule as operator and method sugar. When
+the file's imports (PEP-066 §6), the same rule as every other macro. When
 `visitStatementContainer()` encounters `label: { ... }` (or `label: switch (...) { ... }`
 for a macro registered with `statement: "switch"`, such as std's `match:`):
 
-1. Look up the label text in the registry (`globalRegistry.getLabeledBlock(label)`).
-2. Check activation: the macro only expands when the current file imports a
-   module carrying a `@syntax-labels <macroName>` marker (e.g.
-   `@typesugar/std/syntax/do` carries `@syntax-labels letYield` and
-   `@syntax-labels parYield`; `@typesugar/contracts/syntax` carries
-   `@syntax-labels contract`). Activation is tracked per-file in the resolution
-   scope (`isLabelSyntaxActivated`).
-3. Activated → the macro consumes the block (plus any continuation labels such
-   as `yield:`) and expands.
-4. Matched but not activated → the statement is left as ordinary JavaScript and
-   the transformer emits warning TS9224 ("label syntax is not activated in this
-   file") with a help hint naming the macro's `syntaxModule` import to add.
+1. Look up what the label means in this file: its imports bind it (PEP-066 §6).
+   `scanImportsForScope` builds each file's label table (`@typesugar/core`
+   `label-scope.ts`): a named import (`import { let as doLet } from
+"@typesugar/std/syntax/do"`) is followed through the checker, re-exports
+   included, to an export whose (package, name) is a registered label
+   (`globalRegistry.getLabelMacro(pkg, name)`); a side-effect import of a module
+   carrying `@syntax-labels` brings in all its labels under their own names. A
+   named import beats a side-effect one; a label two side-effect imports offer, or
+   a label that is another's continuation, is an error in that file (TS9227).
+   Read through `getLabelBinding` / `MacroContext.labelBinding`.
+2. Bound, and on the statement kind the macro expects → the macro consumes the
+   block (plus any continuation labels such as `yield:`) and expands.
+3. Not imported, but some registered macro offers the label → the statement is
+   left as ordinary JavaScript and the transformer emits warning TS9224 ("this
+   file does not import it") with a help hint naming the syntax module.
+4. Label-only named imports are removed from the output
+   (`removeLabelImports`), and their TS6133 is suppressed (`LabelImport` rule).
 
 Ordinary loop labels that collide with a macro label name (e.g.
 `all: for (...) { ... }`) are never hijacked — only labels on the statement kind the

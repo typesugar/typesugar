@@ -34,7 +34,7 @@ import {
 } from "@typesugar/core";
 import type { VisitFn } from "./transformer-utils.js";
 import { generatedScopesOf } from "./generated-scope.js";
-import { isReadonlyTarget } from "./readonly-target.js";
+import { isReadonlyTarget, isUncheckedModuleExport } from "./readonly-target.js";
 import { isInDefiningModule, isProgramNode, programTypeRewrites } from "./rewriting.js";
 
 // ---------------------------------------------------------------------------
@@ -110,7 +110,11 @@ function decide(
       }
     }
     // `Box(o.n).value = 1` writes to a value nothing else has, not to `o.n`.
-    if (isWriteTarget(node) && !isReference(node.expression)) return undefined;
+    if (isWriteTarget(node)) {
+      if (!isReference(node.expression)) return undefined;
+      // `ns.b = 1` throws, and TypeScript doesn't report it: this one is (TS9228).
+      if (isUncheckedModuleExport(checker, assignedBy(ctx, node.expression))) return undefined;
+    }
     if (isDeleted(node)) return undefined;
     if (isJsxTagName(node) && !canBeJsxTagName(node.expression)) return undefined;
     return found;

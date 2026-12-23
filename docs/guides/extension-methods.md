@@ -557,10 +557,18 @@ export interface Option<A> {
 }
 ```
 
-Within the defining module, the type is "transparent" — implementations can use `=== null` directly without fighting the type system.
+Within the defining module nothing is rewritten, so an implementation works on the underlying value. The type checker still sees the interface there, so convert first:
 
-Constructors, constants and the `value` accessor are erased only where that is proven not to
-change the value. `Some(5)` is `5`, and a constructor that validates its argument is called:
+```typescript
+export function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B> {
+  const v = o as unknown as A | null;
+  return (v === null ? null : f(v)) as unknown as Option<B>;
+}
+```
+
+A constructor call is erased only when the constructor does nothing but return its argument:
+`Some(5)` is `5`, and a constructor that validates is called. A read of `value` is erased unless
+the underlying type has a `value` of its own:
 [the rule for each](./authoring-libraries.md#what-is-erased).
 
 ### Converting to and from the representation
