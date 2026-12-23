@@ -96,7 +96,7 @@ assert(secureField.readonly === true);
 assert(secureField.type === "boolean");
 
 // Classes include both fields and methods
-@reflect
+/** @reflect */
 class Calculator {
   result: number = 0;
 

@@ -80,7 +80,7 @@ typesugar check && vite build
 
 Use `typesugar check`, not `tsc --noEmit`: plain `tsc --noEmit` never runs the
 macros, so it type-checks the unexpanded source and reports errors like
-`TS1206: Decorators are not valid here` on `@derive`.
+`TS1206: Decorators are not valid here` on a macro decorator above an interface.
 
 ```typescript
 // Option 3: Use vite-plugin-checker for dev server type errors.

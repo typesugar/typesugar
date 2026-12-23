@@ -26,7 +26,7 @@ clamp(42, 0, 100); // → 42
 The transformer detects method calls, looks up matching extension functions from your imports, and rewrites to direct function calls — zero wrapper overhead.
 
 A file gets an extension method only from its own imports (and its own [`@extension`
-declarations](#extension-per-function-control)). What other files or packages declare never
+declarations](#extension-in-the-declaring-file)). What other files or packages declare never
 leaks in. The method name is the name the import binds, so a renamed import renames the method:
 
 ```typescript
@@ -108,21 +108,17 @@ import is the opt-in), and neither does a typeclass instance declared with an `/
 (it supplies its methods for its own type). An instance made by an
 `derived<TC<T>>()` call does need the tag: a published `.d.ts` shows it as a plain
 `TC<T>` value, so it would otherwise work from source and stop working from `dist/`.
-`"use extension"`, an `@extension` object or namespace and `registerExtensions()` in the providing module
-do not stand in for the tag either, for the same reason, and the tag keeps the decision next to
+An `/** @extension */` tag on the object or namespace in the providing module
+does not stand in for the tag on the import either, for the same reason, and the tag keeps the decision next to
 the calls. A type-only import (`import type`, `{ type log }`) never supplies extensions: it is
 erased from the output.
 
-### "use extension" Directive (Recommended for Libraries)
+### Extensions From Your Own Module
 
-For libraries and modules where you want to say that all exports are intended as extensions.
-The directive documents intent; what enables the method syntax in a consumer is still its
-import:
+Export the functions. What enables the method syntax in another file is its import:
 
 ```typescript
 // my-extensions.ts
-"use extension";
-
 export function distance(p: Point, other: Point): number {
   return Math.sqrt((p.x - other.x) ** 2 + (p.y - other.y) ** 2);
 }
@@ -141,12 +137,11 @@ p1.distance(p2); // → distance(p1, p2)
 p1.midpoint(p2); // → midpoint(p1, p2)
 ```
 
-### @extension (Per-Function Control)
+### @extension (In the Declaring File)
 
 `@extension` makes a function (or the functions of a `const` object or a namespace) an extension method in the
 file that declares it, with no import. Other files use it by importing it, like any other
-function. Write it as a JSDoc tag: decorators aren't allowed on functions, so plain `tsc`
-reports TS1206 for `@extension` (see [JSDoc vs Decorators](./jsdoc-vs-decorators.md)):
+function:
 
 ```typescript
 import { extension } from "typesugar";
@@ -189,7 +184,7 @@ const NumberOps = {
   work. A type that doesn't name them (`Record<string, …>`) is an error: use `satisfies` instead.
 - A call at the top level, above the object, is an error: it would run before the object is initialized.
   A call inside a callback (`xs.map((n) => n.double())`), a named function or a do-notation block
-  (`let: { … } yield: …`) isn't checked: it throws if it runs before the object is initialized.
+  (`seq: { … } yield: …`) isn't checked: it throws if it runs before the object is initialized.
 - To use an exported object in another file, put the tag on the import
   ([Extension Objects](#extension-objects)).
 
@@ -399,8 +394,6 @@ An instance for a union type serves a value narrowed to its members too: with
 Extensions work with generic types:
 
 ```typescript
-"use extension";
-
 export function first<T>(arr: T[]): T | undefined {
   return arr[0];
 }
@@ -475,30 +468,34 @@ parameter instead (`S: Show<T> = implicit()`; see [Generic Functions](./typeclas
 Use `extend()` when you want the typeclass dispatch to be explicit at the call site, for example
 in documentation or teaching.
 
-## Legacy: registerExtensions() (Deprecated)
+## Older Spellings
 
-The older `registerExtensions()` and `registerExtension()` macros still work, in the file that
-calls them only:
+These still work. New code uses the import, or `/** @extension */`.
+
+<!-- retired-form: this section documents the older spellings -->
 
 ```typescript
+"use extension"; // the first statement of a file
+
 import { registerExtensions, registerExtension } from "typesugar";
 
 registerExtensions("number", MathExt);
 registerExtension("string", myStringFunction);
 ```
 
-They are typesugar's macros only when imported from typesugar (a renamed import works); another
-library's function of the same name is an ordinary call. The object or function must be declared
-in that file. The type-name string is not used: the
-first parameter's type decides which receivers each function serves. Prefer `@extension` on
-the declaration for new code. Another file that wants `MathExt`'s members as methods imports it
-with `/** @extension */` on the import ([Extension Objects](#extension-objects)).
+- `"use extension"` only says that the file's exports are meant as extensions. A consumer's import enables the method syntax with or without it.
+- `registerExtensions()` and `registerExtension()` work in the file that calls them only. Put `/** @extension */` on
+  the declaration instead. They are typesugar's macros only when imported from typesugar (a renamed import works);
+  another library's function of the same name is an ordinary call. The object or function must be declared in that
+  file. The type-name string is not used: the first parameter's type decides which receivers each function serves.
+  Another file that wants `MathExt`'s members as methods imports it with `/** @extension */` on the import
+  ([Extension Objects](#extension-objects)).
 
 ## Best Practices
 
 ### Do
 
-- Use `"use extension"` directive for extension modules
+- Keep extension functions in modules of their own
 - Keep extension functions pure
 - Document extensions in your package README
 - Use descriptive names that won't conflict
@@ -511,13 +508,12 @@ with `/** @extension */` on the import ([Extension Objects](#extension-objects))
 
 ## Comparison to Other Languages
 
-| Feature           | typesugar               | Scala 3    | Kotlin       | C#           |
-| ----------------- | ----------------------- | ---------- | ------------ | ------------ |
-| Syntax            | `x.method()`            | `x.method` | `x.method()` | `x.Method()` |
-| Import-scoped     | Yes                     | Yes        | Yes          | Yes          |
-| Typeclass-derived | Yes                     | Yes        | No           | No           |
-| Zero-cost         | Yes                     | Yes        | Yes          | Yes          |
-| File directive    | Yes (`"use extension"`) | No         | No           | No           |
+| Feature           | typesugar    | Scala 3    | Kotlin       | C#           |
+| ----------------- | ------------ | ---------- | ------------ | ------------ |
+| Syntax            | `x.method()` | `x.method` | `x.method()` | `x.Method()` |
+| Import-scoped     | Yes          | Yes        | Yes          | Yes          |
+| Typeclass-derived | Yes          | Yes        | No           | No           |
+| Zero-cost         | Yes          | Yes        | Yes          | Yes          |
 
 ## @opaque Type Macros (PEP-012)
 

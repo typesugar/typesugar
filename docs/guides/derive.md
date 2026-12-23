@@ -1,6 +1,6 @@
 # Derive
 
-The `@derive()` decorator auto-generates typeclass instances from your type's structure — structural equality, cloning, serialization, and more, all with zero boilerplate.
+The `/** @derive(...) */` tag auto-generates typeclass instances from your type's structure — structural equality, cloning, serialization, and more, all with zero boilerplate.
 
 ::: tip Try in Playground
 **[Open in Playground →](https://typesugar.org/playground#code=eJxljk0OgjAQhe9ziskmQMQNGyO4cOEBXLsYEZlAYtuS6WBi4t1tW0TFLJrMy_d%2B0mjQLDlcSFJWkNdBuEONxNJMliqwtbThsYZeFCNb%2BgaB2FqVMmxDaSwuCWNh6I8RBPnRb5lAi6Yjz6g8W2vjZsT%2FLIHZMKLLxBx6%2ByIAhPRpPmVqMzHpP%2BQhPJALYnN3ZhbVG5pxNPR%2B9t54hTv4VrDm6S8TzugD7JFF6g%3D%3D)** to see derive in action.
@@ -11,10 +11,10 @@ The `@derive()` decorator auto-generates typeclass instances from your type's st
 `@derive` takes a list of typeclass names and generates instances for your type. The generated instances are attached to the type's companion and resolved from scope, so they work with `summon()`, operator overloading, and generic functions — just like hand-written instances.
 
 ```typescript
-import { derive, summon, Eq, Clone, Debug, Json } from "typesugar";
+import { summon, Eq, Clone, Debug, Json } from "typesugar";
 import "@typesugar/std/syntax/eq/ops"; // activates === !== == != for Eq instances
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   constructor(
     public id: number,
@@ -40,9 +40,9 @@ const debug = summon<Debug<User>>().debug(u1);
 
 ### Imports and Activation
 
-- The `@derive` decorator, `summon` and `implicit`, and the markers `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Default`, `Json` and `TypeGuard` come from `typesugar`.
+- `summon` and `implicit`, and the markers `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Default`, `Json` and `TypeGuard` come from `typesugar`.
 - The markers `Show`, `Semigroup` and `Monoid` also come from `typesugar`; `Destructure` comes from `@typesugar/std`.
-- Both forms need the marker imported. The decorator form takes it as an argument. A JSDoc `/** @derive(Show) */` applies only to a name the file imports or declares: otherwise it is ignored (with a warning, if the file imports anything else from typesugar), so another tool's `@derive` tag is never taken for typesugar's. A type-only import is enough (`import type { Show } from "typesugar"`), and `typesugar check` and the editor don't report an import only a tag uses as unused.
+- The marker must be imported: `/** @derive(Show) */` applies only to a name the file imports or declares: otherwise it is ignored (with a warning, if the file imports anything else from typesugar), so another tool's `@derive` tag is never taken for typesugar's. A type-only import is enough (`import type { Show } from "typesugar"`), and `typesugar check` and the editor don't report an import only a tag uses as unused.
 - Each marker is also its typeclass as a type, so one import serves `@derive(Clone)` and `summon<Clone<Point>>()`: every marker above is `@typesugar/std`'s typeclass of that name. Importing the typeclass from `@typesugar/std` (or `@typesugar/derive`) works the same way.
 - A derive picks its derivation by the typeclass its name resolves to, not by the name. `@derive(Eq)` derives std's `Eq` whether the file imports it from `typesugar`, `@typesugar/std` or a barrel of its own, or renames it (`import type { Eq as Equal }` and `@derive(Equal)` give the companion `Point.Equal`). A typeclass of your own called `Eq` is a different typeclass: std's derivation doesn't apply to it, and `@derive` reports that no derivation is registered for it. A library registers one for its own typeclass with `registerGenericDerivation({ module: "<its package>", name: "Eq" }, strategy)`.
 - Operator and method sugar is import-scoped (PEP-052). Without the activation import, `u1 === u2` (and `u1 == u2`) stays reference equality and `u1 < u2` is a plain JavaScript comparison, and the transformer warns ([TS9804](../errors/TS9804.md)) with the import to add:
@@ -87,10 +87,10 @@ reference identity in a file with the activation import, use `Object.is(p1, p2)`
 which is a call and is never rewritten.
 
 ```typescript
-import { derive, summon, Eq } from "typesugar";
+import { summon, Eq } from "typesugar";
 import "@typesugar/std/syntax/eq/ops"; // activates === !== == != for Eq types
 
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(
     public x: number,
@@ -113,10 +113,10 @@ summon<Eq<Point>>().equals(p1, p2); // true
 Lexicographic comparison of fields. Enables `<`, `>`, `<=`, `>=` operator overloading.
 
 ```typescript
-import { derive, Eq, Ord } from "typesugar";
+import { Eq, Ord } from "typesugar";
 import "@typesugar/std/syntax/ord/ops"; // activates < <= > >= for Ord types
 
-@derive(Eq, Ord)
+/** @derive(Eq, Ord) */
 class Version {
   constructor(
     public major: number,
@@ -166,7 +166,7 @@ export interface Shape {
 A discriminated union becomes a `switch` on its discriminant, and a type that contains itself (a tree, or GeoJSON's `GeometryCollection` inside `Geometry`) becomes a local helper that calls itself; derivation itself never loops. A _value_ that contains itself (a cycle such as `node.parent.child === node`) is cloned until the stack overflows, as any field-wise clone would be; give such a type a hand-written `Clone`.
 
 ```typescript
-@derive(Clone)
+/** @derive(Clone) */
 class Config {
   constructor(
     public host: string,
@@ -188,7 +188,7 @@ Some classes can't be copied field by field, and `@derive(Clone)` on them is an 
 Produces `TypeName { field: value }` format. Separate from Show (Debug is for developers, Show is for user-facing display — like Rust's `Debug` vs `Display`).
 
 ```typescript
-@derive(Debug)
+/** @derive(Debug) */
 class User {
   constructor(
     public id: number,
@@ -205,7 +205,7 @@ summon<Debug<User>>().debug(new User(1, "Alice"));
 Produces a consistent integer hash from all fields. Enables use in `HashSet` and `HashMap`.
 
 ```typescript
-@derive(Hash)
+/** @derive(Hash) */
 class Point {
   constructor(
     public x: number,
@@ -221,7 +221,7 @@ summon<Hash<Point>>().hash(new Point(1, 2)); // consistent number
 Generates a factory that returns a value with zero-values for each field type (`0` for numbers, `""` for strings, `false` for booleans). Only works on product types — sum types have no single obvious default variant.
 
 ```typescript
-@derive(Default)
+/** @derive(Default) */
 class Options {
   constructor(
     public enabled: boolean,
@@ -239,7 +239,7 @@ summon<Default<Options>>().default();
 `toJson` produces a plain object. `fromJson` takes an already-parsed object (use `JSON.parse` on a string first), checks that every required field is present and has the right type, and throws otherwise (`Missing required field id`). Optional fields may be absent. It returns a plain object, not a class instance.
 
 ```typescript
-@derive(Json)
+/** @derive(Json) */
 class User {
   constructor(
     public id: number,
@@ -261,9 +261,9 @@ summon<Json<User>>().fromJson({}); // throws: Missing required field id
 Human-readable string representation, as opposed to Debug's developer-focused format.
 
 ```typescript
-import { derive, summon, Show } from "typesugar";
+import { summon, Show } from "typesugar";
 
-@derive(Show)
+/** @derive(Show) */
 class Point {
   constructor(
     public x: number,
@@ -279,7 +279,7 @@ summon<Show<Point>>().show(new Point(1, 2)); // "Point(x = 1, y = 2)"
 Generates an `is` method that validates an `unknown` value has the correct shape.
 
 ```typescript
-@derive(TypeGuard)
+/** @derive(TypeGuard) */
 class User {
   constructor(
     public id: number,
@@ -299,7 +299,7 @@ function handle(data: unknown) {
 Combines two values of the same type.
 
 ```typescript
-@derive(Semigroup)
+/** @derive(Semigroup) */
 class Stats {
   constructor(
     public count: number,
@@ -315,7 +315,7 @@ summon<Semigroup<Stats>>().combine(new Stats(1, 10), new Stats(2, 20)); // { cou
 Extends Semigroup with an `empty` value. `@derive(Monoid)` also gives the type a `Semigroup` instance.
 
 ```typescript
-@derive(Monoid)
+/** @derive(Monoid) */
 class Stats {
   constructor(
     public count: number,
@@ -361,7 +361,7 @@ Circle(2); // { kind: "circle", r: 2 }
 **Product types** (classes, interfaces with fields) derive by operating on each field:
 
 ```typescript
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Point {
   constructor(
     public x: number,
@@ -390,11 +390,11 @@ When you derive a typeclass that has operator mappings, the operators work in an
 | Hash      | (used by `HashSet`, `HashMap`) |
 
 ```typescript
-import { derive, Eq, Ord } from "typesugar";
+import { Eq, Ord } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/ord/ops";
 
-@derive(Eq, Ord)
+/** @derive(Eq, Ord) */
 class Score {
   constructor(public value: number) {}
 }
@@ -413,7 +413,7 @@ The typesugar transformer rewrites these operators to use the derived typeclass 
 Every derived typeclass instance is attached to the type's companion and resolved from scope (PEP-052 — there is no global instance registry). Use `summon()` to retrieve it:
 
 ```typescript
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Point {
   constructor(
     public x: number,
@@ -447,7 +447,7 @@ function deduplicate<A>(items: A[], E: Eq<A> = implicit()): A[] {
 List multiple typeclasses — order doesn't matter, dependencies are resolved automatically:
 
 ```typescript
-@derive(Eq, Ord, Clone, Debug, Hash, Json)
+/** @derive(Eq, Ord, Clone, Debug, Hash, Json) */
 class Product {
   constructor(
     public id: string,
@@ -462,7 +462,7 @@ class Product {
 Derives handle nested types. Eq compares nested fields structurally:
 
 ```typescript
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class Address {
   constructor(
     public city: string,
@@ -470,7 +470,7 @@ class Address {
   ) {}
 }
 
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class Person {
   constructor(
     public name: string,
@@ -523,20 +523,20 @@ Derived instances are generated at compile time with optimal code:
 - Direct property access
 - Zero-cost specialization erases the typeclass abstraction entirely
 
-## Migration from Old `@derive` / `@deriving`
+## Migration from an Older Version
 
 If you're upgrading from an older version of typesugar:
 
 | Old Pattern                                               | New Pattern                                                                            |
 | --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `@derive(Eq)` generating standalone `pointEq()` functions | `@derive(Eq)` generates companion instances — use `Point.Eq.equals(a, b)` or `a === b` |
-| `@deriving(Show, Eq)`                                     | `@derive(Show, Eq)` — same behavior, `@deriving` is a [retired form](/errors/TS9232)   |
+| `@deriving(Show, Eq)`                                     | `/** @derive(Show, Eq) */` — same behavior                                             |
 | `pointEq(a, b)` standalone function                       | `Point.Eq.equals(a, b)` or operator overloading `a === b`                              |
 | `clonePoint(p)` standalone function                       | `Point.Clone.clone(p)`                                                                 |
 | `debugPoint(p)` standalone function                       | `Point.Debug.debug(p)`                                                                 |
 | `import { eqPoint } from "./point"`                       | `import { Point } from "./point"` — instances come with the type                       |
 
-`@deriving(...)` still works, with a warning; `typesugar fix --code TS9232` renames it.
+`@deriving(...)` still works, with a warning; `typesugar fix --code TS9232` renames it ([TS9232](/errors/TS9232)).
 
 ## Best Practices
 

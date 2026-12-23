@@ -40,7 +40,7 @@ TypeScript and maps positions back to your source.
 Both are in the command palette and the editor context menu for TypeScript files. They ask the
 plugin through custom tsserver requests, so they show the current buffer, saved or not.
 
-TextMate grammars highlight `let:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
+TextMate grammars highlight `seq:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
 calls such as `comptime(...)`, macro JSDoc tags such as `@impl`, and unit literals such as
 `` units`42 km` ``.
 

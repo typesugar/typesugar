@@ -406,7 +406,7 @@ ctx.addDependency(absolutePath);
 const text = fs.readFileSync(absolutePath, "utf8");
 ```
 
-`includeStr`, `includeBytes`, `includeJson`, `includeText` and comptime's `fs.readFileSync` call it for you.
+`includeStr`, `includeBytes`, `includeJson` and comptime's `fs.readFileSync` call it for you.
 
 ## Example Usage
 
