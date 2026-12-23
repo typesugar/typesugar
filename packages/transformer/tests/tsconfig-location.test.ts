@@ -122,7 +122,10 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const expected = ["use.ts(3,14) TS2322"];
 
-describe.concurrent("a tsconfig outside the package and the current folder", () => {
+// Each case starts a compiler or two.
+const options = { concurrent: true, timeout: 60_000 };
+
+describe("a tsconfig outside the package and the current folder", options, () => {
   it("tsc", async () => {
     const project = "config/tsconfig.json";
     expect(await run(tscPath, "--noEmit", "--pretty", "false", "-p", project)).toEqual(expected);
@@ -162,7 +165,7 @@ describe.concurrent("a tsconfig outside the package and the current folder", () 
   });
 });
 
-describe.concurrent("an option that needs another one", () => {
+describe("an option that needs another one", options, () => {
   it("is reported at its place in the tsconfig, as tsc does", async () => {
     const project = ["config/wrong.json"];
     const [tsc, source, expanded] = await Promise.all([
