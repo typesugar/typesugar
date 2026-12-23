@@ -23,12 +23,24 @@ approve them.
 **Fix:** Run `npx typesugar approve-macros` and commit the `typesugar.config.ts` it
 writes (see [End User Guide](./end-user.md#step-4-approve-the-library-s-macros)).
 
-### "typesugar needs TypeScript 6" {#typescript-7}
+### TypeScript 7, and "typesugar needs TypeScript 6" {#typescript-7}
 
-typesugar expands and checks your code with its own TypeScript 6. TypeScript 7 (the native port,
+typesugar brings its own TypeScript 6 and runs on that: TypeScript 7 (the native port,
 `typescript@latest` since July 2026) has no JavaScript compiler API for macros to use. Your
-project can have another version, but three places still need TypeScript 6: the editor, `tspc` and
-ts-loader. Each says so when it gets something else.
+project can have either version:
+
+|                                                        | Project on TypeScript 6 | Project on TypeScript 7                                                                                                                     |
+| ------------------------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `typesugar` commands, bundler plugins, `node --import` | Yes                     | Yes, with version 7's library files, targets and options (`"target": "es2026"`)                                                             |
+| Macro packages from outside typesugar                  | Yes                     | Yes, from Node.js 22.15                                                                                                                     |
+| Editors                                                | Yes                     | If the editor runs a TypeScript 6 of its own: VS Code with typesugar's extension, or [vtsls with a global plugin](./editor-setup.md#neovim) |
+| `tspc` and ts-loader                                   | Yes                     | No                                                                                                                                          |
+
+So use TypeScript 6 if your editor runs the project's TypeScript, or if you build with `tspc` or
+ts-loader. `npx typesugar doctor` checks for these.
+
+Whichever you have, check your code with `npx typesugar check`: `tsc` reports errors on typesugar's
+operators and extension methods. A few other errors can also differ between 6 and 7.
 
 **"The editor runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there"** (or "ts-patch
 runs …"): typesugar works inside the TypeScript that your editor or `tspc` runs. Install
@@ -47,14 +59,10 @@ ts-loader: it runs on typesugar's TypeScript.
 `resolutions` entry for `typescript` in your `package.json` also replaces typesugar's copy.
 Remove it, or limit it to the package it is for.
 
-With another version, `tsc` can also find errors that `typesugar check` doesn't, or the reverse.
-So use TypeScript 6 as the project's `typescript`. To run TypeScript 7 as well, install it under
-another name, such as `"typescript-7": "npm:typescript@^7"`. It reports errors on typesugar's
-operators and extension methods: `npx typesugar check` is the check that knows them.
-
 **"Macro expansion failed: TypeError: Cannot read properties of undefined", or "The requested module
-'typescript' does not provide an export named …", in a project on TypeScript 7:** the macro package found the project's TypeScript, which has no compiler API.
-typesugar gives macro packages its own TypeScript 6, except:
+'typescript' does not provide an export named …", in a project on TypeScript 7:** a macro package
+found the project's TypeScript, which has no compiler API. typesugar gives macro packages its own
+TypeScript 6, except:
 
 - before Node.js 22.15, and in 23.0 to 23.4: update Node.js;
 - in the VS Code extension: use TypeScript 6 as the project's `typescript`;
