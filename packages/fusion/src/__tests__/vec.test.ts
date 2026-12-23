@@ -64,6 +64,10 @@ describe("vec — vector operations", () => {
     expect(magnitude(vec([1, 0, 0]))).toBe(1);
   });
 
+  it("magnitude with a NaN element is NaN", () => {
+    expect(magnitude(vec([1, NaN, 3]))).toBeNaN();
+  });
+
   it("magnitude of [3, 4] is 5", () => {
     expect(magnitude(vec([3, 4]))).toBe(5);
   });
@@ -129,6 +133,10 @@ describe("vec — edge cases", () => {
     const result = add(vec([1, 2, 3]), vec([10, 20]));
     expect(toArray(result)).toEqual([11, 22]);
     expect(result.length).toBe(2);
+  });
+
+  it("dot product of mismatched lengths uses the shorter", () => {
+    expect(dot(vec([1, 2, 3]), vec([4, 5]))).toBe(14);
   });
 
   it("dot product of empty vectors is 0", () => {

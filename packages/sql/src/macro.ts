@@ -41,6 +41,7 @@ import { runtimeRef } from "./derive-common.js";
 
 export const sqlMacro = defineExpressionMacro({
   name: "sql",
+  module: "@typesugar/sql",
   description: "Doobie-style composable SQL fragments with type-safe parameter binding",
 
   expand(

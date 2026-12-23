@@ -192,19 +192,18 @@ export function of<E = never, A = unknown>(a: A): Either<E, A> {
 // ============================================================================
 
 /**
- * Check if Either is Left.
- * Uses property presence check to handle Right(undefined) correctly.
+ * Check if Either is Left: exactly when `isRight` is false.
  */
 export function isLeft<E, A>(either: Either<E, A>): either is Left<E, A> {
-  return !("right" in either);
+  return !isRight(either);
 }
 
 /**
- * Check if Either is Right.
- * Uses property presence check to handle Right(undefined) correctly.
+ * Check if Either is Right. `Right(undefined)` is; `{ left: e, right: undefined }`,
+ * which the types allow, is a Left.
  */
 export function isRight<E, A>(either: Either<E, A>): either is Right<E, A> {
-  return "right" in either;
+  return "right" in either && (either.right !== undefined || either.left === undefined);
 }
 
 // ============================================================================

@@ -23,6 +23,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
+import { tailrec } from "./runtime-stubs.js";
 import { tailrecAttribute } from "./tailrec.js";
 
 // ---------------------------------------------------------------------------
@@ -201,6 +202,7 @@ describe("simple tail-recursive factorial", () => {
     expect(fn.parameters.length).toBe(2);
     expect((fn.parameters[0].name as ts.Identifier).text).toBe("n");
     expect((fn.parameters[1].name as ts.Identifier).text).toBe("acc");
+    expect(fn.type?.kind).toBe(ts.SyntaxKind.NumberKeyword);
   });
 
   it("wraps the body in a single while(true) loop", () => {
@@ -235,6 +237,19 @@ describe("simple tail-recursive factorial", () => {
       expect(d.initializer).toBeDefined();
       expect(ts.isIdentifier(d.initializer!)).toBe(true);
     }
+  });
+
+  it("binds each parameter from its shadow at the start of an iteration", () => {
+    const { result } = runTailrec(source, pickFunc("factorial"));
+    const loopBody = getWhileLoop(result).statement as ts.Block;
+    const bindings = loopBody.statements.filter(ts.isVariableStatement).map((s) => {
+      const d = s.declarationList.declarations[0];
+      return [(d.name as ts.Identifier).text, (d.initializer as ts.Identifier).text];
+    });
+    expect(bindings).toEqual([
+      ["n", "_n"],
+      ["acc", "_acc"],
+    ]);
   });
 
   it("inserts at least one continue statement and removes recursive call sites", () => {
@@ -388,6 +403,26 @@ describe("two recursive calls in mutually exclusive if-branches", () => {
           ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "bounce"
       )
     ).toBe(0);
+  });
+});
+
+describe("recursive calls in every branch of an if/else chain", () => {
+  it("transforms the else branches too", () => {
+    const source = `
+      function walk(n: number, acc: string): string {
+        if (n <= 0) return acc;
+        if (n % 3 === 0) {
+          return walk(n - 1, acc + "a");
+        } else if (n % 5 === 0) {
+          return walk(n - 1, acc + "b");
+        } else {
+          return walk(n - 1, acc + "c");
+        }
+      }
+    `;
+    const { result, diagnostics } = runTailrec(source, pickFunc("walk"));
+    expect(diagnostics).toEqual([]);
+    expect(countNodes(getBody(result), ts.isContinueStatement)).toBe(3);
   });
 });
 
@@ -745,5 +780,12 @@ describe("printed output sanity check", () => {
         ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "fact2"
     );
     expect(remaining).toBe(0);
+  });
+});
+
+describe("tailrec runtime stub", () => {
+  it("as a decorator in untransformed code, returns its target", () => {
+    const target = function myFn() {};
+    expect(tailrec(target)).toBe(target);
   });
 });

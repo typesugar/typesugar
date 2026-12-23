@@ -11,7 +11,7 @@
 export class ContractError extends Error {
   constructor(
     message: string,
-    public readonly contractType: "precondition" | "postcondition" | "invariant"
+    public readonly contractType: "precondition" | "postcondition" | "assertion" | "invariant"
   ) {
     super(message);
     this.name = "ContractError";
@@ -35,6 +35,16 @@ export class PostconditionError extends ContractError {
   constructor(message: string) {
     super(message, "postcondition");
     this.name = "PostconditionError";
+  }
+}
+
+/**
+ * Thrown when an `assert:` block in a function body is violated.
+ */
+export class AssertionError extends ContractError {
+  constructor(message: string) {
+    super(message, "assertion");
+    this.name = "AssertionError";
   }
 }
 

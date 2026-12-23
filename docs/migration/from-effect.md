@@ -30,17 +30,17 @@ interface User { id: string; email: string }
 
 // Define services with zero boilerplate (generates DatabaseTag, UserRepoTag, ...
 // and accessors such as UserRepo.findById)
-@service
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<User>;
 }
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<User>;
 }
 
-@service
+/** @service */
 interface EmailService {
   send(to: string, body: string): Effect.Effect<string>;
 }
@@ -104,9 +104,9 @@ const UserRepo = {
 ### After: @service
 
 ```typescript
-@service
+/** @service */
 interface UserRepo {
-  findById(id: string): Effect.Effect<User, NotFound>
+  findById(id: string): Effect.Effect<User, NotFound>;
 }
 
 // Generates:
@@ -221,7 +221,7 @@ Auto-generate Effect Schema, Equal, and Hash implementations:
 ### @derive(EffectSchema)
 
 ```typescript
-@derive(EffectSchema)
+/** @derive(EffectSchema) */
 interface User {
   id: string;
   name: string;
@@ -241,8 +241,11 @@ export const UserSchema = Schema.Struct({
 ### @derive(EffectEqual)
 
 ```typescript
-@derive(EffectEqual)
-interface Point { x: number; y: number; }
+/** @derive(EffectEqual) */
+interface Point {
+  x: number;
+  y: number;
+}
 
 // Generates:
 export const PointEqual = (self: Point, that: Point): boolean =>
@@ -254,14 +257,15 @@ The result is a plain `(self, that) => boolean` function (an Effect `Equivalence
 ### @derive(EffectHash)
 
 ```typescript
-@derive(EffectHash)
-interface Point { x: number; y: number; }
+/** @derive(EffectHash) */
+interface Point {
+  x: number;
+  y: number;
+}
 
 // Generates:
 export const PointHash = (self: Point): number =>
-  Hash.combine(Hash.hash(self["y"]))(
-    Hash.combine(Hash.hash(self["x"]))(Hash.string("Point"))
-  );
+  Hash.combine(Hash.hash(self["y"]))(Hash.combine(Hash.hash(self["x"]))(Hash.string("Point")));
 ```
 
 Likewise a plain `(self: T) => number` function rather than a `Hash.Hash<T>` instance. It is seeded with the type name and combines `Hash.hash` of each field, so values that `PointEqual` considers equal hash equally.

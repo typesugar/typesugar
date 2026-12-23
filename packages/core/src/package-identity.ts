@@ -96,20 +96,29 @@ export function declaredExportOf(
   expr: ts.Expression
 ): { module: string; name: string } | undefined {
   if (isSyntheticNode(expr)) return undefined;
-  const target = ts.isPropertyAccessExpression(expr) ? expr.name : expr;
-  let symbol: ts.Symbol | undefined;
   try {
-    symbol = checker.getSymbolAtLocation(target);
-    while (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-      const next = checker.getAliasedSymbol(symbol);
-      if (next === symbol) break;
-      symbol = next;
-    }
+    const symbol = checker.getSymbolAtLocation(
+      ts.isPropertyAccessExpression(expr) ? expr.name : expr
+    );
+    return symbol && declaredExportOfSymbol(checker, symbol);
   } catch {
     return undefined;
   }
-  const decl = symbol?.getDeclarations()?.[0];
-  if (!symbol || !decl) return undefined;
+}
+
+/** {@link declaredExportOf}, for a symbol the checker has already found. */
+export function declaredExportOfSymbol(
+  checker: ts.TypeChecker,
+  found: ts.Symbol
+): { module: string; name: string } | undefined {
+  let symbol = found;
+  while (symbol.flags & ts.SymbolFlags.Alias) {
+    const next = checker.getAliasedSymbol(symbol);
+    if (next === symbol) break;
+    symbol = next;
+  }
+  const decl = symbol.getDeclarations()?.[0];
+  if (!decl) return undefined;
   // Only what its file exports is part of a package's identity: a local
   // function that happens to share an export's name (in the same package)
   // is not that export.
@@ -134,4 +143,17 @@ function isExportOfItsFile(
     }
     return s === symbol;
   });
+}
+
+/**
+ * The package an import specifier names: `@scope/name` for a scoped
+ * specifier, the first segment otherwise (`@typesugar/std/syntax/do` →
+ * `@typesugar/std`, `lodash/fp` → `lodash`). A relative or absolute specifier
+ * names no package and is returned unchanged.
+ */
+export function packageOfSpecifier(specifier: string): string {
+  if (specifier.startsWith(".") || specifier.startsWith("/")) return specifier;
+  const parts = specifier.split("/");
+  if (specifier.startsWith("@")) return parts.slice(0, 2).join("/");
+  return parts[0];
 }
