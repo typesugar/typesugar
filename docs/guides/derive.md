@@ -402,7 +402,7 @@ An instance derived for one of the typeclasses above covers the whole value. Whe
 
 `Show`, `Debug` and `Json` leave a field that is always a function out of their output. `Show` refuses one that can also be something else (`onClose?: () => void`), and `Debug` prints it as `undefined`.
 
-A file can name a symbol that it declares or imports as a `const`, and the well-known ones such as `Symbol.toStringTag`. A key declared in a `.d.ts`, such as Immer's `immerable`, counts when a class gives the field a value (`[immerable] = true`).
+A file can name a symbol that it declares or imports as a `const`, and the well-known ones such as `Symbol.toStringTag`. A key declared in a `.d.ts`, such as Immer's `immerable`, counts when a class gives the field a value (`[immerable] = true`). If the constant has a name that the generated code uses itself, such as `a` or `value`, the error says to rename it.
 
 A brand is accepted, because it holds nothing: a symbol-keyed field with one possible value (`readonly [brand]: "UserId"`, or an object of such values, `readonly [brand]: { readonly UserId: true }`), also an optional one when its key is a `declare const` in your own source. In a union, the rule applies only where the derive reads the members' fields: `TypeGuard` checks only the tag, so it accepts them all.
 

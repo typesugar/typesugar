@@ -9,22 +9,23 @@ Breaking: a derive that would ignore part of a value is now an error, and some d
 **New errors.** These derives compiled, and their instances gave wrong answers or threw:
 
 - A union whose members share a tag but need different code, such as `{ kind: "held"; from: "paid"; items: number[] } | { kind: "held"; from: "packed"; parcels: number[] } | { kind: "open" }`. The instance treated both as one member. The error (TS9103 for `@derive`, TS9106 for `derived<…>()`) names the field, the value and the two members. Members that need the same code are still accepted, except by `Ord`. Give every member a required string-literal field with a value of its own.
-- A type with a `#private` field, a field keyed by a `unique symbol`, or an index signature. The instance ignored it, so `Eq` could call two different values equal. `Eq`, `Ord`, `Hash`, `Clone`, `Show`, `Debug` and `TypeGuard` now read a symbol-keyed field when the file can name its key. `Clone` still derives where it can copy the part, `Default` accepts an index signature, and a union's `TypeGuard` checks only the tag. A brand that holds nothing is accepted.
+- A type with a `#private` field, a field keyed by a `unique symbol`, or an index signature. The instance ignored it, so `Eq` could call two different values equal. `Eq`, `Ord`, `Hash`, `Clone`, `Show`, `Debug` and `TypeGuard` now read a symbol-keyed field when the file can name its key; a key named like a parameter of the generated code (`a`, `b`, `h`, `value`) is an error that says to rename it. `Clone` still derives where it can copy the part, `Default` accepts an index signature, and a union's `TypeGuard` checks only the tag. A brand that holds nothing is accepted.
 - `Clone` for an interface or an intersection that includes a class with a `#private` member, and `Eq`, `Ord`, `Hash`, `Clone`, `TypeGuard`, `Default`, `Semigroup` and `Monoid` for a type whose values are functions (`{ (e: string): void; id: number }`).
 - `Eq`, `Ord`, `Hash`, `Default`, `Semigroup` and `Monoid` for a type with a field that holds a function (TS9101), also behind an alias or in an array. `Eq` still derives when the function's type has an `Eq` instance, and now compares the field with it.
-- `Ord` for a union that no declaration writes out, such as `Exclude<Level, High>`: its members have no order. Write the union out and derive `Ord` for that type.
+- `Ord` for a union whose order no declaration gives, such as `Exclude<Level, High>` or the inline argument of `derived<Ord<Readonly<Low | High>>>()`. Write the union as a type of its own and derive `Ord` for that type.
 - `Ord` for a union member with a field that mixes kinds of primitive, such as `string | number`. `"a"` and `1` compared as equal. `Ord` already refused such a field of a class or interface.
 - The Effect derives and `@typesugar/sql`'s derives for a union that nothing tells apart, `"red" | "green"` included. They read only the fields that all members have.
 - `@typesugar/sql`'s derives for a union told apart by a field with a name other than `kind`, `_tag`, `type`, `tag` or `__typename`. They take product types only, and took such a union for one.
 
 **Changed results:**
 
-- `Ord` compares a union's members in the order the union is written, also through a generic alias, `Readonly<…>` or an intersection. `Hash` seeds each member by the same order. Both used the type checker's order, which depended on the rest of the program.
+- `Ord` compares a union's members in the order the union is written, also through a generic alias, `Readonly<…>` or an intersection. `Hash` seeds each member by the same order. Both used the type checker's order, which depended on the rest of the program. `Hash` still does for a union such as `Exclude<Level, High>`, so its hashes can differ from one build to the next.
 - `Ord` puts `undefined` (or an absent field) first, then `null`, then the values. `null` compared as equal to `0` and to every string, so a sort could leave the rest out of order.
 - `Ord` compares an array field element by element, and then by length. It compared the arrays as strings, so `[10]` came before `[9]`.
-- `TypeGuard` checks that a field declared as a function holds one. It accepted any value there.
+- `TypeGuard` checks that a field declared as a function, or as `Function`, holds one. It accepted any value there, and refused a function for `Function`.
+- `Default` gives `[]` or `undefined` for a field whose type is an alias of an array or of a type with `null`. It gave `{}`.
 - The discriminant is the first field that qualifies, whatever its name. A union with two such fields may switch on the other one.
-- A custom derive macro, and so the Effect derives, sees the fields of `Record<"n", number>` and other fields that no declaration writes.
+- A custom derive macro, and so the Effect derives, sees the fields of `Record<"n", number>`, others that no declaration writes, and those that an interface declares with `get`.
 - A custom derive macro gets `kind: "sum"`, with no `variants` and no `discriminant`, for a union that nothing tells apart. For a union told apart by a field of any name, it gets the `variants` and an empty `fields`, as it did for `kind`, `_tag`, `type`, `tag` and `__typename`. The callbacks of `defineCustomDerive` and `defineFieldDerive` see only `fields`.
 
 **Now accepted:** a union told apart by a field of any name (`status`, `level`), a union with a union as a member, and `Clone` of a type with a function field among others, which keeps the function as it is.
