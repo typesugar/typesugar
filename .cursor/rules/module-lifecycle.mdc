@@ -127,7 +127,8 @@ Every exported type, interface, and function must have JSDoc:
 
 ## 4. Runnable Showcase
 
-Every module must have `packages/<name>/examples/showcase.ts` with full feature coverage.
+Every module must have `packages/<name>/examples/showcase.ts` with full feature coverage, except
+`vscode`, which has no API.
 
 ### Required Structure
 

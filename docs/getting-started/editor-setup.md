@@ -4,7 +4,7 @@ typesugar's editor support is a **TypeScript server plugin**, `@typesugar/transf
 It runs inside your editor's own TypeScript server (tsserver), serves macro-expanded code to
 TypeScript, and maps every position back to your source. Diagnostics (TypeScript's and
 typesugar's TS9xxx), completions, hover, go-to-definition, references, rename, signature help and
-quick fixes then work through macros in any editor whose TypeScript support is tsserver-based.
+TypeScript's quick fixes then work through macros in any editor whose TypeScript support is tsserver-based.
 
 The plugin is typesugar's only editor engine.
 
@@ -72,6 +72,13 @@ the project's installed copy is used and the bundled one stands down; to use the
 select the workspace TypeScript ("TypeScript: Select TypeScript Version" → "Use Workspace
 Version", or `"typescript.tsdk": "node_modules/typescript/lib"` in `.vscode/settings.json`).
 
+::: warning Projects with typesugar config
+The bundled plugin can't load typesugar config yet (`typesugar.config.*`, `.typesugarrc*`, or
+`"typesugar"` in `package.json`). It uses the default settings, and reports macro packages you
+approved there as unapproved. Use the project's copy instead: list the
+plugin in `tsconfig.json` and select the workspace TypeScript, as above.
+:::
+
 The extension adds:
 
 - **typesugar: Expand Macro at Cursor**: opens the expansion of the macro under the cursor in a
@@ -82,8 +89,8 @@ The extension adds:
   (`fieldNames<User>()  = ["id", "name"]`). VS Code only asks the TypeScript server for inlay
   hints when at least one `typescript.inlayHints.*` setting is on, for example
   `"typescript.inlayHints.variableTypes.enabled": true`.
-- Syntax highlighting for `let:`/`yield:` blocks, the `<<` bind operator, `comptime` and unit
-  literals.
+- Syntax highlighting for `let:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
+  calls and JSDoc tags, and unit literals (`` units`42 km` ``).
 
 Both commands are in the command palette and in the editor's context menu.
 
@@ -98,12 +105,17 @@ One setting:
 ```
 
 A repository can't turn `comptimeInEditor` on from its own `tsconfig.json`; only this setting or
-`TYPESUGAR_COMPTIME_IN_EDITOR=1` in the editor's environment can. See
+`TYPESUGAR_COMPTIME_IN_EDITOR=1` in the editor's environment can. The setting can come from the
+repository's `.vscode/settings.json`, in a folder you trust. See
 [Compile-Time Evaluation](../guides/comptime.md).
+
+Leave VS Code's `js/ts.experimental.useTsgo` setting off. It replaces the TypeScript server with
+TypeScript's native one, which loads no plugins, so typesugar stops working.
 
 ### Workspace Trust
 
-The plugin runs the project's macro packages and its `typesugar.config` as you type, so the
+The plugin runs the project's macro packages as you type (the project's own copy also runs its
+`typesugar.config`), so the
 extension only runs in folders you trust. In
 [Restricted Mode](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust) the
 extension is disabled and its TypeScript server plugin is not registered; trust the folder to turn
@@ -350,7 +362,8 @@ such error, run `npx typesugar doctor`, which checks that an editor can find the
    line above says why: the plugin isn't installed where TypeScript looks, or it threw an error.
 2. Outside VS Code, check that the server uses the project's TypeScript and that
    `@typesugar/transformer` is a direct devDependency.
-3. Check the TypeScript version: TypeScript 7 is not supported yet.
+3. Check the TypeScript version: TypeScript 7 is not supported yet. In VS Code, that includes the
+   `js/ts.experimental.useTsgo` setting.
 4. Restart the TypeScript server (VS Code: "TypeScript: Restart TS Server").
 
 ### "Cannot find name 'comptime'"
