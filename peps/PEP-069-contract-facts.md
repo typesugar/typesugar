@@ -496,8 +496,8 @@ says nothing yet, such as a called function without a `requires:`, or that a fun
   imports it back has changed at all, since a promise doesn't hold for a caller that the function itself may call.
 - `typesugar watch` prints and counts what the macros reported in a file in every cycle, until the file is expanded again
   or leaves the program. So it also expands a file again when the cause may be gone: one with an error or a used
-  `@ts-expect-error` when anything it imports, directly or not, has changed at all, and one that a macro changed when
-  such a file has changed what it declares, contract blocks aside. With `incremental` or `composite`, the first cycle
+  `@ts-expect-error` when anything it imports, directly or not, has changed at all, and any other when such a file has
+  changed what it declares, contract blocks aside: a check that found nothing wrong leaves no record. With `incremental` or `composite`, the first cycle
   emits every file, because `.tsbuildinfo` doesn't say what a file relied on or what was reported in it. With
   `noEmit` and `emitDeclarationOnly`, for which TypeScript runs no transformers, watch expands the files itself.
   `noEmitOnError` is decided on what the cycle reports: TypeScript's own decision counts errors that only the

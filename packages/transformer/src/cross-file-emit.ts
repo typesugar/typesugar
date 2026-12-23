@@ -10,17 +10,17 @@
  * each file read elsewhere ({@link CrossFileReads}) and compares the program's
  * files with those of the last emit. A file is emitted again when:
  *
+ * - a file it imports, directly or not, has changed what it declares, contract
+ *   blocks left out: a macro can rest on any type, and one that found nothing wrong
+ *   leaves no trace. The builder stops at a re-export, and under `isolatedModules`
+ *   at the changed file itself;
  * - a file whose facts it used has changed in any way (an assignment there can
  *   replace the function), or one it only looked at has changed what it declares;
- * - it used a fact, and a file it imports, directly or not, has changed what it
- *   declares: a fact can rest on types and constants further down;
- * - a macro changed it, and a file it imports, directly or not, has changed what
- *   it declares, contract blocks left out: a derived instance rests on the fields
- *   of a type. The builder stops at a re-export, and under `isolatedModules` at
- *   the changed file itself;
+ * - it used a fact, and a file it imports, directly or not, has changed a contract
+ *   block: a fact can rest on others further down;
  * - it used a fact, and a file on the way back to it from its imports has changed:
  *   a promise doesn't hold in a function that the promising one calls;
- * - a name it looked at may lead to another file, by a changed re-export or a new file;
+ * - a name in it may lead elsewhere: a file is gone, or a global or the options changed;
  * - a macro reported something in it, and a file it imports, directly or not, has
  *   changed in any way: the cause may be gone.
  *
@@ -37,13 +37,12 @@ import { TS9705, crossFileReadsOf, usedDirectivesIn, type CrossFileReads } from 
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
-/** The files that differ from the last emit's, by name; a new one is in all four. */
+/** The files that differ from the last emit's, by name; a new one is in all three. */
 interface Changes {
   readonly text: ReadonlySet<string>;
   readonly declared: ReadonlySet<string>;
   /** As `declared`, but for the contract blocks. */
   readonly shape: ReadonlySet<string>;
-  readonly reexports: ReadonlySet<string>;
   /** A file is gone, the options are others or a global changed: any name may lead elsewhere. */
   readonly isReshaped: boolean;
 }
@@ -51,8 +50,6 @@ interface Changes {
 /** What is kept of a file's last expansion. */
 interface Expansion {
   reads?: CrossFileReads;
-  /** Did a macro change the file? */
-  isChanged: boolean;
   /** Did a macro report something in it, or find an error that a directive accepts? */
   hasErrors: boolean;
   diagnostics: ts.Diagnostic[];
@@ -78,21 +75,17 @@ export class CrossFileEmitter {
   /** @param takeDiagnostics - what the macros reported since it was last called */
   constructor(private readonly takeDiagnostics: () => ts.Diagnostic[] = () => []) {}
 
-  /** The transformers of an emit: `macros`, and what notes which files are emitted and changed. */
+  /** The transformers of an emit: `macros`, and what notes which files are emitted. */
   around(macros: ts.TransformerFactory<ts.SourceFile>): ts.TransformerFactory<ts.SourceFile>[] {
     const begin: ts.TransformerFactory<ts.SourceFile> = () => (file) => {
       this.finish();
-      const expansion: Expansion = { isChanged: false, hasErrors: false, diagnostics: [] };
+      const expansion: Expansion = { hasErrors: false, diagnostics: [] };
       this.current = { file, expansion };
       this.expansions.set(file.fileName, expansion);
       this.emitted.add(file.fileName);
       return file;
     };
-    const end: ts.TransformerFactory<ts.SourceFile> = () => (file) => {
-      if (this.current) this.current.expansion.isChanged = file !== this.current.file;
-      return file;
-    };
-    return [begin, macros, end];
+    return [begin, macros];
   }
 
   /** What was reported since `begin` is about the file it began. */
@@ -102,7 +95,7 @@ export class CrossFileEmitter {
     const { file, expansion } = this.current;
     expansion.diagnostics = reported;
     // Whether a guard is missing (TS9705) rests on what is imported, and so on
-    // what those files declare: `isChanged` covers it.
+    // what those files declare, which is looked at for every file.
     const errors = reported.filter((d) => d.code !== TS9705.code);
     expansion.hasErrors = errors.length > 0 || usedDirectivesIn(file).size > 0;
     this.current = undefined;
@@ -170,8 +163,7 @@ export class CrossFileEmitter {
 
   /**
    * May a file's expansion give something else than when it was last emitted?
-   * With `isAlone`, the builder hasn't picked the files that changed, or that see
-   * another shape, so those are stale too.
+   * With `isAlone`, the builder hasn't picked the files that changed, so those are too.
    */
   private staleness(
     builder: ts.BuilderProgram,
@@ -180,8 +172,7 @@ export class CrossFileEmitter {
     isAlone: boolean
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return () => isAlone;
-    const changes = changesBetween(this.last, { files, options });
-    const { text, declared, shape, reexports, isReshaped } = changes;
+    const { text, declared, shape, isReshaped } = changesBetween(this.last, { files, options });
     if (text.size === 0 && !isReshaped) return () => false;
 
     const behind = new Map<string, ReadonlySet<string>>();
@@ -194,17 +185,14 @@ export class CrossFileEmitter {
     return ({ fileName }) => {
       const expansion = this.expansions.get(fileName);
       if (!expansion) return isAlone;
-      if (isAlone && (text.has(fileName) || some(declared, filesBehind(fileName)))) return true;
-      const { reads, isChanged, hasErrors } = expansion;
-      if (!reads && !isChanged && !hasErrors) return false;
-      if (isReshaped) return true;
-      if (reads && (some(reads.used, text) || some(reads.seen, declared))) return true;
-      const usesFacts = reads !== undefined && reads.used.size > 0;
+      if (isReshaped || (isAlone && text.has(fileName))) return true;
+      if (some(shape, filesBehind(fileName))) return true;
+      const { reads, hasErrors } = expansion;
       if (hasErrors && some(text, filesBehind(fileName))) return true;
+      if (!reads) return false;
+      if (some(reads.used, text) || some(reads.seen, declared)) return true;
+      const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
-      if (isChanged) {
-        if (some(shape, filesBehind(fileName))) return true;
-      } else if (some(reexports, filesBehind(fileName))) return true;
       return (
         usesFacts &&
         [...text].some((t) => filesBehind(fileName).has(t) && filesBehind(t).has(fileName))
@@ -227,21 +215,19 @@ function changesBetween(before: Emitted, now: Emitted): Changes {
   const text = new Set<string>();
   const declared = new Set<string>();
   const shape = new Set<string>();
-  const reexports = new Set<string>();
   for (const [name, file] of now.files) {
     const old = before.files.get(name);
     if (old === file) continue;
     text.add(name);
     if (!old || declaredText(old) !== declaredText(file)) declared.add(name);
     if (!old || shapeText(old) !== shapeText(file)) shape.add(name);
-    if (!old || reexportText(old) !== reexportText(file)) reexports.add(name);
   }
   const isGone = [...before.files.keys()].some((name) => !now.files.has(name));
   const isGlobal = [...shape].some((name) =>
     [before.files.get(name), now.files.get(name)].some((f) => f && declaresGlobals(f))
   );
   const isReshaped = isGone || isGlobal || before.options !== now.options;
-  return { text, declared, shape, reexports, isReshaped };
+  return { text, declared, shape, isReshaped };
 }
 
 /** Can a file that doesn't import `file` see what it declares? */
@@ -295,18 +281,4 @@ function textOf(file: ts.SourceFile, isKept: (s: ts.Statement) => boolean): stri
     waiting.push(...children.reverse()); // in the order they are written
   }
   return kept.join("\0") + file.text.slice(end);
-}
-
-/** The parts of `file` that say which file a name it exports comes from. */
-function reexportText(file: ts.SourceFile): string {
-  const names = (s: ts.Statement): boolean =>
-    ts.isExportDeclaration(s) || ts.isExportAssignment(s) || ts.isImportEqualsDeclaration(s);
-  // `import { f } from "./f"; export { f };`
-  const passesOn = file.statements.some(
-    (s) => ts.isExportAssignment(s) || (ts.isExportDeclaration(s) && !s.moduleSpecifier)
-  );
-  return file.statements
-    .filter((s) => names(s) || (passesOn && ts.isImportDeclaration(s)))
-    .map((s) => s.getText(file))
-    .join("\n");
 }

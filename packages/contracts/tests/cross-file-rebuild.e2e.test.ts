@@ -595,7 +595,17 @@ describe("typesugar watch keeps what it reported until that is fixed", () => {
       return factory.createArrayLiteralExpression(names.map((n) => factory.createStringLiteral(n)));
     },
   });
-  beforeAll(() => globalRegistry.register(fieldsOf));
+  /** The same check, but it leaves the call as it is. */
+  const named = defineExpressionMacro({
+    name: "named",
+    description: "Checks that a type has a name",
+    expand(ctx, call) {
+      const type = ctx.typeChecker.getTypeFromTypeNode(call.typeArguments![0]);
+      if (!type.getProperty("name")) ctx.reportError(call, "no name");
+      return call;
+    },
+  });
+  beforeAll(() => [fieldsOf, named].forEach((macro) => globalRegistry.register(macro)));
 
   const APP_TEXT = `import type { Point } from "./index";
 import { fieldsOf } from "./fields";
@@ -685,6 +695,44 @@ export const fields = fieldsOf<Point>();
       watch.roots = watch.roots.filter((f) => !f.endsWith("again.ts"));
       watch.cycle();
       expect(watch.reported).toEqual([]);
+    });
+
+    // A cast to a type with a refined value in it is an error; any other is left as it is.
+    it("a cast that was fine gets a refined value from a file further away", () => {
+      const row = (level: string): string =>
+        `import type { Level } from "./level";\nexport interface Row {\n  level: ${level};\n}\nexport type { Level };\n`;
+      const watch = begin(options, {
+        "src/level.ts": LEVEL,
+        "src/point.ts": row("number"),
+        "src/more.ts": FILES["src/more.ts"],
+        "src/index.ts": FILES["src/index.ts"],
+        "src/app.ts": `import type { Row } from "./index";
+export const read = (s: string): Row => JSON.parse(s);
+`,
+      });
+      expect(watch.reported).toEqual([]);
+      write({ "src/point.ts": row("Level") });
+      watch.cycle();
+      expect(watch.reported).toEqual([expect.stringMatching(/^app: TS/)]);
+      write({ "src/point.ts": row("number") });
+      watch.cycle();
+      expect(watch.reported).toEqual([]);
+    });
+
+    it("a type changes under a macro that had nothing to say", () => {
+      const watch = begin(options, {
+        ...FILES,
+        "src/named.ts": "export declare function named<T>(): void;\n",
+        "src/point.ts": NAMED,
+        "src/app.ts": `import type { Point } from "./index";
+import { named } from "./named";
+named<Point>();
+`,
+      });
+      expect(watch.reported).toEqual([]);
+      write({ "src/point.ts": POINT });
+      watch.cycle();
+      expect(watch.reported).toEqual(FAILS);
     });
 
     it("but an edit in a function's body further away expands one file", () => {
