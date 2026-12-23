@@ -287,13 +287,14 @@ function typeSymbol(checker: ts.TypeChecker, t: ts.Type): ts.Symbol | undefined 
  * FlatMap<Box>` rely on), while a value typed `Feature` has
  * `Feature<Geometry, Props>`: TypeScript reads the bare name as its
  * defaults. Only for a generic whose type parameters ALL have defaults, and
- * only when every argument of `inst` is its parameter's default.
+ * only when every argument of `inst` is its parameter's default, by `isSame`.
  */
 export function isDefaultInstantiation(
   checker: ts.TypeChecker,
   inst: ts.Type,
   declared: ts.Type,
-  onFailure: ScannerCheckerFailure
+  onFailure: ScannerCheckerFailure,
+  isSame = (a: ts.Type, b: ts.Type) => sameType(checker, a, b)
 ): boolean {
   const sym = declared.aliasSymbol ?? declared.symbol;
   if (!sym || inst === declared) return false;
@@ -314,9 +315,7 @@ export function isDefaultInstantiation(
           : undefined;
     // A class/interface reference may carry its `this` type as a last argument.
     if (!args || args.length < params.length) return false;
-    return params.every((tp, i) =>
-      sameType(checker, args[i], checker.getTypeFromTypeNode(tp.default!))
-    );
+    return params.every((tp, i) => isSame(args[i], checker.getTypeFromTypeNode(tp.default!)));
   } catch (error) {
     // A declaration the checker can't resolve: no match, so an instance
     // declared for `Box` may not be found for `Box<string>`. Said, not
@@ -650,23 +649,6 @@ function enumTypeOf(checker: ts.TypeChecker, t: ts.Type): ts.Type | undefined {
  * expansion, and a failed one is the un-expanded stub, not an instance
  * (summon resolved to it and emitted `const s = m`).
  */
-/** Contexts that {@link contextIn} made. */
-const seenFrom = new WeakSet<MacroContext>();
-
-/**
- * `ctx` as if it expanded `file`, to ask what is in scope there. It reports
- * nothing: what is wrong in `file` is reported when that file is expanded.
- */
-export function contextIn(ctx: MacroContext, file: ts.SourceFile): MacroContext {
-  if (file === ctx.sourceFile) return ctx;
-  const there: MacroContext = Object.create(ctx, {
-    sourceFile: { value: file },
-    reportWarning: { value: () => {} },
-  });
-  seenFrom.add(there);
-  return there;
-}
-
 const reportedScanFailures = new WeakMap<ts.SourceFile, Set<string>>();
 
 /**
@@ -676,7 +658,6 @@ const reportedScanFailures = new WeakMap<ts.SourceFile, Set<string>>();
  * other file. The scanner reports each failure once.
  */
 export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
-  if (seenFrom.has(ctx)) return () => {};
   return (node, error, what, kind) => {
     const sf = isSyntheticNode(node) ? undefined : node.getSourceFile?.();
     // Once per (node, what) per file: one resolution asks again for every

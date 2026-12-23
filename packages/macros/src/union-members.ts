@@ -249,14 +249,16 @@ export interface Discriminant {
 /**
  * The first field, in the order the first member declares them, that is a
  * required string literal in every member and has a different value in each.
- * Its name doesn't matter. Otherwise why there is none, for an error.
+ * Its name doesn't matter. Otherwise why there is none, for an error, and the
+ * first field that is one with a value that members share.
  */
 export function unionDiscriminant(
   checker: ts.TypeChecker,
   members: readonly ts.Type[]
-): Discriminant | { readonly problem: string } {
+): Discriminant | { readonly problem: string; readonly shared?: Discriminant } {
   let missing: string | undefined;
   let repeats: string | undefined;
+  let shared: Discriminant | undefined;
   for (const field of members[0]?.getProperties() ?? []) {
     const values = members.map((m) => stringLiteralField(checker, m, field));
     if (values[0] === undefined) continue;
@@ -269,81 +271,27 @@ export function unionDiscriminant(
     const repeated = tags.findIndex((tag, i) => tags.indexOf(tag) !== i);
     if (repeated < 0) return { name: field.name, tags };
     const first = members[tags.indexOf(tags[repeated])];
-    repeats ??= sameTag(checker, field.name, tags[repeated], first, members[repeated]);
+    shared ??= { name: field.name, tags };
+    repeats ??=
+      `\`${field.name}\` is ${JSON.stringify(tags[repeated])} in both ` +
+      `${memberName(checker, first)} and ${memberName(checker, members[repeated])}`;
   }
   return {
     problem: repeats ?? missing ?? "its members have no string-literal field in common",
+    shared,
   };
 }
 
-/** Why `field` doesn't tell two members apart, and, with `differ`, why that matters. */
-export function sameTag(
-  checker: ts.TypeChecker,
-  field: string,
-  tag: string,
-  first: ts.Type,
-  second: ts.Type,
-  differ = false
-): string {
-  return (
-    `\`${field}\` is ${JSON.stringify(tag)} in both ` +
-    `${memberName(checker, first)} and ${memberName(checker, second)}` +
-    (differ ? `, ${difference(checker, first, second)}` : "")
-  );
-}
-
-/** How two members that need different code differ. */
-function difference(checker: ts.TypeChecker, first: ts.Type, second: ts.Type): string {
-  for (const [has, lacks] of [
-    [second, first],
-    [first, second],
-  ]) {
-    const field = has
-      .getProperties()
-      .find((p) => !(p.flags & ts.SymbolFlags.Method) && !lacks.getProperty(p.name));
-    if (field) {
-      return `and only ${memberName(checker, has)} has \`${checker.symbolToString(field)}\``;
-    }
-  }
-  return "which differ in their fields or their instances";
-}
-
-/**
- * The string-literal fields of all `members`, the one that divides them into
- * the most groups first, for a union that {@link unionDiscriminant} finds
- * nothing for. Code that switches on one must be right for every member of a
- * group. `optional`: a value may lack the field, though its type doesn't say
- * so without `strictNullChecks`; left out when `required`.
- */
-export function sharedDiscriminants(
-  checker: ts.TypeChecker,
-  members: readonly ts.Type[],
-  required = true
-): Array<Discriminant & { readonly optional: boolean }> {
-  const found: Array<Discriminant & { readonly optional: boolean }> = [];
-  for (const field of members[0]?.getProperties() ?? []) {
-    const tags = members.map((m) => stringLiteralField(checker, m, field, required));
-    if (tags.includes(undefined)) continue;
-    const optional = members.some(
-      (m) => (m.getProperty(field.name)!.flags & ts.SymbolFlags.Optional) !== 0
-    );
-    found.push({ name: field.name, tags: tags as string[], optional });
-  }
-  const groups = (d: Discriminant): number => new Set(d.tags).size;
-  return found.sort((a, b) => groups(b) - groups(a));
-}
-
-/** The value of `field` in `member` when it is a (`required`) string literal there. */
+/** The value of `field` in `member` when it is a required string literal there. */
 function stringLiteralField(
   checker: ts.TypeChecker,
   member: ts.Type,
-  field: ts.Symbol,
-  required = true
+  field: ts.Symbol
 ): string | undefined {
   // A `unique symbol` key or a `#private` name isn't read as `value.name`.
   if (/^__[@#]/.test(field.escapedName as string)) return undefined;
   const own = member.getProperty(field.name);
-  if (!own || (required && own.flags & ts.SymbolFlags.Optional)) return undefined;
+  if (!own || own.flags & ts.SymbolFlags.Optional) return undefined;
   const type = checker.getTypeOfSymbol(own);
   return type.isStringLiteral() ? type.value : undefined;
 }

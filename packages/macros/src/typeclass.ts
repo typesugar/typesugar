@@ -3457,7 +3457,10 @@ function reportFunctionFields(
 ): void {
   for (const f of fields) {
     const field = f.variant ? `${f.variant}.${f.name}` : f.name;
-    ctx.diagnostic(TS9101).at(at).withArgs({ typeclass, type, field, fieldType: f.type }).emit();
+    const builder = ctx.diagnostic(TS9101).at(at);
+    builder.withArgs({ typeclass, type, field, fieldType: f.type });
+    for (const reason of new Set(f.passedOver)) builder.note(reason);
+    builder.emit();
   }
 }
 

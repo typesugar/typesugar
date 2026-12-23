@@ -32,7 +32,7 @@ const compilerOptions: ts.CompilerOptions = {
 /** "refused" for a derive error, or what the module's `result` is. */
 function outcome(name: string, source: string, options: ts.CompilerOptions = {}): unknown {
   const file = path.join(dir, `${name}.ts`);
-  const code = `import "typesugar/required";\nimport type { Eq, Ord, Clone, Hash, Json, TypeGuard } from "typesugar";\n${source}\nconsole.log(JSON.stringify(result));\n`;
+  const code = `import "typesugar/required";\nimport type { Eq, Ord, Clone, Hash, Json, Show, TypeGuard } from "typesugar";\n${source}\nconsole.log(JSON.stringify(result));\n`;
   fs.writeFileSync(file, code);
   const out = transformCode(code, {
     fileName: file,
@@ -173,7 +173,7 @@ const result = [eqEither.equals(packed(1), packed(1)), eqEither.equals(packed(1)
 /** The errors of a module that must not build. */
 function errorsOf(source: string): string[] {
   const file = path.join(dir, "errors.ts");
-  const code = `import "typesugar/required";\nimport { derived } from "typesugar";\nimport type { Eq, Ord, Hash, Json, Clone } from "typesugar";\n${source}\n`;
+  const code = `import "typesugar/required";\nimport { derived } from "typesugar";\nimport type { Eq, Ord, Hash, Json, Clone, Debug } from "typesugar";\n${source}\n`;
   const out = transformCode(code, { fileName: file, compilerOptions });
   return out.diagnostics
     .filter((d) => d.severity === "error")
@@ -207,75 +207,31 @@ const result = [
     ).toEqual([true, false, false, true, false]);
   });
 
-  it("members that share a tag may list their fields in another order, or derive on their own", () => {
+  it("a derive that reads more than the tag refuses members that share one", () => {
+    const good = `interface Good<T> { kind: "ok"; v: T }
+type R = Good<number> | Good<string> | { kind: "err"; e: string };\n`;
+    for (const tc of ["Eq", "Ord", "Hash", "Clone", "Debug"]) {
+      const tag = `/** @derive(${tc}) */ `;
+      expect(errorsOf(good.replace("type R", `${tag}type R`))[0], tc).toMatch(
+        /^TS9103 [^]*`kind` is "ok" in both Good<number> and Good<string>/
+      );
+    }
+    // Members with the same fields share a tag too, and so do those that another field tells apart.
+    for (const other of ["n: number", `n: number; from: "b"`]) {
+      expect(
+        errorsOf(`interface A { kind: "held"; n: number }
+interface B { kind: "held"; ${other} }
+/** @derive(Eq) */ type U = A | B | { kind: "open" };`)[0]
+      ).toContain('`kind` is "held" in both A and B');
+    }
     expect(
       outcome(
-        "shared-order",
-        `interface A { kind: "held"; a: number[]; b: string; by: "x" }
-interface B { by: "y"; kind: "held"; b: string; a: number[] }
-/** @derive(Eq) */ interface C { kind: "sent"; from: "x"; n: number }
-/** @derive(Eq) */ interface D { kind: "sent"; from: "y"; n: number }
-/** @derive(Eq, Clone) */ type U = A | B | C | D;
-const b = (n: number): U => ({ by: "y", kind: "held", b: "", a: [n] });
-const d = (n: number, from: "x" | "y" = "y"): U => ({ kind: "sent", from, n });
-const from = b(1);
-const copy = U.Clone.clone(from);
-const result = [
-  U.Eq.equals(b(1), b(1)), U.Eq.equals(b(1), b(2)), U.Eq.equals(d(1), d(1)), U.Eq.equals(d(1), d(2)),
-  U.Eq.equals(d(1), d(1, "x")), copy, (copy as B).a === (from as B).a,
-];`
+        "reads-only-the-tag",
+        `${good.replace("type R", "/** @derive(Json, TypeGuard, Show) */ type R")}
+const ok: R = { kind: "ok", v: "a" };
+const result = [R.Json.toJson(ok), R.TypeGuard.is(ok), R.TypeGuard.is({ kind: "none" }), R.Show.show(ok)];`
       )
-    ).toEqual([true, false, true, false, false, { by: "y", kind: "held", b: "", a: [1] }, false]);
-  });
-
-  it("members that share a tag are compared through one companion, and never past an instance", () => {
-    fs.writeFileSync(
-      path.join(dir, "held.ts"),
-      `import type { Eq } from "typesugar";
-const secret: unique symbol = Symbol("secret");
-interface Money { amount: number; note: string }
-/** @impl Eq<Money> */
-export const eqMoney: Eq<Money> = { equals: (a, b) => a.amount === b.amount, notEquals: (a, b) => a.amount !== b.amount };
-/** @derive(Eq) */ export interface Paid { kind: "held"; from: "paid"; m: Money; [secret]: number }
-/** @derive(Eq) */ export interface Packed { [secret]: number; kind: "held"; from: "packed"; m: Money }
-export const held = <F extends string>(from: F, amount: number, note: string, s: number) =>
-  ({ kind: "held", from, m: { amount, note }, [secret]: s }) as const;
-`
-    );
-    const built = transformCode(fs.readFileSync(path.join(dir, "held.ts"), "utf-8"), {
-      fileName: path.join(dir, "held.ts"),
-      compilerOptions,
-    });
-    fs.writeFileSync(
-      path.join(dir, "held.js"),
-      ts.transpileModule(built.code, {
-        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-      }).outputText
-    );
-    expect(
-      outcome(
-        "shared-companions",
-        `import { Paid, Packed, held } from "./held.js";
-/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };
-/** @derive(Eq) */ interface One { kind: "a"; from: "x"; n: number }
-interface Two { kind: "a"; from: "y"; n: number }
-/** @derive(Eq) */ type V = Two | One | { kind: "open" };
-const v = (from: "x" | "y", n: number): V => ({ kind: "a", from, n });
-const result = [
-  U.Eq.equals(held("packed", 1, "", 1), held("packed", 1, "other", 1)),
-  U.Eq.equals(held("packed", 1, "", 1), held("packed", 1, "", 2)),
-  U.Eq.equals(held("packed", 1, "", 1), held("paid", 1, "", 1)),
-  V.Eq.equals(v("y", 1), v("y", 1)), V.Eq.equals(v("y", 1), v("y", 2)), V.Eq.equals(v("y", 1), v("x", 1)),
-];`
-      )
-    ).toEqual([true, false, false, true, false, false]);
-    expect(
-      errorsOf(`interface One { kind: "a"; from: "x"; s: string }
-/** @derive(Eq) */ interface Two { kind: "a"; from: "y"; s: string }
-/** @impl Eq<One> */
-export const eqOne: Eq<One> = { equals: () => true, notEquals: () => false };
-/** @derive(Eq) */ type U = One | Two | { kind: "open" };`)[0]
-    ).toContain('`kind` is "a" in both One and Two');
+    ).toEqual([{ kind: "ok", v: "a" }, true, false, `ok({"kind":"ok","v":"a"})`]);
   });
 
   it("Clone copies a union's member through the instance written for it", () => {
@@ -294,30 +250,26 @@ const result = [copy.n, copy === box];`
   });
 
   it("an instance declared for another type never drops part of a union's member", () => {
-    const [clone, , eq] = outcome(
-      "another-types-instance",
-      `import { derived } from "typesugar";
-interface Draft { kind: "doc"; title: string }
+    expect(
+      outcome(
+        "another-types-instance",
+        `interface Draft { kind: "doc"; title: string }
 interface Doc { kind: "doc"; title: string; tags?: string[] }
 /** @impl Clone<Draft> */
 export const cloneDraft: Clone<Draft> = { clone: (d) => ({ kind: "doc", title: d.title }) };
 /** @impl Eq<Draft> */
 export const eqDraft: Eq<Draft> = { equals: (a, b) => a.title === b.title, notEquals: (a, b) => a.title !== b.title };
 /** @derive(Clone) */ type Item = Doc | { kind: "link" };
-interface Note { kind: "note"; n: number }
 interface Memo { kind: "note"; n: number; by?: string }
 /** @derive(Eq) */ interface Plain { kind: "note"; n: number }
 /** @derive(Eq) */ type Entry = Memo | { kind: "link" };
 const memo = (by: string): Memo => ({ kind: "note", n: 1, by });
-type Both = Note | Memo;
-const cloneBoth = derived<Clone<Both>>();
 const result = [
   Item.Clone.clone({ kind: "doc", title: "t", tags: ["x"] }),
-  cloneBoth.clone(memo("me")),
   Entry.Eq.equals(memo("me"), memo("you")),
 ];`
-    ) as unknown[];
-    expect([clone, eq]).toEqual([{ kind: "doc", title: "t", tags: ["x"] }, false]);
+      )
+    ).toEqual([{ kind: "doc", title: "t", tags: ["x"] }, false]);
     expect(
       outcome(
         "same-shaped-class",
@@ -329,23 +281,6 @@ export const cloneOther: Clone<Other> = { clone: (o) => new Other(o.n) };
 const result = U.Clone.clone(new A(1)) instanceof A;`
       )
     ).toBe(true);
-    expect(
-      outcome(
-        "the-unions-own",
-        `import { derived } from "typesugar";
-interface A { kind: "a"; n: number }
-interface B { kind: "a"; n: number }
-type U = A | B;
-const hashU = derived<Hash<U>>();
-const cloneU: Clone<U> = derived();
-const result = [hashU.hash({ kind: "a", n: 1 }) === hashU.hash({ kind: "a", n: 1 }), cloneU.clone({ kind: "a", n: 1 })];`
-      )
-    ).toEqual([true, { kind: "a", n: 1 }]);
-    expect(
-      errorsOf(`/** @derive(Eq) */ interface A { kind: "a"; n: number }
-interface B { kind: "a"; n: number; note?: string }
-/** @derive(Eq) */ type U = A | B | { kind: "b" };`)[0]
-    ).toContain('`kind` is "a" in both A and B, and only B has `note`');
     expect(
       errorsOf(`/** @derive(Eq) */ type A = { kind: "a"; n: number };
 type B = { kind: "a"; n: number; [k: string]: string | number };
@@ -384,238 +319,166 @@ const result = [
     ).toEqual([{ kind: "box", v: { n: 1, note: "x" } }, -1]);
   });
 
-  it("an instance for another type must read what a member's collections hold", () => {
-    const eq = (T: string, same: string) =>
-      `Eq<${T}> = { equals: (a, b) => ${same}, notEquals: (a, b) => !(${same}) };`;
-    const types = `interface Short { n: number }
-interface Long { n: number; note?: string }
-interface A { kind: "a"; v: V1 }
-interface B { kind: "a"; v: V1; w?: number }
-interface X { kind: "a"; v: V2 }\n`;
-    const longs = (all: string) => `const v = (note: string): X => ({ kind: "a", v: ${all} });
-/** @derive(Eq) */ type U = X | { kind: "b" };
-const result = [U.Eq.equals(v("a"), v("a")), U.Eq.equals(v("a"), v("b"))];`;
-    const notes = (all: string) => `${all}(a) === ${all}(b)`;
-    for (const [name, short, long, value, list] of [
-      [
-        "Map",
-        "Map<string, Short>",
-        "Map<string, Long>",
-        `new Map([["k", { n: 1, note }]])`,
-        "[...m.values()]",
-      ],
-      ["Set", "Set<Short>", "Set<Long>", `new Set([{ n: 1, note }])`, "[...m]"],
-    ]) {
-      expect(
-        outcome(
-          `collection-${name}`,
-          `${types.replaceAll("V1", short).replaceAll("V2", long)}
-/** @impl Eq<A> */ export const eqA: ${eq("A", "a.v.size === b.v.size")}
-const text = (m: ${long}) => JSON.stringify(${list});
-/** @impl Eq<${long}> */ export const eqLongs: ${eq(long, notes("text"))}
-${longs(value)}`
-        )
-      ).toEqual([true, false]);
+  /** `Memo` has a field that `Note`, which has an instance, does not. */
+  const noteAndMemo = `interface Memo { n: number; by?: string }
+/** @derive(Eq) */ interface Note { n: number }\n`;
+  const eq = (type: string, same: string, name = "eqIt") =>
+    `/** @impl Eq<${type}> */
+export const ${name}: Eq<${type}> = { equals: (a, b) => ${same}, notEquals: (a, b) => !(${same}) };\n`;
+
+  it("a field doesn't go through the instance of a type that lacks one of its fields", () => {
+    for (const field of ["Memo", "Memo | null", "Memo[]", "(Memo | null)[]", "readonly Memo[]"]) {
+      const errors = errorsOf(`${noteAndMemo}/** @derive(Eq) */ interface Doc { f: ${field} }`);
+      expect(errors, field).toHaveLength(1);
+      expect(errors[0]).toMatch(/^TS9106 [^]*`Note\.Eq` is for Note, which has no `by`/);
     }
-    // The code for one tag says nothing about the values with another.
     expect(
-      outcome(
-        "other-tag",
-        `interface Short { n: number }
-interface Long { n: number; note?: string }
-interface A { kind: "h"; f: { kind: "a"; v: Short } | { kind: "b"; v: Long } }
-interface X { kind: "h"; f: { kind: "a"; v: Long } | { kind: "b"; v: Long } }
-/** @impl Eq<A> */ export const eqA: ${eq("A", "a.f.kind === b.f.kind && a.f.v.n === b.f.v.n")}
-const x = (note: string): X => ({ kind: "h", f: { kind: "a", v: { n: 1, note } } });
-/** @derive(Eq) */ type U = X | { kind: "o" };
-const result = U.Eq.equals(x("a"), x("b"));`
-      )
-    ).not.toBe(true);
-    // Of a union, some member must read it all, and a member that doesn't says nothing for the next.
-    expect(
-      outcome(
-        "either-of-two",
-        `${types.replaceAll("V1", "Short").replaceAll("V2", "Long")}type H = A | B;
-/** @impl Eq<H> */ export const eqH: ${eq("H", "a.v.n === b.v.n")}
-/** @impl Eq<Long> */ export const eqLong: ${eq("Long", "a.n === b.n && a.note === b.note")}
-${longs("{ n: 1, note }")}`
-      )
-    ).toEqual([true, false]);
+      errorsOf(
+        `${noteAndMemo}/** @derive(Eq) */ type U = { kind: "a"; f: Memo } | { kind: "b" };`
+      )[0]
+    ).toMatch(/^TS9106 [^]*`Note\.Eq` is for Note, which has no `by`/);
   });
 
-  it("an instance for another type serves a member whose type contains ever larger ones", () => {
-    const trees = [
-      ...["Tree<T[]>", "Tree<Tree<T>>", "Tree<[T]>"].map(
-        (t) => `interface Tree<T> { v: T; a?: ${t} }`
+  it("Clone copies a field by itself when the only instance is for another type", () => {
+    expect(
+      outcome(
+        "clone-field",
+        `interface Note { n: number }
+interface Memo { n: number; by?: string }
+/** @impl Clone<Note> */ export const cloneNote: Clone<Note> = { clone: (a) => ({ n: a.n }) };
+class A { constructor(public n: number) {} double() { return this.n * 2; } }
+class Other { constructor(public n: number) {} double() { return 0; } }
+/** @impl Clone<Other> */ export const cloneOther: Clone<Other> = { clone: (o) => new Other(o.n) };
+/** @derive(Clone) */ interface Doc { memo: Memo; a: A; tagged: A & { t?: string } }
+const doc: Doc = { memo: { n: 1, by: "x" }, a: new A(1), tagged: Object.assign(new A(2), { t: "t" }) };
+const copy = Doc.Clone.clone(doc);
+const result = [copy.memo, copy.a instanceof A, copy.tagged.double(), copy.tagged, copy.tagged === doc.tagged];`
+      )
+    ).toEqual([{ n: 1, by: "x" }, true, 4, { n: 2, t: "t" }, false]);
+    // A class with no Clone of its own is copied by reference.
+    const { diagnostics } = transformCode(
+      `import type { Clone } from "typesugar";
+/** @derive(Clone) */ class Base { constructor(public n: number) {} }
+class Sub extends Base { by?: string }
+/** @derive(Clone) */ export interface Doc { sub: Sub }`,
+      { fileName: path.join(dir, "clone-subclass.ts"), compilerOptions }
+    );
+    expect(diagnostics.map((d) => d.message)).toEqual([
+      expect.stringMatching(
+        /'Sub' is a class .* copied by reference\. `Base\.Clone` is for Base, which has no `by`\./
       ),
-      `type Tree<T> = { v: T } & { a?: Tree<T[]> };`,
-      `interface Tree<T> { v: T; a?: Tree<{ a: T }>; b?: Tree<{ b: T }>; c?: Tree<{ c: T }> }`,
-    ];
-    for (const [i, tree] of trees.entries()) {
+    ]);
+  });
+
+  it("an instance isn't used for a type that has another type for one of its fields", () => {
+    for (const [mine, wanted] of [
+      ["Note", "Memo"],
+      ["Note", "any"],
+      ["Note[]", "Memo[]"],
+      ["[Note]", "[Memo]"],
+      ["Note | null", "Memo | null"],
+      ["Map<string, Note>", "Map<string, Memo>"],
+      ["Record<string, Note>", "Record<string, Memo>"],
+      ["Box<Box<Note>>", "Box<Box<Memo>>"],
+      ["{ at: { v: Note; }; }", "{ at: { v: Memo; }; }"],
+    ]) {
+      const errors = errorsOf(`${noteAndMemo}interface Box<T> { v: T }
+interface A { v: ${mine} }
+${eq("A", "a.v === b.v", "eqA")}interface B { v: ${wanted} }
+/** @derive(Eq) */ interface Doc { f: B }`);
+      expect(errors, wanted).toHaveLength(1);
+      expect(errors[0]).toContain(
+        `\`eqA\` is for A, which declares \`v\` as ${mine}, not ${wanted}. Derive Eq for B`
+      );
+    }
+  });
+
+  it("an instance serves its own type, and one with exactly the same fields", () => {
+    const first = eq("P", "a.s[0] === b.s[0]");
+    for (const [i, [declared, field, own]] of [
+      ["", "P"],
+      ["", "P | null"],
+      ["type Q = P;", "Q"],
+      ["", "{ s: string }"],
+      ["interface Q { s: string }", "Q"],
+      ["interface Q extends P {}", "Q"],
+      ["", "Readonly<P>"],
+      ["interface R { s: string; n: number }", `Pick<R, "s">`],
+      ["", "Box<{ n: 1 }>", eq("Box<{ n: 1 }>", "a.s[0] === b.s[0]")],
+      ["", "Box", eq("Box", "a.s[0] === b.s[0]")],
+      ["", "Readonly<K>", eq("K", "a.s[0] === b.s[0]")],
+      ["interface L extends K {}", "L", eq("K", "a.s[0] === b.s[0]")],
+    ].entries()) {
       expect(
         outcome(
-          `ever-larger-${i}`,
-          `interface P { n: number }
-interface Q { n: number }
-${tree}
-${tree.replaceAll("Tree", "Other")}
-interface A { kind: "a"; t: Tree<P> }
-/** @impl Eq<A> */
-export const eqA: Eq<A> = { equals: (a, b) => a.t.v.n === b.t.v.n, notEquals: (a, b) => a.t.v.n !== b.t.v.n };
-interface X { kind: "a"; t: Other<Q> }
-/** @derive(Eq) */ type U = X | { kind: "b" };
-const x = (n: number): U => ({ kind: "a", t: { v: { n } } });
-const result = [U.Eq.equals(x(1), x(1)), U.Eq.equals(x(1), x(2))];`
-        )
+          `same-fields-${i}`,
+          `interface P { s: string }
+interface Box<T = P> { s: string; of?: T }
+class K { constructor(public s: string) {} size?(): number }
+${own ?? first}${declared}
+/** @derive(Eq) */ interface Doc { f: ${field} }
+const result = [Doc.Eq.equals({ f: { s: "ab" } }, { f: { s: "ac" } }), Doc.Eq.equals({ f: { s: "ab" } }, { f: { s: "b" } })];`
+        ),
+        `${declared} ${field}`
       ).toEqual([true, false]);
     }
-    // Types that are only nested deep have an end, which counts.
-    const names = Array.from({ length: 12 }, (_, i) => `T${i}`);
-    const nested = [
-      ...["Box<", "Readonly<{ v: ", "Box<{ v: ", "Box<[", "{ v: "].map((open) => {
-        const close = [...open].reverse().map((c) => ({ "<": ">", "{": "}", "[": "]" })[c] ?? "");
-        return (end: string) => [open.repeat(12) + end + close.join("").repeat(12), ""];
-      }),
-      (end: string, copy: string) => [
-        `Box<${copy}0>`,
-        names
-          .map((_, i) => `interface ${copy}${i} { v: ${i < 11 ? `Box<${copy}${i + 1}>` : end} }`)
-          .join("\n"),
-      ],
-    ];
-    for (const type of nested) {
-      const [short, shorts] = type("{ n: number }", "S");
-      const [long, longs] = type("{ n: number; note?: string }", "L");
-      expect(
-        errorsOf(`interface Box<T> { v: T }
-${shorts}
-${longs}
-interface A { kind: "a"; t: ${short} }
-/** @impl Eq<A> */
-export const eqA: Eq<A> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
-interface X { kind: "a"; t: ${long} }
-/** @derive(Eq) */ type U = X | { kind: "b" };`)[0],
-        long
-      ).toMatch(/^TS9106/);
-    }
   });
 
-  it("an instance for another type must read every field of a schema that refers to itself", () => {
-    const cycle = (copy: string, declare: (name: string, fields: string) => string, last: string) =>
-      Array.from({ length: 6 }, (_, i) =>
-        declare(`${copy}${i}`, `{ id: number; n?: ${copy}${(i + 1) % 6}[]${i === 5 ? last : ""} }`)
-      ).join("\n");
-    for (const declare of [
-      (name: string, fields: string) => `type ${name} = ${fields};`,
-      (name: string, fields: string) => `type ${name} = ${fields} | null;`,
-      (name: string, fields: string) => `interface ${name} ${fields}`,
+  it("an instance for a generic type without its arguments is for the default ones", () => {
+    const box = `${noteAndMemo}interface Box<T = Note> { v: T }\n${eq("Box", "a.v.n === b.v.n", "eqBox")}`;
+    expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box }`)).toEqual([]);
+    expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box<Memo> }`)[0]).toMatch(
+      /^TS9106 [^]*`eqBox` is for Box<T>, which declares `v` as T, not Memo/
+    );
+  });
+
+  it("comparing a type with the one an instance is for ends, whatever the types", () => {
+    for (const type of [
+      "type T = [number, T?];",
+      "type T = { v: number; next?: T } | T[];",
+      "interface T { v: number; next?: T }",
+      // Ever larger, and what it comes to has no name.
+      "type More<X> = X extends string ? 0 : { v?: More<X[]>; w?: More<[X]> };\ntype T = More<1>;",
     ]) {
-      expect(
-        errorsOf(`${cycle("S", declare, "")}
-${cycle("L", declare, "; note?: string")}
-interface A { kind: "a"; t: S0 }
-/** @impl Eq<A> */
-export const eqA: Eq<A> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
-interface X { kind: "a"; t: L0 }
-/** @derive(Eq) */ type U = X | { kind: "b" };`)[0],
-        declare("L", "{}")
-      ).toMatch(/^TS9106/);
+      const [error, ...more] = errorsOf(`${type}
+interface A { t: T }
+${eq("A", "JSON.stringify(a) === JSON.stringify(b)", "eqA")}${type.replace(/\bMore\b/g, "Other").replace(/\bT\b/g, "U")}
+interface B { t: U }
+/** @derive(Eq) */ interface Doc { b: B }`);
+      expect(error, type).toContain("`eqA` is for A, which declares `t` as ");
+      expect(more).toEqual([]);
     }
   });
 
-  it("an instance for another type serves a member with a large schema", () => {
-    const size = 60;
-    const schema = (copy: string) =>
-      Array.from(
-        { length: size },
-        (_, i) =>
-          `interface ${copy}${i} { n: number; a?: ${copy}${(i + 1) % size}[]; b?: ${copy}${(i * 7 + 3) % size} }`
-      ).join("\n");
+  it("each error names the instance that was passed over", () => {
+    const why = "`Note.Eq` is for Note, which has no `by`. Derive Eq for Memo";
+    const doc = `${noteAndMemo}interface Doc { f: Memo }\n`;
+    for (const [code, use] of [
+      [9107, "export const eqDoc = derived<Eq<Doc>>();"],
+      [9001, `import { summon } from "typesugar";\nexport const eqDoc = summon<Eq<Doc>>();`],
+      [
+        9001,
+        `import { implicit } from "typesugar";
+function same(a: Doc, E: Eq<Doc> = implicit()) { return E.equals(a, a); }
+export const yes = same({ f: { n: 1 } });`,
+      ],
+    ] as const) {
+      const error = errorsOf(doc + use).find((e) => e.startsWith(`TS${code}`));
+      expect(error, use).toContain(why);
+    }
     expect(
-      outcome(
-        "large-schema",
-        `${schema("P")}
-${schema("Q")}
-interface A { kind: "a"; t: P0 }
-/** @impl Eq<A> */
-export const eqA: Eq<A> = { equals: (a, b) => a.t.n === b.t.n, notEquals: (a, b) => a.t.n !== b.t.n };
-interface X { kind: "a"; t: Q0 }
-/** @derive(Eq) */ type U = X | { kind: "b" };
-const result = [U.Eq.equals({ kind: "a", t: { n: 1 } }, { kind: "a", t: { n: 1 } }), U.Eq.equals({ kind: "a", t: { n: 1 } }, { kind: "a", t: { n: 2 } })];`
-      )
-    ).toEqual([true, false]);
+      errorsOf(`type Callback = () => void;
+${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done: () => void }`)[0]
+    ).toMatch(/^TS9101 [^]*`eqCallback` is for Callback, which is another type/);
+    // An instance that the error isn't about isn't in it.
+    expect(
+      errorsOf(`${noteAndMemo}${eq("Memo | null", "a === b", "eqNone")}/** @derive(Eq) */ interface Memo2 { n: number; by?: string; no?: 1 }
+/** @derive(Eq) */ interface Doc { ok: Memo2 | null; m: Map<string, Memo> }`)[0]
+    ).not.toContain("eqNone");
   });
 
-  it("an instance for another type that reads all of a union's member still serves it", () => {
-    expect(
-      outcome(
-        "covering-instances",
-        `interface P { kind: "held"; s: string }
-interface Q { kind: "held"; s: string; note?: string }
-type Held = P | Q;
-const same = (a: Held, b: Held) => a.s.toLowerCase() === b.s.toLowerCase();
-/** @impl Eq<Held> */
-export const eqHeld: Eq<Held> = { equals: same, notEquals: (a, b) => !same(a, b) };
-/** @derive(Eq) */ type U = Held | { kind: "open" };
-interface Plain { kind: "p"; s: string }
-/** @impl Eq<Plain> */
-export const eqPlain: Eq<Plain> = { equals: (a, b) => a.s[0] === b.s[0], notEquals: (a, b) => a.s[0] !== b.s[0] };
-interface Rich { kind: "p"; s: string; toLabel?(): string }
-/** @derive(Eq) */ type V = Rich | { kind: "open" };
-const result = [
-  U.Eq.equals({ kind: "held", s: "A" }, { kind: "held", s: "a" }),
-  V.Eq.equals({ kind: "p", s: "ab" }, { kind: "p", s: "ac" }),
-];`
-      )
-    ).toEqual([true, true]);
-  });
-
-  it("members that share a tag may have derived instances from any file", () => {
-    const from = (tag: string, more = "") =>
-      `import type { Eq } from "typesugar";
-${more}/** @derive(Eq) */ export interface ${tag} { kind: "held"; from: "${tag}"; xs: number[] }`;
-    const union = (b: string) => {
-      fs.writeFileSync(path.join(dir, "paid.ts"), from("Paid"));
-      fs.writeFileSync(path.join(dir, "packed.ts"), b);
-      return errorsOf(`import { Paid } from "./paid.js";
-import { Packed } from "./packed.js";
-/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };`);
-    };
-    expect(union(from("Packed"))).toEqual([]);
-    const own = `/** @impl Eq<number[]> */
-export const byLength: Eq<number[]> = { equals: (a, b) => a.length === b.length, notEquals: (a, b) => a.length !== b.length };
-`;
-    expect(union(from("Packed", own))[0]).toContain('`kind` is "held" in both Paid and Packed');
-    expect(
-      outcome(
-        "alike-fields",
-        `interface Pt { x: number }
-/** @impl Eq<Pt> */
-export const eqPt: Eq<Pt> = { equals: (a, b) => a.x === b.x, notEquals: (a, b) => a.x !== b.x };
-/** @derive(Eq) */ interface P { kind: "held"; from: "p"; at: { x: number }; t: ["a", number] }
-/** @derive(Eq) */ interface Q { kind: "held"; from: "q"; at: { x: number }; t: ["b", number] }
-/** @derive(Eq) */ type U = P | Q | { kind: "open" };
-const q = (x: number, n: number): U => ({ kind: "held", from: "q", at: { x }, t: ["b", n] });
-const result = [U.Eq.equals(q(1, 1), q(1, 1)), U.Eq.equals(q(1, 1), q(2, 1)), U.Eq.equals(q(1, 1), q(1, 2))];`
-      )
-    ).toEqual([true, false, false]);
-    expect(
-      outcome(
-        "derived-consts",
-        `import { derived } from "typesugar";
-interface Paid { kind: "held"; from: "paid"; xs: "a"[] }
-interface Packed { kind: "held"; from: "packed"; xs: "a"[] }
-export const eqPaid = derived<Eq<Paid>>();
-export const eqPacked: Eq<Packed> = derived();
-/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };
-const u = (from: "paid" | "packed", ...xs: "a"[]): U => ({ kind: "held", from, xs }) as U;
-const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("packed", "a"), u("packed"))];`
-      )
-    ).toEqual([true, false]);
-  });
-
-  /** The derive errors of `files`, written to a directory of their own and expanded in the order given. */
-  const errorsIn = (name: string, files: Record<string, string>, order = Object.keys(files)) => {
+  /** The derive errors of `files`, written to a directory of their own and expanded in order. */
+  const errorsIn = (name: string, files: Record<string, string>) => {
     const at = (f: string) => path.join(dir, name, f);
     fs.mkdirSync(path.join(dir, name), { recursive: true });
     for (const [f, text] of Object.entries(files)) {
@@ -623,7 +486,7 @@ const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("
     }
     const names = Object.keys(files).map(at);
     const pipeline = new TransformationPipeline(compilerOptions, names, { cacheDir: false });
-    return order.flatMap((f) =>
+    return Object.keys(files).flatMap((f) =>
       pipeline
         .transform(at(f))
         .diagnostics.filter((d) => d.code !== undefined && d.code >= 9100 && d.code <= 9199)
@@ -631,31 +494,7 @@ const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("
     );
   };
 
-  it("members that share a tag are accepted in any order of the files", () => {
-    const files = {
-      "a.ts": `/** @derive(Eq) */ export interface M { n: number }
-/** @derive(Eq) */ export interface P { kind: "held"; from: "p"; m: M; next: P[] }`,
-      "main.ts": `import { M, P } from "./a.js";
-/** @derive(Eq) */ interface Q { kind: "held"; from: "q"; m: M; next: Q[] }
-/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
-    };
-    expect(errorsIn("first", files, ["a.ts", "main.ts"])).toEqual([]);
-    expect(errorsIn("second", files, ["main.ts", "a.ts"])).toEqual([]);
-  });
-
-  it("a type's own derive wins over the instance of a type of the same shape", () => {
-    const files = {
-      "team.ts": `/** @derive(Eq) */ export interface Team { id: number }`,
-      "a.ts": `import { Team } from "./team.js";
-/** @derive(Eq) */ export interface User { id: number }
-/** @derive(Eq) */ export interface P { kind: "held"; from: "p"; by: User }
-/** @derive(Eq) */ export interface Group { team: Team }`,
-      "main.ts": `import { P, User } from "./a.js";
-/** @derive(Eq) */ interface Q { kind: "held"; from: "q"; by: User }
-/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
-    };
-    expect(errorsIn("own-first", files, ["team.ts", "a.ts", "main.ts"])).toEqual([]);
-    expect(errorsIn("own-later", files, ["main.ts", "a.ts", "team.ts"])).toEqual([]);
+  it("a type's own derive wins over that of a type with fewer fields", () => {
     expect(
       outcome(
         "own-below",
@@ -704,131 +543,6 @@ console.log(User.Eq.equals(user, user), Group.Eq.equals({ by: { id: 1 } }, { by:
     }
     const run = spawnSync(process.execPath, [at("main.js")], { encoding: "utf-8" });
     expect(run.stdout.trim() || run.stderr).toBe("true false");
-  });
-
-  it("a field type is compared again for other files, which have other instances", () => {
-    const by = (part: string) =>
-      `/** @impl Eq<Date> */
-const eqDate: Eq<Date> = { equals: (a, b) => a.${part}() === b.${part}(), notEquals: (a, b) => a.${part}() !== b.${part}() };`;
-    const member = (T: string) => `import { eqDate } from "./date.js";
-import { ${T}M } from "./${T}m.js";
-void eqDate;
-/** @derive(Eq) */ export interface ${T} { kind: "held"; from: "${T}"; at: Date; m: ${T}M }`;
-    const files = {
-      "date.ts": by("getTime").replace("const", "export const"),
-      "Pm.ts": `${by("getTime")}\n/** @derive(Eq) */ export interface PM { at: Date }`,
-      "Qm.ts": `${by("getFullYear")}\n/** @derive(Eq) */ export interface QM { at: Date }`,
-      "P.ts": member("P"),
-      "Q.ts": member("Q"),
-      "main.ts": `import { P } from "./P.js";
-import { Q } from "./Q.js";
-/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
-    };
-    const errors = errorsIn("other-files", files);
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("which differ in their fields or their instances");
-  });
-
-  it("a declaration file can't use an instance that is written by hand in the project", () => {
-    const files = (instance: string) => ({
-      "q.d.ts": `/** @derive(Eq) */ export interface Q { kind: "held"; from: "q"; at: Date }
-export declare namespace Q { /** @impl Eq<Q> */ const Eq: import("typesugar").Eq<Q>; }`,
-      "main.ts": `import { Q } from "./q.js";
-${instance}
-/** @derive(Eq) */ interface P { kind: "held"; from: "p"; at: Date }
-/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
-    });
-    const byYear = `/** @impl Eq<Date> */
-const byYear: Eq<Date> = { equals: (a, b) => a.getFullYear() === b.getFullYear(), notEquals: (a, b) => a.getFullYear() !== b.getFullYear() };`;
-    expect(errorsIn("hidden-by-hand", files(byYear), ["main.ts"])[0]).toContain(
-      "which differ in their fields or their instances"
-    );
-    expect(errorsIn("hidden-std", files(`import "@typesugar/std";`), ["main.ts"])).toEqual([]);
-  });
-
-  it("members from declaration files, which hide the instances they use, are taken by their types", () => {
-    const declared = (T: string, field: string) => `import type { Json } from "./json.js";
-/** @derive(Eq) */ export interface ${T} { kind: "held"; from: "${T}"; v: ${field} }
-export declare namespace ${T} { /** @impl Eq<${T}> */ const Eq: import("typesugar").Eq<${T}>; }`;
-    const files = (p: string, q: string) => ({
-      "json.d.ts": `export type Json = string | Json[];`,
-      "p.d.ts": declared("P", p),
-      "q.d.ts": declared("Q", q),
-      "main.ts": `import { P } from "./p.js";
-import { Q } from "./q.js";
-/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
-    });
-    expect(errorsIn("dts-date", files("Date", "Date"), ["main.ts"])).toEqual([]);
-    expect(errorsIn("dts-json", files("Json", "Json"), ["main.ts"])).toEqual([]);
-    expect(errorsIn("dts-differ", files("Date", "Json"), ["main.ts"])[0]).toContain(
-      '`kind` is "held" in both P and Q, which differ in their fields or their instances'
-    );
-  });
-
-  it("an instance derived for a union serves a larger one", () => {
-    const files = {
-      "held.ts": `export interface Money { n: number }
-/** @impl Eq<Money> */
-const eqMoney: Eq<Money> = { equals: (a, b) => a.n === b.n, notEquals: (a, b) => a.n !== b.n };
-export interface P { kind: "held"; m: Money }
-export interface Q { kind: "held"; m: Money }
-/** @derive(Eq) */ export type Held = P | Q;`,
-      "main.ts": `import { Held } from "./held.js";
-/** @derive(Eq) */ export type U = Held | { kind: "open" };`,
-    };
-    expect(errorsIn("inner-union", files)).toEqual([]);
-  });
-
-  it("looking for a member's instances in its own file reports nothing there", () => {
-    fs.writeFileSync(
-      path.join(dir, "bad-tag.ts"),
-      `import type { Eq } from "typesugar";
-/** @impl Nope<{ z: number }> */ const nope = { q: 1 };
-/** @derive(Eq) */ export interface Packed { kind: "held"; from: "packed"; xs: number[] }`
-    );
-    const code = `import type { Eq } from "typesugar";
-import type { Packed } from "./bad-tag.js";
-/** @derive(Eq) */ interface Paid { kind: "held"; from: "paid"; xs: number[] }
-/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };`;
-    const { diagnostics } = transformCode(code, {
-      fileName: path.join(dir, "bad-tag-union.ts"),
-      compilerOptions,
-    });
-    expect(diagnostics.map((d) => d.message).filter((m) => m.includes("nope"))).toEqual([]);
-  });
-
-  it("members that share a tag may be told apart by any field that does", () => {
-    expect(
-      outcome(
-        "shared-other-field",
-        `interface A1 { status: "x"; kind: "a"; ns: number[] }
-interface A2 { status: "y"; kind: "a"; ns: number[] }
-interface B1 { status: "x"; kind: "b"; s: string }
-interface B2 { status: "z"; kind: "b"; s: string }
-/** @derive(Eq, Clone) */ type U = A1 | A2 | B1 | B2;
-/** @derive(Clone) */ interface Doc { u: U; all: U[] }
-const a = (n: number): U => ({ status: "x", kind: "a", ns: [n] });
-const b = (s: string): U => ({ status: "x", kind: "b", s });
-const doc: Doc = { u: a(1), all: [a(2), b("s")] };
-const copy = Doc.Clone.clone(doc);
-const result = [
-  U.Eq.equals(a(1), a(1)), U.Eq.equals(a(1), a(2)), U.Eq.equals(b("1"), b("2")),
-  copy, (copy.all[0] as A1).ns === (doc.all[0] as A1).ns,
-];`
-      )
-    ).toEqual([
-      true,
-      false,
-      false,
-      {
-        u: { status: "x", kind: "a", ns: [1] },
-        all: [
-          { status: "x", kind: "a", ns: [2] },
-          { status: "x", kind: "b", s: "s" },
-        ],
-      },
-      false,
-    ]);
   });
 
   it("a union may have a union as a member, and members in any form", () => {
@@ -1385,84 +1099,24 @@ const result = [
     ]);
   });
 
-  it("Clone copies the data of a nested union whose members share a tag, or is refused", () => {
-    const doc = (packed: string, value: string) => `
+  it("Clone refuses a nested union whose members share a tag", () => {
+    const [error, ...more] = errorsOf(`
 interface Paid { kind: "held"; from: "paid"; items: number[] }
-interface Packed { kind: "held"; from: "packed"; ${packed} }
-interface Open { kind: "open"; items: number[] }
-/** @derive(Clone) */ interface Doc { order: Paid | Packed | Open; more: (Paid | Packed | Open)[] }
-const order: Doc["order"] = ${value};
-const copy = Doc.Clone.clone({ order, more: [order] });`;
-    expect(
-      outcome(
-        "nested-shared-tag",
-        `${doc("items: number[]", `{ kind: "held", from: "packed", items: [1] }`)}
-const result = [copy, copy.order.items === order.items, copy.more[0].items === order.items];`
-      )
-    ).toEqual([
-      {
-        order: { kind: "held", from: "packed", items: [1] },
-        more: [{ kind: "held", from: "packed", items: [1] }],
-      },
-      false,
-      false,
-    ]);
-    const [error, ...more] = errorsOf(
-      doc("parcels: number[]", `{ kind: "held", from: "packed", parcels: [1] }`)
-    );
+interface Packed { kind: "held"; from: "packed"; items: number[] }
+/** @derive(Clone) */ interface Doc { orders: (Paid | Packed | { kind: "open" })[] }`);
     expect(error).toMatch(/^TS9106 [^]*`kind` is "held" in both Paid and Packed/);
     expect(more).toEqual([]);
   });
 
-  it("Clone copies a nested union whose tag may be missing, or is refused", () => {
-    const doc = (field: string) => `
+  it("Clone refuses a nested union whose tag may be missing", () => {
+    const doc = `
 /** @derive(Clone) */
-interface Doc { order: { kind?: "a"; items: number[] } | { kind: "b"; ${field}: number[] } }
+interface Doc { order: { kind?: "a"; items: number[] } | { kind: "b"; items: number[] } }
 const doc: Doc = { order: { items: [1] } };
 const copy = Doc.Clone.clone(doc);
 const result = [copy, (copy.order as any).items === (doc.order as any).items];`;
     const loose = { strict: false, strictNullChecks: false };
-    expect(outcome("nested-optional-tag", doc("items"), loose)).toEqual([
-      { order: { items: [1] } },
-      false,
-    ]);
-    expect(outcome("nested-optional-tag-2", doc("parcels"), loose)).toBe("refused");
-  });
-
-  it("members that share a tag are derived when they need the same code", () => {
-    expect(
-      outcome(
-        "same-code",
-        `interface Good<T> { kind: "ok"; v: T }
-/** @derive(Eq, Clone, Json, TypeGuard) */
-type R = Good<number> | Good<string> | { kind: "err"; e: string };
-interface Paid { kind: "held"; n: number }
-interface Packed { kind: "held"; n: number }
-/** @derive(Hash) */ type Weight = Paid | Packed | { kind: "open"; n: number };
-/** @derive(Eq, Clone) */
-type Held = { kind: "held"; from: "paid"; n: number } | { kind: "held"; from: "packed"; n: number } | { kind: "open" };
-const ok = (v: number | string) => ({ kind: "ok", v }) as R;
-const held = (from: "paid" | "packed", n: number) => ({ kind: "held", from, n }) as Held;
-const result = [
-  [R.Eq.equals(ok(1), ok(1)), R.Eq.equals(ok(1), ok("1")), R.Eq.equals(ok("a"), ok("b"))],
-  [R.Clone.clone(ok("a")), R.Json.toJson(ok(1)), R.TypeGuard.is(ok(1))],
-  [Held.Eq.equals(held("paid", 1), held("paid", 1)), Held.Eq.equals(held("paid", 1), held("packed", 1))],
-  new Set(([["held", 1], ["held", 2], ["open", 1], ["held", 1]] as const).map(([kind, n]) => Weight.Hash.hash({ kind, n }))).size,
-];`
-      )
-    ).toEqual([
-      [true, false, false],
-      [{ kind: "ok", v: "a" }, { kind: "ok", v: 1 }, true],
-      [true, false],
-      3,
-    ]);
-    // Hash reads a number and a string differently, and Ord needs a place for each member.
-    const good = `interface Good<T> { kind: "ok"; v: T }\n`;
-    for (const tc of ["Hash", "Ord"]) {
-      expect(
-        errorsOf(`${good}/** @derive(${tc}) */ type R = Good<number> | Good<string>;`)[0]
-      ).toMatch(/^TS9103 [^]*`kind` is "ok" in both Good<number> and Good<string>/);
-    }
+    expect(outcome("nested-optional-tag", doc, loose)).toBe("refused");
   });
 
   it("Ord follows the written order through parameters, defaults, mapped types and intersections", () => {

@@ -717,6 +717,13 @@ export function transformImplicitsCall(
           result: "not-found",
           reason: "no @impl/@instance value for this type in scope",
         },
+        {
+          step: "auto-derive via Generic",
+          target: `${typeclassName}<${concreteType}>`,
+          result: "rejected",
+          reason: "see child attempts",
+          children: derivationResult.trace,
+        },
       ];
 
       const trace: ResolutionTrace = {

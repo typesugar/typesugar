@@ -783,10 +783,10 @@ export function expandDeriveDecorator(
     const typeclass = typeclassOf(arg);
 
     // Check for a union whose members nothing tells apart
-    // (a strategy that lets two of them share a tag decides that itself).
+    // (a strategy that reads only the tag takes members that share one).
     if (
       ts.isTypeAliasDeclaration(node) &&
-      !(typeclass && getGenericDerivation(typeclass)?.sharesTags)
+      !(typeclass && getGenericDerivation(typeclass)?.readsOnlyTag)
     ) {
       const problem = describeSumTypeProblem(ctx, node);
       if (problem) {
