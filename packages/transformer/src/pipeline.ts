@@ -1303,6 +1303,8 @@ interface StrictTypecheckCache {
   fileDiagnostics: Map<string, readonly ts.Diagnostic[]>;
   /** Previous expanded program for ts.createProgram structural reuse */
   expandedProgram: ts.Program | null;
+  /** The files of the program at the last run */
+  programFiles: ReadonlySet<string>;
 }
 
 export class TransformationPipeline {
@@ -1331,6 +1333,7 @@ export class TransformationPipeline {
     effectiveHashes: new Map(),
     fileDiagnostics: new Map(),
     expandedProgram: null,
+    programFiles: new Set(),
   };
 
   constructor(
@@ -2086,7 +2089,8 @@ export class TransformationPipeline {
   /**
    * Incremental strict typecheck — only re-checks files whose effective
    * content (expanded or original) changed since the last run, plus their
-   * transitive dependents. Falls back to full check on first invocation.
+   * transitive dependents. Checks every file on the first run, and when a file
+   * came into the program or left it.
    */
   private incrementalStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
@@ -2095,18 +2099,31 @@ export class TransformationPipeline {
     const input = this.expandedCheckInput();
     const currentEffectiveHashes = input.effective;
 
-    // 2. Determine which files changed since the last strict typecheck
-    const isFirstRun = this.strictCache.effectiveHashes.size === 0;
+    // Those with nothing to expand, such as a `.d.ts` or JSON: others rest on them too.
+    const program = this.getProgram();
+    for (const file of program.getSourceFiles()) {
+      const { fileName, text } = file;
+      const normalized = path.normalize(fileName);
+      if (currentEffectiveHashes.has(normalized) || fileName.includes("node_modules")) continue;
+      if (program.isSourceFileDefaultLibrary(file)) continue;
+      currentEffectiveHashes.set(normalized, hashContent(text));
+    }
+
+    // 2. Determine which files changed since the last strict typecheck. When a
+    //    file came or went, an import may lead somewhere else, also in a file that
+    //    didn't change, and the previous expanded program would keep the old
+    //    answer: that counts as a first run.
+    const programFiles = new Set(program.getSourceFiles().map((f) => f.fileName));
+    const { programFiles: before } = this.strictCache;
+    const isFirstRun =
+      before.size !== programFiles.size || [...programFiles].some((f) => !before.has(f));
+    if (isFirstRun) this.strictCache.expandedProgram = null;
     const changedFiles = new Set<string>();
     if (!isFirstRun) {
       for (const [normalized, currentHash] of currentEffectiveHashes) {
         if (this.strictCache.effectiveHashes.get(normalized) !== currentHash) {
           changedFiles.add(normalized);
         }
-      }
-      // Files removed since last run
-      for (const prev of this.strictCache.effectiveHashes.keys()) {
-        if (!currentEffectiveHashes.has(prev)) changedFiles.add(prev);
       }
     }
 
@@ -2149,9 +2166,12 @@ export class TransformationPipeline {
     this.strictCache.effectiveHashes = currentEffectiveHashes;
     this.strictCache.fileDiagnostics = newFileDiagnostics;
     this.strictCache.expandedProgram = expandedProgram;
+    this.strictCache.programFiles = programFiles;
 
     const fileCount = currentEffectiveHashes.size;
-    const checkedCount = isFirstRun ? fileCount : filesToCheck.size;
+    const checkedCount = isFirstRun
+      ? fileCount
+      : [...filesToCheck].filter((f) => currentEffectiveHashes.has(f)).length;
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(

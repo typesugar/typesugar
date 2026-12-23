@@ -2,4 +2,6 @@
 "@typesugar/transformer": patch
 ---
 
-The bundler plugins' `strict` check now covers the files of your project that only an import reaches, as `typesugar check --strict` does. When `tsconfig.json` listed the entry alone, `strict: true` checked the imported files without expanding their macros, so correct code failed the build, and `strict: "incremental"` didn't report their errors at all. An error that `strict: "incremental"` missed this way can now fail your build.
+The bundler plugins' `strict` check now covers the files of your project that only an import reaches. When `tsconfig.json` listed the entry alone, `strict: true` checked the imported files without expanding their macros, so correct code failed the build, and `strict: "incremental"` didn't report their errors at all. An error that `strict: "incremental"` missed this way can now fail your build.
+
+`strict: "incremental"` also sees an edit to an imported `.d.ts` or JSON file, and a file that is deleted or created. Until now, creating a file after importing it left a false "Cannot find module" error.

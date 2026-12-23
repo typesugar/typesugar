@@ -75,6 +75,38 @@ export const text: string = list;
     expect(errorsOf(open())).toEqual(["entry.ts:5 TS2322"]);
   });
 
+  it("can be deleted and come back", () => {
+    const pipeline = open();
+    const c = path.join(dir, "list.ts");
+    expect(errorsOf(pipeline)).toEqual([]);
+    fs.rmSync(c);
+    pipeline.invalidate(c);
+    expect(errorsOf(pipeline)).toEqual(["entry.ts:1 TS2307"]);
+    write({ "list.ts": LIST });
+    pipeline.invalidate(c);
+    expect(errorsOf(pipeline)).toEqual([]);
+  });
+
+  it("can be a declaration file or JSON, whose edits count", () => {
+    write({
+      "entry.ts": `import data from "./data.json" with { type: "json" };
+import { k } from "./declared.js";
+export const n: number = data.n;
+export const m: number = k;
+`,
+      "data.json": `{ "n": 1 }`,
+      "declared.d.ts": `export declare const k: number;\n`,
+    });
+    const pipeline = open();
+    expect(errorsOf(pipeline)).toEqual([]);
+    write({ "declared.d.ts": `export declare const k: string;\n` });
+    pipeline.invalidate(path.join(dir, "declared.d.ts"));
+    expect(errorsOf(pipeline)).toEqual(["entry.ts:4 TS2322"]);
+    write({ "data.json": `{ "n": "one" }` });
+    pipeline.invalidate(path.join(dir, "data.json"));
+    expect(errorsOf(pipeline)).toEqual(["entry.ts:3 TS2322", "entry.ts:4 TS2322"]);
+  });
+
   it("can be JavaScript or JSON", () => {
     write({
       "entry.ts": `import data from "./data.json" with { type: "json" };
