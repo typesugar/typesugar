@@ -99,6 +99,19 @@ interface Monad<F> {
     expect(result).toContain("Kind<F, A>");
     expect(result).not.toMatch(/\bF<F<A>>/);
   });
+
+  it("keeps the comments in the arguments", () => {
+    const code = `interface Monad<F> {
+  flatten<A>(ffa: F</* a */ F<
+    // b
+    A
+  >>): F<A /* c */>;
+}`;
+    expect(rewrite(code)).toContain(`flatten<A>(ffa: Kind<F, /* a */ Kind<F, 
+    // b
+    A
+  >>): Kind<F, A /* c */>;`);
+  });
 });
 
 // ---------------------------------------------------------------------------

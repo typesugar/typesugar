@@ -756,7 +756,7 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
     const e = expand(quickStart("layerMake<UserRepo | Database>(userRepoLive, databaseLive)"));
     expect(e.errors).toEqual([]);
     expect(e.warnings.join("\n")).not.toMatch(/Could not determine/);
-    expect(e.code).toMatch(/const userRepoLive = Layer\.effect\(UserRepo\.Tag/);
+    expect(e.code).toMatch(/const userRepoLive = Layer\.scoped\(UserRepo\.Tag/);
     expect(e.code).not.toMatch(/appLayer = Layer\.empty/);
     const m = run(e.code);
     expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("rows for SELECT 42");

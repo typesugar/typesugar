@@ -39,6 +39,7 @@ import {
   UNUSED_EXPECT_ERROR,
   directiveAbove,
   lineCoveredBy,
+  parseAsWritten,
   type PositionMapFn,
   type DiagnosticFix,
 } from "@typesugar/core";
@@ -277,9 +278,8 @@ function isDependencyProject(projectName: string): boolean {
 function init(modules: { typescript: typeof ts }) {
   console.log("[typesugar] Language service plugin v2 (transform-first) initializing...");
   const tsModule = modules.typescript;
-  // PEP-060 item 1: tsserver hands us ITS TypeScript, which can differ from the
-  // one in node_modules; reject anything without the JS compiler API up front.
-  assertSupportedTypeScript(tsModule);
+  // tsserver hands us its TypeScript, whose types our own copy reads.
+  assertSupportedTypeScript(tsModule, "The editor");
 
   /**
    * tsserver calls init() once per project and keeps the returned module per
@@ -1169,11 +1169,9 @@ function init(modules: { typescript: typeof ts }) {
       const covered = lineCoveredBy(d.file.text, d.start + (d.length ?? 0));
       const at = covered === undefined ? null : result.mapper.toOriginal(covered);
       if (at === null) return false;
-      const written = tsModule.createSourceFile(
-        fileName,
-        result.original,
-        tsModule.ScriptTarget.Latest
-      );
+      const file = getPipeline().getProgram(fileName).getSourceFile(fileName);
+      if (!file) return false;
+      const written = parseAsWritten(file, result.original);
       return expected.includes(directiveAbove(written, at)?.range.pos ?? -1);
     }
 

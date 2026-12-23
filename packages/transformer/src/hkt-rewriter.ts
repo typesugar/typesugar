@@ -55,14 +55,17 @@ export function rewriteHKTTypeReferences(
     return { code: source, map: null, changed: false };
   }
 
-  const roots = findRootTargets(targets);
   const s = new MagicString(source);
 
-  for (const root of roots) {
-    const start = root.getStart(sourceFile);
-    const end = root.getEnd();
-    const replacement = computeReplacementText(root, sourceFile, targets);
-    s.overwrite(start, end, replacement);
+  // `F<` → `Kind<F, `. The arguments stay as they are, comments too: a target in
+  // them has its own edit.
+  for (const { typeName, typeArguments } of targets) {
+    const beforeBracket = sourceFile.text.slice(typeName.end, typeArguments!.pos - 1);
+    s.overwrite(
+      typeName.getStart(sourceFile),
+      typeArguments!.pos,
+      `Kind<${typeName.getText(sourceFile)}${beforeBracket}, `
+    );
   }
 
   if (!hasKindImport(sourceFile)) {
@@ -147,115 +150,6 @@ function collectRewriteTargets(node: ts.Node, targets: Set<ts.TypeReferenceNode>
   }
 
   ts.forEachChild(node, (child) => collectRewriteTargets(child, targets));
-}
-
-/**
- * Find root targets — targets not nested inside any other target.
- *
- * Only root targets need to be applied to MagicString. Nested targets are
- * handled recursively when computing a root's replacement text.
- */
-function findRootTargets(targets: Set<ts.TypeReferenceNode>): ts.TypeReferenceNode[] {
-  const roots: ts.TypeReferenceNode[] = [];
-
-  for (const target of targets) {
-    let ancestor: ts.Node | undefined = target.parent;
-    let hasAncestorTarget = false;
-
-    while (ancestor) {
-      if (ts.isTypeReferenceNode(ancestor) && targets.has(ancestor)) {
-        hasAncestorTarget = true;
-        break;
-      }
-      ancestor = ancestor.parent;
-    }
-
-    if (!hasAncestorTarget) {
-      roots.push(target);
-    }
-  }
-
-  return roots;
-}
-
-// ---------------------------------------------------------------------------
-// Replacement text generation
-// ---------------------------------------------------------------------------
-
-/**
- * Compute the full replacement text for a rewrite target, recursively
- * handling any nested targets in its type arguments.
- */
-function computeReplacementText(
-  target: ts.TypeReferenceNode,
-  sourceFile: ts.SourceFile,
-  allTargets: Set<ts.TypeReferenceNode>
-): string {
-  const name = (target.typeName as ts.Identifier).text;
-  const args = target.typeArguments!.map((arg) => reconstructNodeText(arg, sourceFile, allTargets));
-  return `Kind<${name}, ${args.join(", ")}>`;
-}
-
-/**
- * Reconstruct the text of a node, applying HKT rewrites to any targets within it.
- */
-function reconstructNodeText(
-  node: ts.Node,
-  sourceFile: ts.SourceFile,
-  allTargets: Set<ts.TypeReferenceNode>
-): string {
-  if (ts.isTypeReferenceNode(node) && allTargets.has(node)) {
-    return computeReplacementText(node, sourceFile, allTargets);
-  }
-
-  const descendantTargets = findDescendantTargets(node, allTargets);
-
-  if (descendantTargets.length === 0) {
-    return node.getText(sourceFile);
-  }
-
-  // Node contains targets but isn't one itself — reconstruct text with
-  // substitutions applied right-to-left to preserve position validity.
-  const nodeStart = node.getStart(sourceFile);
-  const nodeText = sourceFile.text.slice(nodeStart, node.getEnd());
-
-  descendantTargets.sort((a, b) => b.getStart(sourceFile) - a.getStart(sourceFile));
-
-  let result = nodeText;
-  for (const desc of descendantTargets) {
-    const relStart = desc.getStart(sourceFile) - nodeStart;
-    const relEnd = desc.getEnd() - nodeStart;
-    const replacement = computeReplacementText(desc, sourceFile, allTargets);
-    result = result.slice(0, relStart) + replacement + result.slice(relEnd);
-  }
-
-  return result;
-}
-
-/**
- * Find descendant targets within a node that are "root-level" relative
- * to the node — i.e., not nested inside another descendant target.
- */
-function findDescendantTargets(
-  node: ts.Node,
-  allTargets: Set<ts.TypeReferenceNode>
-): ts.TypeReferenceNode[] {
-  const descendants: ts.TypeReferenceNode[] = [];
-
-  function walk(n: ts.Node): void {
-    if (n === node) {
-      ts.forEachChild(n, walk);
-      return;
-    }
-    if (ts.isTypeReferenceNode(n) && allTargets.has(n)) {
-      descendants.push(n);
-      return; // nested targets are handled by computeReplacementText
-    }
-    ts.forEachChild(n, walk);
-  }
-
-  walk(node);
-  return descendants;
 }
 
 // ---------------------------------------------------------------------------

@@ -289,6 +289,25 @@ JSDoc tags matched by bare name, for a stated reason:
 - `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
   the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
   decorator form is resolved to `@typesugar/type-system`'s export.
+- `@codec`, `@since`, `@removed`, `@renamed` and `@defaultValue` on a type and its members
+  (`codec/src/macros.ts`), as tags or decorators: none is exported, so there is no import to
+  resolve. The field ones are read only from the members of a type whose schema `@codec` or
+  `codecSchema` generates, and a tag only with an argument list or a whole number alone.
+- `@effect("io")` on a function or method (`type-system/src/macros.ts`, `readEffectAnnotation`),
+  for the reason above. In a source file it counts only when the file imports
+  `@typesugar/type-system`; a `.d.ts` may have lost that import, so there it counts by name, only
+  with a list of strings, and only to report a call of a marked `@pure` or `@effect` function.
+
+## One spelling for each job
+
+Each job has one spelling (PEP-070, accepted 2026-12-23). A second is added only for a job
+the first can't do, and the docs say which job. A new spelling for an existing job replaces
+the old one, with a deprecation and an automatic fix, in the same release.
+
+This covers macros, labels, tags, directives, decorators, options and exported functions.
+Before adding one, look for the form that does the job today: extend it, or retire it in the
+same change. An alias "for convenience" is a second spelling. PEP-070's first table lists the
+forms that are kept and the ones on their way out; new code, docs and examples use the kept ones.
 
 ## Calling the type checker on macro-generated nodes
 

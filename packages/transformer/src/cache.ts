@@ -537,15 +537,18 @@ function stableStringify(value: unknown): string {
  * commands sharing a cache dir must never read each other's entries).
  */
 export function computeCacheConfigKey(parts: {
-  compilerOptions?: unknown;
+  compilerOptions?: Record<string, unknown>;
   cfgConfig?: unknown;
   kind?: string;
   extra?: unknown;
 }): string {
+  // Not the syntax tree of the tsconfig they were read from: it holds the file's
+  // layout and numbers that TypeScript assigns as it goes.
+  const { configFile: _configFile, ...compilerOptions } = parts.compilerOptions ?? {};
   const input = stableStringify({
     version: getTypesugarVersion(),
     format: DISK_CACHE_VERSION,
-    compilerOptions: parts.compilerOptions ?? null,
+    compilerOptions,
     cfgConfig: parts.cfgConfig ?? null,
     kind: parts.kind ?? "expanded-ts",
     extra: parts.extra ?? null,

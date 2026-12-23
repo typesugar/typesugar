@@ -9,7 +9,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import { arrayTypeOf, isSyntheticNode } from "@typesugar/core";
 import { quantifierNamed } from "../prover/quantifiers.js";
 
 /**
@@ -125,9 +125,8 @@ export class ConditionTypes {
       const [only] = node.elements;
       const from = ts.isSpreadElement(only) ? this.fromSubject(only.expression) : undefined;
       const element = from && this.iterated(from);
-      // Not in the public API; without it the elements stay `any`.
-      const { createArrayType } = this.checker as { createArrayType?(t: ts.Type): ts.Type };
-      return element && createArrayType?.(element);
+      // When the checker can't make one, the elements stay `any`.
+      return element && arrayTypeOf(this.checker, element);
     }
     return undefined;
   }

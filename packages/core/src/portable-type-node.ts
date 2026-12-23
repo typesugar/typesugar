@@ -15,6 +15,7 @@
  */
 
 import * as ts from "typescript";
+import { leftmostIdentifier } from "./type-node-scope.js";
 
 /** Flags for a type node that is written into code (not a hover). */
 export const PORTABLE_NODE_BUILDER_FLAGS =
@@ -79,7 +80,7 @@ class SpecifierResolver {
   importTypeFromFile(node: ts.ImportTypeNode): ts.ImportTypeNode | undefined {
     const qualifier = node.qualifier;
     if (!qualifier) return undefined;
-    const first = ts.isIdentifier(qualifier) ? qualifier : leftmost(qualifier);
+    const first = leftmostIdentifier(qualifier);
     const target = this.symbolExportedBy(
       (node.argument as ts.LiteralTypeNode).literal as ts.StringLiteral,
       first.text
@@ -150,10 +151,6 @@ class SpecifierResolver {
       name: exported.name,
     };
   }
-}
-
-function leftmost(name: ts.EntityName): ts.Identifier {
-  return ts.isIdentifier(name) ? name : leftmost(name.left);
 }
 
 function replaceLeftmost(name: ts.EntityName, id: ts.Identifier): ts.EntityName {
