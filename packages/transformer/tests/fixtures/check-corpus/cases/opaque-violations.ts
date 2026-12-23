@@ -1,7 +1,6 @@
 // Opacity: an @opaque type exposes only its declared members, so calling a
-// member of its underlying type is an error as written. Until PEP-060 item 3
-// W2 the expanded check reads @opaque types as their underlying type and
-// misses it (Q1 (a)'s gap), so the expanded model lists this case as failing.
+// member of its underlying type is an error as written. The expanded check
+// reads @opaque types as declared (PEP-060 item 3 Q1 (b)) and reports it.
 import "typesugar";
 
 /** @opaque string */

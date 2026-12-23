@@ -61,9 +61,10 @@ export function tagMacroOutput(
   span?: { start: number; end: number }
 ): void {
   if (output === undefined || isSyntheticNode(invocation) || !invocation.parent) return;
-  const origin: MacroOrigin = span
-    ? { ...span, macro }
-    : { start: invocation.getStart(), end: invocation.end, macro };
+  const origin: MacroOrigin = {
+    ...(span ?? { start: invocation.getStart(), end: invocation.end }),
+    macro,
+  };
   for (const n of Array.isArray(output) ? output : [output as ts.Node]) {
     if (n === invocation || origins.has(n) || !madeByFactory(n)) continue;
     origins.set(n, origin);
