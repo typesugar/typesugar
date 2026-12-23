@@ -98,6 +98,7 @@ import {
 } from "./specialization.js";
 
 import {
+  checkTaggedMember,
   hasJSDocMacroTags as hasJSDocMacroTagsFn,
   tryExpandJSDocMacros as tryExpandJSDocMacrosFn,
   isJSDocTagAtLineStart,
@@ -1493,6 +1494,12 @@ class MacroTransformer {
       if (returnTypeResult !== undefined) {
         return this.visitRewrittenCall(returnTypeResult, node);
       }
+    }
+
+    // Before a decorator or a contract block rebuilds the member.
+    if ((ts.isClassElement(node) || ts.isPropertyAssignment(node)) && !this.isJSDocExpanded(node)) {
+      this.markJSDocExpanded(node);
+      checkTaggedMember(this.ctx, node);
     }
 
     if (this.hasDecorators(node)) {

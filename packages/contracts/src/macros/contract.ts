@@ -35,7 +35,8 @@ import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { constantCondition } from "../prover/constant.js";
 import { tryProve } from "../prover/index.js";
-import { isImmutablePrimitive } from "../prover/stability.js";
+import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
+import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
 import type { ContractCondition } from "../parser/predicate.js";
 
 export const contractAttribute = defineAttributeMacro({
@@ -67,11 +68,12 @@ export const contractAttribute = defineAttributeMacro({
     const fn = target;
     const config = getContractConfig();
 
+    const report = reportTo(ctx);
+
     // Parse requires:/ensures: blocks from the function body
     const parsed = parseContractBlocks(
       fn.body,
-      (node, message, severity) =>
-        severity === "error" ? ctx.reportError(node, message) : ctx.reportWarning(node, message),
+      report,
       contractLabelKindIn(ctx, ["requires", "ensures", ...bodyLabels(fn.body)])
     );
 
@@ -92,11 +94,29 @@ export const contractAttribute = defineAttributeMacro({
       fn.parameters.flatMap((p) => (ts.isIdentifier(p.name) ? [p.name.text] : []))
     );
 
+    // An impure condition can change what every later one is about, so with one
+    // in the function nothing in it is proven (the error is reported anyway).
+    const areAllPure = (conditions: readonly ContractCondition[], result?: string): boolean => {
+      const subject = resultSubject(ctx.program, fn, result);
+      return conditions
+        .map((c) => checkConditionPurity(ctx.program, c.expression, report, subject))
+        .every(Boolean);
+    };
+    // The block form's implicit `result` must not hijack a parameter that is
+    // itself called `result`: then `result` keeps meaning the parameter.
+    const boundName = (e: (typeof parsed.ensures)[number]): string | undefined =>
+      e.implicitResult && paramNames.has("result") ? undefined : e.resultParam;
+    const pure = [
+      areAllPure(parsed.requires),
+      ...parsed.ensures.map((e) => areAllPure(e.conditions, boundName(e))),
+    ].every(Boolean);
+    const prove = config.proveAtCompileTime && pure;
+
     // --- Precondition checks (entry state: parameter facts are valid) ---
     const preChecks: ts.Statement[] = [];
     for (const condition of parsed.requires) {
       const check = generateConditionCheck(ctx, condition, "precondition", fn, {
-        prove: config.proveAtCompileTime,
+        prove,
       });
       if (check) preChecks.push(check);
     }
@@ -113,24 +133,19 @@ export const contractAttribute = defineAttributeMacro({
     const resultVar = ctx.generateUniqueName("result");
 
     for (const ensuresBlock of parsed.ensures) {
-      // The block form's implicit `result` must not hijack a parameter that
-      // is itself called `result`: then `result` keeps meaning the parameter.
-      const bindName =
-        ensuresBlock.implicitResult && paramNames.has("result")
-          ? undefined
-          : ensuresBlock.resultParam;
+      const bindName = boundName(ensuresBlock);
       const exclude = new Set(unstableParams);
       if (bindName) exclude.add(bindName);
 
       const checks: ts.Statement[] = [];
       for (const condition of ensuresBlock.conditions) {
-        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression);
+        const { rewritten, captures } = extractOldCaptures(ctx, condition.expression, bindName);
         const check = generateConditionCheck(
           ctx,
           { ...condition, expression: rewritten },
           "postcondition",
           fn,
-          { prove: config.proveAtCompileTime, exclude }
+          { prove, exclude }
         );
         if (check) {
           checks.push(check);
@@ -321,36 +336,11 @@ function collectUnstableParams(
     if (!isImmutablePrimitive(type)) names.add(name);
   }
 
-  const targets = new Set(params.map((p) => (p.name as ts.Identifier).text));
-  const markTarget = (node: ts.Node): void => {
-    if (ts.isIdentifier(node)) {
-      if (targets.has(node.text)) names.add(node.text);
-      return;
-    }
-    // Property names in a destructuring target are not assigned.
-    if (ts.isPropertyAccessExpression(node)) return;
-    if (ts.isPropertyAssignment(node)) return markTarget(node.initializer);
-    ts.forEachChild(node, markTarget);
-  };
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
-    ) {
-      markTarget(node.left);
-    } else if (
-      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-      (node.operator === ts.SyntaxKind.PlusPlusToken ||
-        node.operator === ts.SyntaxKind.MinusMinusToken)
-    ) {
-      markTarget(node.operand);
-    } else if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
-      if (!ts.isVariableDeclarationList(node.initializer)) markTarget(node.initializer);
-    }
-    ts.forEachChild(node, visit);
-  };
-  if (fn.body) visit(fn.body);
+  const assigned = namesAssignedIn(fn.body ? [fn.body] : []);
+  for (const p of params) {
+    const name = (p.name as ts.Identifier).text;
+    if (!assigned || assigned.has(name)) names.add(name);
+  }
   return names;
 }
 

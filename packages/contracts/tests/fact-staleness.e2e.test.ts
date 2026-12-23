@@ -36,6 +36,7 @@ export const valid = (n: number): Valid => n as Valid;
   "names.ts": `${HEADER}
 import type { Small, Valid } from "./lib.js";
 const MAX = 10;
+/** @pure */
 const isValid = (n: number) => n > 1000;
 export function useConst(n: Small): number { requires: { n <= MAX; } return n; }
 export function useParam(n: Small, MAX: number): number { requires: { n <= MAX; } return n; }

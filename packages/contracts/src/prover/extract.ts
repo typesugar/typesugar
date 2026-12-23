@@ -32,6 +32,7 @@ import {
   fixedPropertyType,
   isImmutablePrimitive,
   isRedeclared,
+  namesAssignedIn,
 } from "./stability.js";
 import {
   resolveRefinement,
@@ -71,7 +72,10 @@ export function extractParameterRefinements(
   options: ExtractTypeFactsOptions = {}
 ): ParameterRefinement[] {
   const out: ParameterRefinement[] = [];
-  if (!checksFunctionParameters(ctx.program.getCompilerOptions())) return out;
+  // A later parameter's default can assign this one before the body starts:
+  // `(x: Positive, y = (x = -5 as Positive))`.
+  const assigned = namesAssignedIn(fn.parameters);
+  if (!assigned || !checksFunctionParameters(ctx.program.getCompilerOptions())) return out;
 
   for (const param of fn.parameters) {
     // Destructuring patterns and rest parameters have no single name the
@@ -81,7 +85,7 @@ export function extractParameterRefinements(
     // `f(x: Positive = one)` is a `() => void`, and `[-5].map` takes one of those.
     if (param.initializer || param.questionToken) continue;
     const paramName = param.name.text;
-    if (options.exclude?.has(paramName)) continue;
+    if (options.exclude?.has(paramName) || assigned.has(paramName)) continue;
     // The checker can throw on macro-synthesized nodes (CLAUDE.md); a
     // synthesized parameter simply contributes no facts.
     if (isSyntheticNode(param)) continue;

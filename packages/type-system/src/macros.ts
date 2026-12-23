@@ -24,7 +24,11 @@ import {
   globalRegistry,
   MacroContext,
   AttributeTarget,
+  assignmentTargets,
+  isConstVariable,
+  isOwnTarget,
   isSyntheticNode,
+  withJsDocTag,
 } from "@typesugar/core";
 import { checkEffectAnnotations, type EffectAnnotation, type EffectKind } from "./effects.js";
 
@@ -1365,29 +1369,171 @@ export const pureAttribute = defineAttributeMacro({
   name: "pure",
   module: TYPE_SYSTEM_MODULE,
   description:
-    "Mark a function as pure (no side effects). Compile error if it calls effectful functions.",
+    "Mark a function as pure (no side effects). Compile error if it calls effectful functions " +
+    "or writes to anything but its own variables and the objects it creates.",
   validTargets: ["function", "method"] as AttributeTarget[],
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     _args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
-    if (!ts.isFunctionDeclaration(target) && !ts.isMethodDeclaration(target)) {
-      ctx.reportError(target, "@pure can only be applied to functions and methods");
+    // `/** @pure */ const f = () => ...`: the tag is already what is left behind.
+    if (ts.isVariableDeclaration(target)) {
+      checkHeldFunction(ctx, target);
+      // `const isEven = memo(...)`: nothing to check, so the tag is a promise.
+      // Not on a `let`: what it holds later is anything.
+      if (isConstVariable(target)) return target;
+    }
+    if (
+      !ts.isFunctionDeclaration(target) &&
+      !ts.isMethodDeclaration(target) &&
+      !ts.isAccessor(target)
+    ) {
+      ctx.reportError(
+        target,
+        "@pure can only be applied to functions, methods, accessors and const variables"
+      );
       return target;
     }
+    checkPure(ctx, declName(target), target);
 
-    const caller: EffectAnnotation = { name: declName(target), pure: true, effects: new Set() };
-    if (target.body) {
-      walkForEffectViolations(ctx, caller, target.body);
+    // The decorator goes; the tag stays, so that a consumer of the published
+    // `.d.ts` still sees it (contracts accept only pure calls in a condition).
+    const modifiers = (target.modifiers ?? []).filter((m) => m !== decorator);
+    return withJsDocTag(withModifiers(ctx.factory, target, modifiers), target, "@pure");
+  },
+
+  // `/** @pure */` on a method, accessor, class field or object property.
+  checkMember(ctx, member) {
+    if (ts.isMethodDeclaration(member) || ts.isAccessor(member)) {
+      checkPure(ctx, declName(member), member);
+    } else if (ts.isPropertyDeclaration(member) || ts.isPropertyAssignment(member)) {
+      checkHeldFunction(ctx, member);
     }
-
-    // Return the function unchanged (decorator is consumed)
-    return target;
   },
 });
+
+type HeldFunction = ts.VariableDeclaration | ts.PropertyDeclaration | ts.PropertyAssignment;
+
+/** Check the function a tagged variable, field or property starts with, if it is written there. */
+function checkHeldFunction(ctx: MacroContext, holder: HeldFunction): void {
+  let fn = holder.initializer;
+  while (fn && ts.isParenthesizedExpression(fn)) fn = fn.expression;
+  if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+    checkPure(ctx, declName(holder), fn);
+  }
+}
+
+type PureTarget =
+  | ts.FunctionDeclaration
+  | ts.MethodDeclaration
+  | ts.GetAccessorDeclaration
+  | ts.SetAccessorDeclaration;
+
+function withModifiers(
+  factory: ts.NodeFactory,
+  target: PureTarget,
+  modifiers: readonly ts.ModifierLike[]
+): PureTarget {
+  if (ts.isFunctionDeclaration(target)) {
+    return factory.updateFunctionDeclaration(
+      target,
+      modifiers,
+      target.asteriskToken,
+      target.name,
+      target.typeParameters,
+      target.parameters,
+      target.type,
+      target.body
+    );
+  }
+  if (ts.isMethodDeclaration(target)) {
+    return factory.updateMethodDeclaration(
+      target,
+      modifiers,
+      target.asteriskToken,
+      target.name,
+      target.questionToken,
+      target.typeParameters,
+      target.parameters,
+      target.type,
+      target.body
+    );
+  }
+  return ts.isGetAccessorDeclaration(target)
+    ? factory.updateGetAccessorDeclaration(
+        target,
+        modifiers,
+        target.name,
+        target.parameters,
+        target.type,
+        target.body
+      )
+    : factory.updateSetAccessorDeclaration(
+        target,
+        modifiers,
+        target.name,
+        target.parameters,
+        target.body
+      );
+}
+
+/**
+ * Report what a `@pure` function does besides compute, as far as the macro
+ * checks. The function is checked as the user wrote it: another macro may have
+ * rebuilt it already (`@invariant` wraps the methods of its class), and what
+ * that macro added is not the user's, nor something the checker knows.
+ */
+function checkPure(ctx: MacroContext, name: string, target: ts.FunctionLikeDeclaration): void {
+  const original = ts.getOriginalNode(target);
+  const fn =
+    ts.isFunctionLike(original) && "body" in original ? (original as typeof target) : target;
+  if (fn.body) walkForEffectViolations(ctx, { name, pure: true, effects: new Set() }, fn.body);
+  // Parameter defaults run too.
+  for (const part of [...fn.parameters, ...(fn.body ? [fn.body] : [])]) {
+    reportOutsideWrites(ctx, name, fn, part);
+  }
+}
+
+/**
+ * Report every write in `root` to anything but a variable `fn` declares or an
+ * object it creates: whoever holds another object sees the change.
+ */
+function reportOutsideWrites(
+  ctx: MacroContext,
+  name: string,
+  fn: ts.FunctionLikeDeclaration,
+  root: ts.Node
+): void {
+  const report = (node: ts.Node, what: string) =>
+    ctx.reportError(
+      isSyntheticNode(node) ? fn : node,
+      `@pure function '${name}' ${what}. A pure function may write only to its own variables ` +
+        `and to objects it creates and keeps in a const; build a new value and return it, or remove @pure.`
+    );
+  const visit = (node: ts.Node): void => {
+    for (const target of assignmentTargets(node)) {
+      if (isOwnTarget(ctx.program, target, fn)) continue;
+      report(
+        node,
+        ts.isIdentifier(target)
+          ? `assigns ${target.text}, which it does not declare`
+          : `writes to ${textOf(target)}`
+      );
+    }
+    if (ts.isDeleteExpression(node) && !isOwnTarget(ctx.program, node.expression, fn)) {
+      report(node, `deletes ${textOf(node.expression)}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+}
+
+function textOf(node: ts.Node): string {
+  return isSyntheticNode(node) ? "a property" : node.getText();
+}
 
 /**
  * @effect("io", "async", ...) decorator — marks a function as having effects.
@@ -1429,7 +1575,7 @@ export const effectAttribute = defineAttributeMacro({
   },
 });
 
-function declName(decl: ts.FunctionDeclaration | ts.MethodDeclaration): string {
+function declName(decl: PureTarget | HeldFunction): string {
   if (!decl.name) return "anonymous";
   return ts.isIdentifier(decl.name) ? decl.name.text : decl.name.getText();
 }

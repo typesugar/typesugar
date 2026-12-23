@@ -72,6 +72,73 @@ must run at function exit and `old()` must be snapshotted at entry. The inline
 runs where it is written, not at function exit — so use a block for any
 postcondition.
 
+### Conditions must be pure
+
+A check disappears when it is proven or when `mode` strips it, and any side effect in its condition
+would disappear with it. So a condition that can have one is a compile error, in every form:
+`requires:`, `ensures:`, inline `requires()`/`ensures()` and `@invariant`.
+
+```typescript
+requires: {
+  next() > 0; // ✗ error: next is not declared @pure
+  (count += 1) < 10; // ✗ error: assigns to count
+  isSorted(xs); // ✓ if isSorted is @pure
+}
+```
+
+A condition may read, compute and compare. These are errors anywhere in it, functions passed to a
+call included:
+
+- assignment, `++`/`--` and `delete`, except of a variable a callback in the condition declares, or of
+  an object it creates;
+- `new`, except of a built-in value (`new Set(xs)`, `new Date(ms)`; not `new Date()`, which reads the clock);
+- `await`, `yield`, `using` and tagged templates;
+- using up an iterator: looping over it, spreading it, destructuring it, or passing it to `Array.from`;
+- a call to anything but:
+  - a function or method marked `@pure`: the decorator from
+    [`@typesugar/type-system`](/guides/type-system#effect-system-annotations), or the JSDoc tag. For a
+    method of a union, every member's must be marked;
+  - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
+    dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
+    its siblings, `Object.keys`, `JSON.stringify`, `Array.from`, `structuredClone`, the methods of an
+    iterator made in the condition (`m.values().every(...)`, but not `flatMap`, whose function may return
+    another iterator), and `.test` on a regular expression without the `g` or `y` flag, written in place
+    or held in a `const`;
+  - `old(...)` and `comptime(...)`.
+
+```typescript
+/** @pure */
+function isSorted(xs: readonly number[]): boolean {
+  return xs.every((x, i) => i === 0 || xs[i - 1] <= x);
+}
+```
+
+`@pure` is your promise. In a file that imports `@typesugar/type-system`, the function is checked, with
+the decorator or the tag, on a function, a method, a getter, or a function held in a `const`, class field or
+object property. The check reports a write to anything but the function's own variables and the
+[objects it creates](/guides/type-system#effect-system-annotations), and a call to a function marked
+`@effect(...)`. A call to a function marked neither way is allowed, so it is up to you that the function has
+no effects.
+
+Reading a property that runs a getter is a warning, unless the getter is marked `@pure`. An extension
+method (`x.isShort()`) is reported as an unmarked call; call it as a function instead.
+
+#### Effects that are not found
+
+These run code that the check does not look at. They are the ones we know of; there may be others. If that code has an effect, the program behaves
+differently once the check is proven or stripped:
+
+- a `valueOf`, `toString` or `toJSON` method, called by an operator, a template literal, `String(x)`,
+  `join` or `JSON.stringify`;
+- getters read by `Object.values(o)`, `Object.entries(o)`, `JSON.stringify(o)` or `{ ...o }`;
+- a subclass's method that overrides a `@pure` one, or a class's method that implements a `@pure` method of
+  an interface;
+- a function assigned later to a field or property marked `@pure`;
+- the test of a refinement you define, run by its `is()`;
+- inside a `@pure` function, a built-in that changes its argument (`xs.sort()`, `it.next()`) or an unmarked
+  function;
+- a function held in a variable or property whose type is that of a `@pure` function.
+
 ## Preconditions (requires)
 
 `requires:` blocks validate inputs before execution:
@@ -155,6 +222,18 @@ function increment(counter: { value: number }): void {
     counter.value === old(counter.value) + 1;
   }
   counter.value++;
+}
+```
+
+The argument runs once, when the function is entered. If it throws then, the error is thrown where the
+condition reads the value, so a test around `old()` works as you would expect. Reading a name that exists
+only later is an error:
+
+```typescript
+ensures: {
+  node === null || node.n > old(node.n); // ✓ a null node is never read
+  xs.every((x, i) => x >= old(xs[i])); // ✗ i does not exist at entry
+  xs.every((x, i) => x >= old(xs.slice())[i]); // ✓
 }
 ```
 
@@ -271,7 +350,7 @@ refined (an array or object, unless its type is
 [can receive a value its type excludes](/guides/contracts-refined#parameters-that-give-no-facts),
 `undefined` included. For postconditions it also ignores facts about parameters that are
 reassigned in the body, are not of a primitive type, or are shadowed by the
-result name. Anything else falls back to a runtime check. A fuzz test in the
+result name, and about parameters that another parameter's default value assigns. Anything else falls back to a runtime check. A fuzz test in the
 package checks that no proven goal is falsified by values satisfying the facts.
 
 ### Compile-Time Evaluation with `comptime()`
@@ -610,7 +689,6 @@ Zero runtime overhead.
 ### Don't
 
 - Use contracts for user input validation (use proper validation)
-- Put side effects in contract conditions
 - Rely on contracts for security (they can be disabled)
 
 ## Comparison
