@@ -2,6 +2,7 @@ import * as ts from "typescript";
 import {
   defineExpressionMacro,
   globalRegistry,
+  mappedTypeConstraint,
   isSyntheticNode,
   MacroContext,
 } from "@typesugar/core";
@@ -429,17 +430,13 @@ function haveSameFields(ctx: MacroContext, types: readonly ts.Type[]): boolean {
 
 /**
  * Whether a mapped type's keys depend on a type parameter (`Partial<T>`, `Omit<T, K>`). The property
- * list then has only the fields of the parameter's constraint. The checker has no public way to ask,
- * but it stores the key type once the properties are resolved.
+ * list then has only the fields of the parameter's constraint.
  */
 function isGenericMappedType(type: ts.Type): boolean {
-  if (!(type.flags & ts.TypeFlags.Object)) return false;
-  if (!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped)) return false;
-  type.getProperties();
   const isGeneric = (keys: ts.Type): boolean =>
     (keys.flags & ts.TypeFlags.Instantiable) !== 0 ||
     (keys.isUnionOrIntersection() && keys.types.some(isGeneric));
-  const keys = (type as { constraintType?: ts.Type }).constraintType;
+  const keys = mappedTypeConstraint(type);
   return keys !== undefined && isGeneric(keys);
 }
 

@@ -343,14 +343,12 @@
   "dependencies": {
     "@typesugar/core": "workspace:*",
     "@typesugar/macros": "workspace:*",
+    "@typesugar/type-system": "workspace:*",
     "@typesugar/typeclass": "workspace:*",
-    "@typesugar/type-system": "workspace:*"
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "unplugin-typesugar": "workspace:*"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
   },
   "files": [
     "dist",

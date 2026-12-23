@@ -46,10 +46,13 @@ import {
   type ErasedReads,
   isOwnSourceFile,
   isSyntheticNode,
+  isUnchecked,
   lineCoveredBy,
+  parseAsWritten,
   usedDirectivesIn,
   type RawSourceMap,
 } from "@typesugar/core";
+import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 import { survivingMemberDiagnostics } from "./surviving-members.js";
@@ -247,6 +250,22 @@ function tokenLength(text: string, start: number): number {
   return word ? word[0].length : 1;
 }
 
+/**
+ * `program`'s file `fileName`, for a host of another program to return. When a
+ * package is installed twice, a program has a stand-in for the second copy's
+ * files that shows the first's, and TypeScript refuses one from a host. This is
+ * the file behind it.
+ */
+export function reusableSourceFile(
+  program: ts.Program,
+  fileName: string
+): ts.SourceFile | undefined {
+  const file = program.getSourceFile(fileName) as
+    | (ts.SourceFile & { redirectInfo?: { unredirected: ts.SourceFile } })
+    | undefined;
+  return file?.redirectInfo?.unredirected ?? file;
+}
+
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
 
@@ -290,8 +309,8 @@ export function checkExpandedProgram(
         // host's empty lib files).
         return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
       }
-      const old = reuse?.getSourceFile(fileName);
-      if (old && old.text === text) return old;
+      const old = reuse && reusableSourceFile(reuse, fileName);
+      if (old?.text === text) return old;
       const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
       // Policy 4: the printer keeps a directive comment but not always on
       // the line above the code it was written over, so B would apply it to
@@ -305,7 +324,7 @@ export function checkExpandedProgram(
   });
   const B = ts.createProgram(
     params.rootNames ?? A.getRootFileNames(),
-    { ...(params.options ?? A.getCompilerOptions()), noEmit: true },
+    copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
     host,
     reuse
   );
@@ -402,10 +421,7 @@ export function checkExpandedProgram(
   const writtenFile = (aFile: ts.SourceFile): ts.SourceFile => {
     const w = writtenOf(key(aFile.fileName));
     if (!w.text) return aFile;
-    if (!w.sf) {
-      w.sf = ts.createSourceFile(aFile.fileName, w.text.text, ts.ScriptTarget.Latest, false);
-    }
-    return w.sf;
+    return (w.sf ??= parseAsWritten(aFile, w.text.text));
   };
   /** A's offset `pos` in `aFile` → the offset as written (the nearest mappable one before it). */
   const toWritten = (aFile: ts.SourceFile, pos: number): number => {
@@ -709,6 +725,7 @@ export function checkExpandedProgram(
   // Policy 4: unused @ts-expect-error, computed on the text as written.
   const unusedDirectives: ts.Diagnostic[] = [];
   for (const st of reportUnusedDirectives ? directiveFiles.values() : []) {
+    if (isUnchecked(st.file)) continue;
     for (const dir of st.directives) {
       if (dir.type !== EXPECT_ERROR || dir.used) continue;
       unusedDirectives.push({

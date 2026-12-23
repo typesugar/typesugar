@@ -26,6 +26,7 @@ import {
   type FileTimings,
   config as typesugarConfig,
   type ConfigSnapshot,
+  assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   forEachDescendant,
   TS9704,
@@ -35,6 +36,7 @@ import {
   registerProgramHost,
   followCrossFileFacts,
   crossFileReadsOf,
+  parseAsWritten,
   recordExpanded,
   commentDirectives,
   usedDirectivesIn,
@@ -55,7 +57,12 @@ import {
   type MacroOrigin,
   type OriginSpan,
 } from "@typesugar/transformer-core";
-import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
+import {
+  isScannedFile,
+  loadMacroPackages,
+  loadMacroPackagesFromFile,
+  UnapprovedMacroPackagesError,
+} from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
   mayContainLabelExpression,
@@ -69,6 +76,8 @@ import {
   type PreprocessedFile,
 } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { inProject } from "./project-typescript.js";
+import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
@@ -443,10 +452,12 @@ export function macroTransformerFactory(
   config?: MacroTransformerConfig,
   stateOrExtras?: TransformerState | TsPatchTransformerExtras
 ): ts.TransformerFactory<ts.SourceFile> {
-  // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
   assertSupportedTypeScript(ts);
   const state = isTransformerState(stateOrExtras) ? stateOrExtras : undefined;
   const tsPatchExtras = !state && isTsPatchExtras(stateOrExtras) ? stateOrExtras : undefined;
+  // The program can come from the project's TypeScript, and our own copy reads it.
+  if (tsPatchExtras?.ts) assertSupportedTypeScript(tsPatchExtras.ts, "ts-patch");
+  assertProgramOfSupportedTypeScript(program);
   const reportDiagnostic = (diag: ts.Diagnostic): void => {
     state?.recordDiagnostic(diag);
     config?.onDiagnostic?.(diag);
@@ -1338,7 +1349,6 @@ export class TransformationPipeline {
     fileNames: string[],
     private options: PipelineOptions = {}
   ) {
-    // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
     assertSupportedTypeScript(ts);
     this.verbose = options.verbose ?? false;
     this.transformerConfig = {
@@ -1414,10 +1424,15 @@ export class TransformationPipeline {
     return new TransformationPipeline(compilerOptions, fileNames, options);
   }
 
-  /** Run `fn` with this pipeline's project config current (see `PipelineOptions.config`). */
+  /**
+   * Run `fn` with this pipeline's project config current (see `PipelineOptions.config`),
+   * and the project's library names (see `inProject`).
+   */
   private withProjectConfig<T>(fn: () => T): T {
     const snapshot = this.options.config;
-    return snapshot ? typesugarConfig.runWith(snapshot, fn) : fn();
+    return inProject(this.compilerOptions.configFilePath, () =>
+      snapshot ? typesugarConfig.runWith(snapshot, fn) : fn()
+    );
   }
 
   /**
@@ -1537,11 +1552,7 @@ export class TransformationPipeline {
 
     // The file changed since the Program was built (no invalidate() call):
     // rebuild, or the transformer would see the old AST and types.
-    const programText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (
-      programText !== undefined &&
-      programText !== (this.host.getPreprocessedFile(normalizedFileName)?.code ?? original)
-    ) {
+    if (this.isOldInProgram(normalizedFileName)) {
       this.resetProgram();
       this.ensureProgram();
     }
@@ -1597,18 +1608,18 @@ export class TransformationPipeline {
       )
     );
 
-    // The comprehension rewrite must also be what the CHECKER sees: macros
-    // (e.g. do-notation inferring a bind's type constructor) query types of
-    // the rewritten nodes. Serve it through the host and rebuild once.
-    const currentProgramText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (compResult.changed) {
-      if (currentProgramText !== undefined && currentProgramText !== codeForTransform) {
-        this.host.setContentOverride(normalizedFileName, codeForTransform);
-        this.resetProgram();
-        this.ensureProgram();
-      }
-    } else if (this.host.getContentOverride(normalizedFileName) !== undefined) {
-      this.host.setContentOverride(normalizedFileName, undefined);
+    // The CHECKER must see the same text: macros (e.g. do-notation inferring a
+    // bind's type constructor) query types of the rewritten nodes. It does
+    // already (serveLabelRewrites), except for a block that parses as written,
+    // on the line after a bare `return`; for a file of an installed package; and
+    // when a label the file imports has changed where it is re-exported from.
+    const held = this.program?.getSourceFile(normalizedFileName);
+    if (held && held.text !== codeForTransform) {
+      this.host.setContentOverride(
+        held.fileName,
+        compResult.changed ? codeForTransform : undefined,
+        codeBeforeLabels
+      );
       this.resetProgram();
       this.ensureProgram();
     }
@@ -2244,7 +2255,9 @@ export class TransformationPipeline {
         );
       }
       // Pass old program for incremental compilation (reuses unchanged ASTs)
-      this.program = this.host.createProgram(this.fileNames, this.oldProgram ?? undefined);
+      this.program = inProject(this.compilerOptions.configFilePath, () =>
+        this.host.createProgram(this.fileNames, this.oldProgram ?? undefined)
+      );
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
       const elapsed = profiler.end("ensureProgram");
@@ -2253,7 +2266,42 @@ export class TransformationPipeline {
           `[profiler] ensureProgram: ${elapsed.toFixed(1)}ms (${this.fileNames.length} files)`
         );
       }
+      if (this.withProjectConfig(() => this.serveLabelRewrites())) {
+        this.resetProgram();
+        this.ensureProgram();
+      }
     }
+  }
+
+  /**
+   * Have the host serve the project's files with their labeled blocks in
+   * expression position rewritten; true if it now serves one that the Program holds
+   * as written. Before anything asks for a type: a file that uses such a value can
+   * be expanded before the one that declares it, and one found in the disk cache
+   * isn't expanded at all. Only files with a syntax error are looked at, to keep an
+   * edit cheap: such a block is one, except after a bare `return` (transformFile).
+   */
+  private serveLabelRewrites(): boolean {
+    const program = this.program!;
+    let isServed = false;
+    for (const file of program.getSourceFiles()) {
+      if (!isScannedFile(file) || program.getSyntacticDiagnostics(file).length === 0) continue;
+      const { fileName, text } = file;
+      if (this.host.getContentOverride(fileName) !== undefined) continue;
+      let syntax: LabelExpressionSyntax;
+      try {
+        syntax = this.labelExpressionSyntax(fileName, text);
+      } catch (error) {
+        // Expanding a file reports it; `getProgram` and the disk cache go on without.
+        if (error instanceof UnapprovedMacroPackagesError) return false;
+        throw error;
+      }
+      const { changed, source } = preprocessLabelExpressions(text, fileName, syntax);
+      if (!changed) continue;
+      this.host.setContentOverride(fileName, source, text);
+      isServed ||= this.host.getContentOverride(fileName) !== undefined;
+    }
+    return isServed;
   }
 
   /**
@@ -2814,11 +2862,8 @@ export class TransformationPipeline {
   /** Does the Program hold another text of `fileName` than its host would now give it? */
   private isOldInProgram(fileName: string): boolean {
     const held = this.program?.getSourceFile(fileName);
-    const now =
-      this.host.getContentOverride(fileName) ??
-      this.host.getPreprocessedFile(fileName)?.code ??
-      this.customReadFile(fileName);
-    return held !== undefined && now !== undefined && held.text !== now;
+    const now = held && this.host.readFile(held.fileName);
+    return now !== undefined && held?.text !== now;
   }
 
   /** The file that an import leads to with the files there are now. */
@@ -2990,9 +3035,7 @@ function mapDiagnosticToOriginal(
 function usedDirectivesAsWritten(file: ts.SourceFile, original: string): number[] {
   const used = usedDirectivesIn(file);
   if (used.size === 0 || file.text === original) return [...used];
-  const written = commentDirectives(
-    ts.createSourceFile(file.fileName, original, ts.ScriptTarget.Latest, false)
-  );
+  const written = commentDirectives(parseAsWritten(file, original));
   return commentDirectives(file).flatMap((d, i) =>
     used.has(d.range.pos) && written[i] ? [written[i].range.pos] : []
   );
@@ -3005,32 +3048,10 @@ export function createPipeline(
   tsconfigPath: string,
   options?: PipelineOptions
 ): TransformationPipeline {
-  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (configFile.error) {
-    throw new Error(
-      `Error reading ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n")}`
-    );
-  }
-
-  // Passing the config file name sets `compilerOptions.configFilePath`,
-  // which comptime's fs project root prefers (the tsconfig's directory).
-  const parsed = ts.parseJsonConfigFileContent(
-    configFile.config,
-    ts.sys,
-    path.dirname(tsconfigPath),
-    undefined,
-    path.resolve(tsconfigPath)
-  );
-
   // Surface tsconfig problems (unknown options, bad `extends`, invalid
   // values) instead of silently building with a half-parsed config.
-  const configErrors = parsed.errors.filter((d) => d.category === ts.DiagnosticCategory.Error);
-  if (configErrors.length > 0) {
-    throw new Error(
-      `Error in ${tsconfigPath}:\n` +
-        configErrors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("\n")
-    );
-  }
+  const parsed = parseTsConfig(tsconfigPath);
+  if (parsed.errors.length > 0) throw new Error(tsConfigErrorText(tsconfigPath, parsed.errors));
 
   // Load the project's typesugar config (typesugar.config.*, package.json
   // "typesugar") searching from the tsconfig's directory, not process.cwd():
@@ -3090,13 +3111,16 @@ export function transformCode(
   // Unchanged code is checked too: a member an erasure missed (TS9228) can be
   // the only one in the file.
   if (options?.strictOutput) {
-    const outputDiags = typecheckOutput(
-      result,
-      code,
-      fileName,
-      options.extraRootFiles,
-      callerReadFile,
-      callerFileExists
+    // With its own options, so not a project's libraries.
+    const outputDiags = inProject(undefined, () =>
+      typecheckOutput(
+        result,
+        code,
+        fileName,
+        options.extraRootFiles,
+        callerReadFile,
+        callerFileExists
+      )
     );
     if (outputDiags.length > 0) {
       result.diagnostics = [...result.diagnostics, ...outputDiags];

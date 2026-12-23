@@ -202,7 +202,7 @@ yield: ({
     ),
 });
 // Compiles to:
-//   const userRepoLive = Layer.effect(
+//   const userRepoLive = Layer.scoped(
 //     UserRepo.Tag,
 //     Effect.flatMap(Database, (db) =>
 //       Effect.map(Logger, (logger) => ({ ... }))

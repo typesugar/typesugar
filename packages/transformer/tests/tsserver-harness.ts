@@ -15,9 +15,9 @@ import { fileURLToPath } from "url";
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const pluginPath = path.join(pkgRoot, "dist", "language-service.cjs");
 export const hasPluginBuild = fs.existsSync(pluginPath);
-const tsserverPath = path.join(
-  path.dirname(createRequire(import.meta.url).resolve("typescript")),
-  "tsserver.js"
+// A project's TypeScript, as an editor runs it: the package's own has no tsserver.
+const tsserverPath = createRequire(path.join(pkgRoot, "../../package.json")).resolve(
+  "typescript/lib/tsserver.js"
 );
 
 /**

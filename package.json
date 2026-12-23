@@ -81,7 +81,7 @@
     "ts-patch": "^3.3.0",
     "tsup": "^8.5.1",
     "tsx": "^4.21.0",
-    "typescript": "^5.8.3",
+    "typescript": "^6.0.3",
     "typesugar": "workspace:*",
     "unplugin-typesugar": "workspace:*",
     "vitepress": "^1.6.4",

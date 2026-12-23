@@ -254,7 +254,7 @@ class Service {
 }
 ```
 
-Use the decorator on class members. A JSDoc `@cfgAttr` on a method or property does nothing.
+`/** @cfgAttr("debug") */` does the same on a method, accessor or field. On a constructor, or a method with overloads, it is an error. On a member of an interface or an object literal it does nothing.
 
 ### With Conditions
 

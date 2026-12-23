@@ -455,10 +455,32 @@ export interface AttributeMacro extends MacroDefinitionBase {
   /**
    * Check a class member or object-literal property that carries this macro as
    * a JSDoc tag (`/** @pure *\/ size() {...}`). A JSDoc tag on a member expands
-   * nothing: only declarations dispatch `expand`. So a macro whose tag is a
-   * promise about the member checks it here, and reports what it finds.
+   * nothing, unless the macro sets `expandsTaggedMembers`. So a macro whose tag
+   * is a promise about the member checks it here, and reports what it finds.
    */
   checkMember?(ctx: MacroContext, member: ts.Node): void;
+
+  /**
+   * Run `expand` for a JSDoc tag on a class member, a constructor too. Off by
+   * default: a macro that takes a `const` or a function may not know what to
+   * do with a member.
+   */
+  expandsTaggedMembers?: boolean;
+
+  /**
+   * Pass the list that directly follows the name of this macro's JSDoc tag,
+   * `@route("/users")`, as `args`. It can hold only literals, so any other
+   * expression in it is an error, and `expand` is not run. Without this, `args`
+   * is empty for a tag, and the text after its name is documentation.
+   */
+  takesTagArguments?: boolean;
+
+  /**
+   * What to write instead of an argument that a tag can't pass. It ends the
+   * error in place of the general advice (quote it, or use a decorator), for a
+   * macro that takes no other expression in its decorator either.
+   */
+  tagArgumentsAdvice?: string;
 }
 
 export type AttributeTarget =

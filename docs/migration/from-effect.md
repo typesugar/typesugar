@@ -6,14 +6,14 @@ This guide shows how to enhance Effect-TS with typesugar's compile-time macros.
 
 typesugar doesn't replace Effect — it makes Effect more ergonomic:
 
-| Effect Pattern            | typesugar Enhancement             |
-| ------------------------- | --------------------------------- |
-| `Context.Tag` boilerplate | `@service` auto-generates it      |
-| `Layer.succeed/effect`    | `@layer` with dependency tracking |
-| Manual layer composition  | `resolveLayer<R>()` auto-composes |
-| `Effect.gen`              | `let:/yield:` with E/R inference  |
-| Manual Schema/Equal/Hash  | `@derive(EffectSchema)` etc.      |
-| Method chaining           | `EffectExt` extension methods     |
+| Effect Pattern            | typesugar Enhancement                                                 |
+| ------------------------- | --------------------------------------------------------------------- |
+| `Context.Tag` boilerplate | `@service` auto-generates it                                          |
+| `Layer.succeed/effect`    | `layer<Service, [Requires]>(…)` or `@layer`, with dependency tracking |
+| Manual layer composition  | `resolveLayer<R>()` auto-composes                                     |
+| `Effect.gen`              | `let:/yield:` with E/R inference                                      |
+| Manual Schema/Equal/Hash  | `@derive(EffectSchema)` etc.                                          |
+| Method chaining           | `EffectExt` extension methods                                         |
 
 ## Quick Start
 
@@ -114,7 +114,7 @@ interface UserRepo {
 // - UserRepo.Tag, UserRepo.findById (accessor: Effect.serviceFunctionEffect(UserRepoTag, _ => _.findById))
 ```
 
-## @layer — Declarative Layers with Dependency Tracking
+## layer — Declarative Layers with Dependency Tracking
 
 ### Before: Manual Layer + No Dependency Graph
 
@@ -134,7 +134,18 @@ const fullLayer = userRepoLive.pipe(
 );
 ```
 
-### After: @layer with requires
+### After: layer with its requirements
+
+```typescript
+const userRepoLive = layer<UserRepo, [Database]>(
+  Effect.gen(function* () {
+    const db = yield* DatabaseTag;
+    return { findById: (id: string) => db.query(id) };
+  })
+);
+```
+
+Or as a decorator, which makes the same layer:
 
 ```typescript
 @layer(UserRepo, { requires: [Database] })
@@ -142,22 +153,22 @@ const userRepoLive = Effect.gen(function* () {
   const db = yield* DatabaseTag;
   return { findById: (id: string) => db.query(id) };
 });
-// → const userRepoLive = Layer.effect(UserRepo.Tag, Effect.gen(...))
+// → const userRepoLive = Layer.scoped(UserRepo.Tag, Effect.gen(...))
 
-// resolveLayer reads what it provides and requires from this decorator.
+// resolveLayer reads what it provides and requires from the type arguments, or from the decorator.
 // A plain object becomes Layer.succeed(Tag, object).
 ```
 
-`layerMake<R>(...layers)` is the explicit form: it takes the layers to use (both
-`@layer` consts and ordinary `Layer` values) and wires them for `R`.
+`layerMake<R>(...layers)` is the explicit form: it takes the layers to use (`layer<…>(…)`
+and `@layer` consts, and ordinary `Layer` values) and wires them for `R`.
 
 ## resolveLayer\<R\>() — Automatic Layer Composition
 
 The `resolveLayer<R>()` macro:
 
 1. Resolves the services in the type parameter to their declarations
-2. Finds the `@layer` consts in scope (declared in the file or imported) that provide them
-3. Builds a dependency graph from `@layer` requirements
+2. Finds the `layer<…>(…)` and `@layer` consts in scope (declared in the file or imported) that provide them
+3. Builds a dependency graph from their requirements
 4. Topologically sorts to get correct provision order
 5. Generates `Layer.provideMerge` calls
 
@@ -345,16 +356,16 @@ This is not implemented. See [Effect Integration Vision](../vision/effect-integr
 
 ## Summary
 
-| Feature                   | What It Does                               |
-| ------------------------- | ------------------------------------------ |
-| `@service`                | Generates Context.Tag and accessors        |
-| `@layer(S, { requires })` | Generates Layer with dependency tracking   |
-| `resolveLayer<R>()`       | Auto-composes layers from dependency graph |
-| `let:/yield:`             | Do-notation with E/R type inference        |
-| `@derive(EffectSchema)`   | Auto-generates Schema.Struct               |
-| `@derive(EffectEqual)`    | Auto-generates Equal instance              |
-| `@derive(EffectHash)`     | Auto-generates Hash instance               |
-| `EffectExt`               | Fluent extension methods                   |
-| Typeclass instances       | Bridge to generic FP                       |
+| Feature                                       | What It Does                               |
+| --------------------------------------------- | ------------------------------------------ |
+| `@service`                                    | Generates Context.Tag and accessors        |
+| `layer<S, [R]>(…)`, `@layer(S, { requires })` | Generates Layer with dependency tracking   |
+| `resolveLayer<R>()`                           | Auto-composes layers from dependency graph |
+| `let:/yield:`                                 | Do-notation with E/R type inference        |
+| `@derive(EffectSchema)`                       | Auto-generates Schema.Struct               |
+| `@derive(EffectEqual)`                        | Auto-generates Equal instance              |
+| `@derive(EffectHash)`                         | Auto-generates Hash instance               |
+| `EffectExt`                                   | Fluent extension methods                   |
+| Typeclass instances                           | Bridge to generic FP                       |
 
 All of these are compile-time — no runtime overhead beyond what Effect itself requires.

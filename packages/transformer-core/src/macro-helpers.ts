@@ -47,8 +47,11 @@ import {
   TS9103,
   TS9104,
   isJSDocTagAtLineStart,
+  jsDocTagPosition,
+  tagsOfEarlierComments,
   deriveTagNames,
   jsDocTagSpelledNames,
+  readJSDocTagArguments,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -168,11 +171,57 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 
   const tags = ts.getJSDocTags(node);
   for (const tag of tags) {
-    if (jsDocTagMacroName(tag, node) && isJSDocTagAtLineStart(tag)) {
-      return true;
-    }
+    const name = jsDocTagMacroName(tag, node);
+    if (name && isJSDocTagAtLineStart(tag)) return true;
   }
-  return false;
+  return ignoredArgumentTags(node).length > 0;
+}
+
+/**
+ * The tags of macros, with their arguments, that run nothing where they are
+ * (as prose doesn't), and why. They are reported, since they may be meant.
+ */
+function ignoredArgumentTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
+  const file = sourceFileOf(node);
+  const hasArguments = (tag: ts.JSDocTag): boolean => {
+    if (file?.text[tag.tagName.end] !== "(") return false;
+    const name = jsDocTagMacroName(tag, node);
+    return name !== undefined && !!tagArgumentsMacro(file, name);
+  };
+  const tags = ts.getJSDocTags(node);
+  const midLine = tags.filter(
+    (tag) =>
+      hasArguments(tag) &&
+      jsDocTagPosition(tag) === "mid-line" &&
+      // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
+      !tags.some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos)
+  );
+  const earlier = tagsOfEarlierComments(node).filter(
+    (tag) => hasArguments(tag) && isJSDocTagAtLineStart(tag)
+  );
+  return [
+    ...midLine.map((tag) => ({
+      tag,
+      message:
+        `@${tag.tagName.text}(...) is ignored here: a macro's tag must start a line of the comment. ` +
+        `Put it on a line of its own, or put it in backticks if it is only a mention.`,
+    })),
+    ...earlier.map((tag) => ({
+      tag,
+      message:
+        `@${tag.tagName.text}(...) is ignored here: TypeScript reads only the last of the comments ` +
+        `above a declaration. Move the tag to that one.`,
+    })),
+  ];
+}
+
+/** The attribute macro `name` is in `file`, if it takes arguments in a tag. */
+function tagArgumentsMacro(
+  file: ts.SourceFile | undefined,
+  name: string
+): AttributeMacro | undefined {
+  const macro = lookupMacroByName(file, name, "attribute");
+  return macro?.kind === "attribute" && macro.takesTagArguments ? macro : undefined;
 }
 
 /**
@@ -180,23 +229,59 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
  * property names in a JSDoc tag. Which macro a tag names is decided as for a
  * declaration ({@link jsDocTagMacroName}). The member is checked as the user
  * wrote it, since a macro on its class may have rebuilt it.
+ *
+ * On a class member, a macro with `expandsTaggedMembers` expands as its
+ * decorator does. Returns the member that replaces `node`, if one does.
  */
-export function checkTaggedMember(ctx: MacroContextImpl, node: ts.Node): void {
+export function applyMemberTags(
+  ctx: MacroContextImpl,
+  verbose: boolean,
+  node: ts.Node,
+  /** Receives the names of the tags whose macro ran, for cleanupMacroImports. */
+  appliedTagNames: Set<string>,
+  recordExpansion?: AttributeDispatchHooks["recordExpansion"]
+): ts.Node | undefined {
   const member = ts.getOriginalNode(node);
   if (
     !(ts.isClassElement(member) || ts.isPropertyAssignment(member)) ||
     isSyntheticNode(member) ||
     isInOptedOutScope(ctx.sourceFile, member, globalResolutionScope, "macros")
   ) {
-    return;
+    return undefined;
   }
+  const sources: AttributeSource[] = [];
+  for (const { tag, message } of ignoredArgumentTags(member)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(member)) {
-    const name = isJSDocTagAtLineStart(tag) && jsDocTagMacroName(tag, member);
-    const macro = name && lookupMacroByName(ctx.sourceFile, name, "attribute");
+    const name = jsDocTagMacroName(tag, member);
+    if (!name || !isJSDocTagAtLineStart(tag)) continue;
+    const macro = lookupMacroByName(ctx.sourceFile, name, "attribute");
     if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
       macro.checkMember?.(ctx, member);
+      if (macro.checkMember || macro.expandsTaggedMembers) appliedTagNames.add(name);
+      if (!macro.expandsTaggedMembers || !ts.isClassElement(member)) continue;
+      const args = literalTagArgs(ctx, tag, name);
+      if (args) sources.push(tagSource(ctx, tag, name, args, member));
     }
   }
+  if (sources.length === 0) return undefined;
+  const { target } = expandAttributeSources(ctx, verbose, node, node, sources, {
+    resolve: ({ macroName }) =>
+      lookupMacroByName(ctx.sourceFile, macroName, "attribute") as AttributeMacro | undefined,
+    recordExpansion,
+  });
+  return target === node ? undefined : target;
+}
+
+/** A JSDoc tag on `optOutAt`, as a source for the shared dispatcher (attribute-dispatch.ts). */
+function tagSource(
+  ctx: MacroContextImpl,
+  tag: ts.JSDocTag,
+  macroName: string,
+  args: ts.Expression[],
+  optOutAt: ts.Node
+): AttributeSource {
+  const decorator = createSyntheticDecorator(ctx, tag, macroName, args);
+  return { macroName, args, decorator, reportAt: tag, optOutAt };
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +335,7 @@ export function tryExpandJSDocMacros(
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
   // A derive that did not apply used no import.
   const inactiveDerives = new Set<string>();
+  for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
@@ -290,16 +376,11 @@ export function tryExpandJSDocMacros(
         );
         continue;
       }
-      args = parseJSDocMacroArgs(ctx, tag, macroName);
+      const literals = literalTagArgs(ctx, tag, macroName);
+      if (!literals) continue;
+      args = literals;
     }
-    const source: AttributeSource = {
-      macroName,
-      args,
-      decorator: createSyntheticDecorator(ctx, tag, macroName, args),
-      reportAt: tag,
-      optOutAt: node,
-      prose,
-    };
+    const source = { ...tagSource(ctx, tag, macroName, args, node), prose };
     sources.push(source);
     tagOf.set(source, tag);
   }
@@ -482,6 +563,29 @@ function reportUnsupportedOnFunction(ctx: MacroContextImpl, tag: ts.JSDocTag): v
 // ---------------------------------------------------------------------------
 // JSDoc argument parsing
 // ---------------------------------------------------------------------------
+
+/**
+ * The arguments a tag passes to its macro; undefined when they hold something a
+ * tag can't pass, which is reported there. The macro is then not run: it would
+ * run without what was written. Whether a tag has arguments is the macro's to
+ * say (`takesTagArguments`): `@impl Show<Point>` and `@tailrec (see below)` don't.
+ */
+function literalTagArgs(
+  ctx: MacroContextImpl,
+  tag: ts.JSDocTag,
+  macroName: string
+): ts.Expression[] | undefined {
+  const macro = tagArgumentsMacro(ctx.sourceFile, macroName);
+  if (!macro) return parseJSDocMacroArgs(ctx, tag, macroName);
+  const { args, problem } = readJSDocTagArguments(tag);
+  if (!problem) return [...args];
+  const advice = macro.tagArgumentsAdvice;
+  ctx.reportError(
+    problem.at,
+    advice && problem.reason ? `${problem.reason} ${advice}` : problem.message
+  );
+  return undefined;
+}
 
 export function parseJSDocMacroArgs(
   ctx: MacroContextImpl,

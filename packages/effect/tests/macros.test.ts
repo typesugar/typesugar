@@ -58,14 +58,14 @@ describe("@layer index", () => {
     const program = programOf({ "/s.ts": SERVICES });
     const layers = getProgramLayers(program);
     expect(
-      layers.map((l) => [l.name, l.provides?.name, l.requires.map((r) => r.symbol?.name)])
+      layers.map((l) => [l.name, l.service.symbol?.name, l.requires.map((r) => r.symbol?.name)])
     ).toEqual([
       ["databaseLive", "Database", []],
       ["userRepoLive", "UserRepo", ["Database"]],
     ]);
-    expect(layers.map((l) => l.layerType)).toEqual(["succeed", "effect"]);
+    expect(layers.map((l) => l.layerType)).toEqual(["succeed", "scoped"]);
     // The required Database is the same declaration the other layer provides.
-    expect(serviceKey(layers[1].requires[0].symbol!)).toBe(serviceKey(layers[0].provides!));
+    expect(serviceKey(layers[1].requires[0].symbol!)).toBe(serviceKey(layers[0].service.symbol!));
   });
 
   it("resolves a service through a renamed import to its declaration", () => {
@@ -79,8 +79,26 @@ export const testDb = { query: (sql: string) => "test" };
     });
     const testDb = getLayerDeclaration(program, constNamed(program, "/other.ts", "testDb"))!;
     const live = getLayerDeclaration(program, constNamed(program, "/s.ts", "databaseLive"))!;
-    expect(testDb.providesText).toBe("Db");
-    expect(serviceKey(testDb.provides!)).toBe(serviceKey(live.provides!));
+    expect(testDb.service.text).toBe("Db");
+    expect(serviceKey(testDb.service.symbol!)).toBe(serviceKey(live.service.symbol!));
+  });
+
+  it("derives a layer<…>(…) const from its type arguments, layer renamed", () => {
+    const program = programOf({
+      "/s.ts": SERVICES,
+      "/other.ts": `import { layer as make } from "@typesugar/effect";
+import { Database as Db, UserRepo } from "./s.js";
+const notALayer = other<Db>({}), noService = make({});
+export const repo = make<UserRepo, [Db]>(Effect.gen(function* () {})) as unknown;
+`,
+    });
+    const layers = getProgramLayers(program).filter((l) => l.name === "repo");
+    expect(getProgramLayers(program)).toHaveLength(3);
+    expect(
+      layers.map((l) => [l.service.symbol?.name, l.requires.map((r) => r.symbol?.name)])
+    ).toEqual([["UserRepo", ["Database"]]]);
+    const live = getLayerDeclaration(program, constNamed(program, "/s.ts", "databaseLive"))!;
+    expect(serviceKey(layers[0].requires[0].symbol!)).toBe(serviceKey(live.service.symbol!));
   });
 
   it("keeps two same-named services in different modules apart", () => {
@@ -90,8 +108,8 @@ export const testDb = { query: (sql: string) => "test" };
     });
     const a = getLayerDeclaration(program, constNamed(program, "/a.ts", "databaseLive"))!;
     const b = getLayerDeclaration(program, constNamed(program, "/b.ts", "databaseLive"))!;
-    expect(a.provides!.name).toBe(b.provides!.name);
-    expect(serviceKey(a.provides!)).not.toBe(serviceKey(b.provides!));
+    expect(a.service.symbol!.name).toBe(b.service.symbol!.name);
+    expect(serviceKey(a.service.symbol!)).not.toBe(serviceKey(b.service.symbol!));
   });
 
   it("ignores a decorator named layer that is not this package's", () => {

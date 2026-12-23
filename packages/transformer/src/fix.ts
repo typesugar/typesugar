@@ -7,8 +7,9 @@
  * which reach it through {@link OVERLAY_ENV}. Files are written once, at the
  * end, so a run that fails part-way changes nothing.
  *
- * A round that adds an error is taken back: the fixes that touched the file
- * with the new error (or all of them, when none did) are not tried again.
+ * A round that adds an error is taken back. The fixes whose own text has the new
+ * error are not tried again; when there is none, those that touched its file (or
+ * all, when none did) are tried in halves, until the one to blame is alone.
  */
 
 import { spawnSync } from "child_process";
@@ -113,13 +114,15 @@ function separatesJSDoc(a: TextEdit, b: TextEdit): boolean {
   return a.start === b.start && [a, b].some((e) => e.newText.startsWith("/**"));
 }
 
-/** Apply edits that don't conflict; insertions in one place keep their order. */
+/** Insertions in one place keep their order. */
+const inOrder = (edits: readonly TextEdit[]): TextEdit[] =>
+  [...edits].sort((a, b) => a.start - b.start);
+
+/** Apply edits that don't conflict. */
 export function applyEdits(text: string, edits: readonly TextEdit[]): string {
-  const ordered = edits.map((edit, i) => ({ edit, i }));
-  ordered.sort((a, b) => a.edit.start - b.edit.start || a.i - b.i);
   let out = "";
   let at = 0;
-  for (const { edit } of ordered) {
+  for (const edit of inOrder(edits)) {
     out += text.slice(at, edit.start) + edit.newText;
     at = edit.end;
   }
@@ -182,11 +185,25 @@ interface RolledBackFix extends AppliedFix {
   reason: string;
 }
 
+/** A fix still to try; `reason` is an error that it may have added. */
+interface UntriedFix extends AppliedFix {
+  reason?: string;
+}
+
+const describedFix = (d: JsonDiagnostic, fix: JsonFix): AppliedFix => ({
+  code: d.code,
+  file: d.file,
+  line: d.start?.line ?? null,
+  id: fix.id,
+  description: fix.description,
+});
+
 /** An applied fix with what is needed to take it back. */
 interface Applied {
   key: string;
   fix: AppliedFix;
-  files: string[];
+  /** By file, an absolute path. */
+  edits: ReadonlyMap<string, readonly TextEdit[]>;
 }
 
 interface EditedFile {
@@ -314,6 +331,12 @@ const IN_PLACE_FIXES: ReadonlySet<string> = new Set([
   "summon-to-derived",
 ]);
 
+const textEdit = (e: JsonFix["edits"][number]): TextEdit => ({
+  start: e.start.offset,
+  end: e.end.offset,
+  newText: e.newText,
+});
+
 /** Identifies one fix of one place, so that it is never applied twice. */
 function fixKey(d: JsonDiagnostic, fix: JsonFix, text: string | undefined): string {
   const line = d.start && text !== undefined ? text.split("\n")[d.start.line - 1] : "";
@@ -347,11 +370,55 @@ export function mapPosition(edits: readonly TextEdit[], at: number): number {
   return at + shift;
 }
 
-class Fixer {
+/** Is `at`, a position of the text after `edits`, in what one of `own` wrote? */
+export function isWrittenBy(
+  own: readonly TextEdit[],
+  edits: readonly TextEdit[],
+  at: number
+): boolean {
+  let shift = 0;
+  for (const e of inOrder(edits)) {
+    const start = e.start + shift;
+    if (at >= start && at < start + e.newText.length && own.some((o) => isSame(o, e))) return true;
+    shift += e.newText.length - (e.end - e.start);
+  }
+  return false;
+}
+
+/** `error` on one line, as the reason for not applying a fix. */
+function reasonOf(error: JsonDiagnostic): string {
+  const at = error.start ? `(${error.start.line},${error.start.column})` : "";
+  const where = error.file ? `${error.file}${at}: ` : "";
+  return `${where}${error.code ? `${error.code}: ` : ""}${error.message}`;
+}
+
+/**
+ * `fixes` in the units that can only be applied or taken back whole: each use of
+ * a name not imported has the same edit, and two uses on a line the same key.
+ */
+function unitsOf(fixes: readonly Applied[]): Applied[][] {
+  let units: Array<{ marks: Set<string>; fixes: Applied[] }> = [];
+  for (const a of fixes) {
+    const marks = [a.key, JSON.stringify([...a.edits])];
+    const isJoined = (u: (typeof units)[number]) => marks.some((mark) => u.marks.has(mark));
+    const joined = units.filter(isJoined);
+    units = units.filter((u) => !isJoined(u));
+    units.push({
+      marks: new Set([...marks, ...joined.flatMap((u) => [...u.marks])]),
+      fixes: [...joined.flatMap((u) => u.fixes), a],
+    });
+  }
+  return units.map((u) => u.fixes);
+}
+
+/** The rounds of a run: what is applied, taken back and still to try. Exported for its tests. */
+export class Fixer {
   readonly files = new Map<string, EditedFile>();
   readonly applied: Applied[] = [];
   readonly rolledBack: RolledBackFix[] = [];
   private readonly done = new Set<string>();
+  /** Groups of fixes of which one added `error`: each waits for its own round. */
+  private readonly suspects: Array<{ fixes: readonly Applied[]; error: JsonDiagnostic }> = [];
   /** The texts and the number of fixes before the last round, and its edits. */
   private last = {
     texts: new Map<string, string>(),
@@ -386,21 +453,63 @@ class Fixer {
 
   /** Apply the round's fixes that fit together; returns how many. */
   round(diagnostics: readonly JsonDiagnostic[]): number {
+    const waiting = new Set(this.suspects.flatMap((group) => group.fixes.map((a) => a.key)));
+    let count = this.take(diagnostics, (key) => !waiting.has(key));
+    while (count === 0 && this.suspects.length > 0) {
+      const group = new Set(this.suspects.shift()!.fixes.map((a) => a.key));
+      count = this.take(diagnostics, (key) => group.has(key));
+    }
+    // A fix in place still waits when the `@derive` it waited for can't be applied.
+    return count || this.take(diagnostics, () => true);
+  }
+
+  /** The fixes of `diagnostics` that a further round could try. */
+  untried(diagnostics: readonly JsonDiagnostic[]): UntriedFix[] {
+    const errors = new Map(
+      this.suspects.flatMap(({ fixes, error }) => fixes.map((a) => [a.key, error] as const))
+    );
+    return this.candidates(diagnostics)
+      .filter(({ fix }) => this.propose(fix, new Map()))
+      .map(({ d, fix, key }) => {
+        const error = errors.get(key);
+        return { ...describedFix(d, fix), ...(error && { reason: reasonOf(error) }) };
+      });
+  }
+
+  /** The fixes of `diagnostics` to apply without asking, unless they were tried. */
+  private candidates(diagnostics: readonly JsonDiagnostic[]) {
+    return diagnostics.flatMap((d) => {
+      if (this.codes.size > 0 && !(d.code && this.codes.has(d.code))) return [];
+      const fix = d.fixes.find(isAutomatic);
+      if (!fix || fix.edits.length === 0) return [];
+      const own = d.file === null ? undefined : this.open(path.resolve(this.root, d.file));
+      const key = fixKey(d, fix, own?.text);
+      return this.done.has(key) ? [] : [{ d, fix, key }];
+    });
+  }
+
+  private take(diagnostics: readonly JsonDiagnostic[], mayTry: (key: string) => boolean): number {
     const accepted = new Map<string, TextEdit[]>();
     const results = new Map<string, string>();
     const taken: Applied[] = [];
     const derives = (d: JsonDiagnostic) => d.fixes.some((f) => f.id === "add-derive");
     const ordered = [...diagnostics.filter(derives), ...diagnostics.filter((d) => !derives(d))];
-    for (const d of ordered) {
-      if (this.codes.size > 0 && !(d.code && this.codes.has(d.code))) continue;
-      const fix = d.fixes.find(isAutomatic);
-      if (!fix || fix.edits.length === 0) continue;
+    let isDeriveWaiting = false;
+    for (const { d, fix, key } of this.candidates(ordered)) {
       // Both make an instance, perhaps of the same type: declare one only when no
-      // type is about to get its own.
-      if (IN_PLACE_FIXES.has(fix.id) && taken.some((t) => t.fix.id === "add-derive")) continue;
-      const own = d.file === null ? undefined : this.open(path.resolve(this.root, d.file));
-      const key = fixKey(d, fix, own?.text);
-      if (this.done.has(key)) continue;
+      // type is about to get its own, in this round or a later one.
+      if (
+        IN_PLACE_FIXES.has(fix.id) &&
+        (isDeriveWaiting || taken.some((t) => t.fix.id === "add-derive"))
+      )
+        continue;
+      if (!mayTry(key)) {
+        // One not in the queue can't be applied, so nothing waits for it.
+        isDeriveWaiting ||=
+          fix.id === "add-derive" &&
+          this.suspects.some((group) => group.fixes.some((a) => a.key === key));
+        continue;
+      }
       const proposal = this.propose(fix, accepted);
       if (!proposal) continue;
       for (const [file, { edits, text }] of proposal) {
@@ -409,14 +518,13 @@ class Fixer {
       }
       taken.push({
         key,
-        fix: {
-          code: d.code,
-          file: d.file,
-          line: d.start?.line ?? null,
-          id: fix.id,
-          description: fix.description,
-        },
-        files: [...proposal.keys()],
+        fix: describedFix(d, fix),
+        edits: new Map(
+          [...proposal.keys()].map((file) => [
+            file,
+            fix.edits.filter((e) => path.resolve(this.root, e.file) === file).map(textEdit),
+          ])
+        ),
       });
     }
     this.last = { texts: this.texts(), applied: this.applied.length, edits: accepted };
@@ -454,25 +562,48 @@ class Fixer {
     });
   }
 
-  /** Take the last round back, and don't try again the fixes `added` blames. */
+  /** Take the last round back, and don't try again the fixes `added` is most likely from. */
   rollBack(added: readonly JsonDiagnostic[]): void {
     for (const [file, edited] of this.files) {
       edited.text = this.last.texts.get(file) ?? edited.before;
     }
     const round = this.applied.splice(this.last.applied);
-    const culprit = (applied: Applied) =>
-      added.find((d) => d.file && applied.files.includes(path.resolve(this.root, d.file)));
-    const anyBlamed = round.some(culprit);
-    for (const applied of round) {
-      const error = anyBlamed ? culprit(applied) : added[0];
-      if (!error) {
-        this.done.delete(applied.key);
-        continue;
-      }
-      const at = error.start ? `(${error.start.line},${error.start.column})` : "";
-      const where = error.file ? `${error.file}${at}: ` : "";
-      const reason = `${where}${error.code ? `${error.code}: ` : ""}${error.message}`;
-      this.rolledBack.push({ ...applied.fix, reason });
+    for (const { key } of round) this.done.delete(key);
+
+    const fileOf = (d: JsonDiagnostic) => (d.file ? path.resolve(this.root, d.file) : "");
+    const wrote = (a: Applied, d: JsonDiagnostic) =>
+      !!d.start &&
+      isWrittenBy(
+        a.edits.get(fileOf(d)) ?? [],
+        this.last.edits.get(fileOf(d)) ?? [],
+        d.start.offset
+      );
+    const units = unitsOf(round);
+    const errorIn = (unit: readonly Applied[], is: (a: Applied, d: JsonDiagnostic) => boolean) =>
+      added.find((d) => unit.some((a) => is(a, d)));
+    const inText = units.filter((unit) => errorIn(unit, wrote));
+    if (inText.length > 0) {
+      for (const unit of inText) this.drop(unit, errorIn(unit, wrote)!);
+      return;
+    }
+    // The others of the round may be to blame even if only one touched the file.
+    if (units.length === 1) return this.drop(units[0], added[0]);
+    const touched = (a: Applied, d: JsonDiagnostic) => a.edits.has(fileOf(d));
+    const inFile = units.filter((unit) => errorIn(unit, touched));
+    const suspects = inFile.length > 0 ? inFile : units;
+    const half = Math.ceil(suspects.length / 2);
+    for (const group of [suspects.slice(0, half), suspects.slice(half)]) {
+      const fixes = group.flat();
+      if (fixes.length === 0) continue;
+      this.suspects.push({ fixes, error: errorIn(fixes, touched) ?? added[0] });
+    }
+  }
+
+  /** Never try `unit` again: it added `error`. */
+  private drop(unit: readonly Applied[], error: JsonDiagnostic): void {
+    for (const { key, fix } of unit) {
+      this.done.add(key);
+      this.rolledBack.push({ ...fix, reason: reasonOf(error) });
     }
   }
 
@@ -483,7 +614,7 @@ class Fixer {
       const file = path.resolve(this.root, e.file);
       const target = this.open(file);
       if (!target) return undefined;
-      const edit = { start: e.start.offset, end: e.end.offset, newText: e.newText };
+      const edit = textEdit(e);
       if (edit.start < 0 || edit.end < edit.start || edit.end > target.text.length)
         return undefined;
       const edits = next.get(file)?.edits ?? [...(accepted.get(file) ?? [])];
@@ -577,6 +708,7 @@ export function runFix(args: readonly string[]): number {
       summary: { applied: 0, ...summarize(remaining, 0).summary },
       applied: [],
       rolledBack: [],
+      untried: [],
       changedFiles:
         error instanceof WriteError
           ? error.changed.map((f) =>
@@ -601,16 +733,15 @@ function fixProject(options: FixOptions): number {
     let document = first.document;
     let rounds = 0;
     let fixer: Fixer | undefined;
-    let pending = false;
+    let untried: UntriedFix[] = [];
     // No files checked: the project itself could not be read.
     if (document.summary.files > 0) {
       const listed = new Set(readTsConfig(options.project).fileNames.map((f) => path.resolve(f)));
       fixer = new Fixer(root, listed, options.codes);
       fixer.reads = first.reads;
+      const diagnostics = () => [...document.diagnostics, ...(document.suppressed ?? [])];
       while (rounds < options.maxRounds) {
-        const count = fixer.round([...document.diagnostics, ...(document.suppressed ?? [])]);
-        pending = count > 0;
-        if (!pending) break;
+        if (fixer.round(diagnostics()) === 0) break;
         rounds++;
         const { document: next, reads } = check(options, fixer.files, tmp);
         const added = fixer.addedErrors(document, next);
@@ -621,6 +752,7 @@ function fixProject(options: FixOptions): number {
           fixer.reads = reads;
         }
       }
+      if (rounds === options.maxRounds) untried = fixer.untried(diagnostics());
     }
     const changed = fixer?.changed() ?? [];
     if (!options.dryRun) fixer?.write();
@@ -629,7 +761,7 @@ function fixProject(options: FixOptions): number {
           .map(([f, { before, text }]) => unifiedDiff(projectRelative(root, f), before, text))
           .join("")
       : undefined;
-    const limitReached = pending && rounds === options.maxRounds;
+    const limitReached = untried.length > 0;
 
     const applied = (fixer?.applied ?? []).map((a) => a.fix);
     const rolledBack = fixer?.rolledBack ?? [];
@@ -645,6 +777,7 @@ function fixProject(options: FixOptions): number {
         summary: { applied: applied.length, ...document.summary },
         applied,
         rolledBack,
+        untried,
         changedFiles: changed.map(([f]) => projectRelative(root, f)),
         ...(diff === undefined ? {} : { diff }),
         remaining: document.diagnostics,
@@ -663,10 +796,17 @@ function fixProject(options: FixOptions): number {
           `  = it would add an error: ${a.reason}`
       );
     }
-    if (applied.length === 0) console.error("Nothing to fix automatically.");
+    if (applied.length === 0 && !limitReached) console.error("Nothing to fix automatically.");
     for (const d of document.diagnostics) console.error(describe(d));
+    for (const a of untried) {
+      console.error(
+        `Still to try: ${a.file ?? ""}:${a.line ?? ""} ${a.code ?? ""} ${a.description}` +
+          (a.reason ? `\n  = this fix or another adds an error: ${a.reason}` : "")
+      );
+    }
     if (limitReached) {
-      console.error(`Stopped after ${rounds} rounds; run typesugar fix again to continue.`);
+      const count = `${rounds} round${rounds === 1 ? "" : "s"}`;
+      console.error(`Stopped after ${count}; raise --max-rounds to continue.`);
     }
     const { errors, warnings } = document.summary;
     console.error(
