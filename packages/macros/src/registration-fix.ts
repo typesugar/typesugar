@@ -18,6 +18,7 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import {
+  extensionObjectProblem,
   hasExtensionMarker,
   isTypesugarRegistrationCallee,
   localExtensionDeclarations,
@@ -96,7 +97,7 @@ function registrationFix(ctx: MacroContext): DiagnosticFix | undefined {
     if (!isImported) providers.push(entry);
     if (!registeredBy || !declaration) continue;
     if (!isImported) {
-      const target = taggable(typeChecker, declaration, arg, registeredAs!);
+      const target = taggable(ctx, declaration, arg, registeredAs!);
       if (!target) continue;
       if (!hasExtensionMarker(target)) {
         const edit = jsDocTagEdit(sourceFile, target, ["@extension"]);
@@ -151,16 +152,17 @@ function methodsOf(checker: ts.TypeChecker, provider: LocalExtensionDeclaration)
 
 /** The statement on which an `@extension` tag does what registering `arg` does. */
 function taggable(
-  checker: ts.TypeChecker,
+  ctx: MacroContext,
   declaration: ts.Declaration,
   arg: ts.Identifier,
   registeredBy: Registration
 ): ts.Statement | undefined {
+  const checker = ctx.typeChecker;
   const type = checker.getTypeAtLocation(arg);
-  const isFunction = type.getCallSignatures().length > 0;
-  if (isFunction !== (registeredBy === "registerExtension")) return undefined;
-  // An annotation that hides the names, which the tag's reader refuses.
-  if (type.getStringIndexType()) return undefined;
+  const [signature] = type.getCallSignatures();
+  if ((signature !== undefined) !== (registeredBy === "registerExtension")) return undefined;
+  // A function without a receiver, which the tag's reader refuses.
+  if (signature?.getParameters().length === 0) return undefined;
   if (ts.isFunctionDeclaration(declaration)) {
     // Merged with a namespace, the tag would be the namespace's as well.
     const all = checker.getSymbolAtLocation(arg)!.declarations!;
@@ -177,6 +179,7 @@ function taggable(
   if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)) {
     return undefined;
   }
+  if (!signature && extensionObjectProblem(ctx, declaration, type)) return undefined;
   const list = declaration.parent;
   return ts.isVariableDeclarationList(list) &&
     (list.flags & ts.NodeFlags.Const) !== 0 &&

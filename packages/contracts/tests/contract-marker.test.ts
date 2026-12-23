@@ -169,6 +169,32 @@ describe("the marker @contract", () => {
     );
   });
 
+  it("goes from an import that names it twice", () => {
+    const marked = `@contract\n${half()}@c\n${half("2")}`;
+    const twice = `import { contract, contract as c } from "@typesugar/contracts";\n`;
+    same(check(twice + marked, `${SYNTAX}${half()}${half("2")}`));
+    same(check(SYNTAX + twice + marked, `${SYNTAX}${half()}${half("2")}`));
+    same(
+      check(
+        twice.replace(" }", ", old }") + marked,
+        `import { old } from "@typesugar/contracts";\n${SYNTAX}${half()}${half("2")}`
+      )
+    );
+  });
+
+  it("leaves an import that has a comment, or that the file also uses elsewhere", () => {
+    const commented = MARKER.replace("contract", "/* for tests */ contract");
+    same(check(`${commented}@contract\n${half()}`, `${commented}${SYNTAX}${half()}`));
+    const use = "export const own = contract;\n";
+    same(check(`${MARKER}${use}@contract\n${half()}`, `${MARKER}${SYNTAX}${use}${half()}`));
+  });
+
+  it("leaves a module when the last import goes", () => {
+    const one = MARKER.replace("contract", "contract as c");
+    const code = "function one(): number {\n  return 1;\n}\none();\n";
+    check(`${MARKER}${one}@contract\n@c\n${code}`, `export {};\n${code}`);
+  });
+
   it("goes from a method, where a tag did nothing", () => {
     const method = `${half("er").replace("export function ", "")}}\n`;
     const [before, after] = [
