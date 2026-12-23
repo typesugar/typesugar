@@ -615,7 +615,9 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * but aware that the value may be lazy (Effect, Iterable, etc.) and is
    * therefore almost certainly a bug.
    *
-   * Default: false (no warning — for side-effecting labeled blocks).
+   * Default: false (no warning — for side-effecting labeled blocks). Implied
+   * by {@link expandExpression}; set it only for a macro whose `expand`
+   * returns an expression statement.
    */
   valueProducing?: boolean;
 
@@ -649,7 +651,8 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
   erasableSyntaxModule?: boolean;
 
   /**
-   * Expand the labeled block macro
+   * Expand the labeled block to statements. A macro defines this,
+   * {@link expandExpression}, or both.
    * @param ctx - The macro context
    * @param mainBlock - The main labeled statement (e.g., `let: { ... }`, or
    *   `match: switch (...) { ... }` for a `statement: "switch"` macro)
@@ -657,11 +660,32 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * @returns The expansion. On failure, report the error and return `mainBlock`
    *   unchanged: the transformer then keeps the continuation after it.
    */
-  expand(
+  expand?(
     ctx: MacroContext,
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
   ): ts.Statement | ts.Statement[];
+
+  /**
+   * Expand the labeled block to a value (PEP-066). With this, the label works
+   * in expression position: a `const`/`let` initializer, after `return`, as
+   * an arrow body and after `export default` (`const r = sum: { ... }`). The
+   * transformer puts the expression there.
+   *
+   * On its own at statement position, the block uses {@link expand} when the
+   * macro has one; otherwise the expression is emitted as a statement, with
+   * the TS9222 warning that its value is discarded.
+   *
+   * Only for labels on a block (not `statement: "switch"`).
+   *
+   * @returns The value. On failure, report the error and return `undefined`:
+   *   the source is left as it was. Throw only for bugs.
+   */
+  expandExpression?(
+    ctx: MacroContext,
+    mainBlock: ts.LabeledStatement,
+    continuation: ts.LabeledStatement | undefined
+  ): ts.Expression | undefined;
 }
 
 /**
@@ -794,6 +818,9 @@ export interface MacroDiagnostic {
 
   /** Optional fix suggestion */
   suggestion?: string;
+
+  /** Notes, help and fixes, set by DiagnosticBuilder */
+  data?: import("./diagnostic-data.js").DiagnosticData;
 }
 
 // TaggedTemplateMacro is now TaggedTemplateMacroDef, defined above alongside other macro types

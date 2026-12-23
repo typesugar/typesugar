@@ -72,16 +72,18 @@ describe("units macro expansion (executed)", () => {
     expect((out.d as unitsRuntime.Unit<unitsRuntime.Length>).toString()).toBe("5 m");
   });
 
-  it("does not silently call a function-local binding with the constructor's name", () => {
+  it("does not capture a local binding with the constructor's name, at any depth", () => {
     const { code, messages } = expand(
       `import { units } from "@typesugar/units";\n` +
-        `export function f() { const meters = (n: number) => n * 1000; return units\`5 m\`; }\n`
+        `export function f() { const meters = (n: number) => n * 1000; return [meters(1), units\`5 m\`]; }\n` +
+        `export function g(b: boolean) { if (b) { var meters = 1; } return [meters!, units\`5 m\`]; }\n` +
+        `export function h(x: number) { switch (x) { case 0: const meters = 1; return meters; default: return units\`5 m\`; } }\n`
     );
-    // There is no MacroContext API to force an aliased import for a
-    // function-local collision, so the macro must refuse with a diagnostic
-    // naming the constructor — never emit `meters(5)` for the local to capture.
-    expect(messages.join("\n")).toMatch(/local binding named `meters` shadows it/);
-    expect(code).not.toMatch(/return meters\(5\)/);
+    expect(messages).toEqual([]);
+    const { f, g, h } = run(code) as Record<string, (arg?: unknown) => any>;
+    expect(f().map(String)).toEqual(["1000", "5 m"]);
+    expect(g(true).map(String)).toEqual(["1", "5 m"]);
+    expect(String(h(1))).toBe("5 m");
   });
 
   it("negative literals expand and run (prefix-minus, not a negative numeric literal)", () => {

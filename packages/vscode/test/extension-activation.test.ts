@@ -72,7 +72,7 @@ let comptimeSetting: boolean | undefined;
 
 function withActiveEditor(content: string, file: string, offset: number) {
   const doc = createMockTextDocument(content, file);
-  const pos = doc.positionAt(offset) as Position;
+  const pos = new Position(0, offset);
   const editor = { document: doc, selection: new Selection(pos, pos) };
   vi.spyOn(vscode.window, "activeTextEditor", "get").mockReturnValue(editor as any);
   return doc;
@@ -128,16 +128,6 @@ describe("extension activate()", () => {
     expect(shown).toHaveBeenCalled();
   });
 
-  it("Expand Macro says so when the plugin finds no expansion", async () => {
-    const { activate } = await import("../src/extension.js");
-    await activate(makeContext());
-    withActiveEditor(`const x = 1;\n`, "/proj/src/b.ts", 3);
-    tsserverReply = () => ({ type: "response", success: true });
-    const info = vi.spyOn(vscode.window, "showInformationMessage");
-    await registered.get("typesugar.expandMacro")!();
-    expect(String(info.mock.calls[0]?.[0])).toMatch(/No macro expansion/);
-  });
-
   it("Show Transformed opens a diff of the plugin's transformed text", async () => {
     const { activate, SHOW_TRANSFORMED_REQUEST } = await import("../src/extension.js");
     await activate(makeContext());
@@ -169,6 +159,126 @@ describe("extension activate()", () => {
     expect(pluginSrc).toContain(
       `export const SHOW_TRANSFORMED_REQUEST = "${SHOW_TRANSFORMED_REQUEST}"`
     );
+  });
+
+  describe("expansion views", () => {
+    type Provider = { provideTextDocumentContent(uri: vscode.Uri): string };
+
+    /** Activate, and return a function that runs a command and gives the view it opened. */
+    async function views() {
+      const providers = new Map<string, Provider>();
+      vi.spyOn(vscode.workspace, "registerTextDocumentContentProvider").mockImplementation(((
+        scheme: string,
+        provider: Provider
+      ) => {
+        providers.set(scheme, provider);
+        return { dispose() {} };
+      }) as any);
+      const opened = vi.spyOn(vscode.workspace, "openTextDocument");
+      const { activate } = await import("../src/extension.js");
+      await activate(makeContext());
+
+      const text = (uri: vscode.Uri) => providers.get(uri.scheme)!.provideTextDocumentContent(uri);
+      const transformed = async (file: string, code: string) => {
+        withActiveEditor("", file, 0);
+        tsserverReply = () => ({ body: { original: "", transformed: code, changed: true } });
+        await registered.get("typesugar.showTransformed")!();
+        return executed.filter((e) => e[0] === "vscode.diff").at(-1)![2] as vscode.Uri;
+      };
+      const expanded = async (file: string, macroName: string, expandedText: string) => {
+        withActiveEditor("", file, 0);
+        tsserverReply = () => ({ body: { macroName, expandedText } });
+        await registered.get("typesugar.expandMacro")!();
+        return opened.mock.calls.at(-1)![0] as unknown as vscode.Uri;
+      };
+      return { text, transformed, expanded };
+    }
+
+    it("keep their own text when another view opens", async () => {
+      const { text, transformed, expanded } = await views();
+      const a = await transformed("/p/a.ts", "A");
+      const b = await transformed("/p/b.ts", "B");
+      const one = await expanded("/p/a.ts", "one", "ONE");
+      const two = await expanded("/p/a.ts", "two", "TWO");
+      expect([a, b, one, two].map(text)).toEqual(["A", "B", "ONE", "TWO"]);
+    });
+
+    it("say so when the text is gone", async () => {
+      const { text, transformed } = await views();
+      const first = await transformed("/p/a.ts", "A");
+      for (let i = 0; i < 50; i++) await transformed("/p/b.ts", "B");
+      expect(text(first)).toMatch(/no longer available/);
+    });
+
+    it("are named after the file, so VS Code picks its language", async () => {
+      const { transformed, expanded } = await views();
+      expect((await transformed("/p/View.tsx", "")).path).toMatch(/\/View\.tsx$/);
+      expect((await transformed("/p/a#b.ts", "")).path).toMatch(/\/a#b\.ts$/);
+      expect((await expanded("/p/View.tsx", "html", "")).path).toMatch(/\/html\.tsx$/);
+      expect((await expanded("/p/a.ts", "let:", "")).path).toMatch(/\/let\.ts$/);
+    });
+  });
+
+  describe("when the plugin gives no answer", () => {
+    async function messages(
+      reply: (command: string) => unknown,
+      command = "typesugar.expandMacro"
+    ) {
+      const { activate } = await import("../src/extension.js");
+      await activate(makeContext());
+      withActiveEditor("", "/p/a.ts", 0);
+      tsserverReply = reply;
+      const info = vi.spyOn(vscode.window, "showInformationMessage");
+      const error = vi.spyOn(vscode.window, "showErrorMessage");
+      await registered.get(command)!();
+      return { info: info.mock.calls.map(String), error: error.mock.calls.map(String) };
+    }
+
+    it.each(["typesugar.expandMacro", "typesugar.showTransformed"])(
+      "%s says typesugar is off when tsserver doesn't know the request",
+      async (command) => {
+        const { info, error } = await messages(() => {
+          // The shape of VS Code's TypeScriptServerError for this response.
+          throw Object.assign(new Error("<semantic> TypeScript Server Error (6.0.3)"), {
+            serverErrorText: "Unrecognized JSON command: _typesugar.expandMacro",
+          });
+        }, command);
+        expect(info).toEqual([expect.stringMatching(/isn't active for this file/)]);
+        expect(error).toEqual([]);
+      }
+    );
+
+    it("says typesugar is off when no project has the file", async () => {
+      const { info } = await messages(() => ({ success: true }));
+      expect(info).toEqual([expect.stringMatching(/isn't active for this file/)]);
+    });
+
+    it("says there is no macro at the cursor when typesugar is on for the file", async () => {
+      const { info } = await messages((command) =>
+        command === "_typesugar.showTransformed"
+          ? { body: { original: "", transformed: "", changed: false } }
+          : { success: true }
+      );
+      expect(info).toEqual([expect.stringMatching(/No macro expansion found/)]);
+    });
+
+    it("says nothing when the request was cancelled", async () => {
+      const { info, error } = await messages(() => ({ type: "cancelled", reason: "x" }));
+      expect([...info, ...error]).toEqual([]);
+    });
+
+    it("says when the TypeScript server isn't running", async () => {
+      const { info } = await messages(() => ({ type: "noServer" }));
+      expect(info).toEqual([expect.stringMatching(/server isn't running/)]);
+    });
+
+    it("reports any other failure as an error", async () => {
+      const { info, error } = await messages(() => {
+        throw new Error("boom");
+      });
+      expect(info).toEqual([]);
+      expect(error).toEqual([expect.stringMatching(/expandMacro failed/)]);
+    });
   });
 
   describe("typesugar.comptimeInEditor reaches the plugin only in a trusted workspace", () => {

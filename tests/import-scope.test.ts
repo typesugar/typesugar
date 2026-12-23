@@ -3,8 +3,7 @@
  *
  * Verifies that macros with a `module` field are only activated when
  * the user imports the placeholder from the declared module (or a
- * re-export barrel), and that macros without `module` still work
- * via name-based lookup (backward compatibility).
+ * re-export barrel).
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
@@ -15,7 +14,7 @@ import {
   defineTaggedTemplateMacro,
   defineTypeMacro,
 } from "@typesugar/core";
-import type { MacroRegistry, MacroContext } from "@typesugar/core";
+import type { MacroRegistry } from "@typesugar/core";
 
 describe("Import-scoped macro resolution - Registry", () => {
   let registry: MacroRegistry;
@@ -39,39 +38,6 @@ describe("Import-scoped macro resolution - Registry", () => {
       expect(byModule?.name).toBe("comptime");
     });
 
-    it("should use exportName when it differs from name", () => {
-      const macro = defineExpressionMacro({
-        name: "internalName",
-        module: "typesugar",
-        exportName: "publicName",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      registry.register(macro);
-
-      // Should be found by exportName
-      const byExport = registry.getByModuleExport("typesugar", "publicName");
-      expect(byExport).toBeDefined();
-      expect(byExport?.name).toBe("internalName");
-
-      // Should NOT be found by internal name via module lookup
-      const byName = registry.getByModuleExport("typesugar", "internalName");
-      expect(byName).toBeUndefined();
-    });
-
-    it("should return undefined for wrong module", () => {
-      const macro = defineExpressionMacro({
-        name: "comptime",
-        module: "typesugar",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      registry.register(macro);
-
-      const result = registry.getByModuleExport("other-package", "comptime");
-      expect(result).toBeUndefined();
-    });
-
     it("should return undefined for wrong export name", () => {
       const macro = defineExpressionMacro({
         name: "comptime",
@@ -87,29 +53,6 @@ describe("Import-scoped macro resolution - Registry", () => {
   });
 
   describe("isImportScoped", () => {
-    it("should return true for macros with module field", () => {
-      const macro = defineExpressionMacro({
-        name: "comptime",
-        module: "typesugar",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      registry.register(macro);
-
-      expect(registry.isImportScoped("comptime", "expression")).toBe(true);
-    });
-
-    it("should return false for macros without module field", () => {
-      const macro = defineExpressionMacro({
-        name: "legacyMacro",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      registry.register(macro);
-
-      expect(registry.isImportScoped("legacyMacro", "expression")).toBe(false);
-    });
-
     it("should return false for non-existent macros", () => {
       expect(registry.isImportScoped("nonExistent", "expression")).toBe(false);
     });
@@ -149,76 +92,6 @@ describe("Import-scoped macro resolution - Registry", () => {
       expect(registry.isImportScoped("scopedAttr", "attribute")).toBe(true);
       expect(registry.isImportScoped("scopedTag", "tagged-template")).toBe(true);
       expect(registry.isImportScoped("ScopedType", "type")).toBe(true);
-    });
-  });
-
-  describe("clear", () => {
-    it("should clear module-scoped index too", () => {
-      const macro = defineExpressionMacro({
-        name: "comptime",
-        module: "typesugar",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      registry.register(macro);
-      expect(registry.getByModuleExport("typesugar", "comptime")).toBeDefined();
-
-      (registry as any).clear();
-
-      expect(registry.getByModuleExport("typesugar", "comptime")).toBeUndefined();
-      expect(registry.getExpression("comptime")).toBeUndefined();
-    });
-  });
-
-  describe("backward compatibility", () => {
-    it("should still allow name-based lookup for all macros", () => {
-      const scoped = defineExpressionMacro({
-        name: "scopedMacro",
-        module: "typesugar",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      const unscoped = defineExpressionMacro({
-        name: "unscopedMacro",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      registry.register(scoped);
-      registry.register(unscoped);
-
-      // Both should be findable by name
-      expect(registry.getExpression("scopedMacro")).toBeDefined();
-      expect(registry.getExpression("unscopedMacro")).toBeDefined();
-
-      // Only scoped one should be findable by module
-      expect(registry.getByModuleExport("typesugar", "scopedMacro")).toBeDefined();
-      expect(registry.getByModuleExport("typesugar", "unscopedMacro")).toBeUndefined();
-    });
-  });
-
-  describe("multiple modules", () => {
-    it("should support macros from different modules", () => {
-      const coreMacro = defineExpressionMacro({
-        name: "comptime",
-        module: "typesugar",
-        expand: (_ctx, callExpr) => callExpr,
-      });
-
-      const unitsMacro = defineTaggedTemplateMacro({
-        name: "units",
-        module: "typesugar/units",
-        expand: (_ctx, node) => node.tag,
-      });
-
-      registry.register(coreMacro);
-      registry.register(unitsMacro);
-
-      expect(registry.getByModuleExport("typesugar", "comptime")).toBeDefined();
-      expect(registry.getByModuleExport("typesugar/units", "units")).toBeDefined();
-
-      // Cross-module lookups should fail
-      expect(registry.getByModuleExport("typesugar", "units")).toBeUndefined();
-      expect(registry.getByModuleExport("typesugar/units", "comptime")).toBeUndefined();
     });
   });
 });

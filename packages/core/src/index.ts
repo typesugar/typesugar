@@ -64,6 +64,8 @@ export {
 
 // Diagnostics System
 export * from "./diagnostics.js";
+export * from "./diagnostic-data.js";
+export * from "./import-fixes.js";
 
 // TypeScript-major guard (PEP-060 item 1): every host calls this once before
 // its first compiler-API access, so TypeScript 7 fails with one clear message.
@@ -99,6 +101,15 @@ export {
   importSpanOf,
   type FileLabelScope,
 } from "./label-scope.js";
+export { labelsOfMacro } from "./types.js";
+export {
+  labelValueTag,
+  isLabelValueTag,
+  mayContainLabelValueTag,
+  startsWithLabelValueTag,
+  isLabelValueWrapper,
+  enclosingFunction,
+} from "./label-value.js";
 
 // Syntax Marker Fallback (PEP-052 Wave 6)
 // `clearSyntaxMarkerFallbackRegistry` is deliberately NOT re-exported here:
@@ -126,6 +137,7 @@ export {
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
   registerProgramHost,
+  resolveModuleFileName,
   resolveModuleInProgram,
   unresolvedImportRef,
   packageNameOfSpecifier,
@@ -327,6 +339,7 @@ export {
   getTypeRewriteForDeclaration,
   getTypeRewriteForSymbol,
   getTypeRewriteForType,
+  getMemberRewrites,
   getTypeRewritesWithin,
   getTypeRewriteDeclarations,
   forEachTypeWithin,

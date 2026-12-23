@@ -1,6 +1,6 @@
 # Graph Algorithms
 
-Compile-time graph algorithms and state machine verification for TypeScript, inspired by Boost.Graph. Define graphs and state machines via a concise DSL or programmatic API, then run classic algorithms (topological sort, shortest path, SCC, cycle detection) and verify state machine properties (reachability, dead ends, nondeterminism) — all with immutable data structures.
+Graph algorithms and compile-time state machine verification for TypeScript, inspired by Boost.Graph. Define graphs and state machines via a concise DSL or programmatic API, then run classic algorithms (topological sort, shortest path, SCC, cycle detection) and verify state machine properties (reachability, dead ends, nondeterminism) — all with immutable data structures.
 
 ## Quick Start
 
@@ -36,7 +36,7 @@ import { digraph, graph } from "@typesugar/graph";
 // Directed graph — edges have direction
 const dg = digraph`
   a -> b, c
-  b -> d [weight]
+  b -> d [ferry]
 `;
 
 // Undirected graph — edges go both ways
@@ -47,6 +47,9 @@ const ug = graph`
 ```
 
 Each line defines edges from a source node to one or more targets. The DSL auto-creates nodes on first reference.
+Text in brackets is the edge's `label`, not a weight: set weights with `addEdge` (below).
+
+The tags parse text written in the source. For text read at run time, call `parseDigraph(text)`.
 
 ### Programmatic API
 
@@ -65,26 +68,33 @@ const g = createDigraph(
 
 // Immutable — returns new graphs
 const g2 = addNode(g, "d");
-const g3 = addEdge(g2, "c", "d", "next", 5);
+const g3 = addEdge(g2, "c", "d", "next", 5); // label "next", weight 5
 ```
 
-Query the structure with `neighbors()`, `inEdges()`, `outEdges()`, `degree()`, `adjacencyList()`.
+`removeNode(g, id)` also drops the node's edges, and `removeEdge(g, from, to)` drops every edge
+stored from `from` to `to`. An undirected edge is stored in the order you wrote it.
+
+Query the structure with `neighbors()`, `inEdges()`, `outEdges()`, `degree()`, `inDegree()`, `outDegree()` and
+`adjacencyList()`.
 
 ## Algorithms
 
-| Algorithm                     | Function                                  | Complexity      |
-| ----------------------------- | ----------------------------------------- | --------------- |
-| Topological sort              | `topoSort(g)`                             | O(V + E)        |
-| Cycle detection               | `detectCycles(g)`, `hasCycles(g)`         | O(V + E)        |
-| BFS / DFS                     | `bfs(g, start)`, `dfs(g, start)`          | O(V + E)        |
-| Reachability                  | `reachable(g, start)`, `hasPath(g, a, b)` | O(V + E)        |
-| Shortest path (unweighted)    | `shortestPath(g, a, b)`                   | O(V + E)        |
-| Shortest path (weighted)      | `dijkstra(g, a, b)`                       | O(V^2)          |
-| Shortest path (custom weight) | `dijkstraWith(g, a, b, config)`           | O(V^2)          |
-| Strongly connected components | `stronglyConnectedComponents(g)`          | O(V + E)        |
-| DAG check                     | `isDAG(g)`                                | O(V + E)        |
-| Transitive closure            | `transitiveClosure(g)`                    | O(V \* (V + E)) |
-| Reverse graph                 | `reverseGraph(g)`                         | O(V + E)        |
+| Algorithm                     | Function                                  | Complexity       |
+| ----------------------------- | ----------------------------------------- | ---------------- |
+| Topological sort              | `topoSort(g)`                             | O(V + E)         |
+| Whether there is a cycle      | `hasCycles(g)`                            | O(V + E)         |
+| Every elementary cycle        | `detectCycles(g)`                         | exponential in V |
+| BFS / DFS                     | `bfs(g, start)`, `dfs(g, start)`          | O(V + E)         |
+| Reachability                  | `reachable(g, start)`, `hasPath(g, a, b)` | O(V + E)         |
+| Shortest path (unweighted)    | `shortestPath(g, a, b)`                   | O(V + E)         |
+| Shortest path (weighted)      | `dijkstra(g, a, b)`                       | O(V^2 + E)       |
+| Shortest path (custom weight) | `dijkstraWith(g, a, b, config)`           | O(V^2 + E)       |
+| Strongly connected components | `stronglyConnectedComponents(g)`          | O(V + E)         |
+| DAG check                     | `isDAG(g)`                                | O(V + E)         |
+| Transitive closure            | `transitiveClosure(g)`                    | O(V \* (V + E))  |
+| Reverse graph                 | `reverseGraph(g)`                         | O(V + E)         |
+
+The exponential case for `detectCycles` is a densely connected graph. Call `hasCycles` when a yes or no is enough.
 
 `topoSort`, `isDAG` and `detectCycles` require a directed graph: on an undirected `graph`
 they throw (`topoSort requires a directed graph (got an undirected graph)`).
@@ -110,6 +120,12 @@ bfs(g, "a"); // ["a", "b", "c", "d", "e"]
 dfs(g, "a"); // ["a", "b", "d", "e", "c"]
 reachable(g, "b"); // Set { "b", "d", "e" }
 hasPath(g, "a", "e"); // true
+```
+
+With the transformer, an imported algorithm can also be called as a method:
+
+```typescript
+g.hasPath("a", "e"); // compiles to hasPath(g, "a", "e")
 ```
 
 All of these delegate to generic `*G` variants internally. For custom graph types, use the `*G` functions with a `GraphLike` instance — see [GraphLike Typeclass](#graphlike-typeclass) below.
@@ -211,6 +227,10 @@ It checks for:
 - **Nondeterminism** — same state + same event leading to different targets
 - **Cycles** — cyclic paths through the state graph
 
+`reachableStates(machine)`, `deadEndStates(machine)` and `isNondeterministic(machine)` run one check each. The last
+returns the list of conflicting transitions, empty when there are none. `toGraph(machine)` gives the state graph, for
+the algorithms above.
+
 ### Compile-Time Verification
 
 When used with the typesugar transformer, `stateMachine` validates your state machine at compile time, turning the same structural issues into compile errors:
@@ -251,7 +271,53 @@ not marked as terminal. Add @terminal Rejected or add transitions from them.
 
 These are compile errors, so the build fails (the CLI exits non-zero) until they are fixed.
 
-Runtime verification is still available via `verify()` for dynamic state machines.
+A template can interpolate a string, or a `const` whose type is a string literal, and is still verified:
+
+```typescript
+const START = "Draft";
+const post = stateMachine`
+  @initial ${START}
+  @terminal Published
+  ${START} --publish--> Published
+`;
+```
+
+When the value isn't known until run time, the transformer warns "This state machine is not verified at build time".
+Call `verify()` on the machine yourself.
+
+### Machines Built at Run Time
+
+`parseStateMachine(text)` reads the DSL from a string, and `defineStateMachine(transitions, options)` takes objects.
+Both return a definition for `verify()` and `createInstance()`:
+
+```typescript
+import { createInstance, defineStateMachine, verify } from "@typesugar/graph";
+
+const door = defineStateMachine(
+  [
+    { from: "Open", event: "close", to: "Closed" },
+    { from: "Closed", event: "open", to: "Open" },
+  ],
+  { initial: "Closed" }
+);
+verify(door).valid; // true
+createInstance(door).transition("open").current; // "Open"
+```
+
+### Diagrams
+
+`toMermaid(machine)` draws a machine as a [Mermaid](https://mermaid.js.org/syntax/stateDiagram.html) state diagram, which
+GitHub and most documentation tools render:
+
+```typescript
+import { toMermaid } from "@typesugar/graph";
+
+console.log(toMermaid(post));
+// stateDiagram-v2
+//   [*] --> Draft
+//   Draft --> Published: publish
+//   Published --> [*]
+```
 
 ### Running Instances
 
@@ -376,11 +442,9 @@ const path = shortestPathG(g, 1, 4, adjGraphLike, eqNumber, hashNumber);
 // [1, 2, 4] or [1, 3, 4]
 ```
 
-With the transformer, these calls report warnings such as "[TS9602] Auto-specialization of
-topoSortG skipped — function body not resolvable": the library's compiled functions can't be
-inlined at your call site, and the advice in the message (declare it as a const arrow function)
-is for your own code, not the library's. They are informational: the call runs unspecialized
-and gives the same result.
+With the transformer, these calls report the warning "[TS9602] Auto-specialization of topoSortG
+skipped — the function is imported, and only a function declared in the same file is
+specialized". It is informational: the call runs unspecialized and gives the same result.
 
 ### Concrete Instances
 
@@ -389,19 +453,19 @@ For the built-in `Graph` type:
 - `graphLike: GraphLike<Graph, string, GraphEdge>` — nodes are string IDs
 - `weightedGraphLike: WeightedGraphLike<Graph, string, GraphEdge, number>` — adds `edgeWeight(e)` (defaults to 1 when missing)
 
-### Backward Compatibility
+`graphLike.successors` scans every edge on each call. The concrete functions (`bfs`, `topoSort`, ...) build an adjacency
+list first, so prefer them to a `*G` function with `graphLike`.
 
-`topoSort`, `bfs`, `dijkstra`, `shortestPath`, and the rest are unchanged. They delegate to the `*G` variants internally and keep the same API. Use the `*G` functions when you have a custom graph type.
+## What Happens at Build Time
 
-## Zero-Cost Guarantee
-
-When using the typesugar transformer, `stateMachine` templates get:
+With the typesugar transformer, `stateMachine` templates get:
 
 - **Compile-time parsing** — the DSL is parsed at compile time, not runtime
 - **Compile-time verification** — structural issues are caught before your code runs
 - **Inlined definitions** — the generated code contains literal state/transition arrays
 
-The `digraph` and `graph` templates are not macros: they are parsed when the code runs.
+Stepping through a machine (`transition`, `canTransition`) looks up those arrays when the code runs. The `digraph` and
+`graph` templates are not macros: they are parsed when the code runs.
 
 ## Real-World Example: Dependency Resolution
 
@@ -417,7 +481,9 @@ const deps = digraph`
 
 const cycles = detectCycles(deps);
 if (cycles.length > 0) {
-  throw new Error(`Circular dependencies: ${cycles}`);
+  throw new Error(
+    "Circular dependencies: " + cycles.map((c) => [...c, c[0]].join(" -> ")).join("; ")
+  );
 }
 
 // Edges point from a package to its dependencies, so topoSort(deps) lists
@@ -448,7 +514,7 @@ This pattern works for build systems, task scheduling, course prerequisites — 
 ## Future
 
 - **Effect layer integration** — state machine as an Effect service layer
-- **Visualization** — DOT/Mermaid output for graph rendering
+- **Object form** — `machine({ ... })`, with events typed by the current state ([PEP-046](https://github.com/typesugar/typesugar/blob/main/peps/PEP-046-zero-cost-state-machines.md))
 
 ## What's Next
 

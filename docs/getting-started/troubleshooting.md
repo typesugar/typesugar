@@ -26,15 +26,20 @@ writes (see [End User Guide](./end-user.md#step-4-approve-the-library-s-macros))
 ### "TypeScript 7.x is not supported" {#typescript-7}
 
 The full message starts `[typesugar] TypeScript 7.0.2 is not supported: TypeScript 7 removed
-the JavaScript compiler API that typesugar's transformer needs.`
+the JavaScript compiler API that typesugar's transformer needs.` Version 0.4.0 crashes before
+it can print that:
+
+```
+TypeError: Cannot read properties of undefined (reading 'NoTruncation')
+```
+
+npm may refuse the install first, with `ERESOLVE`.
 
 **Cause:** typesugar's transformer, bundler plugin, language-service plugin and
 ESLint plugin are built on TypeScript's JavaScript compiler API (`ts.factory`,
 `ts.createProgram`, transformers, the type checker). TypeScript 5.x and 6.x have it.
 TypeScript 7 (the native port, `typescript@latest` since July 2026) does not: its package
-root exports only the version, so typesugar checks the version when it starts and stops
-with this message instead of failing later with an opaque `Cannot read properties of
-undefined`. The same message, with different wording, appears for a `typescript` older
+root exports only the version. The same message, with different wording, appears for a `typescript` older
 than 5.9 or a module missing `ts.factory` / `ts.createProgram`. (Before 5.5, Node's ESM
 loader sees none of TypeScript's named exports; 5.5 to 5.8 lack checker methods typesugar
 uses to resolve `@impl X<object>` and `@impl X<unknown>` instances.)
@@ -86,13 +91,17 @@ Add to your `prepare` script to persist:
 
 ### Version Mismatch Errors
 
-**Cause:** Different versions of typesugar packages.
+**Cause:** typesugar packages from different releases.
 
-**Fix:** Ensure all `@typesugar/*` packages are the same version:
+**Fix:** Update every typesugar package you depend on together:
 
 ```bash
-npm update @typesugar/transformer @typesugar/core @typesugar/macros
+npm install typesugar@latest @typesugar/std@latest   # and any others in your package.json
 ```
+
+Packages are versioned separately, so their numbers differ within one release (0.4.0 of
+`typesugar` goes with 0.2.1 of `@typesugar/sql`). `npm update` isn't enough: `^0.3.0` never
+reaches 0.4.0.
 
 ## Macro Expansion Issues
 
@@ -333,13 +342,15 @@ macros, so it type-checks the unexpanded source and reports phantom errors.)
 **Fix:** Install and configure the ESLint plugin:
 
 ```bash
-npm install --save-dev @typesugar/eslint-plugin
+npm install --save-dev eslint typescript-eslint @typesugar/eslint-plugin
 ```
 
 ```javascript
 // eslint.config.js
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
-export default [typesugar.configs.recommended];
+
+export default [...tseslint.configs.recommended, typesugar.configs.recommended];
 ```
 
 ### ESLint Very Slow
@@ -349,7 +360,7 @@ export default [typesugar.configs.recommended];
 **Fix:** Use `recommended` (lightweight) processor:
 
 ```javascript
-export default [typesugar.configs.recommended];
+export default [...tseslint.configs.recommended, typesugar.configs.recommended];
 ```
 
 ## Performance Issues

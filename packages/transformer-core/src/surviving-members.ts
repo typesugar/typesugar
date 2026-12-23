@@ -13,6 +13,9 @@
  * checker to its declaration, and that declaration to the one of the program
  * the macros saw (A), whose type-rewrite index says which types are erased.
  * B's own index can't: an `@adt` alias is already expanded there.
+ *
+ * The opposite is reported too: a member erased by the type of another
+ * variable, where the value isn't an erased one (`isLost`).
  */
 
 import * as ts from "typescript";
@@ -139,7 +142,7 @@ export function survivingMemberDiagnostics(
     );
 
     const reads = erasedReads?.(sf.fileName);
-    const { nodes: gone, unknown } = findErasedReads(sf, reads ?? {});
+    const { nodes: gone, unsure, unknown } = findErasedReads(sf, reads ?? {});
     if (unknown.size > 0) {
       // Say what was skipped (CLAUDE.md).
       console.error(
@@ -204,11 +207,37 @@ export function survivingMemberDiagnostics(
         return;
       }
       if (suppressedInPlace(sf, start)) return;
-      out.push(diagnosticAt(sf, nameNode, name, found));
+      out.push(diagnosticAt(sf, nameNode, survivorMessage(name, found)));
+    };
+
+    /**
+     * Was `n` erased from a value that isn't known to be an erased one? A macro
+     * can bind a name that the checker of A takes for another variable.
+     */
+    const isLost = (n: ts.PropertyAccessExpression): boolean => {
+      if (!unsure.has(n)) return false;
+      const name = n.name.text;
+      const type = checker.getNonNullableType(checker.getTypeAtLocation(n.expression));
+      if (type.flags & ts.TypeFlags.Never) return false;
+      // An unknown member is reported by TypeScript.
+      if (errors.some((d) => d.start === n.name.getStart(sf))) return false;
+      return (type.isUnion() ? type.types : [type]).some((part) => {
+        let isErased = false;
+        forEachTypeWithin(checker, part, (t) => {
+          const entry = erasedTypeOf(t)?.entry;
+          isErased ||= !!(entry?.accessors?.has(name) || entry?.methods?.has(name));
+          return isErased;
+        });
+        return !isErased;
+      });
     };
 
     const visit = (n: ts.Node): void => {
-      if (ts.isPropertyAccessExpression(n)) {
+      if (ts.isPropertyAccessExpression(n) && isLost(n)) {
+        if (!suppressedInPlace(sf, n.name.getStart(sf))) {
+          out.push(diagnosticAt(sf, n.name, lostMessage(n.name.text)));
+        }
+      } else if (ts.isPropertyAccessExpression(n)) {
         check(n, n.name.text, () => checker.getTypeAtLocation(n.expression));
       } else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)) {
         check(n, n.argumentExpression.text, () => checker.getTypeAtLocation(n.expression));
@@ -420,18 +449,24 @@ function isUnchecked(file: ts.SourceFile): boolean {
 // The diagnostic
 // ---------------------------------------------------------------------------
 
-function diagnosticAt(
-  file: ts.SourceFile,
-  node: ts.Node,
-  member: string,
-  type: ErasedType
-): ts.Diagnostic {
-  const start = node.getStart(file);
+function survivorMessage(member: string, type: ErasedType): string {
   const values: Record<string, string> = {
     member,
     kind: type.kind,
     type: type.entry.typeName,
   };
+  return TS9228.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]);
+}
+
+function lostMessage(member: string): string {
+  return (
+    `'${member}' was erased as a member of an @opaque type, but the value it is read from isn't known to ` +
+    `be of one: a macro binds a name that another variable in scope has. Rename one`
+  );
+}
+
+function diagnosticAt(file: ts.SourceFile, node: ts.Node, messageText: string): ts.Diagnostic {
+  const start = node.getStart(file);
   return {
     file,
     start,
@@ -439,7 +474,7 @@ function diagnosticAt(
     category: ts.DiagnosticCategory.Error,
     code: TS9228.code,
     source: "typesugar",
-    messageText: TS9228.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]),
+    messageText,
   };
 }
 
