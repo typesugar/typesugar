@@ -120,6 +120,34 @@ interface Hash<A> {
 
 **Combinators:** `makeHash(fn)`, `hashBy(f, H)`, `hashArray(H)`
 
+### Eq and Hash for collections
+
+Each `Eq` has the `Hash` that goes with it. Pass both the matching instances for the contents, and equal values hash
+alike.
+
+| Type           | Eq              | Hash              | Equal when                                         |
+| -------------- | --------------- | ----------------- | -------------------------------------------------- |
+| `A[]`          | `eqArray(E)`    | `hashArray(H)`    | Same length, and equal elements in the same order  |
+| `Set<A>`       | `eqSet(E)`      | `hashSet(H)`      | Same size, and equal elements in any order         |
+| `Map<K, V>`    | `eqMap(EK, EV)` | `hashMap(HK, HV)` | Same size, and equal keys and values in any order  |
+| `Record<K, V>` | `eqRecord(E)`   | `hashRecord(H)`   | Same own enumerable string keys, with equal values |
+| `Date`         | `eqDate`        | `hashDate`        | Same time in milliseconds                          |
+
+```typescript
+import { eqSet, eqDate, hashSet, hashDate } from "@typesugar/std";
+
+const a = new Set([new Date(1), new Date(2)]);
+const b = new Set([new Date(2), new Date(1)]);
+eqSet(eqDate).equals(a, b); // true
+hashSet(hashDate).hash(a) === hashSet(hashDate).hash(b); // true
+```
+
+- The contents are compared by the instance you pass, not by `Set` or `Map`: two sets of equal dates are equal although
+  they share no element. `NaN` is unequal to itself under `eqNumber`, so a set that holds it is too, as an array is.
+- The time is linear when equal elements are also the same to `Set` and `Map` (primitives, shared references), and
+  quadratic otherwise, as for the dates above.
+- In a record, a key set to `undefined` is a key, and the prototype and symbol keys don't count.
+
 ## FlatMap Typeclass
 
 The `FlatMap` typeclass provides sequencing/chaining operations for type constructors. It's the minimal typeclass required for the `let:/yield:` and `par:/yield:` do-notation macros.
@@ -406,6 +434,7 @@ const r4 = (1).to(5).reversed(); // Range { 5, 4, 3, 2, 1 }
 - `Numeric<A>` — Full arithmetic operations
 - `hashNumber`, `hashString`, `hashBoolean`, `hashBigInt`, `hashDate` — Primitive Hash instances
 - `makeHash(fn)`, `hashBy(f, H)`, `hashArray(H)` — Hash combinators
+- `eqSet(E)`, `eqMap(EK, EV)`, `eqRecord(E)`, and `hashSet(H)`, `hashMap(HK, HV)`, `hashRecord(H)` — [Eq and Hash for collections](#eq-and-hash-for-collections)
 - `FlatMap<F>` — Sequencing for type constructors (map, flatMap)
 - `Destructure<Pattern, Input, Output>` — The extractor protocol behind `match` patterns like `Some(v)` (Scala's `unapply`)
 - `flatMapArray`, `flatMapPromise`, `flatMapIterable`, `flatMapAsyncIterable` — Built-in instances (exported by the `@typesugar/std/syntax/do` marker; custom instances are declared with `@impl` JSDoc tags and resolved from scope, PEP-052)
