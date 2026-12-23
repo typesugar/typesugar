@@ -2,15 +2,9 @@ name: Deploy Docs
 
 # Deploys the VitePress microsite to Vercel on every push to main.
 #
-# This lives in its own workflow (not ci.yml) on purpose: ci.yml `paths-ignore`s
-# `**.md` / `docs/**`, so a docs-only change skips ci.yml entirely — and a deploy
-# job inside ci.yml would never run for documentation edits. This workflow has no
-# such path filter, so doc changes actually ship. Vercel's native git deploy is
+# It is separate from ci.yml, and builds for itself, so that a deploy neither waits
+# for the tests nor depends on their artifacts. Vercel's native git deploy is
 # disabled (vercel.json `deploymentEnabled: false`), so this is the only deploy path.
-#
-# It self-builds (`pnpm build && pnpm docs:build`) rather than reusing ci.yml's
-# `build-dist` artifact, because that artifact does not exist for docs-only pushes
-# (ci.yml didn't run). Deploy was never gated on tests, so this preserves behavior.
 
 on:
   push:
@@ -37,10 +31,6 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # Full build (with .d.ts emit) — matches ci.yml's build job. The packages'
-      # `tsc` step needs their dependencies' declaration files, so we must NOT set
-      # TYPESUGAR_SKIP_DTS here (doing so breaks @typesugar/fp's typecheck with
-      # TS7016 "could not find a declaration file for @typesugar/core").
       - name: Build packages and docs
         run: pnpm run build && pnpm docs:build
 

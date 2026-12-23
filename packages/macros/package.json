@@ -62,7 +62,9 @@
   "dependencies": {
     "@typesugar/core": "workspace:*"
   },
-  "devDependencies": {},
+  "devDependencies": {
+    "@typesugar/test-host": "workspace:*"
+  },
   "peerDependencies": {
     "typescript": ">=5.9.0 <7.0.0"
   },
