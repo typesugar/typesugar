@@ -337,6 +337,15 @@ export const ${name}: Eq<${type}> = { equals: (a, b) => ${same}, notEquals: (a, 
         `${noteAndMemo}/** @derive(Eq) */ type U = { kind: "a"; f: Memo } | { kind: "b" };`
       )[0]
     ).toMatch(/^TS9106 [^]*`Note\.Eq` is for Note, which has no `by`/);
+    for (const tc of ["Semigroup", "Monoid"]) {
+      expect(
+        errorsOf(`import type { ${tc} } from "typesugar";
+${noteAndMemo}/** @impl ${tc}<Note> */
+export declare const sum: ${tc}<Note>;
+/** @derive(${tc}) */ interface Doc { f: Memo }`)[0],
+        tc
+      ).toMatch(/^TS9106 [^]*`sum` is for Note, which has no `by`/);
+    }
   });
 
   it("Clone copies a field by itself when the only instance is for another type", () => {
@@ -394,33 +403,32 @@ ${eq("A", "a.v === b.v", "eqA")}interface B { v: ${wanted} }
   });
 
   it("an instance serves its own type, and one with exactly the same fields", () => {
-    const first = eq("P", "a.s[0] === b.s[0]");
-    for (const [i, [declared, field, own]] of [
-      ["", "P"],
-      ["", "P | null"],
-      ["type Q = P;", "Q"],
-      ["", "{ s: string }"],
-      ["interface Q { s: string }", "Q"],
-      ["interface Q extends P {}", "Q"],
-      ["", "Readonly<P>"],
-      ["interface R { s: string; n: number }", `Pick<R, "s">`],
-      ["", "Box<{ n: 1 }>", eq("Box<{ n: 1 }>", "a.s[0] === b.s[0]")],
-      ["", "Box", eq("Box", "a.s[0] === b.s[0]")],
-      ["", "Readonly<K>", eq("K", "a.s[0] === b.s[0]")],
-      ["interface L extends K {}", "L", eq("K", "a.s[0] === b.s[0]")],
+    const sameAsP = ["Q", "{ s: string }", "Same", "Extended", "Readonly<P>", `Pick<Wider, "s">`];
+    for (const [i, [own, fields]] of [
+      ["P", ["P", "P | null", ...sameAsP]] as const,
+      ["Box<{ n: 1 }>", ["Box<{ n: 1 }>"]] as const,
+      ["Box", ["Box"]] as const,
+      ["K", ["Readonly<K>", "L"]] as const,
     ].entries()) {
+      // The instance compares the first letter only, so the results show that it is used.
       expect(
         outcome(
           `same-fields-${i}`,
           `interface P { s: string }
+type Q = P;
+interface Same { s: string }
+interface Extended extends P {}
+interface Wider { s: string; n: number }
 interface Box<T = P> { s: string; of?: T }
 class K { constructor(public s: string) {} size?(): number }
-${own ?? first}${declared}
-/** @derive(Eq) */ interface Doc { f: ${field} }
-const result = [Doc.Eq.equals({ f: { s: "ab" } }, { f: { s: "ac" } }), Doc.Eq.equals({ f: { s: "ab" } }, { f: { s: "b" } })];`
+interface L extends K {}
+${eq(own, "a.s[0] === b.s[0]")}
+${fields.map((f, n) => `/** @derive(Eq) */ interface D${n} { f: ${f} }`).join("\n")}
+const [ab, ac, b] = ["ab", "ac", "b"].map((s) => ({ f: { s } }));
+const result = [${fields.map((_, n) => `[D${n}.Eq.equals(ab, ac), D${n}.Eq.equals(ab, b)]`).join(", ")}];`
         ),
-        `${declared} ${field}`
-      ).toEqual([true, false]);
+        own
+      ).toEqual(fields.map(() => [true, false]));
     }
   });
 
