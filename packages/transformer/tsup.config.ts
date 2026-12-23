@@ -40,7 +40,7 @@ export default defineConfig([
       "node-loader-compile": "src/node-loader-compile.ts",
     },
     format: ["cjs", "esm"],
-    dts: !process.env.TYPESUGAR_SKIP_DTS,
+    dts: true,
     sourcemap: true,
     clean: true,
     splitting: false,
