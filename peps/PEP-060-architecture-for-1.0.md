@@ -686,26 +686,39 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      | A copy               | `{ ...c }`, `const { ...rest } = c`                            |
 
      TypeScript finds these itself, but for the copies. `structural-uses.ts` makes the checked
-     program (B) once more (C), and marks each member the representation lacks as optional
-     there, with its type unchanged. Every place where TypeScript compares two types then rejects
-     the value for a type that requires the member (TS2327, "optional in type … but required in
-     type …"), and C has that error where B has none. So the check has no case for each kind of
-     syntax, and no rule of its own for `object`, optional members, unconstrained type parameters
-     or an `Option<A>` given as an `Option<B>`: TypeScript accepts those in C as in B. Which
-     members the representation lacks comes from `askMember`. A spread and a rest compare no
-     types, so `surviving-members.ts` looks for those two.
+     program (B) once more (C), and marks each member that typesugar rewrites and the
+     representation lacks as optional there. Every place where TypeScript compares two types then
+     rejects the value for a type that requires the member (TS2327, "optional in type … but
+     required in type …"). So the check has no case for each kind of syntax, and no rule of its
+     own for `object`, optional members, unconstrained type parameters or an `Option<A>` given as
+     an `Option<B>`: TypeScript accepts those in C as in B. Which members the representation lacks
+     comes from `askMember`. A spread and a rest compare no types, so `surviving-members.ts` looks
+     for those two.
 
-     Not reported: a cast, a type argument that is only in a type (`const r: Repo<Slug>`), a
+     C's types are not always B's: a `Cents` with optional members accepts more, so an overload or
+     a conditional type can go another way there. So an error of C's is reported only if B's own
+     types confirm it: the erased type is in the value's type, or in the type the value is given
+     to, and comparing the two finds a place where one is erased and the other requires the
+     member. In a generic call (`amount(c)` for `T extends Amount`) the requirement is the
+     parameter's constraint. Where the two can't be compared to the end, the first is enough.
+
+     A member with no rewrite entry is not marked. It can be a brand (`readonly __currency: "USD"`),
+     which code asks for and never reads. A direct read of one is TS9228.
+
+     Not reported: a cast; a type argument that is only in a type (`const r: Repo<Slug>`); a
      member the interface inherits (`interface Cents extends HasValue<number>`, where the member
-     is the other type's own), a member under a symbol key, a copy that keeps some of the
-     members, and `Object.assign({}, c)`.
+     is the other type's own); a member under a symbol key; a copy that keeps some of the
+     members; `Object.assign({}, c)`; a value that another overload takes once the member is
+     optional; and a second value in one call, until the first is fixed, as TypeScript reports one
+     argument at a time.
 
      _A `value` that only part of the representation has._ With `value: string` on
      `@opaque { value: string } | string`, `x.value` can be left as it is or become `x`, and
      neither is right for both. It is an error at the declaration, in every build. So is
-     `value: A` on `@opaque { value: A } | null`. A `value` declared with `undefined`
-     (`value: number | undefined` on `{ ok: true; value: number } | { ok: false }`) is what the
-     read gives, so it is accepted.
+     `value: A` on `@opaque { value: A } | null`. Code that tests first (`r.ok ? r.value : -1`)
+     breaks with it. A `value` declared with `undefined` (`value: number | undefined` on
+     `{ ok: true; value: number } | { ok: false }`) says what the read gives, so it is accepted,
+     and its reads are not TS9228.
 
      _Bug to fix before 1.0 (M): a method call after `?.` is not erased._ `o?.total.plus(m)`
      throws, and the expanded check reports it (TS9228). With `strictNullChecks` off it becomes

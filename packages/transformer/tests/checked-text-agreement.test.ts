@@ -80,7 +80,14 @@ export interface Point { readonly x: number; readonly y: number; norm(): number 
 export function Point(x: number, y: number): Point { return { x, y } as unknown as Point; }
 export function norm(p: Point): number { const q = p as unknown as { x: number; y: number }; return q.x + q.y; }
 /** @opaque A */
-export interface Held<A> { readonly value: A; readonly size: number }
+export interface Held<A> { readonly value: A; size(): number }
+export function size<A>(h: Held<A>): number { return 1; }
+/** @opaque number */
+export interface Usd { readonly value: number; readonly __currency: "USD" }
+export function Usd(n: number): Usd { return n as unknown as Usd; }
+/** @opaque { ok: true; value: T } | { ok: false; error: string } */
+export interface Got<T> { readonly ok: boolean; readonly value: T | undefined }
+export function Got<T>(value: T): Got<T> { return { ok: true, value } as unknown as Got<T>; }
 export function Held<A>(a: A): Held<A> { return a as unknown as Held<A>; }
 /** @opaque A[] */
 export interface List<A> { map<B>(f: (a: A) => B): List<B>; head(): A }
@@ -100,7 +107,7 @@ export declare function min<T extends Comparable<T>>(a: T, b: T): T;
 export declare function inc(m: Mappable<number>): void;
 export declare function either(x: Amount): 1;
 export declare function either(x: string): 2;
-export declare function sized(x: { size: number }): void;
+export declare function sized(x: { size(): number }): void;
 export class Repo<Id extends HasValue<string>, T extends { id: Id }> { rows = new Map<Id, T>(); }
 `,
 };
@@ -114,7 +121,7 @@ const BOX = `import { Box, Fixed, holder, inner, makeInner, type Opt } from "./b
 `;
 
 const USES = `import { read, amount, total, min, inc, either, sized, Repo, type Amount, type HasValue, type Comparable } from "./takes.js";
-import { Cents, Slug, Point, Held, List, type Grams } from "./cents.js";
+import { Cents, Slug, Point, Held, List, Usd, Got, type Grams } from "./cents.js";
 import { Some, type Option } from "@typesugar/fp";
 `;
 
@@ -291,6 +298,9 @@ export interface Half { [TS9999]readonly value: string }
 export interface Tried { [TS9999]readonly value: number }
 /** @opaque { value: A } | null */
 export interface Perhaps<A> { [TS9999]readonly value: A }
+interface Link { value: Link | null; n: number }
+/** @opaque Link | null */
+export interface Linked { [TS9999]readonly value: Link | null }
 /** @opaque { value: string } | string */
 export interface Whole { readonly value: { value: string } | string }
 /** @opaque { ok: true; value: number } | { ok: false } */
@@ -356,7 +366,7 @@ export const repo = new Repo<[TS9230]Slug, { id: Slug }>();
 export class Slugs extends Repo<[TS9230]Slug, { id: Slug }> {}
 export const explicit = amount<[TS9230]Cents>(Cents(1));
 export const required: Required<Cents> = [TS9230]Cents(1);
-export const other = (h: Held<number>, l: { size: 1 }) => { sized([TS9230]h); sized(l); };
+export const other = (h: Held<number>, l: { size(): number }) => { sized([TS9230]h); sized(l); };
 export const generic = <A>(o: Option<A>, c: Cents): Comparable<Cents> => (void o.map((x) => x), [TS9230]c);`,
   "an erased value copied by a spread or a rest": `${USES}export function copies(c: Cents, o: Option<number>, p: Point) {
   const { ...[TS9230]rest } = c;
@@ -382,7 +392,7 @@ export const steps = () => let: { a << Some(1); b << Some(a + 1); } yield: (tota
   const { value } = read, { x, ...rest } = p, joined: Record<string, Cents> = { a: c };
   return [wide, alike, there, value, x, rest.y, all, joined, g.value];
 }
-export const held = (a: Held<{ size: number }>, b: Held<unknown>, l: List<number>) => { sized(a); inc(l); return b; };
+export const held = (a: Held<{ size(): number }>, b: Held<unknown>, l: List<number>) => { sized(a); inc(l); return b; };
 export const nested = (a: Option<Option<Cents>>): Option<Cents | null> => a.map((x) => x.getOrElse(() => Cents(1)));
 export type Slugs = Repo<Slug, { id: Slug }>;
 export interface Priced extends Cents { currency: string }
@@ -394,6 +404,33 @@ export const expected: Amount = Cents(1);
 // @ts-ignore
 export const ignored: Amount = Cents(1);
 export const round = (p: Readonly<Point>) => p.x;`,
+  "types that go another way when members are optional": `${USES}interface Quantity { value: number; unit: string; note?: string }
+declare function twice(x: Cents): Cents; declare function twice(x: Quantity): Quantity;
+type Wire<T> = { [K in keyof T]: T[K] extends { readonly value: infer V } ? { value: V } : T[K] };
+declare function toWire<T>(x: T): Wire<T>;
+type Swap<T> = T extends Cents ? Cents : T;
+declare function swap<T>(x: T): Swap<T>;
+declare function show(x: { flour: Amount; price: Cents }): void;
+declare function pair<T>(x: T, y: T extends Amount ? Cents : Amount): void;
+export function f(c: Cents, priced: { value: number; label: string; plus?: 1 }) {
+  const flour = { value: 2, unit: "kg" }, line = { flour: twice(flour), price: c };
+  total([twice(flour)]); total([toWire({ name: "tea", price: c }).price]); amount(swap(priced)); show(line); pair(c, c);
+  show({ flour: [TS9230]c, price: c }); total([[TS9230]twice(c)]); amount([TS9230]swap(c));
+  const wrong = { flour: c, price: c };
+  show([TS9230]wrong);
+  every([TS9230]c); listed([[TS9230]c]); tagged\`\${[TS9230]c}\`; every(flour); pairs(c, c);
+}
+declare function every<T extends Amount>(...xs: T[]): void; declare function listed<T extends Amount[]>(xs: T): void;
+declare function tagged<T extends Amount>(s: TemplateStringsArray, ...xs: T[]): void;
+declare function pairs<T>(x: T, ...xs: (T extends Amount ? Cents : Amount)[]): void;`,
+  "a brand that nothing reads": `${USES}type Currency = { readonly __currency: string };
+declare function largest<C extends Currency>(xs: C[]): C; declare function sort<B extends { __currency: string }>(xs: B[]): B[];
+class Book<C extends Currency> { all: C[] = []; }
+export const a = [largest([Usd(1), Usd(5)]).value, sort([Usd(2)]), new Book<Usd>()];
+export const both: { value: number; __currency: "USD" } = [TS9230]Usd(1);
+export const copy = { ...[TS9230]Usd(1) };
+export const got = Got(1).value ?? 0;
+export const direct = Usd(1).[TS9228]__currency;`,
   "nothing expanded, used structurally": `import { holder } from "./box.js";
 export const v: { value: { k: number } } = [TS9230]holder.b;
 // @ts-expect-error

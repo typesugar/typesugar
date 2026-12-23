@@ -31,6 +31,7 @@ import {
   forEachTypeWithin,
   getTypeRewriteDeclarations,
   hasMember,
+  valueAccessorOf,
 } from "@typesugar/core";
 import { structuralUses } from "./structural-uses.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
@@ -102,15 +103,25 @@ export function survivingMemberDiagnostics(
   /**
    * Is `name` on the representation of `type`, for each type that can be? A's
    * to say. With `copied`: on a copy of it (`{ ...x }`)?
+   *
+   * A `value` that is a member's, and that the declaration has no problem with,
+   * counts as there: `value: T | undefined` where only some values have one says
+   * what the read gives.
    */
   const onRepresentation = (
     type: ErasedType,
     name: string,
     copied = false
-  ): readonly (HasMember | number)[] | undefined =>
-    ts.isInterfaceDeclaration(type.declaration) && type.kind === "@opaque"
-      ? askMember(A, type.declaration, type.entry.underlyingTypeText, name, copied)
-      : [false];
+  ): readonly (HasMember | number)[] | undefined => {
+    const { declaration, entry } = type;
+    if (!ts.isInterfaceDeclaration(declaration) || type.kind !== "@opaque") return [false];
+    const parts = askMember(A, declaration, entry.underlyingTypeText, name, copied);
+    if (name !== "value" || !parts?.includes(false) || parts.every((p) => p === false)) {
+      return parts;
+    }
+    const value = valueAccessorOf(declaration, entry.underlyingTypeText, A);
+    return value?.reads === "member" && !value.problem ? [true] : parts;
+  };
 
   /** Has a value of `t`, a type of `checker`'s, a member `name` at run time? */
   const hasAtRunTime = (
@@ -203,13 +214,15 @@ export function survivingMemberDiagnostics(
         const candidate = found || isMappedType(t) ? undefined : erasedTypeOf(t);
         if (!candidate) return found !== undefined;
         const names = [...candidate.members.keys()];
+        // One that nothing rewrites can be a brand, which isn't read.
+        const read = names.find((n) => candidate.members.get(n) === "rewritten");
         // One that copies some of them can be what is meant (`{ ...point, x: 1 }`).
         if (
-          names.length > 0 &&
+          read !== undefined &&
           !names.some((n) => named.has(n)) &&
           names.every((n) => hasAtRunTime(checker, t, n, true) === false)
         ) {
-          found = { type: candidate, name: names[0] };
+          found = { type: candidate, name: read };
         }
         return true;
       });
@@ -362,8 +375,8 @@ export function survivingMemberDiagnostics(
           use.start,
           use.end,
           use.member,
-          use.type?.kind ?? "@opaque",
-          use.type?.entry.typeName ?? use.sourceText,
+          use.type.kind,
+          use.type.entry.typeName,
           `which '${use.targetText}' requires`
         ),
       ];

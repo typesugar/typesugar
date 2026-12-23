@@ -312,9 +312,11 @@ type that is in scope at the interface, another `@opaque` type included. Name an
 inside another type as the tag does: `readonly value: Meters[]` on `@opaque Meters[]`, not `number[]`.
 
 If only some of the underlying type's values have a `value`, declaring it with that field's type
-is an error too: with `readonly value: string` on `@opaque { value: string } | string`, no read is
-right for both. Declare the whole type (`readonly value: { value: string } | string`), or give the
-property another name and export a function that reads it.
+is an error too (`readonly value: string` on `@opaque { value: string } | string`, or `readonly
+value: A` on `@opaque { value: A } | null`), even if every read is behind a test. Declare the
+whole type (`readonly value: { value: string } | string`) and test `x.value`, or replace it with a
+method and export its function. Where every value is an object, `readonly value: T | undefined` is
+right as well: that is what the read gives.
 
 A description can follow the type: `/** @opaque number - the distance in metres */`.
 
@@ -333,6 +335,9 @@ const copy = { ...Meters(5) }; // TS9230. {}
 The same goes for a constraint (`T extends { value: number }`) and for a method the constraint
 asks for. Pass an object that has the member (`total([{ value: Meters(5).value }])`), or write
 the function for the type itself (`(xs: Meters[]) => …`), where `x.value` is erased.
+
+A brand is safe to ask for. `readonly __currency: "USD"` keeps two `@opaque number` types apart,
+typesugar rewrites nothing for it, and `<C extends { __currency: string }>` accepts the value.
 
 ### Worked example: `@typesugar/fp` Option
 

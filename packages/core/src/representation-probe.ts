@@ -56,6 +56,8 @@ export type HasMember = boolean | "open" | undefined;
 export interface ValueAccessor {
   readonly reads: "representation" | "member";
   readonly problem?: "mismatch" | "partial" | "unknown";
+  /** With `"partial"`: its declared type is the whole representation's as well as the member's. */
+  readonly isWhole?: boolean;
 }
 
 const UNKNOWN: ValueAccessor = { reads: "representation", problem: "unknown" };
@@ -91,7 +93,7 @@ export function askValue(
             (isNullish(t) || !checker.isTypeAssignableTo(checker.getUndefinedType(), declared))
         );
       const member: ValueAccessor = isPartial
-        ? { reads: "member", problem: "partial" }
+        ? { reads: "member", problem: "partial", isWhole: probe.fits[0]!(whole, declared) }
         : { reads: "member" };
       // An `any` is assignable both ways, which says nothing.
       const known = own.filter((m) => !(m.type.flags & ts.TypeFlags.Any));
