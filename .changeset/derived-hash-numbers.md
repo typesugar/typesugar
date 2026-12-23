@@ -6,4 +6,4 @@ Breaking: a derived `Hash` gives a different hash for a number field that isn't 
 
 Every such number was cut down to an integer, so `1.5` and `1.25` had the hash of `1`, and `2 ** 32 + 1` too.
 
-A derived `Hash` also takes a `null` or `undefined` field in a project without `strictNullChecks`. It threw a TypeError for a string or bigint field.
+A derived `Hash` also takes a `null` or `undefined` field in a project without `strictNullChecks`, and an absent one with `exactOptionalPropertyTypes`. It threw a TypeError for a string or bigint field.
