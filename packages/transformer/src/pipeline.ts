@@ -1981,6 +1981,29 @@ export class TransformationPipeline {
   }
 
   /**
+   * The files the strict check expands and reports on: the ones tsconfig lists, and those
+   * of the project that only an import reaches. Lazy: expanding one can lead to more (an
+   * import after a labeled block in a template doesn't parse until the block is rewritten).
+   */
+  private *strictFiles(): Generator<string> {
+    const done = new Set<string>();
+    for (let hasMore = true; hasMore; ) {
+      hasMore = false;
+      const reached = this.getProgram()
+        .getSourceFiles()
+        .map((file) => file.fileName)
+        .filter((fileName) => this.shouldTransform(fileName));
+      for (const fileName of [...this.fileNames, ...reached]) {
+        const normalized = path.normalize(fileName);
+        if (done.has(normalized)) continue;
+        done.add(normalized);
+        hasMore = true;
+        yield fileName;
+      }
+    }
+  }
+
+  /**
    * The expanded files of this pipeline's current transforms, for the
    * expanded-program check, keyed by normalized path; each map goes to the
    * text as written (the pipeline composes the preprocessing layers into it).
@@ -1995,7 +2018,7 @@ export class TransformationPipeline {
     const written = new Map<string, string>();
     const effective = new Map<string, string>();
     const usedDirectives = new Map<string, readonly number[]>();
-    for (const fileName of this.fileNames) {
+    for (const fileName of this.strictFiles()) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
       if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
@@ -2048,12 +2071,13 @@ export class TransformationPipeline {
    */
   private fullStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
-    const { diagnostics } = this.runExpandedCheck(this.expandedCheckInput());
+    const input = this.expandedCheckInput();
+    const { diagnostics } = this.runExpandedCheck(input);
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(
         `[typesugar] Strict typecheck: ${diagnostics.length} diagnostics, ` +
-          `${this.fileNames.length} files (${elapsed.toFixed(0)}ms)`
+          `${input.effective.size} files (${elapsed.toFixed(0)}ms)`
       );
     }
     return diagnostics;
@@ -2108,8 +2132,7 @@ export class TransformationPipeline {
     }
     const allDiagnostics: ts.Diagnostic[] = [];
     const newFileDiagnostics = new Map<string, readonly ts.Diagnostic[]>();
-    for (const fileName of this.fileNames) {
-      const normalized = path.normalize(fileName);
+    for (const normalized of currentEffectiveHashes.keys()) {
       const fileDiags =
         isFirstRun || filesToCheck.has(normalized)
           ? (byFile.get(normalized) ?? [])
@@ -2127,11 +2150,12 @@ export class TransformationPipeline {
     this.strictCache.fileDiagnostics = newFileDiagnostics;
     this.strictCache.expandedProgram = expandedProgram;
 
-    const checkedCount = isFirstRun ? this.fileNames.length : filesToCheck.size;
+    const fileCount = currentEffectiveHashes.size;
+    const checkedCount = isFirstRun ? fileCount : filesToCheck.size;
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(
-        `[typesugar] Strict typecheck (incremental): ${checkedCount} of ${this.fileNames.length} files, ` +
+        `[typesugar] Strict typecheck (incremental): ${checkedCount} of ${fileCount} files, ` +
           `${allDiagnostics.length} diagnostics (${elapsed.toFixed(0)}ms)`
       );
     }
