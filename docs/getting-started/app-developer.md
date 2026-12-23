@@ -60,6 +60,7 @@ find tsconfig.json". Add the transformer plugin to it:
 ```
 
 The `language-service` plugin provides IDE support (optional but recommended).
+On TypeScript 7, leave `plugins` out: [it can't run them](./troubleshooting.md#typescript-7).
 
 ### Step 3: Expand macros in your build
 

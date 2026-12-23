@@ -17,13 +17,7 @@ import {
   parseConfigFile,
   unwrapConfig,
 } from "./config-object.js";
-import {
-  RUNS_TS_PATCH,
-  cannotRunPlugins,
-  chosenTypeScript,
-  scriptsRunning,
-  type ProjectTypeScript,
-} from "./project-packages.js";
+import { chosenTypeScript, tsPatchScripts, type ProjectTypeScript } from "./project-packages.js";
 import { readTsConfigPlugins } from "./tsconfig-utils.js";
 
 interface PackageJson {
@@ -399,11 +393,12 @@ function patchPackageJson(cwd: string): boolean {
 }
 
 /**
- * Take out of the `prepare` script what `patchPackageJson` put there. ts-patch crashes on
- * TypeScript 7, so in a project that moved to 7 it fails every install, init's own too. False if
- * there is nothing to take out.
+ * Take out of the `prepare` script what `patchPackageJson` put there, in a project that has moved
+ * to TypeScript 7: ts-patch crashes on it, and with it every install. False if there is nothing to
+ * take out.
  */
-function unpatchPackageJson(cwd: string): boolean {
+function dropTsPatch(cwd: string): boolean {
+  if ((chosenTypeScript(cwd)?.major ?? 6) <= 6) return false;
   let removed = false;
   editPackageJson(cwd, (pkg) => {
     const [first, ...rest] = pkg.scripts?.prepare?.split(" && ") ?? [];
@@ -412,6 +407,7 @@ function unpatchPackageJson(cwd: string): boolean {
     const { prepare: _, ...others } = pkg.scripts!;
     pkg.scripts = rest.length > 0 ? { ...pkg.scripts, prepare: rest.join(" && ") } : others;
   });
+  if (removed) success('Removed ts-patch from the "prepare" script: it crashes on TypeScript 7');
   return removed;
 }
 
@@ -768,9 +764,6 @@ export function getPackagesForPersona(
   typescript?: ProjectTypeScript
 ): { runtime: string[]; dev: string[] } {
   const dev: string[] = ["@typesugar/transformer"];
-  // With another version of TypeScript, ts-patch can't run typesugar. If the version isn't known
-  // yet, `runInit` decides once it is installed.
-  if (!typescript || typescript.major === 6) dev.push("ts-patch");
   if (!typescript) dev.push("typescript@6");
 
   if (bundler !== "none") {
@@ -855,12 +848,15 @@ function warnAboutPlugins(typescript: ProjectTypeScript): void {
 }
 
 /** Name what is left of a setup for TypeScript 6, in a project on another. */
-function reportLeftovers(cwd: string): void {
-  const scripts = scriptsRunning(cwd, RUNS_TS_PATCH);
+function reportLeftovers(cwd: string, typescript: ProjectTypeScript): void {
+  const scripts = tsPatchScripts(cwd);
   if (scripts.length > 0) {
-    warn(
-      `These scripts in package.json run ts-patch, which can't run typesugar here: ${scripts.join(", ")}`
-    );
+    warn(`These scripts run ts-patch, which can't run typesugar here: ${scripts.join(", ")}`);
+    if ((typescript.major ?? 0) > 6) {
+      log(
+        "  Take it out of them: it crashes on this TypeScript, and fails `npm install` in prepare."
+      );
+    }
     log("  Build with `typesugar build` instead of `tspc`.");
   }
   const read = readTsConfigPlugins(path.join(cwd, "tsconfig.json"));
@@ -893,11 +889,7 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
   info(`Bundler: ${COLORS.bright}${stack.bundler}${COLORS.reset}`);
   info(`TypeScript: ${stack.typescript?.version ?? "will be installed"}`);
   info(`tsconfig.json: ${stack.hasTsConfig ? "exists" : "will be created"}`);
-  if (cannotRunPlugins(stack.typescript)) {
-    warnAboutPlugins(stack.typescript);
-  } else if (!stack.typescript || stack.typescript.major === 6) {
-    info(`ts-patch: ${stack.hasTsPatch ? "installed" : "will be installed"}`);
-  }
+  info(`ts-patch: ${stack.hasTsPatch ? "installed" : "will be installed on TypeScript 6"}`);
 
   if (stack.configFile) {
     info(`Config file: ${stack.configFile}`);
@@ -949,30 +941,32 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
   const installCmds = getInstallCommands(stack.packageManager, packages);
 
   const { execSync } = await import("child_process");
-  const install = (installCmd: string) => {
+  const install = (installCmd: string): void => {
     info(`Running: ${installCmd}`);
     log("");
     try {
       execSync(installCmd, { cwd, stdio: "inherit" });
       success("Packages installed");
     } catch {
-      error("Package installation failed, so nothing was configured.");
+      // Yarn 1 and bun run the `prepare` script here, on the TypeScript that they just installed.
+      if (dropTsPatch(cwd)) return install(installCmd);
+      error("Package installation failed, so init stopped there.");
       log(`\nFix the error above and run typesugar init again. The command was:\n  ${installCmd}`);
       process.exit(1);
     }
   };
-  if (cannotRunPlugins(stack.typescript) && stack.typescript.major > 6 && unpatchPackageJson(cwd)) {
-    success('Removed ts-patch from the "prepare" script, where it failed every install');
-  }
+  dropTsPatch(cwd);
   installCmds.forEach(install);
+  dropTsPatch(cwd);
 
-  // The installs brought in the TypeScript that the project asks for.
+  // Only now is the project's TypeScript known: `latest` or `^7.1.2` may say something else than
+  // what was installed before.
   const typescript = chosenTypeScript(cwd);
   const withPlugins = !typescript || typescript.major === 6;
-  if (withPlugins && !packages.dev.includes("ts-patch")) {
-    getInstallCommands(stack.packageManager, { runtime: [], dev: ["ts-patch"] }).forEach(install);
-  } else if (!withPlugins && !cannotRunPlugins(stack.typescript)) {
+  if (!withPlugins) {
     warnAboutPlugins(typescript);
+  } else if (!stack.hasTsPatch) {
+    getInstallCommands(stack.packageManager, { runtime: [], dev: ["ts-patch"] }).forEach(install);
   }
 
   header("Configuring project...");
@@ -986,7 +980,7 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
   }
 
   if (!withPlugins) {
-    reportLeftovers(cwd);
+    reportLeftovers(cwd, typescript);
   } else if (patchPackageJson(cwd)) {
     success('Added "prepare" script for ts-patch');
   }

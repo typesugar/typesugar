@@ -74,7 +74,7 @@ code --install-extension typesugar.typesugar-vscode
 
 The extension bundles the plugin and registers it with VS Code's TypeScript server, so the
 language features work without the `tsconfig.json` entry and with either VS Code's TypeScript or
-the workspace version. If `tsconfig.json` does list the plugin (for other editors on your team),
+the workspace version, whichever is [TypeScript 6](#typescript-7). If `tsconfig.json` does list the plugin (for other editors on your team),
 the project's installed copy is used and the bundled one stands down; to use the project's copy,
 select the workspace TypeScript ("TypeScript: Select TypeScript Version" → "Use Workspace
 Version", or `"typescript.tsdk": "node_modules/typescript/lib"` in `.vscode/settings.json`).

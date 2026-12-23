@@ -138,14 +138,19 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
       const writeManifest = (pkg: Manifest) =>
         fs.writeFileSync(manifest(), JSON.stringify({ name: "fixture", private: true, ...pkg }));
       const tsPatchCalls = () => pm.calls().filter((c) => /ts-patch|typescript@/.test(c));
+      const scripts = () => JSON.parse(fs.readFileSync(manifest(), "utf-8")).scripts;
+      const fakeNpm = () => path.join(tmpDir, ".fake-bin", "npm");
+      const typescriptDir = () => path.join(tmpDir, "node_modules", "typescript");
+      const install = (version: string) => {
+        fs.mkdirSync(typescriptDir(), { recursive: true });
+        const pkg = JSON.stringify({ name: "typescript", version });
+        fs.writeFileSync(path.join(typescriptDir(), "package.json"), pkg);
+      };
       /** Make the stand-in `npm` install TypeScript, as the real one does with every install. */
       const npmInstalls = (version: string) => {
-        const dir = path.join(tmpDir, "node_modules", "typescript");
         const pkg = JSON.stringify({ name: "typescript", version });
-        fs.appendFileSync(
-          path.join(tmpDir, ".fake-bin", "npm"),
-          `mkdir -p "${dir}"\necho '${pkg}' > "${dir}/package.json"\n`
-        );
+        const dir = typescriptDir();
+        fs.appendFileSync(fakeNpm(), `mkdir -p "${dir}"\necho '${pkg}' > "${dir}/package.json"\n`);
       };
       const init = () => {
         const { status, output } = runCli(["init", "--yes", "--no-ai"], tmpDir, pm.env);
@@ -162,7 +167,7 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
         expect(pm.calls().some((c) => c.includes("@typesugar/transformer"))).toBe(true);
         expect(tsPatchCalls()).toEqual([]);
         // A `prepare` script that runs ts-patch would fail every `npm install`.
-        expect(JSON.parse(fs.readFileSync(manifest(), "utf-8")).scripts).toBeUndefined();
+        expect(scripts()).toBeUndefined();
         expect(fs.readFileSync(tsconfig(), "utf-8")).toBe(before);
       });
 
@@ -176,39 +181,74 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
       });
 
       it.each([
-        ["ts-patch install -s", undefined],
-        ["ts-patch install -s && husky && echo done", { prepare: "husky && echo done" }],
-      ])("7: takes the ts-patch of an earlier init out of prepare: %s", (prepare, left) => {
+        ["alone", "ts-patch install -s", undefined],
+        ["with others", "ts-patch install -s && husky && echo", { prepare: "husky && echo" }],
+      ])("7: takes the ts-patch of an earlier init out of prepare, %s", (_, prepare, left) => {
         writeManifest({
           scripts: { prepare, build: "tspc" },
           devDependencies: { typescript: "^7.1.2", "ts-patch": "^4.0.1" },
         });
-        // npm runs `prepare` after an install, and ts-patch crashes on TypeScript 7.
-        fs.appendFileSync(
-          path.join(tmpDir, ".fake-bin", "npm"),
-          `if grep -q "ts-patch install" "${manifest()}"; then exit 1; fi\n`
-        );
-
         const output = init();
-
-        expect(JSON.parse(fs.readFileSync(manifest(), "utf-8")).scripts).toEqual({
-          ...left,
-          build: "tspc",
-        });
+        expect(scripts()).toEqual({ ...left, build: "tspc" });
         expect(output).toMatch(/run ts-patch, which can't run typesugar here: build\n/);
         expect(output).toContain(
           "You can remove what needs TypeScript 6: ts-patch in package.json"
         );
       });
 
+      it.each([
+        ["nothing", "latest", undefined],
+        ["6", "^7.1.2", "6.0.3"],
+      ])("does so too when the install brings 7 where %s was", (_, range, before) => {
+        writeManifest({
+          scripts: { prepare: "ts-patch install -s" },
+          devDependencies: { typescript: range, "ts-patch": "^4.0.1" },
+        });
+        if (before) install(before);
+        npmInstalls("7.1.2");
+        // As Yarn 1 and bun do for an added package, and npm for a plain install.
+        fs.appendFileSync(
+          fakeNpm(),
+          `if grep -q "ts-patch install" "${manifest()}"; then exit 1; fi\n`
+        );
+        init();
+        expect(scripts()).toEqual({});
+        expect(pm.calls().join("\n")).not.toMatch(/npm install.*ts-patch/);
+      });
+
+      it("names the ts-patch of the workspace that has the TypeScript", () => {
+        writeManifest({
+          scripts: { prepare: "ts-patch install -s" },
+          devDependencies: { typescript: "^7.1.2" },
+        });
+        install("7.1.2");
+        const inside = path.join(tmpDir, "packages", "a");
+        fs.mkdirSync(inside, { recursive: true });
+        fs.writeFileSync(path.join(inside, "package.json"), '{"name":"a"}');
+        const { output } = runCli(["init", "--yes", "--no-ai"], inside, pm.env);
+        expect(output).toContain("typesugar here: prepare (in ../../package.json)");
+        expect(tsPatchCalls()).toEqual([]);
+      });
+
       it("takes a TypeScript that only another package asked for as none", () => {
         writeManifest({ dependencies: { "some-macros": "^1.0.0" } });
-        const hoisted = path.join(tmpDir, "node_modules", "typescript");
-        fs.mkdirSync(hoisted, { recursive: true });
-        fs.writeFileSync(path.join(hoisted, "package.json"), '{"version":"7.1.2"}');
+        install("7.1.2");
         init();
         expect(tsPatchCalls().join("\n")).toContain(" typescript@6");
         expect(tsPatchCalls()).toContain("npx ts-patch install -s");
+      });
+
+      it("doesn't count what a folder above the installed TypeScript asks for", () => {
+        writeManifest({ devDependencies: { typescript: "^5.4.0" } });
+        const app = path.join(tmpDir, "app");
+        fs.mkdirSync(path.join(app, "node_modules", "typescript"), { recursive: true });
+        fs.writeFileSync(
+          path.join(app, "node_modules/typescript/package.json"),
+          '{"version":"7.1.2"}'
+        );
+        fs.writeFileSync(path.join(app, "package.json"), '{"name":"app"}');
+        expect(runCli(["init", "--yes", "--no-ai"], app, pm.env).status).toBe(0);
+        expect(tsPatchCalls().join("\n")).toContain(" typescript@6");
       });
 
       it.each([

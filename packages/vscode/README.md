@@ -72,7 +72,7 @@ code --install-extension typesugar-*.vsix
 ```
 
 The extension's bundled plugin works with VS Code's bundled TypeScript and with the workspace
-version. If your `tsconfig.json` also lists `@typesugar/transformer/language-service` (needed for
+version, if that is TypeScript 6. If your `tsconfig.json` also lists `@typesugar/transformer/language-service` (needed for
 other editors), the project's installed copy is used and the bundled one stands down.
 
 The bundled plugin can't load typesugar config yet (`typesugar.config.*`, `.typesugarrc*`, or

@@ -24,6 +24,8 @@ npm install --save-dev @typesugar/transformer @typesugar/testing
 
 ### Step 2: Configure tsconfig.json
 
+On TypeScript 7, leave `plugins` out: [it can't run them](./troubleshooting.md#typescript-7).
+
 ```json
 {
   "compilerOptions": {

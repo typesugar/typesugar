@@ -27,8 +27,13 @@ export function scriptsRunning(cwd: string, command: RegExp): string[] {
   );
 }
 
-/** Runs ts-patch or its compiler, `tspc`. */
-export const RUNS_TS_PATCH = /\b(ts-patch|tspc)\b/;
+/** The scripts that run ts-patch, or its compiler `tspc`, on the project's TypeScript. */
+export function tsPatchScripts(cwd: string): string[] {
+  return packagesSharingTypeScript(cwd).flatMap((dir, i) => {
+    const where = i === 0 ? "" : ` (in ${path.relative(cwd, path.join(dir, "package.json"))})`;
+    return scriptsRunning(dir, /\b(ts-patch|tspc)\b/).map((name) => name + where);
+  });
+}
 
 /** `cwd` and every directory above it, nearest first. */
 export function* selfAndAncestors(cwd: string): Generator<string> {
@@ -89,18 +94,28 @@ export function projectTypeScript(cwd: string): ProjectTypeScript | undefined {
 }
 
 /**
- * The TypeScript that the project chose, in its own package.json or in one above it (a workspace's
- * root). One that is only installed came with another package, such as npm's pick for an optional
- * peer dependency.
+ * The TypeScript that the project chose, in its own package.json or in that of its workspace. One
+ * that is only installed came with another package, such as npm's pick for an optional peer
+ * dependency.
  */
 export function chosenTypeScript(cwd: string): ProjectTypeScript | undefined {
-  for (const dir of selfAndAncestors(cwd)) {
+  for (const dir of packagesSharingTypeScript(cwd)) {
     const range = declaredRange(readPackageJson(dir));
     if (range !== undefined) {
       return projectTypeScript(cwd) ?? { version: range, major: majorOf(range) };
     }
   }
   return undefined;
+}
+
+/**
+ * `cwd`, and the directories above it up to the one that has TypeScript installed (a workspace's
+ * root); all of them if none has. What is above that one is another project's.
+ */
+function packagesSharingTypeScript(cwd: string): string[] {
+  const dirs = [...selfAndAncestors(cwd)];
+  const at = dirs.findIndex((dir) => fs.existsSync(path.join(dir, "node_modules", "typescript")));
+  return at < 0 ? dirs : dirs.slice(0, at + 1);
 }
 
 /** Is it known that typesugar's editor plugin and ts-patch can't run on this one? They need 6. */

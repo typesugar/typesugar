@@ -20,7 +20,6 @@ import {
   loadsTypesugarPlugin,
 } from "./init.js";
 import {
-  RUNS_TS_PATCH,
   cannotRunPlugins,
   findInstalledPackage,
   findProjectTypeScript,
@@ -28,6 +27,7 @@ import {
   readPackageJson,
   scriptsRunning,
   selfAndAncestors,
+  tsPatchScripts,
 } from "./project-packages.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
 import { parseTsConfig, readTsConfigPlugins } from "./tsconfig-utils.js";
@@ -82,13 +82,12 @@ function hasTransformPlugin(cwd: string): boolean {
   }
 }
 
-/** Is something left of a ts-patch setup? Only for a project whose TypeScript it can't patch. */
-function mentionsTsPatch(cwd: string): boolean {
-  return (
-    scriptsRunning(cwd, RUNS_TS_PATCH).length > 0 ||
-    runsTscWithTransform(cwd) ||
-    declaresPackage(cwd, "ts-patch")
-  );
+/**
+ * The scripts that run ts-patch on TypeScript 7, where it crashes. A `prepare` script that runs
+ * it fails every install, whatever the project builds with.
+ */
+function crashingTsPatchScripts(cwd: string): string[] {
+  return (projectTypeScript(cwd)?.major ?? 6) > 6 ? tsPatchScripts(cwd) : [];
 }
 
 /** For the checks that would have a project set up what its TypeScript can't run. */
@@ -178,7 +177,7 @@ function listsEditorPlugin(cwd: string): boolean {
 function needsTypeScript6(cwd: string): string[] {
   return [
     ...(listsEditorPlugin(cwd) ? ["your editor"] : []),
-    ...(mentionsTsPatch(cwd) ? ["ts-patch"] : []),
+    ...(usesPatchedTsc(cwd) || crashingTsPatchScripts(cwd).length > 0 ? ["ts-patch"] : []),
     ...(declaresPackage(cwd, "ts-loader") && !usesBundlerPlugin(cwd) ? ["ts-loader"] : []),
   ];
 }
@@ -525,20 +524,27 @@ export function checkTsPatchActive(cwd: string): DiagnosticCheck {
   const tsDir = findProjectTypeScript(cwd);
   const tsPath = tsDir && path.join(tsDir, "lib", "typescript.js");
   const own = projectTypeScript(cwd);
-  if (cannotRunPlugins(own) && mentionsTsPatch(cwd)) {
-    const scripts = scriptsRunning(cwd, RUNS_TS_PATCH);
+  if (cannotRunPlugins(own)) {
+    const scripts = crashingTsPatchScripts(cwd);
+    if (scripts.length > 0) {
+      return {
+        name: "ts-patch active",
+        status: "fail",
+        message: `ts-patch crashes on TypeScript ${own.version}. Scripts that run it: ${scripts.join(", ")}`,
+        fix:
+          "Take ts-patch out of them, and build with `typesugar build` instead of `tspc`. " +
+          "Or npm install --save-dev typescript@6",
+      };
+    }
+    if (!usesPatchedTsc(cwd)) {
+      return { name: "ts-patch active", status: "skip", message: NO_PATCHED_TSC };
+    }
     return {
       name: "ts-patch active",
-      // `"prepare": "ts-patch install"` fails every install on TypeScript 7.
-      status:
-        scripts.length > 0 || (runsTscWithTransform(cwd) && !usesBundlerPlugin(cwd))
-          ? "fail"
-          : "warn",
-      message:
-        `ts-patch can't run typesugar on TypeScript ${own.version}` +
-        (scripts.length > 0 ? `. Scripts that run it: ${scripts.join(", ")}` : ""),
+      status: "warn",
+      message: `tsc doesn't expand macros on TypeScript ${own.version}: ts-patch can't run typesugar there`,
       fix:
-        "Remove ts-patch and its plugin in tsconfig.json, and build with `typesugar build`. " +
+        "Build with `typesugar build`, and remove ts-patch and the transform plugin in tsconfig.json. " +
         "Or npm install --save-dev typescript@6",
     };
   }

@@ -112,31 +112,62 @@ describe("checkTypeScript", () => {
   });
 
   it.each<[string, Record<string, object>, string, string]>([
-    ["its script", { scripts: { build: "tspc" } }, "fail", ": build"],
+    ["a script that runs tspc", { scripts: { build: "tspc" } }, "fail", "run it: build"],
     [
       // As `typesugar init` leaves a Vite project on 6.
-      "its prepare script, beside a bundler plugin",
+      "a prepare script, beside a bundler plugin",
       {
         scripts: { prepare: "ts-patch install -s", build: "vite build" },
         devDependencies: { "ts-patch": "^4.0.1", "unplugin-typesugar": "^1.0.0" },
       },
       "fail",
-      ": prepare",
+      "run it: prepare",
     ],
-    ["the package alone", { devDependencies: { "ts-patch": "^4.0.1" } }, "warn", "on"],
+    ["the package alone", { devDependencies: { "ts-patch": "^4.0.1" } }, "warn", "expand macros"],
+    [
+      "tsc and the transform plugin",
+      { scripts: { lint: "tsc --noEmit" } },
+      "warn",
+      "expand macros",
+    ],
   ])("tells a project on 7 to drop ts-patch, with %s", (_, manifest, status, text) => {
     writeProject(tmpDir, "latest", "7.1.2");
     change("package.json", (json) => Object.assign(json, manifest));
-    fs.writeFileSync(path.join(tmpDir, "tsconfig.json"), "{}");
+    change("tsconfig.json", (json) => {
+      json.compilerOptions = { plugins: [{ transform: "@typesugar/transformer" }] };
+    });
     const active = checkTsPatchActive(tmpDir);
     expect(active.status).toBe(status);
-    expect(active.message).toContain("ts-patch can't run typesugar on TypeScript 7.1.2");
     expect(active.message).toContain(text);
     expect(checkTypeScript(tmpDir).status).toBe("warn");
     // Nothing tells it to set up more of ts-patch.
     for (const check of [checkTsPatch, checkPrepareScript, checkTransformerPlugin]) {
       expect(check(tmpDir).status).toBe("skip");
     }
+  });
+
+  it("finds the ts-patch of the workspace that has the project's TypeScript 7", () => {
+    writeProject(tmpDir, "latest", "7.1.2");
+    change("package.json", (json) => (json.scripts = { prepare: "ts-patch install -s" }));
+    const inside = path.join(tmpDir, "packages", "a");
+    fs.mkdirSync(inside, { recursive: true });
+    fs.writeFileSync(path.join(inside, "package.json"), '{"name":"a"}');
+    const active = checkTsPatchActive(inside);
+    expect(active.status).toBe("fail");
+    expect(active.message).toContain("run it: prepare (in ../../package.json)");
+  });
+
+  it("leaves the ts-patch of another transformer alone on 5.9", () => {
+    writeProject(tmpDir, "latest", "5.9.3");
+    const devDependencies = {
+      "ts-patch": "^3.3.0",
+      typia: "^9.0.0",
+      "unplugin-typesugar": "^1.0.0",
+    };
+    change("package.json", (json) =>
+      Object.assign(json, { scripts: { prepare: "ts-patch install" }, devDependencies })
+    );
+    expect(checkTsPatchActive(tmpDir).status).toBe("skip");
   });
 
   it("warns that an old Node.js can't run outside macro packages next to TypeScript 7", () => {
