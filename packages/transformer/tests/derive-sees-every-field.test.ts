@@ -327,7 +327,7 @@ const result = [copy.Ctor === Date, new copy.Ctor(0).getTime()];`
     );
     expect(
       errorsOf(
-        `const t: unique symbol = Symbol();\n/** @derive(Eq) */ interface S { id: number; get [t](): number }`
+        `declare const t: unique symbol;\n/** @derive(Eq) */ interface S { id: number; get [t](): number }`
       )[0]
     ).toContain("unique symbol");
     expect(errorsOf(`/** @derive(Eq) */ class S { id = 1; get #x() { return this.id; } }`)).toEqual(
@@ -343,7 +343,11 @@ const result = [copy.Ctor === Date, new copy.Ctor(0).getTime()];`
       expect(errorsOf(phantom + user(field))).toEqual([]);
     }
     expect(errorsOf(real + user(`[brand]?: never`))).toEqual([]);
-    expect(errorsOf(real + user(`[brand]?: "U"`))[0]).toContain("unique symbol");
+    // The symbol exists, so a value can have the field, and the code can read it.
+    expect(errorsOf(real + user(`[brand]?: "U"`))).toEqual([]);
+    expect(errorsOf(real + user(`[brand]?: "U"`).replace("Eq", "Json"))[0]).toContain(
+      "unique symbol"
+    );
     // `declare const` may name a symbol that a script defines, so a field that
     // can hold more than a mark counts.
     expect(errorsOf(phantom + user(`[brand]: number`))[0]).toContain("unique symbol");
@@ -445,6 +449,88 @@ const result = [
       [-1, 1],
       [-1, 1],
     ]);
+  });
+
+  it("reads a field by its symbol key when the file has a name for the symbol", () => {
+    expect(
+      outcome(
+        "symbol-fields",
+        `import type { Show, Debug } from "typesugar";
+import { derived } from "typesugar";
+export const immerable: unique symbol = Symbol.for("immer-draftable");
+const size: unique symbol = Symbol("size");
+/** @derive(Eq, Ord, Hash, Clone, Show, Debug, TypeGuard) */
+class Todo {
+  [immerable] = true;
+  readonly [Symbol.toStringTag]: string = "Todo";
+  [size]?: number;
+  constructor(public title: string, n?: number) { if (n !== undefined) this[size] = n; }
+}
+/** @derive(Eq, Ord, Hash) */ type V = { kind: "a"; [size]: number } | { kind: "b" };
+/** @derive(Clone) */ interface Deep { id: string; [size]: { xs: number[] }; [k: string]: string }
+const one = new Todo("a", 1), two = new Todo("a", 2), none = new Todo("a");
+const v = (n: number): V => ({ kind: "a", [size]: n });
+const deep = { id: "0", x: "1", [size]: { xs: [1] } } as unknown as Deep;
+const copy = Deep.Clone.clone(deep);
+const result = [
+  [Todo.Eq.equals(one, new Todo("a", 1)), Todo.Eq.equals(one, two), Todo.Eq.equals(one, none)],
+  [Todo.Ord.compare(one, two), Todo.Ord.compare(none, one), Todo.Hash.hash(one) === Todo.Hash.hash(two)],
+  [Todo.Clone.clone(one)[size], Todo.Clone.clone(one)[immerable]],
+  [Todo.Show.show(none), Todo.Debug.debug(one)],
+  [Todo.TypeGuard.is(one), Todo.TypeGuard.is({ title: "a" })],
+  [V.Eq.equals(v(1), v(2)), V.Ord.compare(v(1), v(2)), V.Hash.hash(v(1)) === V.Hash.hash(v(2))],
+  [copy.x, copy[size], copy[size] === deep[size]],
+];`
+      )
+    ).toEqual([
+      [true, false, false],
+      [-1, -1, false],
+      [1, true],
+      [
+        'Todo(title = "a", [immerable] = true, [Symbol.toStringTag] = "Todo", [size] = undefined)',
+        'Todo { title: "a", [immerable]: true, [Symbol.toStringTag]: "Todo", [size]: 1 }',
+      ],
+      [true, false],
+      [false, -1, false],
+      ["1", { xs: [1] }, false],
+    ]);
+  });
+
+  it("refuses a symbol key that the file has no name for, or that a derive leaves out", () => {
+    const module = `const own: unique symbol = Symbol();
+namespace N { export const key: unique symbol = Symbol(); }\n`;
+    const why = (tc: string, field: string) =>
+      errorsOf(`${module}/** @derive(${tc}) */ interface S { id: number; ${field} }`)[0];
+    expect(why("Eq", "[N.key]: number")).toContain("derived code can't name");
+    expect(why("Eq", "[own]: number")).toBeUndefined();
+    expect(why("Json", "[own]: number")).toContain("would leave it out");
+    expect(why("Eq", "[own]: () => void")).toMatch(/^TS9101 .*`\[own\]`/);
+  });
+
+  it("an object brand holds nothing, so it doesn't stop a derive", () => {
+    const brand = `declare const BRAND: unique symbol;
+type Brand<T extends string> = { readonly [BRAND]: { readonly [k in T]: true } };\n`;
+    expect(
+      outcome(
+        "object-brand",
+        `${brand}/** @derive(Eq, Json, TypeGuard, Clone) */
+type Person = { name: string; tags: string[] } & Brand<"Person"> & Brand<"Adult">;
+const p = (name: string) => ({ name, tags: ["x"] }) as unknown as Person;
+const copy = Person.Clone.clone(p("a"));
+const result = [Person.Eq.equals(p("a"), p("b")), Person.Json.toJson(p("a")), Person.TypeGuard.is(p("a")), copy];`
+      )
+    ).toEqual([false, { name: "a", tags: ["x"] }, true, { name: "a", tags: ["x"] }]);
+    for (const value of [
+      "{ n: number }",
+      "{ n?: true }",
+      "{}",
+      "{ [k: string]: true }",
+      "() => true",
+    ]) {
+      expect(
+        errorsOf(`${brand}/** @derive(Eq) */ interface S { id: number; [BRAND]: ${value} }`)
+      ).toHaveLength(1);
+    }
   });
 
   it("TypeGuard checks that a function field holds a function", () => {
@@ -775,7 +861,7 @@ const result = P.Hash.hash({ s: "a", b: 2n, n: 3, t: true });`;
     );
     expect(
       why(
-        `const tag: unique symbol = Symbol();\n/** @derive(Hash) */ interface S { id: number; [tag]: number }`
+        `declare const tag: unique symbol;\n/** @derive(Hash) */ interface S { id: number; [tag]: number }`
       )
     ).toContain("unique symbol");
   });
