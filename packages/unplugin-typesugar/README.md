@@ -147,7 +147,8 @@ interface TypesugarPluginOptions {
   /**
    * Typecheck the expanded output at build end, and fail the build on type errors.
    * `true`: every file, every build. `"incremental"`: only files whose macro output
-   * changed (and their dependents); the first build is a full check.
+   * changed (and their dependents). The first build, and one where a file came or went,
+   * checks all of them.
    */
   strict?: boolean | "incremental";
 

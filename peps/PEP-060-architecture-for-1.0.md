@@ -1156,7 +1156,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
         name-keyed tables beside them are strategy fields: the derive order
         (`BUILTIN_DERIVE_DEPS` → `dependsOn`), the TS9101 function-field check
         (`rejectsFunctionFields`) and the field probes (`probeField`, `probesSumFields`).
-        The cross-build store key is `derivations@2`.
+        The cross-build store key is `derivations@3`.
       - `@derive(X)` resolves `X` at the annotated declaration (`derivedTypeclassesOf`);
         the companion member is the name as written, so a renamed import gives
         `Point.Equal`. A decorator derive whose name means nothing in scope is an error

@@ -52,7 +52,7 @@ export interface TypesugarPluginOptions {
    *
    * - `true`: Full typecheck of all files on every build
    * - `"incremental"`: Only typecheck files whose macro output changed
-   *   (+ their dependents). Falls back to full on first build.
+   *   (+ their dependents). All files on the first build, and when a file came or went.
    * - `false` / `undefined`: No strict typecheck
    */
   strict?: boolean | "incremental";

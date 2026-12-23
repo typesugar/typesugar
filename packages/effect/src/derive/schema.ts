@@ -361,13 +361,11 @@ export const EffectSchemaDerive: DeriveMacro = defineDeriveMacro({
 
     try {
       if (kind === "sum" && (!variants || variants.length === 0 || !discriminant)) {
-        // Derive type info only resolves variants that are NAMED types
-        // (`type S = Circle | Rect`); for inline object-literal members it
-        // reports none, and an empty switch/Union would silently be wrong.
+        // Nothing tells the members apart, so no case could be written for one.
         ctx.reportError(
           target,
-          `@derive(EffectSchema) on ${name}: could not resolve the union's variants. ` +
-            "Declare each variant as a named interface/type (type S = A | B) with a literal discriminant."
+          `@derive(EffectSchema) on ${name}: nothing tells the union's members apart. ` +
+            "Give every member a required field with a string-literal type, and a different value in each."
         );
         return [];
       }
