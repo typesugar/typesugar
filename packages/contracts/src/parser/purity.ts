@@ -29,6 +29,7 @@ import {
   isOwnTarget,
   isStructuredClone,
   isSyntheticNode,
+  recordCrossFileRead,
   type MacroContext,
 } from "@typesugar/core";
 import type { ContractBlockDiagnostic } from "./predicate.js";
@@ -215,6 +216,12 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
   const checker = program.getTypeChecker();
   const types = new ConditionTypes(program, condition, subject);
   const isLib = (d: ts.Declaration) => program.isSourceFileDefaultLibrary(d.getSourceFile());
+  /** Not for a lib's own. The mark is no part of the type, so the condition's file has to say it read it. */
+  const isMarkedPure = (d: ts.Declaration): boolean => {
+    const isPure = isDeclaredPure(checker, d);
+    recordCrossFileRead(program, d.getSourceFile(), isPure ? "used" : "seen");
+    return isPure;
+  };
 
   const resolveAlias = (symbol: ts.Symbol | undefined): ts.Symbol | undefined =>
     symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
@@ -332,7 +339,7 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
     // variable or property that holds the function.
     const symbols = named(callee);
     const isMarked = (symbol: ts.Symbol) =>
-      (symbol.declarations ?? []).some((d) => !isLib(d) && isDeclaredPure(checker, d));
+      (symbol.declarations ?? []).some((d) => !isLib(d) && isMarkedPure(d));
     if (symbols.length > 0 && symbols.every(isMarked)) return true;
 
     // A user's file can merge declarations into a lib interface; what is
@@ -343,7 +350,7 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
       declarations.length > 0 &&
       declarations.every((d) => {
         if (!d || ts.isJSDocSignature(d)) return false;
-        if (!isLib(d)) return isDeclaredPure(checker, d);
+        if (!isLib(d)) return isMarkedPure(d);
         const builtin = listedBuiltin(d);
         return builtin !== undefined && suits(builtin, call);
       })
@@ -481,7 +488,7 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
         }
         return symbols.some((symbol) =>
           (symbol.declarations ?? []).some(
-            (d) => ts.isGetAccessorDeclaration(d) && !isLib(d) && !isDeclaredPure(checker, d)
+            (d) => ts.isGetAccessorDeclaration(d) && !isLib(d) && !isMarkedPure(d)
           )
         );
       }),

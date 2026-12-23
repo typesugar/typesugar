@@ -3,7 +3,7 @@
 
 import "typesugar/required";
 import "@typesugar/contracts";
-import { requires, PreconditionError } from "@typesugar/contracts";
+import { forall, requires, PreconditionError } from "@typesugar/contracts";
 import { comptime } from "typesugar";
 import "@typesugar/contracts/syntax";
 
@@ -50,6 +50,19 @@ try {
   average([1, NaN]);
 } catch (e: any) {
   console.log("Not finite:", e.message);
+}
+
+// forall: a condition about every element. It reads them all, so it costs O(n)
+function total(prices: readonly number[]): number {
+  requires: { (forall(prices, (p) => p >= 0), "no price may be negative"); }
+  return prices.reduce((sum, p) => sum + p, 0);
+}
+
+console.log("\nTotal:", total([2, 3.5]));
+try {
+  total([2, -1]);
+} catch (e: any) {
+  console.log("Negative price:", e.message);
 }
 
 // Inline contracts for quick validation

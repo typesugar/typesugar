@@ -23,6 +23,7 @@ import type * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import {
+  isScriptFile,
   TransformationPipeline,
   type PipelineOptions,
   type TransformResult,
@@ -35,6 +36,9 @@ import {
   getDiagnosticSuppressionRules,
   isDiagnosticSuppressionAuditEnabled,
   assertSupportedTypeScript,
+  UNUSED_EXPECT_ERROR,
+  directiveAbove,
+  lineCoveredBy,
   type PositionMapFn,
   type DiagnosticFix,
 } from "@typesugar/core";
@@ -87,9 +91,10 @@ interface TransformCacheEntry {
   result: EditorResult;
   version: string;
   /**
-   * Script versions of the file's (transitive) dependencies when it was
-   * transformed. A changed dependency (e.g. an edited type a macro
-   * inspects) re-transforms the dependent (review finding #17).
+   * Versions of the file's dependencies when it was transformed (see
+   * `dependencyVersion`). A changed dependency (e.g. an edited type a macro
+   * inspects, or a schema a macro read) re-transforms the dependent (review
+   * finding #17, PEP-067 Wave 1).
    */
   depVersions: Map<string, string>;
 }
@@ -332,6 +337,10 @@ function init(modules: { typescript: typeof ts }) {
     // Transform cache and pipeline
     // ---------------------------------------------------------------------------
     const transformCache = new Map<string, TransformCacheEntry>();
+    /** What TypeScript was given for each file, with the file's own version then. */
+    type Served = { version: string; result: EditorResult | null };
+    /** The latest of these, which the program holds. See `served` for one sync's. */
+    const lastServed = new Map<string, Served>();
     /** Per-file raw macro diagnostic cache — converted to ts.Diagnostic[] lazily in getSemanticDiagnostics */
     const rawMacroDiagnosticCache = new Map<string, TransformDiagnostic[]>();
     /** Per-file suggestion cache for Quick Fix code actions */
@@ -354,6 +363,148 @@ function init(modules: { typescript: typeof ts }) {
     const originalHost = info.languageServiceHost;
     const boundGetScriptSnapshot = originalHost.getScriptSnapshot.bind(originalHost);
     const boundGetScriptVersion = originalHost.getScriptVersion.bind(originalHost);
+
+    /**
+     * A dependency's version for the transform cache. Imported modules use
+     * the host's script version, which follows editor buffers. A file a macro
+     * read (`result.readFiles`: `includeStr`, comptime `fs`, a schema) may be
+     * outside the program, where tsserver's script version never changes, so
+     * it uses the file's modification time and size on disk, whatever its
+     * extension. Edits to such a file count once it is saved. A script a macro
+     * read may also be in the program, read through it (a fragment that `gql`
+     * finds in another module), so its editor version counts too. The stored
+     * version's `file:` prefix says which kind it was when checking it.
+     */
+    function dependencyVersion(dep: string, readByMacro: boolean): string {
+      if (!readByMacro) return boundGetScriptVersion(dep);
+      const inEditor = isScriptFile(dep) ? `:${editorVersion(dep)}` : "";
+      try {
+        const st = fs.statSync(dep);
+        // The change time too: a rename can put an older file in place.
+        return `file:${st.mtimeMs}:${st.ctimeMs}:${st.size}${inEditor}`;
+      } catch {
+        return `file:missing${inEditor}`;
+      }
+    }
+
+    /**
+     * The version of a script the editor may have open. In tsserver, asking the
+     * host would add a file from outside the program to the project, so this
+     * asks for what is already loaded.
+     */
+    function editorVersion(fileName: string): string {
+      const { projectService } = info.project;
+      if (typeof projectService?.getScriptInfo !== "function") {
+        return boundGetScriptVersion(fileName);
+      }
+      return projectService.getScriptInfo(fileName)?.getLatestVersion() ?? "";
+    }
+
+    /**
+     * The stamp to keep for a file a macro read in a transform that began at
+     * `started`. If the file changed since, or so close to it that its
+     * timestamps can't tell, the macro may have read the text before that, so
+     * this is a stamp no file has and the next check looks again.
+     */
+    function stampAfterRead(dep: string, started: number): string {
+      const stamp = dependencyVersion(dep, true);
+      let changed: number;
+      try {
+        // Deleting a file changes its directory.
+        const st = fs.statSync(stamp.startsWith("file:missing") ? path.dirname(dep) : dep);
+        changed = Math.max(st.mtimeMs, st.ctimeMs);
+      } catch {
+        return stamp;
+      }
+      // Some file systems keep whole seconds, or two.
+      const precision = changed % 1000 === 0 ? 2000 : 10;
+      // A timestamp well in the future says nothing, and would never settle.
+      const recent = changed > started - precision && changed < Date.now() + 1000;
+      return recent ? "file:changed during the transform" : stamp;
+    }
+
+    /**
+     * Files macros read, across every cached transform, each with a watcher.
+     * A watcher marks the project dirty when one changes, so open files
+     * refresh without a keystroke. Recomputed from the live transform cache
+     * after each transform, so a file no transform reads any more is
+     * dropped.
+     */
+    const readFileWatchers = new Map<string, ts.FileWatcher | undefined>();
+    function syncReadFileWatchers(): void {
+      const reads = new Set<string>();
+      for (const entry of transformCache.values()) {
+        for (const [dep, version] of entry.depVersions) {
+          if (version.startsWith("file:")) reads.add(dep);
+        }
+      }
+      for (const [file, watcher] of readFileWatchers) {
+        if (reads.has(file)) continue;
+        watcher?.close();
+        readFileWatchers.delete(file);
+      }
+      for (const file of reads) {
+        if (readFileWatchers.has(file)) continue;
+        readFileWatchers.set(
+          file,
+          info.serverHost?.watchFile?.(
+            file,
+            () => {
+              const project = info.project as { markAsDirty?: () => void };
+              project.markAsDirty?.();
+              const service = info.project.projectService as unknown as {
+                delayEnsureProjectForOpenFiles?: () => void;
+              };
+              service?.delayEnsureProjectForOpenFiles?.();
+            },
+            // Needed for a file that doesn't exist: TypeScript polls for it,
+            // and Node throws without an interval.
+            500
+          )
+        );
+      }
+    }
+    /** The current stamp of every file macros read. */
+    function readFileStamps(): string {
+      return [...readFileWatchers.keys()]
+        .sort()
+        .map((file) => `${file}=${dependencyVersion(file, true)}`)
+        .join("|");
+    }
+    /**
+     * Forget each cached transform that read a file which has changed since,
+     * and say whether there was one. It compares with what each transform read,
+     * not with the stamps at the last update: a save that lands while the
+     * project updates is in those stamps without being in every transform.
+     * Forgotten, not only found: a file that left the program is never
+     * transformed again, and would count as changed on every request.
+     */
+    function forgetChangedReads(): boolean {
+      const current = new Map<string, string>();
+      let forgot = false;
+      for (const [fileName, { depVersions }] of transformCache) {
+        const changed = [...depVersions].filter(([dep, version]) => {
+          if (!version.startsWith("file:")) return false;
+          let now = current.get(dep);
+          if (now === undefined) current.set(dep, (now = dependencyVersion(dep, true)));
+          return now !== version;
+        });
+        if (changed.length === 0) continue;
+        for (const [dep] of changed) pipeline?.invalidate(dep);
+        pipeline?.invalidate(fileName);
+        transformCache.delete(fileName);
+        forgot = true;
+      }
+      if (forgot) syncReadFileWatchers();
+      return forgot;
+    }
+    /** Counts transforms, and the count when the project was last updated. */
+    let transforms = 0;
+    let syncedTransforms = 0;
+    function closeReadFileWatchers(): void {
+      for (const watcher of readFileWatchers.values()) watcher?.close();
+      readFileWatchers.clear();
+    }
 
     /**
      * Read file content from original host (bypass our interception)
@@ -538,7 +689,7 @@ function init(modules: { typescript: typeof ts }) {
       if (cached && cached.version === currentVersion) {
         let depsUnchanged = true;
         for (const [dep, version] of cached.depVersions) {
-          if (boundGetScriptVersion(dep) !== version) {
+          if (dependencyVersion(dep, version.startsWith("file:")) !== version) {
             p.invalidate(dep);
             depsUnchanged = false;
           }
@@ -557,6 +708,7 @@ function init(modules: { typescript: typeof ts }) {
         // The comptime switch is process-global; set it from THIS project's
         // opt-in each time, since another project's plugin may have set it.
         setComptimeEvaluationEnabled(comptimeEnabled());
+        const started = Date.now();
         const result = editorView(p.transform(normalizedFileName));
 
         if (result.diagnostics.length > 0) {
@@ -579,7 +731,11 @@ function init(modules: { typescript: typeof ts }) {
 
         const depVersions = new Map<string, string>();
         for (const dep of result.dependencies ?? []) {
-          depVersions.set(dep, boundGetScriptVersion(dep));
+          const readByMacro = result.readFiles?.has(dep) ?? false;
+          depVersions.set(
+            dep,
+            readByMacro ? stampAfterRead(dep, started) : dependencyVersion(dep, false)
+          );
         }
         // Cache unchanged results too, so we don't re-transform on every
         // getSemanticDiagnostics call.
@@ -588,6 +744,8 @@ function init(modules: { typescript: typeof ts }) {
           version: currentVersion,
           depVersions,
         });
+        transforms++;
+        syncReadFileWatchers();
         if (result.changed) {
           log(`Transformed ${normalizedFileName} (changed, ${result.code.length} chars)`);
         }
@@ -595,14 +753,16 @@ function init(modules: { typescript: typeof ts }) {
         return result;
       } catch (error) {
         log(`Transform error for ${normalizedFileName}: ${error}`);
+        transformCache.delete(normalizedFileName);
         return null;
       }
     }
 
     /**
-     * Get the position mapper for a file. A file the transform left unchanged
-     * is served to TypeScript as written, so its positions map by identity
-     * (whatever source map the pipeline produced is not for the text TS sees).
+     * The mapper for a position the editor sends. A file the transform left
+     * unchanged is served to TypeScript as written, so its positions map by
+     * identity (whatever source map the pipeline produced is not for the text
+     * TS sees). For a position TypeScript returned, use `programMapper`.
      */
     function getMapper(fileName: string): PositionMapper {
       const result = getTransformResult(fileName);
@@ -616,13 +776,37 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
+     * The expansion whose text TypeScript was last given, else null: what a span
+     * it returned is a position in. A newer one can already be in the cache, if
+     * a file a macro reads was saved while TypeScript worked.
+     */
+    function programResult(fileName: string): EditorResult | null {
+      const result = programTransform(fileName);
+      return result?.changed ? result : null;
+    }
+
+    /** The mapper for a position TypeScript returned (see `programResult`). */
+    function programMapper(fileName: string): PositionMapper {
+      return programResult(fileName)?.mapper ?? new IdentityPositionMapper();
+    }
+
+    /** As `programResult`, also for a file whose transform changed nothing. */
+    function programTransform(fileName: string): EditorResult | null {
+      const normalizedFileName = path.normalize(fileName);
+      const last = lastServed.get(normalizedFileName);
+      return last && last.version === boundGetScriptVersion(normalizedFileName)
+        ? last.result
+        : getTransformResult(normalizedFileName);
+    }
+
+    /**
      * Map a span TypeScript returned in `fileName` that must be the user's own
      * text (a rename location, a reference, an edit's range) to the source.
      * Null when it is in macro-generated code (see mapSourceSpanToOriginal):
      * the caller drops it, by design.
      */
     function toSourceSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
-      const result = expandedResult(fileName);
+      const result = programResult(fileName);
       if (!result) return span;
       const { original, code } = result;
       const mapped = mapSourceSpanToOriginal(span, result.mapper, { original, transformed: code });
@@ -679,7 +863,7 @@ function init(modules: { typescript: typeof ts }) {
      */
     function toSourceInsertionPoint(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
       if (span.length !== 0) return null;
-      const result = expandedResult(fileName);
+      const result = programResult(fileName);
       if (!result) return null;
       const { original, code, mapper } = result;
       const limit = Math.min(code.length, span.start + 2000);
@@ -740,8 +924,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       transformedPos: number
     ): number | null => {
-      const mapper = getMapper(fileName);
-      return mapper.toOriginal(transformedPos);
+      return programMapper(fileName).toOriginal(transformedPos);
     };
     {
       // The TypeRewriteAssignment rule finds @opaque/@adt types through the
@@ -763,11 +946,32 @@ function init(modules: { typescript: typeof ts }) {
     // oldLS re-reads from the host when the version string changes.
     // ---------------------------------------------------------------------------
 
+    // What each file was served as since the program last began to sync.
+    // TypeScript asks for a file's text and its version in separate calls. If a
+    // file a macro reads is saved between them, a transform for each call would
+    // pair the old text with the new version, and the program would keep that
+    // text for good. So both calls get the same transform until the next sync,
+    // which sees that the read file changed.
+    const served = new Map<string, Served>();
+    let pinServed = false;
+    const servedResult = (normalizedFileName: string): EditorResult | null => {
+      if (!pinServed) return getTransformResult(normalizedFileName);
+      const version = boundGetScriptVersion(normalizedFileName);
+      const pinned = served.get(normalizedFileName);
+      // Not `pinned?.version`: the version of a deleted file is undefined.
+      if (pinned && pinned.version === version) return pinned.result;
+      const result = getTransformResult(normalizedFileName);
+      const pin = { version, result };
+      served.set(normalizedFileName, pin);
+      lastServed.set(normalizedFileName, pin);
+      return result;
+    };
+
     const wrappedGetScriptSnapshot = (fileName: string): ts.IScriptSnapshot | undefined => {
       const normalizedFileName = path.normalize(fileName);
 
       // Try pipeline transformation first
-      const result = getTransformResult(normalizedFileName);
+      const result = servedResult(normalizedFileName);
       if (result && result.changed) {
         return tsModule.ScriptSnapshot.fromString(result.code);
       }
@@ -778,7 +982,7 @@ function init(modules: { typescript: typeof ts }) {
     const wrappedGetScriptVersion = (fileName: string): string => {
       const normalizedFileName = path.normalize(fileName);
       const baseVersion = boundGetScriptVersion(normalizedFileName);
-      const result = getTransformResult(normalizedFileName);
+      const result = servedResult(normalizedFileName);
       if (result?.changed) {
         // Hash, not length: a re-transform (e.g. after a dependency edit)
         // that produces different code of the same length must still make
@@ -792,6 +996,44 @@ function init(modules: { typescript: typeof ts }) {
     // Modify the original host (for the existing LS)
     originalHost.getScriptSnapshot = wrappedGetScriptSnapshot;
     originalHost.getScriptVersion = wrappedGetScriptVersion;
+
+    // The language service re-syncs its program only when the project changed,
+    // and saving a file only a macro reads doesn't change it. How it asks
+    // depends on the host:
+    //
+    // - tsserver's project updates only if it is marked dirty, and is asked
+    //   through `updateFromProject` before each request. The watcher marks it,
+    //   but a request can arrive before the watcher does.
+    // - Any other host is asked for its project version, so the read files'
+    //   stamps are added to that.
+    //
+    // Either way the next request re-expands the files that read them.
+    const syncingHost = originalHost as { updateFromProject?: () => void };
+    if (syncingHost.updateFromProject) {
+      pinServed = true;
+      const boundUpdateFromProject = syncingHost.updateFromProject.bind(originalHost);
+      syncingHost.updateFromProject = (): void => {
+        served.clear();
+        // A file transformed since the last update (for its macro diagnostics,
+        // say) has a fresh cache entry that the program hasn't seen.
+        if (forgetChangedReads() || transforms !== syncedTransforms) {
+          (info.project as { markAsDirty?: () => void }).markAsDirty?.();
+        }
+        boundUpdateFromProject();
+        syncedTransforms = transforms;
+      };
+    }
+    if (originalHost.getProjectVersion) {
+      const boundGetProjectVersion = originalHost.getProjectVersion.bind(originalHost);
+      const syncsByVersion = !syncingHost.updateFromProject;
+      if (syncsByVersion) pinServed = true;
+      originalHost.getProjectVersion = (): string => {
+        if (syncsByVersion) served.clear();
+        const base = boundGetProjectVersion();
+        if (readFileWatchers.size === 0) return base;
+        return `${base}-reads-${hashContent(readFileStamps())}`;
+      };
+    }
 
     // ---------------------------------------------------------------------------
     // Create proxy for the LanguageService
@@ -810,6 +1052,7 @@ function init(modules: { typescript: typeof ts }) {
         getScriptVersion: boundGetScriptVersion,
       }),
       expandedResult,
+      programResult,
       expandWith,
       macrosFailed: (fileName) =>
         getPipeline().shouldTransform(path.normalize(fileName)) &&
@@ -856,7 +1099,7 @@ function init(modules: { typescript: typeof ts }) {
         (diag.category === tsModule.DiagnosticCategory.Error ||
           diag.category === tsModule.DiagnosticCategory.Warning)
       ) {
-        const result = expandedResult(fileName);
+        const result = programResult(fileName);
         const sf = diag.file ?? oldLS.getProgram()?.getSourceFile(fileName);
         if (result && sf?.text === result.code) {
           return { ...diag, ...placementOf(result, fileName)(diag.start, diag.length ?? 0) };
@@ -892,7 +1135,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       attribute = true
     ): T[] {
-      const mapper = getMapper(fileName);
+      const mapper = programMapper(fileName);
       const mapped: T[] = [];
       const seen = new Set<string>();
       const key = (d: ts.Diagnostic) =>
@@ -908,6 +1151,28 @@ function init(modules: { typescript: typeof ts }) {
       }
 
       return mapped;
+    }
+
+    /**
+     * Is `d` TypeScript's "unused directive" error (TS2578) about a
+     * `// @ts-expect-error` that accepted a macro's error? In an expanded file
+     * it is the directive above the same code as written.
+     */
+    function isAboutUsedDirective(d: ts.Diagnostic, fileName: string): boolean {
+      if (d.code !== UNUSED_EXPECT_ERROR || !d.file || d.start === undefined) return false;
+      const result = programTransform(fileName);
+      const expected = result?.expectedErrors;
+      if (!result || !expected) return false;
+      if (!result.changed) return expected.includes(d.start);
+      const covered = lineCoveredBy(d.file.text, d.start + (d.length ?? 0));
+      const at = covered === undefined ? null : result.mapper.toOriginal(covered);
+      if (at === null) return false;
+      const written = tsModule.createSourceFile(
+        fileName,
+        result.original,
+        tsModule.ScriptTarget.Latest
+      );
+      return expected.includes(directiveAbove(written, at)?.range.pos ?? -1);
     }
 
     /**
@@ -928,7 +1193,7 @@ function init(modules: { typescript: typeof ts }) {
         program,
         (f) => path.normalize(f) === fileName,
         reported,
-        (f) => expandedResult(f)?.checked?.erasedReads,
+        (f) => programResult(f)?.checked?.erasedReads,
         answered
       );
     }
@@ -940,7 +1205,9 @@ function init(modules: { typescript: typeof ts }) {
       getTransformResult(normalizedFileName);
 
       // Get TypeScript's own diagnostics (positions in transformed code)
-      const diagnostics = oldLS.getSemanticDiagnostics(fileName);
+      const diagnostics = oldLS
+        .getSemanticDiagnostics(fileName)
+        .filter((d) => !isAboutUsedDirective(d, normalizedFileName));
 
       // Apply diagnostic suppression filtering before position mapping — this runs all
       // registered rules (including MacroGenerated) to suppress diagnostics
@@ -1425,7 +1692,6 @@ function init(modules: { typescript: typeof ts }) {
       position: number,
       ...rest: []
     ): ts.QuickInfo | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1438,7 +1704,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!result) return result;
 
       // Map the textSpan back to original coordinates
-      const mappedSpan = mapTextSpanToOriginal(result.textSpan, mapper);
+      const mappedSpan = mapTextSpanToOriginal(result.textSpan, programMapper(fileName));
       if (!mappedSpan) return undefined;
 
       return {
@@ -1452,7 +1718,6 @@ function init(modules: { typescript: typeof ts }) {
       position: number,
       ...rest: []
     ): readonly ts.DefinitionInfo[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1465,7 +1730,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!definitions) return definitions;
 
       return definitions.flatMap((def) => {
-        const targetMapper = getMapper(def.fileName);
+        const targetMapper = programMapper(def.fileName);
         const mappedSpan = mapTextSpanToOriginal(def.textSpan, targetMapper);
 
         if (!mappedSpan) {
@@ -1490,7 +1755,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): ts.DefinitionInfoAndBoundSpan | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1502,11 +1766,11 @@ function init(modules: { typescript: typeof ts }) {
 
       if (!result) return result;
 
-      const mappedTextSpan = mapTextSpanToOriginal(result.textSpan, mapper);
+      const mappedTextSpan = mapTextSpanToOriginal(result.textSpan, programMapper(fileName));
       if (!mappedTextSpan) return undefined;
 
       const mappedDefinitions = result.definitions?.flatMap((def) => {
-        const targetMapper = getMapper(def.fileName);
+        const targetMapper = programMapper(def.fileName);
         const mappedDefSpan = mapTextSpanToOriginal(def.textSpan, targetMapper);
 
         if (!mappedDefSpan) {
@@ -1541,7 +1805,7 @@ function init(modules: { typescript: typeof ts }) {
      */
     if (typeof oldLS.toLineColumnOffset === "function") {
       proxy.toLineColumnOffset = (fileName: string, position: number): ts.LineAndCharacter => {
-        const result = expandedResult(fileName);
+        const result = programResult(fileName);
         if (!result) return oldLS.toLineColumnOffset!(fileName, position);
         let lineStarts = sourceLineStarts.get(result);
         if (!lineStarts) {
@@ -1556,7 +1820,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): readonly ts.DefinitionInfo[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1568,7 +1831,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!definitions) return definitions;
 
       return definitions.flatMap((def) => {
-        const targetMapper = getMapper(def.fileName);
+        const targetMapper = programMapper(def.fileName);
         const mappedSpan = mapTextSpanToOriginal(def.textSpan, targetMapper);
 
         if (!mappedSpan) {
@@ -1600,7 +1863,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!implementations) return implementations;
 
       return implementations.flatMap((impl) => {
-        const targetMapper = getMapper(impl.fileName);
+        const targetMapper = programMapper(impl.fileName);
         const textSpan = mapTextSpanToOriginal(impl.textSpan, targetMapper);
         if (!textSpan) {
           log(`Implementation in macro-generated code of ${path.basename(impl.fileName)}; dropped`);
@@ -1617,7 +1880,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): ts.ReferenceEntry[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1655,7 +1917,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): ts.ReferencedSymbol[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1667,7 +1928,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!symbols) return symbols;
 
       return symbols.flatMap((symbol) => {
-        const defMapper = getMapper(symbol.definition.fileName);
+        const defMapper = programMapper(symbol.definition.fileName);
         const mappedDefSpan = mapTextSpanToOriginal(symbol.definition.textSpan, defMapper);
 
         const mappedReferences: ts.ReferencedSymbolEntry[] = [];
@@ -1729,7 +1990,10 @@ function init(modules: { typescript: typeof ts }) {
 
       if (!result) return result;
 
-      const mappedApplicableSpan = mapTextSpanToOriginal(result.applicableSpan, mapper);
+      const mappedApplicableSpan = mapTextSpanToOriginal(
+        result.applicableSpan,
+        programMapper(fileName)
+      );
 
       return {
         ...result,
@@ -1769,7 +2033,6 @@ function init(modules: { typescript: typeof ts }) {
       position: number,
       filesToSearch: string[]
     ): ts.DocumentHighlights[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1979,7 +2242,7 @@ function init(modules: { typescript: typeof ts }) {
         if (!edits) return undefined;
         const renameLocation =
           result.renameFilename !== undefined && result.renameLocation !== undefined
-            ? (getMapper(result.renameFilename).toOriginal(result.renameLocation) ?? undefined)
+            ? (programMapper(result.renameFilename).toOriginal(result.renameLocation) ?? undefined)
             : result.renameLocation;
         return { ...result, edits, renameLocation };
       }
@@ -2094,7 +2357,7 @@ function init(modules: { typescript: typeof ts }) {
     /** An interactive inlay hint part links to a declaration: map its span too. */
     function mapDisplayPart(part: ts.InlayHintDisplayPart): ts.InlayHintDisplayPart {
       if (!part.span || !part.file) return part;
-      const span = mapTextSpanToOriginal(part.span, getMapper(part.file));
+      const span = mapTextSpanToOriginal(part.span, programMapper(part.file));
       if (span) return { ...part, span };
       const { span: _generated, file: _file, ...rest } = part;
       return rest;
@@ -2218,6 +2481,7 @@ function init(modules: { typescript: typeof ts }) {
         log(`comptime evaluation in the editor ${next ? "enabled" : "disabled"} by the editor`);
         // Every cached expansion was made under the old setting.
         transformCache.clear();
+        closeReadFileWatchers();
         rawMacroDiagnosticCache.clear();
         suggestionCache.clear();
         pipeline = null;
@@ -2238,6 +2502,7 @@ function init(modules: { typescript: typeof ts }) {
     proxy.dispose = (): void => {
       sessionInstances?.delete(instance);
       if (hostMarks[ACTIVE_INSTANCE] === instance) delete hostMarks[ACTIVE_INSTANCE];
+      closeReadFileWatchers();
       oldLS.dispose();
     };
 
@@ -2257,6 +2522,7 @@ function init(modules: { typescript: typeof ts }) {
     } catch (error) {
       log(`Error forcing project refresh: ${error}`);
     }
+    syncedTransforms = transforms;
 
     return proxy;
   }

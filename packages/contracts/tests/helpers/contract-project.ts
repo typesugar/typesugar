@@ -26,10 +26,12 @@ export interface Transformed {
   code: string;
   errors: string[];
   warnings: string[];
+  /** Those two, with their places in the source. */
+  diagnostics: ReadonlyArray<{ readonly code?: number; readonly start: number }>;
 }
 
 export class ContractProject {
-  private readonly dir: string;
+  readonly dir: string;
   private readonly pipelines = new Map<string, TransformationPipeline>();
   readonly options: ts.CompilerOptions;
 
@@ -63,8 +65,9 @@ export class ContractProject {
 
   /** The pipeline for the configuration that is set now. */
   private get pipeline(): TransformationPipeline {
-    const { mode, proveAtCompileTime, strip } = contracts.getContractConfig();
-    const key = JSON.stringify([mode, proveAtCompileTime, strip]);
+    const { mode, proveAtCompileTime, strip, warnOnUnprovenCallSite } =
+      contracts.getContractConfig();
+    const key = JSON.stringify([mode, proveAtCompileTime, strip, warnOnUnprovenCallSite]);
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
       pipeline = new TransformationPipeline(
@@ -83,7 +86,12 @@ export class ContractProject {
       (result.diagnostics ?? [])
         .filter((d) => d.severity === severity)
         .map((d) => String(d.message));
-    return { code: result.code, errors: of("error"), warnings: of("warning") };
+    return {
+      code: result.code,
+      errors: of("error"),
+      warnings: of("warning"),
+      diagnostics: result.diagnostics ?? [],
+    };
   }
 
   /** What a package made of these sources publishes: a `.js` and a `.d.ts` for each. */

@@ -47,7 +47,7 @@
  * For larger numbers, lengths are computed at runtime and encoded as `number`.
  */
 
-import { unsafeRefine, type Refined } from "./refined.js";
+import { unsafeFrozenRefine, type Frozen, type Refined } from "./refined.js";
 
 // ============================================================================
 // Type Arithmetic Utilities
@@ -205,10 +205,9 @@ type SubtractionTable = {
  * The prover reads the fact below for a literal `N` (`Vec<number, 3>`).
  * Every constructor freezes the array, so the length cannot change.
  * @refinement $.length === ${N}
- * @frozen
  * @decidable compile-time constant
  */
-export type Vec<T, N extends number> = Refined<readonly T[], `Vec<${N}>`> & {
+export type Vec<T, N extends number> = Frozen<Refined<readonly T[], `Vec<${N}>`>> & {
   readonly length: N;
 };
 
@@ -227,9 +226,12 @@ export type VecBrand<N extends number> = `Vec<${N}>`;
 const VEC_BRAND = Symbol.for("@typesugar/type-system/Vec");
 
 /**
- * Check if a value is a Vec.
+ * Check if a value is a Vec. It looks at no elements, so it says of them only
+ * what the value's own type says: nothing, for one of type `unknown`.
  */
-export function isVec<T>(value: unknown): value is Vec<T, number> {
+export function isVec<T>(value: readonly T[]): value is Vec<T, number>;
+export function isVec(value: unknown): value is Vec<unknown, number>;
+export function isVec(value: unknown): value is Vec<unknown, number> {
   return Array.isArray(value) && (value as any)[VEC_BRAND] === true;
 }
 
@@ -257,7 +259,7 @@ function createVec<T, N extends number>(arr: readonly T[], expectedLength: N): V
 
   // TSP-6: freeze so `push`/`pop`/`splice`/index writes cannot break the
   // length invariant that the prover treats as a proven fact.
-  return unsafeRefine<Vec<T, N>>(Object.freeze(vec));
+  return unsafeFrozenRefine<Vec<T, N>>(vec);
 }
 
 /**
@@ -277,7 +279,7 @@ function unsafeVec<T, N extends number>(arr: T[]): Vec<T, N> {
     enumerable: false,
     writable: false,
   });
-  return unsafeRefine<Vec<T, N>>(Object.freeze(vec));
+  return unsafeFrozenRefine<Vec<T, N>>(vec);
 }
 
 // ============================================================================

@@ -2,7 +2,7 @@
  * What the contracts prover did in a program, for `typesugar check
  * --contracts-report` (PEP-069 Wave 2).
  *
- * A removed check trusts whatever its proof used. The contract macros record
+ * A removed or guarded check trusts whatever its proof used. The contract macros record
  * every condition here as they expand it, and `@typesugar/type-system` records
  * the places where a refined value is made without a check. The record is per
  * `ts.Program`, in one store for every build of these packages, so the CLI
@@ -55,17 +55,49 @@ export interface ContractConditionRecord extends ReportSite {
   /** The function, method or class the condition is written on. */
   readonly owner: string;
   readonly condition: string;
-  /** `removed`: proven. `kept`: checked at run time. `stripped`: dropped by configuration. */
-  readonly outcome: "removed" | "kept" | "stripped";
-  /** The proof method of a removed check. */
+  /**
+   * `removed`: proven. `guarded`: a `forall` proven from the type of a frozen
+   * array, checked at run time for an array that is not frozen. `kept`: checked at
+   * run time. `stripped`: dropped by configuration.
+   */
+  readonly outcome: "removed" | "guarded" | "kept" | "stripped";
+  /** The proof method of a removed or guarded check. */
   readonly method?: string;
-  /** What the proof of a removed check relied on. Empty for one that needs nothing. */
+  /** What the proof of a removed or guarded check relied on. Empty for one that needs nothing. */
   readonly trusts: readonly TrustedFact[];
+  /** For a `requires` whose calls are looked at: set by {@link contractsReportFor}. */
+  readonly callSites?: CallSiteCounts;
+}
+
+/** How many calls were proven to meet a `requires`, to break it, or neither. */
+export interface CallSiteCounts {
+  readonly proven: number;
+  readonly unknown: number;
+  readonly violated: number;
+}
+
+/** One `requires` condition at one call of the function it is written on (PEP-069 Wave 6). */
+export interface ContractCallRecord extends ReportSite {
+  readonly callee: string;
+  readonly condition: string;
+  /** Where the condition is written, if that is a source file of this program. */
+  readonly written?: { readonly file: string; readonly start: number };
+  /** Else the package whose `.d.ts` states it. */
+  readonly package?: string;
+  readonly outcome: keyof CallSiteCounts;
+}
+
+/** A `requires` of another package's function, known by its `.d.ts`, that is called here. */
+export interface PublishedRequires {
+  readonly package?: string;
+  readonly owner: string;
+  readonly condition: string;
+  readonly callSites: CallSiteCounts;
 }
 
 /** A place a refined value can come from without the check its type promises. */
 export interface UncheckedRouteRecord extends ReportSite {
-  /** The function used: `unsafeRefine`, `Vec.from`, or `refinement` for a definition. */
+  /** The function used, such as `unsafeRefine` or `Vec.from`, or `refinement` for a definition. */
   readonly route: string;
   /** The refined type, as the checker prints it, where it is known. */
   readonly type?: string;
@@ -73,21 +105,30 @@ export interface UncheckedRouteRecord extends ReportSite {
 
 export interface ContractsReport {
   readonly conditions: readonly ContractConditionRecord[];
+  readonly publishedRequires: readonly PublishedRequires[];
   readonly uncheckedRoutes: readonly UncheckedRouteRecord[];
 }
 
 interface ReportStore {
   readonly conditions: Map<string, ContractConditionRecord>;
+  /** The conditions whose calls are looked at, by {@link writtenKey}. */
+  readonly counted: Set<string>;
+  readonly calls: Map<string, ContractCallRecord>;
   readonly uncheckedRoutes: Map<string, UncheckedRouteRecord>;
 }
 
 const stores = (): WeakMap<ts.Program, ReportStore> =>
-  sharedAcrossBuilds("contractsReport@1", () => new WeakMap<ts.Program, ReportStore>());
+  sharedAcrossBuilds("contractsReport@2", () => new WeakMap<ts.Program, ReportStore>());
 
 function storeFor(program: ts.Program): ReportStore {
   let store = stores().get(program);
   if (!store) {
-    store = { conditions: new Map(), uncheckedRoutes: new Map() };
+    store = {
+      conditions: new Map(),
+      counted: new Set(),
+      calls: new Map(),
+      uncheckedRoutes: new Map(),
+    };
     stores().set(program, store);
   }
   return store;
@@ -106,6 +147,45 @@ export function recordContractCondition(
   storeFor(program).conditions.set(siteKey(record, what), record);
 }
 
+const writtenKey = (at: { file: string; start: number }): string => `${at.file}\0${at.start}`;
+
+/** The calls of the function with this `requires` condition are looked at, in every file. */
+export function countContractCalls(
+  program: ts.Program,
+  condition: { readonly file: string; readonly start: number }
+): void {
+  storeFor(program).counted.add(writtenKey(condition));
+}
+
+export function recordContractCall(program: ts.Program, record: ContractCallRecord): void {
+  const what = record.written ? writtenKey(record.written) : record.condition;
+  storeFor(program).calls.set(siteKey(record, what), record);
+}
+
+function countsOf(calls: readonly ContractCallRecord[]): CallSiteCounts {
+  const count = (outcome: ContractCallRecord["outcome"]): number =>
+    calls.filter((call) => call.outcome === outcome).length;
+  return { proven: count("proven"), unknown: count("unknown"), violated: count("violated") };
+}
+
+/** The `requires` of other packages, in order of package, function and condition. */
+function publishedRequires(calls: readonly ContractCallRecord[]): PublishedRequires[] {
+  const byCondition = new Map<string, ContractCallRecord[]>();
+  for (const call of calls) {
+    if (call.written) continue;
+    const key = [call.package ?? "", call.callee, call.condition].join("\0");
+    byCondition.set(key, [...(byCondition.get(key) ?? []), call]);
+  }
+  return [...byCondition]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, found]) => ({
+      ...(found[0].package !== undefined && { package: found[0].package }),
+      owner: found[0].callee,
+      condition: found[0].condition,
+      callSites: countsOf(found),
+    }));
+}
+
 export function recordUncheckedRoute(program: ts.Program, record: UncheckedRouteRecord): void {
   storeFor(program).uncheckedRoutes.set(siteKey(record, record.route), record);
 }
@@ -121,14 +201,23 @@ export function contractsReportFor(program: ts.Program): ContractsReport {
           ? -1
           : 1
     );
+  const calls = [...(store?.calls.values() ?? [])];
+  const callSitesOf = (c: ContractConditionRecord): CallSiteCounts | undefined => {
+    const key = writtenKey({ file: c.file.fileName, start: c.start });
+    return c.kind === "requires" && store?.counted.has(key)
+      ? countsOf(calls.filter((call) => call.written && writtenKey(call.written) === key))
+      : undefined;
+  };
   return {
     conditions: inOrder(store?.conditions.values()).map((c) => ({
       ...c,
+      ...(callSitesOf(c) && { callSites: callSitesOf(c) }),
       trusts: c.trusts.map((fact) => ({
         ...fact,
         ...(fact.callee && { callee: trustedCallee(program, fact.callee) }),
       })),
     })),
+    publishedRequires: publishedRequires(calls),
     uncheckedRoutes: inOrder(store?.uncheckedRoutes.values()),
   };
 }
@@ -152,7 +241,8 @@ export function trustedCallee(
       (r) => r.kind === "ensures" && r.file.fileName === at.file && r.start === at.start
     );
     if (found.length === 0) return undefined;
-    if (found.some((r) => r.outcome !== "removed")) return "checked";
+    // A guarded one is not always checked, so it is no better than its proof.
+    if (found.some((r) => r.outcome !== "removed" && r.outcome !== "guarded")) return "checked";
     if (seen.has(key)) return "proven";
     seen.add(key);
     for (const { source, callee: inner } of found.flatMap((r) => r.trusts)) {

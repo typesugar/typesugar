@@ -22,6 +22,7 @@ import {
   isInOptedOutScope,
   isSyntheticNode,
   rewrittenArgumentCount,
+  tagParts,
   type MacroContext,
 } from "@typesugar/core";
 import { findImportedExtensionMatches, findLocalExtensionMatches } from "./extension-imports.js";
@@ -89,8 +90,12 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
   }
   if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
     const callee = ts.isCallExpression(node) ? node.expression : node.tag;
-    if ((ts.isIdentifier(callee) || ts.isPropertyAccessExpression(callee)) && isMacro(host, callee))
-      return `the macro '${ts.isIdentifier(callee) ? callee.text : callee.getText()}'`;
+    // gql.billing`...` is a use of the macro `gql` (`memberTags`).
+    const base = ts.isTaggedTemplateExpression(node) ? tagParts(node.tag)?.base : undefined;
+    for (const c of new Set([callee, base])) {
+      if (c && (ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && isMacro(host, c))
+        return `the macro '${ts.isIdentifier(c) ? c.text : c.getText()}'`;
+    }
   }
   if (ts.isDecorator(node)) {
     return isSyntheticNode(node) ? "a decorator" : `the decorator '${node.getText()}'`;

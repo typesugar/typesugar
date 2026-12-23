@@ -12,11 +12,14 @@
  * - a write to a refined variable or property through a cast (`(p as number) = -5`);
  * - `any` where a refined type is expected;
  * - `++`/`--` on a refined variable (the result is an unchecked number, which
- *   TypeScript lets through).
+ *   TypeScript lets through);
+ * - a copy of a frozen value that has its type and is not frozen:
+ *   `structuredClone(v)`, `Object.assign({}, v)`, and `{ ...v }` where the type of
+ *   `v` is a type parameter.
  *
- * `unsafeRefine<T>(value)` is the way to do it on purpose. Its uses, and the
- * places that define a refinement, are recorded for `typesugar check
- * --contracts-report`.
+ * `unsafeRefine<T>(value)`, or `unsafeFrozenRefine<T>(value)` for a frozen type,
+ * is the way to do it on purpose. Their uses, and the places that define a
+ * refinement, are recorded for `typesugar check --contracts-report`.
  *
  * What it can't see is listed in the contracts guide, "What a removed check
  * trusts".
@@ -27,7 +30,9 @@
 
 import * as ts from "typescript";
 import {
+  excludesRefined,
   ImportedUses,
+  isFrozenType,
   isSyntheticNode,
   packageNameOfFile,
   recordUncheckedRoute,
@@ -163,6 +168,16 @@ class RefinedTypes {
     return known.get(type);
   }
 
+  /** The frozen type that `type` is, or holds up to `levels` deep. */
+  frozenIn(type: ts.Type, levels = LEVELS_OF_ANY): ts.Type | undefined {
+    const itself = membersOf(type).find((member) =>
+      // `T extends Interval | Bounds`, `T & { hi: number }`: ask what `T` is bound to.
+      membersOf(this.checker.getBaseConstraintOfType(member) ?? member).some(isFrozenType)
+    );
+    if (itself || levels === 0 || this.isOnlyLibrary(type)) return itself;
+    return firstOf(this.partsOf(type), (part) => this.frozenIn(part.type, levels - 1));
+  }
+
   /** Is `type` one the standard library declares, with nothing filled in (`Date`, `HTMLElement`)? */
   private isOnlyLibrary(type: ts.Type): boolean {
     const declarations = type.symbol?.declarations;
@@ -274,15 +289,17 @@ class RefinedTypes {
     return holds;
   }
 
-  /** `type` itself, or the member of a union, or a type parameter's bound, that is refined. */
+  /**
+   * `type` itself, or the member of a union, or a type parameter's bound, that
+   * is refined, or frozen: that is a claim about the value too.
+   */
   private oneOf(type: ts.Type): ts.Type | undefined {
+    const isRefined = (t: ts.Type) => refinedBrandOf(t) !== undefined || isFrozenType(t);
     return firstOf(membersOf(type), (member) => {
-      if (refinedBrandOf(member)) return member;
+      if (isRefined(member)) return member;
       if (!(member.flags & BOUNDED)) return undefined;
       const bound = this.checker.getBaseConstraintOfType(member);
-      return bound && bound !== member && membersOf(bound).some((b) => refinedBrandOf(b))
-        ? member
-        : undefined;
+      return bound && bound !== member && membersOf(bound).some(isRefined) ? member : undefined;
     });
   }
 
@@ -417,8 +434,14 @@ function refinedTypes(program: ts.Program): RefinedTypes {
 
 const HOW =
   "Use the refinement's .refine() (throws), .from() or .safe(), or test the value with .is(). " +
-  "If you know that it holds, say so with unsafeRefine<T>(value) from " +
-  `"${TYPE_SYSTEM}", which --contracts-report lists.`;
+  "If you know that it holds, say so with unsafeRefine<T>(value), or unsafeFrozenRefine<T>(value) " +
+  `for a frozen type, from "${TYPE_SYSTEM}", which --contracts-report lists.`;
+
+/** What to do instead of taking a value for `held`. */
+const insteadOf = (held: ts.Type): string =>
+  isOnlyFrozen(held) ? `Use freeze(value) from "${TYPE_SYSTEM}".` : HOW;
+
+const isOnlyFrozen = (type: ts.Type): boolean => isFrozenType(type) && !refinedBrandOf(type);
 
 /** Report every unchecked way into a refined type in `ctx.sourceFile`. */
 export function checkRefinedRoutes(ctx: MacroContext): void {
@@ -434,15 +457,18 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       : `${name} (which holds ${checker.typeToString(held, sourceFile)})`;
   };
 
+  const refinedType = (type: ts.Type, held: ts.Type): string =>
+    `the ${isOnlyFrozen(held) ? "frozen" : "refined"} type ${nameOf(type, held)}`;
+
   const reported = new Set<ts.Node>();
   const reportAny = (node: ts.Expression, expected: ts.Type, held: ts.Type): void => {
     if (reported.has(node)) return;
     reported.add(node);
     ctx.reportError(
       node,
-      `This has type any, or holds one, and is used as the refined type ${nameOf(expected, held)}, ` +
+      `This has type any, or holds one, and is used as ${refinedType(expected, held)}, ` +
         `so nothing checks the value. The contracts prover removes checks on the strength of that ` +
-        `type. ${HOW}`
+        `type. ${insteadOf(held)}`
     );
   };
 
@@ -452,9 +478,9 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     reported.add(node);
     ctx.reportError(
       node,
-      `This is used as the refined type ${nameOf(expected, held)}, and nothing checks that it is one: ` +
+      `This is used as ${refinedType(expected, held)}, and nothing checks that it is one: ` +
         `the any beside it keeps TypeScript from comparing them. The contracts prover removes ` +
-        `checks on the strength of that type. ${HOW}`
+        `checks on the strength of that type. ${insteadOf(held)}`
     );
   };
 
@@ -491,7 +517,10 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     for (const { spread, name, value } of [...parts].reverse()) {
       if (spread) {
         const type = checker.getTypeAtLocation(spread);
-        const held = types.mayHoldAny(type) && types.reachedByAny(type, wanted, written);
+        const held =
+          // Not a question of properties: whatever is written, the object is not frozen.
+          (isAny(type) && types.frozenIn(wanted, 0)) ||
+          (types.mayHoldAny(type) && types.reachedByAny(type, wanted, written));
         if (held) reportAny(spread, wanted, held);
         for (const p of checker.getPropertiesOfType(type)) {
           if (isAnyObject && !written.has(p.name)) {
@@ -577,8 +606,8 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     if (held) {
       ctx.reportError(
         node,
-        `This casts to the refined type ${nameOf(target, held)}, which checks nothing. The ` +
-          `contracts prover removes checks on the strength of that type. ${HOW}`
+        `This casts to ${refinedType(target, held)}, which checks nothing. The ` +
+          `contracts prover removes checks on the strength of that type. ${insteadOf(held)}`
       );
       return;
     }
@@ -598,8 +627,8 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     if (!held || (given && !isAny(given) && checker.isTypeAssignableTo(given, type))) return;
     ctx.reportError(
       node,
-      `This changes a value of the refined type ${nameOf(type, held)} to one that nothing checks. ` +
-        `Compute the new value and refine it. ${HOW}`
+      `This changes a value of ${refinedType(type, held)} to one that nothing checks. ` +
+        `Compute the new value and refine it. ${insteadOf(held)}`
     );
   };
 
@@ -612,6 +641,125 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       if (withoutCasts(place) !== unwrap(place)) {
         write(place, place, checker.getTypeAtLocation(place));
       }
+    }
+  };
+
+  /** `let c;` or `const a = [];`, which has the type of what is put in it: is `target` that? */
+  const isUntyped = (target: ts.Expression): boolean => {
+    const inner = unwrap(target);
+    if (ts.isElementAccessExpression(inner)) return isUntyped(inner.expression);
+    const variable = ts.isIdentifier(inner) ? checker.getSymbolAtLocation(inner) : undefined;
+    const declaration = variable?.valueDeclaration;
+    return (
+      declaration !== undefined &&
+      ts.isVariableDeclaration(declaration) &&
+      !declaration.type &&
+      startsEmpty(declaration) &&
+      types.mayHoldAny(checker.getTypeOfSymbol(variable!))
+    );
+  };
+
+  /**
+   * Does the value of `node`, of type `made`, go on with a type that says it is
+   * frozen? Not where a type is written that says less, as in
+   * `Interval.refine(structuredClone(i))`, which takes the copy for a plain object.
+   */
+  const isTakenAsFrozen = (node: ts.Expression, made: ts.Type): boolean => {
+    const { value, place, isResult } = arrivesAt(node);
+    if (isDiscarded(place, value)) return false;
+    // `{ ...copy, hi: 3 }`, `copy.hi`: what is taken of the copy may not be frozen.
+    const taken = ts.isSpreadAssignment(node.parent) ? node.parent.parent : place;
+    if (ts.isObjectLiteralExpression(taken) || isPropertyRead(taken)) {
+      if (!types.frozenIn(checker.getTypeAtLocation(taken))) return false;
+    }
+    if (ts.isBinaryExpression(place) && isPlainAssignment(place.operatorToken.kind)) {
+      // `a = (b = copy)`: the assignment's own value has the type of the copy.
+      if (isUntyped(place.left) || isTakenAsFrozen(place, made)) return true;
+    }
+    // `const a = []; a.push(copy);`
+    if (
+      ts.isCallExpression(place) &&
+      ts.isPropertyAccessExpression(place.expression) &&
+      isUntyped(place.expression.expression)
+    ) {
+      return true;
+    }
+    if (isDeclaredByPattern(place)) {
+      return (
+        isResult || namesIn(place.name).some((n) => types.frozenIn(checker.getTypeAtLocation(n)))
+      );
+    }
+    const wanted = hasWrittenType(place, value) ? checker.getContextualType(node) : undefined;
+    return (
+      !wanted ||
+      types.frozenIn(wanted) !== undefined ||
+      // `Pick<T, keyof T>`, where `T extends Interval`, is a `T` again to TypeScript.
+      (!isAny(wanted) &&
+        types.frozenIn(made, 0) !== undefined &&
+        checker.isTypeAssignableTo(wanted, made))
+    );
+  };
+
+  /** Report `node`, which makes a copy, if the copy has a type that says it is frozen. */
+  const copied = (node: ts.Expression | ts.BindingElement, by: string, levels?: number): void => {
+    const made = checker.getTypeAtLocation(node);
+    const frozen = types.frozenIn(made, levels);
+    if (!frozen || (!ts.isBindingElement(node) && !isTakenAsFrozen(node, made))) return;
+    reportCopy(node, by, made, frozen);
+  };
+
+  const reportCopy = (node: ts.Node, by: string, made: ts.Type, frozen: ts.Type): void =>
+    ctx.reportError(
+      node,
+      `${by} makes a copy that is not frozen, and gives it the type ${nameOf(made, frozen)}, ` +
+        `which says that it is. The contracts prover removes checks on the strength of that type. ` +
+        `Give the copy to freeze(), or to the refinement's .refine(), .from() or .safe(), which ` +
+        `freeze it, or to a variable with a type that is not Frozen.`
+    );
+
+  /**
+   * `freeze(x)`, where the type of `x` is a type parameter that may be a refined
+   * type, or `frozen(r)`, where that is so of the type that `r` refines.
+   */
+  const freezing = (call: ts.CallExpression): void => {
+    const [value] = call.arguments;
+    const by = value && freezerOf(checker, call);
+    if (!by) return;
+    const given = checker.getTypeAtLocation(value);
+    const type = by === "freeze" ? given : checker.getTypeArguments(given as ts.TypeReference)[0];
+    if (!type) return;
+    const isOpen = membersOf(type).some((member) => {
+      if (isFrozenType(member)) return false;
+      const bound = checker.getBaseConstraintOfType(member);
+      return bound !== undefined && bound !== member && !excludesRefined(bound);
+    });
+    if (!isOpen) return;
+    ctx.reportError(
+      value,
+      `${checker.typeToString(type, sourceFile)} may be a refined type, whose value may have ` +
+        `changed since it was tested. Frozen, it would have a type that says it has not. Bound ` +
+        `the type parameter by Freezable, which no refined type is.`
+    );
+  };
+
+  /** `<Width {...x} />`: the props are a new object, though TypeScript gives them the type of `x`. */
+  const props = (parts: readonly ObjectPart[], wanted: ts.Type): void => {
+    if (!types.frozenIn(wanted, 0)) return;
+    for (const { spread } of parts) {
+      const type = spread && checker.getTypeAtLocation(spread);
+      const frozen = type && types.frozenIn(type, 0);
+      if (frozen) reportCopy(spread, "{ ...x }", type, frozen);
+    }
+  };
+
+  /** `structuredClone(v)` and `Object.assign({}, v)`. */
+  const copyingCall = (call: ts.CallExpression): void => {
+    const by = copierOf(ctx.program, call);
+    if (by === "structuredClone") copied(call, by);
+    // It returns its target, and what the others hold is still what it was.
+    const [target] = call.arguments;
+    if (by === "Object.assign" && target && !types.frozenIn(checker.getTypeAtLocation(target), 0)) {
+      copied(call, by, 0);
     }
   };
 
@@ -666,12 +814,22 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
 
   const visit = (node: ts.Node): void => {
     if (ts.isTypeNode(node)) return;
+    // Where the type of `x` is a `T extends Interval`, TypeScript calls the copy a `T` too.
+    if (ts.isObjectLiteralExpression(node) && node.properties.some(ts.isSpreadAssignment)) {
+      copied(node, "{ ...x }", 0);
+    } else if (ts.isBindingElement(node) && node.dotDotDotToken) {
+      if (ts.isObjectBindingPattern(node.parent)) copied(node, "{ ...x }", 0);
+    }
     if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
       cast(node);
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       for (const arg of node.arguments ?? []) flows(arg);
       spread(node);
-      if (ts.isCallExpression(node)) passedOn(node);
+      if (ts.isCallExpression(node)) {
+        passedOn(node);
+        copyingCall(node);
+        freezing(node);
+      }
     } else if (
       ts.isVariableDeclaration(node) ||
       ts.isParameter(node) ||
@@ -704,7 +862,11 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       flows(node.expression);
     } else if (ts.isJsxAttributes(node) && node.properties.some(ts.isJsxSpreadAttribute)) {
       const wanted = checker.getContextualType(node);
-      if (wanted) spreadInto(partsOfAttributes(node), wanted);
+      if (wanted) {
+        const parts = partsOfAttributes(node);
+        spreadInto(parts, wanted);
+        props(parts, wanted);
+      }
     } else if (ts.isBinaryExpression(node) && isPlainAssignment(node.operatorToken.kind)) {
       flows(node.right, checker.getTypeAtLocation(node.left));
       write(node, node.left, checker.getTypeAtLocation(node.right));
@@ -934,6 +1096,174 @@ function withoutCasts(node: ts.Expression): ts.Expression {
   }
 }
 
+/** The standard function that `call` runs, if it is one that copies a value and keeps its type. */
+function copierOf(
+  program: ts.Program,
+  call: ts.CallExpression
+): "Object.assign" | "structuredClone" | undefined {
+  const called = program.getTypeChecker().getResolvedSignature(call)?.declaration;
+  if (!called || ts.isJSDocSignature(called)) return undefined;
+  const { fileName } = called.getSourceFile();
+  const isLibrary = program.isSourceFileDefaultLibrary(called.getSourceFile());
+  const name = called.name && ts.isIdentifier(called.name) ? called.name.text : undefined;
+  if (name === "structuredClone") {
+    // A global of the DOM's types and of Node's.
+    return isLibrary || packageNameOfFile(fileName) === "@types/node" ? name : undefined;
+  }
+  return name === "assign" &&
+    isLibrary &&
+    ts.isInterfaceDeclaration(called.parent) &&
+    called.parent.name.text === "ObjectConstructor"
+    ? "Object.assign"
+    : undefined;
+}
+
+/** `let c;`, `let c = null;` or `const a = [];` */
+function startsEmpty({ initializer }: ts.VariableDeclaration): boolean {
+  return (
+    !initializer ||
+    initializer.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isIdentifier(initializer) && initializer.text === "undefined") ||
+    (ts.isArrayLiteralExpression(initializer) && initializer.elements.length === 0)
+  );
+}
+
+/** Does `call` run `freeze` or `frozen` of this package, whatever the callee is called? */
+function freezerOf(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression
+): "freeze" | "frozen" | undefined {
+  const called = checker.getResolvedSignature(call)?.declaration;
+  if (!called || !ts.isFunctionDeclaration(called)) return undefined;
+  if (packageNameOfFile(called.getSourceFile().fileName) !== TYPE_SYSTEM) return undefined;
+  const name = called.name?.text;
+  return name === "freeze" || name === "frozen" ? name : undefined;
+}
+
+/** `value;`, `void value`, `(value, other)`: does nothing at `place` use the value? */
+function isDiscarded(place: ts.Node, value: ts.Node): boolean {
+  return (
+    ts.isExpressionStatement(place) ||
+    ts.isVoidExpression(place) ||
+    (ts.isBinaryExpression(place) &&
+      place.operatorToken.kind === ts.SyntaxKind.CommaToken &&
+      place.left === value)
+  );
+}
+
+/** `x.hi` or `x[0]`, unless it is a method that is called, which may give out `x` or a part of it. */
+const isPropertyRead = (node: ts.Node): node is ts.Expression =>
+  (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+  !(ts.isCallExpression(node.parent) && node.parent.expression === node);
+
+/** Is the value of `parent` that of its part `node`, or may it be? */
+function givesValueOf(parent: ts.Node, node: ts.Node): boolean {
+  if (ts.isBinaryExpression(parent)) {
+    const { kind } = parent.operatorToken;
+    return (
+      kind === ts.SyntaxKind.QuestionQuestionToken ||
+      kind === ts.SyntaxKind.BarBarToken ||
+      (parent.right === node &&
+        (kind === ts.SyntaxKind.AmpersandAmpersandToken || kind === ts.SyntaxKind.CommaToken))
+    );
+  }
+  return (
+    ts.isParenthesizedExpression(parent) ||
+    ts.isSatisfiesExpression(parent) ||
+    ts.isNonNullExpression(parent) ||
+    ((ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent)) &&
+      ts.isConstTypeReference(parent.type)) ||
+    (ts.isConditionalExpression(parent) && parent.condition !== node)
+  );
+}
+
+/**
+ * Where the value of `node` goes, and the expression it goes there in: out of
+ * the literals and functions that it is a part or the result (`isResult`) of,
+ * whose types TypeScript works out from it.
+ */
+function arrivesAt(node: ts.Expression): {
+  readonly value: ts.Node;
+  readonly place: ts.Node;
+  readonly isResult: boolean;
+} {
+  let value: ts.Node = node;
+  let isResult = false;
+  for (;;) {
+    const place: ts.Node = value.parent;
+    if (
+      ts.isReturnStatement(place) ||
+      (ts.isYieldExpression(place) && place.expression === value)
+    ) {
+      const from = ts.findAncestor(place, ts.isFunctionLike);
+      if (!from || from.type) return { value, place: from ?? place, isResult };
+      value = from;
+      isResult = true;
+    } else if (ts.isArrowFunction(place) && place.body === value && !place.type) {
+      value = place;
+      isResult = true;
+    } else if (
+      givesValueOf(place, value) ||
+      ts.isArrayLiteralExpression(place) ||
+      ts.isObjectLiteralExpression(place) ||
+      ts.isSpreadElement(place) ||
+      ts.isSpreadAssignment(place) ||
+      (ts.isPropertyAssignment(place) && place.initializer === value)
+    ) {
+      value = place;
+    } else {
+      return { value, place, isResult };
+    }
+  }
+}
+
+/** Is there a type for `value` at `place` that isn't the type of `value`? */
+function hasWrittenType(place: ts.Node, value: ts.Node): boolean {
+  if (ts.isBindingElement(place)) {
+    // `const { a = copy }: { a?: Bounds } = ...`
+    const declared = ts.findAncestor(
+      place,
+      (n) => ts.isVariableDeclaration(n) || ts.isParameter(n)
+    );
+    return declared !== undefined && hasWrittenType(declared, value);
+  }
+  if (
+    ts.isVariableDeclaration(place) ||
+    ts.isParameter(place) ||
+    ts.isPropertyDeclaration(place) ||
+    ts.isFunctionLike(place)
+  ) {
+    return place.type !== undefined;
+  }
+  if (ts.isCallExpression(place) || ts.isNewExpression(place)) return place.expression !== value;
+  return (
+    ts.isAsExpression(place) ||
+    ts.isTypeAssertionExpression(place) ||
+    ts.isBinaryExpression(place) ||
+    ts.isJsxExpression(place) ||
+    ts.isTemplateSpan(place)
+  );
+}
+
+/** `const { a } = ...`, which gives its names the types they have in the value. */
+function isDeclaredByPattern(node: ts.Node): node is (
+  | ts.VariableDeclaration
+  | ts.ParameterDeclaration
+) & {
+  readonly name: ts.BindingPattern;
+} {
+  return (
+    (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
+    !node.type &&
+    !ts.isIdentifier(node.name)
+  );
+}
+
+const namesIn = (name: ts.BindingName): readonly ts.Identifier[] =>
+  ts.isIdentifier(name)
+    ? [name]
+    : name.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : namesIn(e.name)));
+
 /** Is `call` a call of the lib's `Function.prototype.call` or `bind`? */
 function isCallOrBind(program: ts.Program, call: ts.CallExpression): boolean {
   const called = program.getTypeChecker().getResolvedSignature(call)?.declaration;
@@ -960,7 +1290,12 @@ function unwrap(node: ts.Expression): ts.Expression {
 // ---------------------------------------------------------------------------
 
 /** The exports whose uses the report lists. */
-const RECORDED: ReadonlySet<string> = new Set(["unsafeRefine", "refinement", "composeRefinements"]);
+const RECORDED: ReadonlySet<string> = new Set([
+  "unsafeRefine",
+  "unsafeFrozenRefine",
+  "refinement",
+  "composeRefinements",
+]);
 
 /** Record `node` if it uses one of them to make a refined value unchecked, or defines a refinement. */
 function recordRoute(ctx: MacroContext, uses: ImportedUses, node: ts.Node): void {
