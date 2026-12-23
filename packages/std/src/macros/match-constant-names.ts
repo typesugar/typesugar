@@ -1,7 +1,8 @@
 /**
- * TS9231: a name in a `match()` chain's pattern that is also a constant's
- * (PEP-070 D8). `.case(FOO)` binds a new `FOO` and matches every value, where
- * `case FOO:` of a `switch` compares with the constant.
+ * TS9231: a name in a pattern that is also a constant's (PEP-070 D8). In a
+ * `match()` chain, `.case(FOO)` binds a new `FOO` and matches every value, where
+ * `case FOO:` of a `switch` compares with the constant. Inside a pattern both
+ * bind: `.case({ kind: FOO })`, and `case { kind: FOO }:` of a `match: switch`.
  */
 
 import * as ts from "typescript";
@@ -14,7 +15,6 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import type { ExtractorDef } from "./match-extractors.js";
-import type { CaseArm } from "./match.js";
 
 const f = ts.factory;
 
@@ -33,6 +33,25 @@ interface ConstantName {
   literal: ts.Expression | undefined;
 }
 
+/** An arm: `.case(pattern).if(guard)`, or `case pattern && guard:` when it has a `clause`. */
+interface Arm {
+  pattern: ts.Expression;
+  guard?: ts.Expression;
+  clause?: ts.CaseClause;
+}
+
+/** How each kind of match compares with a value and with a constant, and what takes the rest. */
+const CHAIN = {
+  value: (literal: string) => `.case(${literal})`,
+  guard: (name: string, constant: string) => `.case(${name}).if(${name} === ${constant})`,
+  rest: ".else()",
+};
+const SWITCH: typeof CHAIN = {
+  value: (literal) => `case { field: ${literal} }:`,
+  guard: (name, constant) => `case { field: ${name} } && ${name} === ${constant}:`,
+  rest: "a default:",
+};
+
 interface MatchNames {
   /** Does this name bind, as a pattern? */
   binds: (id: ts.Identifier) => boolean;
@@ -48,7 +67,7 @@ interface MatchNames {
  */
 export function warnConstantNames(
   ctx: MacroContext,
-  arm: CaseArm,
+  arm: Arm,
   match: MatchNames & { scrutineeType: ts.Type | undefined; hasElse: boolean }
 ): void {
   const checker = ctx.typeChecker;
@@ -66,12 +85,13 @@ export function warnConstantNames(
   );
   if (constants.length === 0) return;
   const written = comparison(checker, arm, constants, match.taken);
+  const form = arm.clause ? SWITCH : CHAIN;
   constants.forEach(({ id, literal }, i) => {
     const how = literal ? "write its value: " : "name the value and test it in a guard: ";
     const name = written?.names[i] ?? "v";
     const example = literal
-      ? `.case(${printFixNode(literal, ctx.sourceFile)})`
-      : `.case(${name}).if(${name} === ${id.text})`;
+      ? form.value(printFixNode(literal, ctx.sourceFile))
+      : form.guard(name, id.text);
     // An arm of several lines may have comments, which don't fit on one.
     const isShort = written && written.arm.length <= MAX_SHOWN && !/[\r\n]/.test(written.arm);
     ctx
@@ -82,7 +102,7 @@ export function warnConstantNames(
         `To compare with ${id.text}, ${how}${isShort ? written.arm : example}` +
           (literal || match.hasElse
             ? ""
-            : ". An arm with a guard covers no value, so this match may need .else()")
+            : `. An arm with a guard covers no value, so this match may need ${form.rest}`)
       )
       // It rewrites the whole arm, so it is offered once.
       .fix(i === 0 ? written?.fix : undefined)
@@ -204,8 +224,9 @@ function mayEqual(checker: ts.TypeChecker, value: ts.Type, constant: ts.Type): b
 
 /** Does `node` read the variable `symbol`? */
 function reads(checker: ts.TypeChecker, node: ts.Node, symbol: ts.Symbol): boolean {
-  if (isSyntheticNode(node)) return false;
-  if (ts.isIdentifier(node)) return resolved(checker, node) === symbol;
+  if (ts.isIdentifier(node)) {
+    return !isSyntheticNode(node) && resolved(checker, node) === symbol;
+  }
   return ts.forEachChild(node, (c) => reads(checker, c, symbol)) === true;
 }
 
@@ -309,29 +330,79 @@ function valueNamed(
   return symbol;
 }
 
-/**
- * The arm that compares: with a new name for each constant and a guard, or with
- * the literal. `.case({ kind: FOO }).if(ok)` becomes
- * `.case({ kind: v }).if(v === FOO && ok)`. Not a safe fix: the arm matched
- * every value, and then it doesn't. Undefined for an arm that isn't written in
- * the file.
- */
-function comparison(
-  checker: ts.TypeChecker,
-  arm: CaseArm,
-  constants: readonly ConstantName[],
-  taken: ReadonlySet<string>
-): { arm: string; names: readonly string[]; fix: DiagnosticFix } | undefined {
-  const { pattern, guard } = arm;
+const editOf = (sf: ts.SourceFile, start: number, end: number, newText: string): FixEdit => ({
+  file: sf.fileName,
+  start,
+  end,
+  newText,
+});
+
+/** Where an arm is in the file, and what adds a test to it, before its guard. */
+interface WrittenArm {
+  start: number;
+  end: number;
+  show: (text: string) => string;
+  testedBy: (test: ts.Expression) => FixEdit[];
+}
+
+/** Undefined for an arm that isn't written in the file. */
+function writtenArm({ pattern, guard, clause }: Arm): WrittenArm | undefined {
+  const isWritten = (...nodes: (ts.Node | undefined)[]) =>
+    nodes.every((n) => n && !isSyntheticNode(n));
+  if (!isWritten(pattern)) return undefined;
+  const sf = pattern.getSourceFile();
+  if (clause) {
+    if (!isWritten(clause)) return undefined;
+    return {
+      start: clause.getStart(sf),
+      end: clause.expression.end,
+      show: (text) => `${text}:`,
+      // Also inside parentheses round the pattern: every `&&` of the label is a guard.
+      testedBy: (test) => [editOf(sf, pattern.end, pattern.end, ` && ${printFixNode(test, sf)}`)],
+    };
+  }
   const caseCall = pattern.parent;
   const last = guard ? guard.parent : caseCall;
   if (
-    [pattern, caseCall, last, ...(guard ? [guard] : [])].some((n) => !n || isSyntheticNode(n)) ||
+    !isWritten(caseCall, last, ...(guard ? [guard] : [])) ||
     !ts.isCallExpression(caseCall) ||
     !ts.isPropertyAccessExpression(caseCall.expression)
   ) {
     return undefined;
   }
+  return {
+    start: caseCall.expression.name.getStart(sf),
+    end: last.end,
+    show: (text) => `.${text}`,
+    testedBy: (test) => {
+      const printed = printFixNode(test, sf);
+      if (!guard) return [editOf(sf, caseCall.end, caseCall.end, `.if(${printed})`)];
+      // The factory puts parentheses round an operand of `&&` that needs them.
+      const and = f.createLogicalAnd(test, guard);
+      const wrap = ts.isBinaryExpression(and) && and.right !== guard;
+      const start = guard.getStart(sf);
+      const edit = editOf(sf, start, start, `${printed} && ${wrap ? "(" : ""}`);
+      return wrap ? [edit, editOf(sf, guard.end, guard.end, ")")] : [edit];
+    },
+  };
+}
+
+/**
+ * The arm that compares: with a new name for each constant and a guard, or with
+ * the literal. `.case({ kind: FOO }).if(ok)` becomes
+ * `.case({ kind: v }).if(v === FOO && ok)`, and `case { kind: FOO } && ok:`
+ * becomes `case { kind: v } && v === FOO && ok:`. Not a safe fix: the arm
+ * matched every value, and then it doesn't.
+ */
+function comparison(
+  checker: ts.TypeChecker,
+  arm: Arm,
+  constants: readonly ConstantName[],
+  taken: ReadonlySet<string>
+): { arm: string; names: readonly string[]; fix: DiagnosticFix } | undefined {
+  const place = writtenArm(arm);
+  if (!place) return undefined;
+  const { pattern } = arm;
   const sf = pattern.getSourceFile();
   const used = new Set(taken);
   const isFree = (name: string) =>
@@ -344,36 +415,19 @@ function comparison(
     const test = f.createStrictEquality(f.createIdentifier(text), f.createIdentifier(id.text));
     return { id, text, test };
   });
-  const edit = (start: number, end: number, newText: string): FixEdit => ({
-    file: sf.fileName,
-    start,
-    end,
-    newText,
-  });
-  const edits = written.map(({ id, text }) => edit(id.getStart(sf), id.end, text));
+  const edits = written.map(({ id, text }) => editOf(sf, id.getStart(sf), id.end, text));
   const tests = written.flatMap((w): ts.Expression[] => (w.test ? [w.test] : []));
   if (tests.length > 0) {
-    const test = tests.reduce((a, b) => f.createLogicalAnd(a, b));
-    const printed = printFixNode(test, sf);
-    if (!guard) {
-      edits.push(edit(caseCall.end, caseCall.end, `.if(${printed})`));
-    } else {
-      // The factory puts parentheses round an operand of `&&` that needs them.
-      const and = f.createLogicalAnd(test, guard);
-      const wrap = ts.isBinaryExpression(and) && and.right !== guard;
-      const start = guard.getStart(sf);
-      edits.push(edit(start, start, `${printed} && ${wrap ? "(" : ""}`));
-      if (wrap) edits.push(edit(guard.end, guard.end, ")"));
-    }
+    edits.push(...place.testedBy(tests.reduce((a, b) => f.createLogicalAnd(a, b))));
   }
 
-  const from = caseCall.expression.name.getStart(sf);
-  let text = sf.text.slice(from, last.end);
+  const from = place.start;
+  let text = sf.text.slice(from, place.end);
   for (const e of [...edits].reverse()) {
     text = text.slice(0, e.start - from) + e.newText + text.slice(e.end - from);
   }
   return {
-    arm: `.${text}`,
+    arm: place.show(text),
     names: written.map((w) => w.text),
     fix: {
       id: "compare-with-constant",
