@@ -13,6 +13,7 @@
  *   typesugar doctor [--verbose]
  *   typesugar create <template> [name]
  *   typesugar approve-macros [--project tsconfig.json] [--yes]
+ *   typesugar schema pull <provider> [options]
  *   typesugar fix [--project tsconfig.json] [--dry-run] [--code TS9xxx] [--json]
  *   typesugar explain [TS9xxx] [--json]
  */
@@ -166,7 +167,7 @@ function parseArgs(args: string[]): CliOptions {
 
   if (!validCommands.includes(command)) {
     console.error(
-      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|fix|explain|expand|init|doctor|create|preprocess|approve-macros> [options]`
+      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|fix|explain|expand|init|doctor|create|preprocess|approve-macros|schema> [options]`
     );
     process.exit(1);
   }
@@ -380,6 +381,8 @@ COMMANDS:
   create [template]  Create a new project from a template
   preprocess <files|dirs>  Preprocess files (HKT syntax only, no macro expansion)
   approve-macros     Review and approve third-party macro packages (PEP-055)
+  schema pull <provider>  Save a server's schema to a file. Experimental: its one
+                     provider, @typesugar/graphql, isn't on npm yet
 
 OPTIONS:
   -p, --project <path>   Path to tsconfig.json (default: tsconfig.json)
@@ -2303,6 +2306,12 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  // Its options belong to the provider, so parseArgs doesn't see them.
+  if (args[0] === "schema") {
+    const { runSchemaCommand } = await import("./schema-command.js");
+    process.exitCode = await runSchemaCommand(args.slice(1));
+    return;
+  }
   // Before parseArgs: both have options of their own.
   if (args[0] === "fix") process.exit(runFix(args.slice(1)));
   if (args[0] === "explain") process.exit(runExplain(args.slice(1)));

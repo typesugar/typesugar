@@ -128,7 +128,7 @@ function parseProject(
       if (/^[a-z]+:\/\//i.test(pointer)) {
         throw invalid(
           `"${pointer}" is a URL, and a build must not depend on the network. ` +
-            `Save the schema to a file and name that file.`
+            `Save the schema with "typesugar schema pull graphql --url ${pointer}" and name that file.`
         );
       }
       if (pointer.includes("\${")) {
