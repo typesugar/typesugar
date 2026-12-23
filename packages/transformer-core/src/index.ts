@@ -100,6 +100,9 @@ export {
   operatorActivationSpecifier,
 } from "./operator-activation.js";
 
+// Options that keep their tsconfig's place when copied. @internal.
+export { copyCompilerOptions } from "./compiler-options.js";
+
 // The expanded-program check (PEP-060 item 3 W1). @internal: shared by the
 // CLI, the unplugin pipeline and transformCode; not part of the public API.
 export {

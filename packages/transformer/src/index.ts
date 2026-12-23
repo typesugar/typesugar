@@ -125,10 +125,10 @@ export {
   expandProgramSources,
   captureExpandedSource,
   createExpandedHost,
-  formatDiagnosticsForConsole,
   type EmitDeclarationsOptions,
   type EmitDeclarationsResult,
 } from "./declarations.js";
+export { formatDiagnosticsForConsole } from "./tsconfig-utils.js";
 
 export {
   type PositionMapper,

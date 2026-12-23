@@ -50,6 +50,7 @@ import {
   usedDirectivesIn,
   type RawSourceMap,
 } from "@typesugar/core";
+import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 import { survivingMemberDiagnostics } from "./surviving-members.js";
@@ -305,7 +306,7 @@ export function checkExpandedProgram(
   });
   const B = ts.createProgram(
     params.rootNames ?? A.getRootFileNames(),
-    { ...(params.options ?? A.getCompilerOptions()), noEmit: true },
+    copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
     host,
     reuse
   );
