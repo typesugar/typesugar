@@ -2734,7 +2734,7 @@ export class TransformationPipeline {
         const given = this.host.resolutionGiven(file, spec, mode);
         // An installed package may have hundreds of files. Another version of it is
         // enough to look for, unless a fact came from it (declarationsBehind).
-        if (given && target === undefined && !isProjectFile(given.module)) {
+        if (given?.module && target === undefined && !isProjectFile(given.module)) {
           const manifest = manifestOf(pathOf(given.module));
           if (manifest) dependencies.add(manifest);
           continue;

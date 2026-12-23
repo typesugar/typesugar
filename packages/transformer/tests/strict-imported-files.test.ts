@@ -87,6 +87,22 @@ export const text: string = list;
     expect(errorsOf(pipeline)).toEqual([]);
   });
 
+  it("can be created after it was imported, through `paths` too", () => {
+    const tsconfig = JSON.parse(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf8"));
+    tsconfig.compilerOptions.paths = { "@app/*": ["./*"] };
+    write({
+      "tsconfig.json": JSON.stringify(tsconfig),
+      "entry.ts": `export { list } from "@app/later.js";\n`,
+    });
+    const later = path.join(dir, "later.ts");
+    fs.rmSync(later, { force: true });
+    const pipeline = open();
+    expect(errorsOf(pipeline)).toEqual(["entry.ts:1 TS2307"]);
+    write({ "later.ts": LIST });
+    pipeline.invalidate(later);
+    expect(errorsOf(pipeline)).toEqual([]);
+  });
+
   it("can be a declaration file or JSON, whose edits count", () => {
     write({
       "entry.ts": `import data from "./data.json" with { type: "json" };
