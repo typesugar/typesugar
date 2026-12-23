@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Linter } from "eslint";
 import { fullConfig, clearTransformCache } from "../src/index.js";
+import { createFullProcessor } from "../src/full-processor.js";
 
 let dir: string;
 let previousCwd: string;
@@ -132,5 +133,38 @@ q.value = 5;
 holder.b = holder.b;
 export { q, never };`)
     ).toEqual(["4:5 prefer-const", "7:12 no-self-assign"]);
+  });
+
+  it("tells variables of one name apart", () => {
+    expect(
+      lintErased(`export function a() { let q = Box(1); return q.value; }
+export function b() { let q = Box(1); q.value = 5; return q.value; }
+export function c() { let same = 3; return same; }
+export function d() { let same = Box(2); same.value += 1; return same.value; }`)
+    ).toEqual(["3:27 prefer-const", "5:27 prefer-const"]);
+  });
+
+  it("reads the code as the kind of file it is in", () => {
+    // In a .tsx file `<T>` and `<any>` open an element. The processor is called
+    // as ESLint does, since the parser of these tests reads no types.
+    const processor = createFullProcessor();
+    const file = join(dir, "a.ts");
+    const [code] = processor.preprocess!(
+      `import "typesugar";
+import { Box } from "./box.js";
+export const id = <T>(x: T) => x;
+export const n = <any>1;
+export function a() { let q = Box(1); q.value = 5; return q.value; }
+export function b() { let never = Box(1); return never.value; }
+`,
+      file
+    ) as string[];
+    const preferConst = (name: string): Linter.LintMessage => {
+      const before = code.slice(0, code.indexOf(`let ${name}`) + 4).split("\n");
+      const position = { line: before.length, column: before.at(-1)!.length + 1 };
+      return { ruleId: "prefer-const", message: name, severity: 2, ...position };
+    };
+    const kept = processor.postprocess!([[preferConst("q"), preferConst("never")]], file);
+    expect(kept.map((m) => m.message)).toEqual(["never"]);
   });
 });

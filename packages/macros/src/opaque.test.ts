@@ -113,7 +113,7 @@ function runOpaqueMacro(
       const dummyDecorator = ts.factory.createDecorator(ts.factory.createIdentifier("opaque"));
 
       opaqueAttribute.expand(ctx, dummyDecorator, targetInterface!, []);
-      result = deriveOpaqueInterfaceRewrite(targetInterface!, sourceFile, program.getTypeChecker());
+      result = deriveOpaqueInterfaceRewrite(targetInterface!, sourceFile, program);
 
       return (sf) => sf;
     };
@@ -391,47 +391,34 @@ export declare function Ambient(n: number): Meters;
     expect([...entry!.constructors!.keys()].sort()).toEqual(["Cast", "Meters"]);
   });
 
-  // With no body to read, a constructor is erased only when it knows nothing
-  // about its argument, and so has nothing to convert or check.
-  it("reads the signature of a constructor that has no body", () => {
-    const proven = (type: string, constructors: string, options?: ts.CompilerOptions) => {
-      const got = runOpaqueMacro(`${type}\n${constructors}`, options);
-      return [...(got!.constructors?.keys() ?? [])].sort();
+  // No signature says what a function does with its argument.
+  it("erases a constructor that has no body only when every declaration is marked", () => {
+    const erased = (constructors: string) => {
+      const type = "/** @opaque A | null */\nexport interface W<A> { readonly it?: A; }";
+      return [...(runOpaqueMacro(`${type}\n${constructors}`)!.constructors?.keys() ?? [])].sort();
     };
-    const on = (representation: string) =>
-      `/** @opaque ${representation} */\nexport interface W<A = 0> { readonly it?: A; }`;
-    const constructors = `
-export declare function Some<T>(a: T): W<T>;
-export declare function Constrained<T extends string>(a: T): W<T>;
-export declare function OfNullable<T>(a: T | null): W<T>;
-export declare function OrUndefined<T>(a?: T): W<T>;
-export declare function List<T>(a: T[]): W<T>;
-export declare function Rest<T>(...a: T[]): W<T>;
-export declare function Two<T>(a: T, unit: string): W<T>;
-export declare function Checked<T>(a: T): W<T> | null;
-export declare function Other<T>(a: T): W<string>;
-export declare function Swapped<T, U>(a: T): W<U>;
-export declare function Num(n: number): W<number>;
-export declare function Anything(n: any): W<any>;
-export declare function Over<T>(a: T): W<T>;
-export declare function Over(s: string): W<string>;`;
-    for (const options of [undefined, { strict: false, strictNullChecks: false }]) {
-      expect(proven(on("A | null"), constructors, options)).toEqual(["Some"]);
-      expect(proven(on("A"), constructors, options)).toEqual(["Some"]);
-      // Something was made of the argument, or could have been.
-      expect(proven(on("A[]"), constructors, options)).toEqual([]);
-      expect(proven(on("{ value: A }"), constructors, options)).toEqual([]);
-      expect(proven(on("unknown"), constructors, options)).toEqual([]);
-      expect(proven(on("any"), constructors, options)).toEqual([]);
-    }
-    // A number can be rounded, clamped or refused: the signature is the same.
     expect(
-      proven(
-        "/** @opaque number */\nexport interface Meters { add(o: Meters): Meters; }",
-        `export declare function Meters(n: number): Meters;
-export declare function FromText(s: string): Meters;`
-      )
-    ).toEqual([]);
+      erased(`
+export declare function Some<T>(a: T): W<T>;
+export declare function Num(n: number): W<number>;
+/** Its argument. @opaque-identity in prose is no tag. */
+export declare function Prose<T>(a: T): W<T>;
+/** @opaque-identity */
+export declare function Marked<T>(a: T): W<T>;
+/**
+ * A number.
+ *
+ * @opaque-identity it is one already
+ */
+export declare function Said(n: number): W<number>;
+/** @opaque-identity */
+export declare function Half<T>(a: T): W<T>;
+export declare function Half(s: string): W<string>;
+/** @opaque-identity */
+export declare function Both<T>(a: T): W<T>;
+/** @opaque-identity */
+export declare function Both(s: string): W<string>;`)
+    ).toEqual(["Both", "Marked", "Said"]);
   });
 
   it("replaces a constant only by a literal", () => {
@@ -462,7 +449,7 @@ export const Stamp = new Date() as unknown as M;
     });
   });
 
-  it("takes `value` for the representation only when its type is that", () => {
+  it("reads the value itself for `value`, unless the representation has one of its own", () => {
     const erased = (representation: string, value: string, before = "") =>
       runOpaqueMacro(
         `${before}\n/** @opaque ${representation} */\nexport interface W<A> { ${value}; }`
@@ -481,11 +468,17 @@ export const Stamp = new Date() as unknown as M;
 
     expect(erased("{ value: number; currency: string }", "value: number")).toBe(false);
     expect(erased("{ value: string; unit: string }", "readonly value: string")).toBe(false);
-    expect(erased("string", "readonly value: number")).toBe(false);
-    expect(erased("A | null", "readonly value: A")).toBe(false);
-    expect(erased("number", "readonly value: any")).toBe(false);
+    // Neither, or not readable: the representation has no `value` to leave the read for.
+    expect(erased("string", "readonly value: number")).toBe(true);
+    expect(erased("Omit<{ x: A; y: 1 }, 'x'>", "value: { y: 1 }")).toBe(true);
+    expect(erased("{ value: string } | { value: number }", "value: string | number")).toBe(false);
+    expect(erased("Record<string, number>", "value: number")).toBe(false);
+    expect(erased("{ [k: string]: number }", "value: number")).toBe(false);
+    expect(erased("Record<string, number>", "value: { [k: string]: number }")).toBe(true);
+    expect(erased("A | null", "readonly value: A")).toBe(true);
+    expect(erased("number", "readonly value: any")).toBe(true);
     expect(erased("A | undefined", "value?: A")).toBe(true);
-    expect(erased("A | null", "value?: A")).toBe(false);
+    expect(erased("A | null", "value?: A")).toBe(true);
     // Its own `value`, or the representation's: either has the type.
     const tree = "interface Tree { value: Tree | null }";
     expect(erased("Tree | null", "value: Tree | null", tree)).toBe(false);
@@ -764,7 +757,7 @@ export function map<A, B>(o: Opt<A>, f: (a: A) => B): Opt<B> { return null as an
   it("is silent when the declaration is indexed", () => {
     const messages = expandWithProvider(SOURCE, (d, program) =>
       ts.isInterfaceDeclaration(d)
-        ? deriveOpaqueInterfaceRewrite(d, d.getSourceFile(), program.getTypeChecker())
+        ? deriveOpaqueInterfaceRewrite(d, d.getSourceFile(), program)
         : undefined
     );
     expect(messages).toEqual([]);

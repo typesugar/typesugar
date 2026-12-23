@@ -228,9 +228,9 @@ consumer-side transformer reads to enable dot-syntax.
    exports of the `.d.ts` module that declares the `@opaque` type: exported functions
    whose first parameter is the type become its methods (`map(opt, f)` for `opt.map(f)`),
    exported PascalCase functions returning it and constants typed `Option<never>` become
-   its constructors. In a consumer, a call of `Some<A>(a: A)` is replaced by its argument.
-   A call of `Meters(n: number)` is not: a `.d.ts` doesn't say whether it rounds or refuses
-   `n` ([what is erased](#what-is-erased)). The
+   its constructors. Mark a constructor that only returns its argument with
+   `@opaque-identity`, and a consumer's call of it is erased. Without the mark it is called,
+   since a `.d.ts` doesn't say what a function does ([what is erased](#what-is-erased)). The
    exports are read through the type checker, so a per-module `.d.ts` (`export declare
 function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    `declare function map` with one `export { … }` list, renames included) both work. The
@@ -274,18 +274,59 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
 
 ### What is erased
 
-An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`), and only where the
-result is proven to be the same value at run time. Everything else stays as written:
+An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`):
 
 | Written                         | Replaced by       | When                                                                                                      |
 | ------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
 | A constructor call, `Meters(5)` | Its argument, `5` | The function's body is one `return` of its only parameter (type assertions allowed), which has no default |
-| The same, from a `.d.ts`        | Its argument      | The parameter's type is a type parameter that nothing constrains: `Some<A>(a: A): Option<A>`              |
+| The same, from a `.d.ts`        | Its argument      | The declaration is marked `@opaque-identity`, on every overload                                           |
 | A constant, `None`              | Its value, `null` | Its initializer is a literal; from a `.d.ts`, its type allows one value (`Option<never>` on `A \| null`)  |
-| A read of `m.value`             | `m`               | `value` is declared with the type in the `@opaque` tag                                                    |
+| A read of `m.value`             | `m`               | The underlying type has no `value` of its own                                                             |
 
 A constructor that validates, rounds or parses (`if (n < 0) throw …`) is always called, and
 a constant made by a call (`const Marathon = Meters(42195)`) is always imported.
+
+#### Marking a constructor for consumers
+
+```ts
+/** @opaque-identity */
+export function Meters(n: number): Meters {
+  return n as unknown as Meters;
+}
+```
+
+The mark goes into your `.d.ts`, where a consumer's transformer reads it. In a file that
+imports `typesugar`, building the library checks the mark: it is an error on a function whose
+body does more than return its parameter, on an overload set where only some are marked, and
+on a constructor it can't work for (an arrow function in a `const`, a `let`, one that isn't
+exported). A library built by plain `tsc` isn't checked. There the mark is your promise, as the
+`@opaque` tag is: if it is wrong, consumers skip what the constructor does.
+
+#### An accessor named `value`
+
+Declare `value` with the type in the tag: `readonly value: number` on `@opaque number`. If the
+underlying type has a `value` itself (`@opaque { value: number; unit: string }`), `m.value`
+reads that field. A `value` that can be neither, such as `value: number` on `@opaque string`, is an
+error where it is declared. TypeScript decides what the type in the tag means, so it can be any
+type that is in scope at the interface, another `@opaque` type included. Name an `@opaque` type
+inside another type as the tag does: `readonly value: Meters[]` on `@opaque Meters[]`, not `number[]`.
+
+A description can follow the type: `/** @opaque number - the distance in metres */`.
+
+#### An `@opaque` value as a structural type
+
+TypeScript sees the interface, so it accepts an `@opaque` value wherever an object with those
+members is expected. The run-time value doesn't have them, and nothing reports it yet:
+
+```ts
+const total = (xs: { value: number }[]) => xs.reduce((sum, x) => sum + x.value, 0);
+total([Meters(5)]); // NaN: at run time, 5 has no `value`
+const copy = { ...Meters(5) }; // {}
+```
+
+The same goes for a constraint (`T extends { value: number }`) and for a method the constraint
+asks for. Pass an object that has the member (`total([{ value: Meters(5).value }])`), or write
+the function for the type itself (`(xs: Meters[]) => …`), where `x.value` is erased.
 
 ### Worked example: `@typesugar/fp` Option
 
@@ -296,6 +337,10 @@ functions co-located:
 /** @opaque A | null */
 export interface Option<A> {
   map<B>(f: (a: A) => B): Option<B>; /* … */
+}
+/** @opaque-identity */
+export function Some<A>(value: A): Option<A> {
+  return value as unknown as Option<A>;
 }
 export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B> {
   /* … */

@@ -11,6 +11,11 @@ interface Meters {
     add(other: Meters): Meters;
     scale(by: number): Meters;
 }
+/**
+ * A number is one already.
+ *
+ * @opaque-identity
+ */
 declare function Meters(n: number): Meters;
 declare function add(a: Meters, b: Meters): Meters;
 declare function scale(m: Meters, by: number): Meters;

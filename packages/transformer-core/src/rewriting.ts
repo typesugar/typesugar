@@ -2316,20 +2316,16 @@ export function tryEraseOpaqueConstructorCall(
     if (ctor.kind === "identity") {
       // `Box(...pair)`: which argument is the value isn't known here. The
       // constructor is a function that returns it, so the call stays.
-      if (node.arguments.some((a) => ts.isSpreadElement(a))) return undefined;
-      if (node.arguments.length !== 1) {
-        ctx.reportWarning(
-          node,
-          `Identity constructor '${ctorName}' expects exactly 1 argument, got ${node.arguments.length}`
-        );
-        return undefined;
-      }
+      // `Opt()` for an optional parameter has none; TypeScript reports a wrong
+      // number of them.
+      const [argument] = node.arguments;
+      if (!argument || node.arguments.length > 1 || ts.isSpreadElement(argument)) return undefined;
 
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(arg) → arg`);
       }
 
-      const visited = ts.visitNode(node.arguments[0], visit) as ts.Expression;
+      const visited = ts.visitNode(argument, visit) as ts.Expression;
       const typeArguments = visitTypeArguments(node, visit);
       const written = (value: ts.Expression): ts.Expression =>
         ctx.factory.updateCallExpression(node, node.expression, typeArguments, [value]);

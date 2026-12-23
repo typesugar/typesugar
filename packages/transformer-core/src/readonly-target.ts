@@ -113,3 +113,23 @@ function isModuleNamespace(checker: ts.TypeChecker, e: ts.Expression): boolean {
     (checker.getSymbolAtLocation(e)?.declarations ?? []).some(ts.isNamespaceImport)
   );
 }
+
+/**
+ * Is `target` an export read through a namespace object that TypeScript lets
+ * one assign to: `export * as ns`, `await import("m")`, a `const` that holds
+ * one? The assignment throws, and no error says so. By the symbol of the
+ * object's type, which is the module's own; a `namespace X {}` of TypeScript's
+ * is an ordinary object.
+ */
+export function isUncheckedModuleExport(checker: ts.TypeChecker, target: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
+  if (isModuleNamespace(checker, target.expression)) return false;
+  const type = checker.getTypeAtLocation(target.expression);
+  return (type.isIntersection() ? type.types : [type]).some((t) =>
+    t
+      .getSymbol()
+      ?.declarations?.some(
+        (d) => ts.isSourceFile(d) || (ts.isModuleDeclaration(d) && ts.isStringLiteral(d.name))
+      )
+  );
+}

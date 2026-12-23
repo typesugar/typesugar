@@ -189,7 +189,8 @@ the expanded check needs no rules, so what it reports is what the emitted code g
   JavaScript doesn't have (`Some(42)`, `m.value`) are still in the text that is checked. So
   a use of an opaque type's hidden members is an error, and so is an implicit conversion in your own code
   (`const o: Option<number> = maybeNull`): write `fromNullable(maybeNull)` or an
-  assertion. The default check still accepts implicit conversions.
+  assertion. The default check still accepts most implicit conversions; inside `match`,
+  `let:` and contracts it reads the expanded code and can report one.
 
 `--verbose` lists every error of the expanded program that was not reported, with the
 reason.

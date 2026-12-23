@@ -1,7 +1,8 @@
 /**
- * Activation marker (PEP-052) — import this module to activate contract-block
- * LABEL syntax (`requires:` / `ensures:` blocks implicitly applying
- * `@contract`) in the importing file.
+ * The contract-block labels (PEP-066 §6): `requires:` / `ensures:` blocks,
+ * which implicitly apply `@contract`. Import them with the module (all its
+ * labels, under their own names) or by name, under a name of the file's
+ * choosing (`import { requires as pre } from "@typesugar/contracts/syntax"`):
  *
  * ```ts
  * import "@typesugar/contracts/syntax";
@@ -15,3 +16,16 @@
  * @syntax-labels contract
  */
 export const __typesugar_syntax_labels_contract = true;
+
+/**
+ * `requires: { ... }`: preconditions (the contract macro). The value only
+ * names the label for imports; the transformer consumes the label and
+ * removes its import from the output.
+ */
+export const requires: { readonly __typesugarLabel: "requires" } = Object.freeze({
+  __typesugarLabel: "requires",
+});
+/** `ensures: { ... }` / `ensures: (result) => { ... }`: postconditions (the contract macro). */
+export const ensures: { readonly __typesugarLabel: "ensures" } = Object.freeze({
+  __typesugarLabel: "ensures",
+});
