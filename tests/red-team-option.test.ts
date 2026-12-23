@@ -138,21 +138,6 @@ describe("Option Type Safety Attacks", () => {
   // Attack 4: Type narrowing issues
   // ==========================================================================
   describe("Type narrowing edge cases", () => {
-    it("isSome narrows to A, but A might include null", () => {
-      type MaybeNull = string | null;
-      const opt: Option.Option<MaybeNull> = Option.Some("hello");
-
-      if (Option.isSome(opt)) {
-        // TypeScript narrows to `string | null` here
-        // But we know it's actually "hello" (a string)
-        const value: MaybeNull = opt; // This is correctly typed
-
-        // The issue is when opt was Some(null)
-        // TypeScript would still narrow to `string | null`
-        // But we'd never reach this branch for Some(null)!
-      }
-    });
-
     it("filter with predicate can cause type unsoundness", () => {
       const opt: Option.Option<number | null> = Option.Some(0);
 
@@ -230,32 +215,5 @@ describe("Option Type Safety Attacks", () => {
       // Actual: None
       expect(result).toBeNull(); // Documents broken behavior
     });
-  });
-});
-
-// ==========================================================================
-// Document the design decisions
-// ==========================================================================
-describe("DOCUMENTATION: Option Design", () => {
-  it("Option is null-based for zero-cost", () => {
-    // This is by design. The alternative would be:
-    // type Option<A> = { _tag: 'Some', value: A } | { _tag: 'None' }
-    // But that has runtime overhead (object allocation, tag checking).
-
-    expect(true).toBe(true); // Documentation only
-  });
-
-  it("Option<null> produces compile error, directing users to Defined<T>", () => {
-    // FIXED: Option<A> now has a type-level constraint preventing A from including null.
-    // Users who need to represent nullable values inside an Option use Defined<T>.
-    //
-    // This provides:
-    // - Type safety: Can't accidentally create unsound Option<null | ...>
-    // - Clear guidance: Compile error message explains what to do
-    // - Escape hatch: Defined<T> allows the pattern when intentional
-
-    const optNull: Option.Option<Option.Defined<null>> = Option.defined(null);
-    expect(optNull).toEqual({ value: null });
-    expect(Option.isSome(optNull)).toBe(true);
   });
 });

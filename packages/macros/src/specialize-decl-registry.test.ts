@@ -69,7 +69,7 @@ describe("registerInstanceMethodsFromAST — declaration identity", () => {
           ]);
         });
       }
-      const [a, b] = decls.map((d) => getInstanceMethodsForDeclaration(d));
+      const [a, b] = decls.map((d) => getInstanceMethodsForDeclaration(program, d));
       expect(bodyText(a?.methods.get("equals")?.node)).toContain("a.n === b.n");
       expect(bodyText(b?.methods.get("equals")?.node)).toContain("a.n !== b.n");
       expect(a).not.toBe(b);
@@ -90,7 +90,7 @@ describe("registerInstanceMethodsFromAST — declaration identity", () => {
           ctx.factory.createStringLiteral("Eq<Thing>"),
         ]);
       });
-      const entry = getInstanceMethodsForDeclaration(firstVarDecl(sf));
+      const entry = getInstanceMethodsForDeclaration(program, firstVarDecl(sf));
       expect(entry?.brand).toBe("Thing");
       expect(bodyText(entry?.methods.get("equals")?.node)).toContain("a.n === b.n");
     });

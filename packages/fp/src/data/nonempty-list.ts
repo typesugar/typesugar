@@ -13,6 +13,7 @@ import { Some, None, isSome } from "./option.js";
 import type { Eq, Ord, Ordering } from "../typeclasses/eq.js";
 import type { Show } from "../typeclasses/show.js";
 import type { Semigroup } from "../typeclasses/semigroup.js";
+import { fromTheRight, withCombineMany } from "../internal/combine-many.js";
 
 // ============================================================================
 // NonEmptyList Type Definition
@@ -466,6 +467,8 @@ export function getShow<A>(S: Show<A>): Show<NonEmptyList<A>> {
     show: (nel) => `NonEmptyList(${toArray(nel).map(S.show).join(", ")})`,
   };
 }
+
+withCombineMany(concat, fromTheRight(concat));
 
 /**
  * Semigroup instance for NonEmptyList (concatenation)

@@ -36,9 +36,12 @@ import {
   globalResolutionScope,
   isInOptedOutScope,
   isMacroOptedOut,
-  isSyntheticNode,
   getSuggestionsForSymbol,
   formatSuggestionsMessage,
+  addImportFixes,
+  isSyntheticNode,
+  topLevelNames,
+  TS9060,
   TS9101,
   TS9102,
   TS9103,
@@ -355,6 +358,21 @@ function importsMacroModule(sourceFile: ts.SourceFile): boolean {
   );
 }
 
+/** Does the file import something of a macro package that `@derive` could name? */
+function importsTypeclass(ctx: MacroContextImpl): boolean {
+  const { sourceFile, typeChecker, program } = ctx;
+  return sourceFile.statements.some((stmt) => {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) return false;
+    const named = stmt.importClause?.namedBindings;
+    return (
+      isMacroModuleSpecifier(stmt.moduleSpecifier.text) &&
+      !!named &&
+      ts.isNamedImports(named) &&
+      named.elements.some((e) => resolveTypeclassNameAt(typeChecker, e.name.text, stmt, program))
+    );
+  });
+}
+
 function reportInactiveJSDocDerive(
   ctx: MacroContextImpl,
   tag: ts.JSDocTag,
@@ -362,13 +380,26 @@ function reportInactiveJSDocDerive(
 ): void {
   const names = inactive.map((a) => (ts.isIdentifier(a) ? a.text : "?"));
   const list = names.join(", ");
-  ctx.reportWarning(
-    tag,
+  const missing = inactive.filter(ts.isIdentifier).map((a) => ({ name: a.text, typeOnly: true }));
+  const notInScope = ctx.diagnostic(TS9060).at(tag).withArgs({ name: list });
+  notInScope.note(
     `@derive ${list} was ignored: ${names.length === 1 ? `'${list}' is` : "they are"} not ` +
       `imported or declared in this file. A JSDoc @derive applies only to a derivable the ` +
       `file imports from its package (\`import type { Eq } from "typesugar"\`), so ` +
       `another tool's @derive tag is never taken for typesugar's.`
   );
+  // Import only names that are not already something else here.
+  const taken = topLevelNames(ctx.sourceFile);
+  if (missing.length === inactive.length && !missing.some((n) => taken.has(n.name))) {
+    const fixes = addImportFixes(ctx.program, ctx.sourceFile, missing);
+    // Importing the name turns the derive on. Where the file derives nothing
+    // of typesugar's yet, the tag may be another tool's.
+    const mayBeAnothers = !importsTypeclass(ctx);
+    for (const fix of fixes) {
+      notInScope.fix(mayBeAnothers ? { ...fix, safe: false } : fix);
+    }
+  }
+  notInScope.emit();
 }
 
 /**
@@ -700,6 +731,9 @@ export function expandDeriveDecorator(
     }
 
     const deriveName = arg.text;
+    // A JSDoc @derive's names are identifiers made from the tag's text, with
+    // no position: report at the type's name instead of the top of the file.
+    const at = isSyntheticNode(arg) ? (node.name ?? node) : arg;
 
     // 1. Check for a registered derive macro (code-gen derives)
     // `@derive(X)` names X without an import binding we resolve: the file's
@@ -718,7 +752,7 @@ export function expandDeriveDecorator(
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
       } catch (error) {
-        ctx.reportError(arg, `Derive macro expansion failed: ${error}`);
+        ctx.reportError(at, `Derive macro expansion failed: ${error}`);
       }
       continue;
     }
@@ -727,7 +761,7 @@ export function expandDeriveDecorator(
 
     // Check for empty types (no fields to derive from)
     if (typeInfo.fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
-      ctx.diagnostic(TS9104).at(arg).withArgs({ typeclass: deriveName, type: typeName }).emit();
+      ctx.diagnostic(TS9104).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
       continue;
     }
 
@@ -741,7 +775,7 @@ export function expandDeriveDecorator(
         if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
           ctx
             .diagnostic(TS9101)
-            .at(arg)
+            .at(at)
             .withArgs({
               typeclass: deriveName,
               type: typeName,
@@ -757,7 +791,7 @@ export function expandDeriveDecorator(
     if (ts.isTypeAliasDeclaration(node)) {
       const sumCheck = tryExtractSumType(ctx, node);
       if (!sumCheck && ts.isUnionTypeNode(node.type)) {
-        ctx.diagnostic(TS9103).at(arg).withArgs({ typeclass: deriveName, type: typeName }).emit();
+        ctx.diagnostic(TS9103).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
         continue;
       }
     }
@@ -798,7 +832,7 @@ export function expandDeriveDecorator(
         continue;
       }
     } catch (error) {
-      reportGenericDeriveFailure(ctx, arg, deriveName, error);
+      reportGenericDeriveFailure(ctx, at, deriveName, error);
       continue;
     }
 
@@ -816,7 +850,7 @@ export function expandDeriveDecorator(
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
       } catch (error) {
-        ctx.reportError(arg, `Typeclass derive macro expansion failed: ${error}`);
+        ctx.reportError(at, `Typeclass derive macro expansion failed: ${error}`);
       }
       continue;
     }
@@ -835,7 +869,7 @@ export function expandDeriveDecorator(
     const message = suggestionMsg
       ? `Unknown derive: '${deriveName}'. ${why}\n\n${suggestionMsg}`
       : `Unknown derive: '${deriveName}'. ${why}`;
-    ctx.reportError(arg, message);
+    ctx.reportError(at, message);
   }
 
   return statements.length > 0 ? functionsFirst(statements) : undefined;

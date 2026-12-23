@@ -438,7 +438,7 @@ export function checkExpandedProgram(
 
   // --- Policy 8: discarded code -------------------------------------------
   // An identifier the user wrote: the text as written has the same name at
-  // its mapped position (a preprocessor's own tag, `__letyield_0`, has none).
+  // its mapped position (a preprocessor's own tag, `__labelvalue_0`, has none).
   const writtenIdentifier = (aFile: ts.SourceFile, id: ts.Identifier): boolean => {
     const w = writtenOf(key(aFile.fileName)).text;
     if (!w) return true;
