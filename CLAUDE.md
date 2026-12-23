@@ -290,6 +290,17 @@ JSDoc tags matched by bare name, for a stated reason:
   the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
   decorator form is resolved to `@typesugar/type-system`'s export.
 
+## One spelling for each job
+
+Each job has one spelling (PEP-070, accepted 2026-12-23). A second is added only for a job
+the first can't do, and the docs say which job. A new spelling for an existing job replaces
+the old one, with a deprecation and an automatic fix, in the same release.
+
+This covers macros, labels, tags, directives, decorators, options and exported functions.
+Before adding one, look for the form that does the job today: extend it, or retire it in the
+same change. An alias "for convenience" is a second spelling. PEP-070's first table lists the
+forms that are kept and the ones on their way out; new code, docs and examples use the kept ones.
+
 ## Calling the type checker on macro-generated nodes
 
 A synthesized AST node (`pos`/`end` of `-1`, never part of the `Program`
