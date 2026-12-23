@@ -434,9 +434,9 @@ export class BodyFacts {
     const array = this.terms.read(parameter.name as ts.Identifier);
     if (!array) return undefined;
     const variable = parameter.name.getText();
-    const shown = facts("element");
     const of: ElementFacts["of"] = ({ expr, variables, untilEffect }) => {
       if (expr.kind !== "id") return [];
+      const shown = facts(this.terms.show(expr));
       return facts(expr.name).map((fact, i) => {
         const { predicate } = shown[i];
         const trusts: TrustedFact[] = [
