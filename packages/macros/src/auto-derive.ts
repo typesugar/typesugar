@@ -2017,29 +2017,51 @@ function elementPairs(
   return checker.getTypeArguments(a as ts.TypeReference).map((t, i) => [t, ofB[i]] as const);
 }
 
-/** Has this pair been asked about? Records it, so that a type that contains itself ends. */
-function askedBefore(seen: Map<ts.Type, Set<ts.Type>>, a: ts.Type, b: ts.Type): boolean {
-  const others = seen.get(a) ?? new Set();
-  if (others.has(b)) return true;
-  seen.set(a, others.add(b));
+/** The type arguments of an interface's or a class's instantiation. */
+function typeArgumentsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] {
+  const reference = ((t as ts.ObjectType).objectFlags ?? 0) & ts.ObjectFlags.Reference;
+  return reference ? checker.getTypeArguments(t as ts.TypeReference) : [];
+}
+
+/** A question about two types, with its answer: yes while it is open, so that a recursive type ends. */
+interface Asked {
+  readonly about: readonly unknown[];
+  yes: boolean;
+}
+
+/**
+ * The answer to the question `about`, worked out once. A no also drops each
+ * yes given since the question was opened, which may rest on it.
+ */
+function ask(seen: Asked[], about: readonly unknown[], answer: () => boolean): boolean {
+  const before = seen.find((s) => s.about.every((x, i) => x === about[i]));
+  if (before) return before.yes;
+  const asked: Asked = { about, yes: true };
+  const next = seen.push(asked);
+  if (answer()) return true;
+  asked.yes = false;
+  seen.push(...seen.splice(next).filter((s) => !s.yes));
   return false;
 }
 
 /** Does code for `own` read every field of `value`, a type that values of `own` pass for? */
-function readsAll(
-  ctx: MacroContext,
-  own: ts.Type,
-  value: ts.Type,
-  seen = new Map<ts.Type, Set<ts.Type>>()
-): boolean {
-  const checker = ctx.typeChecker;
+function readsAll(ctx: MacroContext, own: ts.Type, value: ts.Type, seen: Asked[] = []): boolean {
   if (own === value || isPrimitiveLike(value)) return true;
-  if (askedBefore(seen, own, value)) return true;
+  return ask(seen, [own, value], () => readsParts(ctx, own, value, seen));
+}
+
+/** {@link readsAll} for two types that aren't the same. */
+function readsParts(ctx: MacroContext, own: ts.Type, value: ts.Type, seen: Asked[]): boolean {
+  const checker = ctx.typeChecker;
   if (value.isUnion()) return value.types.every((t) => readsAll(ctx, own, t, seen));
   if (own.isUnion()) return own.types.some((t) => readsAll(ctx, t, value, seen));
   const elements = elementPairs(checker, own, value);
   if (elements) return elements.every(([a, b]) => readsAll(ctx, a, b, seen));
-  if (isLibType(ctx, value)) return true;
+  if (isLibType(ctx, value)) {
+    // What a `Map` or a `Set` holds is in its type arguments.
+    const [held, given] = [typeArgumentsOf(checker, own), typeArgumentsOf(checker, value)];
+    return held.length !== given.length || held.every((t, i) => readsAll(ctx, t, given[i], seen));
+  }
   const indexed = (t: ts.Type) => checker.getIndexInfosOfType(t).length > 0;
   if (indexed(value) && !indexed(own)) return false;
   const read = readFields(own);
@@ -2114,7 +2136,7 @@ function sameFields(
   fileA: ts.SourceFile,
   b: ts.Type,
   fileB: ts.SourceFile,
-  seen = new Map<ts.Type, Set<ts.Type>>()
+  seen: Asked[] = []
 ): boolean {
   const checker = ctx.typeChecker;
   // An instance for a field is looked up from the file of the derive.
@@ -2128,20 +2150,27 @@ function sameFields(
     if (x === y && fileA === fileB) return true;
     const [p, q] = [splitNullable(ctx, x), splitNullable(ctx, y)];
     if (p.nullable !== q.nullable) return false;
-    if (askedBefore(seen, x, y)) return true;
-    const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
-    if (ofX && ofY) {
-      if (ofX.origin && ofX.origin === ofY.origin) return true;
-      if (!ofX.derivedIn || !ofY.derivedIn || ofX.otherType || ofY.otherType) return false;
-      if (p.base.isUnion() || q.base.isUnion()) return false;
-      return sameFields(ctx, tc, p.base, ofX.derivedIn, q.base, ofY.derivedIn, seen);
-    }
-    // A declaration file doesn't say which instances its derives used, so
-    // its fields are taken by their types.
-    if (ofX || ofY) return x === y && (ofX ? fileB : fileA).isDeclarationFile;
-    if (x === y && x.isUnion()) return x.types.every((t) => alike(t, t));
-    const elements = elementPairs(checker, p.base, q.base);
-    return elements ? elements.every(([t, u]) => alike(t, u)) : x === y;
+    return ask(seen, [x, y, fileA, fileB], () => {
+      const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
+      if (ofX && ofY) {
+        if (ofX.origin && ofX.origin === ofY.origin) return true;
+        if (!ofX.derivedIn || !ofY.derivedIn || ofX.otherType || ofY.otherType) return false;
+        if (p.base.isUnion() || q.base.isUnion()) return false;
+        return sameFields(ctx, tc, p.base, ofX.derivedIn, q.base, ofY.derivedIn, seen);
+      }
+      // A declaration file doesn't say which instances its derives used, so its
+      // fields are taken by their types. It can't have used one that is written
+      // by hand in a source file.
+      const known = ofX ?? ofY;
+      if (known) {
+        const byHand =
+          !known.derivedIn && known.origin?.getSourceFile().isDeclarationFile === false;
+        return x === y && !byHand && (ofX ? fileB : fileA).isDeclarationFile;
+      }
+      if (x === y && x.isUnion()) return x.types.every((t) => alike(t, t));
+      const elements = elementPairs(checker, p.base, q.base);
+      return elements ? elements.every(([t, u]) => alike(t, u)) : x === y;
+    });
   };
   const ofA = readFields(a);
   const ofB = readFields(b);

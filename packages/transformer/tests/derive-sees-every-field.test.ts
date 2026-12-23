@@ -384,6 +384,51 @@ const result = [
     ).toEqual([{ kind: "box", v: { n: 1, note: "x" } }, -1]);
   });
 
+  it("an instance for another type must read what a member's collections hold", () => {
+    const eq = (T: string, same: string) =>
+      `Eq<${T}> = { equals: (a, b) => ${same}, notEquals: (a, b) => !(${same}) };`;
+    const types = `interface Short { n: number }
+interface Long { n: number; note?: string }
+interface A { kind: "a"; v: V1 }
+interface B { kind: "a"; v: V1; w?: number }
+interface X { kind: "a"; v: V2 }\n`;
+    const longs = (all: string) => `const v = (note: string): X => ({ kind: "a", v: ${all} });
+/** @derive(Eq) */ type U = X | { kind: "b" };
+const result = [U.Eq.equals(v("a"), v("a")), U.Eq.equals(v("a"), v("b"))];`;
+    const notes = (all: string) => `${all}(a) === ${all}(b)`;
+    for (const [name, short, long, value, list] of [
+      [
+        "Map",
+        "Map<string, Short>",
+        "Map<string, Long>",
+        `new Map([["k", { n: 1, note }]])`,
+        "[...m.values()]",
+      ],
+      ["Set", "Set<Short>", "Set<Long>", `new Set([{ n: 1, note }])`, "[...m]"],
+    ]) {
+      expect(
+        outcome(
+          `collection-${name}`,
+          `${types.replaceAll("V1", short).replaceAll("V2", long)}
+/** @impl Eq<A> */ export const eqA: ${eq("A", "a.v.size === b.v.size")}
+const text = (m: ${long}) => JSON.stringify(${list});
+/** @impl Eq<${long}> */ export const eqLongs: ${eq(long, notes("text"))}
+${longs(value)}`
+        )
+      ).toEqual([true, false]);
+    }
+    // Of a union, some member must read it all, and a member that doesn't says nothing for the next.
+    expect(
+      outcome(
+        "either-of-two",
+        `${types.replaceAll("V1", "Short").replaceAll("V2", "Long")}type H = A | B;
+/** @impl Eq<H> */ export const eqH: ${eq("H", "a.v.n === b.v.n")}
+/** @impl Eq<Long> */ export const eqLong: ${eq("Long", "a.n === b.n && a.note === b.note")}
+${longs("{ n: 1, note }")}`
+      )
+    ).toEqual([true, false]);
+  });
+
   it("an instance for another type that reads all of a union's member still serves it", () => {
     expect(
       outcome(
@@ -504,6 +549,46 @@ const by = (name: string): Group => ({ by: { id: 1, name }, team: { id: 1 } });
 const result = [Group.Eq.equals(by("a"), by("a")), Group.Eq.equals(by("a"), by("b"))];`
       )
     ).toEqual([true, false]);
+  });
+
+  it("a field type is compared again for other files, which have other instances", () => {
+    const by = (part: string) =>
+      `/** @impl Eq<Date> */
+const eqDate: Eq<Date> = { equals: (a, b) => a.${part}() === b.${part}(), notEquals: (a, b) => a.${part}() !== b.${part}() };`;
+    const member = (T: string) => `import { eqDate } from "./date.js";
+import { ${T}M } from "./${T}m.js";
+void eqDate;
+/** @derive(Eq) */ export interface ${T} { kind: "held"; from: "${T}"; at: Date; m: ${T}M }`;
+    const files = {
+      "date.ts": by("getTime").replace("const", "export const"),
+      "Pm.ts": `${by("getTime")}\n/** @derive(Eq) */ export interface PM { at: Date }`,
+      "Qm.ts": `${by("getFullYear")}\n/** @derive(Eq) */ export interface QM { at: Date }`,
+      "P.ts": member("P"),
+      "Q.ts": member("Q"),
+      "main.ts": `import { P } from "./P.js";
+import { Q } from "./Q.js";
+/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
+    };
+    const errors = errorsIn("other-files", files);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("which differ in their fields or their instances");
+  });
+
+  it("a declaration file can't use an instance that is written by hand in the project", () => {
+    const files = (instance: string) => ({
+      "q.d.ts": `/** @derive(Eq) */ export interface Q { kind: "held"; from: "q"; at: Date }
+export declare namespace Q { /** @impl Eq<Q> */ const Eq: import("typesugar").Eq<Q>; }`,
+      "main.ts": `import { Q } from "./q.js";
+${instance}
+/** @derive(Eq) */ interface P { kind: "held"; from: "p"; at: Date }
+/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
+    });
+    const byYear = `/** @impl Eq<Date> */
+const byYear: Eq<Date> = { equals: (a, b) => a.getFullYear() === b.getFullYear(), notEquals: (a, b) => a.getFullYear() !== b.getFullYear() };`;
+    expect(errorsIn("hidden-by-hand", files(byYear), ["main.ts"])[0]).toContain(
+      "which differ in their fields or their instances"
+    );
+    expect(errorsIn("hidden-std", files(`import "@typesugar/std";`), ["main.ts"])).toEqual([]);
   });
 
   it("members from declaration files, which hide the instances they use, are taken by their types", () => {

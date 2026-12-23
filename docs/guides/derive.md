@@ -383,7 +383,7 @@ type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; h
 
 That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
 
-Two members may share a value when the derive needs the same code for both: `Eq`, for example, when their fields have the same names and types, and neither has an instance written by hand. When they need different code, the derive is an error that names the two. `Ord` always needs a value per member, because the value decides which member comes first.
+Two members may share a value when the derive needs the same code for both: `Eq`, for example, when their fields have the same names and types, and neither has an instance written by hand. When they need different code, the derive is an error that names the two. `Clone` also refuses two members that each contain themselves. `Ord` always needs a value per member, because the value decides which member comes first.
 
 The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
 
