@@ -782,7 +782,7 @@ describe("what a removed check trusts", () => {
 
   it("is the refined type of the elements", () => {
     const [condition] = conditionsOf(fileOf.get("the elements' refined type, in a Vec")!);
-    const predicate = "element > 0 && Number.isFinite(element)";
+    const predicate = "each > 0 && Number.isFinite(each)";
     expect(condition.trusts).toEqual([
       { source: "refined-element", variable: "v", type: "Vec<Positive, 3>", predicate },
       { source: "object-state", predicate },
