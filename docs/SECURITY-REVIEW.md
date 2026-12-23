@@ -111,7 +111,8 @@ approve-macros`, which writes a committed, reviewable decision into
 > recommendation couldn't either: approving a name once doesn't
 > cryptographically pin future installs of that name, and it doesn't
 > constrain a package that registers via `globalRegistry.register()` as a
-> side effect of being imported for an unrelated (non-macro) reason. The
+> side effect of being imported for an unrelated (non-macro) reason. Nor does
+> it stop a malicious dependency that takes the name of a trusted package. The
 > honest trust-model statement, including this residual gap, is published
 > in [`SECURITY.md`](./SECURITY.md); the identity-verification piece
 > remains future work (#14).
@@ -542,7 +543,7 @@ function createHardenedSandbox(permissions: ComptimePermissions): vm.Context {
 | -------- | -------------------------------------- | ------ | -------------------------------------- |
 | **P0**   | Path sandboxing in include macros (F2) | Small  | Blocks arbitrary file read             |
 | **P0**   | `--typesugar-expand` CLI tool          | Medium | Primary detection mechanism            |
-| **P1**   | Macro allowlist in config (F1)         | Medium | Blocks malicious packages              |
+| **P1**   | Macro allowlist in config (F1)         | Medium | Records which macro packages may run   |
 | **P1**   | Comptime sandbox hardening (F3)        | Medium | Prevents sandbox escape                |
 | **P1**   | Expansion audit log                    | Medium | CI-reviewable record of macro behavior |
 | **P2**   | Deny-by-default capabilities (F4)      | Large  | Least privilege by default             |

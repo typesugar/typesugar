@@ -32,6 +32,7 @@
 
 import * as ts from "typescript";
 import {
+  booleanLiteralValue,
   defineExpressionMacro,
   globalRegistry,
   isSyntheticNode,
@@ -42,6 +43,7 @@ import {
   TS9216,
   TS9226,
 } from "@typesugar/core";
+import { warnConstantNames } from "./match-constant-names.js";
 import { missingChainArmsFix } from "./match-missing-fix.js";
 import {
   extractorErrorReported,
@@ -504,7 +506,7 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
   if (ts.isNumericLiteral(pattern)) {
     return { kind: "literal", node: pattern };
   }
-  if (ts.isStringLiteral(pattern)) {
+  if (ts.isStringLiteralLike(pattern)) {
     return { kind: "literal", node: pattern };
   }
   if (pattern.kind === ts.SyntaxKind.TrueKeyword || pattern.kind === ts.SyntaxKind.FalseKeyword) {
@@ -738,10 +740,7 @@ export interface ScrutineeAnalysis {
 export function getLiteralValueFromType(type: ts.Type): string | undefined {
   if (type.isStringLiteral()) return JSON.stringify(type.value);
   if (type.isNumberLiteral()) return String(type.value);
-  if (type.flags & ts.TypeFlags.BooleanLiteral) {
-    return (type as { intrinsicName?: string }).intrinsicName;
-  }
-  return undefined;
+  return booleanLiteralValue(type)?.toString();
 }
 
 /** @internal shared with match-switch.ts */
@@ -1216,7 +1215,7 @@ export function getPatternLiteralKey(pattern: PatternInfo): string | undefined {
   if (pattern.kind !== "literal") return undefined;
   if (pattern.key !== undefined) return pattern.key;
   const node = pattern.node;
-  if (ts.isStringLiteral(node)) return JSON.stringify(node.text);
+  if (ts.isStringLiteralLike(node)) return JSON.stringify(node.text);
   if (ts.isNumericLiteral(node)) return String(Number(node.text));
   if (node.kind === ts.SyntaxKind.TrueKeyword) return "true";
   if (node.kind === ts.SyntaxKind.FalseKeyword) return "false";
@@ -2936,6 +2935,16 @@ function expandFluentMatchInner(
     }
   }
   if (nestedUnsupported) return chainExpr;
+
+  for (const arm of arms) {
+    warnConstantNames(ctx, arm, {
+      scrutineeType: getScrutineeType(ctx, scrutinee),
+      hasElse: elseResult !== undefined,
+      binds: (id) => analyzePattern(id).kind === "variable",
+      extractorFor,
+      taken: namesInMatch,
+    });
+  }
 
   // Wave 5: Exhaustiveness check (type-driven, gracefully degrades)
   checkExhaustiveness(ctx, chainExpr, scrutinee, arms, elseResult !== undefined);
@@ -5025,7 +5034,7 @@ function literalsForHandlerKey(
     } else if (t.flags & (ts.TypeFlags.Number | ts.TypeFlags.Enum)) {
       if (numericKey) wantNumber = true;
     } else if (t.flags & ts.TypeFlags.BooleanLiteral) {
-      if ((t as { intrinsicName?: string }).intrinsicName === key) wantBool = true;
+      if (String(booleanLiteralValue(t)) === key) wantBool = true;
     } else if (t.flags & ts.TypeFlags.Boolean) {
       if (key === "true" || key === "false") wantBool = true;
     }

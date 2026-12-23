@@ -233,6 +233,8 @@ A comprehension's value can be used in these positions. Every form works in ever
 
 In a `const` or `export default`, the output is the chain itself (`const r = p.then(…)`), with no temporary variable.
 
+A comprehension on its own with a `yield:` needs braces after `if (c)`, `else`, the head of a loop or another label: `if (c) { seq: { … } yield: { … } }`. Without them the statement ends after the first block, and typesugar reports the `yield:` as an error.
+
 "Inside an expression" covers arguments, array elements, operands, `await`, property values, template spans, JSX expressions and conditions. Two limits apply there:
 
 - After `?` or `:` of a conditional, `let: {` is ordinary JavaScript, so add parentheses: `ok ? (let: { … } yield: …) : none`.
@@ -704,6 +706,15 @@ let: {
 }
 yield: ({ x, y }); // { x: number; y: string }
 // Result: Option<{ x: number; y: string }>
+```
+
+A later comprehension can bind the result of `const r = let: { … }`, in the same file or in one that imports `r`. Anywhere else (a function's result, a property, an array element, a `let` variable), write the type of the value you will bind; without it, the later comprehension is an error:
+
+```typescript
+const load = (id: number): Promise<User> =>
+  let: { user << fetchUser(id) } yield: { user };
+
+const name = let: { user << load(1) } yield: { user.name };
 ```
 
 ## See Also

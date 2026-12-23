@@ -232,7 +232,7 @@ describe("@service / @layer are resolved by declaration identity", () => {
   it("a renamed service import builds the layer on that service's own Tag", () => {
     const outputs = transformInOrder(DEFINING);
     expect(outputs["src/repo.ts"].code).toMatch(
-      /const userRepoLive = Layer\.effect\(UserRepo\.Tag,/
+      /const userRepoLive = Layer\.scoped\(UserRepo\.Tag,/
     );
     expect(outputs["src/a/db.ts"].code).toMatch(
       /const databaseLive = Layer\.succeed\(Database\.Tag,/

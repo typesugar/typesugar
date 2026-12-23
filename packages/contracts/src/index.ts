@@ -209,6 +209,8 @@ export {
   type LawVerificationResult,
   type VerificationSummary,
   type LawsDecoratorOptions,
+  type LawsOptions,
+  type LawsCallOptions,
   // Builder utilities
   defineLaw,
   combineLaws,

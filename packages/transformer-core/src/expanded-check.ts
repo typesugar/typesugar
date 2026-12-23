@@ -33,6 +33,9 @@
  * 8. Discarded code: where a macro dropped user code from its output, A's
  *    semantic diagnostics inside that code are reported (through
  *    `filterDiscarded`); A's semantic check runs only for those files.
+ * 9. `erasableSyntaxOnly` is about the source: TS1294 is read from the syntax
+ *    of A's text, and B's own, which also has the namespaces of generated
+ *    companions, is dropped.
  *
  * @internal Shared by the CLI, the unplugin pipeline and `transformCode`;
  * not part of the public API. Browser-safe: no Node.js modules.
@@ -46,10 +49,13 @@ import {
   type ErasedReads,
   isOwnSourceFile,
   isSyntheticNode,
+  isUnchecked,
   lineCoveredBy,
+  parseAsWritten,
   usedDirectivesIn,
   type RawSourceMap,
 } from "@typesugar/core";
+import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 import { survivingMemberDiagnostics } from "./surviving-members.js";
@@ -85,7 +91,8 @@ export type ExpandedDropReason =
   | "unused-binding-used-as-written"
   | "syntax-error-in-file"
   | "duplicate"
-  | "reported-in-discarded-code";
+  | "reported-in-discarded-code"
+  | "read-from-the-source";
 
 export interface CheckExpandedProgramParams {
   /** Program A, which the expansion was made from. */
@@ -110,6 +117,13 @@ export interface CheckExpandedProgramParams {
    * with it.
    */
   readonly usedDirectives?: (key: string) => readonly number[] | undefined;
+  /**
+   * Policy 9: what `erasableSyntaxOnly` rejects in a file (`unerasableSyntax`),
+   * in the text as written. Default: read from A's text and mapped. A host
+   * whose expansion maps to the text as written has no map for A's text here,
+   * and keeps this with the expansion.
+   */
+  readonly unerasable?: (key: string) => readonly ts.TextSpan[] | undefined;
   /** Keys of the files whose diagnostics are collected (default: all, with global ones). */
   readonly files?: ReadonlySet<string>;
   /**
@@ -157,6 +171,69 @@ export interface CheckExpandedProgramResult {
 
 /** B's unused-binding codes that policy 5 reads. */
 const UNUSED_BINDING_CODES = new Set([6133, 6192, 6196, 6198]);
+
+/** "This syntax is not allowed when 'erasableSyntaxOnly' is enabled." */
+export const NOT_ERASABLE = 1294;
+
+/** The TS1294 at `span` of `file`. */
+export function notErasable(file: ts.SourceFile | undefined, span: ts.TextSpan): ts.Diagnostic {
+  return {
+    category: ts.DiagnosticCategory.Error,
+    code: NOT_ERASABLE,
+    file,
+    start: span.start,
+    length: span.length,
+    messageText: "This syntax is not allowed when 'erasableSyntaxOnly' is enabled.",
+  };
+}
+
+/**
+ * Policy 9: what `erasableSyntaxOnly` rejects in `file`, at the places where
+ * TypeScript's checker reports it. The checker decides by the syntax too.
+ */
+export function unerasableSyntax(
+  file: ts.SourceFile,
+  options: ts.CompilerOptions
+): readonly ts.TextSpan[] {
+  // `// @ts-nocheck`
+  const { checkJsDirective } = file as { checkJsDirective?: { enabled: boolean } };
+  if (!options.erasableSyntaxOnly || options.noCheck || checkJsDirective?.enabled === false) {
+    return [];
+  }
+
+  const found: Array<[start: number, end: number]> = [];
+  const reported = (n: ts.Node, ambient: boolean): ts.Node | undefined => {
+    if (ts.isParameter(n)) return ts.getModifiers(n) && n;
+    if (ambient) return undefined;
+    if (ts.isEnumDeclaration(n)) return n.name;
+    if (ts.isModuleDeclaration(n)) return isInstantiated(n, options) ? n.name : undefined;
+    if (ts.isImportEqualsDeclaration(n)) return n;
+    return ts.isExportAssignment(n) && n.isExportEquals ? n : undefined;
+  };
+  const nodes: Array<[node: ts.Node, ambient: boolean]> = [[file, false]];
+  for (const [n, within] of nodes) {
+    const ambient =
+      within ||
+      (ts.canHaveModifiers(n) &&
+        !!ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword));
+    const at = reported(n, ambient);
+    if (at) found.push([at.getStart(file), at.end]);
+    if (ts.isTypeAssertionExpression(n)) found.push([n.getStart(file), n.expression.pos]);
+    ts.forEachChild(n, (child) => void nodes.push([child, ambient]));
+  }
+  return found.sort(([a], [b]) => a - b).map(([start, end]) => ({ start, length: end - start }));
+}
+
+/** Does this namespace exist at run time? One of types only doesn't. */
+function isInstantiated(namespace: ts.ModuleDeclaration, options: ts.CompilerOptions): boolean {
+  const { getModuleInstanceState } = ts as unknown as {
+    getModuleInstanceState(node: ts.ModuleDeclaration): number;
+  };
+  const state = getModuleInstanceState(namespace);
+  const CONST_ENUM_ONLY = 2;
+  if (state !== CONST_ENUM_ONLY) return state !== 0;
+  return !!(options.preserveConstEnums || options.isolatedModules || options.verbatimModuleSyntax);
+}
 
 interface FileMap {
   /** Sorted generated offsets of mapped tokens. */
@@ -247,6 +324,22 @@ function tokenLength(text: string, start: number): number {
   return word ? word[0].length : 1;
 }
 
+/**
+ * `program`'s file `fileName`, for a host of another program to return. When a
+ * package is installed twice, a program has a stand-in for the second copy's
+ * files that shows the first's, and TypeScript refuses one from a host. This is
+ * the file behind it.
+ */
+export function reusableSourceFile(
+  program: ts.Program,
+  fileName: string
+): ts.SourceFile | undefined {
+  const file = program.getSourceFile(fileName) as
+    | (ts.SourceFile & { redirectInfo?: { unredirected: ts.SourceFile } })
+    | undefined;
+  return file?.redirectInfo?.unredirected ?? file;
+}
+
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
 
@@ -290,8 +383,8 @@ export function checkExpandedProgram(
         // host's empty lib files).
         return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
       }
-      const old = reuse?.getSourceFile(fileName);
-      if (old && old.text === text) return old;
+      const old = reuse && reusableSourceFile(reuse, fileName);
+      if (old?.text === text) return old;
       const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
       // Policy 4: the printer keeps a directive comment but not always on
       // the line above the code it was written over, so B would apply it to
@@ -305,7 +398,7 @@ export function checkExpandedProgram(
   });
   const B = ts.createProgram(
     params.rootNames ?? A.getRootFileNames(),
-    { ...(params.options ?? A.getCompilerOptions()), noEmit: true },
+    copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
     host,
     reuse
   );
@@ -402,10 +495,7 @@ export function checkExpandedProgram(
   const writtenFile = (aFile: ts.SourceFile): ts.SourceFile => {
     const w = writtenOf(key(aFile.fileName));
     if (!w.text) return aFile;
-    if (!w.sf) {
-      w.sf = ts.createSourceFile(aFile.fileName, w.text.text, ts.ScriptTarget.Latest, false);
-    }
-    return w.sf;
+    return (w.sf ??= parseAsWritten(aFile, w.text.text));
   };
   /** A's offset `pos` in `aFile` → the offset as written (the nearest mappable one before it). */
   const toWritten = (aFile: ts.SourceFile, pos: number): number => {
@@ -558,8 +648,39 @@ export function checkExpandedProgram(
   };
   const accounted = new Set<ts.Diagnostic>();
 
+  // --- Policy 9: erasableSyntaxOnly ---------------------------------------
+  const erasabilityFromSource = new Set<string>();
+  for (const sf of B.getCompilerOptions().erasableSyntaxOnly ? B.getSourceFiles() : []) {
+    const k = key(sf.fileName);
+    const aFile = A.getSourceFile(sf.fileName);
+    const entry = params.expanded.get(k);
+    if (!entry || !aFile || !inScope(sf.fileName) || syntaxBroken.has(k)) continue;
+    // A's own text, whose directives B applied: B's errors are the source's.
+    if (hasDirectives(sf)) continue;
+    erasabilityFromSource.add(k);
+    // The source check reports A's.
+    if (params.keepAtProgramPosition) continue;
+    const found =
+      params.unerasable?.(k)?.map((span) => notErasable(writtenFile(aFile), span)) ??
+      unerasableSyntax(aFile, B.getCompilerOptions()).map((span) =>
+        atWritten(notErasable(aFile, span), aFile, span.start, span.length)
+      );
+    for (const result of found) {
+      const st = directiveStateOf(directiveFiles, result.file!);
+      if (st && suppressedByDirective(st, result)) {
+        dropped.push({ diagnostic: result, reason: "directive" });
+      } else {
+        mapped.push(result);
+      }
+    }
+  }
+
   for (const d of raw) {
     accounted.add(d);
+    if (d.code === NOT_ERASABLE && d.file && erasabilityFromSource.has(key(d.file.fileName))) {
+      dropped.push({ diagnostic: d, reason: "read-from-the-source" });
+      continue;
+    }
     if (!d.file || d.start === undefined) {
       mapped.push(d);
       continue;
@@ -709,6 +830,7 @@ export function checkExpandedProgram(
   // Policy 4: unused @ts-expect-error, computed on the text as written.
   const unusedDirectives: ts.Diagnostic[] = [];
   for (const st of reportUnusedDirectives ? directiveFiles.values() : []) {
+    if (isUnchecked(st.file)) continue;
     for (const dir of st.directives) {
       if (dir.type !== EXPECT_ERROR || dir.used) continue;
       unusedDirectives.push({

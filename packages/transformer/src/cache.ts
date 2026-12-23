@@ -455,6 +455,8 @@ export interface DiskCacheEntry {
   diagnostics?: unknown[];
   /** `TransformResult.expectedErrors` of that expansion */
   expectedErrors?: readonly number[];
+  /** `TransformResult.unerasable` of that expansion */
+  unerasable?: readonly ts.TextSpan[];
   /** Timestamp when entry was created */
   timestamp: number;
 }
@@ -478,9 +480,10 @@ interface ManifestEntry {
  * where it erased something, and `checked` is what to type-check. "4": entries
  * say which `// @ts-expect-error` comments accepted a macro's error. "5": entries
  * carry the imports that led to their dependencies. "6": the dependencies
- * include the files that macros read.
+ * include the files that macros read. "7": entries say what `erasableSyntaxOnly`
+ * rejects in the source.
  */
-const DISK_CACHE_VERSION = "6";
+const DISK_CACHE_VERSION = "7";
 
 let cachedTypesugarVersion: string | undefined;
 
@@ -534,15 +537,18 @@ function stableStringify(value: unknown): string {
  * commands sharing a cache dir must never read each other's entries).
  */
 export function computeCacheConfigKey(parts: {
-  compilerOptions?: unknown;
+  compilerOptions?: Record<string, unknown>;
   cfgConfig?: unknown;
   kind?: string;
   extra?: unknown;
 }): string {
+  // Not the syntax tree of the tsconfig they were read from: it holds the file's
+  // layout and numbers that TypeScript assigns as it goes.
+  const { configFile: _configFile, ...compilerOptions } = parts.compilerOptions ?? {};
   const input = stableStringify({
     version: getTypesugarVersion(),
     format: DISK_CACHE_VERSION,
-    compilerOptions: parts.compilerOptions ?? null,
+    compilerOptions,
     cfgConfig: parts.cfgConfig ?? null,
     kind: parts.kind ?? "expanded-ts",
     extra: parts.extra ?? null,
@@ -685,7 +691,8 @@ export class DiskTransformCache {
     diagnostics: unknown[] = [],
     checked?: DiskCacheEntry["checked"],
     expectedErrors?: readonly number[],
-    imports: readonly ResolvedImport[] = []
+    imports: readonly ResolvedImport[] = [],
+    unerasable?: readonly ts.TextSpan[]
   ): void {
     // Compute cache key from content + dependencies + configuration
     const cacheKey = this.computeCacheKey(fileName, contentHash, dependencyHashes);
@@ -702,6 +709,7 @@ export class DiskTransformCache {
       configKey: this.configKey,
       diagnostics,
       expectedErrors,
+      unerasable,
       timestamp: Date.now(),
     };
     const previousKey = this.manifest.get(fileName)?.cacheKey;

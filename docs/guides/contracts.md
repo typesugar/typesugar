@@ -961,6 +961,9 @@ import type { Refined } from "@typesugar/type-system";
 type Literal42 = Refined<number, "Literal42">;
 ```
 
+`@decidable("compile-time", "constant")` in the comment says the same. In a file that imports
+`@typesugar/contracts`, a wrong level or strategy in that form is an error at the tag.
+
 The decorator form, `@decidable("compile-time", "constant")` on the alias with
 `decidable` imported from `@typesugar/contracts` (directly, renamed, through a
 namespace or through your own re-export), says the same. The macro replaces it
@@ -1125,6 +1128,54 @@ registerAlgebraicRule({
 });
 ```
 
+## Testing Laws of an Instance
+
+`laws(instance, lawGenerator, options)` tests that a value obeys a set of laws. Call it in a test file: it adds a `describe`
+block with one test per law.
+
+```typescript
+import { laws, defineLaw } from "@typesugar/contracts";
+
+interface Semigroup<A> {
+  combine(a: A, b: A): A;
+}
+
+const semigroupLaws = <A>(S: Semigroup<A>, equals: (a: A, b: A) => boolean) => [
+  defineLaw({
+    name: "associativity",
+    arity: 3,
+    check: (x: A, y: A, z: A) =>
+      equals(S.combine(S.combine(x, y), z), S.combine(x, S.combine(y, z))),
+  }),
+];
+
+const sum: Semigroup<number> = { combine: (x, y) => x + y };
+
+laws(sum, semigroupLaws, {
+  eq: (a, b) => a === b,
+  arbitrary: { arbitrary: () => Math.floor(Math.random() * 100) },
+});
+// describe("sum laws") > it("satisfies associativity")
+```
+
+| Option       | Meaning                                                                                   |
+| ------------ | ----------------------------------------------------------------------------------------- |
+| `arbitrary`  | Its `arbitrary()` method makes the values that a law is tested with; it can't be `async`  |
+| `eq`         | Passed to the law generator as its second argument; required when the generator takes one |
+| `iterations` | How many times each law is tested; 100 by default                                         |
+
+The tests use the `describe` and `it` that the file imports, or else global ones (vitest with `globals: true`, or jest).
+Without the transformer they need the global ones, and the title has the law generator's name instead of the instance's.
+The call throws when there is nothing to test with: no `describe` or `it`, no laws, or no `arbitrary()`.
+
+`laws(semigroupLaws)` without the instance tests nothing. The transformer reports it as an error; without the transformer,
+nothing does. Call `laws` at the top level or in a `describe`, not in a test or a hook: vitest ignores a
+`describe` there.
+
+`@laws(semigroupLaws, { mode: "property-test", … })` on the declaration of the instance generates the same tests, but
+TypeScript doesn't allow a decorator on a `const`, so plain `tsc` reports TS1206 for it. Without a `mode`, the decorator
+leaves no code.
+
 ## Refinement Types
 
 Combine with refinement types for stronger guarantees:
@@ -1288,13 +1339,14 @@ Zero runtime overhead.
 
 ### Construct Reference
 
-| Construct                      | Description                                                                                                      |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `requires:` / `ensures:` block | Pre/postcondition blocks — auto-detected, no decorator needed (requires `import "@typesugar/contracts/syntax";`) |
-| `requires(condition, msg?)`    | Inline precondition shorthand — checked at function entry                                                        |
-| `old(expr)`                    | Capture pre-call value (inside an `ensures:` block)                                                              |
-| `@contract`                    | Optional explicit marker for `requires:`/`ensures:` blocks (no activation import needed)                         |
-| `@invariant(predicate)`        | Class invariant — checked after public methods                                                                   |
+| Construct                       | Description                                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `requires:` / `ensures:` block  | Pre/postcondition blocks — auto-detected, no decorator needed (requires `import "@typesugar/contracts/syntax";`) |
+| `requires(condition, msg?)`     | Inline precondition shorthand — checked at function entry                                                        |
+| `old(expr)`                     | Capture pre-call value (inside an `ensures:` block)                                                              |
+| `@contract`                     | Optional explicit marker for `requires:`/`ensures:` blocks (no activation import needed)                         |
+| `laws(instance, laws, options)` | [Law tests](#testing-laws-of-an-instance) for a value                                                            |
+| `@invariant(predicate)`         | Class invariant — checked after public methods                                                                   |
 
 ### Prover API
 

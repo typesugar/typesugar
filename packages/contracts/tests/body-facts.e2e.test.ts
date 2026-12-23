@@ -270,9 +270,9 @@ const KEPT: Record<string, [fn: string, breaks?: readonly unknown[]]> = {
     `(b: Box): number { if (b.n > 0) { for (using held of [disposing(b)] as const) {} assert: { b.n > 0; } } return 1; }`,
     [{ n: 1 }],
   ],
+  // TypeScript 6 reports it (TS1547) and writes it as it is, which doesn't run.
   "a using in an earlier clause of a switch": [
     `(b: Box, k: number): number { ensures: { b.n > 0; } switch (k) { case 1: using held = disposing(b); case 2: if (b.n > 0) return 1; } throw new Error("no"); }`,
-    [{ n: 1 }, 1],
   ],
   // --- a type narrowed before a change ----------------------------------------------------
   "a property that a call made a string": [
