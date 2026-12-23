@@ -305,8 +305,9 @@ console.log("8. Proof certificates: auditable traces with steps and outcomes");
 type CompileTimeConst = Refined<number, "CompileTimeConst">;
 
 /**
- * @refinement validateExternal($)
- * @decidable runtime type
+ * No `@refinement`: a predicate may name only `$`, `${N}` and standard
+ * globals, and this type's check is a function of our own.
+ * @decidable runtime
  */
 type RuntimeOnly = Refined<string, "RuntimeOnly">;
 

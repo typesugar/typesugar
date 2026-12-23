@@ -1,0 +1,479 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "typesugar command-line output",
+  "description": "The document `typesugar check`, `build`, `fix` and `explain` print with --json. Fields may be added without a new schemaVersion.",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/check"
+    },
+    {
+      "$ref": "#/definitions/fixRun"
+    },
+    {
+      "$ref": "#/definitions/explain"
+    }
+  ],
+  "definitions": {
+    "position": {
+      "description": "A place in the source as written.",
+      "type": "object",
+      "properties": {
+        "line": {
+          "description": "From 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "description": "From 1, in UTF-16 units.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "description": "From 0, in UTF-16 units, not counting a byte order mark.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["line", "column", "offset"],
+      "additionalProperties": true
+    },
+    "edit": {
+      "description": "Replace the text from start up to end with newText; equal positions insert.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "Relative to the tsconfig's directory, with /.",
+          "type": "string"
+        },
+        "start": {
+          "$ref": "#/definitions/position"
+        },
+        "end": {
+          "$ref": "#/definitions/position"
+        },
+        "newText": {
+          "type": "string"
+        }
+      },
+      "required": ["file", "start", "end", "newText"],
+      "additionalProperties": true
+    },
+    "fix": {
+      "description": "One way to fix the diagnostic. Its edits apply together.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The kind of fix, such as add-import.",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "preferred": {
+          "description": "The one to take when only one is taken. A fix that has to wait for another in its file is not preferred until that one is applied.",
+          "type": "boolean"
+        },
+        "safe": {
+          "description": "Applying it is meant to keep the program's behaviour, public API and other types as they are. `typesugar fix` applies fixes that are preferred and safe.",
+          "type": "boolean"
+        },
+        "edits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/edit"
+          }
+        }
+      },
+      "required": ["id", "description", "preferred", "safe", "edits"],
+      "additionalProperties": true
+    },
+    "related": {
+      "description": "Another place the diagnostic is about.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "file": {
+          "type": ["string", "null"]
+        },
+        "start": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["message", "file", "start", "end"],
+      "additionalProperties": true
+    },
+    "diagnostic": {
+      "description": "One error or warning.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Such as TS9001; null for a failure without a code.",
+          "type": ["string", "null"],
+          "pattern": "^TS[0-9]+$"
+        },
+        "source": {
+          "description": "Codes overlap: TypeScript has a few of its own above TS9000.",
+          "enum": ["typescript", "typesugar"]
+        },
+        "severity": {
+          "enum": ["error", "warning", "info"]
+        },
+        "category": {
+          "description": "typesugar's category; null for TypeScript's errors.",
+          "type": ["string", "null"]
+        },
+        "message": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "help": {
+          "type": ["string", "null"]
+        },
+        "file": {
+          "description": "Relative to the tsconfig's directory, with /; null when it is about no file.",
+          "type": ["string", "null"]
+        },
+        "start": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end": {
+          "description": "Null, with start, when the place has no counterpart in the source as written.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "related": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/related"
+          }
+        },
+        "explanation": {
+          "description": "What the code means and how to fix it, as `typesugar explain` prints it.",
+          "type": ["string", "null"]
+        },
+        "documentationUrl": {
+          "type": ["string", "null"]
+        },
+        "fixes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/fix"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "source",
+        "severity",
+        "category",
+        "message",
+        "notes",
+        "help",
+        "file",
+        "start",
+        "end",
+        "related",
+        "explanation",
+        "documentationUrl",
+        "fixes"
+      ],
+      "additionalProperties": true
+    },
+    "entry": {
+      "description": "One entry of the error catalogue.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": ["error", "warning", "info"]
+        },
+        "category": {
+          "type": "string"
+        },
+        "message": {
+          "description": "With {placeholders}.",
+          "type": "string"
+        },
+        "explanation": {
+          "type": "string"
+        },
+        "documentationUrl": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["code", "severity", "category", "message", "explanation", "documentationUrl"],
+      "additionalProperties": true
+    },
+    "check": {
+      "description": "typesugar check --json, typesugar build --json",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "command": {
+          "enum": ["check", "build"]
+        },
+        "project": {
+          "description": "The tsconfig, as given.",
+          "type": "string"
+        },
+        "ok": {
+          "description": "No errors. Matches exit code 0.",
+          "type": "boolean"
+        },
+        "summary": {
+          "description": "Counts.",
+          "type": "object",
+          "properties": {
+            "errors": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "warnings": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "files": {
+              "description": "Files the project compiles; 0 when it could not be read.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "fixable": {
+              "description": "Diagnostics with a fix that is both preferred and safe.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": ["errors", "warnings", "files", "fixable"],
+          "additionalProperties": true
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/diagnostic"
+          }
+        },
+        "suppressed": {
+          "description": "With --show-suppressed-diagnostics: TypeScript errors that macros make valid.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/diagnostic"
+          }
+        }
+      },
+      "required": ["schemaVersion", "command", "project", "ok", "summary", "diagnostics"],
+      "additionalProperties": true
+    },
+    "fixRun": {
+      "description": "typesugar fix --json",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "command": {
+          "const": "fix"
+        },
+        "project": {
+          "type": "string"
+        },
+        "ok": {
+          "description": "No errors remain. Matches exit code 0. With dryRun, about the project as the edits would leave it, not the files on disk.",
+          "type": "boolean"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "rounds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limitReached": {
+          "description": "Stopped by --max-rounds with fixes possibly left.",
+          "type": "boolean"
+        },
+        "summary": {
+          "description": "Counts, after the fixes.",
+          "type": "object",
+          "properties": {
+            "applied": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "errors": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "warnings": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "files": {
+              "description": "Files the project compiles; 0 when it could not be read.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "fixable": {
+              "description": "Diagnostics with a fix that is both preferred and safe.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": ["applied", "errors", "warnings", "files", "fixable"],
+          "additionalProperties": true
+        },
+        "applied": {
+          "type": "array",
+          "items": {
+            "description": "One diagnostic's fix.",
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": ["string", "null"]
+              },
+              "file": {
+                "type": ["string", "null"]
+              },
+              "line": {
+                "description": "Where the diagnostic was when it was fixed.",
+                "type": ["integer", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": ["code", "file", "line", "id", "description"],
+            "additionalProperties": true
+          }
+        },
+        "rolledBack": {
+          "description": "Fixes tried and taken back, because the next check had an error the one before did not.",
+          "type": "array",
+          "items": {
+            "description": "One diagnostic's fix.",
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": ["string", "null"]
+              },
+              "file": {
+                "type": ["string", "null"]
+              },
+              "line": {
+                "description": "Where the diagnostic was when it was fixed.",
+                "type": ["integer", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "reason": {
+                "description": "The first error it would have added.",
+                "type": "string"
+              }
+            },
+            "required": ["code", "file", "line", "id", "description", "reason"],
+            "additionalProperties": true
+          }
+        },
+        "changedFiles": {
+          "description": "The files whose text fix changed on disk; with dryRun, those it would change.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "diff": {
+          "description": "With --dry-run: a unified diff.",
+          "type": "string"
+        },
+        "remaining": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "command",
+        "project",
+        "ok",
+        "dryRun",
+        "rounds",
+        "limitReached",
+        "summary",
+        "applied",
+        "rolledBack",
+        "changedFiles",
+        "remaining"
+      ],
+      "additionalProperties": true
+    },
+    "explain": {
+      "description": "typesugar explain --json",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "command": {
+          "const": "explain"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/entry"
+          }
+        }
+      },
+      "required": ["schemaVersion", "command", "entries"],
+      "additionalProperties": true
+    }
+  }
+}

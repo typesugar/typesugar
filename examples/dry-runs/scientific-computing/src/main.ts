@@ -2,8 +2,7 @@
  * Dry-run scenario: Scientific computing with type-safe physical units.
  *
  * Demonstrates @typesugar/units — dimensional analysis enforced in the type
- * system, with zero-cost runtime representation (every quantity is stored in
- * base SI units). Mixing incompatible dimensions is a compile-time error.
+ * system. Every quantity is stored in base SI units. Mixing incompatible dimensions is a compile-time error.
  *
  * Run:   typesugar run src/main.ts
  * Check: typesugar check

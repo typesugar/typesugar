@@ -52,9 +52,10 @@
  *        one side is known finite (`Infinity - Infinity` is NaN);
  *      - the mirror-image upper-bound versions.
  *
- * Variables are assumed to hold numbers (the facts come from refined NUMBER
- * types); a var-to-var comparison of two strings is lexicographic, which the
- * engine does not model.
+ * Variables are taken for numbers unless a fact says otherwise
+ * (`TypeFact.valueTypes`). A bigint is ordered like a number, but its sums do
+ * not round, so rule 4 leaves it out. Atoms about any other value are not used:
+ * strings compare as text.
  *
  * A property test (`tests/prover-soundness.test.ts`) fuzzes random facts and
  * goals and asserts no proven goal is falsified by a satisfying assignment.
@@ -94,11 +95,15 @@ interface Constraint {
   strict: boolean;
   c: number;
   source: string;
+  /** From a `v == 5` fact, which holds for "5" too: cannot prove `===`. */
+  loose?: boolean;
 }
 
 function toTerm(e: Expr): Term | undefined {
   const n = numericValue(e);
-  if (n !== undefined) return Number.isNaN(n) ? undefined : { kind: "num", value: n };
+  // A literal too big for a double (`1e999`) reads as Infinity, and subtracting
+  // two such bounds gives NaN: it bounds nothing here.
+  if (n !== undefined) return Number.isFinite(n) ? { kind: "num", value: n } : undefined;
   const v = variablePath(e);
   if (v !== undefined) {
     // `NaN` / `Infinity` used as identifiers: `Infinity` behaves like any
@@ -116,6 +121,8 @@ interface Atom {
   left: Term;
   op: CmpOp;
   right: Term;
+  /** Written `==`. */
+  loose?: boolean;
 }
 
 function toAtom(e: Expr): Atom | undefined {
@@ -126,10 +133,11 @@ function toAtom(e: Expr): Atom | undefined {
   if (CMP_OPS.has(e.op)) return { left, op: e.op as CmpOp, right };
   // `v == 5`: loose equality with a NUMERIC LITERAL compares ToNumber(v), the
   // same coercion the relational operators apply against a literal, so it is
-  // usable like `===` here. (`v == w` between two variables is not: strings
+  // usable for order goals. It does not make `v` a number, so the constraints
+  // it gives are marked loose and never prove `v === 5`. (`v == w` between two variables is not: strings
   // compare lexicographically under `<`.)
   if (e.op === "==" && (left.kind === "num" || right.kind === "num")) {
-    return { left, op: "===", right };
+    return { left, op: "===", right, loose: true };
   }
   return undefined;
 }
@@ -245,6 +253,8 @@ interface FactBase {
   constraints: Constraint[];
   /** Variables appearing in a used comparison atom (hence not NaN). */
   mentioned: Set<string>;
+  /** Variables that do not hold numbers. */
+  notNumbers: Set<string>;
   /** Variables known finite (`Number.isFinite(v)`, `Number.isInteger(v)`, ...). */
   finite: Set<string>;
   /** Numeric literals appearing in used atoms — candidate bounds. */
@@ -260,11 +270,19 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
   const base: FactBase = {
     constraints: [],
     mentioned: new Set(),
+    notNumbers: new Set(),
     finite: new Set(),
     constants: new Set([0]),
     usedFacts: [],
     conjunctKeys: new Map(),
   };
+  const unordered = new Set<string>();
+  for (const fact of facts) {
+    for (const [path, type] of Object.entries(fact.valueTypes ?? {})) {
+      if (type !== "number") base.notNumbers.add(path);
+      if (type === "other") unordered.add(path);
+    }
+  }
   for (const fact of facts) {
     const e = parsePredicate(fact.predicate);
     if (!e) continue;
@@ -272,8 +290,13 @@ function analyzeFacts(facts: TypeFact[]): FactBase {
     for (const part of conjuncts(e)) {
       base.conjunctKeys.set(exprKey(part), fact);
       const atom = toAtom(part);
+      if (atom && [...termVars(atom.left), ...termVars(atom.right)].some((v) => unordered.has(v))) {
+        continue;
+      }
       if (atom) {
-        base.constraints.push(...atomConstraints(atom, fact.predicate));
+        for (const k of atomConstraints(atom, fact.predicate)) {
+          base.constraints.push(atom.loose ? { ...k, loose: true } : k);
+        }
         for (const t of [atom.left, atom.right]) {
           if (t.kind === "var") base.mentioned.add(t.name);
           else if (Number.isFinite(t.value)) base.constants.add(t.value);
@@ -309,10 +332,12 @@ function proveAtom(base: FactBase, atom: Atom): Constraint | undefined {
           { left: atom.left, op: ">=", right: atom.right },
         ]
       : [atom];
+  const strictEquality = atom.op === "===" && !atom.loose;
+  const usable = strictEquality ? base.constraints.filter((k) => !k.loose) : base.constraints;
   let witness: Constraint | undefined;
   for (const g of goals) {
     const [k] = atomConstraints(g, "goal");
-    const w = unsatisfiable([...base.constraints, negate(k)]);
+    const w = unsatisfiable([...usable, negate(k)]);
     if (!w) return undefined;
     witness = w;
   }
@@ -444,7 +469,8 @@ function toSumGoal(e: Expr): SumGoal | undefined {
 
 function proveSum(base: FactBase, g: SumGoal): string | undefined {
   for (const s of [g.a, g.b]) {
-    if (s.term.kind === "var" && !base.mentioned.has(s.term.name)) return undefined;
+    if (s.term.kind !== "var") continue;
+    if (!base.mentioned.has(s.term.name) || base.notNumbers.has(s.term.name)) return undefined;
   }
   if (g.op === ">" || g.op === ">=") return proveSumLower(base, g.a, g.b, g.op === ">", g.k);
   // a + b < k  ⟺  (-a) + (-b) > -k   (round-to-nearest is sign-symmetric)

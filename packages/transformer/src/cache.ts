@@ -7,7 +7,7 @@
  * - L3: ts.Program instance (expensive, invalidate on tsconfig or file add/remove)
  */
 
-import type { RawSourceMap } from "@typesugar/core";
+import type { ErasedReads, RawSourceMap } from "@typesugar/core";
 import type { TransformResult } from "./pipeline.js";
 import xxhashInit, { type XXHashAPI } from "xxhash-wasm";
 
@@ -413,6 +413,8 @@ export interface DiskCacheEntry {
   code: string;
   /** Source map (JSON string) */
   sourceMap: string | null;
+  /** The text to type-check, when it isn't `code` (`CheckedText`, without its mapper). */
+  checked?: { code: string; sourceMap: RawSourceMap | null; erasedReads: ErasedReads };
   /** Original content hash for validation */
   contentHash: string;
   /** Dependency file paths */
@@ -444,9 +446,10 @@ interface ManifestEntry {
 /**
  * Current disk cache format version. Bump on any change to the entry shape
  * or to what a cached `code` means. "2": entries carry a `configKey` and
- * diagnostics (review findings #3/#15).
+ * diagnostics (review findings #3/#15). "3": `code` has no type assertions
+ * where it erased something, and `checked` is what to type-check.
  */
-const DISK_CACHE_VERSION = "2";
+const DISK_CACHE_VERSION = "3";
 
 let cachedTypesugarVersion: string | undefined;
 
@@ -641,7 +644,8 @@ export class DiskTransformCache {
     dependencyHashes: Record<string, string>,
     code: string,
     sourceMap: RawSourceMap | null,
-    diagnostics: unknown[] = []
+    diagnostics: unknown[] = [],
+    checked?: DiskCacheEntry["checked"]
   ): void {
     // Compute cache key from content + dependencies + configuration
     const cacheKey = this.computeCacheKey(fileName, contentHash, dependencyHashes);
@@ -649,6 +653,7 @@ export class DiskTransformCache {
     const entry: DiskCacheEntry = {
       code,
       sourceMap: sourceMap ? JSON.stringify(sourceMap) : null,
+      checked,
       contentHash,
       dependencies,
       dependencyHashes,

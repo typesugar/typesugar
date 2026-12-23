@@ -13,9 +13,9 @@ npm install @typesugar/derive
 ## Quick Start
 
 ```typescript
-import { derive, Eq, Ord, Clone, Debug } from "@typesugar/derive";
+import type { Eq, Ord, Clone, Debug } from "@typesugar/derive";
 
-@derive(Eq, Ord, Clone, Debug)
+/** @derive(Eq, Ord, Clone, Debug) */
 interface User {
   id: number;
   name: string;

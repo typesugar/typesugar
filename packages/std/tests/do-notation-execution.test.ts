@@ -20,6 +20,34 @@ function run(body: string) {
   return r;
 }
 
+describe("yield: with an object", () => {
+  const block = `export const r =
+let: {
+  user << [{ id: 1 }];
+  posts << [["a", "b"]];
+}
+`;
+
+  it("yields the object in parentheses", () => {
+    const r = run(`${block}yield: ({ user, posts })`);
+    expect(r.errors).toEqual([]);
+    expect(r.exports.r).toEqual([{ user: { id: 1 }, posts: ["a", "b"] }]);
+  });
+
+  it("reports the names without parentheses, which are a comma expression", () => {
+    const { errors } = run(`${block}yield: { user, posts }`);
+    expect(errors.map(String).join("\n")).toContain("comma expression, not an object literal");
+  });
+
+  it("reports a block inside the block", () => {
+    // Not run(), which throws: the block stays in the output, which isn't valid JavaScript.
+    const { errors } = transformAndRun(
+      `import "@typesugar/std/syntax/do";\n${block}yield: { { user, posts } }`
+    );
+    expect(errors.map(String).join("\n")).toContain("contains a nested block");
+  });
+});
+
 describe("let: guards (#7)", () => {
   it("filters Array results instead of inserting undefined", () => {
     const r = run(`export const r =

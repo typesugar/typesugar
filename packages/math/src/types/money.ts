@@ -2,7 +2,8 @@
  * Money - Type-Safe Currency with Integer Minor Units
  *
  * A branded bigint representing monetary values in their smallest unit (e.g., cents).
- * Type parameter enforces compile-time currency safety — you can't add USD to EUR.
+ * The functions here reject mixed currencies at compile time. Plain operators don't:
+ * `usd + eur` compiles and gives a `bigint`, so use moneyAdd and moneySub.
  *
  * @example
  * ```typescript
@@ -10,10 +11,10 @@
  *
  * const price = money(1299, USD);     // $12.99 (stored as 1299 cents)
  * const shipping = money(500, USD);   // $5.00
- * const total = price + shipping;     // Works: same currency
+ * const total = moneyAdd(price, shipping); // $17.99
  *
  * const euros = money(999, EUR);
- * // price + euros;                   // Type error! Can't mix USD and EUR
+ * // moneyAdd(price, euros);          // Type error: can't mix USD and EUR
  *
  * // Fair allocation (handles remainders correctly)
  * const [a, b, c] = moneyAllocate(total, [1, 1, 1], USD);
@@ -47,8 +48,8 @@ import { parseDecimalString } from "./decimal-string.js";
  * declare const usd: USD_Money;
  * declare const eur: EUR_Money;
  *
- * usd + usd; // OK
- * usd + eur; // Type error
+ * moneyAdd(usd, usd); // OK
+ * moneyAdd(usd, eur); // Type error
  * ```
  */
 export type Money<C extends CurrencyDef> = bigint & { readonly __currency: C };

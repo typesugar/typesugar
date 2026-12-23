@@ -33,7 +33,9 @@ import {
 import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
+import { constantCondition } from "../prover/constant.js";
 import { tryProve } from "../prover/index.js";
+import { isImmutablePrimitive } from "../prover/stability.js";
 import type { ContractCondition } from "../parser/predicate.js";
 
 export const contractAttribute = defineAttributeMacro({
@@ -267,15 +269,13 @@ function generateConditionCheck(
   }
 
   // Try constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) return undefined;
-    if (result.kind === "boolean" && result.value === false) {
-      ctx.reportError(
-        condition.expression,
-        `${type === "precondition" ? "Precondition" : "Postcondition"} is statically false: ${condition.sourceText}`
-      );
-    }
+  const constant = constantCondition(ctx, condition.expression, fn, opts.exclude);
+  if (constant === true) return undefined;
+  if (constant === false) {
+    ctx.reportError(
+      condition.expression,
+      `${type === "precondition" ? "Precondition" : "Postcondition"} is statically false: ${condition.sourceText}`
+    );
   }
 
   const label = type === "precondition" ? "Precondition" : "Postcondition";
@@ -352,18 +352,6 @@ function collectUnstableParams(
   };
   if (fn.body) visit(fn.body);
   return names;
-}
-
-function isImmutablePrimitive(type: ts.Type): boolean {
-  const PRIMITIVE =
-    ts.TypeFlags.NumberLike |
-    ts.TypeFlags.StringLike |
-    ts.TypeFlags.BigIntLike |
-    ts.TypeFlags.BooleanLike;
-  if (type.flags & PRIMITIVE) return true;
-  // Refined<number, B> = number & { [brand] }: primitive if a member is.
-  if (type.isIntersection()) return type.types.some((t) => (t.flags & PRIMITIVE) !== 0);
-  return false;
 }
 
 globalRegistry.register(contractAttribute);

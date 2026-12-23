@@ -11,6 +11,14 @@
  * type keeps its facts, and two packages' same-named refined types keep
  * theirs apart.
  *
+ * A type describes a value when it was made; a fact must hold where it is
+ * used. So a parameter gives facts only when nothing between the two can break
+ * them: its base is an immutable primitive, or the refined type says its values
+ * are `@frozen` (then only facts about the value's own properties, where those
+ * hold primitives). A `NonEmptyArray` gives none, because `xs.pop()` is legal
+ * on it. Nor does a parameter that can receive a value its type excludes with
+ * no cast (`./receivers.ts`).
+ *
  * This module imports `typescript` and is therefore part of the
  * `@typesugar/contracts/macros` (build-time) entry — never the `.` runtime entry.
  */
@@ -18,9 +26,17 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import type { TypeFact } from "./type-facts.js";
+import { checksFunctionParameters, mayReceiveWiderValue } from "./receivers.js";
+import {
+  canBeNullish,
+  fixedPropertyType,
+  isImmutablePrimitive,
+  isRedeclared,
+} from "./stability.js";
 import {
   resolveRefinement,
   refinementFacts,
+  markPropertyReported,
   takeUnreportedProblems,
   type RefinementUse,
 } from "./refinement-index.js";
@@ -55,11 +71,15 @@ export function extractParameterRefinements(
   options: ExtractTypeFactsOptions = {}
 ): ParameterRefinement[] {
   const out: ParameterRefinement[] = [];
+  if (!checksFunctionParameters(ctx.program.getCompilerOptions())) return out;
 
   for (const param of fn.parameters) {
     // Destructuring patterns and rest parameters have no single name the
     // predicate could talk about.
     if (!ts.isIdentifier(param.name) || param.dotDotDotToken) continue;
+    // One that a caller may leave out can also be passed anything: with no cast,
+    // `f(x: Positive = one)` is a `() => void`, and `[-5].map` takes one of those.
+    if (param.initializer || param.questionToken) continue;
     const paramName = param.name.text;
     if (options.exclude?.has(paramName)) continue;
     // The checker can throw on macro-synthesized nodes (CLAUDE.md); a
@@ -69,21 +89,52 @@ export function extractParameterRefinements(
     const type = ctx.typeChecker.getTypeAtLocation(param);
     // Only a refined type (one carrying the `Refined` brand) gives facts.
     if (!isRefinedType(ctx.typeChecker, type, param)) continue;
+    // `x?: Positive`, or any parameter without strictNullChecks, can be
+    // undefined with no cast; and `var x` in the body is this same variable.
+    if (canBeNullish(ctx.typeChecker, type) || isRedeclared(ctx.typeChecker, param)) continue;
+
+    if (mayReceiveWiderValue(ctx.typeChecker, param)) continue;
 
     const use = resolveRefinement(ctx.program, type, param.type);
     if (!use) continue;
     for (const problem of takeUnreportedProblems(ctx.program, use.refinement)) {
       ctx.reportWarning(param, `Refined type ${use.refinement.name}: ${problem}`);
     }
+    const immutable = isImmutablePrimitive(type);
+    if (!immutable && !use.refinement.frozen) continue;
+    const fixedProperty = (name: string): ts.Type | undefined => {
+      const held = fixedPropertyType(ctx.program, type, name, param);
+      if (!held && markPropertyReported(ctx.program, use.refinement, name)) {
+        ctx.reportWarning(
+          param,
+          `Refined type ${use.refinement.name}: @frozen: '${name}' can change in a frozen value ` +
+            `(it holds an object, or reads state outside the value's own properties), so a ` +
+            `predicate that reads it gives no facts`
+        );
+      }
+      return held;
+    };
     out.push({
       parameter: param,
       name: paramName,
       use,
-      facts: refinementFacts(ctx.program, use, paramName),
+      facts: refinementFacts(ctx.program, use, paramName, {
+        // The function as written: `fn` may be rebuilt by another macro, but
+        // its parameters keep their place in the original.
+        scope: scopeOf(param),
+        type,
+        fixedProperty: immutable ? undefined : fixedProperty,
+      }),
     });
   }
 
   return out;
+}
+
+/** The scope a parameter's conditions are written in: its function's body. */
+function scopeOf(param: ts.ParameterDeclaration): ts.Node {
+  const fn = param.parent as ts.FunctionLikeDeclaration | undefined;
+  return fn?.body ?? param;
 }
 
 /**

@@ -61,8 +61,24 @@ const SPECIAL = [
 ];
 
 const VARS = ["x", "y", "z"];
-const CONSTS = ["0", "1", "-1", "0.5", "-0.5", "5", "10", "255", "300.5", "0.1", "0.2", "0.3"];
-const OPS = [">", ">=", "<", "<=", "==="];
+const CONSTS = [
+  "0",
+  "1",
+  "-1",
+  "0.5",
+  "-0.5",
+  "5",
+  "10",
+  "255",
+  "300.5",
+  "0.1",
+  "0.2",
+  "0.3",
+  // Too big for a double: these read as Infinity.
+  "1e999",
+  "-1e999",
+];
+const OPS = [">", ">=", "<", "<=", "===", "=="];
 
 function pick<T>(r: () => number, xs: readonly T[]): T {
   return xs[Math.floor(r() * xs.length)];
@@ -157,6 +173,21 @@ describe("prover soundness fuzz", () => {
   });
 });
 
+describe("prover: facts about values that are not numbers", () => {
+  it('v == 5 holds for "5", so it does not prove v === 5', () => {
+    const facts = [{ variable: "x", predicate: "x == 5" }];
+    expect(tryProve("x === 5", facts).proven).toBe(false);
+    expect(tryProve("x == 5", facts).proven).toBe(true);
+    expect(tryProve("x > 4", facts).proven).toBe(true); // "5" > 4
+  });
+
+  it("TRUE is an identifier, not true", () => {
+    expect(tryProve("TRUE", []).proven).toBe(false);
+    expect(tryProve("True", []).proven).toBe(false);
+    expect(tryProve(" true ", []).proven).toBe(true);
+  });
+});
+
 describe("prover: reviewer counterexamples are no longer proven", () => {
   const cases: Array<[string, string[]]> = [
     // #2 Fourier-Motzkin double flip / operator direction
@@ -186,6 +217,11 @@ describe("prover: reviewer counterexamples are no longer proven", () => {
     // unsound legacy algebraic numeric rules
     ["2 * x > x", ["x > 0"]],
     ["x * y > 0", ["x > 0", "y > 0"]],
+    // a literal too big for a double bounds nothing
+    ["x < 1e999", ["x <= 1e999"]],
+    ["x > -1e999", ["x >= -1e999"]],
+    ["x < y", ["x <= 1e999", "y >= 1e999"]],
+    ["x <= 1e999", ["x > 0"]],
   ];
   for (const [goal, preds] of cases) {
     it(`does not prove ${goal} from ${JSON.stringify(preds)}`, () => {

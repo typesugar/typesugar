@@ -35,6 +35,7 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import type { ContractCondition } from "../parser/predicate.js";
+import { constantCondition } from "./constant.js";
 import type { TypeFact } from "./type-facts.js";
 import {
   extractTypeFacts,
@@ -159,7 +160,7 @@ export function tryProve(
  */
 function tryProveRuntime(goal: string, facts: TypeFact[]): ProofResult {
   // Layer 1: Constant evaluation (simple cases)
-  const trimmed = goal.trim().toLowerCase();
+  const trimmed = goal.trim(); // `TRUE` is an identifier, not `true`
   if (trimmed === "true") {
     return { proven: true, method: "constant", reason: "statically true" };
   }
@@ -209,11 +210,8 @@ function tryProveCompileTime(
   const config = getContractConfig();
 
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      return { proven: true, method: "constant", reason: "statically true" };
-    }
+  if (constantCondition(ctx, condition.expression, fn, options?.exclude)) {
+    return { proven: true, method: "constant", reason: "statically true" };
   }
 
   // Layer 2: Type-based deduction
@@ -342,11 +340,8 @@ export async function tryProveAsync(
   fn: ts.FunctionDeclaration | ts.MethodDeclaration
 ): Promise<ProofResult> {
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      return { proven: true, method: "constant", reason: "statically true" };
-    }
+  if (constantCondition(ctx, condition.expression, fn)) {
+    return { proven: true, method: "constant", reason: "statically true" };
   }
 
   // Layer 2: Type-based deduction
@@ -480,21 +475,18 @@ export function tryProveWithCertificate(
   let cert = createCertificate(condition.normalized, facts);
 
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      cert = succeedCertificate(
-        cert,
-        "constant",
-        createStep(
-          "constant_eval",
-          "Evaluated at compile time",
-          "Expression statically evaluates to true"
-        )
-      );
-      cert.timeMs = performance.now() - startTime;
-      return cert;
-    }
+  if (constantCondition(ctx, condition.expression, fn)) {
+    cert = succeedCertificate(
+      cert,
+      "constant",
+      createStep(
+        "constant_eval",
+        "Evaluated at compile time",
+        "Expression statically evaluates to true"
+      )
+    );
+    cert.timeMs = performance.now() - startTime;
+    return cert;
   }
 
   // Layer 2: Type-based deduction
@@ -567,21 +559,18 @@ export async function tryProveWithCertificateAsync(
   let cert = createCertificate(condition.normalized, facts);
 
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      cert = succeedCertificate(
-        cert,
-        "constant",
-        createStep(
-          "constant_eval",
-          "Evaluated at compile time",
-          "Expression statically evaluates to true"
-        )
-      );
-      cert.timeMs = performance.now() - startTime;
-      return cert;
-    }
+  if (constantCondition(ctx, condition.expression, fn)) {
+    cert = succeedCertificate(
+      cert,
+      "constant",
+      createStep(
+        "constant_eval",
+        "Evaluated at compile time",
+        "Expression statically evaluates to true"
+      )
+    );
+    cert.timeMs = performance.now() - startTime;
+    return cert;
   }
 
   // Layer 2: Type-based deduction

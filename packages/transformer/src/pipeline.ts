@@ -23,31 +23,40 @@ import {
   config as typesugarConfig,
   type ConfigSnapshot,
   assertSupportedTypeScript,
-  opaqueTypesAsUnderlying,
-  opaqueTypesAsUnderlyingServed,
   forEachDescendant,
   TS9704,
   TS9705,
   TS9224,
   isInOptedOutScope,
   registerProgramHost,
+  type ErasedReads,
+  withKeptForms,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
   MacroTransformer,
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
+  labelImportFixes,
   checkExpandedProgram,
   ensureTypeRewriteProviders,
   macroOriginOf,
+  type CheckedText,
   type ExpandedCheckFile,
   type MacroOrigin,
   type OriginSpan,
 } from "@typesugar/transformer-core";
 import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
-import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
+import {
+  labelExpressionSyntaxOf,
+  mayContainLabelExpression,
+  unimportedLabelExpressionHints,
+  type LabelExpressionSyntax,
+} from "./label-expression-gate.js";
 import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
+import { collectModuleSpecifiers } from "./module-graph.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
   IdentityPositionMapper,
@@ -61,10 +70,20 @@ import {
   computeCacheConfigKey,
 } from "./cache.js";
 import {
-  preprocessExpressionComprehensions,
+  preprocessLabelExpressions,
   type PreprocessResult,
   type PreprocessDiagnostic,
 } from "./arrow-comprehension-preprocess.js";
+import {
+  attachDiagnosticData,
+  diagnosticDataFromDescriptor,
+  diagnosticDataOf,
+  importEdit,
+  mapDiagnosticData,
+  mapUnchangedSpan,
+  resolveModuleFileName,
+  type DiagnosticData,
+} from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
 // Node-host macro transformer factory (PEP-056 Wave 4)
@@ -337,11 +356,30 @@ function detachScratchArrowTokens(root: ts.Node): void {
 }
 
 /** TS9705 on the first line of the file's first import (or first statement). */
-function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
+function missingGuardWarning(sourceFile: ts.SourceFile, program: ts.Program): ts.Diagnostic {
   const at = sourceFile.statements.find(ts.isImportDeclaration) ?? sourceFile.statements[0];
   const start = at.getStart(sourceFile);
   const lineEnd = sourceFile.text.indexOf("\n", start);
-  return {
+  // A package `typesugar` depends on can only resolve the second.
+  const module = [REQUIRED_GUARD_MODULE, "@typesugar/core/required"].find((m) =>
+    resolveModuleFileName(program, m, sourceFile)
+  );
+  const edit = module && importEdit(sourceFile, module, [], { first: true });
+  const data = diagnosticDataFromDescriptor(TS9705, {
+    help: `Add \`import "${REQUIRED_GUARD_MODULE}";\` as the file's first import.`,
+    fixes: edit
+      ? [
+          {
+            id: "add-required-guard",
+            description: `Add import "${module}"`,
+            preferred: true,
+            safe: true,
+            edits: [edit],
+          },
+        ]
+      : [],
+  });
+  const warning: ts.Diagnostic = {
     file: sourceFile,
     start,
     length: Math.min(at.end, lineEnd === -1 ? at.end : lineEnd) - start,
@@ -352,6 +390,7 @@ function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
     code: TS9705.code,
     source: "typesugar",
   };
+  return attachDiagnosticData(warning, data);
 }
 
 /**
@@ -470,6 +509,7 @@ export function macroTransformerFactory(
           code: TS9704.code,
           source: "typesugar",
         };
+        attachDiagnosticData(warning, diagnosticDataFromDescriptor(TS9704, { message: w.message }));
         (
           context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
         ).addDiagnostic?.(warning);
@@ -504,7 +544,7 @@ export function macroTransformerFactory(
         typesugarConfig.get("requiredGuard") !== "off" &&
         !isCoveredByRequiredGuard(sourceFile, program)
       ) {
-        const warning = missingGuardWarning(sourceFile);
+        const warning = missingGuardWarning(sourceFile, program);
         if (tsPatchExtras) {
           // tsc exits non-zero on any diagnostic, warnings included, and this
           // one is about builds that don't expand macros: print it instead.
@@ -584,6 +624,8 @@ export function macroTransformerFactory(
           tsDiag.__typesugarSuggestion = diag.suggestion;
         }
 
+        attachDiagnosticData(tsDiag, diag.data);
+
         const ctxWithDiag = context as ts.TransformationContext & {
           addDiagnostic?: (diag: ts.Diagnostic) => void;
         };
@@ -615,47 +657,6 @@ export function macroTransformerFactory(
 /**
  * Diagnostic from macro expansion
  */
-/**
- * TS9224 at each expression-position comprehension (`(x) => par: {…} yield:
- * {…}`) of a file that has not activated the comprehension label syntax, for
- * which the rewrite was therefore skipped. The block form gets the same hint
- * from the transformer's labeled-block dispatch (label-activation.ts); this
- * form never reaches it, because unrewritten it does not parse as a labeled
- * statement. Only labels a loaded macro registers, and not in a file that
- * opted out of macros. The rewrite itself is a dry run here: its text is
- * discarded.
- */
-function comprehensionNotActivatedHints(code: string, fileName: string): PreprocessDiagnostic[] {
-  if (!mayContainComprehension(code)) return [];
-  const sites = preprocessExpressionComprehensions(code, fileName).sites ?? [];
-  if (sites.length === 0) return [];
-  const scanFile = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false);
-  if (isInOptedOutScope(scanFile, scanFile, globalResolutionScope, "macros")) return [];
-  const hints: PreprocessDiagnostic[] = [];
-  for (const site of sites) {
-    const offers = globalRegistry
-      .findLabelMacros(site.label)
-      .filter((m) => m.kind === "labeled-block");
-    if (offers.length === 0) continue;
-    const modules = [...new Set(offers.flatMap((m) => (m.syntaxModule ? [m.syntaxModule] : [])))];
-    const help =
-      modules.length > 0
-        ? `Add \`import "${modules[0]}";\` to bring ${site.label}: into this file.`
-        : `Import ${site.label} from the syntax module of the ${offers[0].name} macro.`;
-    const macroNames = [...new Set(offers.map((m) => m.name))].join(" / ");
-    hints.push({
-      code: TS9224.code,
-      start: site.start,
-      length: site.length,
-      message:
-        `[typesugar] [TS9224] '${site.label}:' matches the ${macroNames} macro, but this file ` +
-        `does not import it\n  = help: ${help}`,
-      severity: "warning",
-    });
-  }
-  return hints;
-}
-
 export interface TransformDiagnostic {
   file: string;
   start: number;
@@ -671,6 +672,8 @@ export interface TransformDiagnostic {
     length: number;
     replacement: string;
   };
+  /** Notes, help and fixes, as the macro reported them */
+  data?: DiagnosticData;
 }
 
 /**
@@ -681,6 +684,12 @@ export interface TransformResult {
   original: string;
   /** Transformed code (valid TypeScript) */
   code: string;
+  /**
+   * The text to type-check or emit declarations from instead of `code`: with
+   * what `code` erased (`Some(x)`, `m.value`) as it was written. Undefined
+   * when nothing was erased.
+   */
+  checked?: CheckedText;
   /** Transpiled JavaScript (when emitJs is enabled) */
   js?: string;
   /** Composed source map (original → transformed TS) */
@@ -827,6 +836,9 @@ function stackOverflowHint(error: unknown): string {
   );
 }
 
+/** How many output leaves ahead a generated leaf is looked for (generateASTSourceMap). */
+const GENERATED_LEAF_LOOKAHEAD = 8;
+
 /**
  * Generate a source map by walking the transformed AST and reading
  * `getSourceMapRange()` from each node. Correlates AST nodes with output
@@ -917,8 +929,13 @@ export function generateASTSourceMap(
   // Token cursor — advances as we match AST nodes to output tokens
   let tokenCursor = 0;
 
-  function findNextToken(kind: LeafKind, text: string): { pos: number } | null {
-    for (let i = tokenCursor; i < outputTokens.length; i++) {
+  function findNextToken(
+    kind: LeafKind,
+    text: string,
+    within = outputTokens.length
+  ): { pos: number } | null {
+    const end = Math.min(outputTokens.length, tokenCursor + within);
+    for (let i = tokenCursor; i < end; i++) {
       if (outputTokens[i].kind === kind && outputTokens[i].text === text) {
         tokenCursor = i + 1;
         return outputTokens[i];
@@ -981,8 +998,15 @@ export function generateASTSourceMap(
 
     const leaf = leafOf(node);
     if (leaf) {
-      // Only map nodes that have a valid source position
-      if (range.pos < 0 || range.end < 0) return false;
+      // Only map nodes that have a valid source position. A generated leaf
+      // still takes its own output token: else the next source leaf with the
+      // same text was matched to it (the `b` of a written type `{ b?: U }`
+      // for the user's `b` after it). Looked for only nearby, so that one
+      // that prints as something else can't skip over the source's leaves.
+      if (range.pos < 0 || range.end < 0) {
+        findNextToken(leaf.kind, leaf.text, GENERATED_LEAF_LOOKAHEAD);
+        return false;
+      }
 
       // Skip leading trivia to get the actual token start in the original
       const origPos = skipTrivia(range.pos);
@@ -1192,6 +1216,7 @@ export function transpileExpanded(
   const { plugins: _plugins, ...transpileOptions } = compilerOptions;
 
   const result = ts.transpileModule(code, {
+    transformers: { before: [bareWriteTargets()] },
     compilerOptions: {
       ...transpileOptions,
       module: options?.module ?? ts.ModuleKind.ESNext,
@@ -1397,6 +1422,14 @@ export class TransformationPipeline {
           mapper: sourceMap
             ? createPositionMapper(sourceMap, original, diskCached.code)
             : new IdentityPositionMapper(),
+          checked: diskCached.checked && {
+            ...diskCached.checked,
+            mapper: createPositionMapper(
+              diskCached.checked.sourceMap,
+              original,
+              diskCached.checked.code
+            ),
+          },
           changed,
           // Replay the diagnostics recorded with the entry -- a cache hit
           // must not silently drop a macro error (review finding #15).
@@ -1440,27 +1473,22 @@ export class TransformationPipeline {
     const preprocessMap = preprocessed?.map ?? null;
     let codeForTransform = preprocessed?.code ?? original;
 
-    // Expression-position comprehension preprocessing: rewrite arrow-body,
-    // `return`, and `export default` uses of `let:/yield:` into shapes the
-    // `const x = let;`-merge path can handle, and emit TS9223 for `yield:`
-    // inside generator functions. See arrow-comprehension-preprocess.ts.
-    //
-    // PEP-052 gate: the text rewrite commits to do-notation before the AST
-    // gate can run — in a file that never activates the comprehension macros
-    // the gated merge would refuse to repair the rewrite, emitting mangled
-    // synthetic code instead of leaving the source untouched. Scan activation
-    // first (the scan re-runs later in the transformer; it is idempotent) and
-    // skip the rewrite when neither comprehension macro is activated.
-    const compResult: PreprocessResult = this.isComprehensionSyntaxActivated(
-      normalizedFileName,
-      codeForTransform
-    )
-      ? preprocessExpressionComprehensions(codeForTransform, normalizedFileName)
-      : {
-          source: codeForTransform,
-          changed: false,
-          diagnostics: comprehensionNotActivatedHints(codeForTransform, normalizedFileName),
-        };
+    // Labeled blocks in expression position (`const r = let: {...}`, PEP-066):
+    // move them to statement position and report TS9223 for `yield:` inside a
+    // generator (arrow-comprehension-preprocess.ts). Only for the labels the
+    // file imports whose macro returns a value: the text rewrite commits to
+    // the macro before the AST dispatch can run, so the imports are scanned
+    // first (the scan re-runs later in the transformer; it is idempotent).
+    const codeBeforeLabels = codeForTransform;
+    const labelSyntax = this.labelExpressionSyntax(normalizedFileName, codeForTransform);
+    const rewritten = preprocessLabelExpressions(codeForTransform, normalizedFileName, labelSyntax);
+    const compResult: PreprocessResult = {
+      ...rewritten,
+      diagnostics: [
+        ...rewritten.diagnostics,
+        ...unimportedLabelExpressionHints(codeForTransform, normalizedFileName, labelSyntax),
+      ],
+    };
     let compMap: RawSourceMap | null = null;
     if (compResult.changed) {
       codeForTransform = compResult.source;
@@ -1481,8 +1509,11 @@ export class TransformationPipeline {
           message: d.message,
           severity: d.severity,
           code: d.code,
+          data: d.data,
         },
-        hktMapper
+        hktMapper,
+        codeBeforeLabels,
+        original
       )
     );
 
@@ -1559,6 +1590,7 @@ export class TransformationPipeline {
     const {
       code: transformed,
       map: transformMap,
+      checked,
       diagnostics: rawMacroDiagnostics,
       printMs,
       expansions,
@@ -1573,15 +1605,20 @@ export class TransformationPipeline {
       preMap && codeForTransform !== original
         ? createPositionMapper(preMap, original, codeForTransform)
         : null;
-    const diagnostics = rawMacroDiagnostics.map((d) => mapDiagnosticToOriginal(d, preMapper));
+    const diagnostics = rawMacroDiagnostics.map((d) =>
+      mapDiagnosticToOriginal(d, preMapper, codeForTransform, original)
+    );
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
     // Chain: original → (preprocess) → (expr-comp rewrite) → transform.
     // composeSourceMapChain expects outermost first (closest to final).
-    const composedMap = compMap
-      ? composeSourceMapChain([transformMap, compMap, preprocessMap])
-      : composeSourceMaps(preprocessMap, transformMap);
+    const toWritten = (map: RawSourceMap | null): RawSourceMap | null =>
+      compMap
+        ? composeSourceMapChain([map, compMap, preprocessMap])
+        : composeSourceMaps(preprocessMap, map);
+    const composedMap = toWritten(transformMap);
+    const checkedMap = checked ? toWritten(checked.map) : null;
 
     // Create position mapper
     const mapper = createPositionMapper(composedMap, original, transformed);
@@ -1593,6 +1630,12 @@ export class TransformationPipeline {
     const result: TransformResult = {
       original,
       code: transformed,
+      checked: checked && {
+        code: checked.code,
+        sourceMap: checkedMap,
+        mapper: createPositionMapper(checkedMap, original, checked.code),
+        erasedReads: checked.erasedReads,
+      },
       sourceMap: composedMap,
       mapper,
       changed,
@@ -1830,10 +1873,15 @@ export class TransformationPipeline {
     for (const fileName of this.fileNames) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
-      effective.set(normalized, hashContent(result.changed ? result.code : result.original));
+      const { code, sourceMap } = result.checked ?? result;
+      effective.set(normalized, hashContent(result.changed ? code : result.original));
       if (!result.changed) continue;
-      const map = result.sourceMap ?? null;
-      expanded.set(normalized, { text: result.code, map: () => map, mapsTo: "written" });
+      expanded.set(normalized, {
+        text: code,
+        map: () => sourceMap,
+        erasedReads: () => result.checked?.erasedReads,
+        mapsTo: "written",
+      });
       written.set(normalized, result.original);
     }
     return { expanded, written, effective };
@@ -1862,7 +1910,6 @@ export class TransformationPipeline {
         const text = input.written.get(k);
         return text === undefined ? undefined : { text, layers: [] };
       },
-      serve: opaqueTypesAsUnderlyingServed,
       files,
       reuse: this.strictCache.expandedProgram ?? program,
     });
@@ -1966,11 +2013,14 @@ export class TransformationPipeline {
   }
 
   /**
-   * Get the current ts.Program (creates if needed)
+   * Get the current ts.Program (creates if needed). `forFile`: the one that
+   * file is expanded in, which isn't the project's for a file outside it.
    */
-  getProgram(): ts.Program {
+  getProgram(forFile?: string): ts.Program {
     this.ensureProgram();
-    return this.program!;
+    const own = this.program!;
+    if (forFile === undefined || !this.outOfProject || own.getSourceFile(forFile)) return own;
+    return this.outOfProject.getProgram();
   }
 
   /**
@@ -2020,28 +2070,22 @@ export class TransformationPipeline {
   private oldProgram: ts.Program | null = null;
 
   /**
-   * PEP-052: whether either do-notation comprehension macro (`let:`/`par:`)
-   * has its label syntax activated in the file. Used to gate the
-   * expression-comprehension TEXT preprocessor, which otherwise commits to
-   * do-notation before the AST-level activation gate can run. Scans the
-   * program's copy of the file (falling back to a detached parse when the
-   * file is not in the program — the registry `syntaxModule` text fallback
-   * still applies there). The scan re-runs later in the transformer and is
-   * idempotent.
+   * The labels the file can use in expression position (label-expression-gate.ts,
+   * shared with the CLI). Scans the program's copy of the file, or a detached
+   * parse when the file is not in the program (labels then match by exact
+   * `syntaxModule` specifier). The scan re-runs later in the transformer and
+   * is idempotent.
    */
-  private isComprehensionSyntaxActivated(fileName: string, code: string): boolean {
-    // Cheap text pre-filter: the activation scan (a full import walk, which
-    // the transformer repeats later) is only worth paying for files that can
-    // possibly contain a comprehension label. Everything else skips both the
-    // scan AND the preprocessor.
-    if (!mayContainComprehension(code)) return false;
+  private labelExpressionSyntax(fileName: string, code: string): LabelExpressionSyntax {
+    // Cheap text pre-filter: most files skip the import scan.
+    if (!mayContainLabelExpression(code)) return new Map();
     const scanFile =
       this.program?.getSourceFile(fileName) ??
       ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false);
-    // The program-wide macro packages first (review finding #9); the gate,
-    // shared with the CLI (comprehension-gate.ts), loads the file's own.
+    // The program-wide macro packages first (review finding #9); the gate
+    // loads the file's own.
     this.ensureTransformerFactory();
-    return isComprehensionSyntaxActivatedIn(scanFile, this.program ?? undefined, this.verbose);
+    return labelExpressionSyntaxOf(scanFile, this.program ?? undefined, this.verbose, code);
   }
 
   /** Drop the Program (and the factory bound to it); rebuilt lazily. */
@@ -2132,6 +2176,7 @@ export class TransformationPipeline {
   ): {
     code: string;
     map: RawSourceMap | null;
+    checked?: { code: string; map: RawSourceMap | null; erasedReads: ErasedReads };
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
@@ -2151,6 +2196,7 @@ export class TransformationPipeline {
   ): {
     code: string;
     map: RawSourceMap | null;
+    checked?: { code: string; map: RawSourceMap | null; erasedReads: ErasedReads };
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
@@ -2202,6 +2248,7 @@ export class TransformationPipeline {
                 ? ("error" as const)
                 : ("warning" as const),
             code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
+            data: diagnosticDataOf(d),
           };
           if (suggestionText) {
             result.suggestion = {
@@ -2231,6 +2278,7 @@ export class TransformationPipeline {
           severity:
             d.category === ts.DiagnosticCategory.Error ? ("error" as const) : ("warning" as const),
           code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
+          data: diagnosticDataOf(d),
         };
         if (suggestionText) {
           result.suggestion = {
@@ -2259,12 +2307,11 @@ export class TransformationPipeline {
       const transformed = printer.printFile(transformedSourceFile);
 
       // Generate source map by walking the transformed AST.
-      const map = generateASTSourceMap(
-        originalCode,
-        transformedSourceFile,
-        transformed,
-        sourceFile.fileName
-      );
+      const mapOf = (file: ts.SourceFile, text: string): RawSourceMap | null =>
+        generateASTSourceMap(originalCode, file, text, sourceFile.fileName);
+      const map = mapOf(transformedSourceFile, transformed);
+      const kept = withKeptForms(transformedSourceFile);
+      const checkedText = kept && printer.printFile(kept.file);
 
       const printMs = PROFILING_ENABLED ? performance.now() - printStart : 0;
       profiler.end("printFile");
@@ -2283,6 +2330,14 @@ export class TransformationPipeline {
       return {
         code: transformed,
         map,
+        checked:
+          kept && checkedText !== undefined
+            ? {
+                code: checkedText,
+                map: mapOf(kept.file, checkedText),
+                erasedReads: kept.erasedReads(),
+              }
+            : undefined,
         diagnostics,
         printMs,
         expansions: expansions.length > 0 ? expansions : undefined,
@@ -2386,7 +2441,12 @@ export class TransformationPipeline {
         depHashRecord,
         result.code,
         result.sourceMap,
-        result.diagnostics
+        result.diagnostics,
+        result.checked && {
+          code: result.checked.code,
+          sourceMap: result.checked.sourceMap,
+          erasedReads: result.checked.erasedReads,
+        }
       );
     }
   }
@@ -2477,57 +2537,14 @@ export class TransformationPipeline {
 }
 
 /**
- * Every module specifier a file depends on: import/export-from declarations,
- * `import x = require("...")`, and `import("...")`/`require("...")` calls
- * anywhere in the file.
- */
-function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
-  const specs: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      specs.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isImportEqualsDeclaration(node) &&
-      ts.isExternalModuleReference(node.moduleReference) &&
-      ts.isStringLiteral(node.moduleReference.expression)
-    ) {
-      specs.push(node.moduleReference.expression.text);
-    } else if (
-      ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === "require")) &&
-      node.arguments.length > 0 &&
-      ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      specs.push(node.arguments[0].text);
-    }
-  };
-  // Explicit stack, not recursion: a deeply nested expression (e.g. a
-  // 10k-term `1 + 1 + ...` chain) would overflow the call stack.
-  const stack: ts.Node[] = [sf];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    visit(node);
-    const children: ts.Node[] = [];
-    ts.forEachChild(node, (child) => {
-      children.push(child);
-    });
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
-  }
-  return specs;
-}
-
-/**
  * Map a diagnostic (and its suggestion span) from preprocessed-text offsets
  * back to original-source offsets. Positions the map can't resolve are kept.
  */
 function mapDiagnosticToOriginal(
   d: TransformDiagnostic,
-  mapper: PositionMapper | null
+  mapper: PositionMapper | null,
+  code: string,
+  original: string
 ): TransformDiagnostic {
   if (!mapper) return d;
   const mapSpan = (start: number, length: number): { start: number; length: number } => {
@@ -2541,6 +2558,14 @@ function mapDiagnosticToOriginal(
   if (d.suggestion) {
     const sug = mapSpan(d.suggestion.start, d.suggestion.length);
     out.suggestion = { ...d.suggestion, start: sug.start, length: sug.length };
+  }
+  if (d.data) {
+    // Only this file's map is at hand, so a fix that edits another is dropped.
+    out.data = mapDiagnosticData(d.data, (file, start, end) =>
+      file === d.file
+        ? mapUnchangedSpan(code, original, (pos) => mapper.toOriginal(pos), start, end)
+        : undefined
+    );
   }
   return out;
 }
@@ -2634,9 +2659,11 @@ export function transformCode(
   );
   const result = pipeline.transform(fileName);
 
-  if (options?.strictOutput && result.changed) {
+  // Unchanged code is checked too: a member an erasure missed (TS9228) can be
+  // the only one in the file.
+  if (options?.strictOutput) {
     const outputDiags = typecheckOutput(
-      result.code,
+      result,
       code,
       fileName,
       options.extraRootFiles,
@@ -2673,17 +2700,17 @@ const STRICT_OUTPUT_COMPILER_OPTIONS: ts.CompilerOptions = {
 };
 
 /**
- * Typecheck a transformed output string to verify it's valid TypeScript.
+ * Typecheck a transformed output to verify it's valid TypeScript.
  *
  * The expanded-program check (transformer-core `checkExpandedProgram`):
  * program A over the input, program B over the output (sharing A's lib
- * SourceFiles), every file served in the runtime view of `@opaque` types.
+ * SourceFiles), `@opaque` types as declared (PEP-060 item 3 Q1 (b)).
  * Reports only errors that are NEW (introduced by transformation): B's
  * messages that A doesn't also report for the input. Positions stay in the
- * expanded text, as `strictOutput` has always reported them.
+ * checked text, as `strictOutput` has always reported them.
  */
 function typecheckOutput(
-  outputCode: string,
+  output: TransformResult,
   inputCode: string,
   fileName: string,
   extraRootFiles?: string[],
@@ -2711,32 +2738,23 @@ function typecheckOutput(
     if (f.includes("lib.") && f.endsWith(".d.ts")) return origFileExists(f);
     return fileExists(f);
   };
-  // Every file in the runtime view of @opaque types, A's too, so the two
-  // programs agree on everything the transformation didn't change.
-  const serve = (f: string, text: string) => opaqueTypesAsUnderlying(f, text);
-  const servedHost: ts.CompilerHost = {
-    ...host,
-    readFile: (f) => {
-      const text = host.readFile(f);
-      return text === undefined ? undefined : serve(f, text);
-    },
-    getSourceFile: (f, languageVersion) => {
-      const text = host.readFile(f);
-      return text === undefined
-        ? undefined
-        : ts.createSourceFile(f, serve(f, text), languageVersion, true);
-    },
-  };
-
   const rootFiles = [fileName, ...(extraRootFiles ?? [])];
-  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, servedHost);
+  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, host);
   const { diagnostics } = checkExpandedProgram({
     program: programA,
     host,
     rootNames: rootFiles,
     options: STRICT_OUTPUT_COMPILER_OPTIONS,
-    expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
-    serve,
+    expanded: new Map([
+      [
+        fileName,
+        {
+          text: (output.checked ?? output).code,
+          map: () => null,
+          erasedReads: () => output.checked?.erasedReads,
+        },
+      ],
+    ]),
     files: new Set([fileName]),
     mapPositions: false,
   });

@@ -874,8 +874,9 @@ import {
 type AlwaysProvable = Refined<number, "AlwaysProvable">;
 
 /**
- * @refinement validateAtRuntime($)
- * @decidable runtime type
+ * No `@refinement`: a predicate may name only `$`, `${N}` and standard
+ * globals, and this type's check is a function of our own.
+ * @decidable runtime
  */
 type NeedsRuntime = Refined<string, "NeedsRuntime">;
 

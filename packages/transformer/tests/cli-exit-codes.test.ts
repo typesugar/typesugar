@@ -215,7 +215,7 @@ describe.skipIf(!hasBuild)("typesugar CLI exit codes", () => {
     // (the labels, the bound names, each `a << e`) and the suppression filter
     // hides all of it -- but TypeScript's "Found N errors" counted it ("Found
     // 18 errors" over two printed). The expression-position one is rewritten
-    // (`COMP; export const both = __letyield_0;`, one line up), and watch
+    // (`COMP; export const both = __labelvalue_0;`, one line up), and watch
     // reported `nope` at the rewritten line 4 where check says line 5.
     const project = makeProject("typesugar-cli-watch-count-", {
       "src/stmt.ts": `import "@typesugar/std/syntax/do";
@@ -276,7 +276,7 @@ export const bad: number = "oops";
       expect(first, output).toContain("comp.ts(5,26): error TS2304: Cannot find name 'nope'.");
       expect(first).toContain("comp.ts(8,14): error TS2322");
       expect(output).not.toContain("comp.ts(4,26)");
-      expect(output).not.toContain("__letyield");
+      expect(output).not.toContain("__labelvalue");
       expect(second).toContain("comp.ts(9,14): error TS2322");
       // Each run's summary counts the errors it printed.
       for (const run of runs) {
