@@ -6,6 +6,8 @@
  * - Webpack: `unplugin-typesugar/webpack`
  * - esbuild: `unplugin-typesugar/esbuild`
  * - Rollup: `unplugin-typesugar/rollup`
+ * - Rolldown and tsdown: `unplugin-typesugar/rolldown`
+ * - tsup: `withTypesugar` from `unplugin-typesugar/tsup`
  *
  * Each plugin uses the typesugar transformer to process TypeScript files
  * during the build, expanding macros at compile time.

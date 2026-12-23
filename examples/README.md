@@ -12,7 +12,7 @@ directory anywhere and `npm install` works.
 | [`hello-world`](./standalone/hello-world) | `comptime`, `@derive`, operator sugar, `match` — in ~60 lines |
 
 Start here if you want something to run. CI also builds each of them (and a
-library from `typesugar create library`) against the repo's own packages
+project from each `typesugar create` template) against the repo's own packages
 (`scripts/build-standalone-examples.mjs`), so a change that breaks them fails
 before a release.
 

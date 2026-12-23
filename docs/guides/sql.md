@@ -488,7 +488,7 @@ Meta.int; // INTEGER, INT (truncates to integer)
 Meta.bigint; // BIGINT
 Meta.boolean; // BOOLEAN
 Meta.date; // TIMESTAMP, TIMESTAMPTZ
-Meta.dateOnly; // DATE (without time)
+Meta.dateOnly; // DATE; writes the calendar day of a UTC-midnight or local-midnight Date
 Meta.uuid; // UUID
 Meta.json; // JSON, JSONB
 Meta.buffer; // BYTEA
@@ -817,6 +817,9 @@ const atomicProgram = ConnectionIO.execute(debitAccount)
   .transact();
 // If either fails, both are rolled back
 ```
+
+The program's own error is what you catch. If the rollback fails too, that second error is on
+it as `rollbackError`.
 
 ### ORM Integration with Queryable
 

@@ -442,8 +442,9 @@ export interface DictMethod {
  * declaration: two unrelated instances that share a name (different files)
  * are distinct. Keyed by the ORIGINAL declaration node
  * (`ts.getOriginalNode`), so a visited/updated copy of a declaration finds
- * the same entry. No per-Program partitioning is needed: a fresh Program has
- * fresh nodes, and the WeakMap lets old ones go.
+ * the same entry. Per Program too: a watch rebuild reuses the SourceFile of an
+ * unchanged file, but an edit to another can change what its instance's
+ * methods need (an operator that now has an instance).
  *
  * There is no lookup by name: a reference is resolved through the checker to
  * its declaration first (transformer-core's `resolveDictForIdentifier`).
@@ -456,7 +457,7 @@ export interface DictMethod {
  * are transformed in doesn't change what is found for a declaration that can
  * be read.
  */
-const instanceMethodsByDeclaration = new WeakMap<ts.Node, DictMethodMap>();
+const instanceMethodsByDeclaration = new WeakMap<ts.Program, WeakMap<ts.Node, DictMethodMap>>();
 
 /**
  * Register a typeclass instance's methods for specialization using AST nodes.
@@ -466,11 +467,14 @@ const instanceMethodsByDeclaration = new WeakMap<ts.Node, DictMethodMap>();
  * the instance's `VariableDeclaration` ({@link getInstanceMethodsForDeclaration}).
  */
 export function registerInstanceMethodsFromAST(
+  program: ts.Program,
   declaration: ts.Node,
   brand: string,
   methods: Map<string, DictMethod>
 ): void {
-  instanceMethodsByDeclaration.set(ts.getOriginalNode(declaration), { brand, methods });
+  let entries = instanceMethodsByDeclaration.get(program);
+  if (!entries) instanceMethodsByDeclaration.set(program, (entries = new WeakMap()));
+  entries.set(ts.getOriginalNode(declaration), { brand, methods });
 }
 
 /**
@@ -478,8 +482,11 @@ export function registerInstanceMethodsFromAST(
  * {@link registerInstanceMethodsFromAST}), or undefined if it was not
  * registered.
  */
-export function getInstanceMethodsForDeclaration(declaration: ts.Node): DictMethodMap | undefined {
-  return instanceMethodsByDeclaration.get(ts.getOriginalNode(declaration));
+export function getInstanceMethodsForDeclaration(
+  program: ts.Program,
+  declaration: ts.Node
+): DictMethodMap | undefined {
+  return instanceMethodsByDeclaration.get(program)?.get(ts.getOriginalNode(declaration));
 }
 
 /**

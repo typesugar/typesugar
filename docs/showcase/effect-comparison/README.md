@@ -48,7 +48,7 @@ const AppLayer = UserRepoLive.pipe(Layer.provide(DatabaseLive), Layer.provide(Lo
 
 ```typescript
 // Clean interface — macro generates Tag and accessors
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<User | null, DbError>
   save(user: User): Effect.Effect<User, DbError>

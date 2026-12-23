@@ -37,6 +37,7 @@ import {
   MacroTransformer,
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
+  labelImportFixes,
   checkExpandedProgram,
   ensureTypeRewriteProviders,
   macroOriginOf,
@@ -73,6 +74,16 @@ import {
   type PreprocessResult,
   type PreprocessDiagnostic,
 } from "./arrow-comprehension-preprocess.js";
+import {
+  attachDiagnosticData,
+  diagnosticDataFromDescriptor,
+  diagnosticDataOf,
+  importEdit,
+  mapDiagnosticData,
+  mapUnchangedSpan,
+  resolveModuleFileName,
+  type DiagnosticData,
+} from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
 // Node-host macro transformer factory (PEP-056 Wave 4)
@@ -345,11 +356,30 @@ function detachScratchArrowTokens(root: ts.Node): void {
 }
 
 /** TS9705 on the first line of the file's first import (or first statement). */
-function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
+function missingGuardWarning(sourceFile: ts.SourceFile, program: ts.Program): ts.Diagnostic {
   const at = sourceFile.statements.find(ts.isImportDeclaration) ?? sourceFile.statements[0];
   const start = at.getStart(sourceFile);
   const lineEnd = sourceFile.text.indexOf("\n", start);
-  return {
+  // A package `typesugar` depends on can only resolve the second.
+  const module = [REQUIRED_GUARD_MODULE, "@typesugar/core/required"].find((m) =>
+    resolveModuleFileName(program, m, sourceFile)
+  );
+  const edit = module && importEdit(sourceFile, module, [], { first: true });
+  const data = diagnosticDataFromDescriptor(TS9705, {
+    help: `Add \`import "${REQUIRED_GUARD_MODULE}";\` as the file's first import.`,
+    fixes: edit
+      ? [
+          {
+            id: "add-required-guard",
+            description: `Add import "${module}"`,
+            preferred: true,
+            safe: true,
+            edits: [edit],
+          },
+        ]
+      : [],
+  });
+  const warning: ts.Diagnostic = {
     file: sourceFile,
     start,
     length: Math.min(at.end, lineEnd === -1 ? at.end : lineEnd) - start,
@@ -360,6 +390,7 @@ function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
     code: TS9705.code,
     source: "typesugar",
   };
+  return attachDiagnosticData(warning, data);
 }
 
 /**
@@ -478,6 +509,7 @@ export function macroTransformerFactory(
           code: TS9704.code,
           source: "typesugar",
         };
+        attachDiagnosticData(warning, diagnosticDataFromDescriptor(TS9704, { message: w.message }));
         (
           context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
         ).addDiagnostic?.(warning);
@@ -512,7 +544,7 @@ export function macroTransformerFactory(
         typesugarConfig.get("requiredGuard") !== "off" &&
         !isCoveredByRequiredGuard(sourceFile, program)
       ) {
-        const warning = missingGuardWarning(sourceFile);
+        const warning = missingGuardWarning(sourceFile, program);
         if (tsPatchExtras) {
           // tsc exits non-zero on any diagnostic, warnings included, and this
           // one is about builds that don't expand macros: print it instead.
@@ -592,6 +624,8 @@ export function macroTransformerFactory(
           tsDiag.__typesugarSuggestion = diag.suggestion;
         }
 
+        attachDiagnosticData(tsDiag, diag.data);
+
         const ctxWithDiag = context as ts.TransformationContext & {
           addDiagnostic?: (diag: ts.Diagnostic) => void;
         };
@@ -638,6 +672,8 @@ export interface TransformDiagnostic {
     length: number;
     replacement: string;
   };
+  /** Notes, help and fixes, as the macro reported them */
+  data?: DiagnosticData;
 }
 
 /**
@@ -1443,6 +1479,7 @@ export class TransformationPipeline {
     // file imports whose macro returns a value: the text rewrite commits to
     // the macro before the AST dispatch can run, so the imports are scanned
     // first (the scan re-runs later in the transformer; it is idempotent).
+    const codeBeforeLabels = codeForTransform;
     const labelSyntax = this.labelExpressionSyntax(normalizedFileName, codeForTransform);
     const rewritten = preprocessLabelExpressions(codeForTransform, normalizedFileName, labelSyntax);
     const compResult: PreprocessResult = {
@@ -1472,8 +1509,11 @@ export class TransformationPipeline {
           message: d.message,
           severity: d.severity,
           code: d.code,
+          data: d.data,
         },
-        hktMapper
+        hktMapper,
+        codeBeforeLabels,
+        original
       )
     );
 
@@ -1565,7 +1605,9 @@ export class TransformationPipeline {
       preMap && codeForTransform !== original
         ? createPositionMapper(preMap, original, codeForTransform)
         : null;
-    const diagnostics = rawMacroDiagnostics.map((d) => mapDiagnosticToOriginal(d, preMapper));
+    const diagnostics = rawMacroDiagnostics.map((d) =>
+      mapDiagnosticToOriginal(d, preMapper, codeForTransform, original)
+    );
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
@@ -2206,6 +2248,7 @@ export class TransformationPipeline {
                 ? ("error" as const)
                 : ("warning" as const),
             code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
+            data: diagnosticDataOf(d),
           };
           if (suggestionText) {
             result.suggestion = {
@@ -2235,6 +2278,7 @@ export class TransformationPipeline {
           severity:
             d.category === ts.DiagnosticCategory.Error ? ("error" as const) : ("warning" as const),
           code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
+          data: diagnosticDataOf(d),
         };
         if (suggestionText) {
           result.suggestion = {
@@ -2498,7 +2542,9 @@ export class TransformationPipeline {
  */
 function mapDiagnosticToOriginal(
   d: TransformDiagnostic,
-  mapper: PositionMapper | null
+  mapper: PositionMapper | null,
+  code: string,
+  original: string
 ): TransformDiagnostic {
   if (!mapper) return d;
   const mapSpan = (start: number, length: number): { start: number; length: number } => {
@@ -2512,6 +2558,14 @@ function mapDiagnosticToOriginal(
   if (d.suggestion) {
     const sug = mapSpan(d.suggestion.start, d.suggestion.length);
     out.suggestion = { ...d.suggestion, start: sug.start, length: sug.length };
+  }
+  if (d.data) {
+    // Only this file's map is at hand, so a fix that edits another is dropped.
+    out.data = mapDiagnosticData(d.data, (file, start, end) =>
+      file === d.file
+        ? mapUnchangedSpan(code, original, (pos) => mapper.toOriginal(pos), start, end)
+        : undefined
+    );
   }
   return out;
 }

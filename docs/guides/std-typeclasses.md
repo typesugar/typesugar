@@ -1,6 +1,6 @@
 # Standard Typeclasses
 
-Overview of the standard typeclasses provided by `@typesugar/std`: Eq, Ord, Show, Monoid, and FlatMap.
+Overview of the standard typeclasses provided by `@typesugar/std`: Eq, Hash, Ord, Show, Monoid, and FlatMap.
 
 ## Quick Start
 
@@ -51,6 +51,32 @@ interface User {
   name: string;
 }
 user1 === user2; // Compiles to User.Eq.equals(user1, user2)
+```
+
+For a collection, build the instance from the one for its contents: `eqArray(E)`, `eqSet(E)`, `eqMap(EK, EV)` and
+`eqRecord(E)`. Arrays compare in order; sets, maps and records compare in any order.
+
+```typescript
+import { eqSet, eqDate } from "@typesugar/std";
+
+const a = new Set([new Date(1), new Date(2)]);
+const b = new Set([new Date(2), new Date(1)]);
+eqSet(eqDate).equals(a, b); // true
+```
+
+### Hash — Hash Codes
+
+A number for hash-based collections. Equal values must hash alike, so each `Eq` above has its `Hash`: `hashArray(H)`,
+`hashSet(H)`, `hashMap(HK, HV)` and `hashRecord(H)`. Use the pair together, built from matching
+instances. The [std README](https://github.com/typesugar/typesugar/tree/main/packages/std#eq-and-hash-for-collections)
+has the exact rules.
+
+```typescript
+import { hashSet, hashDate } from "@typesugar/std";
+
+const byTime = hashSet(hashDate);
+byTime.hash(new Set([new Date(1), new Date(2)])) ===
+  byTime.hash(new Set([new Date(2), new Date(1)])); // true
 ```
 
 ### Ord — Ordering

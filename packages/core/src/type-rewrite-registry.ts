@@ -505,6 +505,51 @@ export function getTypeRewriteForType(
 }
 
 /**
+ * The rewrites that decide what `.name` is on a value of `type`, each by
+ * declaration identity. `rewrites` says whether an entry has a rewrite for
+ * `name`. More than one means that several erased types declare it, and the
+ * caller has to know that they agree. Empty when `name` stays as written, or
+ * when no rewrite is right for every value of `type`:
+ *
+ * - an intersection (`Option<A> & Brand`) has the rewrites of its members, but
+ *   none if a member declares a `name` that isn't rewritten;
+ * - a union has a rewrite only when every member has one;
+ * - a type parameter has its constraint's.
+ */
+export function getMemberRewrites(
+  program: ts.Program,
+  type: ts.Type,
+  name: string,
+  rewrites: (entry: TypeRewriteEntry) => boolean
+): readonly TypeRewriteEntry[] {
+  const checker = program.getTypeChecker();
+  // Not getPropertyOfType: it gives every object type the members of `Object`.
+  const declares = (t: ts.Type): boolean =>
+    checker.getPropertiesOfType(t).some((p) => p.name === name);
+  const entriesOf = (t: ts.Type, depth: number): ReadonlySet<TypeRewriteEntry> => {
+    const none: ReadonlySet<TypeRewriteEntry> = new Set();
+    const own = getTypeRewriteForType(program, t)?.entry;
+    if (own) return rewrites(own) ? new Set([own]) : none;
+    if (depth > 8) return none;
+    if (t.isUnionOrIntersection()) {
+      const all = new Set<TypeRewriteEntry>();
+      for (const member of t.types) {
+        const entries = entriesOf(member, depth + 1);
+        if (entries.size === 0 && (t.isUnion() || declares(member))) return none;
+        for (const entry of entries) all.add(entry);
+      }
+      return all;
+    }
+    if (t.flags & ts.TypeFlags.Instantiable) {
+      const constraint = checker.getBaseConstraintOfType(t);
+      if (constraint && constraint !== t) return entriesOf(constraint, depth + 1);
+    }
+    return none;
+  };
+  return [...entriesOf(type, 0)];
+}
+
+/**
  * Every type a value of `type` may be under: itself, or for a union, an
  * intersection, a type parameter or an interface that extends others, its
  * parts, its constraint and its bases. Stops below a type `visit` answers
