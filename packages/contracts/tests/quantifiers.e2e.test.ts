@@ -188,6 +188,31 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
     `(xs: number[] & { [Symbol.iterator](): IterableIterator<number> }): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
     () => [Object.assign([1], { *[Symbol.iterator]() { yield -1; } })], // prettier-ignore
   ],
+  "an array type with a getter for an element": [
+    `(xs: number[] & { get 0(): number }): number { if (xs[0] > 0) { assert: { xs[0] > 0; } } return 1; }`,
+    () => {
+      let next = 1;
+      return [{ get 0() { return next--; } }]; // prettier-ignore
+    },
+  ],
+  "after an element that a getter gives": [
+    `(b: Box, xs: number[] & { get 0(): number }): number { requires: { b.n > 0; } const y = xs[0]; assert: { b.n > 0; } return y; }`,
+    () => {
+      const b = { n: 1 };
+      return [b, { get 0() { b.n = -1; return 1; } }]; // prettier-ignore
+    },
+  ],
+  "a loop with one inside over an array type with an iterator of its own": [
+    `(xs: number[], ys: number[] & { [Symbol.iterator](): IterableIterator<number> }): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } for (const y of ys) { } } return 1; }`,
+    () => {
+      const xs = [1, 1];
+      return [xs, { *[Symbol.iterator]() { xs[1] = -1; } }]; // prettier-ignore
+    },
+  ],
+  "an array type with properties that aren't known yet": [
+    `<T extends object>(xs: number[] & Readonly<T>): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+    () => [Object.assign([1], { *[Symbol.iterator]() { yield -1; } })], // prettier-ignore
+  ],
   "an array that may be of any class": [
     `<T extends object>(xs: T & number[]): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
     () => [Object.assign([1], { *[Symbol.iterator]() { yield -1; } })], // prettier-ignore
@@ -412,7 +437,7 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
     () => [[-1, 1]],
   ],
   "a readonly tuple of a refined type": [
-    `(xs: readonly [Positive, Positive]): number { assert: { xs[0] > 0; } return 1; }`,
+    `(xs: readonly [Positive, Positive]): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
     () => [[-1, 1]],
   ],
   "a refined array type that is not frozen": [
