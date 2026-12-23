@@ -207,7 +207,8 @@ export const inst = { f: (x: number) => helper(x) };\n`
         (n): n is ts.ArrowFunction => ts.isArrowFunction(n) && ts.isPropertyAssignment(n.parent)
       );
       const failures: string[] = [];
-      const symbols = methodInlineSymbols(checker, fn, fx.sourceFile, (_n, e) =>
+      const host = { typeChecker: checker, program: fx.program };
+      const symbols = methodInlineSymbols(host, fn, fx.sourceFile, (_n, e) =>
         failures.push(String(e))
       );
       expect(symbols).toBeUndefined();

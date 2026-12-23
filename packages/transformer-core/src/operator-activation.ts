@@ -30,10 +30,15 @@ import * as ts from "typescript";
 import {
   findSyntaxMarkerSpecifiers,
   globalResolutionScope,
+  importEdit,
   isInOptedOutScope,
+  isSyntheticNode,
   resolveMarkerTypeclass,
+  resolveModuleFileName,
+  sameTypeclassRef,
   typeclassModuleOf,
   TS9804,
+  type DiagnosticFix,
   type MacroContextImpl,
   type TypeclassRef,
 } from "@typesugar/core";
@@ -222,7 +227,85 @@ export function emitOperatorSyntaxNotActivatedHint(
     .at(anchor)
     .withArgs({ operator, type: typeName, typeclass: tc, method: match.method })
     .help(activate + identityAlternative(operator))
+    .fix(specifier ? operatorActivationFix(ctx, specifier, operator, match.typeclass) : undefined)
     .emit();
+}
+
+/** The operators TypeScript rejects on two objects. */
+const ARITHMETIC: ReadonlySet<string> = new Set(["+", "-", "*", "/", "%", "**"]);
+
+/**
+ * The import that activates the operator. Safe only for arithmetic, which
+ * TypeScript itself rejects on such operands: `===` may be meant as identity,
+ * and `<` compares a `Date` natively, so for those a person decides. The
+ * import is for the whole file, so nor may another operator there have a
+ * meaning of its own that it would change.
+ */
+function operatorActivationFix(
+  ctx: MacroContextImpl,
+  specifier: string,
+  operator: string,
+  typeclass: TypeclassRef
+): DiagnosticFix | undefined {
+  if (!resolveModuleFileName(ctx.program, specifier, ctx.sourceFile)) return undefined;
+  const edit = importEdit(ctx.sourceFile, specifier, []);
+  return (
+    edit && {
+      id: "activate-operator-syntax",
+      description: `Add import "${specifier}"`,
+      preferred: true,
+      safe: ARITHMETIC.has(operator) && !hasNativeOperatorUse(ctx, typeclass),
+      edits: [edit],
+    }
+  );
+}
+
+const isAssignment = (kind: ts.SyntaxKind): boolean =>
+  kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+
+/**
+ * Does the file use an operator of `typeclass` on an object where TypeScript
+ * accepts it as it is: a string added to one, a comparison, a unary minus?
+ * An operand whose type says nothing (`any`, `unknown`, an unconstrained type
+ * parameter) may be such an object.
+ */
+function hasNativeOperatorUse(ctx: MacroContextImpl, typeclass: TypeclassRef): boolean {
+  const checker = ctx.typeChecker;
+  const mapped = (op: string, arity: "binary" | "unary"): boolean =>
+    getInactiveOperatorCandidates(ctx.program, [], op, arity).some((c) =>
+      sameTypeclassRef(c.typeclass, typeclass)
+    );
+  const isObject = (e: ts.Expression): boolean => !isPrimitiveLike(checker.getTypeAtLocation(e));
+  const isString = (e: ts.Expression): boolean =>
+    (checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(e)).flags &
+      ts.TypeFlags.StringLike) !==
+    0;
+  const isUnknown = (e: ts.Expression): boolean => {
+    let type: ts.Type | undefined = checker.getTypeAtLocation(e);
+    if (type.flags & ts.TypeFlags.TypeParameter) type = checker.getBaseConstraintOfType(type);
+    return !type || (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+  };
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found || isSyntheticNode(n)) return;
+    if (ts.isBinaryExpression(n)) {
+      // `a += b` adds as `a + b` does.
+      const token = ts.tokenToString(n.operatorToken.kind) ?? "";
+      const op = isAssignment(n.operatorToken.kind) ? token.slice(0, -1) : token;
+      if (op && mapped(op, "binary") && (isUnknown(n.left) || isUnknown(n.right))) {
+        found = true;
+      } else if (op === "+" && mapped(op, "binary")) {
+        found = (isString(n.left) && isObject(n.right)) || (isObject(n.left) && isString(n.right));
+      } else if (!ARITHMETIC.has(op) && mapped(op, "binary")) {
+        found = isObject(n.left) && isObject(n.right);
+      }
+    } else if (ts.isPrefixUnaryExpression(n) && mapped(ts.tokenToString(n.operator)!, "unary")) {
+      found = isObject(n.operand) || isUnknown(n.operand);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(ctx.sourceFile);
+  return found;
 }
 
 /**

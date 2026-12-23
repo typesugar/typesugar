@@ -8,13 +8,13 @@ import { tailrec } from "typesugar";
 // @tailrec transforms recursive functions into efficient iteration.
 // This prevents stack overflow for deep recursion!
 
-@tailrec
+/** @tailrec */
 function factorial(n: bigint, acc: bigint = 1n): bigint {
   if (n <= 1n) return acc;
   return factorial(n - 1n, n * acc);
 }
 
-@tailrec
+/** @tailrec */
 function fibonacci(n: bigint, a: bigint = 0n, b: bigint = 1n): bigint {
   if (n === 0n) return a;
   if (n === 1n) return b;

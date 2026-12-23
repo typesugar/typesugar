@@ -1,4 +1,18 @@
 import { defineConfig } from "tsup";
+import * as fs from "fs";
+import * as path from "path";
+
+/** The published workspace packages' versions, which `typesugar create` installs. */
+const packagesDir = path.join(__dirname, "..");
+const packageVersions = Object.fromEntries(
+  fs
+    .readdirSync(packagesDir)
+    .map((dir) => path.join(packagesDir, dir, "package.json"))
+    .filter((manifest) => fs.existsSync(manifest))
+    .map((manifest) => JSON.parse(fs.readFileSync(manifest, "utf-8")))
+    .filter((pkg) => !pkg.private)
+    .map((pkg) => [pkg.name, pkg.version])
+);
 
 export default defineConfig([
   {
@@ -31,6 +45,7 @@ export default defineConfig([
     clean: true,
     splitting: false,
     external: ["typescript", "@typesugar/core", "@typesugar/macros"],
+    define: { TYPESUGAR_PACKAGE_VERSIONS: JSON.stringify(packageVersions) },
     cjsInterop: true,
     shims: true,
   },

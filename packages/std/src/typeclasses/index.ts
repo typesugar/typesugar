@@ -130,6 +130,70 @@ export function eqArray<A>(E: Eq<A>): Eq<A[]> {
   };
 }
 
+/**
+ * Can `xs` and `ys` be paired off, each item with one equal to it? `eq` must
+ * be an equivalence, so any equal item will do as the partner.
+ */
+function samePairs<A>(xs: readonly A[], ys: readonly A[], eq: (x: A, y: A) => boolean): boolean {
+  if (xs.length !== ys.length) return false;
+  const left = ys.slice();
+  return xs.every((x) => {
+    const i = left.findIndex((y) => eq(x, y));
+    if (i === -1) return false;
+    left.splice(i, 1);
+    return true;
+  });
+}
+
+/**
+ * Eq for sets: the same size, and each element paired with one that `E` says
+ * is equal, in any order. The time is linear when equal elements are also the
+ * same to `Set` (primitives, shared references), quadratic otherwise.
+ */
+export function eqSet<A>(E: Eq<A>): Eq<Set<A>> {
+  return makeEq((xs, ys) => {
+    if (xs.size !== ys.size) return false;
+    // An element in both sets pairs with itself; only the others need a search.
+    const inBoth = (x: A): boolean => xs.has(x) && ys.has(x) && E.equals(x, x);
+    const only = (s: Set<A>): A[] => [...s].filter((x) => !inBoth(x));
+    return samePairs(only(xs), only(ys), E.equals);
+  });
+}
+
+/**
+ * Eq for maps: the same size, and each entry paired with one whose key is
+ * equal by `K` and whose value is equal by `V`, in any order. Linear when
+ * equal keys are also the same to `Map`, quadratic otherwise.
+ */
+export function eqMap<K, V>(EK: Eq<K>, EV: Eq<V>): Eq<Map<K, V>> {
+  return makeEq((xs, ys) => {
+    if (xs.size !== ys.size) return false;
+    const inBoth = (k: K): boolean =>
+      xs.has(k) && ys.has(k) && EK.equals(k, k) && EV.equals(xs.get(k)!, ys.get(k)!);
+    const only = (m: Map<K, V>): [K, V][] => [...m].filter(([k]) => !inBoth(k));
+    return samePairs(
+      only(xs),
+      only(ys),
+      ([k1, v1], [k2, v2]) => EK.equals(k1, k2) && EV.equals(v1, v2)
+    );
+  });
+}
+
+/**
+ * Eq for records: the same own enumerable string keys, in any order, with
+ * equal values. A key set to `undefined` is a key. The prototype is ignored,
+ * so a prototype-less record equals an object literal with the same entries.
+ */
+export function eqRecord<V, K extends string | number = string>(E: Eq<V>): Eq<Record<K, V>> {
+  return makeEq((a, b) => {
+    const keys = Object.keys(a) as K[];
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((k) => Object.prototype.propertyIsEnumerable.call(b, k) && E.equals(a[k], b[k]))
+    );
+  });
+}
+
 // ============================================================================
 // Hash — Haskell Hashable, Rust Hash, Scala hashCode, Swift Hashable
 // Types that can produce a hash value for use in hash-based collections.
@@ -209,6 +273,40 @@ export function hashArray<A>(H: Hash<A>): Hash<A[]> {
       }
       return h;
     },
+  };
+}
+
+/** Spread the bits of a hash, so that adding hashes together loses little (murmur3's finalizer). */
+function mixHash(h: number): number {
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) | 0;
+}
+
+/** One hash for items in any order. */
+function hashUnordered(hashes: readonly number[]): number {
+  return hashes.reduce((sum, h) => (sum + mixHash(h)) | 0, hashes.length);
+}
+
+const hashEntry = (key: number, value: number): number => (Math.imul(mixHash(key), 31) + value) | 0;
+
+/** Hash for sets, whatever the insertion order. Goes with `eqSet`. */
+export function hashSet<A>(H: Hash<A>): Hash<Set<A>> {
+  return { hash: (s) => hashUnordered([...s].map((x) => H.hash(x))) };
+}
+
+/** Hash for maps, whatever the insertion order. Goes with `eqMap`. */
+export function hashMap<K, V>(HK: Hash<K>, HV: Hash<V>): Hash<Map<K, V>> {
+  return {
+    hash: (m) => hashUnordered([...m].map(([k, v]) => hashEntry(HK.hash(k), HV.hash(v)))),
+  };
+}
+
+/** Hash for records (own enumerable string keys), whatever the key order. Goes with `eqRecord`. */
+export function hashRecord<V, K extends string | number = string>(H: Hash<V>): Hash<Record<K, V>> {
+  return {
+    hash: (r) =>
+      hashUnordered(Object.entries<V>(r).map(([k, v]) => hashEntry(hashString.hash(k), H.hash(v)))),
   };
 }
 

@@ -340,19 +340,6 @@ class RateLimiter {
 const rateLimiter = new RateLimiter(60, 60_000);
 
 // ---------------------------------------------------------------------------
-// Content hashing (FNV-1a)
-// ---------------------------------------------------------------------------
-
-function hashContent(content: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < content.length; i++) {
-    h ^= content.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
-}
-
-// ---------------------------------------------------------------------------
 // Incremental strict output typecheck
 //
 // The built-in typecheckOutput() in transformCode creates a fresh
@@ -511,7 +498,9 @@ interface CompileResult extends CacheEntry {
 }
 
 function compile(code: string, fileName: string, strict: boolean): CompileResult {
-  const cacheKey = hashContent(code + "\0" + fileName + "\0" + (strict ? "strict" : "fast"));
+  // The text itself, not a hash of it: visitors share the cache, and with a
+  // hash one could compile code chosen to collide with another's.
+  const cacheKey = `${strict ? "strict" : "fast"}\0${fileName}\0${code}`;
 
   const cached = cache.get(cacheKey);
   if (cached) {

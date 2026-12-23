@@ -42,7 +42,15 @@ M.comptime(() => ...);
 // Via renamed import
 import { comptime as ct } from "typesugar";
 ct(() => ...);
+
+// Via a file of your own that says: export { comptime } from "typesugar";
+import { comptime } from "./prelude";
+comptime(() => 1 + 2);
 ```
+
+The namespace form is for expression macros called as `M.name(...)`. A tagged template (`` M.regex`a+` ``), a decorator (`@M.derive(Eq)`) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name.
+
+A file of your own that re-exports macros still runs: `import { comptime } from "./prelude"` becomes `import "./prelude"` once every use has expanded.
 
 **Registration:**
 
@@ -264,14 +272,14 @@ import { let as doLet } from "@typesugar/std/syntax/do"; // one label, renamed: 
 import { requires as pre } from "@typesugar/contracts/syntax";
 ```
 
-- A side-effect import of a syntax module (`@typesugar/std/syntax/do` for `let:`/`seq:`/`par:`/`all:`, `@typesugar/std/syntax/match` for `match:`, `@typesugar/contracts/syntax` for `requires:`/`ensures:`) brings in all of its labels under their own names. Label syntax is used as a set, and `let` cannot be imported under its own name (`import { let }` is a syntax error in a module).
+- A side-effect import of a syntax module (`@typesugar/std/syntax/do` for `let:`/`seq:`/`par:`/`all:`, `@typesugar/std/syntax/match` for `match:`, `@typesugar/contracts/syntax` for `requires:`/`ensures:`/`assert:`) brings in all of its labels under their own names. Label syntax is used as a set, and `let` cannot be imported under its own name (`import { let }` is a syntax error in a module).
 - A named import brings in one label under the name the file gives it. It beats a side-effect import of the same label.
 - Continuation labels (`yield:`, `pure:`, `return:`) belong to their main label and are not imported.
 - A label is identified by the export it resolves to, re-exports followed: `@typesugar/effect/syntax/do` re-exports std's labels, so they are the same labels.
 - Two packages may offer the same label. They conflict only in a file that imports both under one name, or where one's label is the other's continuation; that is an error in that file (TS9227), and the label is left unexpanded.
 - Without an import the label is plain JavaScript, and the transformer warns (TS9224) naming the import to add. Ordinary loop labels never warn: a label is a candidate only on the statement its macro expects (a block, or a switch for `match:`).
 - The transformer removes label-only named imports from its output, and TypeScript's "declared but never read" (TS6133) on them is suppressed. A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the side-effect import is removed too (`syntax/match` does; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
-- Expression position (`const f = (x) => let: { ... } yield: { ... }`) still matches the label text, so it needs the labels under their own names; PEP-066 Wave 1 lifts this.
+- The same holds in expression position (`const f = (x) => go: { ... } yield: { ... }` with `let` imported as `go`).
 
 **Registration:**
 
@@ -485,7 +493,7 @@ match: switch (geom) {
 With only literal cases the output is the switch itself, label removed (kept when a case uses `break match;`); the macro adds the
 exhaustiveness check (TS9226). See [Pattern Matching → Statement form](./guides/pattern-matching.md#statement-form-match-switch).
 
-**Activation:** a label is an imported name. A side-effect import of a syntax module brings in all its labels under their own names — `import "@typesugar/std/syntax/do";` for the `let:`/`seq:`/`par:`/`all:` comprehensions, `import "@typesugar/std/syntax/match";` for `match:` switches, `import "@typesugar/contracts/syntax";` for the `requires:`/`ensures:` contract trigger labels. A named import brings in one label, renamed if you like: `import { let as doLet } from "@typesugar/std/syntax/do";`, then `doLet: { ... }`. A named import beats a side-effect one; two side-effect imports that offer the same label conflict in that file (TS9227). Without the import the label is left as plain JavaScript and the transformer warns (TS9224) with a hint naming the `syntaxModule` import to add. Ordinary loop labels that collide with a macro label produce no warning (a label is a candidate only on the statement its macro expects: a block, or a switch for `match:`). A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the transformer removes that side-effect import from its output (`syntax/match` and `syntax/do` do; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
+**Activation:** a label is an imported name. A side-effect import of a syntax module brings in all its labels under their own names — `import "@typesugar/std/syntax/do";` for the `let:`/`seq:`/`par:`/`all:` comprehensions, `import "@typesugar/std/syntax/match";` for `match:` switches, `import "@typesugar/contracts/syntax";` for the `requires:`/`ensures:`/`assert:` contract trigger labels. A named import brings in one label, renamed if you like: `import { let as doLet } from "@typesugar/std/syntax/do";`, then `doLet: { ... }`. A named import beats a side-effect one; two side-effect imports that offer the same label conflict in that file (TS9227). Without the import the label is left as plain JavaScript and the transformer warns (TS9224) with a hint naming the `syntaxModule` import to add. Ordinary loop labels that collide with a macro label produce no warning (a label is a candidate only on the statement its macro expects: a block, or a switch for `match:`). A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the transformer removes that side-effect import from its output (`syntax/match` and `syntax/do` do; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
 
 **Registration:**
 
@@ -506,7 +514,9 @@ defineLabeledBlockMacro({
 });
 ```
 
-**Transformer Location:** `visitStatementContainer()` in `packages/transformer-core/src/transformer.ts`
+**Values:** a macro that defines `expandExpression` (returning an expression) instead of `expand` also works as a value: `const r = let: { ... }`, `return let: { ... }`, an arrow body and `export default`. See [Labeled Block Macros → Returning a value](./writing-macros/labeled-block-macros.md#returning-a-value).
+
+**Transformer Location:** `visitStatementContainer()` in `packages/transformer-core/src/transformer.ts`; values: `packages/transformer/src/label-expression-gate.ts` and `packages/transformer-core/src/label-value.ts`
 
 ---
 

@@ -251,6 +251,19 @@ describe("quote(ctx)", () => {
     });
   });
 
+  it("parses a template that starts with a brace as an object literal", () => {
+    withCtx((ctx) => {
+      const value = ts.factory.createStringLiteral("hello");
+      const expr = quote(ctx)`{ ${"name"}: ${value} }`;
+      expect(ts.isObjectLiteralExpression(expr)).toBe(true);
+      const [property] = (expr as ts.ObjectLiteralExpression).properties;
+      expect((property.name as ts.Identifier).text).toBe("name");
+      expect(((property as ts.PropertyAssignment).initializer as ts.StringLiteral).text).toBe(
+        "hello"
+      );
+    });
+  });
+
   it("throws when the assembled template is not a valid expression", () => {
     withCtx((ctx) => {
       // `const` is a statement keyword — invalid in expression position.
@@ -651,7 +664,7 @@ describe("quoteArrow", () => {
         true
       );
       const arrow = quoteArrow(ctx, [], block);
-      expect(ts.isBlock(arrow.body)).toBe(true);
+      expect(arrow.body).toBe(block);
     });
   });
 
