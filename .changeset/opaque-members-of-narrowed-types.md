@@ -3,6 +3,8 @@
 "@typesugar/transformer-core": patch
 ---
 
-Methods of an `@opaque` type are rewritten on a narrowed or branded value. `if (isSome(o)) o.map(f)` compiled to a call of a method that doesn't exist at run time, because `isSome` narrows `o` to `Option<A> & { __some: true }`. `Option<A> & Brand`, `T extends Option<A>` and `Option<A> | Option<B>` had the same fault, and on an intersection so did an accessor (`b.value`) and a generic extension method.
+Methods of an `@opaque` type are rewritten on a narrowed or branded value. `if (isSome(o)) o.map(f)` compiled to a call of a method that doesn't exist at run time, because `isSome` narrows `o` to `Option<A> & { __some: true }`. `Option<A> & Brand` and `T extends Option<A>` had the same fault. So did an accessor (`b.value`) on an intersection, and a generic extension method on an intersection or a type parameter. A method of a union is rewritten when one call of the companion function takes every member.
 
-Still left as written, and reported as TS9228 by `typesugar check --check=expanded`: a member that another part of the type declares too, a union with a type that isn't `@opaque`, and a method call after a `?.` on one of these types.
+Still left as written, and reported as TS9228 by `typesugar check --check=expanded`: a member that another part of the type declares too, a union with a type that isn't `@opaque`, a method of a union such as `Option<number> | Option<string>` whose companion is generic (write `(o as Option<number | string>).toArray()`), and a method call after a `?.` on one of these types.
+
+Three uses that compiled to wrong or invalid JavaScript are reported as TS9228 too: `b.value` where `let:` or `match` binds a `b` that isn't `@opaque` and another `b` in scope is, a member of `super`, and a method whose companion function is exported under a reserved word.
