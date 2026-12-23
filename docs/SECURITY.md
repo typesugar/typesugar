@@ -94,7 +94,8 @@ layer that can actually stop it.
 
 This is what the PEP-055 gate above is for. A macro package inside a
 `node_modules` directory is a dependency, and its macros load only if it is
-`@typesugar/*` (or `typesugar`) or listed in `security.allowedMacroPackages`.
+`@typesugar/*` (or `typesugar`), is listed in `security.allowedMacroPackages`, or
+has its macros named by a package that is.
 The gate matters even where install scripts are blocked (pnpm 10's default,
 `npm install --ignore-scripts`): a dependency whose install script never ran
 would otherwise still get to run code on every build.
@@ -102,6 +103,13 @@ would otherwise still get to run code on every build.
 - **Which package an import names** is decided the way Node decides it, from
   the importing file's location. pnpm's per-package `node_modules`, nested
   installs and workspace links work as they do for Node.
+- **A package can name another package's macros**: the `package.json` of `acme-ui`
+  can say `"typesugar": { "macros": "acme-engine/macros" }`. Approving `acme-ui`
+  then runs `acme-engine` too, with no approval of its own, because `acme-ui`'s
+  code could load it anyway. The build error and `typesugar approve-macros` say so
+  before you approve: `acme-ui (runs the macros of acme-engine)`. If a later
+  version of `acme-ui` names another package, you aren't asked again, as with any
+  other change in an approved package.
 - **A relative path into `node_modules`** (`"../node_modules/x/index.js"`)
   counts as a bare import of the package its path names (`x`), and is gated
   the same way. The name comes from the path, not from that package's own

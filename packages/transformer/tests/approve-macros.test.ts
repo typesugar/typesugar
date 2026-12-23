@@ -12,7 +12,9 @@ import { config } from "@typesugar/core";
 import {
   classifyManifestPackages,
   collectImportedModules,
+  loadMacroPackages,
   resetLoadedPackages,
+  UnapprovedMacroPackagesError,
   __setRequireForTesting,
 } from "../src/macro-loader.js";
 import { runApproveMacros } from "../src/approve-macros.js";
@@ -169,6 +171,44 @@ describe("runApproveMacros (PEP-055 CLI)", () => {
     expect(written).toContain("rel-npm");
     expect(written).not.toContain("rel-pkg");
     expect(written).not.toContain("totally-official");
+  });
+
+  it("says which other package a package runs the macros of, and so does the build", async () => {
+    const nodeModules = path.join(tmpDir, "node_modules");
+    writeFixturePackage(nodeModules, "facade-pkg", {
+      typesugar: { macros: "@their/engine/macros" },
+    });
+    writeFixturePackage(nodeModules, "@their/engine", {}, { "macros.js": "" });
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "index.ts"),
+      `import "facade-pkg";\nimport "unscoped-macro-pkg";\n`
+    );
+    const program = ts.createProgram([path.join(tmpDir, "src", "index.ts")], {});
+    let error: unknown;
+    try {
+      loadMacroPackages(program);
+    } catch (thrown) {
+      error = thrown;
+    }
+    expect((error as UnapprovedMacroPackagesError).packages).toEqual([
+      "facade-pkg",
+      "unscoped-macro-pkg",
+    ]);
+    expect((error as Error).message).toMatch(
+      /^ {2}- facade-pkg \(runs the macros of @their\/engine\)\n {2}- unscoped-macro-pkg$/m
+    );
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await runApproveMacros({ project: "tsconfig.json", yes: true, verbose: false });
+    const lines = log.mock.calls.map(([line]) => String(line));
+    log.mockRestore();
+    expect(lines.filter((line) => line.includes("facade-pkg"))).toEqual([
+      expect.stringMatching(/ facade-pkg \(runs the macros of @their\/engine\)$/),
+    ]);
+    // Only the package that is asked about is recorded.
+    const written = fs.readFileSync(path.join(tmpDir, "typesugar.config.ts"), "utf-8");
+    expect(written).toContain("facade-pkg");
+    expect(written).not.toContain("@their/engine");
   });
 
   it("reports nothing to approve when there are no blocked packages", async () => {
