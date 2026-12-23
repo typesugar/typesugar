@@ -71,7 +71,25 @@ const BROKEN: Record<string, Case> = {
   "one half of an &&": { f: `(): number { return percent(-1); }`, args: [] },
   "the other half": { f: `(): number { return percent(101); }`, args: [] },
   NaN: { f: `(): number { return percent(NaN); }`, args: [] },
+  "after a function that never returns, or a promise that is rejected": {
+    f: `(n: number): unknown { if (n >= 0) fail(); void (async () => { await Promise.reject(new Error("x")); clamp(1, 1, 0); })().catch(() => {}); return percent(n); }`,
+    args: [-1],
+  },
+  "after a method that never returns": {
+    before: `class Exit { now(): never { throw new Error("x"); } }`,
+    f: `(n: number): number { if (n >= 0) new Exit().now(); return percent(n); }`,
+    args: [-1],
+  },
+  "after a function value declared to return never": {
+    before: `const stop: () => never = () => { throw new Error("x"); };`,
+    f: `(n: number): number { if (n >= 0) stop(); return percent(n); }`,
+    args: [-1],
+  },
   "an empty string": { f: `(): number { return named(""); }`, args: [] },
+  "a loop's element, though an array may have holes": {
+    f: `(ss: string[]): number { for (const s of ss) { if (s.trim() === "" && s === "") return named(s); } return 1; }`,
+    args: [["a", ""]],
+  },
   "arithmetic, and a decorated function": { f: `(): number { return even(3); }`, args: [] },
   "a comptime value": {
     f: `(n: number): number { return clamp(n, comptime(() => 100), 0); }`,
@@ -214,6 +232,61 @@ const BROKEN_UNSEEN: Record<string, Case> = {
 };
 
 const QUIET: Record<string, Case> = {
+  // --- a call that returns, whatever its type is --------------------------------------
+  "a generic call that is never by inference": {
+    before: `function last<T>(xs: T[]): T { return xs[xs.length - 1]; }`,
+    f: `(n: number): number { if (n >= 0) { const x = last([]); } return percent(n); }`,
+    args: [5],
+  },
+  "a wrapper that catches what its argument throws": {
+    before: `function quietly<T>(run: () => T): T | undefined { try { return run(); } catch { return undefined; } } function caught<T>(run: () => T): T { try { return run(); } catch { return undefined as T; } }`,
+    f: `(n: number): number { if (n >= 0) { quietly(() => fail()); caught(() => fail()); } return percent(n); }`,
+    args: [5],
+  },
+  "a promise that is never by inference": {
+    before: `function last<T>(xs: T[]): T { return xs[xs.length - 1]; } async function given<T>(x: T): Promise<T> { return x; }`,
+    f: `(n: number): unknown { return (async () => { if (n >= 0) { await given(last([])); await Promise.resolve(last([])); } return percent(n); })(); }`,
+    args: [5],
+  },
+  "a function whose never is inferred": {
+    before: `function last<T>(xs: T[]): T { return xs[xs.length - 1]; } const none = () => last([]); class Stack<T> { pop(): T { return undefined as T; } }`,
+    f: `(n: number): number { if (n >= 0) { none(); new Stack<never>().pop(); } return percent(n); }`,
+    args: [5],
+  },
+  "after a function whose body only throws": {
+    before: `const stop = (m: string) => { throw new Error(m); }; const later = async () => { for (;;) { if (Date.now() > 0) throw new Error("x"); } };`,
+    f: `(n: number): unknown { if (!(n >= 0)) stop("x"); void (async () => { if (n > 100) { await later(); clamp(1, 1, 0); } })(); return n >= 0 ? percent(n) : percent(-1); }`,
+    args: [5],
+  },
+  // --- -0 is 0 -------------------------------------------------------------------------
+  "a constant -0": {
+    before: `const Z = -0; function zero(n: number): number { requires: { n === 0; } return n; } function bit(n: number): number { requires: { n === 0 || n === 1; } return n; }`,
+    f: `(n: number): number { if (n === -0) return zero(n); switch (n) { case -0: return bit(n); default: return zero(Z) + bit(Z); } }`,
+    args: [5],
+  },
+  "0 to a negative power": {
+    before: `function g(n: number): number { requires: { n ** -1 < 0; } return 1; }`,
+    f: `(n: number): number { return n === 0 ? g(n) : 1; }`,
+    args: [-0],
+  },
+  // --- what changes before the call, or where it is made ----------------------------------
+  "a function of one case, called from another": {
+    f: `(n: number): number { switch (n) { case 200: function g(): number { return percent(n); } return 0; default: return g(); } }`,
+    args: [5],
+  },
+  "the condition of a for, after its body": {
+    f: `(n: number): number { let m = 0; if (n > m) { for (; (m > 100 ? percent(n) : 1) === 1; ) m = 200; } return m; }`,
+    args: [50],
+  },
+  "a closure, once an object it compares has changed": {
+    f: `(n: number, k: number, b: Box): number { if (!(n > b.n)) return 0; const g = (): number => { if (b.n > n) { } else if (k > 0) { return 1; } return clamp(1, 1, k); }; b.n = 200; return g(); }`,
+    args: [50, 5, { n: 0 }],
+  },
+  "a function that a macro leaves out": {
+    before: `import { cfgAttr } from "@typesugar/macros"; @cfgAttr("nope") function gone(): number { return percent(-1); }`,
+    f: `(): number { return 1; }`,
+    args: [],
+  },
   // --- the condition holds, or may ---------------------------------------------------
   "literals that meet it": { f: `(n: number): number { return clamp(n, 0, 100); }`, args: [1] },
   "the edge": { f: `(): number { return percent(0) + percent(100) + clamp(1, 5, 5); }`, args: [] },

@@ -71,6 +71,7 @@ describe.runIf(hasBuild)("a call that breaks a requires, on the command line", (
           strict: true,
           skipLibCheck: true,
           types: [],
+          rootDir: "src",
           outDir: "dist",
         },
         include: ["src"],
