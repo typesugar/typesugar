@@ -28,10 +28,12 @@ interface Compiled {
 function compile(
   source: string,
   fileName = "/virtual/project/x.test.ts",
-  others: Record<string, string> = {}
+  others: Record<string, string> = {},
+  compilerOptions?: ts.CompilerOptions
 ): Compiled {
   const r = transformCode(source, {
     fileName,
+    compilerOptions,
     readFile: (f) => others[f] ?? ts.sys.readFile(f),
     fileExists: (f) => f in others || ts.sys.fileExists(f),
   });
@@ -218,6 +220,37 @@ describe("mock<T>() — executes (finding #9)", () => {
     expect(replacement.calls).toEqual([]);
   });
 
+  it("mocks optional methods and the methods of a class instance passed as defaults", () => {
+    const { code, diagnostics } = compile(
+      [
+        `import { mock, type MockOf } from "@typesugar/testing";`,
+        `interface Svc { ping?(): number; load: (() => string) | (() => Promise<string>); retry: number | (() => number) }`,
+        `class Repo { size = 5; get() { return this.size; } toString() { return "repo"; } }`,
+        `export const optional = mock<Svc>({ load: () => "a", retry: 1 });`,
+        `export const absent = mock<Svc>({ ping: undefined });`,
+        `export const inherited = mock<Repo>(new Repo());`,
+        `export const bare = mock<Repo>();`,
+        `export function types(m: MockOf<Svc>) {`,
+        `  m.ping?.mockReturnValue(3);`,
+        `  m.load.mockReturnValue("x");`,
+        `  m.retry = () => 3;`,
+        `  return m._calls.ping.length;`,
+        `}`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    expect(strictErrors(code)).toEqual([]);
+    const { optional, absent, inherited, bare } = run(code).exports;
+    optional.ping.mockReturnValue(3);
+    expect(optional.ping()).toBe(3);
+    expect(optional._calls.ping).toEqual([[]]);
+    expect(absent.ping).toBeUndefined();
+    expect(inherited.get()).toBe(5);
+    expect(inherited.toString()).toBe("repo");
+    // Not a default: every object inherits a toString.
+    expect(bare.toString()).toBeUndefined();
+  });
+
   it("@mock on a generic interface type-checks", () => {
     const { code, diagnostics } = compile(
       [
@@ -285,6 +318,236 @@ describe("@derive(Arbitrary) — two derives in one file (finding #12)", () => {
     expect(exports.arbitraryBMany(4, 1)).toHaveLength(4);
     const optionals = exports.arbitraryBMany(200, 1).map((v: any) => typeof v["weird-key"]);
     expect(new Set(optionals)).toEqual(new Set(["number", "undefined"]));
+  });
+});
+
+describe("@derive(Arbitrary) — generated values belong to the type", () => {
+  /** Derive `name` from `source`, type-check the expansion, and generate 300 values. */
+  const generate = (name: string, source: string): any[] => {
+    const { code, diagnostics } = compile(
+      [
+        `import { derive } from "typesugar";`,
+        `import { Arbitrary } from "@typesugar/testing";`,
+        source,
+      ].join("\n"),
+      "/virtual/project/x.ts",
+      {},
+      { strict: true }
+    );
+    expect(diagnostics).toEqual([]);
+    expect(strictErrors(code)).toEqual([]);
+    const { exports } = run(code);
+    return exports[`arbitrary${name}Many`](300, 0);
+  };
+  const seen = (values: unknown[]) => new Set(values);
+
+  it("literals, unions, enums, null and bigint", () => {
+    const values = generate(
+      "Row",
+      `export enum Level { Low, High = 5 }
+       export enum Color { Red = "red", Blue = "blue" }
+       @derive(Arbitrary)
+       export interface Row {
+         role: "admin" | "user"; one: 1; neg: -2n; on: true; off: false; flag: boolean;
+         level: Level; color: Color; single: Color.Red; nick: string | null; age?: number | null;
+         big: bigint; mixed: string | number; nothing: undefined; any: unknown;
+       }`
+    );
+    const of = (key: string) => seen(values.map((v) => v[key]));
+    expect(of("role")).toEqual(new Set(["admin", "user"]));
+    expect(of("one")).toEqual(new Set([1]));
+    expect(of("neg")).toEqual(new Set([-2n]));
+    expect(of("on")).toEqual(new Set([true]));
+    expect(of("off")).toEqual(new Set([false]));
+    expect(of("flag")).toEqual(new Set([true, false]));
+    expect(of("level")).toEqual(new Set([0, 5]));
+    expect(of("color")).toEqual(new Set(["red", "blue"]));
+    expect(of("single")).toEqual(new Set(["red"]));
+    const kinds = (key: string) =>
+      seen(values.map((v) => (v[key] === null ? "null" : typeof v[key])));
+    expect(kinds("nick")).toEqual(new Set(["string", "null"]));
+    expect(kinds("age")).toEqual(new Set(["number", "null", "undefined"]));
+    expect(kinds("big")).toEqual(new Set(["bigint"]));
+    expect(kinds("mixed")).toEqual(new Set(["string", "number"]));
+  });
+
+  it("nested objects, arrays, tuples, records and library types", () => {
+    const values = generate(
+      "Order",
+      `interface Item { sku: string; qty: number }
+       type Tagged = Item & { tag: "t" };
+       @derive(Arbitrary)
+       export interface Order {
+         first: Item; items: Item[]; ro: readonly string[]; pair: [string, number?];
+         rest: [boolean, ...number[]]; at: Date; counts: Record<string, number>;
+         byKey: Record<"a" | "b", number>; tags: Set<string>; index: ReadonlyMap<string, Item>;
+         both: Tagged; part: Partial<Item>; note?(): void;
+       }`
+    );
+    const isItem = (x: any) => typeof x.sku === "string" && typeof x.qty === "number";
+    for (const v of values) {
+      expect(isItem(v.first) && v.items.every(isItem)).toBe(true);
+      expect(v.ro.every((s: unknown) => typeof s === "string")).toBe(true);
+      expect(typeof v.pair[0]).toBe("string");
+      expect(["number", "undefined"]).toContain(typeof v.pair[1]);
+      expect(typeof v.rest[0]).toBe("boolean");
+      expect(v.rest.slice(1).every((n: unknown) => typeof n === "number")).toBe(true);
+      expect(v.at instanceof Date && !Number.isNaN(v.at.getTime())).toBe(true);
+      expect(Object.values(v.counts).every((n) => typeof n === "number")).toBe(true);
+      expect(Object.keys(v.byKey)).toEqual(["a", "b"]);
+      expect(v.tags).toBeInstanceOf(Set);
+      expect(v.index instanceof Map && [...v.index.values()].every(isItem)).toBe(true);
+      expect(isItem(v.both) && v.both.tag === "t").toBe(true);
+      expect("note" in v).toBe(false);
+    }
+    expect(seen(values.map((v) => v.items.length)).size).toBeGreaterThan(3);
+    expect(values.some((v) => Object.keys(v.counts).length > 0)).toBe(true);
+    expect(values.some((v) => v.part.sku === undefined && v.part.qty !== undefined)).toBe(true);
+  });
+
+  it("discriminated unions and recursive types, with a bounded depth", () => {
+    const trees = generate(
+      "Tree",
+      `@derive(Arbitrary)
+       export type Tree =
+         | { kind: "leaf"; value: number }
+         | { kind: "node"; left: Tree; right: Tree; extra: Tree | null };`
+    );
+    const depth = (t: any): number => {
+      if (t.kind === "leaf") return typeof t.value === "number" ? 0 : NaN;
+      expect(t.kind).toBe("node");
+      return 1 + Math.max(depth(t.left), depth(t.right), t.extra === null ? 0 : depth(t.extra));
+    };
+    const depths = seen(trees.map(depth));
+    expect(depths.has(0) && depths.has(2)).toBe(true);
+    expect(Math.max(...(depths as Set<number>))).toBeLessThan(8);
+
+    const lists = generate(
+      "List",
+      `@derive(Arbitrary)
+       export interface List { head: number; next?: List; children: List[] }`
+    );
+    expect(lists.some((l) => l.next?.next && l.children.length > 0)).toBe(true);
+
+    const json = generate(
+      "Json",
+      `@derive(Arbitrary)
+       export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };`
+    );
+    for (const v of json) expect(JSON.parse(JSON.stringify(v))).toEqual(v);
+    expect(json.some((v) => Array.isArray(v) && v.length > 0)).toBe(true);
+
+    // Recursion that doesn't pass through the derived type.
+    const wrapped = generate(
+      "Box",
+      `interface Inner { inner: Inner | null; kids?: Inner[]; n: number }
+       @derive(Arbitrary)
+       export interface Box { value: Inner }`
+    );
+    expect(wrapped.every((v) => typeof v.value.n === "number")).toBe(true);
+    expect(wrapped.some((v) => v.value.inner?.inner && v.value.inner.inner.inner === null)).toBe(
+      true
+    );
+    expect(wrapped.some((v) => v.value.kids?.length > 0)).toBe(true);
+  });
+
+  it("emits a type used in many places once, however the types refer to each other", () => {
+    // Inlined, each of these would be repeated along every path through the others.
+    const count = 30;
+    const names = Array.from({ length: count }, (_, i) => `N${i}`);
+    const source = [
+      `import { derive } from "typesugar";`,
+      `import { Arbitrary } from "@typesugar/testing";`,
+      ...names.map((n, i) => `interface ${n} { k: ${i}; l: E; r: E }`),
+      `type E = { k: "leaf" } | ${names.join(" | ")};`,
+      `@derive(Arbitrary)`,
+      `export interface Program { body: E[] }`,
+    ].join("\n");
+    const { code, diagnostics } = compile(source);
+    expect(diagnostics).toEqual([]);
+    expect(code.length).toBeLessThan(20_000);
+    const programs = run(code).exports.arbitraryProgramMany(200, 0);
+    const kinds = new Set(programs.flatMap((p: any) => p.body.map((e: any) => e.k)));
+    expect(kinds.size).toBe(count + 1);
+  });
+
+  it("leaves out absent optional parts, and handles awkward keys", () => {
+    const values = generate(
+      "Odd",
+      `@derive(Arbitrary)
+       export interface Odd {
+         gone?: never; maybe?: number; tail: [string, number?, boolean?];
+         "__proto__": { z: 1 }; 7: string;
+         open: Record<string, string> & { id: number };
+         named: { [key: string]: string | number | undefined; a?: number };
+         byNumber: { [i: number]: Date };
+         mixed: [a: 1, b?: 2, ...c: 3[]];
+       }`
+    );
+    for (const v of values) {
+      expect("gone" in v).toBe(false);
+      if ("maybe" in v) expect(typeof v.maybe).toBe("number");
+      expect(v.tail.map((x: unknown) => typeof x)).toEqual(
+        ["string", "number", "boolean"].slice(0, v.tail.length)
+      );
+      expect(Object.getOwnPropertyDescriptor(v, "__proto__")?.value).toEqual({ z: 1 });
+      expect(typeof v[7]).toBe("string");
+      const { id, ...rest } = v.open;
+      expect(typeof id).toBe("number");
+      expect(Object.values(rest).every((x) => typeof x === "string")).toBe(true);
+      if ("a" in v.named) expect(typeof v.named.a).toBe("number");
+      expect(Object.keys(v.byNumber).every((k) => /^\d+$/.test(k))).toBe(true);
+    }
+    expect(seen(values.map((v) => v.tail.length))).toEqual(new Set([1, 2, 3]));
+    expect(seen(values.map((v) => v.mixed.length)).size).toBeGreaterThan(3);
+    expect(values.every((v) => /^1(,2(,3)*)?$/.test(v.mixed.join()))).toBe(true);
+    expect(seen(values.map((v) => "maybe" in v))).toEqual(new Set([true, false]));
+    expect(values.some((v) => Object.keys(v.byNumber).length > 0)).toBe(true);
+  });
+
+  it("two derives that refer to each other, and a class with public fields", () => {
+    const values = generate(
+      "Team",
+      `@derive(Arbitrary)
+       export class Person { name: string = ""; team: Team | null = null }
+       @derive(Arbitrary)
+       export interface Team { members: Person[] }`
+    );
+    const people = values.flatMap((t) => t.members);
+    expect(people.length).toBeGreaterThan(0);
+    expect(people.every((p) => typeof p.name === "string" && "team" in p)).toBe(true);
+  });
+
+  it.each([
+    ["interface X { f: () => void }", /'X\.f'.*is a function/],
+    ["interface X { a: { go(): void }[] }", /'X\.a\[\]\.go'.*is a function/],
+    ["interface X<T> { a: T }", /'X': it is generic/],
+    ['interface X { id: string & { readonly __brand: "Id" } }', /'X\.id'.*not a plain object type/],
+    ["interface X { s: symbol }", /'X\.s': 'symbol' has no generator/],
+    ["interface X { n: never }", /'X\.n': 'never' has no generator/],
+    ["interface X { p: `a${string}` }", /'X\.p'.*has no generator/],
+    ["class X { private n = 1 }", /'X\.n'|'X'.*private member/],
+    ["interface X { o: { [k: `a${string}`]: number } }", /'X\.o'.*index signature/],
+    [
+      "interface X { g: Grow<string> }\ninterface Grow<T> { v: T; next?: Grow<T[]> }",
+      /nested more than 200 types deep/,
+    ],
+    [
+      "interface X { r: Rows<1> }\ntype Rows<T> = Rows<T[]>[]",
+      /'X\.r.*nested more than 200 types deep/,
+    ],
+    ["interface X { next: X }", /every value contains another/],
+    ["interface X { y: Y }\ninterface Y { y: Y }", /every value contains another/],
+  ])("reports what it can't generate: %s", (declaration, message) => {
+    const { diagnostics } = compile(
+      [
+        `import { derive } from "typesugar";`,
+        `import { Arbitrary } from "@typesugar/testing";`,
+        `@derive(Arbitrary)`,
+        `export ${declaration}`,
+      ].join("\n")
+    );
+    expect(diagnostics.join("\n")).toMatch(message);
   });
 });
 

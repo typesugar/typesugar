@@ -429,6 +429,19 @@ describe("quotedString", () => {
     });
   });
 
+  it("reads the escapes JSON has", () => {
+    const text = 'é "q" \\ / \b\f\n\r\t 😀';
+    const escaped = JSON.stringify(text).replace("é", "\\u00E9").replace("/", "\\/");
+    expect(quotedString().parseAll(escaped)).toBe(text);
+    expect(quotedString().parseAll('"\\ud83d\\ude00"')).toBe("😀");
+  });
+
+  it("rejects any other escape", () => {
+    for (const text of ['"\\q"', '"\\x41"', '"\\u12"', '"\\u00g1"', '"\\']) {
+      expect(quotedString().parse(text).ok, text).toBe(false);
+    }
+  });
+
   it("fails on unclosed string", () => {
     expect(quotedString().parse('"hello').ok).toBe(false);
   });

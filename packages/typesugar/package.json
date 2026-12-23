@@ -155,12 +155,11 @@
     "@typesugar/core": "workspace:*",
     "@typesugar/macros": "workspace:*",
     "@typesugar/transformer": "workspace:*",
-    "@typesugar/reflect": "workspace:*",
-    "@typesugar/derive": "workspace:*",
-    "@typesugar/typeclass": "workspace:*",
     "unplugin-typesugar": "workspace:*",
     "@typesugar/type-system": "workspace:*",
-    "@typesugar/std": "workspace:*",
+    "@typesugar/std": "workspace:*"
+  },
+  "devDependencies": {
     "@typesugar/fp": "workspace:*"
   },
   "peerDependencies": {

@@ -312,8 +312,155 @@ describe("hostile and malformed input", () => {
     const big = createJsonCodec<{ total: bigint }>(
       defineSchema("B", { version: 1, fields: [{ name: "total", type: "bigint" }] })
     );
-    expect(() => big.decode('{"__v":1,"total":"abc"}')).toThrow(
-      'Field "total": invalid bigint string "abc"'
+    expect(() => big.decode('{"__v":1,"total":"abc"}')).toThrow('Field "total": invalid bigint');
+  });
+});
+
+it("refuses a binary schema, whose fields JSON may not hold", () => {
+  const schema = defineSchema("B", {
+    version: 1,
+    format: "binary",
+    fields: [{ name: "data", type: "bytes" }],
+  });
+  expect(() => createJsonCodec(schema)).toThrow('Schema "B" is binary');
+});
+
+describe("what decoding refuses", () => {
+  const codec = createJsonCodec<{ a: string; b: number }>(
+    defineSchema("T", {
+      version: 3,
+      fields: [
+        { name: "a", type: "string", renamed: { version: 2, oldName: "x" } },
+        { name: "b", type: "number", since: 3, defaultValue: 7 },
+      ],
+    })
+  );
+
+  it.each([
+    ["null", "got null"],
+    ["5", "got a number"],
+    ['"s"', "got a string"],
+    ["[1,2]", "got an array"],
+  ])("data that is not an object: %s", (data, message) => {
+    for (const read of [codec.decode, codec.decodeAny]) {
+      expect(() => read(data)).toThrow(`Codec "T": expected a JSON object, ${message}`);
+    }
+  });
+
+  it.each(['"3"', "0", "-1", "2.5", "null", "true"])("a malformed version tag: %s", (tag) => {
+    expect(() => codec.decodeAny(`{"__v":${tag},"a":"q","b":1}`)).toThrow(
+      '"__v" must be an integer >= 1'
     );
   });
+
+  it("a missing required field, also after migration", () => {
+    expect(() => codec.decode('{"__v":3,"b":1}')).toThrow('required field "a" is missing');
+    expect(() => codec.decodeAny('{"__v":1}')).toThrow('required field "a" is missing');
+  });
+
+  it("nothing about a present field's type", () => {
+    expect(codec.decode('{"__v":3,"a":5,"b":null}')).toEqual({ a: 5, b: null });
+  });
+
+  it("gives an absent field its default", () => {
+    expect(codec.decode('{"__v":3,"a":"q"}')).toEqual({ a: "q", b: 7 });
+  });
+});
+
+it("encoding refuses a missing required field, and keeps null", () => {
+  const codec = createJsonCodec<{ id: number | null }>(
+    defineSchema("T", { version: 1, fields: [{ name: "id", type: "number" }] })
+  );
+  expect(() => codec.encode({} as any)).toThrow('Codec "T": required field "id" is missing');
+  expect(codec.encode({ id: null })).toBe('{"__v":1,"id":null}');
+});
+
+describe("dates and bigints", () => {
+  const read = (type: string, json: string) =>
+    createJsonCodec<{ v: unknown }>(
+      defineSchema("T", { version: 1, fields: [{ name: "v", type }] })
+    ).decode(`{"__v":1,"v":${json}}`).v;
+
+  it.each(['""', '"0x10"', '" 12 "', '"1.5"', "12", "true", "[]"])("bigint refuses %s", (json) => {
+    expect(() => read("bigint", json)).toThrow('Field "v": invalid bigint');
+  });
+
+  it.each(['"1"', '"2020-02-31"', '"2020-13-01"', '"2020-02-31T10:00:00Z"', '"x"', "12", "{}"])(
+    "date refuses %s",
+    (json) => {
+      expect(() => read("date", json)).toThrow('Field "v": invalid date');
+    }
+  );
+
+  it.each([
+    ['"2020-02-29"', "2020-02-29T00:00:00.000Z"],
+    ['"2020-02-29T23:30:00-05:00"', "2020-03-01T04:30:00.000Z"],
+    ['"-271821-04-20T00:00:00.000Z"', "-271821-04-20T00:00:00.000Z"],
+    ['"+275760-09-13T00:00:00.000Z"', "+275760-09-13T00:00:00.000Z"],
+    ['"0001-01-01T00:00:00.000Z"', "0001-01-01T00:00:00.000Z"],
+  ])("date reads %s", (json, iso) => {
+    expect((read("date", json) as Date).toISOString()).toBe(iso);
+  });
+
+  it("null stays null", () => {
+    expect([read("date", "null"), read("bigint", "null")]).toEqual([null, null]);
+  });
+
+  it("a Date or bigint default is used as it is", () => {
+    const codec = createJsonCodec<{ at: Date; n: bigint }>(
+      defineSchema("T", {
+        version: 2,
+        fields: [
+          { name: "at", type: "date", since: 2, defaultValue: new Date(5) },
+          { name: "n", type: "bigint", since: 2, defaultValue: 5n },
+        ],
+      })
+    );
+    expect(codec.decodeAny("{}")).toEqual({ at: new Date(5), n: 5n });
+  });
+});
+
+it("reports a rename whose old field is missing from the data", () => {
+  const codec = createJsonCodec(
+    defineSchema("T", {
+      version: 2,
+      fields: [
+        { name: "items", type: "array", removed: 2 },
+        { name: "results", type: "array", since: 2, renamed: { version: 2, oldName: "items" } },
+      ],
+    })
+  );
+  expect(codec.decodeAny('{"items":[1]}')).toEqual({ results: [1] });
+  expect(() => codec.decodeAny("{}")).toThrow('required field "results" is missing');
+});
+
+it("encoding refuses what decoding would refuse", () => {
+  const single = (name: string, type: string) =>
+    createJsonCodec<Record<string, unknown>>(
+      defineSchema("T", { version: 1, fields: [{ name, type }] })
+    );
+  expect(() => single("n", "bigint").encode({ n: 5 })).toThrow('Field "n": expected a bigint');
+  expect(() => single("at", "date").encode({ at: "2020-01-01" })).toThrow("expected a valid Date");
+  expect(() => single("at", "date").encode({ at: new Date(NaN) })).toThrow("expected a valid Date");
+  expect(() => single("constructor", "string").encode({})).toThrow('"constructor" is missing');
+});
+
+it("encodes a field that a class provides through a getter", () => {
+  class Point {
+    get x(): number {
+      return 3;
+    }
+  }
+  const codec = createJsonCodec<Point>(
+    defineSchema("Point", { version: 1, fields: [{ name: "x", type: "number" }] })
+  );
+  expect(codec.encode(new Point())).toBe('{"__v":1,"x":3}');
+});
+
+it("refuses a schema that breaks an evolution rule", () => {
+  expect(() =>
+    createJsonCodec(
+      defineSchema("Bad", { version: 1, fields: [{ name: "a", type: "string", since: 3 }] })
+    )
+  ).toThrow(/Schema "Bad" validation failed:\n {2}a: @since\(3\) exceeds/);
 });

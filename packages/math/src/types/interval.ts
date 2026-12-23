@@ -367,11 +367,12 @@ export function sqrt(i: Interval): Interval {
  * Integer powers are computed by directed repeated multiplication, so they
  * contain the exact result. Non-integer exponents go through `Math.pow`,
  * which is not guaranteed correctly rounded; those endpoints are widened by
- * two ulps, a heuristic bound rather than a proof.
+ * two ulps, a heuristic bound rather than a proof. They are defined for x ≥ 0:
+ * a negative part of the interval is dropped, as in `sqrt`.
  */
 export function pow(i: Interval, n: number): Interval {
   if (n === 0) return point(1);
-  if (n === 1) return i;
+  if (n === 1 || isEmpty(i)) return i;
   if (n === 2) return square(i);
 
   if (Number.isInteger(n)) {
@@ -389,9 +390,12 @@ export function pow(i: Interval, n: number): Interval {
 
   const widenDown = (x: number) => nextDown(nextDown(x));
   const widenUp = (x: number) => nextUp(nextUp(x));
+  // Defined for x ≥ 0 only, so negative parts are dropped, as in `sqrt`.
+  if (isEmpty(i) || i.hi < 0) return empty;
+  const lo = Math.max(0, i.lo);
   // x^n is increasing on x ≥ 0 for n > 0 and decreasing for n < 0.
-  if (n < 0) return { lo: widenDown(Math.pow(i.hi, n)), hi: widenUp(Math.pow(i.lo, n)) };
-  return { lo: widenDown(Math.pow(i.lo, n)), hi: widenUp(Math.pow(i.hi, n)) };
+  const [from, to] = n < 0 ? [i.hi, lo] : [lo, i.hi];
+  return { lo: Math.max(0, widenDown(Math.pow(from, n))), hi: widenUp(Math.pow(to, n)) };
 }
 
 // ============================================================================
@@ -408,12 +412,11 @@ export const numericInterval: Numeric<Interval> = {
   mul: (a, b) => mul(a, b),
   div: (a, b) => div(a, b),
   pow: (a, b) => {
-    const n = Math.round(midpoint(b));
-    if (n === 0) return point(1);
-    let result: Interval = a;
-    for (let i = 1; i < Math.abs(n); i++) result = mul(result, a);
-    if (n < 0) result = div(point(1), result);
-    return result;
+    if (isEmpty(b)) return empty;
+    if (!isPoint(b)) {
+      throw new RangeError(`Interval pow: exponent must be a single point, got ${toString(b)}`);
+    }
+    return pow(a, b.lo);
   },
   negate,
   abs,

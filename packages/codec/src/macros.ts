@@ -12,8 +12,49 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import { cloneWithoutPositions, defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
+import { validateSchema } from "./schema.js";
+
+/** Types a schema leaves out of a field's type: they say the value may be absent. */
+const ABSENT = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
+
+/** The alternatives of a type without `null` and `undefined`. */
+function presentParts(type: ts.Type): ts.Type[] {
+  if (!type.isUnion()) return type.flags & ABSENT ? [] : [type];
+  return type.types.filter((m) => !(m.flags & ABSENT));
+}
+
+/**
+ * The primitive, `Date` or array that a branded type
+ * (`bigint & { __brand: ... }`) holds at runtime.
+ */
+function unbranded(ctx: MacroContext, type: ts.Type): ts.Type {
+  if (!type.isIntersection()) return type;
+  const primitive =
+    ts.TypeFlags.StringLike |
+    ts.TypeFlags.NumberLike |
+    ts.TypeFlags.BooleanLike |
+    ts.TypeFlags.BigIntLike;
+  const holds = (m: ts.Type) =>
+    (m.flags & primitive) !== 0 ||
+    isDate(ctx, m) ||
+    ctx.typeChecker.isArrayType(m) ||
+    ctx.typeChecker.isTupleType(m);
+  return type.types.find(holds) ?? type;
+}
+
+/** Whether a symbol is declared by TypeScript's own library files. */
+function isFromDefaultLibrary(ctx: MacroContext, symbol: ts.Symbol): boolean {
+  return (symbol.declarations ?? []).some((d) =>
+    ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
+  );
+}
+
+function isDate(ctx: MacroContext, type: ts.Type): boolean {
+  const symbol = type.getSymbol();
+  return symbol?.name === "Date" && isFromDefaultLibrary(ctx, symbol);
+}
 
 /**
  * Map a property's checker type to the codec schema's `type` tag. Type
@@ -23,34 +64,112 @@ import type { MacroContext } from "@typesugar/core";
  */
 function schemaTypeOf(ctx: MacroContext, type: ts.Type): string {
   const checker = ctx.typeChecker;
-  let t = type;
-  if (t.isUnion() && !(t.flags & ts.TypeFlags.Boolean)) {
-    const rest = t.types.filter(
-      (m) => !(m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void))
-    );
-    const kinds = new Set(rest.map((m) => schemaTypeOf(ctx, m)));
+  if (type.isUnion() && !(type.flags & ts.TypeFlags.Boolean)) {
+    const kinds = new Set(presentParts(type).map((m) => schemaTypeOf(ctx, m)));
     return kinds.size === 1 ? [...kinds][0] : "unknown";
   }
+  const t = unbranded(ctx, type);
   const f = t.flags;
   if (f & ts.TypeFlags.StringLike) return "string";
   if (f & ts.TypeFlags.NumberLike) return "number";
   if (f & ts.TypeFlags.BooleanLike) return "boolean";
   if (f & ts.TypeFlags.BigIntLike) return "bigint";
-  if (f & ts.TypeFlags.Object) {
+  if (f & (ts.TypeFlags.Object | ts.TypeFlags.NonPrimitive)) {
     if (checker.isArrayType(t) || checker.isTupleType(t)) return "array";
-    const sym = t.getSymbol();
-    if (
-      sym?.name === "Date" &&
-      (sym.declarations ?? []).some((d) =>
-        ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
-      )
-    ) {
-      return "date";
-    }
-    return "object";
+    return isDate(ctx, t) ? "date" : "object";
   }
-  if (f & ts.TypeFlags.NonPrimitive) return "object";
   return "unknown";
+}
+
+/**
+ * The first type inside `type` whose values `JSON.parse(JSON.stringify(v))`
+ * doesn't give back: a bigint, a symbol, a function, an object with methods, or an
+ * instance of a built-in class. `any` and `unknown` say nothing, so they pass.
+ */
+function lostInJson(
+  ctx: MacroContext,
+  type: ts.Type,
+  at: ts.Node,
+  seen: Set<ts.Type> = new Set()
+): ts.Type | undefined {
+  const checker = ctx.typeChecker;
+  const t = unbranded(ctx, type);
+  // `seen` ends recursive types; the limit ends generic ones that grow forever.
+  if (seen.has(t) || seen.size > 1000) return undefined;
+  seen.add(t);
+
+  const firstLost = (types: readonly ts.Type[]): ts.Type | undefined => {
+    for (const inner of types) {
+      const lost = lostInJson(ctx, inner, at, seen);
+      if (lost) return lost;
+    }
+    return undefined;
+  };
+
+  if (t.flags & (ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike)) return t;
+  if (t.isUnion()) return firstLost(t.types);
+  if (t.flags & ts.TypeFlags.Instantiable) {
+    const constraint = checker.getBaseConstraintOfType(t);
+    return constraint && constraint !== t ? firstLost([constraint]) : undefined;
+  }
+  if (!(t.flags & ts.TypeFlags.Object) && !t.isIntersection()) return undefined;
+  if (checker.isArrayType(t) || checker.isTupleType(t)) {
+    const items = checker.getTypeArguments(t as ts.TypeReference);
+    const { elementFlags } = (t as ts.TupleTypeReference).target;
+    // JSON writes an `undefined` item as `null`. The checker adds `undefined`
+    // to an optional item (`[A, B?]`), which JSON leaves out when it is absent.
+    const undefinedItem = items.find(
+      (item, i) =>
+        !((elementFlags?.[i] ?? 0) & ts.ElementFlags.Optional) &&
+        (item.isUnion() ? item.types : [item]).some((m) => m.flags & ts.TypeFlags.Undefined)
+    );
+    return undefinedItem ?? firstLost(items);
+  }
+  if (t.getCallSignatures().length > 0 || t.getConstructSignatures().length > 0) return t;
+  if (isBuiltInInstance(ctx, t)) return t;
+
+  for (const prop of checker.getPropertiesOfType(t)) {
+    // An accessor is on the prototype, where `JSON.stringify` doesn't look.
+    if (prop.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Accessor)) return t;
+    if (isPrivateName(prop) || isNonPublic(prop)) return t;
+    // A symbol key, which JSON leaves out; most are brands with no runtime value.
+    if (prop.getName().startsWith("__@")) continue;
+    const lost = lostInJson(ctx, checker.getTypeOfSymbolAtLocation(prop, at), at, seen);
+    if (lost) return lost;
+  }
+  return firstLost(checker.getIndexInfosOfType(t).map((info) => info.type));
+}
+
+/**
+ * Whether a type is, or extends, a built-in class such as `Error`: a library
+ * interface that also has a constructor value. Library types that only describe
+ * data (`RequestInit`, `Record<K, V>`) have none.
+ */
+function isBuiltInInstance(ctx: MacroContext, type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.some((part) => isBuiltInInstance(ctx, part));
+  const symbol = type.getSymbol();
+  if (symbol && symbol.flags & ts.SymbolFlags.Value && isFromDefaultLibrary(ctx, symbol)) {
+    return true;
+  }
+  // The checker keeps the base types of `Failure<string>` on its generic declaration.
+  const declared = (type as ts.TypeReference).target ?? type;
+  return (
+    declared.isClassOrInterface() &&
+    ctx.typeChecker.getBaseTypes(declared).some((base) => isBuiltInInstance(ctx, base))
+  );
+}
+
+/** Whether a property is declared `private` or `protected`. */
+function isNonPublic(prop: ts.Symbol): boolean {
+  const decl = prop.valueDeclaration;
+  const hidden = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
+  return decl !== undefined && (ts.getCombinedModifierFlags(decl) & hidden) !== 0;
+}
+
+/** Whether a property is an ECMAScript `#name`. */
+function isPrivateName(prop: ts.Symbol): boolean {
+  const name = prop.valueDeclaration && ts.getNameOfDeclaration(prop.valueDeclaration);
+  return name !== undefined && ts.isPrivateIdentifier(name);
 }
 
 // -------------------------------------------------------------------------
@@ -125,10 +244,11 @@ interface FieldDecoratorMeta {
 export type FieldMetaErrorReporter = (node: ts.Node, message: string) => void;
 
 /**
- * Scan decorators on a class/interface member and extract field-level metadata.
+ * Read a field's `@since`, `@removed`, `@renamed` and `@defaultValue` from its
+ * declaration.
  */
-function extractFieldDecoratorMeta(
-  member: ts.ClassElement | ts.TypeElement,
+export function readFieldMeta(
+  member: ts.Declaration,
   onError?: FieldMetaErrorReporter
 ): FieldDecoratorMeta {
   const meta: FieldDecoratorMeta = {};
@@ -184,38 +304,6 @@ function extractFieldDecoratorMeta(
 }
 
 /**
- * Build a mapping from property name to decorator metadata for all members
- * of a class or interface declaration.
- */
-export function collectFieldMeta(
-  target: ts.ClassDeclaration | ts.InterfaceDeclaration,
-  onError?: FieldMetaErrorReporter
-): Map<string, FieldDecoratorMeta> {
-  const map = new Map<string, FieldDecoratorMeta>();
-
-  for (const member of target.members) {
-    let propName: string | undefined;
-    if (ts.isPropertyDeclaration(member) || ts.isPropertySignature(member)) {
-      if (member.name && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))) {
-        propName = member.name.text;
-      }
-    }
-    if (!propName) continue;
-    const meta = extractFieldDecoratorMeta(member, onError);
-    if (
-      meta.since !== undefined ||
-      meta.removed !== undefined ||
-      meta.renamed !== undefined ||
-      meta.defaultValueExpr !== undefined
-    ) {
-      map.set(propName, meta);
-    }
-  }
-
-  return map;
-}
-
-/**
  * Decorators attached to a member. Class members expose them through
  * `ts.getDecorators`; on interface members (where TypeScript itself reports
  * TS1206) the parser still records them in `modifiers`.
@@ -236,6 +324,13 @@ interface FieldDescriptor extends FieldDecoratorMeta {
   optional?: boolean;
 }
 
+/** The factory has no negative literals: it wants a minus sign in front. */
+function numberToAst(f: ts.NodeFactory, n: number): ts.Expression {
+  return n < 0
+    ? f.createPrefixUnaryExpression(ts.SyntaxKind.MinusToken, f.createNumericLiteral(-n))
+    : f.createNumericLiteral(n);
+}
+
 function fieldToAst(f: ts.NodeFactory, d: FieldDescriptor): ts.Expression {
   const props: ts.ObjectLiteralElementLike[] = [
     f.createPropertyAssignment("name", f.createStringLiteral(d.name)),
@@ -243,16 +338,16 @@ function fieldToAst(f: ts.NodeFactory, d: FieldDescriptor): ts.Expression {
   ];
   if (d.optional) props.push(f.createPropertyAssignment("optional", f.createTrue()));
   if (d.since !== undefined)
-    props.push(f.createPropertyAssignment("since", f.createNumericLiteral(d.since)));
+    props.push(f.createPropertyAssignment("since", numberToAst(f, d.since)));
   if (d.removed !== undefined) {
-    props.push(f.createPropertyAssignment("removed", f.createNumericLiteral(d.removed)));
+    props.push(f.createPropertyAssignment("removed", numberToAst(f, d.removed)));
   }
   if (d.renamed) {
     props.push(
       f.createPropertyAssignment(
         "renamed",
         f.createObjectLiteralExpression([
-          f.createPropertyAssignment("version", f.createNumericLiteral(d.renamed.version)),
+          f.createPropertyAssignment("version", numberToAst(f, d.renamed.version)),
           f.createPropertyAssignment("oldName", f.createStringLiteral(d.renamed.oldName)),
         ])
       )
@@ -303,6 +398,88 @@ function readCodecOptions(
   return bad("expected @codec(version) or @codec({ version: N }) with literal values");
 }
 
+/** What a field loses in JSON, where a field that is itself a `Date` or `bigint` is restored. */
+function lostFieldType(ctx: MacroContext, type: ts.Type, at: ts.Node): ts.Type | undefined {
+  const tag = schemaTypeOf(ctx, type);
+  if (tag === "date" || tag === "bigint") return undefined;
+  return lostInJson(ctx, type, at);
+}
+
+function admitsUndefined(type: ts.Type): boolean {
+  const flags =
+    ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+  return type.isUnion() ? type.types.some((m) => m.flags & flags) : (type.flags & flags) !== 0;
+}
+
+/**
+ * A `@defaultValue(...)` for `validateSchema`: a literal's value, or for an
+ * expression that has to run, a value the field's type accepts.
+ */
+function defaultToCheck(node: ts.Expression, fieldType: string): unknown {
+  if (ts.isIdentifier(node) && node.text === "undefined") return undefined;
+  if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+  if (ts.isBigIntLiteral(ts.isPrefixUnaryExpression(node) ? node.operand : node)) return 0n;
+  if (ts.isTemplateLiteral(node)) return "";
+  const literal = evalLiteral(node);
+  if (literal !== undefined) return literal;
+  return fieldType === "date" ? new Date(0) : fieldType === "bigint" ? 0n : true;
+}
+
+/** The values that code beside `target` can name. */
+function valuesInScope(ctx: MacroContext, target: ts.Node): ts.Symbol[] {
+  const flags = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  return ctx.typeChecker.getSymbolsInScope(ts.getOriginalNode(target), flags);
+}
+
+/** Names that Node gives every CommonJS file its own value of. */
+const PER_FILE_NAMES = new Set(["require", "module", "exports", "__filename", "__dirname"]);
+
+/**
+ * A name in an inherited default that is something else, or nothing, beside
+ * `target`, so the default can't be copied there. Compares symbols, so a
+ * shadowed global counts. Names declared inside the default are fine.
+ */
+function nameNotAt(ctx: MacroContext, expr: ts.Expression, target: ts.Node): string | undefined {
+  const inScope = new Set(valuesInScope(ctx, target));
+  const otherFile = expr.getSourceFile() !== ctx.sourceFile;
+  let found: string | undefined;
+  const visit = (node: ts.Node): void => {
+    if (found !== undefined) return;
+    // `make<string>` and the class in `extends Base` count as type nodes, but run.
+    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
+    if (ts.isIdentifier(node) && node.text !== "undefined") {
+      const parent = node.parent;
+      const isKey =
+        (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+        (ts.isPropertyAssignment(parent) && parent.name === node) ||
+        (ts.isBindingElement(parent) && parent.propertyName === node);
+      const symbol = ts.isShorthandPropertyAssignment(parent)
+        ? ctx.typeChecker.getShorthandAssignmentValueSymbol(parent)
+        : ctx.typeChecker.getSymbolAtLocation(node);
+      const inside = (symbol?.declarations ?? []).some(
+        (d) => d.getSourceFile() === expr.getSourceFile() && d.pos >= expr.pos && d.end <= expr.end
+      );
+      const same = symbol && inScope.has(symbol) && !(otherFile && PER_FILE_NAMES.has(node.text));
+      if (!isKey && !inside && !same) found = node.text;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(expr);
+  return found;
+}
+
+/**
+ * Whether this file declares or imports a value called `name` that `target`
+ * can see. A generated constant would clash with it, or hide it.
+ */
+function declaresValue(ctx: MacroContext, target: ts.Node, name: string): boolean {
+  return valuesInScope(ctx, target).some(
+    (symbol) =>
+      symbol.name === name &&
+      (symbol.declarations ?? []).some((d) => d.getSourceFile() === ctx.sourceFile)
+  );
+}
+
 // -------------------------------------------------------------------------
 // @codec macro
 // -------------------------------------------------------------------------
@@ -325,27 +502,68 @@ export const codecMacro = defineAttributeMacro({
     const options = readCodecOptions(ctx, decorator, args as readonly ts.Expression[]);
     if (!options) return target;
 
-    // Collect decorator metadata from members.
-    const fieldMeta = collectFieldMeta(target, (node, message) => ctx.reportError(node, message));
-
+    const checker = ctx.typeChecker;
     let properties: ts.Symbol[];
     try {
-      properties = ctx.typeChecker.getPropertiesOfType(ctx.typeChecker.getTypeAtLocation(target));
+      properties = checker.getPropertiesOfType(checker.getTypeAtLocation(target));
     } catch (e) {
       ctx.reportWarning(target, `@codec: Could not extract type for ${name}: ${String(e)}`);
       return target;
     }
 
+    // An inherited field can be declared in another file, which this file's
+    // diagnostics can't point into.
+    const reportAt = (node: ts.Node, message: string) =>
+      ctx.reportError(node.getSourceFile() === ctx.sourceFile ? node : decorator, message);
+
+    if (declaresValue(ctx, target, `${name}Schema`)) {
+      ctx.reportError(
+        decorator,
+        `@codec generates a constant named '${name}Schema', but that name is already in use here. ` +
+          `Rename it or the type.`
+      );
+      return target;
+    }
+
     const fields: FieldDescriptor[] = [];
+    const declarations = new Map<string, ts.Node>();
+    let malformed = false;
     for (const prop of properties) {
       const propName = prop.getName();
-      if (propName.startsWith("__") || propName === "constructor") continue;
+      // `__@` starts a symbol key's name; JSON has neither those nor `#name` fields.
+      if (propName.startsWith("__@") || isPrivateName(prop)) continue;
+      if (prop.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Prototype)) continue;
       const decl = prop.getDeclarations()?.[0];
-      if (decl && (ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl))) continue;
 
-      let type = "unknown";
+      // Read from the declaration, not from `target`'s members, so an inherited
+      // field keeps the annotations its base class gives it.
+      const meta = decl
+        ? readFieldMeta(decl, (node, message) => {
+            malformed = true;
+            reportAt(node, message);
+          })
+        : {};
+
+      const inheritedDefault = meta.defaultValueExpr;
+      if (inheritedDefault && decl?.parent !== ts.getOriginalNode(target)) {
+        const outside = nameNotAt(ctx, inheritedDefault, target);
+        if (outside !== undefined) {
+          malformed = true;
+          ctx.reportError(
+            decorator,
+            `@codec: the default of inherited field '${propName}' uses '${outside}', which can't ` +
+              `be copied here. Use a literal there, or declare the field in this class.`
+          );
+        }
+        // The printer reads a literal's text at its position, in this file.
+        if (inheritedDefault.getSourceFile() !== ctx.sourceFile) {
+          meta.defaultValueExpr = cloneWithoutPositions(inheritedDefault);
+        }
+      }
+
+      let type: ts.Type | undefined;
       try {
-        type = schemaTypeOf(ctx, ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl || target));
+        type = checker.getTypeOfSymbolAtLocation(prop, decl ?? target);
       } catch (e) {
         ctx.reportWarning(
           target,
@@ -353,12 +571,53 @@ export const codecMacro = defineAttributeMacro({
         );
       }
 
+      const written = meta.removed === undefined || meta.removed > options.version;
+      if (written && decl && isNonPublic(prop)) {
+        reportAt(
+          decl,
+          `@codec would write the non-public field '${propName}' to the encoded data. ` +
+            `Make it public, or name it '#${propName}' to leave it out.`
+        );
+      }
+      if (written && type && options.format !== "binary") {
+        const lost = lostFieldType(ctx, type, decl ?? target);
+        if (lost) {
+          reportAt(
+            decl ?? decorator,
+            `@codec: field '${propName}' holds '${checker.typeToString(lost)}', which JSON doesn't ` +
+              `give back. A field can be a Date or a bigint itself, or hold strings, numbers, ` +
+              `booleans, null, and arrays and plain objects of those.`
+          );
+        }
+      }
+
+      if (decl) declarations.set(propName, decl);
       fields.push({
         name: propName,
-        type,
-        ...(prop.flags & ts.SymbolFlags.Optional ? { optional: true } : {}),
-        ...fieldMeta.get(propName),
+        type: type ? schemaTypeOf(ctx, type) : "unknown",
+        ...(prop.flags & ts.SymbolFlags.Optional || (type && admitsUndefined(type))
+          ? { optional: true }
+          : {}),
+        ...meta,
       });
+    }
+
+    if (!malformed) {
+      const errors = validateSchema({
+        name,
+        version: options.version,
+        format: options.format ?? "json",
+        fields: fields.map(({ defaultValueExpr, ...field }) => ({
+          ...field,
+          defaultValue: defaultValueExpr && defaultToCheck(defaultValueExpr, field.type),
+        })),
+      });
+      for (const e of errors) {
+        reportAt(
+          declarations.get(e.field) ?? decorator,
+          `@codec: field '${e.field}': ${e.message}`
+        );
+      }
     }
 
     const f = ctx.factory;

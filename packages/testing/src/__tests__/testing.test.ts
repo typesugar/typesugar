@@ -4,7 +4,7 @@
  * The macros are tested by running their output, in tests/macro-execution.test.ts.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, expectTypeOf } from "vitest";
 
 import {
   __seededRandom,
@@ -20,22 +20,21 @@ import {
 } from "../index.js";
 
 describe("__seededRandom", () => {
-  it("returns values in [0, 1), never exactly 1", () => {
-    // Pick the seed whose first LCG state is 0xffffffff (the largest 32-bit
-    // state): seed = (2^32 - 1 - c) · a⁻¹ mod 2^32.
-    const M = 1n << 32n;
-    const a = 1664525n;
-    const c = 1013904223n;
-    let inv = 1n;
-    for (let i = 0; i < 5; i++) inv = (inv * (2n - a * inv)) % M; // Newton: a·inv ≡ 1
-    const seed = Number(((((M - 1n - c) * ((inv + M) % M)) % M) + M) % M);
-    const v = __seededRandom(seed)();
-    expect(v).toBeLessThan(1);
+  it("returns values in [0, 1)", () => {
     const rng = __seededRandom(12345);
     for (let i = 0; i < 1000; i++) {
       const x = rng();
       expect(x >= 0 && x < 1).toBe(true);
     }
+  });
+
+  it("gives consecutive seeds unrelated first values", () => {
+    // forAll passes 0, 1, 2, …: ten equal buckets must all be hit in 100 runs.
+    const buckets = new Set(
+      Array.from({ length: 100 }, (_, seed) => Math.floor(__seededRandom(seed)() * 10))
+    );
+    expect(buckets.size).toBe(10);
+    expect(__seededRandom(0.1)()).not.toBe(__seededRandom(0.2)());
   });
 });
 
@@ -99,6 +98,82 @@ describe("forAll runtime fallback", () => {
         }
       )
     ).toThrow(/Property failed after 6 tests/);
+  });
+
+  it("fails when the property returns false", () => {
+    expect(() =>
+      forAll(
+        (seed) => seed,
+        (n) => n < 5
+      )
+    ).toThrow(
+      "Property failed after 6 tests.\nFailing input: 5\nError: the property returned false"
+    );
+  });
+
+  it("runs async properties one after another and returns a promise", async () => {
+    const log: string[] = [];
+    const done = forAll(
+      (seed) => seed,
+      3,
+      async (n) => {
+        log.push(`start ${n}`);
+        await Promise.resolve();
+        log.push(`end ${n}`);
+      }
+    );
+    expectTypeOf(done).toEqualTypeOf<Promise<void>>();
+    await done;
+    expect(log).toEqual(["start 0", "end 0", "start 1", "end 1", "start 2", "end 2"]);
+  });
+
+  it("rejects when an async property rejects, throws or resolves to false", async () => {
+    const id = (seed: number) => seed;
+    await expect(
+      forAll(id, async (n) => {
+        if (n === 2) throw new Error("two");
+      })
+    ).rejects.toThrow("Property failed after 3 tests.\nFailing input: 2\nError: two");
+    await expect(forAll(id, async (n) => n < 4)).rejects.toThrow("Property failed after 5 tests");
+    await expect(
+      forAll(id, (n) => {
+        if (n === 1) throw new Error("sync");
+        return Promise.resolve();
+      })
+    ).rejects.toThrow("Property failed after 2 tests.\nFailing input: 1\nError: sync");
+  });
+
+  it("returns nothing for a property that returns nothing", () => {
+    const result = forAll(
+      (seed) => seed,
+      (_n) => {}
+    );
+    expectTypeOf(result).toEqualTypeOf<void>();
+    expect(result).toBeUndefined();
+    const id = (seed: number) => seed;
+    const explicit = forAll<number>(id, 0, () => {});
+    expectTypeOf(explicit).toEqualTypeOf<void | Promise<void>>();
+    const throws = (): never => {
+      throw new Error("no");
+    };
+    const never = forAll(id, 0, throws);
+    expectTypeOf(never).toEqualTypeOf<void>();
+    const wrapper = (countOrProperty: number | ((n: number) => void), property?: () => void) =>
+      forAll(id, countOrProperty, property);
+    expect(() => wrapper(2, throws)).toThrow("Property failed after 1 tests");
+  });
+
+  it("prints inputs JSON can't, in full", () => {
+    const fail = (value: unknown) => () =>
+      forAll(
+        () => value,
+        () => false
+      );
+    expect(fail(5n)).toThrow("Failing input: 5n\n");
+    expect(fail({ x: NaN, m: new Map([["a", 1]]) })).toThrow(
+      'Failing input: {"x":NaN,"m":Map(1) {"a" => 1}}\n'
+    );
+    expect(fail("x".repeat(500))).toThrow(`Failing input: "${"x".repeat(500)}"\n`);
   });
 
   it("should include the failing value in the error", () => {

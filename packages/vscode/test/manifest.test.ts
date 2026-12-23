@@ -20,6 +20,11 @@ describe("package.json contributions", () => {
     expect(Object.keys(pkg.scripts)).toEqual(expect.arrayContaining(["prepackage", "package"]));
   });
 
+  // `typescript.tsserverRequest` drops the plugin's requests before 1.96.
+  it("asks for a VS Code that forwards the plugin's requests", () => {
+    expect(pkg.engines.vscode).toBe("^1.96.0");
+  });
+
   it("registers the tsserver plugin", () => {
     expect(pkg.contributes.typescriptServerPlugins).toEqual([
       { name: "@typesugar/ts-plugin", enableForWorkspaceTypeScriptVersions: true },

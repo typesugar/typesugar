@@ -697,9 +697,20 @@ class AstEmitter {
     }
     loop.push(this.varDecl([[rv, this.sub(this.rule(rule), this.id(cur))]]));
     loop.push(this.ifThen(this.not(this.prop(rv, "ok")), this.f.createBreakStatement()));
+    // An empty match counts towards `min` (`e+` is `e e*`), then ends the loop.
+    const empty = this.bin(
+      this.prop(rv, "pos"),
+      ts.SyntaxKind.EqualsEqualsEqualsToken,
+      this.id(cur)
+    );
+    const enough = this.bin(
+      this.prop(items, "length"),
+      ts.SyntaxKind.GreaterThanEqualsToken,
+      this.num(min)
+    );
     loop.push(
       this.ifThen(
-        this.bin(this.prop(rv, "pos"), ts.SyntaxKind.EqualsEqualsEqualsToken, this.id(cur)),
+        min > 0 ? this.bin(empty, ts.SyntaxKind.AmpersandAmpersandToken, enough) : empty,
         this.f.createBreakStatement()
       )
     );

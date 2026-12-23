@@ -111,16 +111,16 @@ ${dense.join("\n")}
   });
 
   it("verifies literal and const interpolations at build time, by value", () => {
-    expect(out.literal.__verified).toBe(true);
-    expect(out.fromConst.__verified).toBe(true);
+    expect(result.code).not.toContain("__typesugar_stateMachineRuntime");
+    expect(out.literal.initial).toBe("Idle");
     expect(out.fromConst.states).toEqual(["Idle", "Done"]);
     expect(out.fromConst.initial).toBe("Idle");
-    expect(out.fromAlias.__verified).toBe(true);
-    expect(out.fromEnum.__verified).toBe(true);
+    expect(out.fromAlias.initial).toBe("Idle");
+    expect(out.fromEnum.initial).toBe("Idle");
   });
 
   it("expands a fully connected 12-state machine without enumerating its cycles", () => {
-    expect(out.dense.__stateCount).toBe(12);
+    expect(out.dense.states).toHaveLength(12);
     expect(elapsed).toBeLessThan(60_000);
   });
 });
@@ -146,6 +146,18 @@ export const twoWays = stateMachine\`
   @terminal B, C
   A --go--> B
   A --go--> C
+\`;
+export const trapped = stateMachine\`
+  @initial A
+  @terminal Done
+  A --finish--> Done
+  A --go--> Spin
+  Spin --again--> Spin
+\`;
+export const typo = stateMachine\`
+  @initial A
+  @terminal B, Bee
+  A --go--> B
 \`;
 export const mistyped = stateMachine<"Idle" | "Running", "start" | "stop" | "pause">\`${SM_DSL}\`;
 const good = stateMachine\`${SM_DSL}\`;
@@ -255,6 +267,11 @@ export const loaded = stateMachine\`
     expect(all).toMatch(/Unreachable states detected: Orphan\./);
     expect(all).toMatch(/Dead-end states detected: Stuck\./);
     expect(all).toMatch(/State "A" on event "go" → \[B, C\]/);
+  });
+
+  it("reports trapped states and names no transition uses", () => {
+    expect(all).toMatch(/Trapped states detected: Spin\./);
+    expect(all).toMatch(/Unknown states: Bee\./);
   });
 
   it("verifies a machine whose names come from a const", () => {

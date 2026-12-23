@@ -168,7 +168,6 @@ export {
 export {
   // Type
   type FixedDecimal,
-  type FixedDecimalConfig,
   // Constructors
   fixed,
   fixedZero,
@@ -204,7 +203,6 @@ export {
   fixedToString,
   fixedFormat,
   fixedRound,
-  fixedRescale,
   // Queries
   fixedCompare,
   fixedEquals,

@@ -40,6 +40,5 @@ declare const ordString: typeof import("@typesugar/std").ordString;
 // ---------------------------------------------------------------------------
 // Runtime helpers emitted by compile-time macros
 // ---------------------------------------------------------------------------
-declare function __typesugar_createStateMachineInstance(def: any): any;
 declare const __typesugar_parser: { grammar(text: string): any };
 `;

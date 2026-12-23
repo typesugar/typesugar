@@ -49,6 +49,21 @@ export const r = d1 === d2;
     expect(result.code).not.toContain("eqDate.equals");
   });
 
+  it("compares the bytes of two Uint8Arrays with `===`", () => {
+    const code = `
+import { eqUint8Array } from "@typesugar/std/typeclasses";
+import "@typesugar/std/syntax/eq/ops";
+
+declare const a: Uint8Array;
+declare const b: Uint8Array;
+export const r = a === b;
+`.trim();
+
+    const result = transformShared(code);
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(result.code).toContain("eqUint8Array.equals(a, b)");
+  });
+
   it("rewrites `d1 < d2` on Date when @typesugar/std/syntax/ord/ops is imported", () => {
     const code = `
 import { ordDate } from "@typesugar/std/typeclasses";

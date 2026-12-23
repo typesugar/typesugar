@@ -1,3 +1,14 @@
+import type * as Constructors from "./types.js";
+
+/** The name of an exported unit constructor. */
+export type UnitConstructorName = {
+  [K in keyof typeof Constructors]: (typeof Constructors)[K] extends (
+    v: number
+  ) => Constructors.Unit<any>
+    ? K
+    : never;
+}[keyof typeof Constructors];
+
 /**
  * Shared unit alias map.
  *
@@ -8,7 +19,7 @@
  *   - index.ts  (runtime fallback `units` tagged-template function)
  *   - macros.ts (compile-time macro expansion)
  */
-export const UNIT_ALIASES: Record<string, string> = {
+export const UNIT_ALIASES: Record<string, UnitConstructorName> = {
   // Length
   m: "meters",
   meter: "meters",
@@ -164,6 +175,6 @@ export const UNIT_ALIASES: Record<string, string> = {
  * which made `units\`5 toString\`` produce nonsense instead of "Unknown unit"
  * (MU-21).
  */
-export function lookupUnitAlias(key: string): string | undefined {
+export function lookupUnitAlias(key: string): UnitConstructorName | undefined {
   return Object.prototype.hasOwnProperty.call(UNIT_ALIASES, key) ? UNIT_ALIASES[key] : undefined;
 }

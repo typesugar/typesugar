@@ -3,7 +3,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { attempt, fromEither } from "./monad-error.js";
-import { separate } from "./alternative.js";
+import { separate, unite } from "./alternative.js";
 import { traverseFilter } from "./traverse.js";
 import { mfilter, whileM } from "./monad.js";
 import { replicateA } from "./applicative.js";
@@ -16,6 +16,7 @@ import {
   arrayMonad,
   arrayTraverse,
   arrayAlternative,
+  arrayMonoidK,
   optionMonad,
 } from "../instances.js";
 import {
@@ -257,5 +258,15 @@ describe("the Array instances pass a callback only the arguments the typeclass n
     expect(arrayMonad.flatMap([0], (...args: unknown[]) => [args.length])).toEqual([1]);
     expect(arrayMonad.ap([count], [0])).toEqual([1]);
     expect(arrayFoldable.foldLeft([0], 0, count)).toBe(2);
+  });
+});
+
+describe("unite", () => {
+  it("combines the inner values, as its type says", () => {
+    const flattened: number[] = unite({ ...arrayMonoidK, ...arrayMonad } as never)([
+      [[1], [2]],
+      [[3]],
+    ] as never) as never;
+    expect(flattened).toEqual([1, 2, 3]);
   });
 });

@@ -159,6 +159,16 @@ function check(g: Graph): void {
   ).toEqual(components);
 
   if (!g.directed) {
+    const pairs = ids.flatMap((a, i) =>
+      ids
+        .slice(i)
+        .filter((b) =>
+          a === b ? steps.some((s) => s.from === a && s.to === a) : hops(a, b) < Infinity
+        )
+        .map((b) => a + b)
+    );
+    const closure = transitiveClosure(g).edges.map((e) => [e.from, e.to].sort().join(""));
+    expect(closure.sort()).toEqual(pairs.sort());
     // A forest has exactly nodes - components edges.
     expect(hasCycles(g)).toBe(g.edges.length > ids.length - components.length);
     return;
@@ -167,7 +177,7 @@ function check(g: Graph): void {
   const cycles = cyclesOf(ids, steps);
   expect(hasCycles(g)).toBe(cycles.length > 0);
   expect(isDAG(g)).toBe(cycles.length === 0);
-  expect([...new Set(detectCycles(g).map(rotated))].sort()).toEqual(cycles);
+  expect(detectCycles(g).map(rotated).sort()).toEqual(cycles);
 
   const sorted = topoSort(g);
   expect(sorted.ok).toBe(cycles.length === 0);

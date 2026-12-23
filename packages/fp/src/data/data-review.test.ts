@@ -31,6 +31,7 @@ import {
   monoidArray,
   semigroupString,
 } from "../typeclasses/semigroup.js";
+import type { Apply, IdF } from "../hkt.js";
 import * as fp from "../index.js";
 
 describe("List / NEL: Nil inside Option (#4)", () => {
@@ -298,5 +299,23 @@ describe("accumulating n logs or errors copies each element a constant number of
       combine: (a: number[], b: number[]) => [...new Set([...a, ...b])],
     };
     expect(combineAllMonoid(deduped)([[1], [1, 2], [2]])).toEqual([1, 2]);
+  });
+});
+
+it("IdF stands for the exported Id class", () => {
+  const boxed: Apply<IdF, number> = new fp.Id(1);
+  expect(boxed.value).toBe(1);
+});
+
+describe("Option", () => {
+  it("toEither gives the package's own Either", () => {
+    expect(fp.Option.toEither(Some(5), () => "none")).toEqual(Right(5));
+    expect(fp.Option.toEither(None, () => "none")).toEqual(Left("none"));
+  });
+
+  it("filter narrows with a type guard", () => {
+    const mixed: Option<string | number> = Some<string | number>("ab");
+    const text: Option<string> = fp.Option.filter(mixed, (x) => typeof x === "string");
+    expect(text).toBe("ab");
   });
 });

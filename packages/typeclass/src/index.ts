@@ -1,7 +1,8 @@
 /**
  * @typesugar/typeclass - Scala 3-style Typeclasses
  *
- * This package re-exports typeclass functionality from @typesugar/macros.
+ * The typeclass functions you import, from @typesugar/macros. The macro
+ * definitions and the macro-authoring helpers are in @typesugar/macros itself.
  * It provides:
  * - @typeclass for defining typeclass interfaces
  * - @impl for providing instances (`@instance` is a deprecated alias)
@@ -35,9 +36,8 @@
  * @module
  */
 
-// Re-export everything from @typesugar/macros that relates to typeclasses
-
-// Runtime stubs (user-facing functions)
+// The TypeScript-free entry: an `= implicit()` parameter keeps its import after
+// compilation, so what is exported here can end up in an application's bundle.
 export {
   typeclass,
   instance,
@@ -47,27 +47,6 @@ export {
   derived,
   extend,
   implicit,
-} from "@typesugar/macros";
+} from "@typesugar/macros/runtime";
 
-// Macro definitions (for programmatic use)
-export {
-  typeclassAttribute,
-  implAttribute,
-  summonMacro,
-  derivedMacro,
-  extendMacro,
-} from "@typesugar/macros";
-
-// Type exports
-export type { TypeclassInfo, TypeclassMethod, InstanceInfo } from "@typesugar/macros";
-
-// Derivation utilities
-export { tryExtractSumType, instanceVarName } from "@typesugar/macros";
-
-export type { SyntaxEntry } from "@typesugar/macros";
-
-// HKT support
-// (hktTypeclassNames/registerHKTTypeclass were removed in PEP-052 Wave 4 —
-// HKT-ness is derived from @typeclass declarations; expansions are keyed per
-// ts.Program, so the raw registry map is no longer exported.)
-export { registerHKTExpansion } from "@typesugar/macros";
+export type { TypeclassInfo, TypeclassMethod, InstanceInfo, SyntaxEntry } from "@typesugar/macros";

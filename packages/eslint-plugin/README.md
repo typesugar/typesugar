@@ -84,10 +84,6 @@ It parses `const r = let: { … }`, but it also reports problems in generated co
 a `no-namespace` error under typescript-eslint's recommended rules. It is slower, and uses the
 `tsconfig.json` at or above the directory ESLint runs in. Without one, nothing is expanded.
 
-### `strict`
-
-The same as `recommended`.
-
 ### Autofix (`eslint --fix`)
 
 ESLint computes fixes on the transformed text but applies them to your original file. The plugin

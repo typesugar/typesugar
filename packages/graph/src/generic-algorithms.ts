@@ -312,7 +312,12 @@ function reconstructPathG<N>(parent: HashMap<N, N>, from: N, to: N, eq: Eq<N>): 
 // Dijkstra (generic weights + generic graph)
 // ============================================================================
 
-/** Generic Dijkstra with custom weight type over any WeightedGraphLike. */
+/**
+ * Generic Dijkstra with custom weight type over any WeightedGraphLike.
+ *
+ * Throws a `RangeError` on reaching an edge whose weight lowers the cost of a
+ * path (for numbers, a negative weight): the algorithm has no answer for those.
+ */
 export function dijkstraWithG<G, N, E, W>(
   g: G,
   from: N,
@@ -369,6 +374,11 @@ export function dijkstraWithG<G, N, E, W>(
     for (const { edge, neighbor } of outgoing.get(minNode) ?? []) {
       const weight = WGL.edgeWeight(edge);
       const alt = monoid.combine(currentDist, weight);
+      if (ord.lessThan(alt, currentDist)) {
+        throw new RangeError(
+          "Dijkstra's algorithm needs edge weights that never lower a path's cost"
+        );
+      }
       const neighborDist = dist.get(neighbor);
       if (neighborDist === undefined || neighborDist === null || ord.lessThan(alt, neighborDist)) {
         dist.set(neighbor, alt);

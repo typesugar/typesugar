@@ -60,69 +60,91 @@ const SIMPLE_ESCAPES: Record<string, string> = {
   "'": "'",
   "`": "`",
   "/": "/",
+  $: "$",
 };
 
-/** Parse a string literal: "..." or '...' (escapes: \n \r \t \b \f \v \0 \\ \" \' \xHH \uHHHH \u{H...}) */
-const quotedLit: Parser<GrammarRule> = mkParser((input, pos) => {
-  if (pos >= input.length) return fail(pos, "string literal");
-  const q = input[pos];
-  if (q !== '"' && q !== "'") return fail(pos, "string literal");
-  let i = pos + 1;
+/** Stop reading the grammar. For faults no other reading of the text could avoid. */
+function syntaxError(pos: number, message: string): never {
+  throw new Error(`Grammar syntax error at pos ${pos}: ${message}`);
+}
+
+/** Whitespace that may separate two parts of one rule at the current group depth. */
+const space = (): Parser<unknown[]> => (groupDepth > 0 ? wsOrComment : ws);
+
+function skip(p: Parser<unknown>, input: string, pos: number): number {
+  const r = p.parse(input, pos);
+  return r.ok ? r.pos : pos;
+}
+
+const isQuote = (c: string | undefined): boolean => c === '"' || c === "'";
+
+/**
+ * Read the string literal that starts at `pos`: "..." or '...'
+ * (escapes: \n \r \t \b \f \v \0 \\ \" \' \` \/ \$ \xHH \uHHHH \u{H...})
+ */
+function readString(input: string, pos: number): { value: string; pos: number } {
+  const quote = input[pos];
   let value = "";
-  while (i < input.length && input[i] !== q) {
-    if (input[i] === "\\") {
-      i++;
-      if (i >= input.length) return fail(i, "escape sequence");
-      const esc = input[i];
-      const simple = SIMPLE_ESCAPES[esc];
-      if (simple !== undefined) {
-        value += simple;
-      } else if (esc === "x") {
-        const hex = input.slice(i + 1, i + 3);
-        if (!/^[0-9a-fA-F]{2}$/.test(hex)) return fail(i, "two hex digits after \\x");
-        value += String.fromCharCode(parseInt(hex, 16));
-        i += 2;
-      } else if (esc === "u") {
-        if (input[i + 1] === "{") {
-          const close = input.indexOf("}", i + 2);
-          const hex = close === -1 ? "" : input.slice(i + 2, close);
-          const cp = /^[0-9a-fA-F]{1,6}$/.test(hex) ? parseInt(hex, 16) : NaN;
-          if (!(cp <= 0x10ffff)) return fail(i, "a code point \\u{...} (at most 10FFFF)");
-          value += String.fromCodePoint(cp);
-          i = close;
-        } else {
-          const hex = input.slice(i + 1, i + 5);
-          if (!/^[0-9a-fA-F]{4}$/.test(hex)) return fail(i, "four hex digits after \\u");
-          value += String.fromCharCode(parseInt(hex, 16));
-          i += 4;
-        }
-      } else {
-        // Unknown escapes used to be silently kept as the bare character
-        // (so `"\u0041"` became the literal `u0041`); reject them instead.
-        return fail(i - 1, `a known escape sequence (got \\${esc})`);
-      }
-    } else {
+  let i = pos + 1;
+  for (; i < input.length && input[i] !== quote; i++) {
+    if (input[i] !== "\\") {
       value += input[i];
+      continue;
     }
-    i++;
-  }
-  if (i >= input.length) return fail(pos, `closing ${q}`);
-  i++; // skip closing quote
-
-  // Check for character range: 'a'..'z'
-  const rangeResult = literal("..").parse(input, i);
-  if (rangeResult.ok && value.length === 1) {
-    const afterDots = rangeResult.pos;
-    const endQuote = quotedLit.parse(input, afterDots);
-    if (endQuote.ok && endQuote.value.type === "literal" && endQuote.value.value.length === 1) {
-      return ok(
-        { type: "charRange", from: value, to: endQuote.value.value } as GrammarRule,
-        endQuote.pos
-      );
+    const start = i++;
+    const esc = input[i];
+    if (esc !== undefined && Object.hasOwn(SIMPLE_ESCAPES, esc)) {
+      value += SIMPLE_ESCAPES[esc];
+    } else if (esc === "x") {
+      const hex = input.slice(i + 1, i + 3);
+      if (!/^[0-9a-fA-F]{2}$/.test(hex)) syntaxError(start, "expected two hex digits after \\x");
+      value += String.fromCharCode(parseInt(hex, 16));
+      i += 2;
+    } else if (esc === "u" && input[i + 1] === "{") {
+      const close = input.indexOf("}", i + 2);
+      const hex = close === -1 ? "" : input.slice(i + 2, close);
+      const cp = /^[0-9a-fA-F]{1,6}$/.test(hex) ? parseInt(hex, 16) : NaN;
+      if (!(cp <= 0x10ffff)) syntaxError(start, "expected a code point \\u{...} (at most 10FFFF)");
+      value += String.fromCodePoint(cp);
+      i = close;
+    } else if (esc === "u") {
+      const hex = input.slice(i + 1, i + 5);
+      if (!/^[0-9a-fA-F]{4}$/.test(hex)) syntaxError(start, "expected four hex digits after \\u");
+      value += String.fromCharCode(parseInt(hex, 16));
+      i += 4;
+    } else if (esc !== undefined) {
+      syntaxError(start, `unknown escape sequence \\${esc}`);
     }
   }
+  if (i >= input.length) syntaxError(pos, `string literal without a closing ${quote}`);
+  return { value, pos: i + 1 };
+}
 
-  return ok({ type: "literal", value } as GrammarRule, i);
+const RANGE_ENDS = "'..' needs a string literal on each side (two wildcards are '. .')";
+
+/** A string literal, or a character range: 'a'..'z' */
+const quotedLit: Parser<GrammarRule> = mkParser((input, pos) => {
+  if (!isQuote(input[pos])) return fail(pos, "string literal");
+  const from = readString(input, pos);
+  const dots = skip(space(), input, from.pos);
+  if (!input.startsWith("..", dots)) {
+    return ok({ type: "literal", value: from.value } as GrammarRule, from.pos);
+  }
+  const end = skip(space(), input, dots + 2);
+  if (!isQuote(input[end])) {
+    syntaxError(dots, RANGE_ENDS);
+  }
+  const to = readString(input, end);
+  if (from.value.length !== 1 || to.value.length !== 1) {
+    syntaxError(
+      pos,
+      "a range needs one character on each side of '..' (one above U+FFFF counts as two)"
+    );
+  }
+  if (from.value > to.value) {
+    syntaxError(pos, `the range ${input.slice(pos, to.pos)} is empty: its ends are reversed`);
+  }
+  return ok({ type: "charRange", from: from.value, to: to.value } as GrammarRule, to.pos);
 });
 
 /** Parse a rule identifier: [a-zA-Z_][a-zA-Z0-9_]* */
@@ -137,8 +159,7 @@ const primary: Parser<GrammarRule> = lazy(() =>
     // Try grouped expression first
     const openParen = char("(").parse(input, pos);
     if (openParen.ok) {
-      const inner = wsOrComment.parse(input, openParen.pos);
-      const innerPos = inner.ok ? inner.pos : openParen.pos;
+      const innerPos = skip(wsOrComment, input, openParen.pos);
       // Inside a group, newlines don't end the sequence (see `sequence`).
       groupDepth++;
       let expr: ParseResult<GrammarRule>;
@@ -147,16 +168,20 @@ const primary: Parser<GrammarRule> = lazy(() =>
       } finally {
         groupDepth--;
       }
-      if (!expr.ok) return expr;
-      const afterWs = wsOrComment.parse(input, expr.pos);
-      const close = char(")").parse(input, afterWs.ok ? afterWs.pos : expr.pos);
-      if (!close.ok) return fail(close.pos, "')'");
-      return ok(expr.value, close.pos);
+      if (!expr.ok) syntaxError(pos, "expected an expression after '('");
+      const close = skip(wsOrComment, input, expr.pos);
+      if (input[close] !== ")") {
+        syntaxError(close, `expected ')' to close the group opened at pos ${pos}`);
+      }
+      return ok(expr.value, close + 1);
     }
 
     // Try literal
     const lit = quotedLit.parse(input, pos);
     if (lit.ok) return lit;
+
+    // `..` is never two wildcards: a mistyped range would give a grammar for something else.
+    if (input.startsWith("..", pos)) syntaxError(pos, RANGE_ENDS);
 
     // Try any-char
     const dot = dotAny.parse(input, pos);
@@ -201,10 +226,8 @@ const suffixed: Parser<GrammarRule> = mkParser((input, pos) => {
 const prefixed: Parser<GrammarRule> = mkParser((input, pos) => {
   const bang = char("!").parse(input, pos);
   if (bang.ok) {
-    const afterWs = ws.parse(input, bang.pos);
-    const negPos = afterWs.ok ? afterWs.pos : bang.pos;
-    const neg = suffixed.parse(input, negPos);
-    if (!neg.ok) return neg;
+    const neg = suffixed.parse(input, skip(space(), input, bang.pos));
+    if (!neg.ok) syntaxError(pos, "expected an expression after '!'");
     return ok(
       { type: "negation", rule: neg.value, then: { type: "literal", value: "" } } as GrammarRule,
       neg.pos
@@ -212,10 +235,8 @@ const prefixed: Parser<GrammarRule> = mkParser((input, pos) => {
   }
   const amp = char("&").parse(input, pos);
   if (amp.ok) {
-    const afterWs = ws.parse(input, amp.pos);
-    const laPos = afterWs.ok ? afterWs.pos : amp.pos;
-    const la = suffixed.parse(input, laPos);
-    if (!la.ok) return la;
+    const la = suffixed.parse(input, skip(space(), input, amp.pos));
+    if (!la.ok) syntaxError(pos, "expected an expression after '&'");
     return ok({ type: "lookahead", rule: la.value } as GrammarRule, la.pos);
   }
   return suffixed.parse(input, pos);
@@ -234,8 +255,7 @@ const sequence: Parser<GrammarRule> = mkParser((input, pos) => {
   const items: GrammarRule[] = [];
   let cur = pos;
   for (;;) {
-    const wsr = (groupDepth > 0 ? wsOrComment : ws).parse(input, cur);
-    const nextPos = wsr.ok ? wsr.pos : cur;
+    const nextPos = skip(space(), input, cur);
     // Stop at rule-terminating characters
     if (nextPos >= input.length) break;
     const ch = input[nextPos];
@@ -274,7 +294,7 @@ const alternation: Parser<GrammarRule> = mkParser((input, pos) => {
     const wsr2 = wsOrComment.parse(input, slash.pos);
     const seqPos = wsr2.ok ? wsr2.pos : slash.pos;
     const next = sequence.parse(input, seqPos);
-    if (!next.ok) return next;
+    if (!next.ok) syntaxError(nextPos, `expected an expression after '${input[nextPos]}'`);
     alts.push(next.value);
     cur = next.pos;
   }
@@ -317,15 +337,22 @@ export function parseGrammarDef(source: string): Map<string, GrammarRule> {
 
   skipWs();
 
+  let previous: { name: string; end: number } | undefined;
   while (pos < source.length) {
     // Parse rule name
     const nameResult = identifier.parse(source, pos);
     if (!nameResult.ok) {
-      throw new Error(
-        `Grammar syntax error at pos ${pos}: expected rule name, got ${JSON.stringify(source.slice(pos, pos + 20))}`
+      const got = JSON.stringify(source.slice(pos, pos + 20));
+      if (previous === undefined) syntaxError(pos, `expected rule name, got ${got}`);
+      const onNewLine = source.slice(previous.end, pos).includes("\n");
+      const hint = " (outside parentheses, a new line continues a rule only at '|' or '/')";
+      syntaxError(
+        pos,
+        `rule '${previous.name}' can't continue with ${got}${onNewLine ? hint : ""}`
       );
     }
     const name = nameResult.value;
+    if (rules.has(name)) syntaxError(pos, `rule '${name}' is defined twice`);
     pos = nameResult.pos;
 
     // Skip whitespace
@@ -334,24 +361,25 @@ export function parseGrammarDef(source: string): Map<string, GrammarRule> {
 
     // Expect '='
     if (pos >= source.length || source[pos] !== "=") {
-      throw new Error(`Grammar syntax error at pos ${pos}: expected '=' after rule name '${name}'`);
+      syntaxError(pos, `expected '=' after rule name '${name}'`);
     }
     pos++; // skip '='
 
-    // Skip whitespace
-    const w2 = ws.parse(source, pos);
-    if (w2.ok) pos = w2.pos;
+    // The expression may start on the next line
+    skipWs();
 
     // Parse the rule expression
     const exprResult = alternation.parse(source, pos);
     if (!exprResult.ok) {
-      throw new Error(
-        `Grammar syntax error at pos ${pos}: expected expression for rule '${name}', got ${JSON.stringify(source.slice(pos, pos + 20))}`
+      syntaxError(
+        pos,
+        `expected expression for rule '${name}', got ${JSON.stringify(source.slice(pos, pos + 20))}`
       );
     }
 
     rules.set(name, exprResult.value);
     pos = exprResult.pos;
+    previous = { name, end: pos };
 
     skipWs();
   }
@@ -539,9 +567,10 @@ function checkLeftRefs(
  *
  * @param rules - Named grammar rules (from `parseGrammarDef`)
  * @param startRule - Which rule to use as the entry point (defaults to the first rule)
- * @returns A Grammar that can parse input strings
+ * @returns A Grammar that can parse input strings. Its results are nested arrays of matched text;
+ *   `T` is not checked against the rules.
  */
-export function buildParser<T = string>(
+export function buildParser<T = unknown>(
   rules: Map<string, GrammarRule>,
   startRule?: string
 ): Grammar<T> {
@@ -662,7 +691,8 @@ function buildRule(
           if (rule.max !== null && values.length >= rule.max) break;
           const r = sub.parse(input, cur);
           if (!r.ok) break;
-          if (r.pos === cur) break; // prevent infinite loop
+          // An empty match counts towards `min` (`e+` is `e e*`), then ends the loop.
+          if (r.pos === cur && values.length >= rule.min) break;
           values.push(r.value);
           cur = r.pos;
         }

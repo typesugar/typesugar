@@ -158,6 +158,39 @@ When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<
 
 `= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself.
 
+### Lists of Mixed Types {#mixed-lists}
+
+To put values of unrelated types in one list, pair each value with its instance and return
+a plain interface:
+
+```typescript
+import { implicit, type Show } from "typesugar";
+
+/** @derive(Show) */
+interface Point {
+  x: number;
+  y: number;
+}
+
+interface Shown {
+  show(): string;
+}
+
+function shown<A>(value: A, S: Show<A> = implicit()): Shown {
+  return { show: () => S.show(value) };
+}
+
+const p: Point = { x: 1, y: 2 };
+const row: Shown[] = [shown(42), shown("hello"), shown(p)];
+
+row.map((item) => item.show()); // ["42", "\"hello\"", "Point(x = 1, y = 2)"]
+```
+
+`shown` picks the instance while the value's type is still known, so the list needs no
+union and no methods on the values. This works for operations on one value. Don't wrap
+`equals` or `compare` this way: they need two values of the same type, and items of the
+list no longer say what type they hold.
+
 ## Deriving Instances
 
 Nothing is ambient (PEP-052): a type gets an instance only when you ask for

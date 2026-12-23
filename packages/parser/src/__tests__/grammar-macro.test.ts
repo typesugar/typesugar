@@ -5,6 +5,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
+import { cloneNodeDeep } from "@typesugar/core";
 import { grammarMacro } from "../macros.js";
 import * as parserRuntime from "../index.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
@@ -81,6 +82,45 @@ function thrownBy(f: () => unknown): any {
   throw new Error("did not throw");
 }
 
+/** The template of grammar`<raw>` as the parser gives it. */
+function parsedTemplate(raw: string): ts.NoSubstitutionTemplateLiteral {
+  const sf = ts.createSourceFile("t.ts", `grammar\`${raw}\``, ts.ScriptTarget.Latest, true);
+  const call = (sf.statements[0] as ts.ExpressionStatement).expression;
+  return (call as ts.TaggedTemplateExpression).template as ts.NoSubstitutionTemplateLiteral;
+}
+
+/** The parser the macro makes for `template`, from a context that refuses to parse code strings. */
+function expandNode(template: ts.NoSubstitutionTemplateLiteral): any {
+  const refuse = () => {
+    throw new Error("the macro must build AST, not parse strings");
+  };
+  const ctx: any = {
+    factory: ts.factory,
+    parseExpression: refuse,
+    parseStatements: refuse,
+    reportError: (_node: ts.Node, message: string) => {
+      throw new Error(message);
+    },
+    // No checker here, so the parser's type falls back to
+    // `import("@typesugar/parser").Grammar<unknown>`, with a warning.
+    reportWarning: () => {},
+    ensureImport: (name: string) => ts.factory.createIdentifier(name),
+  };
+  const tag = ts.factory.createIdentifier("grammar");
+  const out = grammarMacro.expand(
+    ctx,
+    ts.factory.createTaggedTemplateExpression(tag, undefined, template)
+  );
+  const text = ts
+    .createPrinter()
+    .printNode(
+      ts.EmitHint.Expression,
+      out as ts.Expression,
+      ts.createSourceFile("o.ts", "", ts.ScriptTarget.Latest)
+    );
+  return run(`export const g = ${text};`).g;
+}
+
 const IDENT = `grammar\`
   ident  = letter (letter | digit)*
   letter = 'a'..'z' | 'A'..'Z' | '_'
@@ -139,64 +179,44 @@ export const result = everyForm.parse("(ab1)");
   });
 
   it("builds the expansion without string->AST parsing", () => {
-    const sf = ts.createSourceFile(
-      "t.ts",
-      'grammar`a = "x" b\nb = "y"*`',
-      ts.ScriptTarget.Latest,
-      true
-    );
-    const node = (sf.statements[0] as ts.ExpressionStatement)
-      .expression as ts.TaggedTemplateExpression;
-    const errors: string[] = [];
-    const ctx: any = {
-      factory: ts.factory,
-      sourceFile: sf,
-      parseExpression: () => {
-        throw new Error("parseExpression must not be called");
-      },
-      parseStatements: () => {
-        throw new Error("parseStatements must not be called");
-      },
-      reportError: (_n: ts.Node, m: string) => errors.push(m),
-      // No checker in this stub: the parser's type falls back to
-      // `import("@typesugar/parser").Grammar<unknown>`, with a warning.
-      reportWarning: () => {},
-      ensureImport: (name: string) => ts.factory.createIdentifier(name),
-    };
-    const out = grammarMacro.expand(ctx, node);
-    expect(errors).toEqual([]);
-    const printed = ts
-      .createPrinter()
-      .printNode(
-        ts.EmitHint.Expression,
-        out,
-        ts.createSourceFile("o.ts", "", ts.ScriptTarget.Latest)
-      );
-    // TypeScript (its parameters are typed): transpiled before it is run.
-    const js = ts.transpileModule(`module.exports = ${printed};`, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-    }).outputText;
-    const mod = { exports: {} as any };
-    new Function("module", "exports", js)(mod, mod.exports);
-    const g = mod.exports;
-    expect(g.parseAll("xyy")).toEqual(["x", ["y", "y"]]);
+    expect(expandNode(parsedTemplate('a = "x" b\nb = "y"*')).parseAll("xyy")).toEqual([
+      "x",
+      ["y", "y"],
+    ]);
+  });
+
+  it("reads escapes from a template another macro cloned or built", () => {
+    const cloned = cloneNodeDeep(parsedTemplate("q = '\\'' \"\\\\\""));
+    expect(expandNode(cloned).parseAll("'\\")).toEqual(["'", "\\"]);
+    // Built from its cooked text, where the literal is one backslash.
+    const built = ts.factory.createNoSubstitutionTemplateLiteral("q = '\\'");
+    expect(expandNode(built).parseAll("\\")).toBe("\\");
   });
 });
 
 describe("grammar macro in a file with its own ParseError import, Map and a bad grammar", () => {
+  let source: string;
   let expansion: ReturnType<typeof expand>;
   let exports: Record<string, any>;
 
   beforeAll(() => {
-    expansion = expand(`import { grammar, ParseError } from "@typesugar/parser";
+    source = `import { grammar, ParseError } from "@typesugar/parser";
 class Map {}
 export const userMap = new Map();
 export const g = ${IDENT};
 export const isParseError = (e: unknown) => e instanceof ParseError;
 const y = '"y"';
+export const quoted = grammar\`s = '\\'' "\\"" "\\\\" '\\\`' "\\u00e9" "\r\n"\`;
 export const interpolated = () => grammar\`a = "x" \${y}\`;
-`);
+`;
+    expansion = expand(source);
     exports = run(expansion.code);
+  });
+
+  it("reads escapes and line ends as the runtime tag does", () => {
+    expect(exports.quoted.parseAll("'\"\\`é\n")).toEqual(["'", '"', "\\", "`", "é", "\n"]);
+    // The same source, not expanded, uses the runtime tag.
+    expect([...exports.quoted.rules]).toEqual([...run(source).quoted.rules]);
   });
 
   it("reports interpolation once, as not supported", () => {

@@ -56,12 +56,14 @@ interface Gen {
   readonly shared: Set<ts.Type>;
   readonly predHelpers: Map<ts.Type, ts.Identifier>;
   readonly checkHelpers: Map<ts.Type, ts.Identifier>;
-  /** Global name -> whether the file rebinds it where the macro is called. */
+  /** Meaning and global name -> whether the file rebinds it where the macro is called. */
   readonly shadowed: Map<string, boolean>;
-  /** Warnings already reported, since a type can be generated in both layers. */
-  readonly warned: Set<string>;
+  /** Errors already reported, since a type can be generated in both layers. */
+  readonly reported: Set<string>;
   /** `strictNullChecks` of the program being transformed. */
   readonly strictNullChecks: boolean;
+  /** `exactOptionalPropertyTypes` of the program being transformed. */
+  readonly exactOptional: boolean;
   depth: number;
   /** Set when the target type nests deeper than MAX_DEPTH: nothing is generated for it. */
   tooDeep: boolean;
@@ -73,8 +75,6 @@ const MAX_DEPTH = 64;
 const INSTANCEOF_GLOBALS = new Set([
   "Date",
   "RegExp",
-  "Map",
-  "Set",
   "WeakMap",
   "WeakSet",
   "Promise",
@@ -94,6 +94,9 @@ const INSTANCEOF_GLOBALS = new Set([
   "BigUint64Array",
 ]);
 
+/** Global collections whose contents are checked after `instanceof`. */
+const COLLECTIONS = new Set(["Map", "ReadonlyMap", "Set", "ReadonlySet"]);
+
 /** Global interfaces that say only "a function". */
 const FUNCTION_GLOBALS = new Set(["Function", "CallableFunction", "NewableFunction"]);
 
@@ -107,9 +110,10 @@ type Kind =
   | { k: "array"; elem: ts.Type }
   | { k: "tuple"; ref: ts.TypeReference }
   | { k: "instance"; name: string }
+  | { k: "collection"; name: "Map" | "Set"; args: readonly ts.Type[] }
   | { k: "function" }
   | { k: "nonprimitive" }
-  | { k: "object" }
+  | { k: "object"; callable: boolean }
   | { k: "unsupported"; why: string };
 
 const PRIMITIVE_LIKE =
@@ -118,6 +122,37 @@ const PRIMITIVE_LIKE =
   ts.TypeFlags.BigIntLike |
   ts.TypeFlags.BooleanLike |
   ts.TypeFlags.ESSymbolLike;
+
+/**
+ * Whether `type` is what the checker returns for a type it could not resolve.
+ * It carries the `Any` flag, and only its intrinsic name tells it from a
+ * written `any`; the public API has no test for it.
+ */
+function isUnresolved(type: ts.Type): boolean {
+  return (
+    (type.flags & ts.TypeFlags.Any) !== 0 &&
+    (type as ts.Type & { intrinsicName?: string }).intrinsicName === "error"
+  );
+}
+
+/** Whether `type` maps over keys known only when a type parameter is (`Partial<T>`). */
+function hasUnknownKeys(g: Gen, type: ts.Type): boolean {
+  const mapped = (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped;
+  // Internal in TypeScript's declarations, but on the checker in every supported version.
+  const checker = g.ctx.typeChecker as ts.TypeChecker & { getIndexType(type: ts.Type): ts.Type };
+  return mapped !== 0 && isInstantiable(checker.getIndexType(type));
+}
+
+function isInstantiable(type: ts.Type): boolean {
+  return (
+    (type.flags & (ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Index)) !== 0 ||
+    (type.isUnionOrIntersection() && type.types.some(isInstantiable)) ||
+    ((type.flags & ts.TypeFlags.TemplateLiteral) !== 0 &&
+      (type as ts.TemplateLiteralType).types.some(isInstantiable)) ||
+    ((type.flags & ts.TypeFlags.StringMapping) !== 0 &&
+      isInstantiable((type as ts.StringMappingType).type))
+  );
+}
 
 /**
  * The name in `names` of the global type `type` is. Any library declaration is
@@ -139,6 +174,23 @@ function baseTypes(g: Gen, type: ts.Type): readonly ts.Type[] {
   return declared.isClassOrInterface() ? g.ctx.typeChecker.getBaseTypes(declared) : [];
 }
 
+/** Whether a class or interface extends a type TypeScript could not resolve. */
+function hasUnresolvedBase(g: Gen, type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.some((t) => hasUnresolvedBase(g, t));
+  return (
+    (type.getSymbol()?.declarations ?? []).some((d) => {
+      if (!ts.isInterfaceDeclaration(d) && !ts.isClassLike(d)) return false;
+      const bases = d.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
+      // A class extends a value, which may legitimately be `any`.
+      return bases?.types.some((base) =>
+        isUnresolved(
+          g.ctx.typeChecker.getTypeAtLocation(ts.isInterfaceDeclaration(d) ? base : base.expression)
+        )
+      );
+    }) || baseTypes(g, type).some((t) => hasUnresolvedBase(g, t))
+  );
+}
+
 function isCallable(g: Gen, type: ts.Type): boolean {
   const checker = g.ctx.typeChecker;
   return (
@@ -151,11 +203,31 @@ function isCallable(g: Gen, type: ts.Type): boolean {
   );
 }
 
-function classify(g: Gen, type: ts.Type): Kind {
+function objectKind(g: Gen, type: ts.Type): Kind {
+  if (!isCallable(g, type)) return { k: "object", callable: false };
+  const hasMembers =
+    globalTypeName(g, type, FUNCTION_GLOBALS) === undefined &&
+    (checkableProperties(g, type).length > 0 || indexChecks(g, type).length > 0);
+  return hasMembers ? { k: "object", callable: true } : { k: "function" };
+}
+
+/** `optional`: `type` is the type of an optional property or tuple element. */
+function classify(g: Gen, type: ts.Type, optional = false): Kind {
   const f = g.ctx.factory;
   const checker = g.ctx.typeChecker;
   const flags = type.flags;
+  // With exactOptionalPropertyTypes, an optional property's type carries a
+  // marker for "absent": an `undefined` that isn't the written `undefined`.
+  const isAbsentMarker = (t: ts.Type) =>
+    optional &&
+    g.exactOptional &&
+    (t.flags & ts.TypeFlags.Undefined) !== 0 &&
+    t !== checker.getUndefinedType();
+  if (isAbsentMarker(type)) return { k: "never" };
 
+  if (isUnresolved(type)) {
+    return { k: "unsupported", why: "the type could not be resolved (is its import missing?)" };
+  }
   if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return { k: "any" };
   if (flags & ts.TypeFlags.Never) return { k: "never" };
   // `boolean` is internally `true | false`; check it before the union case.
@@ -193,17 +265,27 @@ function classify(g: Gen, type: ts.Type): Kind {
       value: checker.typeToString(type) === "true" ? f.createTrue() : f.createFalse(),
     };
   }
-  if (type.isUnion()) return { k: "union", members: type.types };
+  if (type.isUnion()) {
+    return { k: "union", members: type.types.filter((t) => !isAbsentMarker(t)) };
+  }
   // A non-union enum type (e.g. an enum with computed members) — its values are numbers.
   if (flags & ts.TypeFlags.Enum) return { k: "typeof", tag: "number" };
   if (type.isIntersection()) {
+    if (type.types.some(isInstantiable)) {
+      return { k: "unsupported", why: "type parameters are not known at compile time" };
+    }
     const prims = type.types.filter((t) => t.flags & PRIMITIVE_LIKE);
     // Branded primitives (`string & { __brand: "X" }`): the object part is a
     // phantom type with no runtime representation, so only the primitive
     // part can (and should) be checked.
     if (prims.length > 0) return { k: "intersection-prim", members: prims };
-    if (type.types.every((t) => t.flags & ts.TypeFlags.Object))
-      return isCallable(g, type) ? { k: "function" } : { k: "object" };
+    if (type.types.every((t) => t.flags & ts.TypeFlags.Object)) {
+      for (const member of type.types) {
+        const kind = classify(g, member);
+        if (kind.k === "unsupported") return kind;
+      }
+      return objectKind(g, type);
+    }
     return { k: "unsupported", why: "intersection of non-object types" };
   }
   if (flags & ts.TypeFlags.NonPrimitive) return { k: "nonprimitive" };
@@ -219,9 +301,23 @@ function classify(g: Gen, type: ts.Type): Kind {
       const elem = checker.getTypeArguments(type as ts.TypeReference)[0];
       return { k: "array", elem: elem ?? checker.getAnyType() };
     }
+    if (hasUnknownKeys(g, type)) {
+      return { k: "unsupported", why: "its keys depend on a type parameter" };
+    }
+    if (hasUnresolvedBase(g, type)) {
+      return { k: "unsupported", why: "it extends a type that could not be resolved" };
+    }
+    const collection = globalTypeName(g, type, COLLECTIONS);
+    if (collection) {
+      return {
+        k: "collection",
+        name: collection.endsWith("Map") ? "Map" : "Set",
+        args: checker.getTypeArguments(type as ts.TypeReference),
+      };
+    }
     const instance = globalTypeName(g, type, INSTANCEOF_GLOBALS);
     if (instance) return { k: "instance", name: instance };
-    return isCallable(g, type) ? { k: "function" } : { k: "object" };
+    return objectKind(g, type);
   }
   return { k: "unsupported", why: `type kind not supported (flags ${flags})` };
 }
@@ -288,11 +384,12 @@ function isObjectExpr(f: ts.NodeFactory, x: ts.Expression): ts.Expression {
 
 /** Whether the file rebinds the global `name` in the scope the macro is called from. */
 function isShadowed(g: Gen, name: string, meaning: ts.SymbolFlags): boolean {
-  let hidden = g.shadowed.get(name);
+  const key = `${meaning}:${name}`;
+  let hidden = g.shadowed.get(key);
   if (hidden === undefined) {
     const at = isSyntheticNode(g.callExpr) ? g.ctx.sourceFile : g.callExpr;
     hidden = g.ctx.typeChecker.resolveName(name, at, meaning, true) !== undefined;
-    g.shadowed.set(name, hidden);
+    g.shadowed.set(key, hidden);
   }
   return hidden;
 }
@@ -372,11 +469,23 @@ function memberLabel(name: string): string {
   return isPlainIdentifier(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
 }
 
-/** Properties that have a string name we can read at runtime (skips symbol / #private keys). */
+/**
+ * Properties that have a string name we can read at runtime (skips symbol /
+ * #private keys). For a function type, also skips what the standard library
+ * declares (reading `Function`'s `caller` throws) and a constructor's
+ * `prototype`: its type is the instance type, but the fields of an instance
+ * aren't on the prototype object.
+ */
 function checkableProperties(g: Gen, type: ts.Type): ts.Symbol[] {
-  return g.ctx.typeChecker.getPropertiesOfType(type).filter((p) => {
+  const checker = g.ctx.typeChecker;
+  const callable = isCallable(g, type);
+  const isConstructor = checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length > 0;
+  const fromLibrary = (p: ts.Symbol) =>
+    p.declarations?.every((d) => g.ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()));
+  return checker.getPropertiesOfType(type).filter((p) => {
     const esc = p.escapedName as string;
-    return !esc.startsWith("__@") && !esc.startsWith("__#");
+    if (esc.startsWith("__@") || esc.startsWith("__#")) return false;
+    return !(isConstructor && esc === "prototype") && !(callable && fromLibrary(p));
   });
 }
 
@@ -390,11 +499,7 @@ interface IndexCheck {
 function indexChecks(g: Gen, type: ts.Type): IndexCheck[] {
   const f = g.ctx.factory;
   const out: IndexCheck[] = [];
-  const infos = g.ctx.typeChecker.getIndexInfosOfType(type);
-  const main =
-    infos.find((i) => i.keyType.flags & ts.TypeFlags.String) ??
-    infos.find((i) => i.keyType.flags & ts.TypeFlags.Number);
-  for (const info of infos) {
+  for (const info of g.ctx.typeChecker.getIndexInfosOfType(type)) {
     // `Record<UserId, V>` with `UserId = string & Brand`: the brand has no
     // runtime value, so the primitive parts decide.
     const keys = info.keyType.isIntersection()
@@ -404,15 +509,9 @@ function indexChecks(g: Gen, type: ts.Type): IndexCheck[] {
     const narrowing = keys.filter((t) => !(t.flags & ts.TypeFlags.String));
     const tests = narrowing.map((t) => keyTest(g, t)).filter((t) => t !== undefined);
     if (tests.length < narrowing.length) {
-      uncheckedKeys(
-        g,
-        type,
-        info.keyType,
-        "only patterns with one `string` or `number` placeholder are supported"
-      );
-    } else if (info !== main && !canCheck(g, info.type)) {
-      const why = `the macro cannot check a value of type '${typeStr(g, info.type)}'`;
-      uncheckedKeys(g, type, info.keyType, why);
+      uncheckedPattern(g, type, info.keyType);
+      // Fail closed: if the error is ignored, any key is rejected.
+      out.push({ type: g.ctx.typeChecker.getNeverType() });
     } else if (tests.length === 0) {
       out.push({ type: info.type });
     } else {
@@ -456,43 +555,14 @@ function keyTest(g: Gen, key: ts.Type): KeyTest | undefined {
     );
 }
 
-/** Whether a check can be generated for `type` and everything in it. */
-function canCheck(g: Gen, type: ts.Type, depth = g.depth, seen = new Set<ts.Type>()): boolean {
-  if (seen.has(type)) return true;
-  if (depth > MAX_DEPTH) return false;
-  seen.add(type);
-  const all = (types: readonly ts.Type[]) => types.every((t) => canCheck(g, t, depth + 1, seen));
-  const checker = g.ctx.typeChecker;
-  const kind = classify(g, type);
-  switch (kind.k) {
-    case "unsupported":
-      return false;
-    case "union":
-    case "intersection-prim":
-      return all(kind.members);
-    case "array":
-      return all([kind.elem]);
-    case "tuple":
-      return !("why" in tupleInfo(g, kind.ref)) && all(checker.getTypeArguments(kind.ref));
-    case "object":
-      return all([
-        ...checkableProperties(g, type).map((p) =>
-          checker.getTypeOfSymbolAtLocation(p, g.callExpr)
-        ),
-        ...checker.getIndexInfosOfType(type).map((i) => i.type),
-      ]);
-    default:
-      return true;
-  }
-}
-
-function uncheckedKeys(g: Gen, type: ts.Type, key: ts.Type, why: string): void {
+function uncheckedPattern(g: Gen, type: ts.Type, key: ts.Type): void {
   const message =
-    `${g.macroName}<...>(): keys matching ${typeStr(g, key)} in '${typeStr(g, type)}' are not ` +
-    `checked: ${why}.`;
-  if (g.warned.has(message)) return;
-  g.warned.add(message);
-  g.ctx.reportWarning(g.callExpr, message);
+    `${g.macroName}<...>(): cannot check the keys matching ${typeStr(g, key)} in ` +
+    `'${typeStr(g, type)}'. Only patterns with one \`string\` or \`number\` placeholder ` +
+    `are supported.`;
+  if (g.reported.has(message)) return;
+  g.reported.add(message);
+  g.ctx.reportError(g.callExpr, message);
 }
 
 /** A test for `prefix${string}suffix` / `prefix${number}suffix`; undefined for other patterns. */
@@ -540,6 +610,8 @@ function everyExpr(
   body: (e: ts.Identifier) => ts.Expression
 ): ts.Expression {
   const e = f.createUniqueName("e");
+  const test = body(e);
+  if (test.kind === ts.SyntaxKind.TrueKeyword) return test;
   return f.createCallExpression(f.createPropertyAccessExpression(xs, "every"), undefined, [
     f.createArrowFunction(
       undefined,
@@ -547,9 +619,37 @@ function everyExpr(
       [f.createParameterDeclaration(undefined, undefined, e)],
       undefined,
       f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-      body(e)
+      test
     ),
   ]);
+}
+
+/**
+ * `xs.findIndex((e) => !body(e)) < 0`: every element of an array passes.
+ * Unlike `every`, `findIndex` visits holes, which read as `undefined`.
+ */
+function everyElement(
+  f: ts.NodeFactory,
+  xs: ts.Expression,
+  body: (e: ts.Identifier) => ts.Expression
+): ts.Expression {
+  const e = f.createUniqueName("e");
+  const test = body(e);
+  if (test.kind === ts.SyntaxKind.TrueKeyword) return test;
+  return f.createBinaryExpression(
+    f.createCallExpression(f.createPropertyAccessExpression(xs, "findIndex"), undefined, [
+      f.createArrowFunction(
+        undefined,
+        undefined,
+        [f.createParameterDeclaration(undefined, undefined, e)],
+        undefined,
+        f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+        not(f, test)
+      ),
+    ]),
+    ts.SyntaxKind.LessThanToken,
+    f.createNumericLiteral(0)
+  );
 }
 
 function objectKeys(g: Gen, x: ts.Expression): ts.Expression {
@@ -599,11 +699,17 @@ function sanitize(s: string): string {
 // Predicate layer
 // ============================================================================
 
-function pred(g: Gen, type: ts.Type, x: ts.Expression, label: string): ts.Expression {
+function pred(
+  g: Gen,
+  type: ts.Type,
+  x: ts.Expression,
+  label: string,
+  optional = false
+): ts.Expression {
   const f = g.ctx.factory;
   if (g.tooDeep || g.depth > MAX_DEPTH)
     return unsupported(g, type, label, "type is nested too deeply");
-  const kind = classify(g, type);
+  const kind = classify(g, type, optional);
   switch (kind.k) {
     case "any":
       return f.createTrue();
@@ -635,6 +741,7 @@ function pred(g: Gen, type: ts.Type, x: ts.Expression, label: string): ts.Expres
       return unsupported(g, type, label, kind.why);
     case "array":
     case "tuple":
+    case "collection":
     case "object":
       return structuralPred(g, type, kind, x, label);
   }
@@ -650,10 +757,10 @@ function collapseBooleans(g: Gen, members: readonly ts.Type[]): (ts.Type | "bool
   return out;
 }
 
-type StructuralKind = Extract<Kind, { k: "array" | "tuple" | "object" }>;
+type StructuralKind = Extract<Kind, { k: "array" | "tuple" | "collection" | "object" }>;
 
 function isStructural(kind: Kind): kind is StructuralKind {
-  return kind.k === "array" || kind.k === "tuple" || kind.k === "object";
+  return kind.k === "array" || kind.k === "tuple" || kind.k === "collection" || kind.k === "object";
 }
 
 /** The types whose checks make up the check for a structural type. */
@@ -661,6 +768,7 @@ function childTypes(g: Gen, type: ts.Type, kind: StructuralKind): readonly ts.Ty
   const checker = g.ctx.typeChecker;
   if (kind.k === "array") return [kind.elem];
   if (kind.k === "tuple") return checker.getTypeArguments(kind.ref);
+  if (kind.k === "collection") return kind.args;
   return [
     ...checkableProperties(g, type).map((p) => checker.getTypeOfSymbolAtLocation(p, g.callExpr)),
     ...indexChecks(g, type).map((c) => c.type),
@@ -747,6 +855,165 @@ function structuralPred(
   }
 }
 
+/**
+ * Whether values of `type` are plain objects. An interface that extends a
+ * built-in, such as `Error`, describes instances of that built-in.
+ */
+function isPlain(g: Gen, type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.every((t) => isPlain(g, t));
+  return classify(g, type).k === "object" && baseTypes(g, type).every((t) => isPlain(g, t));
+}
+
+/** Whether `type` has values for arbitrary string keys and is nothing else. */
+function isRecord(g: Gen, type: ts.Type): boolean {
+  return indexChecks(g, type).some((c) => !c.covers) && isPlain(g, type);
+}
+
+/**
+ * Whether every property of `type` is optional. TypeScript accepts a value for
+ * such a type only if it has a property in common or none at all.
+ */
+function isWeak(g: Gen, type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.every((t) => isWeak(g, t));
+  const all = g.ctx.typeChecker.getPropertiesOfType(type);
+  return (
+    all.length > 0 &&
+    all.every((p) => p.flags & ts.SymbolFlags.Optional) &&
+    // A symbol key can't be looked for by name.
+    !all.some((p) => (p.escapedName as string).startsWith("__@")) &&
+    g.ctx.typeChecker.getIndexInfosOfType(type).length === 0
+  );
+}
+
+/** `!Array.isArray(x) || ["a", "b"].some((k) => k in x)` */
+function notUnrelatedArray(g: Gen, type: ts.Type, x: ts.Expression): ts.Expression {
+  const f = g.ctx.factory;
+  const k = f.createUniqueName("k");
+  const names = checkableProperties(g, type).map((p) => f.createStringLiteral(p.name));
+  // Only `#private` properties.
+  if (names.length === 0) return not(f, isArrayExpr(g, x));
+  const shares = f.createCallExpression(
+    f.createPropertyAccessExpression(f.createArrayLiteralExpression(names), "some"),
+    undefined,
+    [
+      f.createArrowFunction(
+        undefined,
+        undefined,
+        [f.createParameterDeclaration(undefined, undefined, k)],
+        undefined,
+        f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+        f.createBinaryExpression(k, ts.SyntaxKind.InKeyword, asArray(f, x))
+      ),
+    ]
+  );
+  return or(f, [not(f, isArrayExpr(g, x)), shares]);
+}
+
+/**
+ * The test for the container itself: a function for a callable type, a
+ * non-null object otherwise. A record must be a plain object or a class
+ * instance: arrays, `Map`s and dates have no string index signature, but
+ * their own keys alone would pass.
+ */
+function containerExpr(
+  g: Gen,
+  type: ts.Type,
+  kind: Extract<Kind, { k: "object" }>,
+  x: ts.Expression
+): ts.Expression {
+  const f = g.ctx.factory;
+  if (kind.callable) return typeofIs(f, x, "function");
+  if (isWeak(g, type)) return and(f, [isObjectExpr(f, x), notUnrelatedArray(g, type, x)]);
+  if (!isRecord(g, type)) return isObjectExpr(f, x);
+  const toString = ["prototype", "toString", "call"].reduce(
+    (on, name) => f.createPropertyAccessExpression(on, name),
+    globalRef(g, "Object")
+  );
+  return and(f, [
+    isObjectExpr(f, x),
+    strictEq(
+      f,
+      f.createCallExpression(toString, undefined, [x]),
+      f.createStringLiteral("[object Object]")
+    ),
+  ]);
+}
+
+/** `"name" in x` */
+function hasKey(g: Gen, x: ts.Expression, name: string): ts.Expression {
+  const f = g.ctx.factory;
+  return f.createBinaryExpression(
+    f.createStringLiteral(name),
+    ts.SyntaxKind.InKeyword,
+    asRecord(g, x)
+  );
+}
+
+/** Whether reading an absent key would pass the check for `type`. */
+function admitsUndefined(type: ts.Type): boolean {
+  const flags =
+    ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+  return (type.flags & flags) !== 0 || (type.isUnion() && type.types.some(admitsUndefined));
+}
+
+/** Whether `prop` needs a test that the key is there, since its value may be undefined. */
+function needsKeyTest(g: Gen, prop: ts.Symbol, propType: ts.Type): boolean {
+  if (prop.flags & ts.SymbolFlags.Optional) return false;
+  return admitsUndefined(propType) || declaredNullish(g, propTypeNode(prop)).some(ts.isIdentifier);
+}
+
+/**
+ * Whether the type of `prop` may carry the marker for an absent key. In
+ * `{ a?: T } & { a: U }` it does, though `a` is required.
+ */
+function mayBeAbsent(type: ts.Type, prop: ts.Symbol): boolean {
+  const optional = (p: ts.Symbol | undefined) => !!p && (p.flags & ts.SymbolFlags.Optional) !== 0;
+  return (
+    optional(prop) ||
+    (type.isIntersection() && type.types.some((t) => optional(t.getProperty(prop.name))))
+  );
+}
+
+/** The test under which an optional property is not checked further. */
+function optionalSkip(g: Gen, x: ts.Expression, name: string): ts.Expression {
+  const f = g.ctx.factory;
+  return g.exactOptional
+    ? not(f, hasKey(g, x, name))
+    : strictEq(f, memberAccess(g, x, name), f.createIdentifier("undefined"));
+}
+
+/** The test under which optional tuple element `i` is not checked further. */
+function optionalElementSkip(
+  g: Gen,
+  x: ts.Expression,
+  element: ts.Expression,
+  i: number
+): ts.Expression {
+  const f = g.ctx.factory;
+  return g.exactOptional
+    ? f.createBinaryExpression(
+        lengthOf(f, asArray(f, x)),
+        ts.SyntaxKind.LessThanEqualsToken,
+        f.createNumericLiteral(i)
+      )
+    : strictEq(f, element, f.createIdentifier("undefined"));
+}
+
+/**
+ * `x`, for reading members after `containerExpr` passed. TypeScript narrows a
+ * function to `Function`, which it won't cast to a record directly.
+ */
+function memberSource(
+  g: Gen,
+  kind: Extract<Kind, { k: "object" }>,
+  x: ts.Expression
+): ts.Expression {
+  const f = g.ctx.factory;
+  return kind.callable
+    ? f.createAsExpression(x, f.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword))
+    : x;
+}
+
 function structuralBody(
   g: Gen,
   type: ts.Type,
@@ -760,7 +1027,7 @@ function structuralBody(
   if (kind.k === "array") {
     return and(f, [
       isArrayExpr(g, x),
-      everyExpr(f, asArray(f, x), (e) => pred(g, kind.elem, e, label + "[]")),
+      everyElement(f, asArray(f, x), (e) => pred(g, kind.elem, e, label + "[]")),
     ]);
   }
 
@@ -786,8 +1053,8 @@ function structuralBody(
     }
     t.fixed.forEach((el, i) => {
       const ex = f.createElementAccessExpression(asArray(f, x), f.createNumericLiteral(i));
-      const p = pred(g, el.type, ex, `${label}[${i}]`);
-      parts.push(el.optional ? or(f, [strictEq(f, ex, f.createIdentifier("undefined")), p]) : p);
+      const p = pred(g, el.type, ex, `${label}[${i}]`, el.optional);
+      parts.push(el.optional ? or(f, [optionalElementSkip(g, x, ex, i), p]) : p);
     });
     if (t.rest) {
       const restType = t.rest;
@@ -796,30 +1063,60 @@ function structuralBody(
         undefined,
         [f.createNumericLiteral(t.fixed.length)]
       );
-      parts.push(everyExpr(f, sliced, (e) => pred(g, restType, e, `${label}[...]`)));
+      parts.push(everyElement(f, sliced, (e) => pred(g, restType, e, `${label}[...]`)));
     }
     return and(f, parts);
   }
 
+  if (kind.k === "collection") {
+    const unknowns = kind.args.map(() => f.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword));
+    const typeName = isShadowed(g, kind.name, ts.SymbolFlags.Type)
+      ? f.createQualifiedName(f.createIdentifier("globalThis"), kind.name)
+      : f.createIdentifier(kind.name);
+    // `Array.from(x.keys())` are a Map's keys or a Set's members.
+    const contents = (method: string) => {
+      const typed = f.createParenthesizedExpression(
+        f.createAsExpression(x, f.createTypeReferenceNode(typeName, unknowns))
+      );
+      return f.createCallExpression(
+        f.createPropertyAccessExpression(globalRef(g, "Array"), "from"),
+        undefined,
+        [f.createCallExpression(f.createPropertyAccessExpression(typed, method), undefined, [])]
+      );
+    };
+    return and(f, [
+      f.createBinaryExpression(x, ts.SyntaxKind.InstanceOfKeyword, globalRef(g, kind.name)),
+      ...kind.args.map((arg, i) =>
+        everyExpr(f, contents(i === 0 ? "keys" : "values"), (e) =>
+          pred(g, arg, e, `${label}<${kind.name} ${i === 0 ? "key" : "value"}>`)
+        )
+      ),
+    ]);
+  }
+
   // Plain object.
-  const parts: ts.Expression[] = [isObjectExpr(f, x)];
+  const parts: ts.Expression[] = [containerExpr(g, type, kind, x)];
+  const source = memberSource(g, kind, x);
   for (const prop of checkableProperties(g, type)) {
     const propType = checker.getTypeOfSymbolAtLocation(prop, g.callExpr);
-    const acc = memberAccess(g, x, prop.name);
-    const p = pred(g, propType, acc, label + memberLabel(prop.name));
-    const extra = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
+    const acc = memberAccess(g, source, prop.name);
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-    if (optional) extra.unshift(strictEq(f, acc, f.createIdentifier("undefined")));
-    parts.push(extra.length > 0 ? or(f, [...extra, p]) : p);
+    const p = pred(g, propType, acc, label + memberLabel(prop.name), mayBeAbsent(type, prop));
+    const extra = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
+    if (optional) extra.unshift(optionalSkip(g, source, prop.name));
+    const value = extra.length > 0 ? or(f, [...extra, p]) : p;
+    parts.push(
+      needsKeyTest(g, prop, propType) ? and(f, [hasKey(g, source, prop.name), value]) : value
+    );
   }
   const indexes = indexChecks(g, type);
   if (indexes.length > 0) {
     parts.push(
-      everyExpr(f, objectKeys(g, asRecord(g, x)), (k) =>
+      everyExpr(f, objectKeys(g, asRecord(g, source)), (k) =>
         and(
           f,
           indexes.map(({ type: valueType, covers }) => {
-            const member = f.createElementAccessExpression(asRecord(g, x), k);
+            const member = f.createElementAccessExpression(asRecord(g, source), k);
             const p = pred(g, valueType, member, label + "[key]");
             return covers ? or(f, [not(f, covers(k)), p]) : p;
           })
@@ -887,12 +1184,13 @@ function predCheck(
   type: ts.Type,
   x: ts.Expression,
   pathExpr: ts.Expression,
-  label: string
+  label: string,
+  optional = false
 ): ts.Statement[] {
   const f = g.ctx.factory;
-  const p = pred(g, type, x, label);
+  const p = pred(g, type, x, label, optional);
   if (p.kind === ts.SyntaxKind.TrueKeyword) return [];
-  const kind = classify(g, type);
+  const kind = classify(g, type, optional);
   const message = kind.k === "typeof" ? `expected ${kind.tag}` : `expected ${typeStr(g, type)}`;
   return [f.createIfStatement(not(f, p), f.createBlock([errorPush(f, pathExpr, message)], true))];
 }
@@ -952,7 +1250,7 @@ function findTag(g: Gen, members: readonly ts.Type[]): UnionTag | undefined {
   if (members.length < 2 || g.tooDeep) return undefined;
   for (const member of members) {
     const kind = classify(g, member);
-    if (kind.k !== "object") return undefined;
+    if (kind.k !== "object" || kind.callable) return undefined;
   }
   for (const { name } of checkableProperties(g, members[0])) {
     const seen = new Set<string>();
@@ -1015,16 +1313,20 @@ function checks(
   type: ts.Type,
   x: ts.Expression,
   pathExpr: ts.Expression,
-  label: string
+  label: string,
+  optional = false
 ): ts.Statement[] {
   const f = g.ctx.factory;
-  const kind = classify(g, type);
+  const kind = classify(g, type, optional);
 
   // `T | undefined` / `T | null` with a single structural `T`, or a union told
   // apart by a tag: report the detailed errors of the member that applies.
   if (kind.k === "union") {
     const rest = nonNullish(kind.members);
     const nullish = kind.members.filter((m) => !rest.includes(m));
+    if (rest.length === 1 && nullish.length === 0) {
+      return checks(g, rest[0], x, pathExpr, label);
+    }
     let details: ts.Statement[] | undefined;
     if (rest.length === 1 && isStructural(classify(g, rest[0]))) {
       details = checks(g, rest[0], x, pathExpr, label);
@@ -1038,14 +1340,14 @@ function checks(
           : tagged(x, pathExpr);
       }
     }
-    if (!details) return predCheck(g, type, x, pathExpr, label);
+    if (!details) return predCheck(g, type, x, pathExpr, label, optional);
     if (nullish.length === 0) return details;
     const absent = nullish.map((n) => pred(g, n, x, label));
     return [f.createIfStatement(not(f, or(f, absent)), f.createBlock(details, true))];
   }
 
-  if (!isStructural(kind) || g.tooDeep || g.depth > MAX_DEPTH) {
-    return predCheck(g, type, x, pathExpr, label);
+  if (!isStructural(kind) || kind.k === "collection" || g.tooDeep || g.depth > MAX_DEPTH) {
+    return predCheck(g, type, x, pathExpr, label, optional);
   }
   g.depth++;
   try {
@@ -1061,7 +1363,7 @@ function checks(
 function structuralChecks(
   g: Gen,
   type: ts.Type,
-  kind: StructuralKind,
+  kind: Exclude<StructuralKind, { k: "collection" }>,
   x: ts.Expression,
   pathExpr: ts.Expression,
   label: string
@@ -1144,25 +1446,19 @@ function structuralChecks(
         el.type,
         ex,
         appendPath(f, pathExpr, f.createStringLiteral(`[${idx}]`)),
-        `${label}[${idx}]`
+        `${label}[${idx}]`,
+        el.optional
       );
       if (c.length === 0) return;
       inner.push(
         el.optional
-          ? f.createIfStatement(
-              f.createBinaryExpression(
-                ex,
-                ts.SyntaxKind.ExclamationEqualsEqualsToken,
-                f.createIdentifier("undefined")
-              ),
-              f.createBlock(c, true)
-            )
+          ? f.createIfStatement(not(f, optionalElementSkip(g, x, ex, idx)), f.createBlock(c, true))
           : f.createBlock(c, true)
       );
     });
     if (t.rest) {
       const restType = t.rest;
-      const restPred = everyExpr(
+      const restPred = everyElement(
         f,
         f.createCallExpression(
           f.createPropertyAccessExpression(asArray(f, x), "slice"),
@@ -1192,24 +1488,37 @@ function structuralChecks(
 
   // Plain object: property checks only run once `x` is known to be a non-null object.
   const inner: ts.Statement[] = [];
+  const source = memberSource(g, kind, x);
   for (const prop of checkableProperties(g, type)) {
     const propType = g.ctx.typeChecker.getTypeOfSymbolAtLocation(prop, g.callExpr);
-    const acc = memberAccess(g, x, prop.name);
+    const acc = memberAccess(g, source, prop.name);
+    const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
     const c = checks(
       g,
       propType,
       acc,
       appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name))),
-      label + memberLabel(prop.name)
+      label + memberLabel(prop.name),
+      mayBeAbsent(type, prop)
     );
-    if (c.length === 0) continue;
     const skip = declaredNullish(g, propTypeNode(prop)).map((v) => strictEq(f, acc, v));
-    if (prop.flags & ts.SymbolFlags.Optional) {
-      skip.unshift(strictEq(f, acc, f.createIdentifier("undefined")));
+    if (optional) skip.unshift(optionalSkip(g, source, prop.name));
+    const value =
+      skip.length > 0 && c.length > 0
+        ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))]
+        : c;
+    if (needsKeyTest(g, prop, propType)) {
+      const propPath = appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name)));
+      inner.push(
+        f.createIfStatement(
+          not(f, hasKey(g, source, prop.name)),
+          f.createBlock([errorPush(f, propPath, "missing required key")], true),
+          value.length > 0 ? f.createBlock(value, true) : undefined
+        )
+      );
+    } else {
+      inner.push(...value);
     }
-    inner.push(
-      ...(skip.length > 0 ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))] : c)
-    );
   }
   const indexes = indexChecks(g, type);
   if (indexes.length > 0) {
@@ -1232,7 +1541,7 @@ function structuralChecks(
       )
     );
     const perKey = indexes.flatMap(({ type: valueType, covers }) => {
-      const member = f.createElementAccessExpression(asRecord(g, x), k);
+      const member = f.createElementAccessExpression(asRecord(g, source), k);
       const c = checks(g, valueType, member, keyPath, label + "[key]");
       return covers && c.length > 0 ? [f.createIfStatement(covers(k), f.createBlock(c, true))] : c;
     });
@@ -1241,7 +1550,7 @@ function structuralChecks(
         f.createForOfStatement(
           undefined,
           f.createVariableDeclarationList([f.createVariableDeclaration(k)], ts.NodeFlags.Const),
-          objectKeys(g, asRecord(g, x)),
+          objectKeys(g, asRecord(g, source)),
           f.createBlock(perKey, true)
         )
       );
@@ -1249,8 +1558,11 @@ function structuralChecks(
   }
   return [
     f.createIfStatement(
-      not(f, isObjectExpr(f, x)),
-      f.createBlock([errorPush(f, pathExpr, "expected object")], true),
+      not(f, containerExpr(g, type, kind, x)),
+      f.createBlock(
+        [errorPush(f, pathExpr, kind.callable ? "expected function" : "expected object")],
+        true
+      ),
       inner.length > 0 ? f.createBlock(inner, true) : undefined
     ),
   ];
@@ -1275,10 +1587,11 @@ function newGen(
     predHelpers: new Map(),
     checkHelpers: new Map(),
     shadowed: new Map(),
-    warned: new Set(),
+    reported: new Set(),
     strictNullChecks: !!(
       ctx.program.getCompilerOptions().strictNullChecks ?? ctx.program.getCompilerOptions().strict
     ),
+    exactOptional: ctx.program.getCompilerOptions().exactOptionalPropertyTypes === true,
     depth: 0,
     tooDeep: false,
   };
@@ -1571,24 +1884,11 @@ function expandAssert(name: string) {
             ),
             f.createBlock([
               f.createThrowStatement(
-                f.createNewExpression(globalRef(g, "Error"), undefined, [
-                  f.createBinaryExpression(
-                    f.createStringLiteral("Validation failed: "),
-                    ts.SyntaxKind.PlusToken,
-                    f.createCallExpression(
-                      f.createPropertyAccessExpression(
-                        f.createCallExpression(
-                          f.createPropertyAccessExpression(globalRef(g, "JSON"), "stringify"),
-                          undefined,
-                          [f.createIdentifier("errors")]
-                        ),
-                        "substring"
-                      ),
-                      undefined,
-                      [f.createNumericLiteral(0), f.createNumericLiteral(100)]
-                    )
-                  ),
-                ])
+                f.createNewExpression(
+                  ctx.ensureImport("ValidationFailedError", VALIDATE_MODULE),
+                  undefined,
+                  [f.createIdentifier("errors")]
+                )
               ),
             ])
           ),

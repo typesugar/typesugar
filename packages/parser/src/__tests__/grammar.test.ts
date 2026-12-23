@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { parseGrammarDef, buildParser } from "../grammar.js";
 import { grammar } from "../grammar-macro.js";
 import { ParseError } from "../combinators.js";
@@ -471,7 +471,7 @@ describe("parseAll error reporting", () => {
   });
 
   it("throws ParseError with pos/expected/line/col (docs B#21)", () => {
-    const p = grammar`rule = "a" "\\n"? "b"`;
+    const p = grammar`rule = "a" "\n"? "b"`;
     let err: any;
     try {
       p.parseAll("a\nx");
@@ -567,4 +567,85 @@ describe("runtime grammar interpolation (TSP-9)", () => {
     // time instead (grammar-macro.test.ts), so the line opts out of it.
     expect(() => grammar`a = "x" ${y}`).toThrow(/interpolation/i); // @ts-no-typesugar
   });
+});
+
+describe("`+` over a rule that can match nothing", () => {
+  const cases: Array<[source: string, input: string, value: unknown]> = [
+    [`s = ("a"?)+ "b"`, "b", [[null], "b"]],
+    [`s = ("a"?)+ "b"`, "aab", [["a", "a"], "b"]],
+    [`s = line+\nline = "x"*`, "", [[]]],
+    [`s = (!"x")+ .`, "a", [[""], "a"]],
+  ];
+  for (const [source, input, value] of cases) {
+    it(`${JSON.stringify(source)} accepts ${JSON.stringify(input)}`, () => {
+      expect(buildParser(parseGrammarDef(source)).parseAll(input)).toEqual(value);
+    });
+  }
+});
+
+describe("character ranges", () => {
+  const digits = { type: "charRange", from: "0", to: "9" };
+
+  it("allow space around '..', and a line break in a group", () => {
+    expect(parseGrammarDef(`d = '0' .. '9'`).get("d")).toEqual(digits);
+    expect(parseGrammarDef(`d = ( '0'\n .. // to\n '9' )`).get("d")).toEqual(digits);
+  });
+
+  it("reject ends that aren't one character, and a missing, extra or reversed end", () => {
+    for (const source of [`'a'..'zz'`, `'ab'..'z'`, `''..'z'`, `'\\u{1F600}'..'\\u{1F64F}'`]) {
+      expect(() => parseGrammarDef(`d = ${source}`), source).toThrow(/pos 4: .*one character/);
+    }
+    expect(() => parseGrammarDef(`d = 'a'.."c" .. 'e'`)).toThrow(/pos 13: .*on each side/);
+    expect(() => parseGrammarDef(`d = 'z'..'a'`)).toThrow(/'z'\.\.'a' is empty/);
+  });
+
+  it("need a literal on each side, so '..' is never two wildcards", () => {
+    for (const source of [`'a'..`, `'a'..x`, `x..'a'`, `('a')..('b')`, `'a'*..'b'`, `..`]) {
+      expect(() => parseGrammarDef(`d = ${source}\nx = "y"`), source).toThrow(/on each side/);
+    }
+    expect(buildParser(parseGrammarDef(`s = 'a' . . 'b'`)).parseAll("axyb")).toEqual([..."axyb"]);
+  });
+});
+
+describe("grammar errors name the fault and where it is", () => {
+  const cases: Array<[source: string, message: RegExp]> = [
+    [`a = "x"\na = "y"`, /pos 8: rule 'a' is defined twice/],
+    [`a = "x" "\\q"`, /pos 9: unknown escape sequence \\q/],
+    [`a = "x" "y`, /pos 8: string literal without a closing "/],
+    [`a = "x" ("y" | "z"\nb = "c"`, /pos 19: expected '\)' to close the group opened at pos 8/],
+    [`a = ()`, /pos 4: expected an expression after '\('/],
+    [`a = "x" | `, /pos 8: expected an expression after '\|'/],
+    [`a = !!"x"`, /pos 4: expected an expression after '!'/],
+    [`a = "x" *`, /pos 8: rule 'a' can't continue with "\*"$/],
+    [
+      `a = "x"\n    "y"`,
+      /pos 12: rule 'a' can't continue with .*a new line continues a rule only at/,
+    ],
+  ];
+  for (const [source, message] of cases) {
+    it(JSON.stringify(source), () => {
+      expect(() => parseGrammarDef(source)).toThrow(message);
+    });
+  }
+
+  it("lets a line break follow '!' and '&' in a group", () => {
+    const rules = parseGrammarDef(`a = (!\n "x" &\n "y" .)`);
+    expect(buildParser(rules).parseAll("y")).toEqual(["", "", "y"]);
+  });
+
+  it("lets a rule's expression start on the line after '='", () => {
+    const rules = parseGrammarDef(`a =\n  // first\n  "x" b\nb = "y"`);
+    expect(buildParser(rules).parseAll("xy")).toEqual(["x", "y"]);
+  });
+});
+
+it("a buildParser result is unknown unless the caller types it", () => {
+  const pair = buildParser(parseGrammarDef(`pair = "a" "b"`)).parseAll("ab");
+  expectTypeOf(pair).toBeUnknown();
+  expect(pair).toEqual(["a", "b"]);
+});
+
+it("the grammar tag reads escapes as they are written", () => {
+  const g = grammar`s = '\'' "\"" "\\" '\`' "\n" "\$"`;
+  expect(g.parseAll("'\"\\`\n$")).toEqual(["'", '"', "\\", "`", "\n", "$"]);
 });

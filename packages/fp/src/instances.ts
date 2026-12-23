@@ -31,13 +31,8 @@
  *
  * // Generic function
  * function double<F>(F: Monad<F>, fa: Kind<F, number>): Kind<F, number> {
- *   return F.map(fa, x => x * 2);
+ *   return F.map(fa, (x) => x * 2);
  * }
- *
- * // Passing a known dictionary auto-specializes the call at compile time —
- * // no annotation needed. The dictionary is eliminated entirely.
- * const doubleOption = double(optionMonad, someOption);
- * // Compiles to: someOption !== null ? someOption * 2 : null
  * ```
  */
 
@@ -58,14 +53,7 @@ import type {
   TypeFunction,
   Apply as Applied,
 } from "./hkt.js";
-import type { Functor } from "./typeclasses/functor.js";
 import type { Applicative } from "./typeclasses/applicative.js";
-import type { Monad } from "./typeclasses/monad.js";
-import { makeMonad } from "./typeclasses/monad.js";
-import type { Foldable } from "./typeclasses/foldable.js";
-import type { Traverse } from "./typeclasses/traverse.js";
-import type { MonadError } from "./typeclasses/monad-error.js";
-import type { SemigroupK, MonoidK, Alternative } from "./typeclasses/alternative.js";
 
 import type { Option } from "./data/option.js";
 // Note: With null-based Option, isSome(opt) = opt !== null, isNone(opt) = opt === null
@@ -277,11 +265,10 @@ type EitherSemigroupK<E> = {
 // Option Instances (Zero-Cost: Option<A> = A | null)
 // ============================================================================
 //
-// An `@impl` tag's typeclass is the type its name resolves to here (PEP-060
-// item 13), in source and in the emitted `.d.ts`. Declaration emit keeps an
-// import only if a declaration uses it, so a typeclass whose instances are
-// typed by local aliases (`OptionTraverse`) is named by module in the tag:
-// `@impl import("./typeclasses/traverse.js").Traverse<OptionF>`.
+// An `@impl` tag's typeclass is the type its name resolves to here, in source
+// and in the emitted `.d.ts`. Declaration emit keeps an import only if a
+// declaration uses it, and these instances are typed by local aliases, so the
+// tags name the typeclass by module.
 
 /**
  * Functor instance for Option
@@ -289,7 +276,7 @@ type EitherSemigroupK<E> = {
  * With null-based Option, Some(x) is just x and None is null.
  * Uses concrete expanded types to avoid TypeScript's HKT recursion.
  */
-/** @impl Functor<OptionF> */
+/** @impl import("./typeclasses/functor.js").Functor<OptionF> */
 export const optionFunctor: OptionFunctor = {
   map: <A, B>(fa: Option<A>, f: (a: A) => B): Option<B> =>
     (fa as any) !== null ? (f(fa as any) as any) : (null as any),
@@ -300,7 +287,7 @@ export const optionFunctor: OptionFunctor = {
  * Uses concrete expanded types (OptionMonad) instead of Monad<OptionF>
  * to avoid TypeScript's recursive type instantiation limit.
  */
-/** @impl Monad<OptionF> */
+/** @impl import("./typeclasses/monad.js").Monad<OptionF> */
 export const optionMonad: OptionMonad = {
   map: optionFunctor.map,
   flatMap: <A, B>(fa: Option<A>, f: (a: A) => Option<B>): Option<B> =>
@@ -314,7 +301,7 @@ export const optionMonad: OptionMonad = {
 /**
  * Foldable instance for Option
  */
-/** @impl Foldable<OptionF> */
+/** @impl import("./typeclasses/foldable.js").Foldable<OptionF> */
 export const optionFoldable: OptionFoldable = {
   foldLeft: <A, B>(fa: Option<A>, b: B, f: (b: B, a: A) => B): B =>
     (fa as any) !== null ? f(b, fa as any) : b,
@@ -370,14 +357,14 @@ export const optionAlternative: OptionAlternative = {
 /**
  * Functor instance for Array
  */
-/** @impl Functor<ArrayF> */
+/** @impl import("./typeclasses/functor.js").Functor<ArrayF> */
 export const arrayFunctor: ArrayFunctor = {
   map: <A, B>(fa: A[], f: (a: A) => B): B[] => fa.map((a) => f(a)),
 };
 /**
  * Monad instance for Array
  */
-/** @impl Monad<ArrayF> */
+/** @impl import("./typeclasses/monad.js").Monad<ArrayF> */
 export const arrayMonad: ArrayMonad = {
   map: arrayFunctor.map,
   flatMap: <A, B>(fa: A[], f: (a: A) => B[]): B[] => fa.flatMap((a) => f(a)),
@@ -387,7 +374,7 @@ export const arrayMonad: ArrayMonad = {
 /**
  * Foldable instance for Array
  */
-/** @impl Foldable<ArrayF> */
+/** @impl import("./typeclasses/foldable.js").Foldable<ArrayF> */
 export const arrayFoldable: ArrayFoldable = {
   foldLeft: <A, B>(fa: A[], b: B, f: (b: B, a: A) => B): B => fa.reduce((acc, a) => f(acc, a), b),
   foldRight: <A, B>(fa: A[], b: B, f: (a: A, b: B) => B): B =>
@@ -445,14 +432,14 @@ export const arrayAlternative: ArrayAlternative = {
 /**
  * Functor instance for Promise
  */
-/** @impl Functor<PromiseF> */
+/** @impl import("./typeclasses/functor.js").Functor<PromiseF> */
 export const promiseFunctor: PromiseFunctor = {
   map: <A, B>(fa: Promise<A>, f: (a: A) => B): Promise<B> => fa.then(f),
 };
 /**
  * Monad instance for Promise
  */
-/** @impl Monad<PromiseF> */
+/** @impl import("./typeclasses/monad.js").Monad<PromiseF> */
 export const promiseMonad: PromiseMonad = {
   map: promiseFunctor.map,
   flatMap: <A, B>(fa: Promise<A>, f: (a: A) => Promise<B>): Promise<B> => fa.then(f),
@@ -546,30 +533,6 @@ export function eitherSemigroupK<E>(): EitherSemigroupK<E> {
     combineK: <A>(x: Either<E, A>, y: Either<E, A>): Either<E, A> => (isRight(x) ? x : y),
   };
 }
-
-// ============================================================================
-// Specialization templates
-// ============================================================================
-// These templates document how the transformer auto-specializes (inlines)
-// these typeclass operations at compile time — see
-// packages/macros/src/specialize.ts and tryExtractInstanceFromSource, which
-// read these instances' own source rather than a separate registration step.
-//
-// Option templates (zero-cost null-based):
-//   optionFunctor.map:   '(fa, f) => fa !== null ? f(fa) : null'
-//   optionMonad.pure:    '(a) => a'
-//   optionMonad.flatMap: '(fa, f) => fa !== null ? f(fa) : null'
-//   optionMonad.ap:      '(fab, fa) => fab !== null && fa !== null ? fab(fa) : null'
-//
-// Array templates:
-//   arrayFunctor.map:    '(fa, f) => fa.map(f)'
-//   arrayMonad.pure:     '(a) => [a]'
-//   arrayMonad.flatMap:  '(fa, f) => fa.flatMap(f)'
-//
-// Either templates:
-//   eitherFunctor.map:   '(fa, f) => fa._tag === "Right" ? { _tag: "Right", right: f(fa.right) } : fa'
-//   eitherMonad.pure:    '(a) => ({ _tag: "Right", right: a })'
-//   eitherMonad.flatMap: '(fa, f) => fa._tag === "Right" ? f(fa.right) : fa'
 
 // ============================================================================
 // @typesugar/std FlatMap Typeclass Bridge
@@ -710,20 +673,6 @@ export function flatMapValidated<E>() {
   };
 }
 
-/**
- * All FlatMap instances for @typesugar/fp types, keyed by type-constructor name.
- * The let:/yield: macro resolves the `@impl`-tagged ones above by scope
- * (PEP-052) — importing @typesugar/fp brings them into scope. `Validated` is
- * here for explicit use only; it has no `@impl` (see `flatMapValidated`).
- */
-export const fpFlatMapInstances = {
-  Option: flatMapOption,
-  Either: flatMapEither<unknown>(),
-  IO: flatMapIO,
-  List: flatMapList,
-  Validated: flatMapValidated<unknown>(),
-} as const;
-
 // ============================================================================
 // Monad and Applicative Instances for the Other Data Types
 // ============================================================================
@@ -799,35 +748,16 @@ export function validatedApplicative<E>(S: Semigroup<E>): ApplicativeOf<Validate
 }
 
 // ============================================================================
-// = implicit() Examples
+// Array Traversal
 // ============================================================================
-// These functions demonstrate patterns designed for use with the = implicit()
-// default parameter pattern. When = implicit() is used, the transformer
-// auto-fills typeclass parameters at call sites based on the types involved.
 
 /**
- * Traverse an array with an effect-producing function.
- *
- * This is the canonical = implicit() example: with = implicit() on the
- * G (Applicative) parameter, it is auto-filled based on the return type of f.
+ * Run an effect-producing function over an array and collect the results.
  *
  * @example
- * Without = implicit():
- * ```ts
- * // Must pass Applicative explicitly
- * const result = traverseArray(optionMonad)([1, 2, 3], n => Some(n * 2));
+ * ```typescript
+ * traverseArray(optionMonad)([1, 2, 3], (n) => Some(n * 2)); // Some([2, 4, 6])
  * ```
- *
- * With = implicit() (when transformer is active):
- * ```ts
- * function traverseArray<G, A, B>(xs: A[], f: (a: A) => Kind<G, B>, G: Applicative<G> = implicit()): Kind<G, B[]>
- *
- * // G is auto-filled from return type of f
- * const result = traverseArray([1, 2, 3], n => Some(n * 2));
- * // Transforms to: traverseArray([1, 2, 3], n => Some(n * 2), optionApplicative)
- * ```
- *
- * @param G - The Applicative instance for the effect type
  */
 export function traverseArray<G>(
   G: Applicative<G>
@@ -840,21 +770,11 @@ export function traverseArray<G>(G: Applicative<G>): unknown {
 }
 
 /**
- * Sequence an array of effects into an effect of array.
+ * Turn an array of effects into an effect of an array.
  *
  * @example
- * Without = implicit():
- * ```ts
- * const result = sequenceArray(optionMonad)([Some(1), Some(2), Some(3)]);
- * // → Some([1, 2, 3])
- * ```
- *
- * With = implicit():
- * ```ts
- * function sequenceArray<G, A>(xs: Kind<G, A>[], G: Applicative<G> = implicit()): Kind<G, A[]>
- *
- * const result = sequenceArray([Some(1), Some(2), Some(3)]);
- * // Transforms to: sequenceArray([Some(1), Some(2), Some(3)], optionApplicative)
+ * ```typescript
+ * sequenceArray(optionMonad)([Some(1), Some(2)]); // Some([1, 2])
  * ```
  */
 export function sequenceArray<G>(G: Applicative<G>): <A>(xs: Kind<G, A>[]) => Kind<G, A[]>;
@@ -863,69 +783,4 @@ export function sequenceArray<F extends TypeFunction>(
 ): <A>(xs: Applied<F, A>[]) => Applied<F, A[]>;
 export function sequenceArray<G>(G: Applicative<G>): unknown {
   return <A>(xs: Kind<G, A>[]): Kind<G, A[]> => arrayTraverse.traverse(G)(xs, (x) => x);
-}
-
-/**
- * Map over a value in a Functor context.
- *
- * @example
- * With = implicit():
- * ```ts
- * function fmap<F, A, B>(fa: Kind<F, A>, f: (a: A) => B, F: Functor<F> = implicit()): Kind<F, B>
- *
- * const result = fmap(Some(1), n => n * 2);
- * // Transforms to: fmap(Some(1), n => n * 2, optionFunctor) → 2
- * ```
- */
-export function fmap<F>(F: Functor<F>) {
-  return <A, B>(fa: Kind<F, A>, f: (a: A) => B): Kind<F, B> => F.map(fa, f);
-}
-
-/**
- * FlatMap (bind) over a value in a Monad context.
- *
- * @example
- * With = implicit():
- * ```ts
- * function bind<F, A, B>(fa: Kind<F, A>, f: (a: A) => Kind<F, B>, F: Monad<F> = implicit()): Kind<F, B>
- *
- * const result = bind(Some(1), n => n > 0 ? Some(n * 2) : None);
- * // Transforms to: bind(Some(1), f, optionMonad) → 2
- * ```
- */
-export function bind<F>(F: Monad<F>) {
-  return <A, B>(fa: Kind<F, A>, f: (a: A) => Kind<F, B>): Kind<F, B> => F.flatMap(fa, f);
-}
-
-/**
- * Apply a function in a context to a value in a context.
- *
- * @example
- * With = implicit():
- * ```ts
- * function ap<F, A, B>(ff: Kind<F, (a: A) => B>, fa: Kind<F, A>, F: Applicative<F> = implicit()): Kind<F, B>
- *
- * const add = (a: number) => (b: number) => a + b;
- * const result = ap(Some(add(1)), Some(2));
- * // Transforms to: ap(Some(add(1)), Some(2), optionApplicative) → 3
- * ```
- */
-export function applyF<F>(F: Applicative<F>) {
-  return <A, B>(ff: Kind<F, (a: A) => B>, fa: Kind<F, A>): Kind<F, B> => F.ap(ff, fa);
-}
-
-/**
- * Fold a Foldable structure to a single value.
- *
- * @example
- * With = implicit():
- * ```ts
- * function foldL<F, A, B>(fa: Kind<F, A>, b: B, f: (b: B, a: A) => B, F: Foldable<F> = implicit()): B
- *
- * const result = foldL(Some(5), 0, (acc, n) => acc + n);
- * // Transforms to: foldL(Some(5), 0, f, optionFoldable) → 5
- * ```
- */
-export function foldL<F>(F: Foldable<F>) {
-  return <A, B>(fa: Kind<F, A>, b: B, f: (b: B, a: A) => B): B => F.foldLeft(fa, b, f);
 }

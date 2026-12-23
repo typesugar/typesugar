@@ -36,11 +36,21 @@
  * @module
  */
 
-import { Fragment, SqlParam, type QueryCardinality, type RowDecoder } from "./types.js";
+import {
+  Fragment,
+  type Identifier,
+  type QueryCardinality,
+  type RowDecoder,
+  type SqlParam,
+  identifierFragment,
+  withReturning,
+} from "./types.js";
 import { ConnectionIO } from "./connection-io.js";
 import {
   type DialectLike,
   FRAGMENT_BRAND,
+  type FragmentLike,
+  assertFragment,
   assertSafeIdentifier,
   renderFragment,
 } from "./dialect.js";
@@ -305,20 +315,17 @@ export class TypedUpdate<P extends readonly unknown[]> {
   /**
    * A query that runs this statement with `RETURNING <columns>` appended
    * (unless it already has a RETURNING clause), so the generated keys come
-   * back as rows. Columns are validated as identifiers.
+   * back as rows. A column is a plain identifier or a `Fragment.ident(...)`.
    */
-  withGeneratedKeys<K extends string>(...columns: K[]): TypedQuery<P, Record<K, unknown>> {
+  withGeneratedKeys<K extends string>(
+    ...columns: (K | FragmentLike)[]
+  ): TypedQuery<P, Record<K, unknown>> {
     if (columns.length === 0) {
       throw new TypeError("withGeneratedKeys: name at least one column");
     }
-    const cols = columns.map((c) => assertSafeIdentifier(c, "RETURNING column")).join(", ");
-    // Same check ConnectionIO.executeWithKeys makes, on the rendered SQL (so a
-    // RETURNING inside a nested fragment counts).
-    const hasReturning = /\bRETURNING\b/i.test(renderFragment(this.fragment).text);
-    const base = this.fragment.toFragment();
-    const frag = hasReturning ? base : base.append(Fragment.raw(`RETURNING ${cols}`));
+    const frag = withReturning(this.fragment, columns);
     return new TypedQuery(
-      new TypedFragment<P, Record<K, unknown>>([...frag.segments], [...frag.params])
+      new TypedFragment<P, Record<K, unknown>>(frag.segments, frag.params as SqlParam[])
     );
   }
 }
@@ -337,62 +344,44 @@ export function intercalateTyped<P extends readonly unknown[], R>(
   sep: TypedFragment<Empty, Unit>,
   fragments: readonly TypedFragment<P, R>[]
 ): TypedFragment<P[], R> {
+  assertFragment(sep, "The separator");
+  for (const f of fragments) assertFragment(f, "Each fragment to join");
   if (fragments.length === 0) {
     return emptyTyped as unknown as TypedFragment<P[], R>;
   }
 
-  const allSegments: string[] = [];
-  const allParams: SqlParam[] = [];
+  return typed(
+    Fragment.intercalate(
+      sep.toFragment(),
+      fragments.map((f) => f.toFragment())
+    )
+  );
+}
 
-  for (let i = 0; i < fragments.length; i++) {
-    const frag = fragments[i];
-    if (i > 0) {
-      // Add separator
-      allSegments[allSegments.length - 1] += sep.segments[0];
-      for (let j = 1; j < sep.segments.length; j++) {
-        allSegments.push(sep.segments[j]);
-      }
-      allParams.push(...sep.params);
-    }
-    // Add fragment
-    if (allSegments.length === 0) {
-      allSegments.push(...frag.segments);
-    } else {
-      allSegments[allSegments.length - 1] += frag.segments[0];
-      for (let j = 1; j < frag.segments.length; j++) {
-        allSegments.push(frag.segments[j]);
-      }
-    }
-    allParams.push(...frag.params);
-  }
-
-  return new TypedFragment(allSegments, allParams);
+/** The untyped result of a combinator, with the types the combinator's signature gives it. */
+function typed<P extends readonly unknown[], R>(f: Fragment): TypedFragment<P, R> {
+  return new TypedFragment<P, R>(f.segments, f.params);
 }
 
 /**
- * Join typed fragments with AND.
+ * Join typed fragments with AND, like `Fragment.and`: each condition is
+ * parenthesised, and empty fragments (what `whenTyped(false, …)` gives) are skipped.
  */
 export function andTyped<Fs extends readonly TypedFragment<readonly unknown[], Unit>[]>(
   ...fragments: Fs
 ): TypedFragment<ConcatParams<Fs>, Unit> {
-  return intercalateTyped(new TypedFragment([" AND "], []), fragments) as TypedFragment<
-    ConcatParams<Fs>,
-    Unit
-  >;
+  return typed(Fragment.and(fragments));
 }
 
 /**
  * Join typed fragments with OR, wrapped in parentheses (like `Fragment.or`) so
- * `andTyped(orTyped(a, b), c)` keeps the intended precedence.
+ * `andTyped(orTyped(a, b), c)` keeps the intended precedence. Throws if every
+ * condition is empty.
  */
 export function orTyped<Fs extends readonly TypedFragment<readonly unknown[], Unit>[]>(
   ...fragments: Fs
 ): TypedFragment<ConcatParams<Fs>, Unit> {
-  if (fragments.length === 0) return emptyTyped as unknown as TypedFragment<ConcatParams<Fs>, Unit>;
-  return intercalateTyped(new TypedFragment([" OR "], []), fragments).parens() as TypedFragment<
-    ConcatParams<Fs>,
-    Unit
-  >;
+  return typed(Fragment.or(fragments));
 }
 
 /**
@@ -425,19 +414,16 @@ export function commasTyped<Fs extends readonly TypedFragment<readonly unknown[]
  * // SQL: "id IN (?, ?, ?)"
  * ```
  */
-export function inListTyped<T>(column: string, values: readonly T[]): TypedFragment<T[], Unit> {
-  assertSafeIdentifier(column, "column name");
+export function inListTyped<T>(column: Identifier, values: readonly T[]): TypedFragment<T[], Unit> {
+  const name = identifierFragment(column, "column name");
   if (values.length === 0) {
     // Empty IN is always false
     return new TypedFragment(["1 = 0"], []);
   }
 
-  // Real segments, one per param (segments.length === params.length + 1).
-  const segments = [`${column} IN (`];
-  for (let i = 0; i < values.length; i++) {
-    segments.push(i < values.length - 1 ? ", " : ")");
-  }
-  return new TypedFragment(segments, values as unknown as readonly SqlParam[]);
+  const list = new Fragment(tupleSegments(values.length), values as unknown as SqlParam[]);
+  const frag = name.append(Fragment.raw("IN")).append(list);
+  return new TypedFragment(frag.segments, frag.params);
 }
 
 /** `(p1, p2, …)` placeholder-list segments for `n` params. */
@@ -469,15 +455,13 @@ export function valuesTyped<A>(meta: Write<A>, value: A): TypedFragment<unknown[
 }
 
 /**
- * Create multiple VALUES rows for batch INSERT.
+ * Create multiple VALUES rows for batch INSERT; at least one.
  */
 export function valuesManyTyped<A>(
   meta: Write<A>,
   values: readonly A[]
 ): TypedFragment<unknown[], Unit> {
-  if (values.length === 0) {
-    return emptyTyped as unknown as TypedFragment<unknown[], Unit>;
-  }
+  if (values.length === 0) throw new Error("valuesManyTyped needs at least one row");
 
   const rows = values.map((value) => {
     const params = meta.write(value);
@@ -498,7 +482,7 @@ export function valuesManyTyped<A>(
  *
  * Only fields that are present (not `undefined`) in `value` are written, and
  * only their own extractors run — so omitted Date/bigint fields don't crash and
- * omitted optional fields aren't overwritten with NULL. This needs the Write's
+ * omitted optional fields aren't overwritten with NULL. Throws if none is present. This needs the Write's
  * per-field metadata (`fields` + `extractors`), which `@derive(Write)`,
  * `deriveWrite`, and `Write.make(columns, extractors, fields)` provide.
  *
@@ -527,6 +511,8 @@ export function setTyped<A>(meta: Write<A>, value: Partial<A>): TypedFragment<un
     parts.push(new TypedFragment([`${col} = `, ""], [param]));
   }
 
+  if (parts.length === 0) throw new Error("setTyped needs at least one defined field");
+
   return intercalateTyped(new TypedFragment([", "], []), parts) as unknown as TypedFragment<
     unknown[],
     Unit
@@ -548,24 +534,13 @@ export function whenTyped<P extends readonly unknown[], R>(
 }
 
 /**
- * Build a WHERE clause from optional conditions.
+ * Build a WHERE clause from optional conditions, joined as `andTyped` does.
+ * `null`, `undefined`, `false` and empty fragments are skipped.
  */
 export function whereAndTyped<
   Cs extends readonly (TypedFragment<readonly unknown[], Unit> | null | undefined | false)[],
 >(...conditions: Cs): TypedFragment<ConcatParams<Cs>, Unit> {
-  const validConditions = conditions.filter(
-    (c): c is TypedFragment<readonly unknown[], Unit> => c instanceof TypedFragment
-  );
-
-  if (validConditions.length === 0) {
-    return emptyTyped as unknown as TypedFragment<ConcatParams<Cs>, Unit>;
-  }
-
-  const combined = andTyped(...validConditions);
-  return new TypedFragment(
-    ["WHERE " + combined.segments[0], ...combined.segments.slice(1)],
-    [...combined.params]
-  ) as TypedFragment<ConcatParams<Cs>, Unit>;
+  return typed(Fragment.whereAnd(conditions.filter((c) => !!c) as FragmentLike[]));
 }
 
 // Brand TypedFragment instances so the shared renderer (and __sql_build) inline them.

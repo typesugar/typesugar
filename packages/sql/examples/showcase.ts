@@ -115,7 +115,7 @@ assert(wrapped.text === "(a = 1)");
 const cond1 = new Fragment(["name = ", ""], ["Alice"]);
 const cond2 = new Fragment(["age > ", ""], [30]);
 const andFrag = Fragment.and([cond1, cond2]);
-assert(andFrag.text === "name = $1 AND age > $2");
+assert(andFrag.text === "(name = $1) AND (age > $2)");
 assert(andFrag.values.length === 2);
 
 // Fragment.or() joins with OR and wraps in parens
