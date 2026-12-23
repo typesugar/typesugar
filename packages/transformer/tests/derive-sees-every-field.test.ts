@@ -480,6 +480,18 @@ const result = [
     }
   });
 
+  it("Hash takes an absent field with exactOptionalPropertyTypes", () => {
+    expect(
+      outcome(
+        "hash-exact",
+        `/** @derive(Hash) */ interface P { a?: string; b?: bigint; c?: number }
+/** @derive(Hash) */ type U = { kind: "a"; s?: string } | { kind: "b" };
+const result = [P.Hash.hash({}), U.Hash.hash({ kind: "a" }), P.Hash.hash({ a: "x" }) === P.Hash.hash({})];`,
+        { exactOptionalPropertyTypes: true }
+      )
+    ).toEqual([0, 0, false]);
+  });
+
   it("reads a field by its symbol key when the file has a name for the symbol", () => {
     expect(
       outcome(

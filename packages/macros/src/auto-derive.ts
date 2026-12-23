@@ -2136,14 +2136,15 @@ registerBuiltinDerivation("Hash", {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
 
     const hashSteps = meta.fieldNames.map((name, i) => {
-      const hashExpr = primitiveHashExpr(meta.fieldTypes![i], access("a", name), nullsHidden(ctx));
+      const maybeNull = nullsHidden(ctx) || mirrorTypes.get(meta)?.optional[i] === true;
+      const hashExpr = primitiveHashExpr(meta.fieldTypes![i], access("a", name), maybeNull);
       if (!hashExpr) return null;
       return `h = ((h << 5) + h) ^ (${hashExpr})`;
     });
 
     for (const f of unlistedSymbols(ctx, meta)) {
       const text = ctx.typeChecker.typeToString(f.type);
-      const e = primitiveHashExpr(text, accessField("a", f), nullsHidden(ctx));
+      const e = primitiveHashExpr(text, accessField("a", f), nullsHidden(ctx) || f.optional);
       hashSteps.push(e && `h = ((h << 5) + h) ^ (${e})`);
     }
 
@@ -2172,7 +2173,7 @@ registerBuiltinDerivation("Hash", {
         const e = primitiveHashExpr(
           ctx.typeChecker.typeToString(f.type),
           accessField("(a as any)", f),
-          nullsHidden(ctx)
+          nullsHidden(ctx) || f.optional
         );
         if (!e) return null;
         steps.push(`h = ((h << 5) + h) ^ (${e})`);
@@ -3385,7 +3386,10 @@ function nullsHidden(ctx: MacroContext): boolean {
 function primitiveHashExpr(
   fieldType: string | undefined,
   accessor: string,
-  /** The type leaves `null` out ({@link nullsHidden}). */
+  /**
+   * The value may be null though its type doesn't say so ({@link nullsHidden},
+   * or an optional field with `exactOptionalPropertyTypes`).
+   */
   maybeNull: boolean
 ): string | null {
   if (!fieldType) return null;
