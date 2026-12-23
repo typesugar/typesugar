@@ -37,6 +37,7 @@ function expand(main: string, others: Record<string, string> = {}) {
   return {
     code,
     errors: errors.map((d) => d.message),
+    warnings: diagnostics.filter((d) => d.severity === "warning").map((d) => d.message),
     at: errors.map((d) => main.slice(d.start, d.start! + d.length!)),
   };
 }
@@ -149,9 +150,72 @@ describe("codec's annotations as JSDoc tags", () => {
 
   it("leave documentation alone", () => {
     const field = `/**\n * Shown since @since(9) of the design.\n * @since 1.4.0\n * @defaultValue "light"\n */\ntheme: string;`;
-    const { code, errors } = expand(`${IMPORT}/** @codec(2) */\ninterface A {\n${field}\n}`);
+    const { code, errors, warnings } = expand(
+      `${IMPORT}/** @codec(2) */\ninterface A {\n${field}\n}`
+    );
     expect(errors).toEqual([]);
+    // The one with a list may be meant.
+    expect(warnings).toEqual([expect.stringMatching(/@since\(\.\.\.\) is ignored here/)]);
     expect(schemaIn(code, "ASchema").fields).toEqual([{ name: "theme", type: "string" }]);
+  });
+
+  it.each(["see @removed(3)", "mail @since(3)"])(
+    "leave the text of a default alone: %s",
+    (text) => {
+      const { code, errors, warnings } = expand(
+        `${IMPORT}/** @codec(3) */\ninterface A {\n/** @since(2) @defaultValue("${text}") */\na: string;\n}`
+      );
+      expect([...errors, ...warnings]).toEqual([]);
+      const schema = schemaIn(code, "ASchema");
+      expect(schema.fields).toEqual([{ name: "a", type: "string", since: 2, defaultValue: text }]);
+      expect(runtime.createJsonCodec(schema).decodeAny('{"__v":3,"a":"kept"}')).toEqual({
+        a: "kept",
+      });
+    }
+  );
+
+  it("report nothing about a library's own documentation", () => {
+    const fields = [
+      "/** @since 2 */\na: string;",
+      "/** @defaultValue(none) */\nb?: string;",
+      '/** @since("2.0") */\nc?: string;',
+      "/** @since(1) @since(2) */\nd?: string;",
+      "/** As of @since(2) */\ne?: string;",
+      '/** @since(2) @defaultValue("x") */\nf: string;',
+    ];
+    const { code, errors, warnings } = expand(
+      `${IMPORT}import type { Base } from "./lib";\n/** @codec(2) */\ninterface A extends Base {}`,
+      { "lib.d.ts": `export interface Base {\n${fields.join("\n")}\n}` }
+    );
+    expect([...errors, ...warnings]).toEqual([]);
+    expect(schemaIn(code, "ASchema").fields).toEqual([
+      { name: "a", type: "string" },
+      { name: "b", type: "string", optional: true },
+      { name: "c", type: "string", optional: true },
+      { name: "d", type: "string", optional: true, since: 1 },
+      { name: "e", type: "string", optional: true },
+      { name: "f", type: "string", since: 2, defaultValue: "x" },
+    ]);
+  });
+
+  it("are a warning after a sentence on their line", () => {
+    const { warnings } = expand(
+      `${IMPORT}/** @codec(2) */\ninterface A {\n/** The address. @since(2) */\na?: string;\n}`
+    );
+    expect(warnings).toEqual([expect.stringMatching(/@since\(\.\.\.\) is ignored here/)]);
+  });
+
+  it.each(["/** @since 1.2.0 */", "/** @since 2 */", "/** @removed soon */"])(
+    "are documentation on a type: %s",
+    (tag) => {
+      const { errors, warnings } = expand(`${IMPORT}${tag}\nexport interface A { a: string }`);
+      expect([...errors, ...warnings]).toEqual([]);
+    }
+  );
+
+  it("are an error on a type with a list", () => {
+    const { errors } = expand(`${IMPORT}/** @since(2) */\nexport interface A { a: string }`);
+    expect(errors).toEqual([expect.stringMatching(/only be applied to properties/)]);
   });
 
   it.each([
@@ -189,6 +253,7 @@ describe("codec's annotations as JSDoc tags", () => {
     for (const marks of [
       "/**\n * @codec(1)\n * @codec(2)\n */",
       "/** @codec(1) */\n@codec(2)",
+      "/** @codec(1) @codec(2) */",
       "@codec(1) @codec(2)",
     ]) {
       const { errors, code } = expand(`${IMPORT}${marks}\nclass A { a: string }`);
@@ -196,6 +261,35 @@ describe("codec's annotations as JSDoc tags", () => {
       for (const error of errors) expect(error).toMatch(/'A' has more than one @codec/);
       expect(code).not.toContain("ASchema");
     }
+  });
+});
+
+describe("the version of @codec", () => {
+  it.each([`/** @codec({ "version": 3 }) */`, `@codec({ "version": 3 })`, "/** @codec(3) */"])(
+    "is read from %s",
+    (mark) => {
+      const { code, errors } = expand(`${IMPORT}${mark}\nclass A { a: string }`);
+      expect(errors).toEqual([]);
+      expect(schemaIn(code, "ASchema").version).toBe(3);
+    }
+  );
+
+  it.each([
+    ["/** @codec 2 */", /Write @codec\(2\)/],
+    ["@codec({ version: V })", /'version' must be an integer literal/],
+    ["@codec({ version })", /with literal values/],
+    ["@codec({ version: 2, format: F })", /'format' must be/],
+    ["/** @codec(V) */", /`V` isn't one/],
+  ])("is not guessed for %s", (mark, message) => {
+    const { code, errors } = expand(`${IMPORT}${mark}\nclass A { a: string }`);
+    expect(errors).toEqual([expect.stringMatching(message)]);
+    expect(code).not.toContain("ASchema");
+  });
+
+  it("is 1 where the tag has only words", () => {
+    const { code, errors } = expand(`${IMPORT}/** @codec for users */\nclass A { a: string }`);
+    expect(errors).toEqual([]);
+    expect(schemaIn(code, "ASchema").version).toBe(1);
   });
 });
 
@@ -253,6 +347,19 @@ interface Settings {
     expect(errorsOf(`{ theme: "blue", at: LATER }`)).toEqual([expect.stringMatching(/"blue"/)]);
     expect(errorsOf(`{ theme, at: 7 }`)).toEqual([expect.stringMatching(/'Date'/)]);
     expect(errorsOf(`{ theme, at: LATER, them: 1 }`)).toEqual([expect.stringMatching(/'them'/)]);
+  });
+
+  it("has each default checked in the output too", () => {
+    const outputErrors = (defaults: string) =>
+      tscErrors(expand(source(`codecSchema<Settings>(3, ${defaults})`)).code);
+    expect(outputErrors("{ theme, at: LATER }")).toEqual([]);
+    expect(outputErrors("{ theme: theme === 'dark' ? 'light' : theme, at: LATER }")).toEqual([]);
+    expect(outputErrors(`{ theme: "blue", at: LATER }`)).toEqual([
+      expect.stringMatching(/^TS1360 .*"blue"/),
+    ]);
+    expect(outputErrors("{ theme: theme === 'dark' ? 'blue' : theme, at: LATER }")).toEqual([
+      expect.stringMatching(/^TS1360 .*"blue"/),
+    ]);
   });
 
   it.each([

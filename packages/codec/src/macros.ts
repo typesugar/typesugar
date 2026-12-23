@@ -20,6 +20,8 @@ import {
   globalRegistry,
   isJSDocTagAtLineStart,
   isJSDocTagDecorator,
+  isJSDocTagWithoutList,
+  jsDocTagPosition,
   isSyntheticNode,
   readJSDocTagArguments,
 } from "@typesugar/core";
@@ -237,9 +239,9 @@ function evalLiteral(node: ts.Expression): unknown {
   if (ts.isObjectLiteralExpression(node)) {
     const obj: Record<string, unknown> = {};
     for (const prop of node.properties) {
-      if (ts.isPropertyAssignment(prop) && prop.name && ts.isIdentifier(prop.name)) {
-        obj[prop.name.text] = evalLiteral(prop.initializer);
-      }
+      if (!ts.isPropertyAssignment(prop)) return undefined;
+      if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) return undefined;
+      obj[prop.name.text] = evalLiteral(prop.initializer);
     }
     return obj;
   }
@@ -265,43 +267,83 @@ interface FieldAnnotation {
   args: readonly ts.Expression[];
 }
 
+/** A JSDoc tag that is codec's by its name and its place, with its argument list. */
+interface CodecTag {
+  tag: ts.JSDocTag;
+  list: ReturnType<typeof readJSDocTagArguments>;
+}
+
+/**
+ * The tags of `declaration` with a name in `names`: each starts a line of the
+ * comment, or, as decorators do, directly follows the list of the tag before it.
+ * A tag in the string of a list, `@defaultValue("see @removed(3)")`, is only text.
+ *
+ * Read from the declaration as the user wrote it, in whichever file that is.
+ */
+function codecTags(
+  declaration: ts.Node,
+  names: ReadonlySet<string>,
+  /** Called for a tag with a list that comes after other text on its line. */
+  onMidLine?: (tag: ts.JSDocTag) => void
+): CodecTag[] {
+  const found: CodecTag[] = [];
+  const { text } = declaration.getSourceFile();
+  let previousEnd: number | undefined;
+  for (const tag of ts.getJSDocTags(declaration)) {
+    if (previousEnd !== undefined && tag.pos < previousEnd) continue;
+    const follows = previousEnd !== undefined && text.slice(previousEnd, tag.pos).trim() === "";
+    const isOurs = names.has(tag.tagName.text);
+    if (follows || isJSDocTagAtLineStart(tag)) {
+      const list = readJSDocTagArguments(tag);
+      previousEnd = list.end;
+      if (isOurs) found.push({ tag, list });
+    } else if (isOurs && text[tag.tagName.end] === "(" && jsDocTagPosition(tag) === "mid-line") {
+      onMidLine?.(tag);
+    }
+  }
+  return found;
+}
+
+/** `@since 2`, which reads as a forgotten `@since(2)`. `@since 1.4.0` is documentation. */
+function forgottenList({ tag, list }: CodecTag): string | undefined {
+  const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
+  if (list.written || !/^\d+$/.test(text)) return undefined;
+  return `Write @${tag.tagName.text}(${text}). Without parentheses it is documentation.`;
+}
+
 /**
  * The annotations of `member` in its JSDoc comment. `@since 1.4` and
  * `@defaultValue the theme` are ordinary documentation: only a tag with an
- * argument list, `@since(2)`, is codec's. Like decorators, several can stand on
- * one line, each directly after the list before it.
- *
- * Read from the member as the user wrote it, in whichever file that is.
+ * argument list, `@since(2)`, is codec's.
  */
 function taggedAnnotations(
   member: ts.Declaration,
-  onError?: FieldMetaErrorReporter
+  onError?: FieldMetaErrorReporter,
+  onWarning?: FieldMetaErrorReporter
 ): FieldAnnotation[] {
   const found: FieldAnnotation[] = [];
-  let previousEnd: number | undefined;
-  for (const tag of ts.getJSDocTags(member)) {
+  const midLine = (tag: ts.JSDocTag) =>
+    onWarning?.(
+      tag,
+      `@${tag.tagName.text}(...) is ignored here: an annotation must start a line of the comment, ` +
+        `or directly follow another one.`
+    );
+  for (const codecTag of codecTags(member, FIELD_ANNOTATIONS, midLine)) {
+    const { tag, list } = codecTag;
     const name = tag.tagName.text;
-    const follows =
-      previousEnd !== undefined &&
-      member.getSourceFile().text.slice(previousEnd, tag.pos).trim() === "";
-    if (!FIELD_ANNOTATIONS.has(name) || !(follows || isJSDocTagAtLineStart(tag))) continue;
-    const { args, written, end, problem } = readJSDocTagArguments(tag);
-    if (problem) {
+    if (list.problem) {
       onError?.(
-        problem.at,
+        list.problem.at,
         name === "defaultValue"
-          ? `${problem.message} For an interface, pass it to codecSchema<T>(version, { field: value }).`
-          : problem.message
+          ? `${list.problem.message} For an interface, pass it to codecSchema<T>(version, { field: value }).`
+          : list.problem.message
       );
-    } else if (written) {
-      found.push({ name, node: tag, args });
+    } else if (list.written) {
+      found.push({ name, node: tag, args: list.args });
     } else if (name === "since" || name === "removed") {
-      const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
-      if (/^\d+$/.test(text)) {
-        onError?.(tag, `Write @${name}(${text}). Without parentheses it is documentation.`);
-      }
+      const message = forgottenList(codecTag);
+      if (message) onError?.(tag, message);
     }
-    previousEnd = end;
   }
   return found;
 }
@@ -312,10 +354,14 @@ function taggedAnnotations(
  */
 export function readFieldMeta(
   member: ts.Declaration,
-  onError?: FieldMetaErrorReporter
+  onError?: FieldMetaErrorReporter,
+  onWarning?: FieldMetaErrorReporter
 ): FieldDecoratorMeta {
   const meta: FieldDecoratorMeta = {};
-  const annotations = taggedAnnotations(member, onError);
+  // A library's `@since 2` is most likely its own documentation, and the user
+  // can't change it: only its well-formed annotations count.
+  if (member.getSourceFile().isDeclarationFile) onError = onWarning = undefined;
+  const annotations = taggedAnnotations(member, onError, onWarning);
   for (const dec of memberDecorators(member)) {
     const name = getDecoratorName(dec);
     if (name && FIELD_ANNOTATIONS.has(name)) {
@@ -399,6 +445,23 @@ function numberToAst(f: ts.NodeFactory, n: number): ts.Expression {
     : f.createNumericLiteral(n);
 }
 
+/** `value satisfies Settings["theme"]`: what checks the output checks the value's type too. */
+function checkedAs(
+  f: ts.NodeFactory,
+  value: ts.Expression,
+  type: ts.TypeNode,
+  field: string
+): ts.Expression {
+  const member = f.createIndexedAccessTypeNode(
+    cloneWithoutPositions(type),
+    f.createLiteralTypeNode(f.createStringLiteral(field))
+  );
+  const operand = ts.isLeftHandSideExpression(value)
+    ? value
+    : f.createParenthesizedExpression(value);
+  return ts.setTextRange(f.createSatisfiesExpression(operand, member), value);
+}
+
 function fieldToAst(f: ts.NodeFactory, d: FieldDescriptor): ts.Expression {
   const props: ts.ObjectLiteralElementLike[] = [
     f.createPropertyAssignment("name", f.createStringLiteral(d.name)),
@@ -455,11 +518,11 @@ function readCodecOptions(
     for (const k of Object.keys(o)) {
       if (k !== "version" && k !== "format") return bad(`unknown option '${k}'`);
     }
-    const version = o.version === undefined ? 1 : o.version;
+    const version = "version" in o ? o.version : 1;
     if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
       return bad("'version' must be an integer literal >= 1");
     }
-    if (o.format !== undefined && o.format !== "json" && o.format !== "binary") {
+    if ("format" in o && o.format !== "json" && o.format !== "binary") {
       return bad(`'format' must be "json" or "binary"`);
     }
     return { version, format: o.format as "json" | "binary" | undefined };
@@ -566,12 +629,14 @@ interface SchemaSource {
   label: string;
   /** Defaults given in a call, by field. */
   defaults?: ReadonlyMap<string, ts.Expression>;
+  /** The type as the call names it. */
+  typeNode?: ts.TypeNode;
 }
 
 /** `defineSchema("Name", { version, fields })` for a type; undefined when its fields can't be read. */
 function schemaCall(
   ctx: MacroContext,
-  { name, type, options, scope, at, label, defaults }: SchemaSource
+  { name, type, options, scope, at, label, defaults, typeNode }: SchemaSource
 ): ts.Expression | undefined {
   const checker = ctx.typeChecker;
   let properties: ts.Symbol[];
@@ -587,6 +652,9 @@ function schemaCall(
   const reportAt = (node: ts.Node, message: string) =>
     ctx.reportError(node.getSourceFile() === ctx.sourceFile ? node : at, message);
 
+  const warnAt = (node: ts.Node, message: string) =>
+    ctx.reportWarning(node.getSourceFile() === ctx.sourceFile ? node : at, message);
+
   const fields: FieldDescriptor[] = [];
   const declarations = new Map<string, ts.Node>();
   let malformed = false;
@@ -600,10 +668,14 @@ function schemaCall(
     // Read from the field's own declaration, not from this class's members, so an
     // inherited field keeps the annotations its base class gives it.
     const meta = decl
-      ? readFieldMeta(decl, (node, message) => {
-          malformed = true;
-          reportAt(node, message);
-        })
+      ? readFieldMeta(
+          decl,
+          (node, message) => {
+            malformed = true;
+            reportAt(node, message);
+          },
+          warnAt
+        )
       : {};
 
     const inheritedDefault = meta.defaultValueExpr;
@@ -713,7 +785,13 @@ function schemaCall(
     f.createPropertyAssignment(
       "fields",
       f.createArrayLiteralExpression(
-        fields.map((d) => fieldToAst(f, d)),
+        fields.map((d) => {
+          const given = typeNode && defaults?.get(d.name);
+          return fieldToAst(
+            f,
+            given ? { ...d, defaultValueExpr: checkedAs(f, given, typeNode, d.name) } : d
+          );
+        }),
         true
       )
     )
@@ -727,12 +805,12 @@ function schemaCall(
   ]);
 }
 
+const CODEC: ReadonlySet<string> = new Set(["codec"]);
+
 /** Every `@codec` on a declaration, as a decorator or a JSDoc tag. */
 function codecAnnotations(declaration: ts.Node): ts.Node[] {
   return [
-    ...ts
-      .getJSDocTags(declaration)
-      .filter((tag) => tag.tagName.text === "codec" && isJSDocTagAtLineStart(tag)),
+    ...codecTags(declaration, CODEC).map(({ tag }) => tag),
     ...memberDecorators(declaration).filter((d) => getDecoratorName(d) === "codec"),
   ];
 }
@@ -742,6 +820,7 @@ export const codecMacro = defineAttributeMacro({
   module: "@typesugar/codec",
   description: "Generate versioned codec for a type with schema evolution",
   validTargets: ["interface", "class"],
+  takesTagArguments: true,
   expand(ctx: MacroContext, decorator, target, args) {
     if (!ts.isClassDeclaration(target) && !ts.isInterfaceDeclaration(target)) {
       return target;
@@ -765,6 +844,13 @@ export const codecMacro = defineAttributeMacro({
       return target;
     }
 
+    const [forgotten] = codecTags(ts.getOriginalNode(target), CODEC).flatMap(
+      (tag) => forgottenList(tag) ?? []
+    );
+    if (forgotten) {
+      ctx.reportError(decorator, forgotten);
+      return target;
+    }
     const options = readCodecOptions(ctx, decorator, args as readonly ts.Expression[]);
     if (!options) return target;
 
@@ -862,6 +948,7 @@ export const codecSchemaMacro = defineExpressionMacro({
         at: callExpr,
         label: "codecSchema",
         defaults,
+        typeNode,
       }) ?? callExpr
     );
   },
@@ -907,6 +994,8 @@ function fieldDecoratorMacro(name: string, description: string) {
     description,
     validTargets: ["property"],
     expand(ctx, decorator, target, _args) {
+      // `@since 1.2.0` on a type is documentation.
+      if (isJSDocTagWithoutList(decorator, ctx.sourceFile)) return target;
       return stripDecorator(ctx, decorator, target) as typeof target;
     },
   });

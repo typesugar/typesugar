@@ -266,7 +266,12 @@ class UserProfile {
 `@defaultValue`; the decorator accepts any expression and emits it as written.
 Without parentheses, a field's `@since 1.4` or `@defaultValue the light theme` is
 documentation and changes nothing. `@since 2`, a whole number alone, is an error, because
-it reads as a forgotten `@since(2)`.
+it reads as a forgotten `@since(2)`; so is `@codec 2`. In a package's `.d.ts`, only annotations with a valid
+list count, and nothing else in its comments is reported.
+
+Start the comment's line with the annotation, or put it directly after another one. After a sentence
+(`/** The address. @since(2) */`) it is ignored with a warning. Start each member on a line of its own: TypeScript
+doesn't attach a comment that follows the `{` on the same line, so its annotations are ignored without one.
 
 A field has at most one annotation of each kind, and a type one `@codec`. A
 second one, as a tag or a decorator, is an error.
@@ -296,11 +301,11 @@ const SettingsSchema = codecSchema<Settings>(2, { theme: DEFAULT_THEME });
 const settingsCodec = createJsonCodec<Settings>(SettingsSchema);
 ```
 
-The first argument is the version, or `{ version, format }`. Pass `{}` when every default is in a tag. TypeScript checks each default against its member's type, without the transformer too. A default for a field that has a `@defaultValue`, and a call for a type that has a `@codec`, are errors.
+The first argument is the version, or `{ version, format }`. Pass `{}` when every default is in a tag. Each default is checked against its member's type by plain `tsc`, `typesugar check` and the editor. A default for a field that has a `@defaultValue`, and a call for a type that has a `@codec`, are errors.
 
 `@codec` also:
 
-- includes inherited fields, with the annotations their base class gives them. A package's `.d.ts` file keeps the tags but not the decorators. A default inherited from another file can only use literals, globals and names it declares itself.
+- includes inherited fields, with the annotations their base class gives them. A package's `.d.ts` file keeps the tags but not the decorators. A decorator's default inherited from another file can only use literals, globals and names it declares itself.
 - marks a field `optional` when its type admits `undefined`, or is `any` or `unknown`.
 - reports an error for a `private` or `protected` field, which would otherwise be written to the data. Name it `#field` to leave it out.
 - reports an error when a value of this file called `<Name>Schema`, the constant it generates, is already in scope.
