@@ -92,7 +92,8 @@ export function isTypeNodeNameableAt(
   return ok;
 }
 
-function leftmostIdentifier(name: ts.EntityName): ts.Identifier {
+/** `A` in `A.B.C`. */
+export function leftmostIdentifier(name: ts.EntityName): ts.Identifier {
   return ts.isIdentifier(name) ? name : leftmostIdentifier(name.left);
 }
 

@@ -719,9 +719,9 @@ npm install @typesugar/effect effect
 ```typescript
 // Service & Layer (primary)
 service(); // decorator
-layer(); // decorator
+layer<S, [Requires], Error>(impl); // a layer for S, also a decorator: @layer(S, { requires })
 layerMake<R>(); // ZIO-style explicit wiring
-resolveLayer<R>(); // implicit wiring from the @layer consts in scope
+resolveLayer<R>(); // implicit wiring from the layer consts in scope
 // "@typesugar/effect/macros": formatDebugTree() — resolved graph visualization
 
 // Derives
