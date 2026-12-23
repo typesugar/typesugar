@@ -180,7 +180,11 @@ Access decorator arguments through `args`:
 globalRegistry.register(
   defineAttributeMacro({
     name: "route",
+    module: "my-macros",
     validTargets: ["method"],
+    // Only for the tag `/** @route("/users") */`, see below:
+    takesTagArguments: true,
+    expandsTaggedMembers: true,
     expand(ctx, decorator, target, args) {
       const [path] = args;
       if (!path || !ts.isStringLiteral(path)) {
@@ -188,7 +192,7 @@ globalRegistry.register(
         return target;
       }
       if (!path.text.startsWith("/")) {
-        ctx.reportWarning(path, `route path "${path.text}" should start with "/"`);
+        ctx.reportWarning(decorator, `route path "${path.text}" should start with "/"`);
       }
       return target;
     },
@@ -201,14 +205,26 @@ globalRegistry.register(
 
 ### Arguments in a JSDoc tag
 
-`/** @route("/users") */` runs the macro on a declaration in a file that imports its `module`. Two options decide what the tag may do:
+With `module` and both options below, the `@route` above also works as a tag, in a file that imports `my-macros`:
+
+```typescript
+import "my-macros";
+
+class Users {
+  /** @route("/users") */
+  list() {}
+}
+```
+
+Without `module`, a tag never runs the macro. The options decide what the tag may do:
 
 | Option                       | Effect                                                                                                                                                                                                               |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `takesTagArguments: true`    | `args` holds the list after the tag's name. It can hold only literals; any other expression is an error, and `expand` doesn't run. Without the option, `args` is empty and the text after the name is documentation. |
 | `expandsTaggedMembers: true` | `expand` also runs for a tag on a class member. `target` can be any member, a constructor too, so check its kind. Without the option, a tag on a member does nothing.                                                |
 
-TypeScript doesn't check a comment, so check each argument's kind, as above.
+TypeScript doesn't check a comment, so check each argument's kind, as above. Report at `decorator`, not at an
+argument: a tag's arguments have no position in the file.
 
 ## Returning Multiple Nodes
 

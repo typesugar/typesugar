@@ -38,7 +38,12 @@ import {
   withJsDocTag,
 } from "@typesugar/core";
 import { checkRefinedRoutes } from "./refined-routes.js";
-import { checkEffectAnnotations, type EffectAnnotation, type EffectKind } from "./effects.js";
+import {
+  BUILT_IN_EFFECTS,
+  checkEffectAnnotations,
+  type EffectAnnotation,
+  type EffectKind,
+} from "./effects.js";
 
 /**
  * Every macro in this file is scoped to this module (TSP-1): it only fires on an
@@ -1574,7 +1579,17 @@ export const effectAttribute = defineAttributeMacro({
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
     // `@effect Clears the cache.` is documentation; `@effect()` lacks a name.
-    if (args.length === 0 && isJSDocTagWithoutList(decorator, ctx.sourceFile)) return target;
+    if (args.length === 0 && isJSDocTagWithoutList(decorator, ctx.sourceFile)) {
+      const names = effectNamesWithoutList(decorator, ctx.sourceFile);
+      if (names.length > 0) {
+        ctx.reportWarning(
+          decorator,
+          `Write @effect(${names.map((name) => `"${name}"`).join(", ")}). ` +
+            `Without parentheses it is documentation.`
+        );
+      }
+      return target;
+    }
     // TypeScript checks that a decorator's arguments are strings, and nothing in a
     // comment. Any name is allowed in both: an effect can be the user's own.
     if (isJSDocTagDecorator(decorator) && !args.every(ts.isStringLiteral)) {
@@ -1602,6 +1617,18 @@ export const effectAttribute = defineAttributeMacro({
     return target;
   },
 });
+
+/**
+ * The effects of `@effect io, "async"`, a tag that reads as a forgotten list:
+ * all of its text is names of built-in effects. Otherwise none.
+ */
+function effectNamesWithoutList(tag: ts.Decorator, file: ts.SourceFile): string[] {
+  const builtIn: readonly string[] = BUILT_IN_EFFECTS;
+  // `*` starts the comment's next line, which the tag runs into.
+  const [, ...words] = file.text.slice(tag.pos, tag.end).split(/[\s,*]+/);
+  const names = words.filter(Boolean).map((word) => word.replace(/^(["'`])(.*)\1$/, "$2"));
+  return names.every((name) => builtIn.includes(name)) ? names : [];
+}
 
 function declName(decl: PureTarget | HeldFunction): string {
   if (!decl.name) return "anonymous";
