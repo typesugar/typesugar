@@ -153,8 +153,12 @@ a local of the same name shadows the parameter (`const S = ...` in a nested call
 the parameter is not passed: the instance is resolved from scope instead, with a warning.
 
 A value of type `A` that you narrowed or awaited still gets the parameter for `A`:
-`value ? print(value) : …`. So does an empty list or `null` that can be an `A`, and every
-value of type `any`, with a warning, because nothing says that it is an `A`. When something else could be meant too (a second parameter
+`value ? print(value) : …`. So does an empty list or `null` that can be an `A`, and a name
+that a `let:` block binds to an `A`.
+
+A value of type `any` passed by itself (`print(JSON.parse(text))`) needs an instance for `any`.
+Inside another value (`printItem({ v: x })`) it gets the enclosing parameter, with a warning, because
+nothing says that it is an `A`. When something else could be meant too (a second parameter
 `Show<B>`, or an instance `Show<any>` in scope), the call is an error, and you pass the instance.
 
 The type is the one TypeScript infers for the call, wherever it comes from: an argument, a property of one (`f<A>(o: { v: A }, S: Show<A> = implicit())`), a callback's return type, or the type the result is assigned to. `S` can also ask for a type built from the parameter, such as `Show<A[]>`.
@@ -172,7 +176,9 @@ const showItems: Show<Item[]> = { show: (items) => `${items.length} items` };
 
 Without the annotation, the types of the instance's own members decide. An instance whose `show` takes another type than `Item[]`, such as `any`, `unknown` or `readonly Item[]`, isn't used.
 
-`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning.
+`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
+
+Three kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)`, a tagged template, and a call through a type whose signature has no `S` (`const p: (n: number) => void = print`).
 
 ### Lists of Mixed Types {#mixed-lists}
 
@@ -860,6 +866,12 @@ different type of the same shape (two classes with the same fields, `UserId` and
 the value's own type wins, wherever it is declared: for a `Point` value, an imported
 `Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same shape. A same-shape
 instance is used only for a type with no instance of its own.
+
+Two shapes match when each can be assigned to the other, so an `Eq<{ n: number }>` also
+serves a `Memo` declared as `{ n: number; by?: string }`, and ignores `by`. `= implicit()`
+does that only where the call passes a value of type `A` itself (`f<A>(a: A, E: Eq<A> = implicit())`)
+or names it (`f<Memo>(…)`). Anywhere else, such as `Eq<A[]>` or `xs: A[]`, the instance must be for the same type
+or one with exactly the same fields: otherwise it is TS9001, and a note names the instance.
 
 An enum is assignable to and from `number` (or `string`), so a `Show<number>`
 instance matches an enum value too. A value of an enum type, or one of its
