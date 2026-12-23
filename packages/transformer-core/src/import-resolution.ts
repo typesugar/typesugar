@@ -93,6 +93,24 @@ export function recordMacroImport(
 // ---------------------------------------------------------------------------
 
 /**
+ * Is `node` the name `parent` declares or selects (`const x`, `a.x`), not a
+ * reference? The name of `{ x }` and `export { x }` refers to `x` as well.
+ */
+function isNameOf(node: ts.Identifier, parent: ts.Node | undefined): boolean {
+  if (!parent || (parent as { name?: ts.Node }).name !== node) return false;
+  if (ts.isShorthandPropertyAssignment(parent)) return false;
+  return !(ts.isExportSpecifier(parent) && !parent.propertyName);
+}
+
+/** `Option` in `import O = Option.Some`, which refers to an import; not `import x = require("m")`. */
+function importEqualsRoot(stmt: ts.ImportEqualsDeclaration): string | undefined {
+  if (ts.isExternalModuleReference(stmt.moduleReference)) return undefined;
+  let root = stmt.moduleReference;
+  while (ts.isQualifiedName(root)) root = root.left;
+  return root.text;
+}
+
+/**
  * Collect the identifier texts still used as VALUE references in the
  * transformed (non-import) statements: skips type positions, property-access
  * names, and declaration names, but counts shorthand properties and
@@ -105,18 +123,17 @@ export function collectValueReferences(statements: readonly ts.Statement[]): Set
   const stack: Array<[ts.Node, ts.Node | undefined]> = [];
   for (const stmt of statements) {
     if (ts.isImportDeclaration(stmt)) continue;
-    if (ts.isImportEqualsDeclaration(stmt)) continue;
+    if (ts.isImportEqualsDeclaration(stmt)) {
+      const root = stmt.isTypeOnly ? undefined : importEqualsRoot(stmt);
+      if (root !== undefined) refs.add(root);
+      continue;
+    }
     stack.push([stmt, undefined]);
   }
   while (stack.length > 0) {
     const [node, parent] = stack.pop()!;
     if (ts.isIdentifier(node)) {
-      if (parent && (parent as { name?: ts.Node }).name === node) {
-        if (ts.isShorthandPropertyAssignment(parent)) refs.add(node.text);
-        else if (ts.isExportSpecifier(parent) && !parent.propertyName) refs.add(node.text);
-        continue;
-      }
-      refs.add(node.text);
+      if (!isNameOf(node, parent)) refs.add(node.text);
       continue;
     }
     if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) continue;
@@ -135,22 +152,29 @@ export function collectValueReferences(statements: readonly ts.Statement[]): Set
 
 /**
  * Collect every identifier text used in `statements` (imports excluded), in
- * value AND type positions. Deliberately over-inclusive -- only the name side
- * of `a.b` and `A.B` is skipped -- because it decides when an import is KEPT:
- * a false hit keeps an import, which is the pre-existing behaviour.
+ * value AND type positions. Deliberately over-inclusive -- only names that can
+ * never refer to an import are skipped: the name side of `a.b` and `A.B`, and
+ * a declaration's own name (a derive declares `const Clone` in the type's
+ * namespace) -- because it decides when an import is KEPT: a false hit keeps
+ * an import, which is the pre-existing behaviour.
  */
 function collectAllReferences(statements: readonly ts.Statement[]): Set<string> {
   const refs = new Set<string>();
   // Iterative, as collectValueReferences.
   const stack: Array<[ts.Node, ts.Node | undefined]> = [];
   for (const stmt of statements) {
-    if (ts.isImportDeclaration(stmt) || ts.isImportEqualsDeclaration(stmt)) continue;
+    if (ts.isImportDeclaration(stmt)) continue;
+    if (ts.isImportEqualsDeclaration(stmt)) {
+      const root = importEqualsRoot(stmt);
+      if (root !== undefined) refs.add(root);
+      continue;
+    }
     stack.push([stmt, undefined]);
   }
   while (stack.length > 0) {
     const [node, parent] = stack.pop()!;
     if (ts.isIdentifier(node)) {
-      if (parent && ts.isPropertyAccessExpression(parent) && parent.name === node) continue;
+      if (isNameOf(node, parent)) continue;
       if (parent && ts.isQualifiedName(parent) && parent.right === node) continue;
       refs.add(node.text);
       continue;
@@ -169,24 +193,6 @@ function originalSourceFile(node: ts.Node): ts.SourceFile | undefined {
   return n;
 }
 
-/**
- * Remove or trim import declarations whose specifiers resolved to macros.
- *
- * A specifier is only removed when no value reference to its local name
- * survives in the transformed statements: an opted-out call (`"use no
- * typesugar"`, `// @ts-no-typesugar`), a value use (`const f = pipe`,
- * `export { pipe }`) or a call left unexpanded still needs the runtime
- * binding (deep-review core #11). Name-based, so a same-named shadowing local
- * also keeps the import -- a harmless false positive.
- *
- * In the same declaration, a NON-macro specifier is removed when the original
- * file used its name but the transformed statements no longer do, in any
- * position: every use was inside a macro call that expanded away (`Clone` in
- * `import { summon, Clone } from "typesugar"; summon<Clone<P>>()`). tsc and
- * esbuild would elide it anyway, except under `verbatimModuleSyntax`, where it
- * stayed in the emitted JS as a runtime import of the macro package. A
- * specifier the original file never used is left alone.
- */
 /**
  * A statement that prints nothing but `stmt`'s leading comments (copied as
  * synthetic comments; the printer drops an original node's comments with the
@@ -347,10 +353,32 @@ export function runsReexportingFile(
 }
 
 /**
- * Remove what the imports in `macroImportSpecifiers` brought in for macros and
- * nothing uses any more. An import left without a name goes. When `stillRuns`
- * says that its file still runs, `import "./file"` stays, also beside an import
- * of types, which TypeScript drops.
+ * Remove or trim import declarations whose specifiers resolved to macros.
+ *
+ * A specifier is only removed when no value reference to its local name
+ * survives in the transformed statements: an opted-out call (`"use no
+ * typesugar"`, `// @ts-no-typesugar`), a value use (`const f = pipe`,
+ * `export { pipe }`) or a call left unexpanded still needs the runtime
+ * binding (deep-review core #11). Name-based, so a same-named shadowing local
+ * also keeps the import -- a harmless false positive.
+ *
+ * In the same declaration, a NON-macro specifier is removed when the original
+ * file used its name but the transformed statements no longer do, in any
+ * position: every use was inside a macro call that expanded away (`Clone` in
+ * `import { summon, Clone } from "typesugar"; summon<Clone<P>>()`). tsc and
+ * esbuild would elide it anyway, except under `verbatimModuleSyntax`, where it
+ * stayed in the emitted JS as a runtime import of the macro package. A
+ * specifier the original file never used is left alone.
+ *
+ * `appliedTagNames` are the names JSDoc macro tags spelled (`@tailrec`,
+ * `@derive(Clone)`). A tag is a comment, so its names are in no reference
+ * walk, before or after: a specifier imported from a macro module goes when a
+ * tag used its name and nothing in the transformed statements does. A
+ * type-only one is left, since no JavaScript emit keeps it; so is one from the
+ * user's own module, whose import may be there for its side effects.
+ *
+ * When `stillRuns` says that the file of a trimmed import still runs, `import
+ * "./file"` stays, also beside an import of types, which TypeScript drops.
  */
 export function cleanupMacroImports(
   factory: ts.NodeFactory,
@@ -360,12 +388,15 @@ export function cleanupMacroImports(
   >,
   statements: ts.Statement[],
   verbose: boolean,
+  appliedTagNames: ReadonlySet<string> = new Set(),
   stillRuns: (decl: ts.ImportDeclaration, macros: MacroImportBindings) => boolean = () => false
 ): ts.Statement[] {
-  if (macroImportSpecifiers.size === 0) return statements;
+  if (macroImportSpecifiers.size === 0 && appliedTagNames.size === 0) return statements;
 
   const stillReferenced = collectValueReferences(statements);
   let usedAfter: Set<string> | undefined;
+  const unusedAfter = (name: string): boolean =>
+    !(usedAfter ??= collectAllReferences(statements)).has(name);
   const usedBefore = new Map<ts.SourceFile, Set<string>>();
   /** True when the original file used `name` and the transformed code does not. */
   const consumedByExpansion = (decl: ts.ImportDeclaration, name: string): boolean => {
@@ -376,20 +407,14 @@ export function cleanupMacroImports(
       before = collectAllReferences(sf.statements);
       usedBefore.set(sf, before);
     }
-    if (!before.has(name)) return false;
-    usedAfter ??= collectAllReferences(statements);
-    return !usedAfter.has(name);
+    return before.has(name) && unusedAfter(name);
   };
+  const consumedByTag = (name: string): boolean => appliedTagNames.has(name) && unusedAfter(name);
+  const noMacroSpecifiers: ReadonlySet<ts.ImportSpecifier | "namespace" | "default"> = new Set();
   const result: ts.Statement[] = [];
 
   for (const stmt of statements) {
     if (!ts.isImportDeclaration(stmt)) {
-      result.push(stmt);
-      continue;
-    }
-
-    const tracked = macroImportSpecifiers.get(stmt);
-    if (!tracked) {
       result.push(stmt);
       continue;
     }
@@ -400,6 +425,15 @@ export function cleanupMacroImports(
       continue;
     }
 
+    const macroSpecifiers = macroImportSpecifiers.get(stmt);
+    const mayHoldTagNames =
+      appliedTagNames.size > 0 && !importClause.isTypeOnly && isMacroModuleImport(stmt);
+    if (!macroSpecifiers && !mayHoldTagNames) {
+      result.push(stmt);
+      continue;
+    }
+    const tracked = macroSpecifiers ?? noMacroSpecifiers;
+
     const hasDefaultImport = importClause.name !== undefined;
     const defaultIsMacro =
       tracked.has("default") && !stillReferenced.has(importClause.name?.text ?? "");
@@ -407,10 +441,15 @@ export function cleanupMacroImports(
 
     const namedBindings = importClause.namedBindings;
     let newNamedBindings: ts.NamedImportBindings | undefined;
+    let onlyTypesLeft = false;
 
     if (namedBindings) {
       if (ts.isNamespaceImport(namedBindings)) {
-        if (tracked.has("namespace") && !stillReferenced.has(namedBindings.name.text)) {
+        const name = namedBindings.name.text;
+        if (
+          (tracked.has("namespace") && !stillReferenced.has(name)) ||
+          (mayHoldTagNames && consumedByTag(name))
+        ) {
           newNamedBindings = undefined;
         } else {
           newNamedBindings = namedBindings;
@@ -419,13 +458,28 @@ export function cleanupMacroImports(
         const remainingSpecifiers = namedBindings.elements.filter((spec) =>
           tracked.has(spec)
             ? stillReferenced.has(spec.name.text)
-            : !consumedByExpansion(stmt, spec.name.text)
+            : !(macroSpecifiers && consumedByExpansion(stmt, spec.name.text)) &&
+              !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text))
         );
 
-        if (remainingSpecifiers.length === namedBindings.elements.length) {
+        const trimmed = remainingSpecifiers.length < namedBindings.elements.length;
+        // `import { type A }` still runs the module under `verbatimModuleSyntax`,
+        // which only the removed names asked for. `import type { A }` does not.
+        onlyTypesLeft =
+          !keepDefault &&
+          (trimmed || hasDefaultImport) &&
+          remainingSpecifiers.every((spec) => spec.isTypeOnly);
+        if (!trimmed && !onlyTypesLeft) {
           newNamedBindings = namedBindings;
         } else if (remainingSpecifiers.length > 0) {
-          newNamedBindings = factory.updateNamedImports(namedBindings, remainingSpecifiers);
+          newNamedBindings = factory.updateNamedImports(
+            namedBindings,
+            onlyTypesLeft
+              ? remainingSpecifiers.map((spec) =>
+                  factory.updateImportSpecifier(spec, false, spec.propertyName, spec.name)
+                )
+              : remainingSpecifiers
+          );
         } else {
           newNamedBindings = undefined;
         }
@@ -477,7 +531,7 @@ export function cleanupMacroImports(
 
     const newImportClause = factory.updateImportClause(
       importClause,
-      importClause.isTypeOnly,
+      importClause.isTypeOnly || onlyTypesLeft,
       keepDefault ? importClause.name : undefined,
       newNamedBindings
     );
@@ -893,6 +947,13 @@ export function isMacroModuleSpecifier(spec: string): boolean {
     macroModulesCache = { version: undefined, size: all.length, last, modules: modulesOf(all) };
   }
   return macroModulesCache.modules.has(spec);
+}
+
+/** Does this declaration import typesugar, or a module that provides macros? */
+export function isMacroModuleImport(decl: ts.ImportDeclaration): boolean {
+  if (!ts.isStringLiteral(decl.moduleSpecifier)) return false;
+  const spec = decl.moduleSpecifier.text;
+  return spec.startsWith("typesugar/") || isMacroModuleSpecifier(spec);
 }
 
 function modulesOf(all: readonly MacroDefinition[] = globalRegistry.getAll()): Set<string> {

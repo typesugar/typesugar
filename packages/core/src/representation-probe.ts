@@ -48,11 +48,16 @@ export type HasMember = boolean | "open" | undefined;
  *
  * - `"mismatch"`: its declared type is neither the representation's nor the
  *   member's (`value: number` on `@opaque string`);
+ * - `"partial"`: it is the member's, and the value can be one without the member
+ *   (`value: string` on `@opaque { value: string } | string`), where the read
+ *   gives `undefined` or throws;
  * - `"unknown"`: TypeScript has no type for the tag (a name that isn't in scope).
  */
 export interface ValueAccessor {
   readonly reads: "representation" | "member";
-  readonly problem?: "mismatch" | "unknown";
+  readonly problem?: "mismatch" | "partial" | "unknown";
+  /** With `"partial"`: its declared type is the whole representation's as well as the member's. */
+  readonly isWhole?: boolean;
 }
 
 const UNKNOWN: ValueAccessor = { reads: "representation", problem: "unknown" };
@@ -79,15 +84,26 @@ export function askValue(
       if (own.length > 0 && declared.flags & ts.TypeFlags.Any) {
         return { reads: own.some((m) => m.isDeclared) ? "member" : "representation" };
       }
+      // What a read of the member gives where there is none: `undefined`, or it throws.
+      const isPartial = probe
+        .partsOf(whole)
+        .some(
+          (t) =>
+            hasMember(checker, t, "value") === false &&
+            (isNullish(t) || !checker.isTypeAssignableTo(checker.getUndefinedType(), declared))
+        );
+      const member: ValueAccessor = isPartial
+        ? { reads: "member", problem: "partial", isWhole: probe.fits[0]!(whole, declared) }
+        : { reads: "member" };
       // An `any` is assignable both ways, which says nothing.
       const known = own.filter((m) => !(m.type.flags & ts.TypeFlags.Any));
       for (const fits of probe.fits) {
         const isMember = (m: (typeof own)[number]): boolean => fits(m.type, declared);
         // Of two that fit alike, a member that is declared (`Tree`, with a
         // `value: Tree`), then the representation, then a member of any name.
-        if (known.some((m) => m.isDeclared && isMember(m))) return { reads: "member" };
+        if (known.some((m) => m.isDeclared && isMember(m))) return member;
         if (fits(whole, declared)) return { reads: "representation" };
-        if (known.some(isMember)) return { reads: "member" };
+        if (known.some(isMember)) return member;
       }
       if (own.length === 0) return { reads: "representation", problem: "mismatch" };
       return { reads: "member", problem: known.length < own.length ? undefined : "mismatch" };
@@ -98,13 +114,14 @@ export function askValue(
 /**
  * Has a value of `opaque` a property `name`, for each type its representation
  * can be: an answer, or a number for whatever type parameter `i` stands for.
- * Undefined when that can't be told.
+ * Undefined when that can't be told. With `copied`: has a copy of it (`{ ...x }`)?
  */
 export function askMember(
   program: ts.Program,
   opaque: ts.InterfaceDeclaration,
   tag: string,
-  name: string
+  name: string,
+  copied = false
 ): readonly (HasMember | number)[] | undefined {
   return ask(program, opaque, tag, (probe) => {
     const type = probe.declaredType(opaque);
@@ -113,7 +130,7 @@ export function askMember(
     const parameters = (type as ts.InterfaceType).typeParameters ?? [];
     return probe.partsOf(whole, parameters).map((t) => {
       const parameter = parameters.indexOf(t as ts.TypeParameter);
-      return parameter >= 0 ? parameter : hasMember(probe.checker, t, name);
+      return parameter >= 0 ? parameter : hasMember(probe.checker, t, name, copied);
     });
   });
 }
@@ -137,8 +154,17 @@ export function askOnlyValue(
   });
 }
 
-/** Has a value of `type` a property of this name? A checker's own answer, of any program. */
-export function hasMember(checker: ts.TypeChecker, type: ts.Type, name: string): HasMember {
+/**
+ * Has a value of `type` a property of this name, or with `copied`, a spread of
+ * it? A checker's own answer, of any program.
+ */
+export function hasMember(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  name: string,
+  copied = false
+): HasMember {
+  if (copied && isCopiedEmpty(checker, type)) return false;
   if (checker.getPropertyOfType(type, name)) return true;
   if (openMember(checker, type)) return "open";
   // A type that depends on a type parameter (`Partial<A>`) may have it once that is known.
@@ -150,10 +176,27 @@ export function hasMember(checker: ts.TypeChecker, type: ts.Type, name: string):
   return isOpenMapping || depends(type) ? undefined : false;
 }
 
+/** Has `{ ...x }` no named member, for an `x` of this type? A primitive's and an array's aren't its own. */
+function isCopiedEmpty(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const primitive =
+    ts.TypeFlags.StringLike |
+    ts.TypeFlags.NumberLike |
+    ts.TypeFlags.BigIntLike |
+    ts.TypeFlags.BooleanLike |
+    ts.TypeFlags.ESSymbolLike |
+    ts.TypeFlags.VoidLike |
+    ts.TypeFlags.Null;
+  return (type.flags & primitive) !== 0 || checker.isArrayType(type) || checker.isTupleType(type);
+}
+
 /** The type of a member of any name, if `type` allows that. */
 function openMember(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
   if (type.flags & ts.TypeFlags.Any) return type;
   return checker.getIndexTypeOfType(type, ts.IndexKind.String);
+}
+
+function isNullish(type: ts.Type): boolean {
+  return (type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0;
 }
 
 /** The type of a name that isn't in scope: an `any`, but not one that was written. */
@@ -209,7 +252,7 @@ class Probe {
 
   constructor(program: ts.Program, tags: Representations) {
     this.added = insertionsOf(tags);
-    this.P = programWithRepresentations(program, this.added);
+    this.P = programWithInsertions(program, this.added);
     this.checker = this.P.getTypeChecker();
   }
 
@@ -292,8 +335,8 @@ class Probe {
   }
 }
 
-/** What is added to each file of A's, before the closing brace of an interface. */
-type Insertions = ReadonlyMap<ts.SourceFile, readonly { at: number; text: string }[]>;
+/** The text added to each of a program's files, and where. */
+export type Insertions = ReadonlyMap<ts.SourceFile, readonly { at: number; text: string }[]>;
 
 function insertionsOf(tags: Representations): Insertions {
   const added = new Map<ts.SourceFile, { at: number; text: string }[]>();
@@ -341,7 +384,12 @@ interface MadeSourceFile extends ts.SourceFile {
   packageJsonScope?: unknown;
 }
 
-function programWithRepresentations(A: ts.Program, added: Insertions): ts.Program {
+/**
+ * A program of `A`'s files, options and resolutions, with text added to some
+ * files. Those are parsed for it, one with nothing added too (`[]`), so that its
+ * nodes and symbols are this program's own. The others are A's.
+ */
+export function programWithInsertions(A: ts.Program, added: Insertions): ts.Program {
   const isOwn = A.getSourceFiles().every(isOwnSourceFile);
   const kept = A as unknown as HostOfProgram;
   // How that host resolves imports, which the program doesn't keep.
