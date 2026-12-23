@@ -1,0 +1,32 @@
+{
+  "name": "@typesugar/typescript",
+  "version": "1.0.0",
+  "description": "The TypeScript 6 compiler API that typesugar's packages share. Not for use on its own.",
+  "author": "Dean Povey <dean.povey@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/typesugar/typesugar.git",
+    "directory": "packages/typescript"
+  },
+  "homepage": "https://github.com/typesugar/typesugar/tree/main/packages/typescript#readme",
+  "bugs": {
+    "url": "https://github.com/typesugar/typesugar/issues"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "main": "./lib/typescript.js",
+  "types": "./lib/typescript.d.ts",
+  "keywords": [
+    "typescript",
+    "typesugar"
+  ],
+  "dependencies": {
+    "@typesugar/core": "workspace:^"
+  },
+  "files": [
+    "lib"
+  ],
+  "sideEffects": false
+}

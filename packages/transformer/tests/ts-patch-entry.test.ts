@@ -86,6 +86,17 @@ describe("ts-patch entry point (default export)", () => {
     );
   });
 
+  it("rejects such a program from a tool that gives nothing else, such as ts-loader", () => {
+    const program = ts.createProgram([mainPath], options);
+    // TypeScript 5.9's `TypeFlags.String`.
+    const checker = { getStringType: () => ({ flags: 4 }) } as ts.TypeChecker;
+    const old = { ...program, getTypeChecker: () => checker };
+    expect(() => macroTransformerFactory(old)).toThrow(
+      "(such as ts-loader) uses another TypeScript, and typesugar needs TypeScript 6 there: " +
+        "npm install --save-dev typescript@6"
+    );
+  });
+
   it("onDiagnostic side channel receives macro errors that program.emit() drops", () => {
     const program = ts.createProgram([mainPath], options);
     const seen: ts.Diagnostic[] = [];

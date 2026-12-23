@@ -55,7 +55,7 @@
   "dependencies": {
     "@typesugar/core": "workspace:*",
     "@typesugar/macros": "workspace:*",
-    "typescript": "npm:@typescript/typescript6@^6.0.2"
+    "typescript": "workspace:@typesugar/typescript@^"
   },
   "devDependencies": {
     "tsup": "^8.0.0",

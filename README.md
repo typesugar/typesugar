@@ -66,6 +66,7 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 | [@typesugar/core](packages/core)                  | Macro registration and types                        |
 | [@typesugar/macros](packages/macros)              | Built-in macro implementations                      |
 | [@typesugar/transformer](packages/transformer)    | TypeScript transformer, CLI and Node loader         |
+| [@typesugar/typescript](packages/typescript)      | The TypeScript 6 that the packages share            |
 | [unplugin-typesugar](packages/unplugin-typesugar) | Bundler plugins (Vite, esbuild, Rollup, Webpack)    |
 | [@typesugar/ts-plugin](packages/ts-plugin)        | TypeScript language service plugin (editor support) |
 

@@ -64,7 +64,7 @@
     "@typesugar/core": "workspace:*",
     "@typesugar/macros": "workspace:*",
     "@typesugar/type-system": "workspace:*",
-    "typescript": "npm:@typescript/typescript6@^6.0.2"
+    "typescript": "workspace:@typesugar/typescript@^"
   },
   "files": [
     "dist",

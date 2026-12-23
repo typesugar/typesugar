@@ -6,7 +6,8 @@ export default defineConfig({
     "macros/index": "src/macros/index.ts",
   },
   format: ["cjs", "esm"],
-  dts: true,
+  // tsup sets `baseUrl`, which TypeScript 6 reports as deprecated.
+  dts: { compilerOptions: { ignoreDeprecations: "6.0" } },
   sourcemap: true,
   clean: true,
   external: ["@typesugar/core", "@typesugar/macros", "typescript"],

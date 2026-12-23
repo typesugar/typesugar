@@ -5,13 +5,14 @@
  * (`ts.factory`, `ts.createProgram`, transformers, the type checker), which
  * TypeScript 7 removed: its package root exports only the version. So every
  * package that needs the API depends on TypeScript 6 itself, under the name
- * `typescript` (`npm:@typescript/typescript6`), and a project can have any
- * version as its own. Another version still gets in two ways:
+ * `typescript` (see `packages/typescript`), and a project can have any version
+ * as its own. Another version still gets in two ways:
  *
  * - an `overrides` or `resolutions` entry for `typescript` in the project
  *   replaces typesugar's copy too;
- * - a program that loads typesugar hands it its own TypeScript: the editor
- *   (tsserver) and `tspc` (ts-patch).
+ * - a program that loads typesugar hands it its own TypeScript, or a
+ *   `ts.Program` made by it: the editor (tsserver), `tspc` (ts-patch) and
+ *   ts-loader.
  *
  * Without this guard that fails on the first `ts.factory` access with an opaque
  * "Cannot read properties of undefined", or, with TypeScript 5, reads types
@@ -122,3 +123,21 @@ export function assertSupportedTypeScript(tsModule: unknown = ts, host?: string)
   }
   if (key) accepted.add(key);
 }
+
+/**
+ * Throw an {@link UnsupportedTypeScriptError} if `program` was made by a
+ * TypeScript whose types this one misreads. A tool that hands over only its
+ * program, such as ts-loader, doesn't say which TypeScript it runs.
+ */
+export function assertProgramOfSupportedTypeScript(program: ts.Program): void {
+  // 6.0 renumbered the flags, and `TypeFlags.String` with them.
+  if (program.getTypeChecker().getStringType().flags === ts.TypeFlags.String) return;
+  throw new UnsupportedTypeScriptError(
+    `[typesugar] The build tool that runs typesugar (such as ts-loader) uses another TypeScript, ` +
+      `and typesugar needs TypeScript ${SUPPORTED_MAJOR} there: ` +
+      `npm install --save-dev typescript@${SUPPORTED_MAJOR}; see ${TYPESCRIPT_SUPPORT_URL}`,
+    "unknown"
+  );
+}
+
+assertSupportedTypeScript();
