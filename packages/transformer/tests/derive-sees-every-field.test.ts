@@ -649,11 +649,24 @@ const result = [
     ]);
   });
 
+  it("Ord takes a member's field that is only ever null, undefined or absent", () => {
+    expect(
+      outcome(
+        "ord-nothing",
+        `/** @derive(Eq, Ord) */
+type R = { kind: "ok"; value: number; error?: undefined } | { kind: "err"; error: string; value?: never } | { kind: "none"; value: null };
+const rs: R[] = [{ kind: "none", value: null }, { kind: "err", error: "b" }, { kind: "ok", value: 2 }, { kind: "ok", value: 1 }];
+const result = rs.sort(R.Ord.compare).map((r) => r.kind + String(r.value));`
+      )
+    ).toEqual(["ok1", "ok2", "errundefined", "nonenull"]);
+  });
+
   it("Ord refuses a member's field that mixes kinds of primitive", () => {
     const member = (type: string) =>
       errorsOf(`/** @derive(Ord) */ type U = { kind: "a"; v: ${type} } | { kind: "b" };`);
     for (const type of ["string | number", "1 | 'a' | null", "symbol"]) {
       expect(member(type).join()).toContain("Cannot derive Ord");
+      expect(member(type).join()).toContain("can't order the values of field 'v'");
     }
     for (const type of ["1 | 2", "'a' | 'b' | null", "boolean", "string & { __id: 1 }"]) {
       expect(member(type)).toEqual([]);

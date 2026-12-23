@@ -1558,8 +1558,9 @@ function isPrimitiveLike(t: ts.Type): boolean {
   return (t.flags & PRIMITIVE_FLAGS) !== 0 || isBrandedPrimitive(t);
 }
 
-/** Primitives of one kind, which `<` puts in order. Of `"a"` and `1` it says neither. */
+/** Primitives of one kind, which `<` puts in order, or nothing but `null` and `undefined`. */
 function isOrderedPrimitive(t: ts.Type): boolean {
+  if (isNullish(t) || t.flags & ts.TypeFlags.Never) return true;
   const kinds = [
     ts.TypeFlags.StringLike,
     ts.TypeFlags.NumberLike,
@@ -2104,7 +2105,8 @@ registerBuiltinDerivation("Ord", {
       const names = unwritten.map((t) => ctx.typeChecker.typeToString(t)).join(", ");
       throw new DerivationRefused(
         `Ord puts a union's members in the order they are written, and no declaration writes ` +
-          `one for ${names}. Write them out (\`type T = A | B\`) and derive Ord for that type.`
+          `one for ${names}. Write the union as a type of its own (\`type T = A | B\`) and ` +
+          `derive Ord for that type.`
       );
     }
     const disc = meta.discriminant;
@@ -2119,7 +2121,13 @@ registerBuiltinDerivation("Ord", {
         continue;
       }
       const fields = variantFields(ctx, vt, disc);
-      if (!fields.every((f) => isOrderedPrimitive(splitNullable(ctx, f.type).base))) return null;
+      const unordered = fields.find((f) => !isOrderedPrimitive(splitNullable(ctx, f.type).base));
+      if (unordered) {
+        throw new DerivationRefused(
+          `Ord can't order the values of field '${unordered.name}' of ${v.typeName}, whose type ` +
+            `is ${ctx.typeChecker.typeToString(unordered.type)}`
+        );
+      }
       cases.push(
         `case ${JSON.stringify(v.tag)}: { ${lexCompare(
           fields.map((f) => ordField(ctx, f)),
