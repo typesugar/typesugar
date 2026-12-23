@@ -1368,6 +1368,29 @@ Fix one of:
   seeAlso: "https://typesugar.org/errors/TS9231",
 };
 
+export const TS9232: DiagnosticDescriptor = {
+  code: 9232,
+  severity: "warning",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "{form} is a retired form: {instead}",
+  explanation: `Each feature of typesugar has one form. This is an older one. It still works, and
+a later release removes it.
+
+\`typesugar fix\` rewrites the retired forms of a project where the result is
+certain to do the same. For the rest, the help line of the warning says what to
+write. The name of a macro or a label is reported once per file, and its fix
+renames it throughout the file.
+
+Names:
+- let: and all: blocks       -> seq: and par:
+- includeText(...)           -> includeStr(...)
+- @instance, @deriving       -> /** @impl ... */, /** @derive(...) */
+- registerExtension(s)(...)  -> /** @extension */ on the declaration
+- "use extension"            -> nothing: it has no effect
+- @contract                  -> nothing: requires: and ensures: blocks are enough`,
+  seeAlso: "https://typesugar.org/errors/TS9232",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -1937,6 +1960,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9229, TS9229],
   [9230, TS9230],
   [9231, TS9231],
+  [9232, TS9232],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

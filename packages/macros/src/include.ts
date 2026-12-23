@@ -288,6 +288,7 @@ export const includeJsonMacro = defineExpressionMacro({
 
 export const includeTextMacro = defineExpressionMacro({
   name: "includeText",
+  renamedTo: "includeStr",
   cacheable: false, // depends on file contents on disk, not just the call text
   module: "typesugar",
   description: "Read a text file at compile time with optional encoding. Alias for includeStr.",

@@ -23,6 +23,7 @@ import {
 import { lookupMacroByName } from "./import-resolution.js";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
+import { reportRenamedMacro } from "./retired-names.js";
 
 /** One attribute-macro use: a decorator, or a JSDoc tag. */
 export interface AttributeSource {
@@ -104,14 +105,17 @@ export function expandAttributeSources(
     if (macroName === "derive" || macroName === "deriving") {
       // @derive(Eq, Clone, ...) is handled here: no attribute macro named
       // "derive" exists to look up (PEP-032 deleted it); individual derives
-      // are registered under globalRegistry.getDerive. `@deriving(...)` is the
-      // deprecated alias (expandDeriveDecorator warns).
+      // are registered under globalRegistry.getDerive. `@deriving(...)` is its
+      // retired name.
       if (
         isInOptedOutScope(ctx.sourceFile, source.optOutAt, globalResolutionScope, "derive") ||
         (source.prose && !isTypeDeclaration(declaration))
       ) {
         unhandled.push(source);
         continue;
+      }
+      if (macroName === "deriving") {
+        reportRenamedMacro(ctx, source.reportAt, "deriving", "derive", true);
       }
       const derives = expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args);
       if (derives) {
@@ -140,6 +144,8 @@ export function expandAttributeSources(
       continue;
     }
 
+    if (macro.renamedTo)
+      reportRenamedMacro(ctx, source.reportAt, macro.name, macro.renamedTo, true);
     if (verbose) console.log(`[typesugar] Expanding attribute macro: @${macroName}`);
     try {
       const result = ctx.hygiene.withScope(() =>

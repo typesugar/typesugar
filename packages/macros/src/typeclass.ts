@@ -3441,6 +3441,7 @@ export function registerTypeclassMacros(): void {
   globalRegistry.register(
     defineAttributeMacro({
       name: "instance",
+      renamedTo: "impl",
       module: "@typesugar/typeclass",
       optOutFeature: "typeclasses",
       cacheable: implAttribute.cacheable,

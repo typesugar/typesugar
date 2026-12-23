@@ -623,9 +623,9 @@ describe("static companion calls on a derived class (docs S#24)", () => {
   });
 });
 
-describe("@deriving is a deprecated alias of @derive", () => {
+describe("@deriving is the retired name of @derive", () => {
   const deprecation = (r: TransformCodeResult) =>
-    r.diagnostics.filter((d) => /@deriving is deprecated/.test(d.message)).length;
+    r.diagnostics.filter((d) => d.code === 9232).length;
 
   it("the decorator form derives and warns", () => {
     const r = transformCode(

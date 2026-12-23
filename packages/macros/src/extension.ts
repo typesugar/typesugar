@@ -25,6 +25,7 @@ import { globalRegistry } from "@typesugar/core";
 import { TS9206, TS9402, TS9403 } from "@typesugar/core";
 import { buildStandaloneExtensionCall } from "@typesugar/core";
 import { isDefaultLibMember } from "./extension-imports.js";
+import { reportRetiredRegistration } from "./registration-fix.js";
 
 export type { StandaloneExtensionInfo } from "@typesugar/core";
 export { buildStandaloneExtensionCall };
@@ -200,6 +201,7 @@ export const registerExtensionsMacro: ExpressionMacro = defineExpressionMacro({
     args: readonly ts.Expression[]
   ): ts.Expression {
     const usage = 'Usage: registerExtensions("number", NumberOps)';
+    reportRetiredRegistration(ctx, callExpr, "registerExtensions");
     if (args.length < 2) {
       ctx.diagnostic(TS9402).at(callExpr).help(usage).emit();
     } else if (!ts.isStringLiteralLike(args[0])) {
@@ -236,6 +238,7 @@ export const registerExtensionMacro: ExpressionMacro = defineExpressionMacro({
     args: readonly ts.Expression[]
   ): ts.Expression {
     const usage = 'Usage: registerExtension("string", capitalize)';
+    reportRetiredRegistration(ctx, callExpr, "registerExtension");
     if (args.length < 2) {
       ctx.diagnostic(TS9403).at(callExpr).help(usage).emit();
     } else if (!ts.isStringLiteralLike(args[0])) {

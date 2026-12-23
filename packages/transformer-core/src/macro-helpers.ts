@@ -800,14 +800,6 @@ export function expandDeriveDecorator(
   node: ts.Node,
   args: ts.Expression[]
 ): ts.Statement[] | undefined {
-  // Covers both forms: the JSDoc path builds a synthetic `deriving` decorator.
-  const callee = ts.isCallExpression(decorator.expression)
-    ? decorator.expression.expression
-    : decorator.expression;
-  if (ts.isIdentifier(callee) && callee.text === "deriving") {
-    ctx.reportWarning(decorator, "@deriving is deprecated: use @derive(...) (identical behaviour)");
-  }
-
   if (
     !ts.isInterfaceDeclaration(node) &&
     !ts.isClassDeclaration(node) &&

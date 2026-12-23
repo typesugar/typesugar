@@ -654,6 +654,27 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(document.remaining.map((d) => d.code)).toEqual(["TS2304"]);
   });
 
+  it("rewrites the retired forms (TS9232), and check counts them", async () => {
+    const main = (label: string, include: string) =>
+      `${GUARD}import "@typesugar/std/syntax/do";\nimport { ${include} } from "typesugar";\n\n` +
+      `const sums = ${label}: {\n  x << [1, 2];\n  y << [x * 10];\n}\nyield: { x + y }\n` +
+      `const twice = (xs: number[]) => ${label}: { x << xs; } yield: { x * 2 }\n` +
+      `console.log(sums, twice([4]), ${include}("./note.txt"));\n`;
+    const dir = makeProject({ "src/main.ts": main("let", "includeText"), "src/note.txt": "hi" });
+    const before = await cli(dir, "check");
+    expect(before.status).toBe(0);
+    expect(before.stderr.match(/warning TS9232/g)).toHaveLength(2);
+    expect(before.stderr).toContain(
+      "🧊 2 retired forms: `typesugar fix --code TS9232` rewrites them where it can."
+    );
+    const old = await cli(dir, "run", "src/main.ts");
+    const { document, output } = await fixAndRun(dir, "src/main.ts", "--code", "TS9232");
+    expect(read(dir, "src/main.ts")).toBe(main("seq", "includeStr"));
+    expect(document.applied).toHaveLength(2);
+    expect(output).toBe(old.stdout);
+    expect(output).toBe("[ 11, 22 ] [ 8 ] hi\n");
+  });
+
   it("finds the fix that adds an error in a file no fix touched", async () => {
     const using = (name: string) =>
       `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +

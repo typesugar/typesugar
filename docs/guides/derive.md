@@ -530,13 +530,13 @@ If you're upgrading from an older version of typesugar:
 | Old Pattern                                               | New Pattern                                                                            |
 | --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `@derive(Eq)` generating standalone `pointEq()` functions | `@derive(Eq)` generates companion instances — use `Point.Eq.equals(a, b)` or `a === b` |
-| `@deriving(Show, Eq)`                                     | `@derive(Show, Eq)` — same behavior, `@deriving` is now a deprecated alias             |
+| `@deriving(Show, Eq)`                                     | `@derive(Show, Eq)` — same behavior, `@deriving` is a [retired form](/errors/TS9232)   |
 | `pointEq(a, b)` standalone function                       | `Point.Eq.equals(a, b)` or operator overloading `a === b`                              |
 | `clonePoint(p)` standalone function                       | `Point.Clone.clone(p)`                                                                 |
 | `debugPoint(p)` standalone function                       | `Point.Debug.debug(p)`                                                                 |
 | `import { eqPoint } from "./point"`                       | `import { Point } from "./point"` — instances come with the type                       |
 
-`@deriving(...)` still works but emits a deprecation warning (`@deriving is deprecated: use @derive(...) (identical behaviour)`). Update to `@derive(...)` in new code.
+`@deriving(...)` still works, with a warning; `typesugar fix --code TS9232` renames it.
 
 ## Best Practices
 

@@ -458,6 +458,109 @@ export function addDeriveEdit(
   return jsDocTagEdit(sourceFile, node, [`@derive(${name})`]);
 }
 
+/** Remove one name of an import; undefined when a comment would go with it. */
+export function removeImportEdit(
+  sf: ts.SourceFile,
+  specifier: ts.ImportSpecifier
+): FixEdit | undefined {
+  const { elements } = specifier.parent;
+  const clause = specifier.parent.parent;
+  const i = elements.indexOf(specifier);
+  const file = sf.fileName;
+  const hasComment = (from: number, to: number): boolean =>
+    sf.text.slice(from, to).replace(",", "").trim() !== "";
+  if (elements.length === 1) {
+    if (clause.name) return undefined;
+    const start = clause.parent.getStart(sf);
+    let end = clause.parent.end;
+    if (sf.text[end] === "\r") end++;
+    if (sf.text[end] === "\n") end++;
+    return { file, start, end, newText: "" };
+  }
+  if (i < elements.length - 1) {
+    const end = elements[i + 1].getStart(sf);
+    if (hasComment(specifier.end, end)) return undefined;
+    return { file, start: specifier.getStart(sf), end, newText: "" };
+  }
+  const start = elements[i - 1].end;
+  if (hasComment(start, specifier.getStart(sf))) return undefined;
+  return { file, start, end: specifier.end, newText: "" };
+}
+
+/**
+ * The edits of one fix to one file, with those that touch made into one. Text
+ * inserted next to a removal has no certain place, and `typesugar fix` skips
+ * such a fix.
+ */
+export function joinTouchingEdits(edits: readonly FixEdit[]): FixEdit[] {
+  const joined: FixEdit[] = [];
+  for (const e of [...edits].sort((a, b) => a.start - b.start || a.end - b.end)) {
+    const last = joined.at(-1);
+    if (last?.end !== e.start) joined.push(e);
+    else joined[joined.length - 1] = { ...last, end: e.end, newText: last.newText + e.newText };
+  }
+  return joined;
+}
+
+/**
+ * Remove `statements`, in source order, with their line breaks. Comments stay,
+ * before one and after one on its line. When there are blank lines on both sides,
+ * one goes.
+ */
+export function removeStatementEdits(
+  sf: ts.SourceFile,
+  statements: readonly ts.Statement[]
+): FixEdit[] {
+  const runs: Array<{ start: number; end: number }> = [];
+  for (const stmt of statements) {
+    const start = stmt.getStart(sf);
+    const run = runs.at(-1);
+    if (run && !sf.text.slice(run.end, start).trim()) run.end = stmt.end;
+    else runs.push({ start, end: stmt.end });
+  }
+  return runs.map((run) => removeRunEdit(sf, run.start, run.end));
+}
+
+/** Remove the statements from `start` to `stop`. */
+function removeRunEdit(sf: ts.SourceFile, start: number, stop: number): FixEdit {
+  const { text } = sf;
+  const after = /^[ \t]*(\r?\n)?/.exec(text.slice(stop))!;
+  const isWholeLine = /(^|\n)[ \t]*$/.test(text.slice(0, start));
+  if (!isWholeLine) {
+    const end = after[1] ? stop : stop + after[0].length;
+    return { file: sf.fileName, start, end, newText: "" };
+  }
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+  let end = stop + after[0].length;
+  const isAfterBlank = lineStart === 0 || /\n[ \t]*\r?\n$/.test(text.slice(0, lineStart));
+  const blank = /^[ \t]*\r?\n/.exec(text.slice(end));
+  if (isAfterBlank && blank) end += blank[0].length;
+  return { file: sf.fileName, start: lineStart, end, newText: "" };
+}
+
+/**
+ * Remove a tag that has no text from its JSDoc comment, and the comment with
+ * it when that says nothing else. Undefined for a tag with text.
+ */
+export function removeJsDocTagEdit(sf: ts.SourceFile, tag: ts.JSDocTag): FixEdit | undefined {
+  const { text, fileName: file } = sf;
+  const comment = tag.parent;
+  if (tag.comment || !ts.isJSDoc(comment)) return undefined;
+  if (comment.tags?.length === 1 && !comment.comment) {
+    const rest = /^[ \t]*(\r?\n)?[ \t]*/.exec(text.slice(comment.end))![0];
+    return { file, start: comment.pos, end: comment.end + rest.length, newText: "" };
+  }
+  const lineStart = text.lastIndexOf("\n", tag.pos - 1) + 1;
+  const isOwnLine =
+    lineStart > comment.pos && /^[ \t]*\*?[ \t]*$/.test(text.slice(lineStart, tag.pos));
+  const rest = /^[ \t]*(\r?\n)?/.exec(text.slice(tag.tagName.end))!;
+  if (isOwnLine && rest[1]) {
+    return { file, start: lineStart, end: tag.tagName.end + rest[0].length, newText: "" };
+  }
+  // `/** @contract @pure */`, or the last tag of a comment that closes on its line.
+  return { file, start: tag.pos, end: tag.tagName.end + rest[0].length, newText: "" };
+}
+
 /** The names a file binds at its top level: imports and declarations. */
 export function topLevelNames(sourceFile: ts.SourceFile): Set<string> {
   const names = new Set<string>();

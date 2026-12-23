@@ -709,7 +709,7 @@ export interface LocalExtensionDeclaration {
 const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
 
 /** Is `node` marked `@extension`: a decorator, or a JSDoc tag at a real tag position? */
-function hasExtensionMarker(node: ts.Node): boolean {
+export function hasExtensionMarker(node: ts.Node): boolean {
   return (
     hasExtensionDecorator(node) ||
     ts.getJSDocTags(node).some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t))

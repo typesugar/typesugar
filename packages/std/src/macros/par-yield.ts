@@ -125,6 +125,7 @@ import {
 export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
   name: "parYield",
   label: ["par", "all"],
+  retiredLabels: { all: "par" },
   continuationLabels: ["yield", "pure"],
   syntaxModule: "@typesugar/std/syntax/do",
   // Std's do instances are plain values; the expansion imports by name any it

@@ -39,6 +39,7 @@ import { contractLabelKindIn, type ContractLabelKind } from "../parser/contract-
 
 export const invariantAttribute = defineAttributeMacro({
   name: "invariant",
+  module: "@typesugar/contracts",
   description:
     "Class invariant — checked after construction and every public method. Strippable in production.",
   validTargets: ["class"] as AttributeTarget[],

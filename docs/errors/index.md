@@ -67,6 +67,7 @@ compiler.
 | [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
 | [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
+| [TS9232](./TS9232.md) | Warning | `{form} is a retired form: {instead}` |
 
 ## Derive
 
