@@ -234,6 +234,30 @@ const cases: Record<string, Case> = {
     "(V, o) => { const m = V.via; return m(o, showQuad); }",
     "viaQuad"
   ),
+  "itself passed to a method that passes it on": showThrough(
+    "Via<Quad>",
+    "(V, o) => passQuad.via(o, showQuad)",
+    "viaQuad"
+  ),
+  // `two` calls only `combine` and `empty`, neither of which leads to `pair`.
+  "its instance passed to a method that calls others of its methods": {
+    source: `interface Monoid<A> { empty(): A; combine(a: A, b: A): A; pair(a: A, b: A): A }
+      interface Fold<A> { two(M: Monoid<A>, a: A, b: A): A }
+      interface Use<A> { use(a: A): A }
+      /** @impl Fold<number> */
+      const foldNumber: Fold<number> = { two: (M, a, b) => M.combine(M.combine(M.empty(), a), b) };
+      /** @impl Monoid<number> */
+      const sum: Monoid<number> = {
+        empty: () => 0,
+        combine: (a, b) => a + b,
+        pair: (a, b) => foldNumber.two(sum, a, b),
+      };
+      /** @impl Use<number> */
+      const useNumber: Use<number> = { use: (a) => sum.pair(a, 5) };
+      export const result = useNumber.use(3);`,
+    result: 8,
+    uses: { "sum.": 0, "foldNumber.": 0, "useNumber.": 0 },
+  },
   // `S` in `viaNumber` is its parameter, not the instance that calls it back.
   "a parameter named like an instance that leads back to the method": {
     source: `interface Via<A> { via(o: A, S: Show<A>): string }

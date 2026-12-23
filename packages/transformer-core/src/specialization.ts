@@ -3147,18 +3147,19 @@ function collectMethodReferences(
       });
     }
   };
-  const addNamedIn = (n: ts.Node): void => {
+  /** `reads`: the methods called on the parameter `n` is passed to, if known. */
+  const addNamedIn = (n: ts.Node, reads?: ReadonlySet<string>): void => {
     // A call's own arguments are counted where that call is visited.
     if (ts.isCallExpression(n) || ts.isTypeNode(n)) return;
     if (ts.isIdentifier(n)) {
       withMethodsOf(n, (methods) => {
-        for (const m of methods.values()) add(m);
+        for (const [name, m] of methods) if (!reads || reads.has(name)) add(m);
       });
     } else if (ts.isPropertyAccessExpression(n)) {
       const { expression, name } = n;
       if (ts.isIdentifier(expression)) withMethodsOf(expression, (ms) => add(ms.get(name.text)));
       else addNamedIn(expression);
-    } else ts.forEachChild(n, addNamedIn);
+    } else ts.forEachChild(n, (c) => addNamedIn(c));
   };
   const visit = (n: ts.Node): void => {
     if (ts.isCallExpression(n)) {
@@ -3170,7 +3171,7 @@ function collectMethodReferences(
           const called = methods.get(callee.name.text);
           if (!called) return;
           add(called);
-          n.arguments.forEach((a) => addNamedIn(a));
+          n.arguments.forEach((a, i) => addNamedIn(a, methodsReadFrom(ctx, called, n, i)));
         });
       }
     }
@@ -3198,6 +3199,41 @@ function isReadFromParameterOf(ctx: MacroContextImpl, e: ts.Expression, fn: ts.N
     declared = declared.parent;
   }
   return !!declared && ts.isParameter(declared) && declared.parent === fn;
+}
+
+/**
+ * The members `callee` reads from the parameter that `call`'s argument at
+ * `index` is for, when all it does with it is read members (`M.combine`).
+ * Undefined when the parameter is used in any other way (passed on, stored,
+ * destructured) or can't be told: any member may then be called.
+ */
+function methodsReadFrom(
+  ctx: MacroContextImpl,
+  callee: DictMethod,
+  call: ts.CallExpression,
+  index: number
+): ReadonlySet<string> | undefined {
+  const fn = callee.declaration;
+  if (!fn || !ts.isFunctionLike(fn) || call.arguments.some(ts.isSpreadElement)) return undefined;
+  const isThis = (p: ts.ParameterDeclaration): boolean =>
+    ts.isIdentifier(p.name) && p.name.escapedText === "this";
+  const parameter = fn.parameters.filter((p) => !isThis(p))[index];
+  if (!parameter || !ts.isIdentifier(parameter.name) || parameter.dotDotDotToken) return undefined;
+  const { name } = parameter;
+  const symbol = valueSymbolOf(ctx, name);
+  const read = new Set<string>();
+  const onlyReads = (n: ts.Node): boolean => {
+    if (ts.isTypeNode(n)) return true;
+    if (ts.isIdentifier(n) && n !== name && n.text === name.text) {
+      const other = valueSymbolOf(ctx, n);
+      if (symbol && other && other !== symbol) return true;
+      if (!ts.isPropertyAccessExpression(n.parent) || n.parent.expression !== n) return false;
+      read.add(n.parent.name.text);
+      return true;
+    }
+    return !ts.forEachChild(n, (c) => !onlyReads(c));
+  };
+  return onlyReads(fn) ? read : undefined;
 }
 
 /** The symbol of the value a source identifier names; of `{ x }`'s, `x`'s and not the property's. */
