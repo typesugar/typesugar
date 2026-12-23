@@ -1,54 +1,37 @@
 /**
- * TypeScript-major guard (PEP-060 item 1).
+ * The TypeScript version guard (PEP-060 item 1, PEP-071 Wave 1).
  *
  * typesugar's engine is built on TypeScript's JavaScript compiler API
- * (`ts.factory`, `ts.createProgram`, transformers, the type checker). That API
- * exists in TypeScript 5.x and 6.x (typesugar needs 5.9 or later, see
- * `MIN_MINOR` below). TypeScript 7 (`typescript@7`, the native Go
- * port) removed it: the package root exports only `version`/`versionMajorMinor`,
- * and the compiler lives behind an unstable IPC API with no transformer hook.
+ * (`ts.factory`, `ts.createProgram`, transformers, the type checker), which
+ * TypeScript 7 removed: its package root exports only the version. So every
+ * package that needs the API depends on TypeScript 6 itself, under the name
+ * `typescript` (`npm:@typescript/typescript6`), and a project can have any
+ * version as its own. Another version still gets in two ways:
  *
- * Without this guard, a project with TS 7 installed fails on the first top-level
- * `ts.ScriptTarget.ES2022` or `ts.factory.*` access with an opaque
- * "Cannot read properties of undefined". Every host (the transformer,
- * transformer-core, `@typesugar/macros`, unplugin, the tsserver plugin, the LSP
- * server and the ESLint plugin) calls {@link assertSupportedTypeScript} once,
- * before it first touches the compiler API, so the user sees one actionable
- * message instead.
+ * - an `overrides` or `resolutions` entry for `typescript` in the project
+ *   replaces typesugar's copy too;
+ * - a program that loads typesugar hands it its own TypeScript: the editor
+ *   (tsserver) and `tspc` (ts-patch).
+ *
+ * Without this guard that fails on the first `ts.factory` access with an opaque
+ * "Cannot read properties of undefined", or, with TypeScript 5, reads types
+ * wrongly: 6.0 renumbered `ts.TypeFlags`. Every host calls
+ * {@link assertSupportedTypeScript} once, before it touches the compiler API.
  *
  * This module only reads `version`/`versionMajorMinor`/`factory`/`createProgram`
- * from the module it is given, so it is safe to call on a TS-7-shaped module.
+ * from the module it is given, so it is safe to call on TypeScript 7.
  */
 
 import * as ts from "typescript";
 
-/** The `typescript` range typesugar's compiler-facing packages support. */
-export const SUPPORTED_TYPESCRIPT_RANGE = ">=5.9.0 <7.0.0";
+/** The `typescript` versions typesugar's engine runs on. */
+export const SUPPORTED_TYPESCRIPT_RANGE = ">=6.0.0 <7.0.0";
 
-/**
- * The oldest TypeScript typesugar runs on. Measured, not guessed (PEP-060
- * item 1, 2026-10-19, build + typecheck + core/transformer-core/macros/
- * transformer/std/fp tests per version):
- * - < 5.5: `import * as ts from "typescript"` in Node ESM yields no named
- *   exports (TypeScript only added the cjs-module-lexer hints in 5.5), so every
- *   ESM entry (the CLI, unplugin under Vite) dies on its first `ts.X` access;
- *   5.0–5.3 also lack `checker.isTypeAssignableTo`, `Scanner.getTokenStart`
- *   and `ImportDeclaration.attributes`.
- * - 5.5–5.8: no `checker.getNonPrimitiveType()` (and before 5.8 no
- *   `getUnknownType()`), so an `@impl X<object>` (or `X<unknown>`) instance
- *   silently never resolves.
- * 5.9.3 (the lockfile's version, every CI job) and 6.0.3 pass.
- */
-const MIN_MAJOR = 5;
-const MIN_MINOR = 9;
+const SUPPORTED_MAJOR = 6;
 
 /** Troubleshooting entry the guard's message links to. */
 export const TYPESCRIPT_SUPPORT_URL =
   "https://typesugar.org/getting-started/troubleshooting#typescript-7";
-
-const INSTALL_HINT =
-  `Install typescript@6 (or 5.${MIN_MINOR}+) as a devDependency for typesugar ` +
-  `(npm i -D typescript@6); see ${TYPESCRIPT_SUPPORT_URL}`;
 
 /** Thrown by {@link assertSupportedTypeScript} for a TypeScript typesugar cannot run on. */
 export class UnsupportedTypeScriptError extends Error {
@@ -84,48 +67,40 @@ function unwrap(tsModule: unknown): TypeScriptLike {
 }
 
 /**
- * Why `tsModule` can't host typesugar, or `undefined` if it can.
+ * Why `tsModule` can't run typesugar, or `undefined` if it can: it isn't
+ * TypeScript 6, or it lacks `ts.factory` / `ts.createProgram`.
  *
- * Rejects: TypeScript 7 or later (by major, regardless of shape); TypeScript
- * older than 5.9; and any module missing `ts.factory` / `ts.createProgram`
- * (a TS-7-shaped or otherwise stripped module that misreports its version).
+ * `host` names the program that `tsModule` belongs to ("The editor"). Without
+ * it, `tsModule` is typesugar's own copy.
  */
-export function getUnsupportedTypeScriptReason(tsModule: unknown): string | undefined {
+export function getUnsupportedTypeScriptReason(
+  tsModule: unknown,
+  host?: string
+): string | undefined {
   const mod = unwrap(tsModule);
   const version = typeof mod.version === "string" ? mod.version : "unknown";
   const majorMinor = typeof mod.versionMajorMinor === "string" ? mod.versionMajorMinor : version;
   const major = Number.parseInt(majorMinor, 10);
 
-  if (Number.isFinite(major) && major >= 7) {
-    return (
-      `[typesugar] TypeScript ${version} is not supported: TypeScript 7 removed the ` +
-      `JavaScript compiler API that typesugar's transformer needs. ${INSTALL_HINT}`
-    );
-  }
-  const minor = Number.parseInt(majorMinor.split(".")[1] ?? "", 10);
-  if (
-    Number.isFinite(major) &&
-    (major < MIN_MAJOR || (major === MIN_MAJOR && Number.isFinite(minor) && minor < MIN_MINOR))
-  ) {
-    return (
-      `[typesugar] TypeScript ${version} is not supported: typesugar needs TypeScript ` +
-      `${MIN_MAJOR}.${MIN_MINOR} or later (${SUPPORTED_TYPESCRIPT_RANGE}). ${INSTALL_HINT}`
-    );
-  }
   // Node's ESM view of a CJS module may expose only some names directly, with
   // the full module under `default`; accept the API from either.
   const full =
     mod.default && typeof mod.default === "object" ? (mod.default as TypeScriptLike) : mod;
-  const factory = mod.factory ?? full.factory;
-  const createProgram = mod.createProgram ?? full.createProgram;
-  if (factory === undefined || typeof createProgram !== "function") {
-    return (
-      `[typesugar] The "typescript" module (version ${version}) does not expose the ` +
-      `JavaScript compiler API (ts.factory / ts.createProgram are missing) that ` +
-      `typesugar's transformer needs. ${INSTALL_HINT}`
-    );
-  }
-  return undefined;
+  const hasApi =
+    (mod.factory ?? full.factory) !== undefined &&
+    typeof (mod.createProgram ?? full.createProgram) === "function";
+  if (major === SUPPORTED_MAJOR && hasApi) return undefined;
+
+  const found =
+    major === SUPPORTED_MAJOR
+      ? `TypeScript ${version} without its compiler API (ts.factory, ts.createProgram)`
+      : `TypeScript ${version}`;
+  return host === undefined
+    ? `[typesugar] typesugar needs its own TypeScript ${SUPPORTED_MAJOR} but got ${found}. ` +
+        `An "overrides" or "resolutions" entry for "typescript" in your package.json ` +
+        `replaces it for every package; see ${TYPESCRIPT_SUPPORT_URL}`
+    : `[typesugar] ${host} runs ${found}, and typesugar needs TypeScript ${SUPPORTED_MAJOR} ` +
+        `there: npm install --save-dev typescript@${SUPPORTED_MAJOR}; see ${TYPESCRIPT_SUPPORT_URL}`;
 }
 
 /** Modules already accepted, so repeat calls from several hosts cost nothing. */
@@ -133,13 +108,14 @@ const accepted = new WeakSet<object>();
 
 /**
  * Throw an {@link UnsupportedTypeScriptError} with one actionable message if
- * `tsModule` (default: the `typescript` this package resolves) can't host
- * typesugar. Call once per host, before the first compiler-API access.
+ * `tsModule` can't run typesugar. It is the TypeScript of the program named by
+ * `host`, or typesugar's own. Call once per host, before the first
+ * compiler-API access.
  */
-export function assertSupportedTypeScript(tsModule: unknown = ts): void {
+export function assertSupportedTypeScript(tsModule: unknown = ts, host?: string): void {
   const key = typeof tsModule === "object" && tsModule !== null ? tsModule : undefined;
   if (key && accepted.has(key)) return;
-  const reason = getUnsupportedTypeScriptReason(tsModule);
+  const reason = getUnsupportedTypeScriptReason(tsModule, host);
   if (reason !== undefined) {
     const version = unwrap(tsModule).version;
     throw new UnsupportedTypeScriptError(reason, typeof version === "string" ? version : "unknown");

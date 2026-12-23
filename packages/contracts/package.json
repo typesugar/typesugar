@@ -97,15 +97,8 @@
   ],
   "dependencies": {
     "@typesugar/core": "workspace:*",
-    "@typesugar/type-system": "workspace:*"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
-  },
-  "peerDependenciesMeta": {
-    "typescript": {
-      "optional": true
-    }
+    "@typesugar/type-system": "workspace:*",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "files": [
     "dist",

@@ -28,10 +28,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@typesugar/transformer": "workspace:*"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
+    "@typesugar/transformer": "workspace:*",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "devDependencies": {
     "vitest": "^3.0.0"

@@ -1,11 +1,10 @@
 /**
- * PEP-060 item 1: the TypeScript-major guard.
+ * The TypeScript version guard (PEP-060 item 1, PEP-071 Wave 1).
  *
- * TypeScript 7 (`typescript@7.x`) ships only `version`/`versionMajorMinor` from its
- * root entry — no `factory`, no `createProgram`, no transformer hooks. Without a
- * guard, the first `ts.ScriptTarget.ES2022` / `ts.factory.*` access throws an opaque
- * "Cannot read properties of undefined". These tests simulate a TS-7-shaped module
- * (TS 7 is deliberately not installed) and assert the one actionable message.
+ * TypeScript 7 ships only `version`/`versionMajorMinor` from its root entry.
+ * Without a guard, the first `ts.factory` access throws an opaque "Cannot read
+ * properties of undefined". These tests use modules of other versions' shapes;
+ * scripts/check-beside-typescript-7.mjs installs the real ones.
  */
 
 import { describe, it, expect } from "vitest";
@@ -17,16 +16,28 @@ import {
   TYPESCRIPT_SUPPORT_URL,
 } from "@typesugar/core";
 
-const ts7Shaped = () => ({ version: "7.0.2", versionMajorMinor: "7.0" });
+const ts7 = () => ({ version: "7.1.2", versionMajorMinor: "7.1" });
+const withApi = (version: string) => ({
+  version,
+  versionMajorMinor: version.split(".").slice(0, 2).join("."),
+  factory: {},
+  createProgram: () => undefined,
+});
 
 describe("TypeScript version guard", () => {
-  it("rejects a TS-7-shaped module with one actionable message", () => {
-    expect(() => assertSupportedTypeScript(ts7Shaped())).toThrow(UnsupportedTypeScriptError);
-    expect(() => assertSupportedTypeScript(ts7Shaped())).toThrow(
-      "[typesugar] TypeScript 7.0.2 is not supported: TypeScript 7 removed the JavaScript " +
-        "compiler API that typesugar's transformer needs. Install typescript@6 (or 5.9+) as a " +
-        "devDependency for typesugar (npm i -D typescript@6); see " +
-        TYPESCRIPT_SUPPORT_URL
+  it("says what replaced typesugar's own TypeScript 6", () => {
+    expect(() => assertSupportedTypeScript(ts7())).toThrow(UnsupportedTypeScriptError);
+    expect(() => assertSupportedTypeScript(ts7())).toThrow(
+      "[typesugar] typesugar needs its own TypeScript 6 but got TypeScript 7.1.2. An " +
+        '"overrides" or "resolutions" entry for "typescript" in your package.json replaces it ' +
+        `for every package; see ${TYPESCRIPT_SUPPORT_URL}`
+    );
+  });
+
+  it("says which program runs another version", () => {
+    expect(() => assertSupportedTypeScript(withApi("5.9.3"), "The editor")).toThrow(
+      "[typesugar] The editor runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there: " +
+        `npm install --save-dev typescript@6; see ${TYPESCRIPT_SUPPORT_URL}`
     );
   });
 
@@ -42,52 +53,28 @@ describe("TypeScript version guard", () => {
     expect(doc).toContain("{#typescript-7}");
   });
 
-  it("rejects TS 7 even if it someday grows a factory (the major is what counts)", () => {
-    const mod = { ...ts7Shaped(), factory: {}, createProgram: () => undefined };
-    expect(getUnsupportedTypeScriptReason(mod)).toMatch(/TypeScript 7\.0\.2 is not supported/);
+  it.each(["4.9.5", "5.8.3", "5.9.3", "7.1.2", "16.0.0"])("rejects %s", (version) => {
+    // By its version, whatever API it has.
+    expect(getUnsupportedTypeScriptReason(withApi(version))).toContain(`TypeScript ${version}`);
   });
 
-  it("rejects a module with a supported-looking version but no compiler API", () => {
-    const reason = getUnsupportedTypeScriptReason({ version: "6.0.3", versionMajorMinor: "6.0" });
-    expect(reason).toMatch(/^\[typesugar\] The "typescript" module \(version 6\.0\.3\)/);
-    expect(reason).toContain("ts.factory / ts.createProgram");
-    expect(reason).toContain(TYPESCRIPT_SUPPORT_URL);
+  it("rejects a module of a supported version that has no compiler API", () => {
+    expect(getUnsupportedTypeScriptReason({ version: "6.0.3", versionMajorMinor: "6.0" })).toMatch(
+      /TypeScript 6\.0\.3 without its compiler API/
+    );
   });
 
-  it("rejects TypeScript older than 5.9 (measured floor, see MIN_MINOR)", () => {
-    for (const version of ["4.9.5", "5.0.4", "5.5.4", "5.8.3"]) {
-      const reason = getUnsupportedTypeScriptReason({
-        version,
-        versionMajorMinor: version.split(".").slice(0, 2).join("."),
-        factory: {},
-        createProgram: () => undefined,
-      });
-      expect(reason).toContain(
-        `TypeScript ${version} is not supported: typesugar needs TypeScript 5.9 or later (>=5.9.0 <7.0.0)`
-      );
-    }
-  });
-
-  it("accepts 5.x and 6.x modules with the JS compiler API", () => {
-    for (const version of ["5.9.2", "5.9.3", "6.0.3"]) {
-      const mod = {
-        version,
-        versionMajorMinor: version.split(".").slice(0, 2).join("."),
-        factory: {},
-        createProgram: () => undefined,
-      };
-      expect(getUnsupportedTypeScriptReason(mod)).toBeUndefined();
-      expect(() => assertSupportedTypeScript(mod)).not.toThrow();
-    }
+  it.each(["6.0.3", "6.1.0"])("accepts %s", (version) => {
+    expect(getUnsupportedTypeScriptReason(withApi(version))).toBeUndefined();
+    expect(() => assertSupportedTypeScript(withApi(version))).not.toThrow();
   });
 
   it("looks through an ESM-interop `default` wrapper", () => {
-    const real = { version: "6.0.3", versionMajorMinor: "6.0", factory: {}, createProgram() {} };
-    expect(getUnsupportedTypeScriptReason({ default: real })).toBeUndefined();
-    expect(getUnsupportedTypeScriptReason({ default: ts7Shaped() })).toMatch(/7\.0\.2/);
+    expect(getUnsupportedTypeScriptReason({ default: withApi("6.0.3") })).toBeUndefined();
+    expect(getUnsupportedTypeScriptReason({ default: ts7() })).toMatch(/7\.1\.2/);
   });
 
-  it("accepts the TypeScript this repo is built with (default argument)", () => {
+  it("accepts the TypeScript this package depends on (default argument)", () => {
     expect(() => assertSupportedTypeScript()).not.toThrow();
     expect(() => assertSupportedTypeScript(ts)).not.toThrow();
   });

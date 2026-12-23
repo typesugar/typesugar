@@ -76,10 +76,10 @@
     "@typesugar/graph": "workspace:*",
     "@typesugar/std": "workspace:*",
     "@typesugar/testing": "workspace:*",
-    "@typesugar/type-system": "workspace:*"
+    "@typesugar/type-system": "workspace:*",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0",
     "effect": ">=3.0.0 <4.0.0"
   },
   "peerDependenciesMeta": {
@@ -90,7 +90,6 @@
   "devDependencies": {
     "effect": "^3.14.0",
     "tsup": "^8.0.0",
-    "typescript": "^5.0.0",
     "vitest": "^3.0.0"
   },
   "files": [

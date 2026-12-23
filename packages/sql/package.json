@@ -62,10 +62,8 @@
   ],
   "dependencies": {
     "@typesugar/core": "workspace:*",
-    "@typesugar/macros": "workspace:*"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
+    "@typesugar/macros": "workspace:*",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "files": [
     "dist",
