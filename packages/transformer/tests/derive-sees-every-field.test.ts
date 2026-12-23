@@ -551,6 +551,34 @@ const result = [Group.Eq.equals(by("a"), by("a")), Group.Eq.equals(by("a"), by("
     ).toEqual([true, false]);
   });
 
+  it("a type's own derive isn't that of another type with the same name", () => {
+    const files: Record<string, string> = {
+      "id.ts": `/** @derive(Eq) */ export interface User { id: number }`,
+      "base.ts": `import type { User } from "./id.js";
+export interface Base { by: User }`,
+      "zip.ts": `/** @derive(Eq) */ export interface User { zip: string }`,
+      "main.ts": `import type { Base } from "./base.js";
+import { User } from "./zip.js";
+/** @derive(Eq) */ interface Team { id: number }
+/** @derive(Eq) */ interface Group extends Base { t?: number }
+const user = { zip: "1" };
+console.log(User.Eq.equals(user, user), Group.Eq.equals({ by: { id: 1 } }, { by: { id: 2 } }));`,
+    };
+    expect(errorsIn("same-name", files)).toEqual([]);
+    const at = (f: string) => path.join(dir, "same-name", f);
+    const pipeline = new TransformationPipeline(compilerOptions, Object.keys(files).map(at), {
+      cacheDir: false,
+    });
+    for (const f of Object.keys(files)) {
+      const { outputText } = ts.transpileModule(pipeline.transform(at(f)).code, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      });
+      fs.writeFileSync(at(f).replace(/\.ts$/, ".js"), outputText);
+    }
+    const run = spawnSync(process.execPath, [at("main.js")], { encoding: "utf-8" });
+    expect(run.stdout.trim() || run.stderr).toBe("true false");
+  });
+
   it("a field type is compared again for other files, which have other instances", () => {
     const by = (part: string) =>
       `/** @impl Eq<Date> */

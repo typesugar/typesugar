@@ -1743,6 +1743,40 @@ function valueImportOf(sf: ts.SourceFile, name: string): boolean {
 }
 
 /**
+ * The name by which `ctx.sourceFile` can reach the companion of the type
+ * `symbol`: its own if the file declares it, or that of a value import of it.
+ * Types are compared by symbol: the file may use the name for another type.
+ */
+function valueNameOf(ctx: MacroContext, symbol: ts.Symbol): string | undefined {
+  const { typeChecker: checker, sourceFile: sf } = ctx;
+  const here = symbol.declarations?.filter((d) => d.getSourceFile().fileName === sf.fileName) ?? [];
+  if (here.length > 0) {
+    // One in a namespace may have the name of another at the top of the file.
+    const top = sf.statements.find(
+      (s) =>
+        (ts.isInterfaceDeclaration(s) ||
+          ts.isClassDeclaration(s) ||
+          ts.isTypeAliasDeclaration(s)) &&
+        s.name?.text === symbol.name
+    );
+    return !top || here.some((d) => d.pos === top.pos) ? symbol.name : undefined;
+  }
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !stmt.importClause || stmt.importClause.isTypeOnly) {
+      continue;
+    }
+    const named = stmt.importClause.namedBindings;
+    if (!named || !ts.isNamedImports(named) || isSyntheticNode(named)) continue;
+    for (const e of named.elements) {
+      const local = e.isTypeOnly ? undefined : checker.getSymbolAtLocation(e.name);
+      if (!local || !(local.flags & ts.SymbolFlags.Alias)) continue;
+      if (checker.getAliasedSymbol(local) === symbol) return e.name.text;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Code text referencing an instance of `tc` for the (non-nullish) type `t`,
  * as seen from `ctx.sourceFile`: an in-scope `@impl`/`@instance` value
  * (imported on demand for a module-scan hit), or the `Type.TC` companion of
@@ -1783,14 +1817,12 @@ function fieldInstance(
   const base = exact ? t : splitNullable(ctx, t).base;
   const companion = (): FieldInstance | undefined => {
     const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
-    const name = (base.aliasSymbol ?? base.symbol)?.name;
-    if (!derive || !name || !IDENT_RE.test(name)) return undefined;
-    const derivedIn = derive.decl.getSourceFile();
-    if (derivedIn.fileName !== ctx.sourceFile.fileName && !valueImportOf(ctx.sourceFile, name)) {
-      return undefined;
-    }
+    const symbol = base.aliasSymbol ?? base.symbol;
+    const name = derive && symbol && valueNameOf(ctx, symbol);
+    if (!name || !IDENT_RE.test(name)) return undefined;
     if (!probe) deriveState.scopeDependence++;
-    return { ref: `${name}.${derive.member}`, derivedIn, origin: derive.decl };
+    const { decl, member } = derive;
+    return { ref: `${name}.${member}`, derivedIn: decl.getSourceFile(), origin: decl };
   };
   try {
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
