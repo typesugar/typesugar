@@ -1480,6 +1480,11 @@ export class TransformationPipeline {
         // Restore dependencies from disk cache
         const dependencies = new Set(diskCached.dependencies);
         const { imports } = diskCached;
+        const readHashes = new Map(
+          Object.entries(diskCached.dependencyHashes).filter(([, hash]) =>
+            hash.startsWith(READ_FILE_HASH_PREFIX)
+          )
+        );
         // Parse source map from JSON string
         const sourceMap: RawSourceMap | null = diskCached.sourceMap
           ? (JSON.parse(diskCached.sourceMap) as RawSourceMap)
@@ -1505,11 +1510,7 @@ export class TransformationPipeline {
           // must not silently drop a macro error (review finding #15).
           diagnostics: (diskCached.diagnostics ?? []) as TransformDiagnostic[],
           dependencies,
-          readFiles: new Set(
-            diskCached.dependencies.filter((dep) =>
-              diskCached.dependencyHashes[dep]?.startsWith(READ_FILE_HASH_PREFIX)
-            )
-          ),
+          readFiles: new Set(readHashes.keys()),
           ...(diskCached.expectedErrors ? { expectedErrors: diskCached.expectedErrors } : {}),
         };
 
@@ -1526,7 +1527,7 @@ export class TransformationPipeline {
           dependencies,
           imports,
           false,
-          result.readFiles
+          readHashes
         );
         if (this.verbose) {
           console.log(`[typesugar] Disk cache hit for ${normalizedFileName}`);
@@ -1675,6 +1676,7 @@ export class TransformationPipeline {
 
     // Run macro transformer
     const transformerStart = PROFILING_ENABLED ? performance.now() : 0;
+    const readHashes = new Map<string, string>();
     const {
       result: {
         code: transformed,
@@ -1685,7 +1687,12 @@ export class TransformationPipeline {
         expansions,
       },
       files: macroReadFiles,
-    } = collectFileDependencies(() => this.runMacroTransformer(sourceFile, codeForTransform));
+    } = collectFileDependencies(
+      () => this.runMacroTransformer(sourceFile, codeForTransform),
+      // Hashed as the macro is about to read it: hashed any later, a save in
+      // between would store what the old contents gave as current.
+      (file) => readHashes.set(file, readFileDependencyHash(file))
+    );
 
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
@@ -1770,7 +1777,7 @@ export class TransformationPipeline {
       dependencies,
       imports,
       true,
-      macroReadFiles
+      readHashes
     );
 
     const totalMs = PROFILING_ENABLED ? performance.now() - transformStart : 0;
@@ -2552,16 +2559,14 @@ export class TransformationPipeline {
     dependencies: Set<string>,
     imports: readonly ResolvedImport[],
     writeToDisk: boolean = true,
-    readFiles?: ReadonlySet<string>
+    /** Of the files that macros read: their hashes, taken no later than the read. */
+    readHashes: ReadonlyMap<string, string> = new Map()
   ): void {
     // Compute dependency hashes for validation
     const dependencyHashes = new Map<string, string>();
     for (const dep of dependencies) {
       // One that has gone since matches no hash, so the result isn't used again.
-      dependencyHashes.set(
-        dep,
-        readFiles?.has(dep) ? readFileDependencyHash(dep) : (this.getContentHash(dep) ?? "")
-      );
+      dependencyHashes.set(dep, readHashes.get(dep) ?? this.getContentHash(dep) ?? "");
     }
 
     this.cache.setTransformed(fileName, {

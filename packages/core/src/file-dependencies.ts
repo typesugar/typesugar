@@ -26,23 +26,38 @@ import * as path from "path";
  * loaded through `createRequire`) record into the same set.
  */
 const CURRENT_KEY = Symbol.for("typesugar.fileDependencies.current");
-const state = globalThis as { [CURRENT_KEY]?: Set<string> };
+const state = globalThis as { [CURRENT_KEY]?: Collecting };
+
+interface Collecting {
+  readonly files: Set<string>;
+  readonly onFirstRead?: (absolutePath: string) => void;
+}
 
 /**
- * Record that the expansion in progress read `absolutePath`. Does nothing
- * when no host is collecting (a direct `ts.transform` with no pipeline).
+ * Record that the expansion in progress reads `absolutePath`. Call it before
+ * the read, so that a host which notes the file's state here (`onFirstRead`)
+ * notes no newer one than the macro saw. Does nothing when no host is
+ * collecting (a direct `ts.transform` with no pipeline).
  */
 export function recordFileDependency(absolutePath: string): void {
-  state[CURRENT_KEY]?.add(path.normalize(absolutePath));
+  const current = state[CURRENT_KEY];
+  const file = path.normalize(absolutePath);
+  if (!current || current.files.has(file)) return;
+  current.files.add(file);
+  current.onFirstRead?.(file);
 }
 
 /**
  * Run `fn` and return the files that macros recorded as read while it ran.
+ * `onFirstRead` is called for each as it is first recorded.
  */
-export function collectFileDependencies<T>(fn: () => T): { result: T; files: Set<string> } {
+export function collectFileDependencies<T>(
+  fn: () => T,
+  onFirstRead?: (absolutePath: string) => void
+): { result: T; files: Set<string> } {
   const previous = state[CURRENT_KEY];
   const files = new Set<string>();
-  state[CURRENT_KEY] = files;
+  state[CURRENT_KEY] = { files, onFirstRead };
   try {
     return { result: fn(), files };
   } finally {
