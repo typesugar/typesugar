@@ -149,7 +149,7 @@ function outer<A, B extends A>(bs: B[], S: Show<A> = implicit(), T: Show<B> = im
     expect(code).toContain("item({ v: b }, T)");
   });
 
-  it("a call that is specialized in the block keeps its parameter's type", () => {
+  it("a call in the block isn't specialized when the copy would have an implicit any", () => {
     const { code, diagnostics } = transformShared(`${NO_ANY}
 /** @impl Show<string> */
 const showString: Show<string> = { show: (a) => "str:" + a };
@@ -158,7 +158,7 @@ function outer(xs: string[]) {
 }
 `);
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(code).toMatch(/\(o: \{\s*v: string;\s*\}\) =>/);
+    expect(code).toContain('item({ v: b + "!" }, showString)');
   });
 
   it("bindings of two type parameters each get their own instance", () => {

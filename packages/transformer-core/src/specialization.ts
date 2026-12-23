@@ -1378,10 +1378,9 @@ export interface InstantiatedAnnotations {
  * declared type against its type at the call ({@link bindTypeParameters}),
  * and substituted into the annotations.
  *
- * A parameter whose annotation names a type parameter in a place that isn't
- * read (`o: { v: A }`) gets the type it has at the call. An annotation that
- * can't be written as a type node there is left out of the result, and the copy
- * drops it. Undefined when there is nothing to
+ * An annotation that names a type parameter whose type isn't known (or can't
+ * be written as a type node at the call) is left out of the result, and the
+ * copy drops it, as it always did. Undefined when there is nothing to
  * instantiate, or no real call to read the types at.
  */
 function instantiatedAnnotations(
@@ -1456,13 +1455,6 @@ function instantiatedAnnotations(
     for (const { p, i } of named) {
       const node = substitute(p.type!);
       if (node) out.params.set(i, node);
-      else if (sig.parameters[i]) {
-        const t = checker.getTypeOfSymbolAtLocation(sig.parameters[i], call);
-        const whole = typeNodeAt(checker, ctx.factory, t, call);
-        if (!whole) continue;
-        out.params.set(i, whole);
-        key.push(`${i}:${checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation)}`);
-      }
     }
     if (returnNamed) out.returnType = substitute(fn.type!);
     return out;
@@ -2141,6 +2133,24 @@ export function tryAutoSpecialize(
     realLocation(node),
     new Set(instanceArgs.map((a) => a.index))
   );
+  const untyped = fnBody.parameters.find(
+    (p, i) =>
+      !instanceArgs.some((a) => a.index === i) &&
+      !p.initializer &&
+      p.type &&
+      typeNodeRefsAny(p.type, new Set(fnBody.typeParameters?.map((tp) => tp.name.text))) &&
+      !instantiated?.params.has(i)
+  );
+  // A label macro's block (`let: { … }`) is checked again after expansion, where
+  // `noImplicitAny` reports the parameter whose annotation the copy drops.
+  if (untyped && ts.findAncestor(realLocation(node), ts.isLabeledStatement)) {
+    if (!suppressWarnings) {
+      const name = ts.isIdentifier(untyped.name) ? untyped.name.text : "{ … }";
+      const reason = `the copy would have no type for its parameter '${name}' in this block`;
+      skippedSpecialization(ctx, node, fnName, `${reason}; falling back to dictionary passing.`);
+    }
+    return undefined;
+  }
   // Key by WHICH instance sits at WHICH position — two different Show<Point>
   // instances (or the same two swapped) must not share a body (tc#9) — and by
   // the types the copy is annotated with (`tag(x, 1)` and `tag(x, "s")`).
