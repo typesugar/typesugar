@@ -48,8 +48,8 @@ export interface HandlerDispatch {
   isCovered: boolean;
   /** The same for arms with these patterns, as the chain sees it. */
   covers: (patterns: readonly ts.Expression[]) => boolean;
-  /** Was the value declared with a wider type than it has at the call? */
-  isNarrowed: boolean;
+  /** Does the type at the call leave out cases: those of a wider declaration, or that a handler names? */
+  leavesOut: boolean;
 }
 
 /** Why there is no fix, and the handler it is about. */
@@ -380,7 +380,7 @@ function chainFix(
   if (typeof edits === "string") return { why: edits };
   const label = labelOf(call);
   const doubt =
-    fallback >= 0 && (dispatch.isNarrowed || isCovered)
+    dispatch.leavesOut || (fallback >= 0 && isCovered)
       ? "the value's type here leaves out some cases, and the chain doesn't test for those. If the value " +
         "can be one of them all the same, such as after a change in a callback, the result differs"
       : label

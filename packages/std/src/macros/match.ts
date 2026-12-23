@@ -5725,7 +5725,11 @@ function expandObjectHandlerMatch(
     isCovered: covered,
     covers: (patterns) =>
       findMissingCases(ctx, value, patterns.map(analyzePattern)).kind === "complete",
-    isNarrowed: declaredType !== undefined && present(declaredType) !== present(valueType),
+    leavesOut:
+      (declaredType !== undefined && present(declaredType) !== present(valueType)) ||
+      entries.some((e) =>
+        e.keys.some((k) => k !== e.name && literalsForHandlerKey(f, k, tagTypes).length === 0)
+      ),
   });
 
   const paramName = f.createUniqueName("_m");

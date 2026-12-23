@@ -625,10 +625,14 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
     expect(doubt(`block: { const f = () => { ${M}; }; }`)).toBe("safe");
   });
 
-  it("only offered where `_` can take a value that the type here leaves out", () => {
+  it("only offered where the value can be one that the type here leaves out", () => {
     const start = `let s: "a" | "b" | "c" = "a"; const go = () => { s = "b"; };`;
     for (const body of [
       `${start} go(); const n: number = match(s, { a: () => 1, _: () => 2 });`,
+      // Without `_`, the last handler takes it.
+      `${start} go(); const n: number = match(s, { "a|b": () => 1, "a|c": () => 2 });`,
+      `${start} const t = s; const n: number = match(t, { "a|b": () => 1, "a|c": () => 2 });`,
+      `declare let s: "a" | "b" | "c"; if (s !== "b") { const n: number = match(s, { a: () => 1, c: () => 2 }); }`,
       // The type here is `"a" | "c"`.
       `declare let s: "a" | "b" | "c"; if (s !== "b") { const n: number = match(s, { a: () => 1, _: () => 2 }); }`,
       `class C { state: "a" | "b" = "a"; go() { this.state = "b"; } f(): number { this.state = "a"; this.go(); return match(this.state, { a: () => 1, _: () => 2 }); } }`,
@@ -869,7 +873,7 @@ describe("the results are the same", () => {
       if (random(4) > 0) return [`${head} { ${body(text("v"))} }`, values];
       // The type of `w` is that of its first value, until the match.
       const first = JSON.stringify(values.at(isObject ? 2 : 0));
-      const change = `let w: ${type} = ${first}; (() => { w = v; })();`;
+      const change = `let w: ${type} = ${first}; const go = () => { w = v; }; go();`;
       return [`${head} { ${change} ${body(text("w"))} }`, values];
     };
 
@@ -886,7 +890,7 @@ describe("the results are the same", () => {
     }
     expect(totals.total).toBe(360);
     if (process.env.RV_COUNT) console.log(totals);
-    expect(totals.rewritten).toBeGreaterThan(130);
-    expect(totals.isSafe).toBeGreaterThan(60);
+    expect(totals.rewritten).toBeGreaterThan(100);
+    expect(totals.isSafe).toBeGreaterThan(50);
   });
 });
