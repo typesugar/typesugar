@@ -3,7 +3,7 @@
 **Status:** Draft (D1 and D2 accepted by Dean on 24 Dec 2026, D3 pending)
 **Date:** 2026-12-24
 **Author:** Claude (with Dean Povey)
-**Related:** [PEP-071](https://github.com/typesugar/typesugar/pull/161) (TypeScript 7 support; this replaces its Wave 5), [PEP-060](PEP-060-architecture-for-1.0.md) (item 3, checking the expanded program), [PEP-069](PEP-069-contract-facts.md) (refined types)
+**Related:** [PEP-071](PEP-071-typescript-7.md) (TypeScript 7 support; this replaces its Wave 5), [PEP-060](PEP-060-architecture-for-1.0.md) (item 3, checking the expanded program), [PEP-069](PEP-069-contract-facts.md) (refined types)
 **Diagram:** [flow](PEP-072-macros-on-typescript-7-flow.html) (open in a browser; click a step)
 **Evidence:** [measurements and prototype](reviews/2026-12-ts71-macros/README.md)
 

@@ -37,7 +37,14 @@
  */
 
 import * as ts from "typescript";
-import { TS9705, crossFileReadsOf, usedDirectivesIn, type CrossFileReads } from "@typesugar/core";
+import {
+  TS9705,
+  crossFileReadsOf,
+  usedDirectivesIn,
+  type CrossFileReads,
+  isLinkedSource,
+  isProjectSource,
+} from "@typesugar/core";
 import { declaresForOthers, filesForAll } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
@@ -130,8 +137,9 @@ export class CrossFileEmitter {
    * @param mayBeRestored - the first emit continues an earlier process's
    *   (`.tsbuildinfo`), which left no record of what was read or reported: emit all files
    * @param expand - runs {@link around}'s transformers on one file and writes nothing.
-   *   Where the options say to write no JavaScript, TypeScript runs no transformer,
-   *   so this is how the macros get to report anything.
+   *   Where the options say to write no JavaScript, and for the source of a linked
+   *   package, TypeScript runs no transformer, so this is how the macros get to report
+   *   anything.
    */
   emit(
     builder: ts.BuilderProgram,
@@ -149,17 +157,18 @@ export class CrossFileEmitter {
     const program = builder.getProgram();
     const options = program.getCompilerOptions();
     const writesNoCode = options.noEmit === true || options.emitDeclarationOnly === true;
-    const onlyExpands = writesNoCode && expand !== undefined;
     const files = new Map(program.getSourceFiles().map((f) => [f.fileName, f]));
     const isUnknown = mayBeRestored && !this.last;
-    const isStale = this.staleness(builder, files, options, onlyExpands);
+    const onlyExpanded = (file: ts.SourceFile): boolean =>
+      expand !== undefined && (writesNoCode || isLinkedSource(program, file));
+    const isStale = this.staleness(builder, files, options, onlyExpanded);
     const results = [first];
     for (const file of files.values()) {
-      if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) continue;
+      if (!isProjectSource(program, file)) continue;
       if (!this.emitted.has(file.fileName)) {
         if (!isUnknown && !isStale(file)) continue;
-        if (onlyExpands) {
-          expand(file);
+        if (onlyExpanded(file)) {
+          expand!(file);
           this.finish();
         } else {
           results.push(emitAndNote(file));
@@ -179,15 +188,15 @@ export class CrossFileEmitter {
 
   /**
    * May a file's expansion give something else than when it was last emitted?
-   * With `isAlone`, the builder hasn't picked the files that changed, so those are too.
+   * The builder doesn't pick a file for which `isAlone`, so an edit makes that one stale too.
    */
   private staleness(
     builder: ts.BuilderProgram,
     files: ReadonlyMap<string, ts.SourceFile>,
     options: ts.CompilerOptions,
-    isAlone: boolean
+    isAlone: (file: ts.SourceFile) => boolean
   ): (file: ts.SourceFile) => boolean {
-    if (!this.last) return () => isAlone;
+    if (!this.last) return isAlone;
     const before = this.last.files;
     const changes = changesBetween(this.last, { files, options });
     const { text, declared, stated } = changes;
@@ -212,10 +221,11 @@ export class CrossFileEmitter {
         .filter((f) => !f.isDeclarationFile && f.text.includes("@opaque"))
         .flatMap((f) => [...filesBehind(f.fileName)].filter((name) => text.has(name)))
     );
-    return ({ fileName }) => {
+    return (file) => {
+      const { fileName } = file;
       const expansion = this.expansions.get(fileName);
-      if (!expansion) return isAlone;
-      if (isAnywhere || (isAlone && text.has(fileName))) return true;
+      if (!expansion) return isAlone(file);
+      if (isAnywhere || (isAlone(file) && text.has(fileName))) return true;
       if (some(typed, filesBehind(fileName)) || some(erased, filesBehind(fileName))) return true;
       const { reads, hasErrors } = expansion;
       if (hasErrors && some(text, filesBehind(fileName))) return true;

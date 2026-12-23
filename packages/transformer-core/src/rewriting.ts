@@ -67,6 +67,7 @@ import {
   type KeptImport,
   TypeclassRefSet,
   type TypeclassRef,
+  isLinkedSource,
 } from "@typesugar/core";
 
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
@@ -1914,7 +1915,7 @@ function isAbsolutePath(p: string): boolean {
 
 /**
  * The module specifier the file being transformed imports `entry`'s companion
- * functions from, by module resolution (PR #116 review): this file's own
+ * function `name` from, by module resolution (PR #116 review): this file's own
  * import of the declaring file; else the entry's `sourceModule` when it is a
  * package specifier that resolves to the declaring file from here; else the
  * subpath of another package whose `exports` resolves to it; else, for a
@@ -1923,7 +1924,8 @@ function isAbsolutePath(p: string): boolean {
  */
 function companionModuleSpecifier(
   ctx: MacroContextImpl,
-  entry: TypeRewriteEntry
+  entry: TypeRewriteEntry,
+  name: string
 ): string | undefined {
   const declaringFile = entry.declarationFile
     ? ctx.program.getSourceFile(entry.declarationFile)
@@ -1935,7 +1937,7 @@ function companionModuleSpecifier(
       ? entry.sourceModule
       : undefined;
   }
-  return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, entry.sourceModule);
+  return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, name, entry.sourceModule);
 }
 
 /** Can `import { name }` bind it? `export { within as in }` gives a name that can't be. */
@@ -2081,7 +2083,17 @@ export function tryRewriteOpaqueMethodCall(
   // uses the shared reference-hygiene mechanism (ctx.ensureImport) and the
   // identifier IT RETURNS (which may be a conflict-safe alias), matching the
   // pattern already used by method-sugar.ts / tryRewriteTypeclassOperator.
-  const companionModule = companionModuleSpecifier(ctx, entry);
+  const companionModule = companionModuleSpecifier(ctx, entry, standaloneFnName);
+  const declaredIn = entry.declarationFile && ctx.program.getSourceFile(entry.declarationFile);
+  if (!companionModule && declaredIn && isLinkedSource(ctx.program, declaredIn)) {
+    ctx.reportError(
+      node,
+      `'.${methodName}()' becomes a call of '${standaloneFnName}', which this file can't import: no ` +
+        `module that it imports exports it, nor does an entry of the package of '${typeName}' that ` +
+        `it could import and the project loads. Export it next to '${typeName}', or import a module that exports it.`
+    );
+    return undefined;
+  }
   const resolvedFnName = companionModule
     ? ctx.ensureImport(standaloneFnName, companionModule).text
     : standaloneFnName;
@@ -2406,8 +2418,8 @@ export function keptConstructorsOf(
     return undefined;
   }
   const f = ctx.factory;
-  const module = companionModuleSpecifier(ctx, entry);
   const nameOf = (name: string): { as: string; imports: KeptImport[] } => {
+    const module = companionModuleSpecifier(ctx, entry, name);
     if (!module) return { as: name, imports: [] };
     const as = checkedAlias(ctx.sourceFile, name, module);
     return { as, imports: [{ name, as, module }] };
