@@ -60,6 +60,8 @@ describe("one form per feature", () => {
     ["let:", `let: { a << f(); } yield: a;`],
     ["let:", `let: { ... } yield: { ... }`],
     ["let:", `let: { /* binds */ }`],
+    ["let:", `const f = () => let: { ... } yield: { ... }`],
+    ["let:", "let: { if (x) /`/.test(s); }"],
     ["let:", `let: { a = f(); }`],
     ["let:", `let: {\n  const y = c ? a : b\n  z << f(y)\n} yield: z`],
     ["let:", `const r = let: { a << f(); } yield: a;`],
@@ -142,10 +144,15 @@ describe("one form per feature", () => {
       "@@ -1,2 +1,2 @@ class W {",
       " f();",
       "@derive(Eq) class W {}", // 44: written by hand, with no space before what stays
+      "```",
+      "  ```diff",
+      "  -@derive(Eq) class X {}",
+      "  +@derive(Eq) class X {}", // 48
+      "  ```",
     ].join("\n");
     const found = [...codeIn("a.md", page)].flatMap(({ line, code }) =>
       retiredForms(code).map((f) => line + f.line)
     );
-    expect(found).toEqual([5, 9, 19, 22, 25, 36, 44]);
+    expect(found).toEqual([5, 9, 19, 22, 25, 36, 44, 48]);
   });
 });

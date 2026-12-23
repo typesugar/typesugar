@@ -68,13 +68,15 @@ export function* codeIn(file, text) {
     } else if (fence) {
       open = { mark: fence[2], language: fence[3], line: i + 1, lines: [], allowed: marked };
       open.isQuoted = fence[1].includes(">");
+      open.indent = /^ */.exec(line)[0].length;
       marked = false;
     } else if (/<!--\s*retired-form:/.test(line)) marked = true;
     else if (line.trim()) marked = false;
   }
 }
 
-function* codeOf({ language, line, lines, isQuoted }) {
+function* codeOf({ language, line, lines, isQuoted, indent }) {
+  lines = lines.map((l) => (l.slice(0, indent).trim() ? l : l.slice(indent)));
   if (isQuoted) lines = lines.map((l) => l.replace(/^[\s>]*?>\s?/, ""));
   if (language === "md" || language === "markdown") {
     for (const nested of codeIn("nested.md", lines.join("\n"))) {
@@ -129,6 +131,12 @@ export function retiredForms(code, tsx = false) {
     );
   });
   const labels = new Set();
+  const addLabel = (at, text) => {
+    if (labels.has(at)) return;
+    labels.add(at);
+    const { line } = file.getLineAndCharacterOfPosition(at);
+    found.push({ line: line + 1, form: `${text}:`, use: LABELS.get(text) });
+  };
   const visit = (node) => {
     if (ts.isDecorator(node)) visitDecorator(node);
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
@@ -141,7 +149,7 @@ export function retiredForms(code, tsx = false) {
       }
     }
     if (ts.isLabeledStatement(node) && ts.isBlock(node.statement) && LABELS.has(node.label.text)) {
-      labels.add(node.label.getStart(file));
+      addLabel(node.label.getStart(file), node.label.text);
     }
     if (ts.isIdentifier(node) && FUNCTIONS.has(node.text))
       add(node, node.text, FUNCTIONS.get(node.text));
@@ -192,18 +200,21 @@ export function retiredForms(code, tsx = false) {
     before = token;
   }
   for (const [i, { text, at }] of tokens.entries()) {
-    if (!LABELS.has(text) || !(labels.has(at) || isComprehension(tokens, i + 1))) continue;
-    const { line } = file.getLineAndCharacterOfPosition(at);
-    found.push({ line: line + 1, form: `${text}:`, use: LABELS.get(text) });
+    if (LABELS.has(text) && isComprehension(tokens, i + 1)) addLabel(at, text);
   }
   return found.sort((a, b) => a.line - b.line);
 }
 
-/** Are the tokens from `i` a `:` and a block that binds something (`x << e`), unlike a property's or a parameter's? */
+/**
+ * Are the tokens from `i` a `:` and a block that binds something (`x << e`) or
+ * stands for one (`{ ... }`), unlike a property's or a parameter's?
+ */
 function isComprehension(tokens, i) {
   const { ColonToken, OpenBraceToken, CloseBraceToken, LessThanLessThanToken, SemicolonToken } =
     ts.SyntaxKind;
   if (tokens[i]?.kind !== ColonToken || tokens[i + 1]?.kind !== OpenBraceToken) return false;
+  const [first, second] = tokens.slice(i + 2);
+  if (first?.kind === ts.SyntaxKind.DotDotDotToken && second?.kind === CloseBraceToken) return true;
   let depth = 0;
   let isValue = false; // in `name: value`
   for (const { kind } of tokens.slice(i + 1)) {
