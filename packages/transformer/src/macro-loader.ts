@@ -588,7 +588,9 @@ function loadDiscoveredPackages(
 
   const typesugarImporter = candidates.find(({ pkg }) => expectsMacros(pkg));
   if (typesugarImporter) {
-    loadStd(verbose, typesugarImporter.importerDir ? [typesugarImporter.importerDir] : []);
+    // Not the copy of `typesugar`: another file may see its own (`loadMacroPackages` sees all).
+    const dirs = typesugarImporter.importerDir ? [typesugarImporter.importerDir] : [];
+    loadPackage("@typesugar/std", verbose, requireChain(dirs));
   }
 
   const loaded = new Set<string>();

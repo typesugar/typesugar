@@ -847,6 +847,8 @@ export function checkMacroRegistration(cwd: string): DiagnosticCheck {
       name: "Macro registration",
       status: "warn",
       message: `Could not load @typesugar/macros: ${e instanceof Error ? e.message : String(e)}`,
+      // One cause: another version of typesugar (a global one) runs this, with its own macros.
+      fix: "Run the project's own copy (npx typesugar doctor), or reinstall the typesugar packages",
     };
   }
 }
