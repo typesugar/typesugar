@@ -2060,7 +2060,7 @@ function argumentsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] {
   return t.aliasSymbol ? (t.aliasTypeArguments ?? []) : typeArgumentsOf(checker, t);
 }
 
-/** Is `part` written in `t`: `t` itself, or in its arguments, members, or fields if it is a literal? */
+/** Is `part` written in `t`: `t` itself, or in its arguments, members, or fields if it is a literal without a name? */
 function holds(
   checker: ts.TypeChecker,
   t: ts.Type,
@@ -2072,9 +2072,11 @@ function holds(
   if (seen.has(t) || seen.size > 200) return false;
   seen.add(t);
   const inside = (ts: readonly ts.Type[]) => ts.some((x) => holds(checker, x, part, seen));
-  if (t.isUnionOrIntersection()) return inside(t.types);
   const args = argumentsOf(checker, t);
   if (args.length > 0) return inside(args);
+  // What a name without arguments stands for never grows.
+  if (t.aliasSymbol) return false;
+  if (t.isUnionOrIntersection()) return inside(t.types);
   const literal = ((t as ts.ObjectType).objectFlags ?? 0) & ts.ObjectFlags.Anonymous;
   return literal !== 0 && inside(t.getProperties().map((p) => checker.getTypeOfSymbol(p)));
 }

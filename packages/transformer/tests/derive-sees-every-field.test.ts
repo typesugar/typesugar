@@ -500,6 +500,29 @@ interface X { kind: "a"; t: ${long} }
     }
   });
 
+  it("an instance for another type must read every field of a schema that refers to itself", () => {
+    const cycle = (copy: string, declare: (name: string, fields: string) => string, last: string) =>
+      Array.from({ length: 6 }, (_, i) =>
+        declare(`${copy}${i}`, `{ id: number; n?: ${copy}${(i + 1) % 6}[]${i === 5 ? last : ""} }`)
+      ).join("\n");
+    for (const declare of [
+      (name: string, fields: string) => `type ${name} = ${fields};`,
+      (name: string, fields: string) => `type ${name} = ${fields} | null;`,
+      (name: string, fields: string) => `interface ${name} ${fields}`,
+    ]) {
+      expect(
+        errorsOf(`${cycle("S", declare, "")}
+${cycle("L", declare, "; note?: string")}
+interface A { kind: "a"; t: S0 }
+/** @impl Eq<A> */
+export const eqA: Eq<A> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
+interface X { kind: "a"; t: L0 }
+/** @derive(Eq) */ type U = X | { kind: "b" };`)[0],
+        declare("L", "{}")
+      ).toMatch(/^TS9106/);
+    }
+  });
+
   it("an instance for another type serves a member with a large schema", () => {
     const size = 60;
     const schema = (copy: string) =>
