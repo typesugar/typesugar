@@ -11,7 +11,7 @@
  */
 
 import { type Acc, emptyAcc, snoc, accToArray } from "../internal/acc.js";
-import type { Applicative, Apply, map2 } from "./applicative.js";
+import type { Applicative, Apply } from "./applicative.js";
 import type { Kind } from "../hkt.js";
 
 // ============================================================================

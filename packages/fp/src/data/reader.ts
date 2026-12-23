@@ -293,40 +293,6 @@ export function let_<N extends string, R, A extends object, B>(
 }
 
 // ============================================================================
-// ReaderT (Reader Transformer) - bonus
-// ============================================================================
-
-/**
- * ReaderT transformer - adds Reader capability to any monad
- * ReaderT<R, M, A> ≅ R => M<A>
- */
-export class ReaderT<R, M, A> {
-  constructor(private readonly _run: (r: R) => M) {}
-
-  run(r: R): M {
-    return this._run(r);
-  }
-}
-
-export namespace ReaderT {
-  /**
-   * Lift a value into ReaderT
-   */
-  export function pure<R, M, A>(ma: M): ReaderT<R, M, A> {
-    return new ReaderT(() => ma);
-  }
-
-  /**
-   * Ask for the environment in ReaderT
-   */
-  export function ask<R, MPure extends <T>(a: T) => unknown>(
-    pure: MPure
-  ): ReaderT<R, ReturnType<MPure>, R> {
-    return new ReaderT((r) => pure(r) as ReturnType<MPure>);
-  }
-}
-
-// ============================================================================
 // Kleisli - Reader arrow composition
 // ============================================================================
 

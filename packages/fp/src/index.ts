@@ -5,8 +5,7 @@
  *
  * @example
  * ```typescript
- * import { Some, None, Right, Left, pipe } from '@typesugar/fp';
- * import type { Option, Either } from '@typesugar/fp';
+ * import { Some, Either, Left, Right } from '@typesugar/fp';
  *
  * // Dot syntax works directly — no namespace imports needed.
  * // Methods resolve from the value's @opaque type automatically:
@@ -17,9 +16,8 @@
  *   .filter(n => n > 5)
  *   .getOrElse(() => 0);
  *
- * const validated = Right<string, number>(42)
- *   .map(n => n * 2)
- *   .flatMap(n => n > 50 ? Right(n) : Left("too small"));
+ * // Either has no methods; call its functions
+ * const checked = Either.flatMap(Right(42), n => n > 50 ? Right(n) : Left("too small"));
  * ```
  */
 
@@ -250,13 +248,8 @@ export {
   flatMapIO,
   flatMapList,
   flatMapValidated,
-  fpFlatMapInstances,
   traverseArray,
   sequenceArray,
-  fmap,
-  bind,
-  applyF,
-  foldL,
   optionFunctor,
   optionMonad,
   optionFoldable,

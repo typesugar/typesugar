@@ -11,7 +11,9 @@ import {
   monoidLaws,
   applicativeLaws,
   monadLaws,
+  monadStackSafetyLaws,
   traverseLaws,
+  sequenceLaws,
   foldableLaws,
   alternativeLaws,
 } from "./index.js";
@@ -58,7 +60,7 @@ function broken(laws: LawSet, inputs: Inputs): string[] {
   return failures;
 }
 /** The laws whose `f` and `g` return a program. */
-const monadic = new Set(["left identity", "associativity", "flatMap consistency"]);
+const monadic = new Set(["left identity", "associativity"]);
 
 const structural = { equals: (x: unknown, y: unknown) => isDeepStrictEqual(x, y) };
 /** Programs are equal when they give the same results. */
@@ -212,6 +214,18 @@ describe("Traverse, Foldable and Alternative laws", () => {
     });
   }
 
+  it("sequence, into Option and IO", () => {
+    const { IO } = fp;
+    const options = { fga: [[], [1, 2], [1, null]], f: functions };
+    const intoOption = sequenceLaws(I.arrayTraverse as never, I.optionMonad as never, structural);
+    expect(broken(intoOption, options)).toEqual([]);
+
+    const programs = { fga: [[IO.pure(1), IO.pure(2)], [IO.raiseError(new Error("e"))]], f: functions }; // prettier-ignore
+    const eq = sameRuns((io) => fp.runIOSync(IO.attempt(io)));
+    const intoIO = sequenceLaws(I.arrayTraverse as never, I.ioMonad as never, eq);
+    expect(broken(intoIO, programs)).toEqual([]);
+  });
+
   it("Alternative: Array", () => {
     const some = [[], [1], [2, 3]];
     const fs = [[], functions];
@@ -226,6 +240,38 @@ describe("Traverse, Foldable and Alternative laws", () => {
   });
 });
 
+describe("the laws reject", () => {
+  const names = (failures: string[]) => [...new Set(failures.map((f) => f.split(" (")[0]))];
+
+  it("a Monad whose ap runs its arguments in the other order", () => {
+    const { flatMap, map } = I.arrayMonad;
+    const instance = {
+      ...I.arrayMonad,
+      ap: <A, B>(fab: ((a: A) => B)[], fa: A[]) => flatMap(fa, (a) => map(fab, (f) => f(a))),
+    };
+    const inputs = { ...inputsFor({ instance, values: [[1, 2]] }), fab: [functions], fM: [(n: number) => [n]], gM: [(n: number) => [n]] }; // prettier-ignore
+    const failures = broken(monadLaws(instance as never, structural as never), inputs);
+    expect(names(failures)).toEqual(["ap via flatMap"]);
+  });
+
+  it("a Traverse whose map and traverse disagree", () => {
+    const dropsFirst = {
+      ...I.arrayTraverse,
+      map: <A, B>(fa: A[], f: (a: A) => B) => fa.slice(1).map(f),
+    };
+    const laws = sequenceLaws(dropsFirst as never, I.optionMonad as never, structural);
+    expect(broken(laws, { fga: [[1, 2]], f: functions })).not.toEqual([]);
+  });
+
+  it("a Monad that overflows the stack when a program recurses through flatMap", () => {
+    const run = sameRuns((io) => fp.runIOSync(io));
+    const inputs = { a: [1, 2] };
+    expect(broken(monadStackSafetyLaws(I.ioMonad as never, run, 100_000), inputs)).toEqual([]);
+    const option = monadStackSafetyLaws(I.optionMonad as never, structural, 100_000);
+    expect(broken(option, inputs)).toHaveLength(2);
+  });
+});
+
 describe("Eq and Ord laws", () => {
   const floats = [NaN, -0, 0, 1, Infinity, -Infinity];
   const { ordNumber, ordString } = EQ;
@@ -235,6 +281,7 @@ describe("Eq and Ord laws", () => {
     boolean: [EQ.ordBoolean, [true, false]],
     reverse: [EQ.reverse(ordNumber), floats],
     tuple: [EQ.ordTuple(ordNumber, ordString), [[1, "a"], [1, "b"], [NaN, "a"]]], // prettier-ignore
+    Date: [EQ.ordDate, [new Date(0), new Date(1), new Date(NaN), new Date(NaN)]],
     array: [EQ.ordArray(ordNumber), [[], [1], [1, 2], [NaN]]],
     Option: [Option.getOrd(ordNumber), [null, ...floats]],
     Either: [Either.getOrd(ordString, ordNumber), [Left("a"), Left("b"), ...floats.map((n) => Right(n))]], // prettier-ignore
