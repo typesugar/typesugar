@@ -305,17 +305,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        typescript: ["5.9.2", "6.0.3"]
+        # Two parts, because the transformer's suite takes as long as the rest.
+        part: [transformer, rest]
         include:
-          - typescript: "5.9.2"
-            part: all
-            packages: core transformer-core macros transformer std fp
-          # Two jobs, because the transformer's suite takes as long as the rest.
-          - typescript: "6.0.3"
-            part: transformer
+          - part: transformer
             packages: transformer
-          - typescript: "6.0.3"
-            part: rest
+          - part: rest
             packages: core transformer-core macros std fp
+        exclude:
+          # Pull requests skip the floor: it is one patch release below the version every
+          # other job uses. The release waits for main's run, which includes it.
+          - typescript: ${{ github.event_name == 'pull_request' && '5.9.2' || '' }}
     steps:
       - uses: actions/checkout@v4
 
