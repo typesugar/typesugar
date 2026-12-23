@@ -37,7 +37,7 @@ Matches compile to plain conditionals, `switch`es and field reads; [Code Generat
 
 ### Literals
 
-Match exact values — numbers, strings, booleans, `null`, `undefined`, `NaN`, `Infinity`:
+Match exact values — numbers, strings (a template literal with no `${…}` is one), booleans, `null`, `undefined`, `NaN`, `Infinity`:
 
 ```typescript
 match(x)
@@ -73,6 +73,10 @@ match(x)
 ```
 
 Pattern variables don't need pre-declaration — the macro creates properly scoped bindings.
+
+A name always binds, even when a constant has the same name: with `const ADMIN = "admin"`,
+`.case(ADMIN)` matches every value. That is a warning ([TS9231](../errors/TS9231.md)). To compare
+with the constant, use a guard, `.case(v).if(v === ADMIN)`, or `.case({ role: v }).if(v === ADMIN)` inside a pattern.
 
 **Compiles to:**
 

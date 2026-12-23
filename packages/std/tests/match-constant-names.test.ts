@@ -1,0 +1,228 @@
+/**
+ * A constant's name in a `match()` chain (PEP-070 D8): it binds, as every name
+ * in a pattern does, and TS9231 says so. A template literal with nothing to
+ * substitute is a literal in both forms. What the arms do is checked by running
+ * them, and the offered fix by applying it.
+ */
+import { describe, expect, it } from "vitest";
+import * as ts from "typescript";
+import type { MacroDiagnostic } from "@typesugar/core";
+import { transformAndRun } from "./match-exec-helpers.js";
+import { sharedPipeline } from "./shared-pipeline.js";
+
+const HEADER = `import { match } from "@typesugar/std";\nimport "@typesugar/std/syntax/match";\n`;
+const file = new URL("./__match_constant_names.ts", import.meta.url).pathname;
+const other = new URL("./__match_constants.ts", import.meta.url).pathname;
+const OTHER = `export const ADMIN = "admin";\nexport let changing = "admin";\nexport enum Role { Admin = "admin" }\n`;
+
+function diagnose(code: string): MacroDiagnostic[] {
+  const files = new Map([
+    [file, code],
+    [other, OTHER],
+  ]);
+  const pipeline = sharedPipeline(files, file, {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    skipLibCheck: true,
+    lib: ["lib.es2023.d.ts"],
+  });
+  return (pipeline.transform(file).diagnostics ?? []) as MacroDiagnostic[];
+}
+
+/** What TS9231 points at in `code`. */
+function warned(code: string): string[] {
+  const text = HEADER + code;
+  return diagnose(text)
+    .filter((d) => d.code === 9231)
+    .map((d) => text.slice(d.start, d.start! + d.length!));
+}
+
+const arm = (pattern: string, before = "") =>
+  `${before}\nexport const f = (x: unknown) => match(x).case(${pattern}).then(1).else(0);`;
+
+describe("TS9231: a constant's name in a chain's pattern", () => {
+  it("is reported where a const holds a literal, and the arm still binds", () => {
+    const r = transformAndRun(`${HEADER}const ADMIN = "admin";
+export const f = (role: string) => match(role).case(ADMIN).then("is " + ADMIN).else("no");`);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([
+      expect.stringMatching(
+        /'ADMIN' in this pattern is a new name.*\.case\(v\)\.if\(v === ADMIN\)/s
+      ),
+    ]);
+    expect((r.exports.f as (role: string) => string)("guest")).toBe("is guest");
+  });
+
+  it.each([
+    ["a number", `const N = -1;`],
+    ["a boolean", `const N = true;`],
+    ["a bigint", `const N = 1n;`],
+    ["null", `const N = null;`],
+    ["a template", "const N = `a`;"],
+    ["a wider type", `const N: number = 10;`],
+    ["as const", `const N = "a" as const;`],
+    ["a declared type", `declare const N: "a";`],
+    ["an enum member", `enum E { A, B }\nconst N = E.A;`],
+    ["a symbol", `const N = Symbol("n");`],
+    ["a destructured field", `const { N } = { N: "a" } as const;`],
+  ])("knows a const that holds %s", (_, declaration) => {
+    expect(warned(arm("N", declaration))).toEqual(["N"]);
+  });
+
+  it.each([
+    ["let", `let N = "a";`],
+    ["a computed value", `const N = String(1);`],
+    ["a union", `const N = Math.random() > 1 ? "a" : "b";`],
+    ["an object", `const N = { a: 1 };`],
+    ["a function", `function N() {}`],
+    ["a type", `type N = "a";`],
+    ["nothing", ``],
+  ])("says nothing about a name that is %s", (_, declaration) => {
+    expect(warned(arm("N", declaration))).toEqual([]);
+  });
+
+  it("follows an import, and reads the declared type, not a narrowed one", () => {
+    const from = `import { ADMIN as BOSS, changing } from "./__match_constants.js";`;
+    expect(warned(arm("BOSS", from))).toEqual(["BOSS"]);
+    expect(warned(arm("changing", from))).toEqual([]);
+    expect(
+      warned(`export function f(x: unknown, k: "a" | "b") {
+  const kind: "a" | "b" = k;
+  if (kind === "a") return match(x).case(kind).then(kind).else(0);
+}`)
+    ).toEqual([]);
+  });
+
+  it("looks inside a pattern, where a name is written as a value", () => {
+    const consts = `const A = 1;\nconst B = 2;\nconst rest = 3;`;
+    expect(warned(arm("{ a: A, b: { c: B } }", consts))).toEqual(["A", "B"]);
+    expect(warned(arm("[A, _, B]", consts))).toEqual(["A", "B"]);
+    expect(warned(arm("Number(A)", consts))).toEqual(["A"]);
+    expect(warned(arm("{ A, B, ...rest }", consts))).toEqual([]);
+    expect(warned(arm("[_, ...rest]", consts))).toEqual([]);
+  });
+
+  it("leaves what is compared alone: an enum member, a field of an object, _", () => {
+    expect(
+      warned(arm("Role.Admin", `import { Role } from "./__match_constants.js";\nconst _ = 1;`))
+    ).toEqual([]);
+    expect(warned(arm("{ k: K.a, z: _ }", `const K = { a: 1 } as const;\nconst _ = 1;`))).toEqual(
+      []
+    );
+  });
+});
+
+describe("the comparison that TS9231 offers", () => {
+  /** The source with the fix, which has no diagnostics. */
+  function fixed(code: string): string {
+    const text = HEADER + code;
+    const found = diagnose(text).filter((d) => d.code === 9231);
+    const fixes = found.flatMap((d) => d.data?.fixes ?? []);
+    expect(fixes).toHaveLength(1);
+    expect(fixes[0]).toMatchObject({ id: "compare-with-constant", preferred: true, safe: false });
+    let out = text;
+    for (const e of [...fixes[0].edits].sort((a, b) => b.start - a.start || b.end - a.end)) {
+      out = out.slice(0, e.start) + e.newText + out.slice(e.end);
+    }
+    expect(diagnose(out).map((d) => d.message)).toEqual([]);
+    return out;
+  }
+
+  it.each([
+    ["ADMIN", "", ".case(v).if(v === ADMIN)"],
+    ["{ role: ADMIN, id }", "", ".case({ role: v, id }).if(v === ADMIN)"],
+    ["{ role: ADMIN, n: ONE }", "", ".case({ role: v, n: v2 }).if(v === ADMIN && v2 === ONE)"],
+    ["{ role: ADMIN, id }", ".if(id > 1)", ".case({ role: v, id }).if(v === ADMIN && id > 1)"],
+    ["{ role: ADMIN, id }", ".if(id > 1 || id < 0)", ".if(v === ADMIN && (id > 1 || id < 0))"],
+    [
+      "{ role: ADMIN, id }",
+      ".if(id ? v : id)",
+      ".case({ role: v2, id }).if(v2 === ADMIN && (id ? v : id))",
+    ],
+    ["{ role: ADMIN }", ".as(whole)", ".case({ role: v }).if(v === ADMIN).as(whole)"],
+  ])("turns .case(%s)%s into %s", (pattern, links, expected) => {
+    const out = fixed(`const ADMIN = "admin";
+const ONE = 1;
+export const f = (x: any, v: unknown) => match(x).case(${pattern})${links}.then(1).else(0);`);
+    expect(out).toContain(expected);
+    expect(out).toContain(".then(1).else(0)");
+  });
+
+  it("compares when it runs", () => {
+    const out = fixed(`const ADMIN = "admin";
+export const f = (u: { role: string; id: number }) => match(u)
+  .case({ role: ADMIN, id })
+  .if(id > 1 || id < 0)
+  .then("admin " + id)
+  .else("no");`);
+    const { exports, runError } = transformAndRun(out);
+    expect(runError).toBeUndefined();
+    const f = exports.f as (u: unknown) => string;
+    expect([
+      f({ role: "admin", id: 2 }),
+      f({ role: "admin", id: 1 }),
+      f({ role: "guest", id: 2 }),
+    ]).toEqual(["admin 2", "no", "no"]);
+  });
+
+  it("shows the arm in the message, or the form alone when the arm is long", () => {
+    const help = (pattern: string) =>
+      diagnose(HEADER + arm(pattern, `const ADMIN = "admin";`)).map((d) => d.message)[0];
+    expect(help("{\n    role: ADMIN,\n  }")).toContain(".case({ role: v, }).if(v === ADMIN)");
+    const long = help(`{ role: ADMIN, ${"field: _, ".repeat(12)} }`);
+    expect(long).toContain(".case(v).if(v === ADMIN)");
+    expect(long).not.toContain("field");
+  });
+});
+
+describe("a template literal with no substitutions", () => {
+  const TYPE = `type S = { kind: "a"; n: number } | { kind: "b" };\n`;
+
+  it("is compared, and counts as the value it stands for", () => {
+    const r = transformAndRun(`${HEADER}${TYPE}
+export const f = (x: "a" | "b") => match(x).case(\`a\`).then(1).case(\`b\`).then(2);
+export const g = (s: S) => match(s).case({ kind: \`a\`, n }).then(n).case({ kind: \`b\` }).then(0);
+export const h = (x: unknown) => match(x).case([\`a\`, y]).then(y).case(\`it's "\\n\`).or(\`c\`).then("s").else("-");
+export function sw(s: S): number { match: switch (s) { case { kind: \`a\`, n }: return n; case { kind: \`b\` }: return 0; } }`);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+    const { f, g, h, sw } = r.exports as Record<string, (x: unknown) => unknown>;
+    expect([f("a"), f("b")]).toEqual([1, 2]);
+    for (const s of [g, sw]) expect([s({ kind: "a", n: 7 }), s({ kind: "b" })]).toEqual([7, 0]);
+    expect([h(["a", 3]), h("it's \"\n"), h("c"), h(["b", 3])]).toEqual([3, "s", "s", "-"]);
+  });
+
+  it("reports what is missing, and an arm that repeats a string", () => {
+    const messages = (chain: string) =>
+      diagnose(`${HEADER}export const f = (x: "a" | "b") => ${chain};`).map((d) => d.message);
+    expect(messages("match(x).case(`a`).then(1)")).toEqual([
+      expect.stringContaining('missing cases: "b"'),
+    ]);
+    const repeated = messages('match(x).case("a").then(1).case("a").then(2).case("b").then(3)');
+    expect(repeated).toHaveLength(1);
+    expect(messages('match(x).case("a").then(1).case(`a`).then(2).case("b").then(3)')).toEqual(
+      repeated
+    );
+  });
+
+  it("is one of the arms of a switch when there are many", () => {
+    const arms = [..."abcdefgh"].map((c) => `.case(\`${c}\`).then("${c}!")`).join("");
+    const r = transformAndRun(
+      `${HEADER}export const f = (x: string) => match(x)${arms}.else("other");`
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.code).toContain("switch (");
+    const f = r.exports.f as (x: string) => string;
+    expect([f("a"), f("h"), f("z")]).toEqual(["a!", "h!", "other"]);
+  });
+
+  it("is not a pattern when it has some", () => {
+    const [message, ...more] = diagnose(
+      `${HEADER}export const f = (x: string, n: number) => match(x).case(\`a\${n}\`).then(1).else(0);`
+    ).map((d) => d.message);
+    expect(message).toContain("unsupported pattern");
+    expect(more).toEqual([]);
+  });
+});

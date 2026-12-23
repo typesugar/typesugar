@@ -42,6 +42,7 @@ import {
   TS9216,
   TS9226,
 } from "@typesugar/core";
+import { warnConstantNames } from "./match-constant-names.js";
 import { missingChainArmsFix } from "./match-missing-fix.js";
 import {
   extractorErrorReported,
@@ -477,6 +478,17 @@ function notOnlyNames(node: ts.Expression): ts.Expression[] {
   return [node];
 }
 
+/** The names a pattern binds that are written as a value: not `{ name }`, and not a rest. */
+function namesInValuePosition(node: ts.Expression): ts.Identifier[] {
+  if (ts.isIdentifier(node)) return analyzePattern(node).kind === "variable" ? [node] : [];
+  if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap(namesInValuePosition);
+  if (ts.isCallExpression(node)) return node.arguments.flatMap(namesInValuePosition);
+  if (!ts.isObjectLiteralExpression(node)) return [];
+  return node.properties.flatMap((p) =>
+    ts.isPropertyAssignment(p) ? namesInValuePosition(p.initializer) : []
+  );
+}
+
 /** The unsupported sub-patterns of `p` (`p` itself too unless `top`). */
 function nestedUnsupportedPatterns(
   p: PatternInfo,
@@ -504,7 +516,7 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
   if (ts.isNumericLiteral(pattern)) {
     return { kind: "literal", node: pattern };
   }
-  if (ts.isStringLiteral(pattern)) {
+  if (ts.isStringLiteralLike(pattern)) {
     return { kind: "literal", node: pattern };
   }
   if (pattern.kind === ts.SyntaxKind.TrueKeyword || pattern.kind === ts.SyntaxKind.FalseKeyword) {
@@ -1216,7 +1228,7 @@ export function getPatternLiteralKey(pattern: PatternInfo): string | undefined {
   if (pattern.kind !== "literal") return undefined;
   if (pattern.key !== undefined) return pattern.key;
   const node = pattern.node;
-  if (ts.isStringLiteral(node)) return JSON.stringify(node.text);
+  if (ts.isStringLiteralLike(node)) return JSON.stringify(node.text);
   if (ts.isNumericLiteral(node)) return String(Number(node.text));
   if (node.kind === ts.SyntaxKind.TrueKeyword) return "true";
   if (node.kind === ts.SyntaxKind.FalseKeyword) return "false";
@@ -2936,6 +2948,10 @@ function expandFluentMatchInner(
     }
   }
   if (nestedUnsupported) return chainExpr;
+
+  for (const arm of arms) {
+    warnConstantNames(ctx, arm, namesInValuePosition(arm.pattern), namesInMatch);
+  }
 
   // Wave 5: Exhaustiveness check (type-driven, gracefully degrades)
   checkExhaustiveness(ctx, chainExpr, scrutinee, arms, elseResult !== undefined);

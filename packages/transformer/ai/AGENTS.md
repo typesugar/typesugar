@@ -103,6 +103,9 @@ const area = match(shape)
 // Missing a variant is a compile error.
 ```
 
+A name in a pattern always binds: `.case(MAX)` matches every value (TS9231 when
+`MAX` is a constant). Compare in a guard, `.case(v).if(v === MAX)`.
+
 For arms that need statements (`return`, `break`, loops), use the statement
 form: a `match:` label on a `switch`, activated by
 `import "@typesugar/std/syntax/match"`. Extractor patterns such as
