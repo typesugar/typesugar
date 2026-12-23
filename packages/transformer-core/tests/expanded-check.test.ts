@@ -508,33 +508,76 @@ describe("checkExpandedProgram: policy 9, erasableSyntaxOnly", () => {
       [types, types + companion],
       [`namespace Types {\n${types}}\n`, `namespace Types {\n${types}${companion}}\n`],
     ]) {
-      const pairs = same(b, a, "Types", "interface", "User {", "name");
-      // The companion's name is the interface's own node.
-      pairs.push([b.indexOf("User {", b.indexOf("namespace User")), a.indexOf("User {")]);
-      const { reported, dropped } = run({ a, b, pairs, options });
+      const { reported, dropped } = run({ a, b, pairs: [], options });
       expect(reported).toEqual([]);
-      expect(new Set(dropped)).toEqual(new Set(dropped.filter((d) => d.startsWith("generated-"))));
-      expect(dropped.length).toBeGreaterThan(0);
+      expect(dropped).toContain("read-from-the-source:TS1294@User");
     }
   });
 
-  it("reports what the user wrote, in a file that a macro changed", () => {
-    const own =
-      "enum Colour {\n  Red,\n}\nnamespace Util {\n  export const one = 1;\n}\n" +
-      "class Pixel {\n  constructor(public x: number) {}\n}\nconst n = <number>Colour.Red;\n" +
-      "export { Util, Pixel, n };\n";
-    const { reported } = run({
-      a: own + types,
-      b: own + types + companion,
-      pairs: same(own + types + companion, own + types, "Colour {", "Util {", "public", "<number>"),
-      options,
-    });
-    expect(reported.sort()).toEqual(
-      ["TS1294@<number>", "TS1294@Colour", "TS1294@Util", "TS1294@public x: number"].sort()
-    );
+  const everything = `
+import fs = require("node:fs");
+import Alias = Values.Inner;
+export enum Plain { A }
+export const enum Constant { A }
+declare enum Ambient { A }
+declare namespace AmbientSpace { enum Inner { A } namespace Values { const x: number } }
+declare global { enum InGlobal { A } }
+export namespace Values { export namespace Inner { export const x = 1; } }
+export namespace Dotted.Path { export const x = 1; }
+export namespace Types { export interface T {} type U = string; }
+export namespace TypesAndAlias { import P = Values.Inner; export type U = typeof P; }
+export namespace OnlyConstEnum { export const enum E { A } }
+export namespace Merged { export type T = 1; }
+export namespace Merged { export const x = 1; }
+export class Box {
+  constructor(
+    /** Documented. */ public a: number,
+    readonly b = <number>1,
+    c?: string
+  ) {}
+}
+export const cast = (x: unknown) => { return <string>/* why */ <any>x; };
+export const generic = <T>(x: T) => [x as unknown, x!, x satisfies unknown];
+`;
+  it.each<ts.CompilerOptions>([
+    { module: ts.ModuleKind.CommonJS },
+    { module: ts.ModuleKind.CommonJS, isolatedModules: true },
+    { module: ts.ModuleKind.CommonJS, preserveConstEnums: true },
+  ])("reports what TypeScript reports for the source, whatever the map says: %j", (given) => {
+    for (const a of [everything, "class C {}\nexport = C;\n"]) {
+      // Every token of the expansion is mapped to one place.
+      const b = `const generated = 1;\n${a}namespace User { export const eq = 1; }\n`;
+      const pairs = [...b.matchAll(/\w+/g)].map((m): [number, number] => [m.index, 0]);
+      const { result } = run({ a, b, pairs, options: { ...options, ...given } });
+      const program = ts.createProgram(
+        [FILE],
+        { ...OPTIONS, ...options, ...given },
+        hostFor({ [FILE]: a })
+      );
+      const spans = (ds: readonly ts.Diagnostic[]) =>
+        ds
+          .filter((d) => d.code === 1294)
+          .map((d) => `${d.start}+${d.length}: ${a.slice(d.start, d.start! + d.length!)}`)
+          .sort();
+      const expected = program.getSemanticDiagnostics(program.getSourceFile(FILE));
+      expect(spans(expected).length).toBeGreaterThan(0);
+      expect(spans(result.diagnostics)).toEqual(spans(expected));
+    }
   });
 
-  it("isn't judged in the expanded text itself, where nothing says what was written", () => {
+  it("applies the directives and `@ts-nocheck` of the source", () => {
+    const own = "// @ts-expect-error erased by our build\nexport enum Colour { Red }\n";
+    for (const [a, expected] of [
+      [own, []],
+      [own + "export enum Size { Big }\n", ["TS1294@Size"]],
+      ["// @ts-nocheck\nexport enum Colour { Red }\n", []],
+    ] as const) {
+      const b = "// @ts-expect-error\n\n" + a.replace(/^\/\/ @ts-expect.*/, "") + types + companion;
+      expect(run({ a: a + types, b, pairs: [], options }).reported).toEqual(expected);
+    }
+  });
+
+  it("is about the expanded text where that is what is checked", () => {
     const { reported } = run({
       a: types,
       b: types + companion,
@@ -542,7 +585,7 @@ describe("checkExpandedProgram: policy 9, erasableSyntaxOnly", () => {
       options,
       extra: { mapPositions: false },
     });
-    expect(reported).toEqual([]);
+    expect(reported).toEqual(["TS1294@User"]);
   });
 });
 
