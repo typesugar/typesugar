@@ -28,7 +28,7 @@ export const PrintableString: Printable<string> = {
 
 // Define domain types with derived implementations: Point.Eq, Point.Clone and
 // Point.Debug are generated next to the class.
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 export class Point {
   constructor(
     public x: number,

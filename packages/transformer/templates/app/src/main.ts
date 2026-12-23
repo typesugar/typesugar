@@ -26,7 +26,7 @@ const BUILD_INFO = comptime({ env: "read" }, () => ({
 console.log("Build info:", BUILD_INFO);
 
 // Auto-derived implementations
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   constructor(
     public id: number,
