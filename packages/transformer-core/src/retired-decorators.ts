@@ -9,6 +9,7 @@
 import * as ts from "typescript";
 import {
   isJSDocDeriveActive,
+  isJSDocTagAtLineStart,
   isJSDocTagDecorator,
   isSyntheticNode,
   literalArgumentsTag,
@@ -21,30 +22,34 @@ import type { AttributeSource } from "./attribute-dispatch.js";
 import { lookupMacroByName } from "./import-resolution.js";
 import { isMacroTagName } from "./macro-helpers.js";
 
-/**
- * Report the decorators of `node` that ran and have a JSDoc tag. `expanded` are
- * the sources that ran, with their macros (none for `@derive`).
- */
+/** Report the decorators of `node`, among the sources that ran, that have a JSDoc tag. */
 export function reportDecoratorForms(
   ctx: Pick<MacroContext, "sourceFile" | "diagnostic">,
   node: ts.Node,
-  expanded: ReadonlyMap<AttributeSource, AttributeMacro | undefined>
+  expanded: readonly AttributeSource[]
 ): void {
   // TypeScript attaches no JSDoc to a class expression.
   if (isSyntheticNode(node) || ts.isClassExpression(node)) return;
-  const retired: RetiredDecorator[] = [];
-  for (const [source, macro] of expanded) {
+  const retired: (RetiredDecorator & { macro?: AttributeMacro })[] = [];
+  for (const source of expanded) {
+    const { macro } = source;
     // Under its older name, it is that name's warning first.
     if (source.macroName === "deriving" || macro?.renamedTo) continue;
     if (isSyntheticNode(source.decorator) || isJSDocTagDecorator(source.decorator)) continue;
-    const written = macro ? tagOf(ctx.sourceFile, source, macro) : deriveTag(ctx, source);
+    const written = macro ? tagOf(ctx.sourceFile, node, source, macro) : deriveTag(ctx, source);
     if (macro && macro.form !== "tag") {
       // Another package's macro: where its decorator is valid TypeScript, and
       // where it has no tag, a decorator is its author's choice.
       if (macro.form || !macro.module || ts.canHaveDecorators(node) || !written.tag) continue;
     }
     if (macro && isMember(node) && !macro.expandsTaggedMembers && !macro.checkMember) continue;
-    retired.push({ decorator: source.decorator, name: source.macroName, ...written });
+    retired.push({ decorator: source.decorator, name: source.macroName, macro, ...written });
+  }
+  // A tag is ignored beside a decorator of its macro, so they go together or not at all.
+  const staying = new Set(retired.filter((r) => r.macro && !r.tag).map((r) => r.macro));
+  for (const r of retired.filter((r) => r.tag && staying.has(r.macro))) {
+    r.tag = undefined;
+    r.help = `Another \`@${r.name}\` here can't be a tag, and a tag beside a decorator of its macro is ignored.`;
   }
   // In the order they are written.
   retired.sort((a, b) => a.decorator.pos - b.decorator.pos);
@@ -70,11 +75,21 @@ function deriveTag(
 }
 
 /** The tag that runs `macro` as the decorator `source` does. */
-function tagOf(sf: ts.SourceFile, source: AttributeSource, macro: AttributeMacro): Written {
+function tagOf(
+  sf: ts.SourceFile,
+  node: ts.Node,
+  source: AttributeSource,
+  macro: AttributeMacro
+): Written {
   const { macroName, args } = source;
   if (lookupMacroByName(sf, macroName, "attribute") !== macro || !isMacroTagName(sf, macroName)) {
     return {
       help: `Import something from "${macro.module}" in this file first: a tag counts only in a file that does.`,
+    };
+  }
+  if (ts.getJSDocTags(node).some((t) => t.tagName.text === macroName && isJSDocTagAtLineStart(t))) {
+    return {
+      help: `The comment has a \`@${macroName}\` tag, which counts once the decorator is gone. Keep one of them.`,
     };
   }
   const tag = macro.takesTagArguments

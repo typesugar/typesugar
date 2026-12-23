@@ -240,6 +240,8 @@ class MacroTransformer {
    * result that still carries its trigger label is not re-expanded forever.
    */
   private implicitLabelApplied = new WeakSet<ts.Node>();
+  /** Functions, as written, whose labels that aren't imported have been reported. */
+  private labelsHinted = new WeakSet<ts.Node>();
 
   /**
    * Arguments visited ahead of derived-instance inlining (see
@@ -1607,9 +1609,11 @@ class MacroTransformer {
         this.verbose,
         node,
         this.attributeExpansionRecorder(node),
-        jsdocOut
+        jsdocOut,
+        this.blockMacroSource(node)
       );
       jsdocOut.appliedTagNames?.forEach((name) => this.appliedTagNames.add(name));
+      if (jsdocOut.ranBlock) this.implicitLabelApplied.add(node);
       // Mark even when nothing changed: a VariableDeclaration inherits its
       // statement's JSDoc tags, so a failed `/** @impl */ const x = ...`
       // would otherwise be dispatched again on the descent and report every
@@ -1625,13 +1629,8 @@ class MacroTransformer {
         // this expansion covered so the descent does not expand it again.
         this.markJSDocExpanded(node);
         this.markJSDocExpanded(head);
-        // A contract block is expanded here: what the tag's macro made may
-        // be synthetic, which `visit` doesn't dispatch.
-        const withContract = ts.isFunctionDeclaration(head)
-          ? this.tryExpandImplicitLabelMacro(head)
-          : undefined;
         const visitedHead = preserveSourceMap(
-          withContract ?? ts.visitEachChild(head, this.visit.bind(this), this.ctx.transformContext),
+          ts.visitEachChild(head, this.visit.bind(this), this.ctx.transformContext),
           node
         );
         // A macro's extra statements may hold macros of their own (derive
@@ -2516,6 +2515,7 @@ class MacroTransformer {
       sources.set(decorator, {
         macroName: macro.name,
         isDerive: macro.isDerive,
+        macro: macro.isDerive ? undefined : this.attributeMacro(macro.name, identNode),
         args,
         identNode,
         decorator,
@@ -2527,35 +2527,23 @@ class MacroTransformer {
     // JSDoc to read them from.
     const hasTags = hasJSDocMacroTagsFn(node) && !this.isJSDocExpanded(node);
     if (hasTags) this.markJSDocExpanded(node);
-    const tags = hasTags ? jsDocSources(this.ctx, node) : undefined;
-    const isTag = (source: AttributeSource) => tags?.sources.includes(source) === true;
+    const tags = hasTags ? jsDocSources(this.ctx, node, [...sources.values()]) : undefined;
+    const named = [...(tags?.sources ?? []), ...sources.values()];
     const expansion = expandAttributeSources(
       this.ctx,
       this.verbose,
       declaration,
       declaration,
-      [...(tags?.sources ?? []), ...sources.values()],
+      named,
       {
-        // The bare-name fallback picks among same-named macros of several
-        // modules by the file's imports (lookupMacroByName), as every other
-        // bare-name site does.
-        resolve: (source) => {
-          if (isTag(source)) return tags!.resolve(source);
-          const { macroName, identNode } = source;
-          const resolved = identNode
-            ? this.resolveMacroFromSymbol(identNode, identNode.text, "attribute")
-            : undefined;
-          if (resolved) return resolved as AttributeMacro;
-          return lookupMacroByName(this.ctx.sourceFile, macroName, "attribute") as
-            | AttributeMacro
-            | undefined;
-        },
-        accepts: (source, macro, target) => !isTag(source) || tags!.accepts(source, macro, target),
+        block: named.length > 0 ? this.blockMacroSource(node, named) : undefined,
+        accepts: tags?.accepts,
         isFailed: ({ decorator }) => this.failedDecorators.has(decorator),
         markFailed: ({ decorator }) => this.failedDecorators.add(decorator),
         recordExpansion: this.attributeExpansionRecorder(node),
       }
     );
+    if (expansion.ranBlock) this.implicitLabelApplied.add(node);
     let currentNode = expansion.target;
     const extraStatements = expansion.extras;
     const attributeExtras = expansion.visitExtras;
@@ -2589,7 +2577,6 @@ class MacroTransformer {
     } else if (remainingDecorators.length !== decorators.length) {
       currentNode = updateNodeDecorators(this.ctx.factory, currentNode, remainingDecorators);
     }
-    if (tags) this.markJSDocExpanded(currentNode);
 
     let visited: ts.Node;
     try {
@@ -2623,6 +2610,18 @@ class MacroTransformer {
     return mappedNode;
   }
 
+  /**
+   * The macro a decorator names. The bare-name fallback picks among same-named
+   * macros of several modules by the file's imports (lookupMacroByName), as
+   * every other bare-name site does.
+   */
+  private attributeMacro(name: string, ident?: ts.Identifier): AttributeMacro | undefined {
+    const resolved = ident && this.resolveMacroFromSymbol(ident, ident.text, "attribute");
+    return (resolved ?? lookupMacroByName(this.ctx.sourceFile, name, "attribute")) as
+      | AttributeMacro
+      | undefined;
+  }
+
   // ---------------------------------------------------------------------------
   // Implicit trigger-label attribute macros (e.g. @contract's requires:/ensures:)
   // (kept here due to decorator synthesis + visit interaction, same as above)
@@ -2642,47 +2641,8 @@ class MacroTransformer {
   private tryExpandImplicitLabelMacro(
     node: ts.FunctionDeclaration | ts.MethodDeclaration
   ): ts.Node | undefined {
-    const body = node.body;
-    if (!body) return undefined;
-    if (
-      this.implicitLabelApplied.has(node) ||
-      this.implicitLabelApplied.has(ts.getOriginalNode(node))
-    ) {
-      return undefined;
-    }
-
-    // Find the first labeled statement of the function whose label the file's
-    // imports bind to a trigger-label attribute macro (PEP-066 §6). Only
-    // contract-block-shaped bodies qualify (`label: { ... }` or
-    // `label: (result) => { ... }`), so ordinary loop/break labels like
-    // `requires: for (...)` are never hijacked.
-    let macro: AttributeMacro | undefined;
-    const hintedUnactivated = new Set<AttributeMacro>();
-    for (const stmt of labeledStatementsIn(body)) {
-      const activated = getActivatedTriggerLabel(this.ctx, stmt);
-      if (activated) {
-        macro = activated.macro;
-        break;
-      }
-      // Not imported. Keep scanning (a later label may be imported), but
-      // hint at most once per macro (a `requires:`/`ensures:` pair is one
-      // missing import). An explicit `/** @contract */` tag is its own
-      // opt-in (the JSDoc dispatch applies the macro), so no hint.
-      const offers = unimportedTriggerLabelOffers(this.ctx, stmt).filter(
-        (m) =>
-          !hintedUnactivated.has(m) &&
-          !ts.getJSDocTags(node).some((t) => t.tagName.text === m.name && isJSDocTagAtLineStart(t))
-      );
-      if (offers.length > 0) {
-        for (const m of offers) hintedUnactivated.add(m);
-        emitLabelSyntaxNotActivatedHint(this.ctx, stmt, stmt.label.text, offers);
-      }
-    }
+    const macro = this.blockMacro(node);
     if (!macro) return undefined;
-
-    if (isInOptedOutScope(this.ctx.sourceFile, node, globalResolutionScope, "macros")) {
-      return undefined;
-    }
 
     if (this.verbose) {
       console.log(`[typesugar] Implicitly applying @${macro.name} via trigger label`);
@@ -2724,6 +2684,82 @@ class MacroTransformer {
     }
 
     return mapped;
+  }
+
+  /** The macro of a function's contract block, unless it ran. `named` are the function's own. */
+  private blockMacro(
+    node: ts.FunctionDeclaration | ts.MethodDeclaration,
+    named: readonly AttributeSource[] = []
+  ): AttributeMacro | undefined {
+    const body = node.body;
+    if (!body) return undefined;
+    const original = ts.getOriginalNode(node);
+    if (this.implicitLabelApplied.has(node) || this.implicitLabelApplied.has(original)) {
+      return undefined;
+    }
+    // A macro that rebuilt the function left its labels in it.
+    const isHinted = this.labelsHinted.has(original);
+    this.labelsHinted.add(original);
+
+    // Find the first labeled statement of the function whose label the file's
+    // imports bind to a trigger-label attribute macro (PEP-066 §6). Only
+    // contract-block-shaped bodies qualify (`label: { ... }` or
+    // `label: (result) => { ... }`), so ordinary loop/break labels like
+    // `requires: for (...)` are never hijacked.
+    let macro: AttributeMacro | undefined;
+    const hintedUnactivated = new Set<AttributeMacro>();
+    for (const stmt of labeledStatementsIn(body)) {
+      const activated = getActivatedTriggerLabel(this.ctx, stmt);
+      if (activated) {
+        macro = activated.macro;
+        break;
+      }
+      // Not imported. Keep scanning (a later label may be imported), but
+      // hint at most once per macro (a `requires:`/`ensures:` pair is one
+      // missing import). An explicit `/** @contract */` tag is its own
+      // opt-in (the JSDoc dispatch applies the macro), so no hint. Nor for a
+      // decorator that names it.
+      if (isHinted) continue;
+      const offers = unimportedTriggerLabelOffers(this.ctx, stmt).filter(
+        (m) =>
+          !hintedUnactivated.has(m) &&
+          !named.some((source) => source.macro === m) &&
+          !ts.getJSDocTags(node).some((t) => t.tagName.text === m.name && isJSDocTagAtLineStart(t))
+      );
+      if (offers.length > 0) {
+        for (const m of offers) hintedUnactivated.add(m);
+        emitLabelSyntaxNotActivatedHint(this.ctx, stmt, stmt.label.text, offers);
+      }
+    }
+    if (!macro) return undefined;
+
+    if (isInOptedOutScope(this.ctx.sourceFile, node, globalResolutionScope, "macros")) {
+      return undefined;
+    }
+    return macro;
+  }
+
+  /**
+   * The macro of `node`'s contract block, as a source to dispatch with the
+   * macros of its tags and decorators (`named`), which may have to run after it.
+   */
+  private blockMacroSource(
+    node: ts.Node,
+    named?: readonly AttributeSource[]
+  ): AttributeSource | undefined {
+    if (!ts.isFunctionDeclaration(node) && !ts.isMethodDeclaration(node)) return undefined;
+    const macro = this.blockMacro(node, named);
+    if (!macro) return undefined;
+    const { factory } = this.ctx;
+    return {
+      macroName: macro.name,
+      isDerive: false,
+      macro,
+      args: [],
+      decorator: factory.createDecorator(factory.createIdentifier(macro.name)),
+      reportAt: node,
+      optOutAt: node,
+    };
   }
 }
 

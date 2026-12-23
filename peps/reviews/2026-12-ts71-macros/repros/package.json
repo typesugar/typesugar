@@ -1,0 +1,1 @@
+{ "name": "ts71-port-scripts", "private": true, "type": "commonjs", "dependencies": { "typescript": "7.1.2", "ts6": "npm:typescript@6.0.3" } }

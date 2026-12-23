@@ -49,6 +49,8 @@ import {
 } from "@typesugar/macros";
 import {
   ensureTypeRewriteProviders,
+  NOT_ERASABLE,
+  notErasable,
   placementInSource,
   survivingMemberDiagnostics,
 } from "@typesugar/transformer-core";
@@ -1174,6 +1176,19 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
+     * What `erasableSyntaxOnly` rejects in an expanded file as written (TS1294). TypeScript's own
+     * answer is about the expansion, which has the namespaces of generated companions too.
+     */
+    function unerasableAsWritten(
+      program: ts.Program | undefined,
+      fileName: string
+    ): ts.Diagnostic[] | undefined {
+      const result = programTransform(fileName);
+      if (!result?.changed) return undefined;
+      return result.unerasable?.map((span) => notErasable(program?.getSourceFile(fileName), span));
+    }
+
+    /**
      * TS9228, the reads of an erased type that are still in the JavaScript, and
      * TS9230, its values used as a structural type. In a file with nothing
      * expanded as well: what its imports declare can be erased elsewhere.
@@ -1230,10 +1245,11 @@ function init(modules: { typescript: typeof ts }) {
       // Map remaining diagnostics back to original positions
       const answered = new Set<ts.Diagnostic>();
       const missed = missedErasures(program, normalizedFileName, diagnostics, answered);
-      const mapped = mapDiagnostics(
-        [...suppressionFiltered.filter((d) => !answered.has(d)), ...missed],
-        fileName
+      const unerasable = unerasableAsWritten(program, normalizedFileName);
+      const kept = suppressionFiltered.filter(
+        (d) => !answered.has(d) && !(unerasable && d.code === NOT_ERASABLE)
       );
+      const mapped = [...mapDiagnostics([...kept, ...missed], fileName), ...(unerasable ?? [])];
 
       // Convert raw macro diagnostics to ts.Diagnostic[] now that the program is available
       const rawDiags = rawMacroDiagnosticCache.get(normalizedFileName) ?? [];

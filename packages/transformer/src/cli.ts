@@ -2293,7 +2293,9 @@ function preprocessCommand(options: CliOptions): void {
 
         // Write source map if available
         if (result.map) {
-          fs.writeFileSync(outputPath + ".map", JSON.stringify(result.map));
+          const source = path.relative(path.dirname(outputPath), file).split(path.sep).join("/");
+          const map = { ...result.map, sources: [source] };
+          fs.writeFileSync(outputPath + ".map", JSON.stringify(map));
         }
 
         if (options.verbose) {

@@ -40,6 +40,7 @@ import {
   recordExpanded,
   commentDirectives,
   usedDirectivesIn,
+  acceptsError,
   type ErasedReads,
   withKeptForms,
 } from "@typesugar/core";
@@ -50,6 +51,7 @@ import {
   isCoveredByRequiredGuard,
   labelImportFixes,
   checkExpandedProgram,
+  unerasableSyntax,
   ensureTypeRewriteProviders,
   macroOriginOf,
   type CheckedText,
@@ -75,7 +77,7 @@ import {
   importKey,
   type PreprocessedFile,
 } from "./virtual-host.js";
-import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { composeSourceMapChain } from "./source-map-utils.js";
 import { inProject } from "./project-typescript.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
@@ -772,6 +774,12 @@ export interface TransformResult {
    * accepted a macro's error: TypeScript calls them unused, and they are not.
    */
   expectedErrors?: readonly number[];
+  /**
+   * With `erasableSyntaxOnly`, where `original` has syntax that it rejects
+   * (TS1294) and no directive accepts. `code` can't say: it also has what the
+   * macros generated.
+   */
+  unerasable?: readonly ts.TextSpan[];
 }
 
 /**
@@ -1310,6 +1318,8 @@ export function transpileExpanded(
 interface StrictTypecheckCache {
   /** Hash of effective content (expanded or original) per file from last run */
   effectiveHashes: Map<string, string>;
+  /** The text as written of each expanded file at the last run */
+  written: ReadonlyMap<string, string>;
   /** Per-file diagnostics (syntactic + semantic) from last run */
   fileDiagnostics: Map<string, readonly ts.Diagnostic[]>;
   /** Previous expanded program for ts.createProgram structural reuse */
@@ -1340,6 +1350,7 @@ export class TransformationPipeline {
   /** Cache for incremental strict typechecking */
   private strictCache: StrictTypecheckCache = {
     effectiveHashes: new Map(),
+    written: new Map(),
     fileDiagnostics: new Map(),
     expandedProgram: null,
   };
@@ -1522,6 +1533,7 @@ export class TransformationPipeline {
           dependencies,
           readFiles: new Set(readHashes.keys()),
           ...(diskCached.expectedErrors ? { expectedErrors: diskCached.expectedErrors } : {}),
+          ...(diskCached.unerasable ? { unerasable: diskCached.unerasable } : {}),
         };
 
         // Transpile cached TS to JS if requested
@@ -1723,7 +1735,7 @@ export class TransformationPipeline {
     // and comprehension rewrites, which shift text: +6 chars per `F<A>`,
     // more for an injected import). Map them back to the ORIGINAL source
     // (review finding #12).
-    const preMap = compMap ? composeSourceMapChain([compMap, preprocessMap]) : preprocessMap;
+    const preMap = composeSourceMapChain([compMap, preprocessMap]);
     const preMapper =
       preMap && codeForTransform !== original
         ? createPositionMapper(preMap, original, codeForTransform)
@@ -1731,6 +1743,13 @@ export class TransformationPipeline {
     const diagnostics = rawMacroDiagnostics.map((d) =>
       mapDiagnosticToOriginal(d, preMapper, codeForTransform, original)
     );
+    // Of the text that was expanded, and so are the directives that accept it:
+    // a label in an expression doesn't parse as written.
+    const unerasable =
+      this.compilerOptions.erasableSyntaxOnly &&
+      unerasableSyntax(sourceFile, this.compilerOptions)
+        .filter((span) => !acceptsError(sourceFile, span.start))
+        .map((span) => mapSpanToOriginal(preMapper, span.start, span.length));
     const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
@@ -1738,9 +1757,7 @@ export class TransformationPipeline {
     // Chain: original → (preprocess) → (expr-comp rewrite) → transform.
     // composeSourceMapChain expects outermost first (closest to final).
     const toWritten = (map: RawSourceMap | null): RawSourceMap | null =>
-      compMap
-        ? composeSourceMapChain([map, compMap, preprocessMap])
-        : composeSourceMaps(preprocessMap, map);
+      composeSourceMapChain([map, compMap, preprocessMap]);
     const composedMap = toWritten(transformMap);
     const checkedMap = checked ? toWritten(checked.map) : null;
 
@@ -1768,6 +1785,7 @@ export class TransformationPipeline {
       readFiles: macroReadFiles,
       expansions,
       ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
+      ...(unerasable ? { unerasable } : {}),
     };
 
     // Transpile to JS if requested
@@ -2001,15 +2019,18 @@ export class TransformationPipeline {
     written: Map<string, string>;
     effective: Map<string, string>;
     usedDirectives: Map<string, readonly number[]>;
+    unerasable: Map<string, readonly ts.TextSpan[]>;
   } {
     const expanded = new Map<string, ExpandedCheckFile>();
     const written = new Map<string, string>();
     const effective = new Map<string, string>();
     const usedDirectives = new Map<string, readonly number[]>();
+    const unerasable = new Map<string, readonly ts.TextSpan[]>();
     for (const fileName of this.fileNames) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
       if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
+      if (result.unerasable) unerasable.set(normalized, result.unerasable);
       const { code, sourceMap } = result.checked ?? result;
       effective.set(normalized, hashContent(result.changed ? code : result.original));
       if (!result.changed) continue;
@@ -2021,7 +2042,7 @@ export class TransformationPipeline {
       });
       written.set(normalized, result.original);
     }
-    return { expanded, written, effective, usedDirectives };
+    return { expanded, written, effective, usedDirectives, unerasable };
   }
 
   /**
@@ -2048,6 +2069,7 @@ export class TransformationPipeline {
         return text === undefined ? undefined : { text, layers: [] };
       },
       usedDirectives: (k) => input.usedDirectives.get(k),
+      unerasable: (k) => input.unerasable.get(k),
       files,
       reuse: this.strictCache.expandedProgram ?? program,
     });
@@ -2102,6 +2124,11 @@ export class TransformationPipeline {
     for (const changed of changedFiles) {
       for (const dep of this.cache.getTransitiveDependents(changed)) filesToCheck.add(dep);
     }
+    // An edit that leaves the expansion as it was still moves the file's own
+    // errors, and can add or fix one in code that a macro discards.
+    for (const [normalized, text] of input.written) {
+      if (this.strictCache.written.get(normalized) !== text) filesToCheck.add(normalized);
+    }
 
     // 4. Check the changed files (every file on the first run), reusing the
     //    previous expanded program's SourceFiles; the rest keep their last
@@ -2135,6 +2162,7 @@ export class TransformationPipeline {
 
     // 7. Update cache
     this.strictCache.effectiveHashes = currentEffectiveHashes;
+    this.strictCache.written = input.written;
     this.strictCache.fileDiagnostics = newFileDiagnostics;
     this.strictCache.expandedProgram = expandedProgram;
 
@@ -2643,7 +2671,8 @@ export class TransformationPipeline {
           erasedReads: result.checked.erasedReads,
         },
         result.expectedErrors,
-        imports
+        imports,
+        result.unerasable
       );
     }
   }
@@ -2993,6 +3022,18 @@ interface Specifier {
   readonly target: string | undefined;
 }
 
+/** A span of preprocessed text in the original source; kept if the map can't resolve it. */
+function mapSpanToOriginal(
+  mapper: PositionMapper | null,
+  start: number,
+  length: number
+): ts.TextSpan {
+  const s = mapper ? mapper.toOriginal(start) : null;
+  if (!mapper || s === null) return { start, length };
+  const e = mapper.toOriginal(start + length);
+  return { start: s, length: e !== null && e >= s ? e - s : length };
+}
+
 /**
  * Map a diagnostic (and its suggestion span) from preprocessed-text offsets
  * back to original-source offsets. Positions the map can't resolve are kept.
@@ -3004,16 +3045,10 @@ function mapDiagnosticToOriginal(
   original: string
 ): TransformDiagnostic {
   if (!mapper) return d;
-  const mapSpan = (start: number, length: number): { start: number; length: number } => {
-    const s = mapper.toOriginal(start);
-    if (s === null) return { start, length };
-    const e = mapper.toOriginal(start + length);
-    return { start: s, length: e !== null && e >= s ? e - s : length };
-  };
-  const span = mapSpan(d.start, d.length);
+  const span = mapSpanToOriginal(mapper, d.start, d.length);
   const out: TransformDiagnostic = { ...d, start: span.start, length: span.length };
   if (d.suggestion) {
-    const sug = mapSpan(d.suggestion.start, d.suggestion.length);
+    const sug = mapSpanToOriginal(mapper, d.suggestion.start, d.suggestion.length);
     out.suggestion = { ...d.suggestion, start: sug.start, length: sug.length };
   }
   if (d.data) {
