@@ -56,6 +56,13 @@ import {
   rewriteProgramLabelExpressions,
   type ProgramLabelRewrite,
 } from "./label-expression-gate.js";
+import {
+  createProjectHost,
+  errorsInProject,
+  stayInProject,
+  useProjectLibs,
+  withProjectDefaults,
+} from "./project-typescript.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
@@ -817,7 +824,7 @@ function build(options: CliOptions): void {
   }
 
   // Create compiler host that serves preprocessed content
-  const host = ts.createCompilerHost(compilerOptions);
+  const host = createProjectHost(compilerOptions);
   const originalReadFile = host.readFile.bind(host);
   host.readFile = (fileName) => {
     const resolved = path.resolve(fileName);
@@ -1369,7 +1376,7 @@ function watch(options: CliOptions): void {
   // own errors include ones that only the expansion resolves, and no macro errors.
   // The program gets the options without it, and its output is held until a
   // cycle reports no error.
-  const withoutHold = new WeakMap<ts.CompilerOptions, ts.CompilerOptions>();
+  const programOptionsOf = new WeakMap<ts.CompilerOptions, ts.CompilerOptions>();
   const heldWrites = new Map<string, Parameters<ts.WriteFileCallback>>();
   let holdsOutput = false;
   let compilerHost: ts.CompilerHost | undefined;
@@ -1425,7 +1432,7 @@ function watch(options: CliOptions): void {
     if (files && files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
-    const host = ts.createCompilerHost(program.getCompilerOptions());
+    const host = createProjectHost(program.getCompilerOptions());
     host.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
     const writtenText = writtenTextFor();
     try {
@@ -1574,7 +1581,8 @@ function watch(options: CliOptions): void {
     (diagnostic) => {
       // --check=expanded: A's diagnostics are not reported; the expanded
       // check at the end of the cycle reports A's syntax errors and B's.
-      if (expandedMode) return;
+      const isConfigError = currentProgram?.getConfigFileParsingDiagnostics().includes(diagnostic);
+      if (expandedMode && !isConfigError) return;
       // Filter through diagnostic suppression rules before reporting. This
       // runs after emit; the transform leaves the program's own nodes intact
       // (audit/FABLE-AUDIT-2026-11.md F20 — it used to strip their positions,
@@ -1636,8 +1644,11 @@ function watch(options: CliOptions): void {
     }
   );
 
+  useProjectLibs(host, configPath);
+  stayInProject(configPath);
+
   const origCreateProgram = host.createProgram;
-  host.createProgram = (rootNames, opts, hostObj, oldProgram) => {
+  host.createProgram = (rootNames, opts, hostObj, oldProgram, configErrors = []) => {
     if (options.verbose) {
       console.log("🧊 Recompiling...");
     }
@@ -1645,14 +1656,16 @@ function watch(options: CliOptions): void {
     let programOptions = opts;
     if (opts) {
       holdsOutput = opts.noEmitOnError === true;
-      if (holdsOutput) {
-        // The same object for the same options, by which the emitter knows them.
-        programOptions =
-          withoutHold.get(opts) ?? copyCompilerOptions(opts, { noEmitOnError: false });
-        withoutHold.set(opts, programOptions);
-      }
+      // The same object for the same options, by which the emitter knows them.
+      programOptions =
+        programOptionsOf.get(opts) ??
+        withProjectDefaults(
+          holdsOutput ? copyCompilerOptions(opts, { noEmitOnError: false }) : opts
+        );
+      programOptionsOf.set(opts, programOptions);
     }
-    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram);
+    const errors = errorsInProject(configErrors, configPath);
+    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
   };
 
   const origAfterProgramCreate = host.afterProgramCreate;

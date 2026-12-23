@@ -37,6 +37,8 @@ npm install --save-dev @typesugar/transformer typescript@6
 
 ## Step 2: Configure tsconfig.json
 
+On TypeScript 7, leave `plugins` out: [it can't run them](../troubleshooting.md#typescript-7).
+
 ```json
 {
   "compilerOptions": {
@@ -226,7 +228,7 @@ that `tsc` runs the `transform` plugins in `tsconfig.json`. Use it only if you n
 unexpanded source.
 
 ```bash
-npm install --save-dev ts-patch
+npm install --save-dev ts-patch typescript@6   # it can't patch TypeScript 7
 npx ts-patch install
 ```
 

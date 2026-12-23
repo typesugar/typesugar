@@ -168,6 +168,8 @@ Note: The unplugin approach is recommended. It runs typesugar's full pipeline, i
 
 ## tsconfig.json
 
+On TypeScript 7, leave `plugins` out: [it can't run them](../troubleshooting.md#typescript-7).
+
 ```json
 {
   "compilerOptions": {
