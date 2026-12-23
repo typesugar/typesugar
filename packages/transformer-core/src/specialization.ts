@@ -1952,10 +1952,6 @@ export function tryAutoSpecialize(
     return undefined;
   }
 
-  // An instance after a spread isn't at the parameter its position gives, and
-  // the spread may pass the caller's own.
-  if (node.arguments.some(ts.isSpreadElement)) return undefined;
-
   const nodeIsSynthetic = isSyntheticNode(node);
   let suppressWarnings = nodeIsSynthetic;
 
@@ -1974,6 +1970,9 @@ export function tryAutoSpecialize(
 
   for (let i = 0; i < node.arguments.length; i++) {
     const arg = node.arguments[i];
+    // An instance after a spread isn't at the parameter its position gives,
+    // and the spread may pass the caller's own.
+    if (ts.isSpreadElement(arg)) break;
     const argName = getInstanceName(arg);
     if (!argName) continue;
 

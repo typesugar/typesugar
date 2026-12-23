@@ -66,8 +66,10 @@ import {
   buildInstanceReferenceAt,
   findInstanceForArguments,
   isTypeReference,
+  fitsArgument,
   sameTypeArgument,
   typeclassArguments,
+  type WantedArgument,
 } from "./instance-resolver.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
@@ -100,8 +102,8 @@ export interface ImplicitScopeEntry {
   readonly typeclass: TypeclassRef;
   /** The parameter's typeclass argument (`A` in `S: Show<A>`), when the checker gave one. */
   readonly type?: ts.Type;
-  /** The typeclass's other arguments (`B` in `Conv<A, B>`); undefined where one isn't known. */
-  readonly rest?: readonly (ts.Type | undefined)[];
+  /** The typeclass's other arguments (`B` in `Conv<A, B>`), when the checker gave them. */
+  readonly rest?: readonly ts.Type[];
   /** That argument as written: compared only when the checker gave no `type`. */
   readonly typeText: string;
   /** The parameter: a fill-in names it, and records it ({@link implicitFillInTarget}). */
@@ -259,20 +261,21 @@ function findInImplicitScope(
   scope: ImplicitScope,
   { typeclass, type, rest }: ImplicitRequest
 ): ImplicitScopeEntry | undefined {
-  for (let i = scope.entries.length - 1; i >= 0; i--) {
-    const entry = scope.entries[i];
-    if (!sameTypeclassRef(entry.typeclass, typeclass)) continue;
-    const same = entry.type
-      ? sameTypeArgument(checker, entry.type, type)
-      : entry.typeText === checker.typeToString(type);
-    // The typeclass's other arguments: `Conv<A, B>` is no `Conv<A, C>`.
-    const fits = rest.every((wanted, n) => {
-      const own = entry.rest?.[n];
-      return !wanted || !own || sameTypeArgument(checker, own, wanted);
+  const innermostFirst = [...scope.entries].reverse();
+  const find = (exact: boolean) =>
+    innermostFirst.find((entry) => {
+      if (!sameTypeclassRef(entry.typeclass, typeclass)) return false;
+      const same = entry.type
+        ? sameTypeArgument(checker, entry.type, type)
+        : entry.typeText === checker.typeToString(type);
+      // The typeclass's other arguments: `Conv<A, B>` is no `Conv<A, C>`.
+      const fits = rest.every((wanted, n) => {
+        const own = entry.rest?.[n];
+        return !own || fitsArgument(checker, own, wanted, exact);
+      });
+      return same && fits;
     });
-    if (same && fits) return entry;
-  }
-  return undefined;
+  return find(true) ?? (rest.some((wanted) => wanted.open) ? find(false) : undefined);
 }
 
 // ============================================================================
@@ -328,8 +331,8 @@ function bindTypeParameters(
 interface ImplicitRequest {
   readonly typeclass: TypeclassRef;
   readonly type: ts.Type;
-  /** The typeclass's other arguments (`string` in `Conv<number, string>`); undefined for any. */
-  readonly rest: readonly (ts.Type | undefined)[];
+  /** The typeclass's other arguments (`string` in `Conv<number, string>`). */
+  readonly rest: readonly WantedArgument[];
 }
 
 /**
@@ -352,27 +355,26 @@ function implicitRequests(
   const checker = ctx.typeChecker;
   const params = valueParameters(decl);
   const typeAt = (symbol: ts.Symbol) => checker.getTypeOfSymbolAtLocation(symbol, callExpr);
-  let bound: Map<ts.Type, ts.Type> | undefined;
-  const bindings = (): Map<ts.Type, ts.Type> => {
-    if (bound) return bound;
-    bound = new Map();
+  const own = (decl.typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
+  const explicit = (parameter: ts.Type): ts.Type | undefined => {
+    const arg = signature && callExpr.typeArguments?.[own.indexOf(parameter)];
+    return arg && !isSyntheticNode(arg) ? typeOfArgument(checker, arg) : undefined;
+  };
+  let passed: Map<ts.Type, ts.Type> | undefined;
+  /** The type parameters that the call's arguments fix. */
+  const byArguments = (): Map<ts.Type, ts.Type> => {
+    if (passed) return passed;
+    passed = new Map();
     const resolved = signature?.getParameters();
-    if (signature) {
-      callExpr.typeArguments?.forEach((arg, i) => {
-        const parameter = decl.typeParameters?.[i];
-        if (!parameter || isSyntheticNode(arg)) return;
-        bound!.set(checker.getTypeAtLocation(parameter), typeOfArgument(checker, arg));
-      });
-    }
     params.forEach((param, i) => {
       if (!param.type || isImplicitDefault(param.initializer, checker)) return;
       const actual = resolved
         ? resolved[i] && typeAt(resolved[i])
         : args[i] && checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(args[i]));
       if (actual)
-        bindTypeParameters(checker, checker.getTypeFromTypeNode(param.type), actual, bound!);
+        bindTypeParameters(checker, checker.getTypeFromTypeNode(param.type), actual, passed!);
     });
-    return bound;
+    return passed;
   };
   return (index) => {
     const node = params[index].type;
@@ -384,24 +386,22 @@ function implicitRequests(
     const inSignature = signature?.getParameters()[index];
     const atCall = inSignature ? typeclassArguments(checker, typeAt(inSignature), typeclass) : [];
     const declared = declaredArguments(checker, node, typeclass);
-    const [type, ...rest] = declared.map((own, n) => {
+    const [type, ...rest] = declared.map((parameter, n) => {
       const actual = atCall[n];
-      return actual && !(actual.flags & ts.TypeFlags.Any) ? actual : (bindings().get(own) ?? own);
+      return actual && !(actual.flags & ts.TypeFlags.Any)
+        ? actual
+        : (explicit(parameter) ?? byArguments().get(parameter) ?? parameter);
     });
     if (!type) return undefined;
     return {
       typeclass,
       type,
-      // A type parameter that nothing in the call fixes: TypeScript says
-      // `unknown` (or, without a signature, nothing), and any instance will do.
       rest: rest.map((actual, n) => {
-        const own = declared[n + 1];
-        const open =
-          (own.flags & ts.TypeFlags.TypeParameter) !== 0 &&
-          (actual === own || (actual.flags & ts.TypeFlags.Unknown) !== 0) &&
-          !callExpr.typeArguments &&
-          !bindings().has(own);
-        return open ? undefined : actual;
+        const parameter = declared[n + 1];
+        return {
+          type: actual === parameter && own.includes(parameter) ? undefined : actual,
+          open: own.includes(parameter) && !byArguments().has(parameter),
+        };
       }),
     };
   };
@@ -636,7 +636,7 @@ export function transformImplicitsCall(
         return undefined;
       }
       if (!instanceExpr) {
-        const wanted = [concreteTsType, ...rest];
+        const wanted = [{ type: concreteTsType, open: false }, ...rest];
         const found = findInstanceForArguments(ctx, typeclass, wanted, callExpr);
         if (found === "ambiguous") return undefined;
         instanceExpr = found;

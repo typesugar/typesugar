@@ -1524,15 +1524,38 @@ export function sameTypeArgument(
   return false;
 }
 
+/** A typeclass argument that a call asks for. */
+export interface WantedArgument {
+  /** Undefined when the call doesn't say, and the checker has no signature for it. */
+  readonly type?: ts.Type;
+  /**
+   * No argument of the call fixes the type: it comes from where the result
+   * goes (`const s: string | undefined = conv(1)`) or a written type argument,
+   * or is `unknown`. An instance for a narrower type fits too.
+   */
+  readonly open: boolean;
+}
+
+/** Whether an instance's argument `own` is what `wanted` asks for (`exact`: the same type). */
+export function fitsArgument(
+  checker: ts.TypeChecker,
+  own: ts.Type,
+  wanted: WantedArgument,
+  exact: boolean
+): boolean {
+  if (!wanted.type) return !exact;
+  if (sameTypeArgument(checker, own, wanted.type)) return true;
+  return !exact && wanted.open && checker.isTypeAssignableTo(own, wanted.type);
+}
+
 /**
- * The in-scope instance of `tc` applied to `wanted` (undefined: any type),
- * among the instances {@link resolveInstance} can't compare: the scanner has
+ * The in-scope instance of `tc` applied to the `wanted` arguments, among the instances {@link resolveInstance} can't compare: the scanner has
  * no single type for `@impl Conv<number, string>`. Undefined when there is
  * none, `"ambiguous"` (reported) when there are two.
  *
- * An instance's arguments are compared by {@link sameTypeArgument}, as its
- * annotation has them, else as its tag names them. Only a tag's argument that
- * has no type the checker can give is compared by its text.
+ * An instance's arguments are the ones its tag names, or its annotation has
+ * (a tag's `Box<number>` has no type the checker can give). One that fits
+ * exactly is preferred to one that {@link fitsArgument} otherwise.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): through
  * {@link findScannedInScope}, which reads the live same-pass table too.
@@ -1540,11 +1563,11 @@ export function sameTypeArgument(
 export function findInstanceForArguments(
   ctx: MacroContext,
   tc: TypeclassRef,
-  wanted: readonly (ts.Type | undefined)[],
+  wanted: readonly WantedArgument[],
   at: ts.Node
 ): ts.Expression | "ambiguous" | undefined {
   const checker = ctx.typeChecker;
-  const find = (types: readonly (ts.Type | undefined)[]) =>
+  const find = (types: readonly WantedArgument[], exact: boolean) =>
     findScannedInScope(ctx, (inst) => {
       const { forType, origin, tagArguments } = inst;
       if (forType || !isSameTypeclass(inst, tc) || tagArguments?.length !== types.length) {
@@ -1554,19 +1577,20 @@ export function findInstanceForArguments(
         origin && !isSyntheticNode(origin)
           ? typeclassArguments(checker, checker.getTypeAtLocation(origin), tc)
           : [];
-      return types.every((type, i) => {
-        if (!type) return true;
-        const own = annotated[i] ?? tagArguments[i].type;
-        return own
-          ? sameTypeArgument(checker, own, type)
-          : tagArguments[i].text === checker.typeToString(type);
-      });
+      return types.every((type, i) =>
+        [tagArguments[i], annotated[i]].some(
+          (own) => own && !(own.flags & ts.TypeFlags.Any) && fitsArgument(checker, own, type, exact)
+        )
+      );
     });
   // A literal argument infers a literal type, which instances rarely name.
-  const widened = wanted.map((t) => t && checker.getBaseTypeOfLiteralType(t));
-  const hit = find(wanted) ?? (widened.some((t, i) => t !== wanted[i]) ? find(widened) : undefined);
+  const widened = wanted.map(({ type, open }) => ({
+    type: type && checker.getBaseTypeOfLiteralType(type),
+    open,
+  }));
+  const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);
   if (isAmbiguous(hit)) {
-    const names = wanted.map((t) => (t ? checker.typeToString(t) : "unknown"));
+    const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
     reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
     return "ambiguous";
   }

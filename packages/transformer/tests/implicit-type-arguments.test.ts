@@ -252,6 +252,66 @@ export const r = [round(3), round(n), round.call(null, 7)];
     expect(r).toEqual([3, 2, 7]);
   });
 
+  it("two type parameters: the result may go to a wider type", () => {
+    const r = results(`${CONV}
+interface Wide { s: string } interface Narrow extends Wide { t: number }
+enum E { X = "x" }
+/** @impl Conv<number, string> */
+export const text: Conv<number, string> = { conv: (a) => "text" + a };
+/** @impl Conv<string, Narrow> */
+export const narrow: Conv<string, Narrow> = { conv: (s) => ({ s, t: 1 }) };
+/** @impl Conv<boolean, E> */
+export const e: Conv<boolean, E> = { conv: () => E.X };
+const a: string | undefined = conv(1);
+const b: Wide = conv("w");
+const c: string = conv(true);
+const d: any = conv(2);
+const nullable = (n: number): string | null => conv(n);
+export const r = [a, b.s, c, d, nullable(3), conv<number, string | undefined>(4)];
+`);
+    expect(r).toEqual(["text1", "w", "x", "text2", "text3", "text4"]);
+  });
+
+  it("two type parameters: the enclosing function's own type parameter is no other type", () => {
+    const t = transform({
+      "main.ts": `${CONV}
+/** @impl Conv<number, string> */
+export const text: Conv<number, string> = { conv: (a) => "text" + a };
+export function outer<B>(n: number): B { return conv(n); }
+`,
+    });
+    expect(t.errors.join("\n")).toContain("No instance found for `Conv<number>`");
+  });
+
+  it("two type parameters: the tag counts when the annotation says any", () => {
+    const r = results(`${CONV}
+interface Point { x: number }
+/** @impl Conv<Point, string> */
+export const point: Conv<any, any> = { conv: (a) => "point" + a.x };
+export const r = conv<Point, string>({ x: 1 });
+`);
+    expect(r).toBe("point1");
+  });
+
+  it("another module's generic type over a type of the same name", () => {
+    const t = transform({
+      "box.ts": `import type { Show } from "./show";
+interface Item { y: string }
+export interface Box<T> { v: T }
+/** @impl Show<Box<Item>> */
+export const box = { show: (b: Box<Item>) => "box" + b.v.y.length };
+`,
+      "main.ts": `${HEAD}import type { Box } from "./box";
+import "./box";
+interface Item { x: number }
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+const b: Box<Item> = { v: { x: 1 } };
+export const r = f(b);
+`,
+    });
+    expect(t.errors.join("\n")).toContain("No instance found for `Show<Box<Item>>`");
+  });
+
   it("two type parameters: a value of type unknown takes no other type's instance", () => {
     const t = transform({
       "main.ts": `${CONV}

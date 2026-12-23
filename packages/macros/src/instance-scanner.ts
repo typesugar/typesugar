@@ -65,10 +65,9 @@ export interface ScannedInstance {
   forType?: ts.Type;
   /**
    * The arguments an `@impl TC<A, B>` tag names, one by one: `forType` has
-   * only a tag's single argument. `type` is undefined for one the checker
-   * can't look up from text.
+   * only a tag's single argument. Undefined for one that is more than a name.
    */
-  tagArguments?: readonly { text: string; type?: ts.Type }[];
+  tagArguments?: readonly (ts.Type | undefined)[];
   /** Export name of the instance variable */
   exportName: string;
   /** Resolved file path of the source module */
@@ -926,10 +925,9 @@ export class InstanceScanner {
         forType,
         tagArguments: forType
           ? undefined
-          : splitTopLevelTypeArgs(parsed.args).map((text) => ({
-              text,
-              type: resolveTypeString(typeChecker, text, node),
-            })),
+          : splitTopLevelTypeArgs(parsed.args).map((arg) =>
+              resolveTypeString(typeChecker, arg, node)
+            ),
         exportName,
         sourceModule: resolvedPath,
         detectedVia: "impl-tag",
