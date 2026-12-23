@@ -498,6 +498,54 @@ describe("checkExpandedProgram: policy 8, discarded code", () => {
   });
 });
 
+describe("checkExpandedProgram: policy 9, erasableSyntaxOnly", () => {
+  const options = { erasableSyntaxOnly: true };
+  const types = "export interface User {\n  name: string;\n}\n";
+  const companion = "export namespace User {\n  export const eq = 1;\n}\n";
+
+  it("accepts a namespace that a macro generates, beside or inside the user's types", () => {
+    for (const [a, b] of [
+      [types, types + companion],
+      [`namespace Types {\n${types}}\n`, `namespace Types {\n${types}${companion}}\n`],
+    ]) {
+      const pairs = same(b, a, "Types", "interface", "User {", "name");
+      // The companion's name is the interface's own node.
+      pairs.push([b.indexOf("User {", b.indexOf("namespace User")), a.indexOf("User {")]);
+      const { reported, dropped } = run({ a, b, pairs, options });
+      expect(reported).toEqual([]);
+      expect(new Set(dropped)).toEqual(new Set(dropped.filter((d) => d.startsWith("generated-"))));
+      expect(dropped.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("reports what the user wrote, in a file that a macro changed", () => {
+    const own =
+      "enum Colour {\n  Red,\n}\nnamespace Util {\n  export const one = 1;\n}\n" +
+      "class Pixel {\n  constructor(public x: number) {}\n}\nconst n = <number>Colour.Red;\n" +
+      "export { Util, Pixel, n };\n";
+    const { reported } = run({
+      a: own + types,
+      b: own + types + companion,
+      pairs: same(own + types + companion, own + types, "Colour {", "Util {", "public", "<number>"),
+      options,
+    });
+    expect(reported.sort()).toEqual(
+      ["TS1294@<number>", "TS1294@Colour", "TS1294@Util", "TS1294@public x: number"].sort()
+    );
+  });
+
+  it("isn't judged in the expanded text itself, where nothing says what was written", () => {
+    const { reported } = run({
+      a: types,
+      b: types + companion,
+      pairs: [],
+      options,
+      extra: { mapPositions: false },
+    });
+    expect(reported).toEqual([]);
+  });
+});
+
 describe("checkExpandedProgram: policy 1, one map through the preprocessing layers", () => {
   it("an error in a file the macros left alone lands where it was written", () => {
     // A's text has a line the preprocessor added (as the HKT rewrite adds

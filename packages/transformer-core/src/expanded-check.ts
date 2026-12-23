@@ -33,6 +33,9 @@
  * 8. Discarded code: where a macro dropped user code from its output, A's
  *    semantic diagnostics inside that code are reported (through
  *    `filterDiscarded`); A's semantic check runs only for those files.
+ * 9. `erasableSyntaxOnly`: TS1294 is reported only for syntax that the source
+ *    as written has. What a macro generates (the namespace of a companion)
+ *    reaches no runtime as TypeScript.
  *
  * @internal Shared by the CLI, the unplugin pipeline and `transformCode`;
  * not part of the public API. Browser-safe: no Node.js modules.
@@ -85,7 +88,8 @@ export type ExpandedDropReason =
   | "unused-binding-used-as-written"
   | "syntax-error-in-file"
   | "duplicate"
-  | "reported-in-discarded-code";
+  | "reported-in-discarded-code"
+  | "generated-not-erasable";
 
 export interface CheckExpandedProgramParams {
   /** Program A, which the expansion was made from. */
@@ -157,6 +161,49 @@ export interface CheckExpandedProgramResult {
 
 /** B's unused-binding codes that policy 5 reads. */
 const UNUSED_BINDING_CODES = new Set([6133, 6192, 6196, 6198]);
+
+/** "This syntax is not allowed when 'erasableSyntaxOnly' is enabled." */
+const NOT_ERASABLE = 1294;
+
+/**
+ * Policy 9: the syntax that `erasableSyntaxOnly` rejects at `pos` of `source`, as
+ * its kind and name; undefined if there is none. TypeScript reports it at the
+ * start or the name of the declaration (or the `<T>` of an assertion), so a
+ * position in its body is about something else.
+ */
+function unerasableSyntaxAt(source: ts.SourceFile, pos: number): string | undefined {
+  for (const n of nodesAt(source, pos).reverse()) {
+    if (
+      ts.isEnumDeclaration(n) ||
+      (ts.isModuleDeclaration(n) && declaresValues(n)) ||
+      (ts.isParameter(n) && ts.getModifiers(n) !== undefined)
+    ) {
+      if (pos < n.name.end) return `${n.kind} ${n.name.getText(source)}`;
+    } else if (
+      (ts.isTypeAssertionExpression(n) && pos < n.expression.pos) ||
+      ts.isImportEqualsDeclaration(n) ||
+      (ts.isExportAssignment(n) && n.isExportEquals)
+    ) {
+      return `${n.kind}`;
+    }
+  }
+  return undefined;
+}
+
+/** A namespace of types only is erasable, until a macro adds a companion to it. */
+function declaresValues(namespace: ts.ModuleDeclaration): boolean {
+  const { body } = namespace;
+  if (!body) return false;
+  if (ts.isModuleDeclaration(body)) return declaresValues(body);
+  return (
+    ts.isModuleBlock(body) &&
+    body.statements.some((st) =>
+      ts.isModuleDeclaration(st)
+        ? declaresValues(st)
+        : !ts.isInterfaceDeclaration(st) && !ts.isTypeAliasDeclaration(st)
+    )
+  );
+}
 
 interface FileMap {
   /** Sorted generated offsets of mapped tokens. */
@@ -364,7 +411,15 @@ export function checkExpandedProgram(
 
   if (!mapPositions) {
     // B's own diagnostics in the expanded text (strictOutput), nothing of A's.
-    const out = collapseDuplicates(raw, dropped);
+    // Policy 9: unmapped, nothing says which syntax was written.
+    for (const d of raw) {
+      if (d.code === NOT_ERASABLE)
+        dropped.push({ diagnostic: d, reason: "generated-not-erasable" });
+    }
+    const out = collapseDuplicates(
+      raw.filter((d) => d.code !== NOT_ERASABLE),
+      dropped
+    );
     return { program: B, diagnostics: out, generated, dropped, unaccounted: [] };
   }
 
@@ -605,6 +660,15 @@ export function checkExpandedProgram(
     const placed = targetIsWritten
       ? placeInSource(d, fm, [], targetText)
       : placeInSource(d, fm, originSpans(k), targetText, aFile);
+
+    if (
+      d.code === NOT_ERASABLE &&
+      unerasableSyntaxAt(d.file, d.start) !==
+        unerasableSyntaxAt(targetIsWritten ? writtenFile(aFile) : aFile, placed.start)
+    ) {
+      dropped.push({ diagnostic: d, reason: "generated-not-erasable" });
+      continue;
+    }
 
     let aDiag: ts.Diagnostic;
     let result: ts.Diagnostic;
