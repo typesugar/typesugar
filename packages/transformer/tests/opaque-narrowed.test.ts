@@ -369,25 +369,97 @@ export const r = out;`,
         [],
       ],
       [
-        "a name whose type is written",
+        "a constant of the macro's own statements",
         bound(
-          "string",
-          "number[]",
-          "[box(a) as Box<number> & Brand].map((x: Box<number> & Brand) => x.value + a)",
-          "[7], ''"
+          "Box<number> & Brand",
+          "{ value: number }[]",
+          "(() => { const { b } = { b: a }; return b.value; })()",
+          "[{ value: 7 }], 5 as any"
         ),
-        [[14]],
+        [7],
         [],
       ],
       [
-        "a callback that only uses the name",
+        "a constant in the statement before",
+        `import "@typesugar/std/syntax/match";
+type L = { k: "l"; p: { value: number } } | { k: "n" };
+const f = (l: L, p: Box<number> & Brand): unknown => {
+  match: switch (l) {
+    case { k: "l", p }: const z = p; const { b } = { b: p }; function g() { return p; } return [z.value, b.value, g().value];
+    case { k: "n" }: return 0;
+  }
+};
+export const r = f({ k: "l", p: { value: 7 } }, 5 as any);`,
+        [7, 7, 7],
+        [],
+      ],
+      [
+        "a member of this",
+        bound(
+          "Box<number> & Brand",
+          "{ value: number }[]",
+          "{ b: a, m() { return this.b.value; } }.m()",
+          "[{ value: 7 }], 5 as any"
+        ),
+        [7],
+        [],
+      ],
+      [
+        "a type taken from the name",
+        bound(
+          "Box<number> & Brand",
+          "{ value: number }[]",
+          "(() => { const z: typeof a = a; return z.value; })()",
+          "[{ value: 7 }], 5 as any"
+        ),
+        [7],
+        [],
+      ],
+      [
+        "what the macro gives, read after it",
+        `import { match } from "@typesugar/std";
+type L = { k: "l"; p: { value: number } } | { k: "n" };
+const f = (l: L, p: Box<number> & Brand): unknown => {
+  const z = match(l).case({ k: "l", p }).then(p).case({ k: "n" }).then(p);
+  return z.value;
+};
+export const r = f({ k: "l", p: { value: 7 } }, 5 as any);`,
+        { value: 7 },
+        ["TS9228"],
+      ],
+      [
+        "a branded value of its own beside it",
         bound(
           "string",
           "number[]",
-          "[5 as unknown as Box<number> & Brand].map((x) => x.value + a)",
+          "[box(5) as Box<number> & Brand].map((x) => x.value === undefined)",
           "[7], ''"
         ),
-        [[12]],
+        [[true]],
+        ["TS9228"],
+      ],
+      [
+        "a name no other variable has",
+        `import "@typesugar/std/syntax/do";
+const out: unknown[] = [];
+const f = (rows: number[], bs: (Box<number> & Brand)[]) => {
+  let: { least << rows; } yield: { out.push(bs.filter((b) => b.value > least).map((b) => b.value)) }
+};
+f([1], [box(1), box(2)] as any);
+export const r = out;`,
+        [[2]],
+        [],
+      ],
+      [
+        "a name of the standard library's",
+        `import "@typesugar/std/syntax/do";
+const out: unknown[] = [];
+const f = (rows: number[], b: Box<number> & Brand) => {
+  let: { escape << rows; } yield: { out.push(b.value + escape) }
+};
+f([1], box(2) as any);
+export const r = out;`,
+        [3],
         [],
       ],
       [
@@ -416,6 +488,13 @@ export const r = out;`,
       [
         "an accessor of an index signature",
         bound("Box<number>", "Record<string, number>[]", "a.value", "[{ value: 7 }], box(5)"),
+        [{ value: 7 }],
+        ["TS9228"],
+      ],
+      [
+        "an accessor of an @opaque type whose representation has it",
+        `import type { Held } from "./picky.js";
+${bound("Box<number>", "Held<number>[]", "a.value", "[{ value: 7 } as any], box(5)")}`,
         [{ value: 7 }],
         ["TS9228"],
       ],

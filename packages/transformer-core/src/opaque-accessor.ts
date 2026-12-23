@@ -82,15 +82,11 @@ function accessorErasureOf(ctx: MacroContextImpl, node: ts.Node): AccessorErasur
   // Where a macro binds the name too, the checker's `b` is another variable, and
   // this one needn't have its brand, or its `null`. Left, it is a TS9228 if it is
   // erased. Any other `b.value` is erased all the same, and a TS9228 if it isn't.
-  if (found.isNarrowed && isUnsure(ctx, node)) return undefined;
+  if (found.isNarrowed && generatedScopesOf(ctx).hidesVariable(ctx.typeChecker)) return undefined;
   if (node.flags & ts.NodeFlags.OptionalChain && isOfMacroBoundName(ctx, node.expression)) {
     return undefined;
   }
   return found;
-}
-
-function isUnsure(ctx: MacroContextImpl, node: ts.PropertyAccessExpression): boolean {
-  return generatedScopesOf(ctx).mayMistype(node.expression, ctx.typeChecker);
 }
 
 function decide(
@@ -302,7 +298,10 @@ export function tryEraseOpaqueAccessor(
     console.log(`[typesugar] Accessor erasure: ${entry.typeName}.${node.name.text} -> ${to}`);
   }
   enterLink(ctx, node);
-  const asRead = { isRead: true, isUnsure: isUnsure(ctx, node) };
+  // What a macro made of such code has its type outside it too:
+  // `const z = match(l).case({ b }).then(b)`.
+  const isUnsure = erasure.isNarrowed || generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
+  const asRead = { isRead: true, isUnsure };
   const receiver = ts.visitNode(node.expression, visit) as ts.Expression;
   if (isJsxTagName(node)) {
     const name = skipErasures(receiver) as ts.Identifier | ts.PropertyAccessExpression;

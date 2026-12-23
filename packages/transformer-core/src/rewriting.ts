@@ -1922,7 +1922,8 @@ export function tryRewriteOpaqueMethodCall(
   const typeName = entry.typeName;
   const standaloneFnName = entry.methods!.get(methodName)!;
   if (!canBeImported(standaloneFnName)) return undefined;
-  const isUnsure = generatedScopesOf(ctx).mayMistype(receiver, ctx.typeChecker);
+  // By the type of another variable than the receiver's, maybe.
+  let isUnsure = generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
   // A branded or constrained type or a union, not the erased type itself.
   if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
     // The companion function takes no `undefined` for a short circuit.
@@ -1930,6 +1931,7 @@ export function tryRewriteOpaqueMethodCall(
     // The value needn't have the brand of the variable the checker takes it for.
     if (isUnsure) return undefined;
     if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
+    isUnsure = true;
   }
 
   const inlinePattern = entry.methodInlines?.get(methodName);

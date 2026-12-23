@@ -13,13 +13,15 @@
  */
 
 import * as ts from "typescript";
-import { type MacroContextImpl, isSyntheticNode } from "@typesugar/core";
+import { type MacroContextImpl, isDeclaredOnlyInDefaultLib } from "@typesugar/core";
 
 interface Frame {
   /** Names declared here in generated code, each with the nodes that spell it. */
   names?: ReadonlyMap<string, readonly ts.Identifier[]>;
   /** The user's code that starts here, inside generated code. */
   source?: ts.Node;
+  /** {@link GeneratedScopes.hidesVariable}'s answer for `names`, once asked. */
+  hides?: boolean;
   /** Was the node around this one generated? */
   readonly outerGenerated: boolean;
 }
@@ -94,90 +96,49 @@ export class GeneratedScopes {
     for (let i = this.frames.length - 1; i >= 0; i--) {
       const { names, source } = this.frames[i];
       const spelled = names?.get(name.text);
-      if (spelled) {
-        return !symbol?.declarations?.some((d) => {
-          const declared = ts.getNameOfDeclaration(d);
-          return spelled.some((s) => ts.getOriginalNode(s) === declared);
-        });
-      }
+      if (spelled) return !isSpelledBy(symbol?.declarations, spelled);
       if (source && symbol?.declarations?.some((d) => isWithin(d, source))) return false;
     }
     return false;
   }
 
   /**
-   * Can the type that the source's checker gives `e` come from another variable
-   * than the code reads? `x`'s in `a.map((x) => x.value)` comes from `a`'s, so
-   * each name is followed to what its type is inferred from. That ends at a
-   * written type, and at the code the macro was given: what is declared outside
-   * it doesn't see the macro's names.
+   * Does a macro around the code being visited bind a name that means another
+   * variable where the macro is written? The source's checker then types that
+   * code by the wrong one, and not only where the name is: `z` in `const z = b`,
+   * `x` in `b.map((x) => x.value)`. A name of the standard library's (`name`,
+   * `event`) doesn't count: none of those has a type of the user's.
    */
-  mayMistype(e: ts.Expression, checker: ts.TypeChecker): boolean {
-    if (!this.frames.some((f) => f.names)) return false;
-    const seen = new Set<ts.Node>();
-    const isGiven = (n: ts.Node): boolean =>
-      this.frames.some((f) => f.source !== undefined && isWithin(n, f.source));
-
-    const isOther = (name: ts.Identifier, symbol: ts.Symbol | undefined): boolean =>
-      this.at(name, () => this.binds(name, symbol)) ||
-      (symbol?.declarations?.some(infersFromOther) ?? false);
-
-    const infersFromOther = (d: ts.Node): boolean => {
-      if (seen.has(d) || !isGiven(d)) return false;
-      if (ts.isBindingElement(d)) {
-        seen.add(d);
-        return (!!d.initializer && visit(d.initializer)) || infersFromOther(d.parent.parent);
-      }
-      if (ts.isFunctionDeclaration(d) || ts.isClassLike(d)) return visit(d);
-      if (!ts.isVariableDeclaration(d) && !ts.isParameter(d)) return false;
-      seen.add(d);
-      if (d.type) return false;
-      if (d.initializer) return visit(d.initializer);
-      if (ts.isParameter(d)) return isCalledWithOther(d.parent);
-      const { parent } = d.parent;
-      if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) {
-        return visit(parent.expression);
-      }
-      // `let x;` has the type of what is assigned to it.
-      return !ts.isCatchClause(parent);
-    };
-
-    /** A callback's parameters have their types from the call it is an argument of. */
-    const isCalledWithOther = (fn: ts.Node): boolean => {
-      seen.add(fn);
-      let n = fn;
-      while (isGiven(n.parent) && !ts.isCallLikeExpression(n.parent)) {
-        n = n.parent;
-        if (writtenTypeOf(n)) return false;
-      }
-      return isGiven(n.parent) && visit(n.parent);
-    };
-
-    const visit = (n: ts.Node): boolean => {
-      if (ts.isTypeNode(n) || isSyntheticNode(n)) return false;
-      if (ts.isIdentifier(n)) return isOther(n, checker.getSymbolAtLocation(n));
-      if (ts.isPropertyAccessExpression(n)) return visit(n.expression);
-      if (ts.isShorthandPropertyAssignment(n)) {
-        return isOther(n.name, checker.getShorthandAssignmentValueSymbol(n));
-      }
-      if (ts.isFunctionLike(n) || ts.isClassLike(n)) {
-        if (seen.has(n)) return false;
-        seen.add(n);
-      }
-      return !writtenTypeOf(n) && (ts.forEachChild(n, visit) ?? false);
-    };
-    return visit(e);
+  hidesVariable(checker: ts.TypeChecker): boolean {
+    return this.frames.some((frame, i) => {
+      const { names } = frame;
+      if (!names) return false;
+      if (frame.hides !== undefined) return frame.hides;
+      const given = this.frames.slice(i + 1).find((f) => f.source)?.source;
+      const at = given && ts.getOriginalNode(given).parent;
+      // Where the macro is written can't be told: say yes, which leaves more as written.
+      if (!at) return true;
+      return (frame.hides = [...names].some(([name, spelled]) => {
+        const symbol = checker.resolveName(name, at, ts.SymbolFlags.Value, false);
+        return (
+          symbol !== undefined &&
+          !isDeclaredOnlyInDefaultLib(symbol) &&
+          !isSpelledBy(symbol.declarations, spelled)
+        );
+      }));
+    });
   }
 }
 
-/** The type the source gives `n`'s value, or a function's result, if it does. */
-function writtenTypeOf(n: ts.Node): ts.TypeNode | undefined {
-  if (ts.isAsExpression(n) || ts.isTypeAssertionExpression(n)) {
-    return ts.isConstTypeReference(n.type) ? undefined : n.type;
-  }
-  return ts.isFunctionLike(n) || ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n)
-    ? n.type
-    : undefined;
+/** Is one of `declarations` where the source has one of the names `spelled`? */
+function isSpelledBy(
+  declarations: readonly ts.Declaration[] | undefined,
+  spelled: readonly ts.Identifier[]
+): boolean {
+  return !!declarations?.some((d) => {
+    const declared = ts.getNameOfDeclaration(d);
+    return spelled.some((s) => ts.getOriginalNode(s) === declared);
+  });
 }
 
 function isWithin(d: ts.Node, source: ts.Node): boolean {

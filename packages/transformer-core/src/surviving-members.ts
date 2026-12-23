@@ -211,9 +211,8 @@ export function survivingMemberDiagnostics(
     };
 
     /**
-     * Was `n` erased by the type of another variable than it reads, from a
-     * value that isn't erased? A macro can bind a name that the checker of A
-     * takes for that variable.
+     * Was `n` erased from a value that isn't known to be an erased one? A macro
+     * can bind a name that the checker of A takes for another variable.
      */
     const isLost = (n: ts.PropertyAccessExpression): boolean => {
       if (!unsure.has(n)) return false;
@@ -225,7 +224,8 @@ export function survivingMemberDiagnostics(
       return (type.isUnion() ? type.types : [type]).some((part) => {
         let isErased = false;
         forEachTypeWithin(checker, part, (t) => {
-          isErased ||= erasedTypeOf(t)?.members.has(name) === true;
+          const entry = erasedTypeOf(t)?.entry;
+          isErased ||= !!(entry?.accessors?.has(name) || entry?.methods?.has(name));
           return isErased;
         });
         return !isErased;
@@ -460,8 +460,8 @@ function survivorMessage(member: string, type: ErasedType): string {
 
 function lostMessage(member: string): string {
   return (
-    `'${member}' was erased as a member of an @opaque type, and the value it is read from has a ` +
-    `'${member}' of its own: a macro binds a name that another variable in scope has. Rename one`
+    `'${member}' was erased as a member of an @opaque type, but the value it is read from isn't known to ` +
+    `be of one: a macro binds a name that another variable in scope has. Rename one`
   );
 }
 
