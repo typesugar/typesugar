@@ -46,7 +46,7 @@ const GONE_LIBRARIES = [
 
 /**
  * A stand-in for 7.1's `tsc --showConfig`: it finds these errors in the tsconfig
- * and the one it extends, and names the files from the folder that it runs in.
+ * and the one it extends, and names the files from the folder in PWD.
  * Without an error it prints the project, which can be long.
  */
 const TSC = `#!/usr/bin/env node
@@ -67,7 +67,7 @@ const read = (file) => {
   const text = readFileSync(file, "utf-8");
   for (const [wrong, message] of Object.entries(errors)) {
     const at = text.indexOf(wrong);
-    const name = path.relative(process.cwd(), path.resolve(file));
+    const name = path.relative(process.env.PWD, path.resolve(file));
     if (at >= 0) report(name + "(1," + (at + 1) + "): error " + message);
   }
   if (text.includes('"no-files"')) report("error TS18003: No inputs were found in config file.");

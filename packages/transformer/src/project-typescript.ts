@@ -30,6 +30,8 @@ interface NewerTypeScript extends Tables {
   folder: string;
   /** Its `tsc`. */
   tsc: string;
+  /** The user who owns the package. */
+  owner: number;
   /** Its default target. */
   newest: number;
 }
@@ -66,7 +68,12 @@ function readNewerTypeScript(config: string): NewerTypeScript | undefined {
     const folder = path.join(path.dirname(platform), "lib");
     const tool = Object.keys(bin ?? {})[0] ?? "tsc"; // The preview's is `tsgo`.
     const tsc = path.join(folder, process.platform === "win32" ? `${tool}.exe` : tool);
-    return { folder, tsc, ...tablesOf(new Set(fs.readdirSync(folder))) };
+    return {
+      folder,
+      tsc,
+      owner: fs.statSync(manifest).uid,
+      ...tablesOf(new Set(fs.readdirSync(folder))),
+    };
   } catch {
     return undefined; // The project has none, or only part of one.
   }
@@ -209,26 +216,36 @@ export function errorsInProject(
   return [...others, ...found.filter(isNew)];
 }
 
-/** What the project's own `tsc` finds wrong with the options; undefined if it doesn't run. */
-function optionErrorsOf({ tsc }: NewerTypeScript, config: string): ts.Diagnostic[] | undefined {
-  // It runs in the real folder and names files from there, so it gets the whole path.
-  const cwd = fs.realpathSync(path.dirname(config));
-  // Not one that another user has put in a folder above the project (7's own launcher checks this).
-  const owners = [0, process.geteuid?.(), fs.statSync(config).uid];
+/** What the project's own `tsc` finds wrong with the options; undefined if it can't say. */
+function optionErrorsOf(
+  { tsc, owner }: NewerTypeScript,
+  config: string
+): ts.Diagnostic[] | undefined {
+  // Not a program that another user has put in a folder above the project: 7's launcher
+  // runs one of these owners' only.
+  const owners = [0, process.geteuid?.(), owner];
   if (!owners.includes(fs.statSync(tsc, { throwIfNoEntry: false })?.uid)) return undefined;
-  const args = ["--showConfig", "--pretty", "false", "-p", config];
-  // Without an error it lists every file of the project.
-  const output = { encoding: "utf-8", maxBuffer: Infinity } as const;
-  const { status, stdout } = spawnSync(tsc, args, { cwd, ...output });
+  // It names files from the folder in PWD, if that is a name of the one it runs in.
+  const cwd = fs.realpathSync(path.dirname(config));
+  const { status, stdout } = spawnSync(
+    tsc,
+    ["--showConfig", "--pretty", "false", "-p", config],
+    // Without an error it lists every file of the project.
+    { cwd, env: { ...process.env, PWD: cwd }, encoding: "utf-8", maxBuffer: Infinity }
+  );
   if (status === 0) return [];
   if (!/^(.+\(\d+,\d+\): )?error TS\d+: /m.test(stdout ?? "")) return undefined;
+  const errors: ts.Diagnostic[] = [];
   // `tsconfig.json(5,3): error TS5023: Unknown compiler option 'foo'.`
-  const found = [...stdout.matchAll(/^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/gm)];
-  return found.flatMap(([, name, line, column, code, messageText]) => {
-    if (!OPTION_ERRORS.includes(Number(code))) return [];
-    const file = ts.readJsonConfigFile(path.resolve(cwd, name), ts.sys.readFile);
-    const start = file.getPositionOfLineAndCharacter(Number(line) - 1, Number(column) - 1);
+  const line = /^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/gm;
+  for (const [, name, row, column, code, messageText] of stdout.matchAll(line)) {
+    if (!OPTION_ERRORS.includes(Number(code))) continue;
+    const text = ts.sys.readFile(path.resolve(cwd, name));
+    if (text === undefined) return undefined;
+    const file = ts.parseJsonText(path.resolve(cwd, name), text);
+    const start = file.getPositionOfLineAndCharacter(Number(row) - 1, Number(column) - 1);
     const category = ts.DiagnosticCategory.Error;
-    return { file, start, length: 1, code: Number(code), category, messageText };
-  });
+    errors.push({ file, start, length: 1, code: Number(code), category, messageText });
+  }
+  return errors;
 }

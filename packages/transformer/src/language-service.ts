@@ -68,7 +68,6 @@ import {
   computeMacroCodeActions,
   type MacroManifest,
 } from "@typesugar/lsp-common";
-import { inProject } from "./project-typescript.js";
 import { FIXABLE_TS_CODES, parseWritten, tsErrorFixes } from "./ts-error-fixes.js";
 
 /**
@@ -1188,16 +1187,13 @@ function init(modules: { typescript: typeof ts }) {
       answered: Set<ts.Diagnostic>
     ): ts.Diagnostic[] {
       if (!program) return [];
-      // It can make a program of its own (`representation-probe.ts`).
-      return inProject(program.getCompilerOptions().configFilePath, () =>
-        survivingMemberDiagnostics(
-          getPipeline().getProgram(fileName),
-          program,
-          (f) => path.normalize(f) === fileName,
-          reported,
-          (f) => programResult(f)?.checked?.erasedReads,
-          answered
-        )
+      return survivingMemberDiagnostics(
+        getPipeline().getProgram(fileName),
+        program,
+        (f) => path.normalize(f) === fileName,
+        reported,
+        (f) => programResult(f)?.checked?.erasedReads,
+        answered
       );
     }
 
