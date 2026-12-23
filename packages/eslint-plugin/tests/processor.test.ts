@@ -75,6 +75,7 @@ import { log } from "./logger";
 export const x = user.info();
 `,
   "extensions declared in the file": `
+/* eslint-disable @typescript-eslint/no-namespace */
 /** @extension */
 const NumberOps = { double: (n: number) => n * 2 };
 /** @extension */
