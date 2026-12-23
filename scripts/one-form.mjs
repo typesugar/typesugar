@@ -13,10 +13,12 @@ import ts from "typescript";
 /** Macros whose JSDoc tag is the kept form everywhere. */
 const TAGS = new Set(
   (
-    "adt opaque extension tailrec service hkt reflect Generic typeclass schema existential phantom pure compiled fused derive impl " +
+    "adt opaque extension tailrec service hkt reflect Generic typeclass schema existential phantom pure derive impl " +
     "cfgAttr effect decidable codec since removed renamed"
   ).split(" ")
 );
+/** Macros whose tag does nothing on a class member: a decorator there, a tag on anything else. */
+const MEMBER_DECORATORS = new Set(["compiled", "fused"]);
 /** Macros that take an expression: a call where the declaration isn't a class or its member. */
 const CALLS = new Map([
   ["layer", "layer<Service, [Requires]>(impl)"],
@@ -107,7 +109,8 @@ export function retiredForms(code, tsx = false) {
     const onClass = ts.isClassLike(target) || ts.isClassElement(target);
     if (RETIRED.has(name)) add(d, `@${name}`, RETIRED.get(name));
     else if (name === "config.when") add(d, "@config.when", '/** @cfgAttr("…") */');
-    else if (TAGS.has(name)) add(d, `@${name} as a decorator`, `/** @${name} */`);
+    else if (TAGS.has(name) || (MEMBER_DECORATORS.has(name) && !ts.isClassElement(target)))
+      add(d, `@${name} as a decorator`, `/** @${name} */`);
     else if (!onClass)
       add(d, `@${name} on ${kindOf(target)}`, CALLS.get(name) ?? "a JSDoc tag or a call");
     else if (name === "defaultValue" && isLiteral(d.expression.arguments?.[0])) {
@@ -139,6 +142,9 @@ export function retiredForms(code, tsx = false) {
       for (const tag of doc.tags ?? []) {
         if (RETIRED.has(tag.tagName.text))
           add(tag, `/** @${tag.tagName.text} */`, RETIRED.get(tag.tagName.text));
+        else if (MEMBER_DECORATORS.has(tag.tagName.text) && ts.isClassElement(node)) {
+          add(tag, `/** @${tag.tagName.text} */ on a member`, `@${tag.tagName.text}`);
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -152,7 +158,23 @@ export function retiredForms(code, tsx = false) {
     code
   );
   let [before, label] = [ts.SyntaxKind.Unknown, undefined];
-  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+  // The scanner needs telling where a `}` goes on with a template, and where a `/` starts a regex.
+  const braces = [];
+  const next = () => {
+    let token = scanner.scan();
+    const inTemplate = braces.at(-1) === ts.SyntaxKind.TemplateHead;
+    if (token === ts.SyntaxKind.CloseBraceToken && inTemplate)
+      token = scanner.reScanTemplateToken();
+    if (isSlash(token) && !ENDS_A_VALUE.has(before)) token = scanner.reScanSlashToken();
+    if (token === ts.SyntaxKind.TemplateHead || token === ts.SyntaxKind.OpenBraceToken) {
+      braces.push(token);
+    }
+    if (token === ts.SyntaxKind.TemplateTail || token === ts.SyntaxKind.CloseBraceToken) {
+      braces.pop();
+    }
+    return token;
+  };
+  for (let token = next(); token !== ts.SyntaxKind.EndOfFileToken; token = next()) {
     if (label && token === ts.SyntaxKind.ColonToken) {
       found.push({
         line: file.getLineAndCharacterOfPosition(label.pos).line + 1,
@@ -176,6 +198,21 @@ const STARTS_A_VALUE = new Set([
   ts.SyntaxKind.ReturnKeyword,
 ]);
 
+const isSlash = (token) =>
+  token === ts.SyntaxKind.SlashToken || token === ts.SyntaxKind.SlashEqualsToken;
+/** After one of these a `/` divides. */
+const ENDS_A_VALUE = new Set([
+  ts.SyntaxKind.Identifier,
+  ts.SyntaxKind.ThisKeyword,
+  ts.SyntaxKind.NumericLiteral,
+  ts.SyntaxKind.StringLiteral,
+  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ts.SyntaxKind.TemplateTail,
+  ts.SyntaxKind.CloseParenToken,
+  ts.SyntaxKind.CloseBracketToken,
+  ts.SyntaxKind.CloseBraceToken,
+]);
+
 /** `ts.SyntaxKind[kind]` can be the name of a range: `FirstStatement`. */
 const kindOf = (node) =>
   ts.isVariableStatement(node) ? "VariableStatement" : ts.SyntaxKind[node.kind];
@@ -190,9 +227,9 @@ const isLiteral = (e) =>
 
 /** Files whose code is history, a plan, or a test's input. */
 const SKIPPED =
-  /^(docs\/(plans|vision|design|rfcs)\/|docs\/(PLAN|ANALYSIS|VISION|SECURITY|PERFORMANCE)[^/]*\.md$|peps\/|audit\/|\.changeset\/|sandbox\/|benchmarks?\/|(TODO|ROADMAP)\.md$|.*CHANGELOG\.md$|.*\/node_modules\/)/;
+  /^(\.cursor\/plans\/|docs\/(plans|vision|design|rfcs)\/|docs\/(PLAN|ANALYSIS|VISION|SECURITY|PERFORMANCE)[^/]*\.md$|peps\/|audit\/|\.changeset\/|sandbox\/|benchmarks?\/|(TODO|ROADMAP)\.md$|.*CHANGELOG\.md$|.*\/node_modules\/)/;
 const READ =
-  /\.(md|mdx|mdc)$|^examples\/.*\.tsx?$|^packages\/[^/]+\/examples\/.*\.tsx?$|^packages\/transformer\/templates\/.*\.tsx?$/;
+  /\.(md|mdx|mdc)$|^examples\/.*\.tsx?$|^docs\/(examples|showcase)\/.*\.tsx?$|^packages\/[^/]+\/examples\/.*\.tsx?$|^packages\/transformer\/templates\/.*\.tsx?$/;
 
 export const filesToCheck = (root) =>
   execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 })
