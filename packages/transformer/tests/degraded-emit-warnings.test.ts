@@ -8,14 +8,15 @@
  *   was treated as "no", so `export { Vec } from "./vec"` could be dropped
  *   from the emit silently.
  * - declaration-annotations: a file whose exports couldn't be read got no
- *   @opaque annotations, silently.
+ *   annotations on its inlined calls, silently.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 import * as ts from "typescript";
 import * as path from "node:path";
 import { keepMacroReferencedImports } from "../src/keep-imports.js";
-import { annotateInferredOpaqueTypes } from "../src/declaration-annotations.js";
-import { provideTypeRewrite } from "../../../tests/helpers/type-rewrites.js";
+import { annotateInlinedCallTypes } from "../src/declaration-annotations.js";
+import { macroTransformerFactory } from "../src/pipeline.js";
+import { hasInlinedCallSites } from "@typesugar/transformer-core";
 
 const dir = path.resolve(__dirname, "__degraded_emit__");
 
@@ -85,19 +86,30 @@ describe("a degraded emit helper leaves a visible warning", () => {
 
   it("declaration-annotations: a file whose exports couldn't be read", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    provideTypeRewrite({ typeName: "Opt", underlyingTypeText: "A | null" });
-    // An opaque type in the program, so the annotator runs at all.
+    // An inlined instance call, so the annotator runs at all.
     const program = makeProgram({
-      "a.ts": `export interface Opt<A> { readonly x: A }\nexport const a = 1;\n`,
+      "a.ts": `/** @typeclass */
+export interface Mapper<F> {
+  map<A, B>(fa: unknown, f: (a: A) => B): unknown;
+}
+export interface ArrTag { readonly _tag: "Arr" }
+/** @impl Mapper<ArrTag> */
+export const mapArr: Mapper<ArrTag> = {
+  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => (fa as A[]).map(f),
+};
+export const r = mapArr.map([1, 2], (x: number) => x + 1);
+`,
     });
     const file = program.getSourceFile(path.join(dir, "a.ts"))!;
-    const out = annotateInferredOpaqueTypes(
+    const [expanded] = ts.transform(file, [macroTransformerFactory(program)]).transformed;
+    expect(hasInlinedCallSites(file)).toBe(true);
+    const out = annotateInlinedCallTypes(
       withThrowingChecker(program, "getSymbolAtLocation"),
       file,
-      file
+      expanded
     );
-    expect(out).toBe(file);
-    const w = warnings();
+    expect(out).toBe(expanded);
+    const w = warnings().filter((m) => m.includes("declarations:"));
     expect(w).toHaveLength(1);
     expect(w[0]).toMatch(/\[typesugar\] declarations:.*a\.ts/s);
   });

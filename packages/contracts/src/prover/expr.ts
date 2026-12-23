@@ -391,6 +391,13 @@ export function exprKey(e: Expr): string {
   }
 }
 
+/** `e` for a person to read: {@link exprKey} with spaces, and no parentheses around the whole. */
+export function showExpr(e: Expr): string {
+  if (e.kind !== "binary") return exprKey(e);
+  const side = (s: Expr): string => (s.kind === "binary" ? `(${showExpr(s)})` : exprKey(s));
+  return `${side(e.left)} ${e.op} ${side(e.right)}`;
+}
+
 /** Split a top-level `a && b && c` into its conjuncts (non-`&&` → `[e]`). */
 export function conjuncts(e: Expr): Expr[] {
   if (e.kind === "binary" && e.op === "&&") {

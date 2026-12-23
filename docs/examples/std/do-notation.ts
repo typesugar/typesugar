@@ -1,50 +1,51 @@
 //! Do-Notation
-//! let:/yield: desugars to flatMap/then chains
+//! let:/yield: and par: for arrays and promises
 
 import "typesugar/required";
 import "@typesugar/std/syntax/do";
 
-// let:/yield: is monadic do-notation that works with any FlatMap type.
-// << binds a monadic value, = does pure computation.
-// The macro desugars to flatMap/map chains at compile time.
+// `<<` takes the value out of a container, `=` names a plain value, and an
+// empty `if` keeps only the values that pass it.
 
-// Array comprehensions — let: desugars to .flatMap()/.map()
-// Cartesian product of numbers and letters:
-let: {
-  x << [1, 2, 3];
-  y << ["a", "b"];
+// Arrays: every combination that passes the guard
+const triples = let: {
+  a << [3, 4, 5, 6, 7, 8];
+  b << [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  sum = a * a + b * b;
+  c << [5, 10, 13];
+  if (sum === c * c && a < b) {}
 }
-yield: { `${x}${y}` }
-// Compiles to: [1,2,3].flatMap(x => ["a","b"].map(y => `${x}${y}`))
+yield: `${a}² + ${b}² = ${c}²`;
+console.log(triples); // ["3² + 4² = 5²", "5² + 12² = 13²", "6² + 8² = 10²"]
 
-// Pythagorean triples — nested arrays with filtering
-let: {
-  a << [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-  b << [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-  c << [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-  if (a * a + b * b === c * c && a <= b) {}
+// Promises: `let:` waits for each step, `par:` starts its steps together, and
+// `||` gives a step a fallback for when it fails
+const fetchUser = async (id: number) => ({ id, name: "Ada" });
+const fetchPosts = async (userId: number) => [`Notes ${userId}`, "Draft"];
+const fetchPlan = async (_userId: number): Promise<string> => {
+  throw new Error("503");
+};
+
+const profile = let: {
+  user << fetchUser(7);
+  par: {
+    posts << fetchPosts(user.id);
+    likes << Promise.resolve(3);
+  }
+  plan << fetchPlan(user.id) || Promise.resolve("free");
 }
-yield: { [a, b, c] }
-// Compiles to: nested flatMap with ternary guard
+yield: `${user.name} (${plan}): ${posts.length} posts, ${likes} likes`;
+profile.then((line) => console.log(line)); // "Ada (free): 2 posts, 3 likes"
 
-// Pure map step — intermediate computation without binding
-let: {
-  x << [1, 2, 3];
-  doubled = x * 2;
-  y << [doubled + 1, doubled + 2];
-}
-yield: { y }
-// Compiles to: .flatMap(x => ((doubled) => [...].map(y => y))(x * 2))
+// A block is a value, so it can go inside an expression too
+console.log(
+  "sums:",
+  let: {
+    x << [1, 2];
+    y << [10, 20];
+  }
+  yield: { x + y }
+); // sums: [11, 21, 12, 22]
 
-// Promise do-notation — seq: desugars to .then() chains
-// seq: {
-//   response << fetch("/api/user");
-//   data << response.json();
-//   name = data.name;
-// }
-// yield: { `Hello, ${name}` }
-// Compiles to: fetch(...).then(response => response.json().then(data => ...))
-
-// 👀 Check JS Output — let:/yield: becomes .flatMap()/.map() chains
-console.log("Do-notation examples compiled successfully");
-// Try: add a guard `if (x > 1) {}` to the first comprehension
+// 👀 Check JS Output: the blocks become flatMap/map, then and Promise.all calls
+// Try: make fetchPlan return a plan, or change the guard to `a > b`

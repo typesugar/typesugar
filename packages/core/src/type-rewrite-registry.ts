@@ -27,8 +27,7 @@
  * the source before any pass starts.
  *
  * Consumers: the transformer (method/constructor/accessor erasure), the
- * TypeRewriteAssignment diagnostic suppression rule, declaration emit's
- * inferred-type annotations.
+ * TypeRewriteAssignment diagnostic suppression rule.
  *
  * @see PEP-012 — Type Macros (@opaque)
  * @see PEP-060 item 6 / D2 — state and cross-file semantics
@@ -202,6 +201,15 @@ export interface TypeRewriteProvider {
    * whatever order they were registered in.
    */
   readonly fallback?: boolean;
+  /**
+   * The type an `@opaque` interface's tag names, as its comment has it. Read
+   * before any entry is derived: what one type's tag means can depend on
+   * another's (`representation-probe.ts`).
+   */
+  readonly representation?: (
+    declaration: ts.InterfaceDeclaration,
+    program: ts.Program
+  ) => string | undefined;
   /** The entry `declaration` makes, or `undefined` when it makes none. */
   readonly derive: (
     declaration: TypeRewriteDeclaration,
@@ -307,6 +315,26 @@ function candidateDeclarations(sourceFile: ts.SourceFile): TypeRewriteDeclaratio
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
+  return out;
+}
+
+/** Every `@opaque` interface of `program`, with the type its tag names. */
+export function declaredRepresentations(
+  program: ts.Program
+): ReadonlyMap<ts.InterfaceDeclaration, string> {
+  const out = new Map<ts.InterfaceDeclaration, string>();
+  const active = providers.filter((p) => p.representation);
+  for (const sourceFile of program.getSourceFiles()) {
+    const relevant = active.filter((p) => !p.mayDeclareIn || p.mayDeclareIn(sourceFile, program));
+    if (relevant.length === 0) continue;
+    for (const declaration of candidateDeclarations(sourceFile)) {
+      if (!ts.isInterfaceDeclaration(declaration)) continue;
+      for (const provider of relevant) {
+        const text = provider.representation!(declaration, program);
+        if (text) out.set(declaration, text);
+      }
+    }
+  }
   return out;
 }
 
@@ -416,6 +444,13 @@ export function getTypeRewritesDeclaredIn(
   return indexFor(program).byFile.get(sourceFile) ?? [];
 }
 
+/** Every declaration of `program` that makes a rewrite, with the rewrite. */
+export function getTypeRewriteDeclarations(
+  program: ts.Program
+): ReadonlyMap<ts.Node, TypeRewriteEntry> {
+  return indexFor(program).byDeclaration;
+}
+
 /** The rewrite `declaration` makes, if any. */
 export function getTypeRewriteForDeclaration(
   program: ts.Program,
@@ -467,4 +502,95 @@ export function getTypeRewriteForType(
     if (entry) return { entry, symbol };
   }
   return undefined;
+}
+
+/**
+ * The rewrites that decide what `.name` is on a value of `type`, each by
+ * declaration identity. `rewrites` says whether an entry has a rewrite for
+ * `name`. More than one means that several erased types declare it, and the
+ * caller has to know that they agree. Empty when `name` stays as written, or
+ * when no rewrite is right for every value of `type`:
+ *
+ * - an intersection (`Option<A> & Brand`) has the rewrites of its members, but
+ *   none if a member declares a `name` that isn't rewritten;
+ * - a union has a rewrite only when every member has one;
+ * - a type parameter has its constraint's.
+ */
+export function getMemberRewrites(
+  program: ts.Program,
+  type: ts.Type,
+  name: string,
+  rewrites: (entry: TypeRewriteEntry) => boolean
+): readonly TypeRewriteEntry[] {
+  const checker = program.getTypeChecker();
+  // Not getPropertyOfType: it gives every object type the members of `Object`.
+  const declares = (t: ts.Type): boolean =>
+    checker.getPropertiesOfType(t).some((p) => p.name === name);
+  const entriesOf = (t: ts.Type, depth: number): ReadonlySet<TypeRewriteEntry> => {
+    const none: ReadonlySet<TypeRewriteEntry> = new Set();
+    const own = getTypeRewriteForType(program, t)?.entry;
+    if (own) return rewrites(own) ? new Set([own]) : none;
+    if (depth > 8) return none;
+    if (t.isUnionOrIntersection()) {
+      const all = new Set<TypeRewriteEntry>();
+      for (const member of t.types) {
+        const entries = entriesOf(member, depth + 1);
+        if (entries.size === 0 && (t.isUnion() || declares(member))) return none;
+        for (const entry of entries) all.add(entry);
+      }
+      return all;
+    }
+    if (t.flags & ts.TypeFlags.Instantiable) {
+      const constraint = checker.getBaseConstraintOfType(t);
+      if (constraint && constraint !== t) return entriesOf(constraint, depth + 1);
+    }
+    return none;
+  };
+  return [...entriesOf(type, 0)];
+}
+
+/**
+ * Every type a value of `type` may be under: itself, or for a union, an
+ * intersection, a type parameter or an interface that extends others, its
+ * parts, its constraint and its bases. Stops below a type `visit` answers
+ * `true` for.
+ */
+export function forEachTypeWithin(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  visit: (type: ts.Type) => boolean
+): void {
+  const seen = new Set<ts.Type>();
+  const walk = (t: ts.Type): void => {
+    if (seen.has(t)) return;
+    seen.add(t);
+    if (visit(t)) return;
+    if (t.isUnionOrIntersection()) {
+      t.types.forEach(walk);
+    } else if (t.flags & ts.TypeFlags.Instantiable) {
+      const constraint = checker.getBaseConstraintOfType(t);
+      if (constraint) walk(constraint);
+    } else if (t.symbol && t.symbol.flags & ts.SymbolFlags.Interface) {
+      const declared = checker.getDeclaredTypeOfSymbol(t.symbol);
+      if (declared.isClassOrInterface()) checker.getBaseTypes(declared).forEach(walk);
+    }
+  };
+  walk(type);
+}
+
+/**
+ * The rewrites a value of `type` may be under (see {@link forEachTypeWithin}),
+ * each by declaration identity, like {@link getTypeRewriteForType}.
+ */
+export function getTypeRewritesWithin(
+  program: ts.Program,
+  type: ts.Type
+): readonly TypeRewriteEntry[] {
+  const found = new Set<TypeRewriteEntry>();
+  forEachTypeWithin(program.getTypeChecker(), type, (t) => {
+    const entry = getTypeRewriteForType(program, t)?.entry;
+    if (entry) found.add(entry);
+    return entry !== undefined;
+  });
+  return [...found];
 }

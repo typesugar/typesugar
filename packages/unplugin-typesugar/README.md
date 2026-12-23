@@ -69,7 +69,7 @@ export default defineConfig(
 );
 ```
 
-The plugin options go in a second argument. See
+The plugin options go in a second argument. For several builds, pass an array of configs. See
 [With tsup](https://typesugar.org/getting-started/environments/esbuild#with-tsup).
 
 ## Rollup
@@ -87,6 +87,11 @@ export default {
   },
 };
 ```
+
+The plugin gives Rollup JavaScript for every TypeScript file it transforms, so don't add
+`@rollup/plugin-typescript`: it removes the types before a macro can read them. Rollup resolves
+imports as written, so name the extension (`./user.ts`, which needs `allowImportingTsExtensions` and
+`noEmit` in the tsconfig) or add `@rollup/plugin-node-resolve` with its `extensions` option. JSX is left as it is: set Rollup's `jsx` option.
 
 ## Rolldown / tsdown
 
@@ -205,7 +210,8 @@ interface TypesugarPluginOptions {
 }
 ```
 
-See [Performance Architecture](../../docs/PERFORMANCE.md) for details on caching and strict mode.
+See [`examples/env-check.ts`](examples/env-check.ts) for a complete build that you can run, and
+[Performance Architecture](../../docs/PERFORMANCE.md) for details on caching and strict mode.
 
 ## License
 

@@ -376,7 +376,7 @@ npm install @typesugar/type-system
 (Newtype, wrap, unwrap, newtypeCtor);
 
 // Refinement (types; build values with the refinement helpers, not a `refine` macro)
-Refined;
+(Refined, unsafeRefine);
 (Positive, NonNegative, Int, Byte, Port);
 (NonEmpty, Email, Url, Uuid);
 
@@ -404,10 +404,11 @@ npm install @typesugar/contracts
 ```typescript
 requires:; // labeled block
 ensures:; // labeled block
+assert:; // labeled block, anywhere in the function body
 invariant(); // decorator
 old();
 (setContractConfig, getContractConfig);
-(PreconditionError, PostconditionError, InvariantError);
+(PreconditionError, PostconditionError, AssertionError, InvariantError);
 ```
 
 **Inspired by:** Eiffel contracts, Coq proofs

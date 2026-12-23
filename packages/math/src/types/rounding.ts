@@ -7,9 +7,9 @@
  * ```typescript
  * import { RoundingMode, roundBigInt } from "@typesugar/math";
  *
- * // Round 250 (representing 2.50) to 1 decimal place
- * roundBigInt(250n, 1, 2, "HALF_EVEN"); // 200n (2.0)
- * roundBigInt(350n, 1, 2, "HALF_EVEN"); // 400n (4.0 - round to even)
+ * // Round 2.25 and 2.35 to 1 decimal place
+ * roundBigInt(225n, 1, 2, "HALF_EVEN"); // 22n (2.2, the even neighbour)
+ * roundBigInt(235n, 1, 2, "HALF_EVEN"); // 24n (2.4)
  * ```
  */
 

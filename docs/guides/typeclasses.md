@@ -416,7 +416,7 @@ entirely with `// @no-specialize`. See the
 Equality comparison.
 
 ```typescript
-@typeclass
+/** @typeclass */
 interface Eq<A> {
   equals(a: A, b: A): boolean;
 }
@@ -427,7 +427,7 @@ interface Eq<A> {
 Ordering.
 
 ```typescript
-@typeclass
+/** @typeclass */
 interface Ord<A> extends Eq<A> {
   compare(a: A, b: A): -1 | 0 | 1;
 }
@@ -438,7 +438,7 @@ interface Ord<A> extends Eq<A> {
 Associative combination.
 
 ```typescript
-@typeclass
+/** @typeclass */
 interface Semigroup<A> {
   combine(a: A, b: A): A;
 }
@@ -454,7 +454,7 @@ const SemigroupString: Semigroup<string> = {
 Semigroup with identity.
 
 ```typescript
-@typeclass
+/** @typeclass */
 interface Monoid<A> extends Semigroup<A> {
   empty(): A;
 }

@@ -24,7 +24,7 @@
     "docs:preview": "vitepress preview docs",
     "deploy": "pnpm build && pnpm docs:build && node scripts/build-vercel-output.mjs && npx vercel deploy --prebuilt --prod --yes",
     "changeset": "changeset",
-    "version": "changeset version",
+    "version": "changeset version && node scripts/check-version-ranges.mjs --write",
     "release": "pnpm build && changeset publish"
   },
   "keywords": [

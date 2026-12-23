@@ -9,7 +9,7 @@ typesugar brings compile-time metaprogramming to TypeScript, drawing from the be
 **[Try it in the Playground →](https://typesugar.org/playground)** — No installation required.
 
 ```typescript
-import { derive, Eq, Ord, Clone, Json } from "typesugar";
+import type { Eq, Ord, Clone, Json } from "typesugar";
 // Opt the file into typeclass operator syntax (cats-style) — sugar is never ambient
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/ord/ops";
@@ -17,7 +17,7 @@ import "@typesugar/std/syntax/ord/ops";
 import "@typesugar/std/syntax/clone";
 import "@typesugar/std/syntax/json";
 
-@derive(Eq, Ord, Clone, Json)
+/** @derive(Eq, Ord, Clone, Json) */
 interface User {
   id: number;
   name: string;
@@ -85,12 +85,12 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 
 ### Type Safety & Contracts
 
-| Package                                                    | Description                                    |
-| ---------------------------------------------------------- | ---------------------------------------------- |
-| [@typesugar/type-system](packages/type-system)             | Refined types, newtype, HKT, phantom types     |
-| [@typesugar/contracts](packages/contracts)                 | `requires:`, `ensures:`, `@invariant`          |
-| [@typesugar/contracts-refined](packages/contracts-refined) | Deprecated: use `@typesugar/contracts/refined` |
-| [@typesugar/validate](packages/validate)                   | Schema validation macros                       |
+| Package                                                    | Description                                      |
+| ---------------------------------------------------------- | ------------------------------------------------ |
+| [@typesugar/type-system](packages/type-system)             | Refined types, newtype, HKT, phantom types       |
+| [@typesugar/contracts](packages/contracts)                 | `requires:`, `ensures:`, `assert:`, `@invariant` |
+| [@typesugar/contracts-refined](packages/contracts-refined) | Deprecated: use `@typesugar/contracts/refined`   |
+| [@typesugar/validate](packages/validate)                   | Schema validation macros                         |
 
 ### Data Structures & Algorithms
 
@@ -170,18 +170,21 @@ Operators and methods compile to direct calls on the generated companion, with
 no runtime dictionary lookup:
 
 ```typescript
-import { derive, Eq, Clone } from "typesugar";
+import type { Eq, Clone } from "typesugar";
 import "@typesugar/std/syntax/eq/ops"; // activate Eq operator syntax
 import "@typesugar/std/syntax/clone"; // activate Clone method syntax
 
-@derive(Eq, Clone)
-interface Point { x: number; y: number }
+/** @derive(Eq, Clone) */
+interface Point {
+  x: number;
+  y: number;
+}
 
 const p1: Point = { x: 1, y: 2 };
 const p2: Point = { x: 1, y: 2 };
 
-p1 === p2;    // Compiles to: Point.Eq.equals(p1, p2)  → true
-p1.clone();   // Compiles to: Point.Clone.clone(p1)    → { x: 1, y: 2 }
+p1 === p2; // Compiles to: Point.Eq.equals(p1, p2)  → true
+p1.clone(); // Compiles to: Point.Clone.clone(p1)    → { x: 1, y: 2 }
 ```
 
 For a type you can't annotate (one from a library), declare the derived instance once in
@@ -305,16 +308,15 @@ const c = a + b; // Compiles to: ({ x: a.x + b.x, y: a.y + b.y }) → { x: 4, y:
 
 ```typescript
 import { Effect } from "effect";
-import { derive } from "typesugar";
 import { service, layer, resolveLayer, EffectSchema } from "@typesugar/effect";
 
 // Zero-boilerplate services (generates DatabaseTag / UserRepoTag)
-@service
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<string>;
 }
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<string>;
 }
@@ -337,7 +339,7 @@ const runnable = program.pipe(Effect.provide(resolveLayer<UserRepo>()));
 Effect.runSync(runnable); // "rows for SELECT 42"
 
 // Auto-derive Effect Schema
-@derive(EffectSchema)
+/** @derive(EffectSchema) */
 interface User { id: string; name: string; }
 // Generates: export const UserSchema = Schema.Struct({ ... })
 ```

@@ -351,14 +351,6 @@ Shrinking is the difference between "property testing" and "random testing." Whe
 
 For power users. These are the exciting roadmap items that keep engaged users invested once adoption exists.
 
-### Compile-Time Parser Generation (Phase 2) → [PEP-043](peps/PEP-043-sql-schema-verification.md) Wave 3
-
-**Difficulty: 5 · Impact: 5**
-
-The `grammar` tagged template already parses and produces runtime combinators. Phase 2 (compile grammar IR to a zero-cost recursive-descent parser) is now carried by **[PEP-043](peps/PEP-043-sql-schema-verification.md) Wave 3**, which reuses the PEG machinery for its SQL-subset parser. Note: `@typesugar/parser` is **Frozen** ([PEP-048](peps/PEP-048-package-triage.md)) — no standalone roadmap of its own.
-
-**Where:** `packages/parser/`
-
 ### Implicit Context Passing (Scala 3 `using`)
 
 **Difficulty: 4 · Impact: 5**

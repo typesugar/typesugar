@@ -35,6 +35,15 @@ export type InstanceDesc =
   | { readonly kind: "prim"; readonly name: PrimitiveName }
   | { readonly kind: "nullable" | "optional" | "array"; readonly inner: InstanceDesc };
 
+/**
+ * Whether `type` is the global type `name`: compared by symbol, so `Buffer<T>`
+ * matches whatever its type argument.
+ */
+function isGlobalType(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  const global = checker.resolveName(name, undefined, ts.SymbolFlags.Type, false);
+  return global !== undefined && type.symbol === global;
+}
+
 /** Primitive kind of a single (non-union-of-differing) type, incl. literal and enum-literal types. */
 function primitiveKind(type: ts.Type): PrimitiveName | null {
   const f = type.flags;
@@ -60,7 +69,9 @@ export function describeType(checker: ts.TypeChecker, type: ts.Type): InstanceDe
 
   const typeStr = checker.typeToString(type);
   if (typeStr === "Date") return { kind: "prim", name: "date" };
-  if (typeStr === "Buffer") return { kind: "prim", name: "buffer" };
+  // The printed name stays accepted: it lets a Buffer that isn't the global one derive.
+  if (typeStr === "Buffer" || isGlobalType(checker, type, "Buffer"))
+    return { kind: "prim", name: "buffer" };
 
   if (type.isUnion()) {
     const isNullish = (t: ts.Type) => !!(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));

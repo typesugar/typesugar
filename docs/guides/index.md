@@ -50,13 +50,13 @@ New language features — the "typesugar" in typesugar:
 
 Compile-time correctness guarantees:
 
-| Guide                                   | Description                                    |
-| --------------------------------------- | ---------------------------------------------- |
-| [Contracts](./contracts.md)             | Design by contract with `requires:`/`ensures:` |
-| [Refined Types](./contracts-refined.md) | Integration with refinement types              |
-| [Type System](./type-system.md)         | Refined types, newtype, HKT, phantom types     |
-| [Validation](./validate.md)             | Schema validation macros                       |
-| [Units of Measure](./units.md)          | Type-safe physical units (frozen)              |
+| Guide                                   | Description                                              |
+| --------------------------------------- | -------------------------------------------------------- |
+| [Contracts](./contracts.md)             | Design by contract with `requires:`/`ensures:`/`assert:` |
+| [Refined Types](./contracts-refined.md) | Integration with refinement types                        |
+| [Type System](./type-system.md)         | Refined types, newtype, HKT, phantom types               |
+| [Validation](./validate.md)             | Schema validation macros                                 |
+| [Units of Measure](./units.md)          | Type-safe physical units (frozen)                        |
 
 ## Data Structures & Algorithms
 

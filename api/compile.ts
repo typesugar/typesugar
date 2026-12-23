@@ -7,8 +7,10 @@ import {
   registerTypeRewriteProvider,
   globalRegistry,
   type ConstructorRewrite,
+  type ErasedReads,
   type MethodInlinePattern,
 } from "@typesugar/core";
+import { survivingMemberDiagnostics } from "@typesugar/transformer-core";
 import { setComptimeEvaluationEnabled } from "@typesugar/macros";
 
 // Force-load ALL macro packages that register via side effects. Import each
@@ -184,7 +186,6 @@ const optionRewrite = {
     ["of", { kind: "identity" }],
     ["some", { kind: "identity" }],
     ["none", { kind: "constant", value: "null" }],
-    ["fromNullable", { kind: "identity" }],
   ]) as ReadonlyMap<string, ConstructorRewrite>,
   transparent: true,
 };
@@ -240,6 +241,9 @@ interface CacheEntry {
   code: string;
   diagnostics: TransformDiagnostic[];
   changed: boolean;
+  sourceMap?: unknown; // RawSourceMap — sent to client for position mapping
+  /** What to type-check instead of `code`, when it differs (`CheckedText`). */
+  checked?: { code: string; sourceMap: unknown };
 }
 
 class LRUCache {
@@ -334,19 +338,6 @@ class RateLimiter {
 const rateLimiter = new RateLimiter(60, 60_000);
 
 // ---------------------------------------------------------------------------
-// Content hashing (FNV-1a)
-// ---------------------------------------------------------------------------
-
-function hashContent(content: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < content.length; i++) {
-    h ^= content.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
-}
-
-// ---------------------------------------------------------------------------
 // Incremental strict output typecheck
 //
 // The built-in typecheckOutput() in transformCode creates a fresh
@@ -397,13 +388,58 @@ strictHost.fileExists = (f) => {
   return ts.sys.fileExists(f);
 };
 
+/** Parsed declaration files, which don't change while the function runs. */
+const _strictDeclarations = new Map<string, ts.SourceFile | undefined>();
+const _origStrictGetSourceFile = strictHost.getSourceFile.bind(strictHost);
+strictHost.getSourceFile = (f, ...rest) => {
+  if (!/\.d\.[cm]?ts$/.test(f)) return _origStrictGetSourceFile(f, ...rest);
+  if (!_strictDeclarations.has(f)) {
+    _strictDeclarations.set(f, _origStrictGetSourceFile(f, ...rest));
+  }
+  return _strictDeclarations.get(f);
+};
+
 /** Previous program — passed to ts.createProgram for structural reuse. */
 let _strictOldProgram: ts.Program | undefined;
+
+/**
+ * The accessors and methods of `@opaque`/`@adt` types the expansion left in the
+ * code (TS9228), which the check of the output doesn't see: the declared type
+ * has them, the value at run time doesn't. `output` is the program of the
+ * expanded text; the same declarations have to be in both programs, so the
+ * source is checked under the same file name.
+ */
+function missedErasures(
+  output: ts.Program,
+  inputCode: string,
+  fileName: string,
+  erasedReads: ErasedReads | undefined
+): TransformDiagnostic[] {
+  _strictFiles = new Map([[fileName, inputCode]]);
+  _strictKnown = new Set([fileName, AMBIENT_FILE]);
+  const source = ts.createProgram([fileName, AMBIENT_FILE], STRICT_OPTS, strictHost, output);
+  const checked = output.getSourceFile(fileName);
+  const reported = checked ? output.getSemanticDiagnostics(checked) : [];
+  return survivingMemberDiagnostics(
+    source,
+    output,
+    (f) => f === fileName,
+    reported,
+    () => erasedReads
+  ).map((d) => ({
+    file: fileName,
+    start: d.start ?? 0,
+    length: d.length ?? 0,
+    message: `[TS${d.code}] ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`,
+    severity: "error" as const,
+  }));
+}
 
 function typecheckOutput(
   outputCode: string,
   inputCode: string,
-  fileName: string
+  fileName: string,
+  erasedReads: ErasedReads | undefined
 ): TransformDiagnostic[] {
   const inputFileName = fileName.replace(/\.(ts|tsx)$/, ".__input__.$1");
 
@@ -436,34 +472,33 @@ function typecheckOutput(
   }
 
   const { diags: outputDiags } = getDiags(fileName);
-  if (outputDiags.length === 0) return [];
-
-  const { msgs: inputMsgs } = getDiags(inputFileName);
-  return outputDiags
+  const { msgs: inputMsgs } =
+    outputDiags.length > 0 ? getDiags(inputFileName) : { msgs: new Set<string>() };
+  const missed = missedErasures(program, inputCode, fileName, erasedReads);
+  const errors: TransformDiagnostic[] = outputDiags
     .filter((d) => !inputMsgs.has(d.msg))
     .map((d) => ({
       file: fileName,
       start: d.start,
       length: d.length,
       message: `[strictOutput] ${d.msg}`,
-      severity: "warning" as const,
+      severity: "warning",
     }));
+  return [...errors, ...missed];
 }
 
 // ---------------------------------------------------------------------------
 // Compile: transform + optional strictOutput typecheck
 // ---------------------------------------------------------------------------
 
-interface CompileResult {
-  code: string;
-  diagnostics: TransformDiagnostic[];
-  changed: boolean;
+interface CompileResult extends CacheEntry {
   cached: boolean;
-  sourceMap?: unknown; // RawSourceMap — sent to client for position mapping
 }
 
 function compile(code: string, fileName: string, strict: boolean): CompileResult {
-  const cacheKey = hashContent(code + "\0" + fileName + "\0" + (strict ? "strict" : "fast"));
+  // The text itself, not a hash of it: visitors share the cache, and with a
+  // hash one could compile code chosen to collide with another's.
+  const cacheKey = `${strict ? "strict" : "fast"}\0${fileName}\0${code}`;
 
   const cached = cache.get(cacheKey);
   if (cached) {
@@ -482,9 +517,15 @@ function compile(code: string, fileName: string, strict: boolean): CompileResult
     fileExists: (f: string) => f === AMBIENT_FILE || ts.sys.fileExists(f),
   });
 
-  // Only run the expensive strictOutput typecheck when requested
-  if (strict && result.changed) {
-    const strictDiags = typecheckOutput(result.code, code, resolvedFileName);
+  // Only run the expensive strictOutput typecheck when requested. Code nothing
+  // was expanded in is checked too: a member read can be left in it.
+  if (strict) {
+    const strictDiags = typecheckOutput(
+      (result.checked ?? result).code,
+      code,
+      resolvedFileName,
+      result.checked?.erasedReads
+    );
     if (strictDiags.length > 0) {
       result.diagnostics = [...result.diagnostics, ...strictDiags];
     }
@@ -494,10 +535,15 @@ function compile(code: string, fileName: string, strict: boolean): CompileResult
     code: result.code,
     diagnostics: result.diagnostics,
     changed: result.changed,
+    sourceMap: result.sourceMap ?? undefined,
+    checked: result.checked && {
+      code: result.checked.code,
+      sourceMap: result.checked.sourceMap,
+    },
   };
   cache.set(cacheKey, entry);
 
-  return { ...entry, cached: false, sourceMap: result.sourceMap ?? undefined };
+  return { ...entry, cached: false };
 }
 
 /**
