@@ -221,6 +221,21 @@ const f = (s: Step<number>) => s.next().value;
 export const r = f(step(1));`,
       1,
     ],
+    [
+      "what a match gives",
+      `import { match } from "@typesugar/std";
+type M = { k: "l" } | { k: "m" };
+const f = (m: M) => {
+  const o = match(m).case({ k: "l" }).then(some(7)).case({ k: "m" }).then(some(0));
+  const b = match(m).case({ k: "l" }).then(box(7)).case({ k: "m" }).then(box(0));
+  return [o.map((x) => x + 1), b.value];
+};
+export const r = [f({ k: "l" }), f({ k: "m" })];`,
+      [
+        [8, 7],
+        [1, 0],
+      ],
+    ],
   ];
 
   it.each(cases)("%s", (_name, body, value) => {
