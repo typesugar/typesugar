@@ -90,8 +90,12 @@ name the body uses as a value must be a value at your call site: a class you
 import only as a type (`import type { Pt }`, `import { isPt, type Pt }`, or
 through an `export type` re-export) emits no binding, so `isPt.make(3)` is
 not inlined as `new Pt(3)` there.
+An instance that may change is not inlined either: one declared with `let`, or
+one with a method that its own module replaces (`showUser.show = ...`).
 Inlining keeps the call's meaning: each argument is evaluated once, in order,
-even when the body uses it twice, out of order, or not at all, and a body
+even when the body uses it twice, out of order, or not at all. An argument
+like `box.v` that the body reads after something may have written to it is put
+in a `const` before the statement, or in a parameter. A body
 that needs its receiver (`this`, `arguments`) or is a generator is not
 inlined. An `async` method is applied in place as an async arrow,
 `(async (a) => body)(x)`, which is the call itself (same promise, same

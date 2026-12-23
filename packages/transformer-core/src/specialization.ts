@@ -37,6 +37,7 @@ import {
   activatedOperatorTypeclasses,
   type DictMethod,
   type DictMethodMap,
+  type InlineOptions,
   type ResultAlgebra,
   type ResultSource,
   type DeclarationRef,
@@ -951,6 +952,11 @@ function resolveDictForIdentifier(
   return allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
 }
 
+/** How `inlineMethod` finds the instances that a method's declaration names. */
+function instanceMethodsOf(ctx: MacroContextImpl): InlineOptions["methodsOf"] {
+  return (name) => resolveDictForIdentifier(ctx, name, undefined, true);
+}
+
 // ---------------------------------------------------------------------------
 // Function body resolution
 // ---------------------------------------------------------------------------
@@ -1086,7 +1092,8 @@ export function rewriteDictCallsForAutoSpec(
       )?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
     );
     const args = visitArguments(call.arguments);
-    if (!isAsync && inlineMethod(ctx, method, args)) return undefined;
+    const options = { methodsOf: instanceMethodsOf(ctx) };
+    if (!isAsync && inlineMethod(ctx, method, args, options)) return undefined;
     const statements = inlineMethodAsStatements(ctx, method, args, enclosing);
     if (!statements) return undefined;
     // Type names in the body are re-expressed for the call site the same way
@@ -1123,7 +1130,7 @@ export function rewriteDictCallsForAutoSpec(
   ): ts.Expression | undefined {
     const method = dictMethods.methods.get(methodName);
     if (!method) return undefined;
-    const inlined = inlineMethod(ctx, method, args);
+    const inlined = inlineMethod(ctx, method, args, { methodsOf: instanceMethodsOf(ctx) });
     // A type the body names that can't be written at the call site:
     // the call stays a dictionary call (and the leftover-use check of
     // inlineAutoSpecializeForHoisting then declines the specialization).
@@ -2784,12 +2791,11 @@ export function tryInlineDerivedInstanceCall(
       }
     : undefined;
   if (narrowedArgumentsBlockInlining(ctx, node, method)) return undefined;
-  const inlined = inlineMethod(
-    ctx,
-    method,
-    Array.from(node.arguments),
-    hoistConst ? { hoistConst, hoistEffects } : undefined
-  );
+  const inlined = inlineMethod(ctx, method, Array.from(node.arguments), {
+    hoistConst,
+    hoistEffects,
+    methodsOf: instanceMethodsOf(ctx),
+  });
   if (!inlined) return undefined;
   // A method type parameter the call doesn't instantiate, written `unknown`,
   // would type the inlined body differently from the call (`(fa as
@@ -3040,7 +3046,9 @@ function recursivelyInlineInstanceCalls(
       methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
       const call = n as ts.CallExpression;
-      const inlined = inlineMethod(ctx, method, Array.from(call.arguments));
+      const inlined = inlineMethod(ctx, method, Array.from(call.arguments), {
+        methodsOf: instanceMethodsOf(ctx),
+      });
       const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, call);
       const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
       if (reexpressed) {
