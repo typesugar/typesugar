@@ -46,9 +46,8 @@ server's environment), which logs what it does to the TypeScript server log.
 
 ::: warning TypeScript 7
 TypeScript 7 (the native port) has no tsserver plugin API, so typesugar's editor support doesn't
-work with it yet. Use TypeScript 6 (or 5.9+) as typesugar's `typescript` devDependency. On
-TypeScript 7 the plugin refuses to load with a
-["TypeScript 7.x is not supported"](./troubleshooting.md#typescript-7) message.
+work with it yet. The editor has to run TypeScript 6: on another version, the plugin refuses to
+load and [says so](./troubleshooting.md#typescript-7).
 :::
 
 ## VS Code / Cursor
@@ -362,8 +361,8 @@ such error, run `npx typesugar doctor`, which checks that an editor can find the
    line above says why: the plugin isn't installed where TypeScript looks, or it threw an error.
 2. Outside VS Code, check that the server uses the project's TypeScript and that
    `@typesugar/transformer` is a direct devDependency.
-3. Check the TypeScript version: TypeScript 7 is not supported yet. In VS Code, that includes the
-   `js/ts.experimental.useTsgo` setting.
+3. Check that the editor runs TypeScript 6. In VS Code, the `js/ts.experimental.useTsgo` setting
+   makes it run TypeScript 7.
 4. Restart the TypeScript server (VS Code: "TypeScript: Restart TS Server").
 
 ### "Cannot find name 'comptime'"

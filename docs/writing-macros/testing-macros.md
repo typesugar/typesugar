@@ -14,7 +14,7 @@ still passes when the output doesn't compile or does the wrong thing.
 ## Installation
 
 ```bash
-npm install --save-dev @typesugar/transformer @typesugar/testing typescript vitest
+npm install --save-dev @typesugar/transformer @typesugar/testing typescript@6 vitest
 ```
 
 ## Registering the Macros Under Test

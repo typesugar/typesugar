@@ -33,7 +33,7 @@ This section covers creating custom macros for typesugar.
 ### 1. Set Up
 
 ```bash
-npm install --save-dev @typesugar/core @typesugar/transformer @typesugar/testing typescript
+npm install --save-dev @typesugar/core @typesugar/transformer @typesugar/testing typescript@6
 ```
 
 ### 2. Create a Macro

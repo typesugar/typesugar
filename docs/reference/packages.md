@@ -785,16 +785,12 @@ defineSchemaProvider(provider);
 
 ---
 
-## Peer Dependencies
+## TypeScript
 
-Most packages have:
+typesugar brings its own TypeScript 6, so none of its packages has a `typescript` peer dependency.
+Your project's version matters to your editor and to `tsc`: see
+[Troubleshooting](/getting-started/troubleshooting#typescript-7).
 
-- `typescript: >=5.9.0 <7.0.0` (TypeScript 5.9 or 6.x; TypeScript 7 has no JavaScript
-  compiler API, see [Troubleshooting](/getting-started/troubleshooting#typescript-7)).
-  Packages whose runtime entry never loads TypeScript (fp, validate, contracts,
-  collections, codec, fusion, mapper, parser, strings, units, testing and the
-  `typesugar` umbrella) mark it optional: a production install doesn't need it, but
-  their `./macros` entries still do at build time.
-- `@typesugar/transformer: >=0.1.0` (peer)
-
-Check each package's package.json for specifics.
+`@typesugar/core` depends on `typescript` itself. The other packages get core's through
+[`@typesugar/typescript`](https://github.com/typesugar/typesugar/tree/main/packages/typescript),
+so that npm installs one compiler and not one for each. You don't install it yourself.

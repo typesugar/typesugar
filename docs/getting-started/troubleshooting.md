@@ -23,39 +23,35 @@ approve them.
 **Fix:** Run `npx typesugar approve-macros` and commit the `typesugar.config.ts` it
 writes (see [End User Guide](./end-user.md#step-4-approve-the-library-s-macros)).
 
-### "TypeScript 7.x is not supported" {#typescript-7}
+### "typesugar needs TypeScript 6" {#typescript-7}
 
-The full message starts `[typesugar] TypeScript 7.0.2 is not supported: TypeScript 7 removed
-the JavaScript compiler API that typesugar's transformer needs.` Version 0.4.0 crashes before
-it can print that:
+typesugar expands and checks your code with its own TypeScript 6. TypeScript 7 (the native port,
+`typescript@latest` since July 2026) has no JavaScript compiler API for macros to use. Your
+project can have another version, but three places still need TypeScript 6: the editor, `tspc` and
+ts-loader. Each says so when it gets something else.
 
-```
-TypeError: Cannot read properties of undefined (reading 'NoTruncation')
-```
-
-npm may refuse the install first, with `ERESOLVE`.
-
-**Cause:** typesugar's transformer, bundler plugin, language-service plugin and
-ESLint plugin are built on TypeScript's JavaScript compiler API (`ts.factory`,
-`ts.createProgram`, transformers, the type checker). TypeScript 5.x and 6.x have it.
-TypeScript 7 (the native port, `typescript@latest` since July 2026) does not: its package
-root exports only the version. The same message, with different wording, appears for a `typescript` older
-than 5.9 or a module missing `ts.factory` / `ts.createProgram`. (Before 5.5, Node's ESM
-loader sees none of TypeScript's named exports; 5.5 to 5.8 lack checker methods typesugar
-uses to resolve `@impl X<object>` and `@impl X<unknown>` instances.)
-
-**Fix:** install TypeScript 6 (or 5.9) as the project's `typescript`:
+**"The editor runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there"** (or "ts-patch
+runs …"): typesugar works inside the TypeScript that your editor or `tspc` runs. Install
+TypeScript 6 in the project, and
+[make the editor use it](./editor-setup.md):
 
 ```bash
 npm install --save-dev typescript@6
 ```
 
-typesugar supports `typescript` `>=5.9.0 <7.0.0`. If you also want TypeScript 7's compiler
-for your own type-checking, install it under an npm alias (for example
-`"typescript-7": "npm:typescript@^7"`) so that the name `typescript` still resolves to 6.x.
-Note that typesugar's suppression of sugar-specific diagnostics (operators, extension
-methods) only runs inside the TypeScript that typesugar hosts, not inside TypeScript 7's
-compiler; use `npx typesugar check` for the type-check that understands typesugar.
+**"The build tool that runs typesugar (such as ts-loader) uses another TypeScript":** the same
+command fixes it. Or use [typesugar's own bundler plugin](./environments/webpack.md) instead of
+ts-loader: it runs on typesugar's TypeScript.
+
+**"typesugar needs its own TypeScript 6 but got TypeScript 7.1.2":** an `overrides` or
+`resolutions` entry for `typescript` in your `package.json` also replaces typesugar's copy.
+Remove it, or limit it to the package it is for.
+
+With another version, `tsc` can also find errors that `typesugar check` doesn't, or the reverse,
+and macro packages from outside typesugar don't load on TypeScript 7 yet. So use TypeScript 6 as
+the project's `typescript`. To run TypeScript 7 as well, install it under another name, such as
+`"typescript-7": "npm:typescript@^7"`. It reports errors on typesugar's operators and extension
+methods: `npx typesugar check` is the check that knows them.
 
 ### "Cannot find module '@typesugar/transformer'"
 

@@ -12,7 +12,6 @@ import * as fs from "fs";
 import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
-import * as ts from "typescript";
 import { fileURLToPath } from "url";
 import type { JsonDiagnostic, JsonDocument } from "../src/json-output.js";
 
@@ -21,7 +20,8 @@ const repoRoot = path.resolve(pkgRoot, "..", "..");
 const cliPath = path.join(pkgRoot, "dist", "cli.js");
 const hasBuild = fs.existsSync(cliPath);
 const TIMEOUT = 240_000;
-const require = createRequire(import.meta.url);
+// The repo's: the package's own `typescript` has no tsc.
+const require = createRequire(path.join(repoRoot, "package.json"));
 
 const validate = new Ajv({ allErrors: true }).compile(
   JSON.parse(fs.readFileSync(path.join(pkgRoot, "schema", "diagnostics.schema.json"), "utf-8"))
@@ -230,17 +230,16 @@ describe.skipIf(!hasBuild)("check and build --json", { timeout: TIMEOUT }, () =>
     };
     const { document, status } = await cliJson(dir, "build");
     const ours = emitted();
-    const missing = Number(ts.versionMajorMinor.split(".")[0]) >= 6;
-    expect(document.diagnostics.map((d) => d.code)).toEqual(missing ? ["TS5011"] : []);
-    expect(status).toBe(missing ? 1 : 0);
+    expect(document.diagnostics.map((d) => d.code)).toEqual(["TS5011"]);
+    expect(status).toBe(1);
 
     const tsc = spawnSync(process.execPath, [require.resolve("typescript/lib/tsc.js")], {
       cwd: dir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    expect(tsc.stdout.includes("TS5011")).toBe(missing);
-    expect(tsc.status === 0).toBe(status === 0);
+    expect(tsc.stdout).toContain("TS5011");
+    expect(tsc.status).not.toBe(0);
     expect(ours).toEqual(emitted());
 
     // Without output there is nothing to lay out, as with `tsc --noEmit`.

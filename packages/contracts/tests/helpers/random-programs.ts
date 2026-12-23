@@ -505,7 +505,7 @@ class Generator {
       () => `{ let ${i} = 0; for (using held = spoiling(b); ${i} < 2; ${i}++) { ${body()} } }`,
       () => `for (using held of [spoiling(b)]) { ${body()} }`,
       () =>
-        `do { switch (k) { case 1: using held = spoiling(b); ${body()} default: ${body()} } } while (false);`,
+        `do { switch (k) { case 1: { using held = spoiling(b); ${body()} } default: ${body()} } } while (false);`,
     ])();
   }
 

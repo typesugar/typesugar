@@ -603,7 +603,7 @@ typesugar doctor [options]
 **Checks performed:**
 
 - package.json exists
-- TypeScript installed and in the supported range `>=5.9.0 <7.0.0` (fails on TypeScript 7, warns below 5.9)
+- TypeScript version (warns if the project's own is not TypeScript 6)
 - tsconfig.json exists
 - Language service plugin configured
 - Transformer plugin configured, ts-patch installed, ts-patch active (TypeScript patched) and
@@ -633,7 +633,7 @@ typesugar doctor --verbose
 
 ```
 ✓ package.json exists
-✓ TypeScript installed
+✓ TypeScript version
 ✓ tsconfig.json exists
 ✓ Transformer plugin configured
 ✓ Language service plugin configured

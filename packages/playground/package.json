@@ -64,9 +64,6 @@
     "tsup": "^8.5.1",
     "vitest": "^3.0.0"
   },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
-  },
   "files": [
     "dist",
     "src"

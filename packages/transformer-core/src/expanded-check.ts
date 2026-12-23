@@ -248,6 +248,22 @@ function tokenLength(text: string, start: number): number {
   return word ? word[0].length : 1;
 }
 
+/**
+ * `program`'s file `fileName`, for a host of another program to return. When a
+ * package is installed twice, a program has a stand-in for the second copy's
+ * files that shows the first's, and TypeScript refuses one from a host. This is
+ * the file behind it.
+ */
+export function reusableSourceFile(
+  program: ts.Program,
+  fileName: string
+): ts.SourceFile | undefined {
+  const file = program.getSourceFile(fileName) as
+    | (ts.SourceFile & { redirectInfo?: { unredirected: ts.SourceFile } })
+    | undefined;
+  return file?.redirectInfo?.unredirected ?? file;
+}
+
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
 
@@ -291,8 +307,8 @@ export function checkExpandedProgram(
         // host's empty lib files).
         return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
       }
-      const old = reuse?.getSourceFile(fileName);
-      if (old && old.text === text) return old;
+      const old = reuse && reusableSourceFile(reuse, fileName);
+      if (old?.text === text) return old;
       const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
       // Policy 4: the printer keeps a directive comment but not always on
       // the line above the code it was written over, so B would apply it to

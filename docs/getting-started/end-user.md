@@ -8,8 +8,8 @@ You're using a library that relies on typesugar macros internally. This guide sh
 
 ## Quick Setup
 
-You need Node.js 22.12 or later and TypeScript 5.9 or 6.x. `typescript@latest` is 7.x, which
-[doesn't work](./troubleshooting.md#typescript-7):
+You need Node.js 22.12 or later and TypeScript 6. `typescript@latest` is 7.x, which typesugar
+[doesn't fully support yet](./troubleshooting.md#typescript-7):
 
 ```bash
 npm install --save-dev typescript@6

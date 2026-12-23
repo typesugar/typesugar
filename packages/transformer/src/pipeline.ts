@@ -26,6 +26,7 @@ import {
   type FileTimings,
   config as typesugarConfig,
   type ConfigSnapshot,
+  assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   forEachDescendant,
   TS9704,
@@ -444,10 +445,12 @@ export function macroTransformerFactory(
   config?: MacroTransformerConfig,
   stateOrExtras?: TransformerState | TsPatchTransformerExtras
 ): ts.TransformerFactory<ts.SourceFile> {
-  // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
   assertSupportedTypeScript(ts);
   const state = isTransformerState(stateOrExtras) ? stateOrExtras : undefined;
   const tsPatchExtras = !state && isTsPatchExtras(stateOrExtras) ? stateOrExtras : undefined;
+  // The program can come from the project's TypeScript, and our own copy reads it.
+  if (tsPatchExtras?.ts) assertSupportedTypeScript(tsPatchExtras.ts, "ts-patch");
+  assertProgramOfSupportedTypeScript(program);
   const reportDiagnostic = (diag: ts.Diagnostic): void => {
     state?.recordDiagnostic(diag);
     config?.onDiagnostic?.(diag);
@@ -1339,7 +1342,6 @@ export class TransformationPipeline {
     fileNames: string[],
     private options: PipelineOptions = {}
   ) {
-    // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
     assertSupportedTypeScript(ts);
     this.verbose = options.verbose ?? false;
     this.transformerConfig = {

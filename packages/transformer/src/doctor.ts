@@ -8,7 +8,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createRequire } from "module";
 import * as ts from "typescript";
-import { SUPPORTED_TYPESCRIPT_RANGE, TYPESCRIPT_SUPPORT_URL } from "@typesugar/core";
+import { TYPESCRIPT_SUPPORT_URL } from "@typesugar/core";
 import { macroTransformerFactory } from "./pipeline.js";
 import {
   KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES,
@@ -41,6 +41,7 @@ function readTsConfigPlugins(
 }
 
 type PackageJson = {
+  name?: string;
   version?: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -73,6 +74,16 @@ function findInstalledPackage(cwd: string, name: string): string | undefined {
     if (fs.existsSync(candidate)) return candidate;
   }
   return undefined;
+}
+
+/**
+ * The directory of the project's own TypeScript. In a project without one, npm can put the
+ * package that typesugar's packages have under that name (`packages/typescript`) in its place;
+ * that is not the project's.
+ */
+function findProjectTypeScript(cwd: string): string | undefined {
+  const dir = findInstalledPackage(cwd, "typescript");
+  return dir && readPackageJson(dir)?.name === "@typesugar/typescript" ? undefined : dir;
 }
 
 /** Can the project use package `name`: declared in its package.json, or installed where Node finds it? */
@@ -191,14 +202,28 @@ function checkPackageJson(cwd: string): DiagnosticCheck {
   };
 }
 
+/** Does tsconfig.json list typesugar's language service plugin? */
+function listsEditorPlugin(cwd: string): boolean {
+  const tsconfigPath = path.join(cwd, "tsconfig.json");
+  if (!fs.existsSync(tsconfigPath)) return false;
+  const read = readTsConfigPlugins(tsconfigPath);
+  return (
+    !("error" in read) &&
+    read.plugins.some(
+      (p) => p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name)
+    )
+  );
+}
+
 /**
- * Checks the project's TypeScript against the supported range
- * (`SUPPORTED_TYPESCRIPT_RANGE`, PEP-060 item 1). Prefers the installed
- * version over the declared range, since `^5.0.0` can resolve to 5.9 and
- * `latest` resolves to TypeScript 7.
+ * typesugar checks and builds with its own TypeScript 6, whatever the project
+ * has. The project's version matters where typesugar runs inside it (the
+ * editor, ts-patch), and because `tsc` should agree with `typesugar check`.
+ * Prefers the installed version over the declared range, since `^6.0.0` and
+ * `latest` say less.
  */
 export function checkTypeScript(cwd: string): DiagnosticCheck {
-  const name = "TypeScript installed";
+  const name = "TypeScript version";
   const fix = "npm install --save-dev typescript@6";
   const pkgPath = path.join(cwd, "package.json");
   // checkPackageJson reports a missing package.json.
@@ -207,43 +232,37 @@ export function checkTypeScript(cwd: string): DiagnosticCheck {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
-    const installedDir = findInstalledPackage(cwd, "typescript");
+    const installedDir = findProjectTypeScript(cwd);
     const installed = installedDir && readPackageJson(installedDir)?.version;
     // Not installed yet: judge the declared range.
     const version = installed ?? allDeps.typescript;
     if (!version) {
+      if (!listsEditorPlugin(cwd)) {
+        return { name, status: "pass", message: "none in the project; typesugar has its own" };
+      }
       return {
         name,
-        status: "fail",
-        message: "TypeScript is not listed in dependencies",
+        status: "warn",
+        message:
+          "None in the project. typesugar has its own, but the editor plugin in tsconfig.json " +
+          "runs in the project's (the VS Code extension has its own copy)",
         fix,
       };
     }
 
     // `latest` (and `next`) install TypeScript 7 since July 2026.
-    const match = /(\d+)(?:\.(\d+))?/.exec(version);
+    const match = /(\d+)/.exec(version);
     const major = match ? parseInt(match[1], 10) : /^(latest|next)$/.test(version) ? 7 : NaN;
-    const minor = match && match[2] !== undefined ? parseInt(match[2], 10) : 0;
-
-    if (major >= 7) {
-      return {
-        name,
-        status: "fail",
-        message: `TypeScript ${version} is not supported: TypeScript 7 removed the compiler API typesugar needs (supported: ${SUPPORTED_TYPESCRIPT_RANGE}). See ${TYPESCRIPT_SUPPORT_URL}`,
-        fix,
-      };
-    }
-
-    if (Number.isNaN(major) || major < 5 || (major === 5 && minor < 9)) {
-      return {
-        name,
-        status: "warn",
-        message: `TypeScript ${version} detected. typesugar supports ${SUPPORTED_TYPESCRIPT_RANGE}`,
-        fix,
-      };
-    }
-
-    return { name, status: "pass", message: `v${version}` };
+    if (major === 6) return { name, status: "pass", message: `v${version}` };
+    return {
+      name,
+      status: "warn",
+      message:
+        `The project has TypeScript ${version}, and typesugar uses its own TypeScript 6: its ` +
+        `errors can differ from tsc's, and its editor plugin and ts-patch need TypeScript 6. ` +
+        `See ${TYPESCRIPT_SUPPORT_URL}`,
+      fix,
+    };
   } catch {
     return {
       name,
@@ -495,7 +514,7 @@ export function checkTsPatch(cwd: string): DiagnosticCheck {
 }
 
 export function checkTsPatchActive(cwd: string): DiagnosticCheck {
-  const tsDir = findInstalledPackage(cwd, "typescript");
+  const tsDir = findProjectTypeScript(cwd);
   const tsPath = tsDir && path.join(tsDir, "lib", "typescript.js");
 
   if (!tsPath || !fs.existsSync(tsPath)) {

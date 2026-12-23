@@ -33,6 +33,7 @@ import {
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
+  reusableSourceFile,
 } from "@typesugar/transformer-core";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
@@ -75,8 +76,8 @@ export function typecheckExpandedProgram(params: {
         onError?.(`Cannot read file '${fileName}'.`);
         return undefined;
       }
-      const old = params.reuse?.getSourceFile(fileName);
-      if (old && old.text === text) return old;
+      const old = params.reuse && reusableSourceFile(params.reuse, fileName);
+      if (old?.text === text) return old;
       return ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
     },
   };

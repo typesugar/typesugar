@@ -46,12 +46,12 @@
     "@typesugar/transformer": "workspace:^",
     "ts-patch": "^3.3.0",
     "tsup": "^8.5.0",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
     "@typesugar/core": "workspace:^",
     "@typesugar/macros": "workspace:^",
-    "typescript": ">=5.9.0 <7.0.0"
+    "typescript": ">=6.0.0 <7.0.0"
   }
 }

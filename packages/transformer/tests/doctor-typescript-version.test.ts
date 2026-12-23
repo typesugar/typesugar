@@ -1,15 +1,15 @@
 /**
- * `typesugar doctor`'s TypeScript check must agree with the supported range
- * (PEP-060 item 1: >=5.9.0 <7.0.0). It used to warn only below 5.0 and suggest
- * `typescript@latest`, which installs TypeScript 7, the one major typesugar
- * refuses to run on.
+ * `typesugar doctor`'s TypeScript check. typesugar brings its own TypeScript 6,
+ * so no version in the project stops it, but another major can disagree with it
+ * and can't run its editor plugin.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { checkTypeScript } from "../src/doctor.js";
+import { fileURLToPath } from "node:url";
+import { checkTsPatchActive, checkTypeScript } from "../src/doctor.js";
 
 function writeProject(dir: string, declared: string, installed?: string): void {
   fs.writeFileSync(
@@ -37,35 +37,54 @@ describe("checkTypeScript", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("passes for an installed 6.x", () => {
-    writeProject(tmpDir, "^6.0.0", "6.0.3");
-    expect(checkTypeScript(tmpDir).status).toBe("pass");
-  });
-
-  it("fails for an installed TypeScript 7, and never suggests typescript@latest", () => {
-    writeProject(tmpDir, "latest", "7.0.2");
-    const r = checkTypeScript(tmpDir);
-    expect(r.status).toBe("fail");
-    expect(r.message).toContain("7.0.2");
-    expect(r.fix).toContain("typescript@6");
-    expect(r.fix).not.toContain("@latest");
-  });
-
-  it("warns for 5.8, below the supported minimum", () => {
-    writeProject(tmpDir, "~5.8.0", "5.8.3");
+  it.each(["7.1.2", "5.9.3"])("warns for an installed %s, and suggests 6", (version) => {
+    writeProject(tmpDir, "latest", version);
     const r = checkTypeScript(tmpDir);
     expect(r.status).toBe("warn");
-    expect(r.message).toContain(">=5.9.0 <7.0.0");
+    expect(r.message).toContain(version);
+    expect(r.fix).toBe("npm install --save-dev typescript@6");
   });
 
   it("uses the installed version over the declared range", () => {
-    writeProject(tmpDir, "^5.0.0", "5.9.3");
+    writeProject(tmpDir, "latest", "6.0.3");
+    expect(checkTypeScript(tmpDir)).toMatchObject({ status: "pass", message: "v6.0.3" });
+  });
+
+  it.each([
+    ["^6.0.0", "pass"],
+    ["latest", "warn"],
+    ["^5.9.0", "warn"],
+  ])("judges the declared %s when nothing is installed", (declared, status) => {
+    writeProject(tmpDir, declared);
+    expect(checkTypeScript(tmpDir).status).toBe(status);
+  });
+
+  it("passes for a project without TypeScript", () => {
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "p" }));
     expect(checkTypeScript(tmpDir).status).toBe("pass");
   });
 
-  it("falls back to the declared range when nothing is installed", () => {
-    writeProject(tmpDir, "^7.0.0");
-    expect(checkTypeScript(tmpDir).status).toBe("fail");
+  it("warns for a project without TypeScript whose tsconfig.json lists the editor plugin", () => {
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "p" }));
+    fs.writeFileSync(
+      path.join(tmpDir, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { plugins: [{ name: "@typesugar/ts-plugin" }] } })
+    );
+    const r = checkTypeScript(tmpDir);
+    expect(r.status).toBe("warn");
+    expect(r.fix).toBe("npm install --save-dev typescript@6");
+  });
+
+  it("does not take typesugar's own package for the project's TypeScript", () => {
+    const forwarder = fileURLToPath(new URL("../../typescript", import.meta.url));
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "p" }));
+    fs.mkdirSync(path.join(tmpDir, "node_modules"));
+    fs.symlinkSync(forwarder, path.join(tmpDir, "node_modules", "typescript"), "dir");
+    expect(checkTypeScript(tmpDir)).toMatchObject({
+      status: "pass",
+      message: "none in the project; typesugar has its own",
+    });
+    expect(checkTsPatchActive(tmpDir).status).toBe("skip");
   });
 
   it("skips (not fails) when there is no package.json", () => {

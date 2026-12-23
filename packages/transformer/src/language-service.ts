@@ -275,9 +275,8 @@ function isDependencyProject(projectName: string): boolean {
 function init(modules: { typescript: typeof ts }) {
   console.log("[typesugar] Language service plugin v2 (transform-first) initializing...");
   const tsModule = modules.typescript;
-  // PEP-060 item 1: tsserver hands us ITS TypeScript, which can differ from the
-  // one in node_modules; reject anything without the JS compiler API up front.
-  assertSupportedTypeScript(tsModule);
+  // tsserver hands us its TypeScript, whose types our own copy reads.
+  assertSupportedTypeScript(tsModule, "The editor");
 
   /**
    * tsserver calls init() once per project and keeps the returned module per
