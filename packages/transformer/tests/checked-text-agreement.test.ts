@@ -83,6 +83,10 @@ export function norm(p: Point): number { const q = p as unknown as { x: number; 
 export interface Held<A> { readonly value: A; size(): number }
 export function size<A>(h: Held<A>): number { return 1; }
 /** @opaque number */
+export interface Kilos { readonly value: number; half(): Kilos }
+export function Kilos(n: number): Kilos { return n as unknown as Kilos; }
+export function half(k: Kilos): Kilos { return Kilos((k as unknown as number) / 2); }
+/** @opaque number */
 export interface Usd { readonly value: number; readonly __currency: "USD" }
 export function Usd(n: number): Usd { return n as unknown as Usd; }
 /** @opaque { ok: true; value: T } | { ok: false; error: string } */
@@ -121,7 +125,7 @@ const BOX = `import { Box, Fixed, holder, inner, makeInner, type Opt } from "./b
 `;
 
 const USES = `import { read, amount, total, min, inc, either, sized, Repo, type Amount, type HasValue, type Comparable } from "./takes.js";
-import { Cents, Slug, Point, Held, List, Usd, Got, type Grams } from "./cents.js";
+import { Cents, Slug, Point, Held, Kilos, List, Usd, Got, type Grams } from "./cents.js";
 import { Some, type Option } from "@typesugar/fp";
 `;
 
@@ -405,17 +409,17 @@ export const expected: Amount = Cents(1);
 export const ignored: Amount = Cents(1);
 export const round = (p: Readonly<Point>) => p.x;`,
   "types that go another way when members are optional": `${USES}interface Quantity { value: number; unit: string; note?: string }
-declare function twice(x: Cents): Cents; declare function twice(x: Quantity): Quantity;
+declare function twice(x: Kilos): Kilos; declare function twice(x: Quantity): Quantity;
 type Wire<T> = { [K in keyof T]: T[K] extends { readonly value: infer V } ? { value: V } : T[K] };
 declare function toWire<T>(x: T): Wire<T>;
-type Swap<T> = T extends Cents ? Cents : T;
+type Swap<T> = T extends Kilos ? Kilos : T;
 declare function swap<T>(x: T): Swap<T>;
 declare function show(x: { flour: Amount; price: Cents }): void;
 declare function pair<T>(x: T, y: T extends Amount ? Cents : Amount): void;
-export function f(c: Cents, priced: { value: number; label: string; plus?: 1 }) {
+export function f(c: Cents, k: Kilos, priced: { value: number; label: string }) {
   const flour = { value: 2, unit: "kg" }, line = { flour: twice(flour), price: c };
   total([twice(flour)]); total([toWire({ name: "tea", price: c }).price]); amount(swap(priced)); show(line); pair(c, c);
-  show({ flour: [TS9230]c, price: c }); total([[TS9230]twice(c)]); amount([TS9230]swap(c));
+  show({ flour: [TS9230]c, price: c }); total([[TS9230]twice(k)]); amount([TS9230]swap(k));
   const wrong = { flour: c, price: c };
   show([TS9230]wrong);
   every([TS9230]c); listed([[TS9230]c]); tagged\`\${[TS9230]c}\`; every(flour); pairs(c, c);
