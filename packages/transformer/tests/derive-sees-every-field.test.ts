@@ -173,7 +173,7 @@ const result = [eqEither.equals(packed(1), packed(1)), eqEither.equals(packed(1)
 /** The errors of a module that must not build. */
 function errorsOf(source: string): string[] {
   const file = path.join(dir, "errors.ts");
-  const code = `import "typesugar/required";\nimport { derived } from "typesugar";\nimport type { Eq, Hash, Json, Clone } from "typesugar";\n${source}\n`;
+  const code = `import "typesugar/required";\nimport { derived } from "typesugar";\nimport type { Eq, Ord, Hash, Json, Clone } from "typesugar";\n${source}\n`;
   const out = transformCode(code, { fileName: file, compilerOptions });
   return out.diagnostics
     .filter((d) => d.severity === "error")
@@ -445,6 +445,68 @@ const result = [
       [-1, 1],
       [-1, 1],
     ]);
+  });
+
+  it("Ord follows the written order through parameters, defaults, mapped types and intersections", () => {
+    // `box("b")` first, so that the checker meets the members in another order.
+    expect(
+      outcome(
+        "written-order",
+        `import { derived } from "typesugar";
+interface Box<K extends string, T> { kind: K; v: T }
+const box = <K extends string>(kind: K) => ({ kind, v: "1" }) as Box<K, string>;
+const c = box("c"), b = box("b"), a = box("a");
+type AB = Box<"a", string> | Box<"b", string>;
+type Two<A, B = A> = Box<"a", A> | Box<"b", B>;
+export const twoDefault = derived<Ord<Two<string>>>();
+export const twoGiven = derived<Ord<Two<string, string>>>();
+type With<T> = T | Box<"c", string>;
+export const withC = derived<Ord<With<AB>>>();
+/** @derive(Ord) */ type WithInline = With<Box<"b", string> | Box<"a", string>>;
+/** @derive(Ord) */ type Both = { id?: number } & (Box<"a", string> | Box<"b", string>);
+type Ev<T> = ({ id?: number } & { kind: "a"; v: T }) | { kind: "b"; v: string };
+export const ev = derived<Ord<Ev<string>>>();
+/** @derive(Ord) */ type Frozen = Readonly<AB>;
+type Fixed<T> = { +readonly [P in keyof T]: T[P] };
+export const fixed = derived<Ord<Fixed<With<AB>>>>();
+const result = [
+  twoDefault.compare(a, b),
+  twoGiven.compare(a, b),
+  [withC.compare(a, b), withC.compare(b, c), withC.compare(a, c)],
+  [WithInline.Ord.compare(b, a), WithInline.Ord.compare(a, c)],
+  Both.Ord.compare(a, b),
+  ev.compare(a, b),
+  Frozen.Ord.compare(a, b),
+  [fixed.compare(a, b), fixed.compare(b, c)],
+];`
+      )
+    ).toEqual([-1, -1, [-1, -1, -1], [-1, -1], -1, -1, -1, [-1, -1]]);
+  });
+
+  it("Ord refuses a union whose members no declaration puts in an order", () => {
+    const members = `interface Low { level: "low"; n: number }
+interface Mid { level: "mid"; n: number }
+interface High { level: "high"; n: number }
+type Level = Low | Mid | High;
+interface All { low: Low; mid: Mid }
+type With<T> = T | High;\n`;
+    for (const union of [
+      `/** @derive(Ord) */ type T = Exclude<Level, High>;`,
+      `/** @derive(Ord) */ type T = All[keyof All];`,
+      `/** @derive(Ord) */ type T = Readonly<All[keyof All]> | High;`,
+      `export const o = derived<Ord<With<Low | Mid>>>();`,
+    ]) {
+      const [error, ...more] = errorsOf(members + union);
+      expect(error).toMatch(/^TS9106 [^]*in the order they are written[^]*Low[^]*Mid/);
+      expect(more).toEqual([]);
+    }
+    // The others need no order, and one member has only one place.
+    expect(
+      errorsOf(`${members}/** @derive(Eq, Hash, Clone) */ type T = Exclude<Level, High>;`)
+    ).toEqual([]);
+    expect(
+      errorsOf(`${members}/** @derive(Ord) */ type T = High | Exclude<Level, High | Mid>;`)
+    ).toEqual([]);
   });
 
   it("Hash tells fractions and large numbers apart, and keeps a 32-bit integer's hash", () => {

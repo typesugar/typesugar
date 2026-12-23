@@ -95,7 +95,12 @@ import {
 } from "./typeclass-identity.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
 import type { TryDerive } from "./instance-fixes.js";
-import { DISCRIMINANT_HELP, unionDiscriminant, unionMembers } from "./union-members.js";
+import {
+  DISCRIMINANT_HELP,
+  unionDiscriminant,
+  unionMembers,
+  unwrittenMembers,
+} from "./union-members.js";
 import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
@@ -1855,8 +1860,17 @@ registerBuiltinDerivation("Ord", {
 
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
-    const variantTypes = mirrorTypes.get(meta)?.variantTypes;
-    if (!variantTypes) return null;
+    const types = mirrorTypes.get(meta);
+    const variantTypes = types?.variantTypes;
+    if (!types || !variantTypes) return null;
+    const unwritten = types.self.isUnion() ? unwrittenMembers(ctx.typeChecker, types.self) : [];
+    if (unwritten.length > 0) {
+      const names = unwritten.map((t) => ctx.typeChecker.typeToString(t)).join(", ");
+      throw new DerivationRefused(
+        `Ord puts a union's members in the order they are written, and no declaration writes ` +
+          `one for ${names}. Write them out (\`type T = A | B\`) and derive Ord for that type.`
+      );
+    }
     const disc = meta.discriminant;
     const tagOrder = meta.variants.map((v, i) => `${JSON.stringify(v.tag)}: ${i}`).join(", ");
     const cases: string[] = [];

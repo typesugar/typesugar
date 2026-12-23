@@ -19,128 +19,199 @@ export interface UnionMember {
  * of the program.
  */
 export function writtenUnionMembers(checker: ts.TypeChecker, node: ts.TypeNode): UnionMember[] {
-  return membersOfNode(checker, node, []);
-}
-
-/** `open`: the aliases that are being read, which end at themselves. */
-function membersOfNode(
-  checker: ts.TypeChecker,
-  node: ts.TypeNode,
-  open: readonly ts.TypeAliasDeclaration[]
-): UnionMember[] {
-  const members: UnionMember[] = [];
-  const add = (type: ts.Type, name?: string): void => {
-    if (!members.some((m) => m.type === type)) members.push({ type, name });
-  };
-  const visit = (n: ts.TypeNode): void => {
-    if (ts.isParenthesizedTypeNode(n)) return visit(n.type);
-    if (ts.isUnionTypeNode(n)) return n.types.forEach(visit);
-    const type = checker.getTypeFromTypeNode(n);
-    const name = ts.isTypeReferenceNode(n) ? entityText(n.typeName) : undefined;
-    if (!type.isUnion()) return add(type, name);
-    // By the name written: in `type R<T> = AB<T>` the checker calls `AB<T>` an `R<T>`.
-    const alias = aliasNamedBy(checker, n) ?? unionAlias(type);
-    if (!alias || open.includes(alias)) return type.types.forEach((t) => add(t));
-    if (alias.typeParameters) {
-      const args = ts.isTypeReferenceNode(n)
-        ? n.typeArguments?.map((a) => checker.getTypeFromTypeNode(a))
-        : type.aliasTypeArguments;
-      return orderedMembers(checker, type, alias, args, open).forEach((t) => add(t));
-    }
-    for (const m of membersOfNode(checker, alias.type, [...open, alias])) add(m.type, m.name);
-    type.types.forEach((t) => add(t));
-  };
-  visit(node);
-  // The checker leaves `never` out of a union, and `null` where it isn't checked for.
-  const whole = checker.getTypeFromTypeNode(node);
-  const dropped = (t: ts.Type): boolean =>
-    (t.flags & ts.TypeFlags.Never) !== 0 ||
-    ((t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0 &&
-      !(whole.isUnion() && whole.types.includes(t)));
-  return members.filter((m) => !dropped(m.type));
+  const type = checker.getTypeFromTypeNode(node);
+  const written = writtenIn(checker, node, OUTERMOST);
+  return type.isUnion()
+    ? placeMembers(checker, type.types, written).members
+    : [{ type, name: written.length === 1 ? written[0].name : undefined }];
 }
 
 /** The members of `type` in the order {@link writtenUnionMembers} gives. */
 export function unionMembers(checker: ts.TypeChecker, type: ts.UnionType): readonly ts.Type[] {
-  const alias = unionAlias(type);
-  return alias ? orderedMembers(checker, type, alias, type.aliasTypeArguments, []) : type.types;
+  const { members } = placeMembers(checker, type.types, writtenAs(checker, type, OUTERMOST));
+  return members.map((m) => m.type);
 }
 
-/** {@link unionMembers} of a `type` that is `alias` with the arguments `aliasArgs`. */
-function orderedMembers(
+/**
+ * The members of `type` that no declaration puts in an order, such as those
+ * of `Exclude<Level, High>`. {@link unionMembers} has them in the checker's.
+ */
+export function unwrittenMembers(checker: ts.TypeChecker, type: ts.UnionType): readonly ts.Type[] {
+  return placeMembers(checker, type.types, writtenAs(checker, type, OUTERMOST)).unplaced;
+}
+
+/**
+ * What stands at one place of a written union: one member, or, with neither
+ * `type` nor `tags`, members that can't be read from the declaration.
+ */
+interface Written extends Partial<UnionMember> {
+  /** Its string-literal fields. In a generic type they identify it where `type` doesn't. */
+  readonly tags: ReadonlyMap<string, string>;
+}
+
+const UNREADABLE: Written = { tags: new Map() };
+
+/** Where a type node is read. */
+interface Scope {
+  /** What each type parameter stands for: a node to read in its own scope, or a type. */
+  readonly args: ReadonlyMap<ts.Type, { readonly of: ts.TypeNode | ts.Type; readonly in: Scope }>;
+  /** The aliases that are being read, which end at themselves. */
+  readonly open: readonly ts.TypeAliasDeclaration[];
+}
+
+const OUTERMOST: Scope = { args: new Map(), open: [] };
+
+function writtenIn(checker: ts.TypeChecker, node: ts.TypeNode, scope: Scope): readonly Written[] {
+  if (ts.isParenthesizedTypeNode(node)) return writtenIn(checker, node.type, scope);
+  if (ts.isUnionTypeNode(node)) return node.types.flatMap((n) => writtenIn(checker, n, scope));
+  const type = checker.getTypeFromTypeNode(node);
+  const arg = scope.args.get(type);
+  if (arg) return writtenOf(checker, arg.of, arg.in);
+
+  const name = ts.isTypeReferenceNode(node) ? entityText(node.typeName) : undefined;
+  let parts: readonly Written[] | undefined;
+  // By the name written: in `type R<T> = AB<T>` the checker calls `AB<T>` an `R<T>`.
+  const alias = aliasNamedBy(checker, node);
+  if (alias) {
+    const nodes = ts.isTypeReferenceNode(node) ? node.typeArguments : undefined;
+    parts = writtenInAlias(checker, alias, nodes, scope);
+  } else if (ts.isIntersectionTypeNode(node)) {
+    parts = node.types
+      .map((n) => writtenIn(checker, n, scope))
+      .reduce((all, next) => all.flatMap((a) => next.flatMap((b) => bothOf(a, b))));
+  } else if (ts.isMappedTypeNode(node)) {
+    const mapped = mappedOver(checker, node);
+    const over = mapped && scope.args.get(mapped);
+    parts = over && writtenOf(checker, over.of, over.in).map(({ tags }) => ({ tags }));
+  }
+  if (type.isUnion()) return parts ?? writtenAs(checker, type, scope);
+  // With its parameters filled in, a type that isn't a union here can be one.
+  const generic = scope.args.size > 0;
+  if (generic && parts && parts.length !== 1) return parts;
+  const tags = new Map([...(parts?.[0]?.tags ?? []), ...stringLiterals(checker, type, scope)]);
+  return [{ type, name: generic ? undefined : name, tags }];
+}
+
+/** {@link writtenIn}, for a type that may come without the node that wrote it. */
+function writtenOf(
   checker: ts.TypeChecker,
-  type: ts.UnionType,
-  alias: ts.TypeAliasDeclaration,
-  aliasArgs: readonly ts.Type[] | undefined,
-  open: readonly ts.TypeAliasDeclaration[]
-): readonly ts.Type[] {
-  const written = membersOfNode(checker, alias.type, [...open, alias]).map((m) => m.type);
-  // `Result<number>` has `Ok<number>` where its declaration has `Ok<T>`, and
-  // `Box<"b", number>` where it has `Box<"a", T> | Box<"b", T>`.
-  const args = (t: ts.Type): readonly ts.Type[] =>
-    (t.flags & ts.TypeFlags.Object) !== 0 &&
-    ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0
-      ? checker.getTypeArguments(t as ts.TypeReference)
-      : (t.aliasTypeArguments ?? []);
-  const given = new Map<ts.Type, ts.Type>();
-  alias.typeParameters?.forEach((p, i) => {
-    const arg = aliasArgs?.[i] ?? (p.default && checker.getTypeFromTypeNode(p.default));
-    if (arg) given.set(checker.getTypeAtLocation(p), arg);
-  });
-  const parts = (t: ts.Type): readonly ts.Type[] => (t.isUnion() ? t.types : [t]);
-  // The pairs compared so far, by `w`. A recursive type leads back to a pair
-  // that is still open, which then says nothing against it.
-  const compared = new Map<ts.Type, Map<ts.Type, boolean>>();
-  /**
-   * Is `t` what the written type `w` is, with the alias's arguments put in?
-   * Cut off at a depth, since `Tree<T[]>` in `Tree<T>` never repeats.
-   */
-  const instantiates = (t: ts.Type, w: ts.Type, depth = 0): boolean => {
-    if (depth > 8) return true;
-    const results = compared.get(w) ?? new Map<ts.Type, boolean>();
-    compared.set(w, results);
-    const known = results.get(t);
-    if (known !== undefined) return known;
-    results.set(t, true);
-    const result = compare(t, w, depth + 1);
-    results.set(t, result);
-    return result;
-  };
-  const compare = (t: ts.Type, w: ts.Type, depth: number): boolean => {
-    const arg = given.get(w) ?? w;
-    if (arg === t) return true;
-    if (w.aliasSymbol && w.aliasSymbol === t.aliasSymbol && w.aliasTypeArguments) {
-      return w.aliasTypeArguments.every((a, i) =>
-        instantiates(t.aliasTypeArguments?.[i] ?? a, a, depth)
-      );
-    }
-    if (w.isUnion()) {
-      const written = w.types.flatMap((m) => parts(given.get(m) ?? m));
-      const all = parts(t);
-      return (
-        written.every((m) => all.some((a) => instantiates(a, m, depth))) &&
-        all.every((a) => written.some((m) => instantiates(a, m, depth)))
-      );
-    }
-    if (t.symbol === undefined || w.symbol !== t.symbol) return false;
-    const own = args(t);
-    const writtenArgs = args(w);
-    return writtenArgs.length > 0 && writtenArgs.every((a, i) => instantiates(own[i], a, depth));
-  };
-  const position = (t: ts.Type): number => {
-    const same = written.indexOf(t);
-    if (same >= 0) return same;
-    const exact = written.findIndex((w) => instantiates(t, w));
-    if (exact >= 0) return exact;
-    const generic = written.findIndex((w) => t.symbol !== undefined && w.symbol === t.symbol);
-    return generic >= 0 ? generic : written.length;
-  };
-  return [...type.types].sort((a, b) => position(a) - position(b));
+  of: ts.TypeNode | ts.Type,
+  scope: Scope
+): readonly Written[] {
+  return "kind" in of ? writtenIn(checker, of, scope) : writtenAs(checker, of, scope);
 }
 
-function unionAlias(type: ts.Type): ts.TypeAliasDeclaration | undefined {
+/** What the declaration of the alias that `type` was made by says. */
+function writtenAs(checker: ts.TypeChecker, type: ts.Type, scope: Scope): readonly Written[] {
+  if (!type.isUnion()) return [{ type, tags: stringLiterals(checker, type, scope) }];
   const alias = type.aliasSymbol?.declarations?.find(ts.isTypeAliasDeclaration);
-  return alias && !isSyntheticNode(alias) ? alias : undefined;
+  if (!alias || isSyntheticNode(alias)) return [UNREADABLE];
+  return writtenInAlias(checker, alias, type.aliasTypeArguments, scope);
+}
+
+function writtenInAlias(
+  checker: ts.TypeChecker,
+  alias: ts.TypeAliasDeclaration,
+  given: readonly (ts.TypeNode | ts.Type)[] | undefined,
+  scope: Scope
+): readonly Written[] {
+  if (scope.open.includes(alias)) return [UNREADABLE];
+  const args = new Map<ts.Type, { of: ts.TypeNode | ts.Type; in: Scope }>();
+  const inside: Scope = { args, open: [...scope.open, alias] };
+  alias.typeParameters?.forEach((p, i) => {
+    const arg = given?.[i];
+    // A default can name the parameters before it.
+    const value = arg ? { of: arg, in: scope } : p.default && { of: p.default, in: inside };
+    if (value) args.set(checker.getTypeAtLocation(p), value);
+  });
+  return writtenIn(checker, alias.type, inside);
+}
+
+/** The member that is both, unless a field would need two values at once. */
+function bothOf(a: Written, b: Written): Written[] {
+  for (const [field, value] of a.tags) if ((b.tags.get(field) ?? value) !== value) return [];
+  return [{ tags: new Map([...a.tags, ...b.tags]) }];
+}
+
+/**
+ * The type parameter `T` of `{ [P in keyof T]: T[P] }`, which the checker
+ * applies to each member of a union, and which leaves the fields' types alone.
+ */
+function mappedOver(checker: ts.TypeChecker, node: ts.MappedTypeNode): ts.Type | undefined {
+  const keys = node.typeParameter.constraint;
+  if (!keys || !ts.isTypeOperatorNode(keys) || keys.operator !== ts.SyntaxKind.KeyOfKeyword) {
+    return undefined;
+  }
+  const over = checker.getTypeFromTypeNode(keys.type);
+  const field = node.type;
+  return !node.nameType &&
+    field &&
+    ts.isIndexedAccessTypeNode(field) &&
+    checker.getTypeFromTypeNode(field.objectType) === over &&
+    checker.getTypeFromTypeNode(field.indexType).symbol ===
+      checker.getSymbolAtLocation(node.typeParameter.name)
+    ? over
+    : undefined;
+}
+
+/** The fields of `type` whose type is one string, in a scope that may supply it. */
+function stringLiterals(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  scope: Scope
+): ReadonlyMap<string, string> {
+  const valueOf = (t: ts.Type, s: Scope): string | undefined => {
+    if (t.isStringLiteral()) return t.value;
+    const arg = s.args.get(t);
+    if (!arg) return undefined;
+    return valueOf("kind" in arg.of ? checker.getTypeFromTypeNode(arg.of) : arg.of, arg.in);
+  };
+  const out = new Map<string, string>();
+  for (const field of type.getProperties()) {
+    const value = valueOf(checker.getTypeOfSymbol(field), scope);
+    if (value !== undefined) out.set(field.name, value);
+  }
+  return out;
+}
+
+/** `types` in the order of `written`, and those of them it has no place for. */
+function placeMembers(
+  checker: ts.TypeChecker,
+  types: readonly ts.Type[],
+  written: readonly Written[]
+): { members: UnionMember[]; unplaced: readonly ts.Type[] } {
+  const places = new Map<ts.Type, number>();
+  written.forEach((w, i) => {
+    if (w.type && types.includes(w.type) && !places.has(w.type)) places.set(w.type, i);
+  });
+  // A field whose value differs in every member says which one a written one is.
+  const own = new Map(types.map((t) => [t, stringLiterals(checker, t, OUTERMOST)]));
+  for (const field of own.get(types[0])?.keys() ?? []) {
+    if (places.size === types.length) break;
+    const byValue = new Map(types.map((t) => [own.get(t)!.get(field), t]));
+    if (byValue.size !== types.length || byValue.has(undefined)) continue;
+    written.forEach((w, i) => {
+      const type = w.tags.has(field) ? byValue.get(w.tags.get(field)) : undefined;
+      if (type && !places.has(type)) places.set(type, i);
+    });
+  }
+  // One left on each side belong together; more than one have no order.
+  let unplaced = types.filter((t) => !places.has(t));
+  const taken = new Set(places.values());
+  const left = written.flatMap((_, i) => (taken.has(i) ? [] : [i]));
+  if (unplaced.length === 1 && left.length === 1) {
+    places.set(unplaced[0], left[0]);
+    unplaced = [];
+  }
+  const place = (t: ts.Type): number => places.get(t) ?? left[0] ?? written.length;
+  const members = [...types].sort((a, b) => place(a) - place(b));
+  return {
+    members: members.map((type) => {
+      const w = written[place(type)];
+      return { type, name: w?.type === type ? w.name : undefined };
+    }),
+    unplaced,
+  };
 }
 
 /** The type alias that a reference names, through imports. */
