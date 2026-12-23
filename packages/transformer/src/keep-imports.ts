@@ -37,6 +37,8 @@ import { generatedValueNames, isDerivedValueSymbol } from "@typesugar/macros";
 interface EmitResolverLike {
   isReferencedAliasDeclaration(node: ts.Node, checkChildren?: boolean): boolean;
   isValueAliasDeclaration(node: ts.Node): boolean;
+  getJsxFactoryEntity?(location: ts.Node): ts.EntityName | undefined;
+  getJsxFragmentFactoryEntity?(location: ts.Node): ts.EntityName | undefined;
 }
 
 /** The emit resolver of a `program.emit()` transformation context, if this is one. */
@@ -190,6 +192,41 @@ function remainingValueReferences(
 }
 
 /**
+ * The names JSX in `sourceFile` still needs once it is lowered to calls:
+ * the root of the JSX factory and of the fragment factory (a pragma's, an
+ * option's, or `React`). No identifier in the tree says so. Empty without JSX,
+ * and under the automatic runtime, which brings its own import.
+ */
+function jsxFactoryRoots(
+  sourceFile: ts.SourceFile,
+  written: ts.SourceFile,
+  resolver: EmitResolverLike,
+  options: ts.CompilerOptions
+): string[] {
+  const hasJsx = (node: ts.Node): boolean =>
+    ts.isJsxElement(node) ||
+    ts.isJsxSelfClosingElement(node) ||
+    ts.isJsxFragment(node) ||
+    (ts.forEachChild(node, hasJsx) ?? false);
+  if (!hasJsx(sourceFile)) return [];
+  // Internal to TypeScript; it reads the file's pragmas as well as the options.
+  const automatic = (
+    ts as unknown as {
+      getJSXImplicitImportBase?(o: ts.CompilerOptions, f: ts.SourceFile): string | undefined;
+    }
+  ).getJSXImplicitImportBase?.(options, written);
+  if (automatic) return [];
+  const root = (name: ts.EntityName): string =>
+    ts.isIdentifier(name) ? name.text : root(name.left);
+  const factory = resolver.getJsxFactoryEntity?.(written);
+  const fragment = resolver.getJsxFragmentFactoryEntity?.(written);
+  return [
+    factory ? root(factory) : (options.reactNamespace ?? "React"),
+    ...(fragment ? [root(fragment)] : []),
+  ];
+}
+
+/**
  * An import declaration the macros rebuilt (`import { match, type D } from
  * "m"` with the macro `match` removed) is printed verbatim: TypeScript elides
  * only in its own parse-tree declarations, so the emitted JavaScript read
@@ -209,6 +246,7 @@ function remainingValueReferences(
 function withoutRebuiltTypeOnlySyntax(
   sourceFile: ts.SourceFile,
   factory: ts.NodeFactory,
+  resolver: EmitResolverLike,
   options: ts.CompilerOptions
 ): ts.SourceFile {
   const rebuilt = sourceFile.statements.filter(
@@ -227,15 +265,13 @@ function withoutRebuiltTypeOnlySyntax(
   }
   // Under emitDecoratorMetadata a type annotation can be a run-time
   // reference, so any reference keeps a binding (TypeScript still drops an
-  // unreferenced one). The classic JSX factory (`React`, or jsxFactory's
-  // root) has no identifier before JSX is lowered: kept.
+  // unreferenced one).
   const values = verbatim
     ? undefined
     : remainingValueReferences(sourceFile, bound, !!options.emitDecoratorMetadata);
-  if (values && options.jsx === ts.JsxEmit.React) {
-    for (const factory of [options.jsxFactory ?? "React", options.jsxFragmentFactory]) {
-      if (factory) values.add(factory.split(".")[0]);
-    }
+  if (values) {
+    const written = ts.getParseTreeNode(sourceFile, ts.isSourceFile) ?? sourceFile;
+    for (const name of jsxFactoryRoots(sourceFile, written, resolver, options)) values.add(name);
   }
   const used = (name: ts.Identifier) => !values || values.has(name.text);
 
@@ -326,6 +362,7 @@ export function keepMacroReferencedImports(
     sourceFile = withoutRebuiltTypeOnlySyntax(
       sourceFile,
       context.factory,
+      resolver,
       context.getCompilerOptions()
     );
     // Nothing is elided under verbatimModuleSyntax. A file the macros left
@@ -356,15 +393,18 @@ export function keepMacroReferencedImports(
     // all, is dropped, as TypeScript drops one the source uses only as a
     // type: every use of an imported instance was inlined (`mkP.make(1)` →
     // `({ x: 1 })`, review 8), and keeping the import would load its module
-    // for nothing. Only what the source references by name: a reference
-    // TypeScript keeps an import for with no identifier in the tree (JSX's
-    // `React`) is in neither scan, so it stays; under emitDecoratorMetadata a
-    // type annotation is a run-time reference too, so nothing is dropped.
+    // for nothing. JSX that remains still needs its factory, which no
+    // identifier names; under emitDecoratorMetadata a type annotation is a
+    // run-time reference too, so nothing is dropped.
     // TypeScript's own decision stays the deciding one for the rest: it
     // keeps what it keeps, by its emit resolver.
     let gone: Set<string> | undefined;
     if (original && !context.getCompilerOptions().emitDecoratorMetadata) {
       const remaining = remainingValueReferences(sourceFile, importNames);
+      const options = context.getCompilerOptions();
+      for (const name of jsxFactoryRoots(sourceFile, original, resolver, options)) {
+        remaining.add(name);
+      }
       gone = new Set(
         [...remainingValueReferences(original, importNames)].filter((n) => !remaining.has(n))
       );

@@ -15,20 +15,24 @@
 
 import * as ts from "typescript";
 import {
+  computeFileLabelScope,
   globalRegistry,
   globalResolutionScope,
+  importEdit,
   isInOptedOutScope,
+  resolveModuleFileName,
   TS9224,
   TS9227,
   type AttributeMacro,
   type LabelBinding,
   type LabeledBlockMacro,
+  type DiagnosticFix,
   type LabelMacro,
   type MacroContext,
 } from "@typesugar/core";
 
 /** The slice of MacroContext the gate needs — both transformers' contexts satisfy it. */
-type GateContext = Pick<MacroContext, "sourceFile" | "diagnostic">;
+type GateContext = Pick<MacroContext, "sourceFile" | "diagnostic" | "program">;
 
 /** The macro `label` means in this file, as the file's imports bind it. */
 export function getLabelBinding(ctx: GateContext, label: string): LabelBinding | undefined {
@@ -69,7 +73,10 @@ export function emitLabelSyntaxNotActivatedHint(
   if (isInOptedOutScope(ctx.sourceFile, hintNode, globalResolutionScope, "macros")) {
     return;
   }
-  const modules = [...new Set(offers.flatMap((m) => (m.syntaxModule ? [m.syntaxModule] : [])))];
+  const modules = syntaxModulesOf(offers);
+  const importable = offers.filter(
+    (m) => m.syntaxModule && resolveModuleFileName(ctx.program, m.syntaxModule, ctx.sourceFile)
+  );
   let help: string;
   if (modules.length === 0) {
     help = `Import ${labelName} from the syntax module of the ${offers[0].name} macro.`;
@@ -82,12 +89,73 @@ export function emitLabelSyntaxNotActivatedHint(
       `Several packages offer ${labelName}: (${modules.map((m) => `"${m}"`).join(", ")}); ` +
       `import it from the one you mean, e.g. \`import "${modules[0]}";\`.`;
   }
-  ctx
+  const hint = ctx
     .diagnostic(TS9224)
     .at(hintNode)
     .withArgs({ label: labelName, macro: [...new Set(offers.map((m) => m.name))].join(" / ") })
-    .help(help)
-    .emit();
+    .help(help);
+  const isSyntax = isLabelSyntax(hintNode, offers);
+  for (const fix of labelImportFixes(ctx.sourceFile, importable, isSyntax)) hint.fix(fix);
+  hint.emit();
+}
+
+/**
+ * The imports that bring a label of `offers` into `sourceFile`, as fixes: one
+ * for each syntax module. A lone one is preferred; which of several is meant,
+ * a person decides.
+ *
+ * @param isSyntax the labelled code can't be an ordinary labelled statement
+ */
+export function labelImportFixes(
+  sourceFile: ts.SourceFile,
+  offers: readonly LabelMacro[],
+  isSyntax: boolean
+): DiagnosticFix[] {
+  const modules = syntaxModulesOf(offers);
+  const { fileName, text, languageVersion } = sourceFile;
+  /** How many of the file's label imports conflict (TS9227) if this is its text. */
+  const conflictsIn = (text: string): number =>
+    computeFileLabelScope(ts.createSourceFile(fileName, text, languageVersion), undefined).problems
+      .length;
+  return modules.flatMap((module) => {
+    const edit = importEdit(sourceFile, module, []);
+    if (!edit) return [];
+    // The import brings in every label of the module, and one of them may be
+    // one that the file has from elsewhere.
+    const fixed = text.slice(0, edit.start) + edit.newText + text.slice(edit.end);
+    return {
+      id: "activate-label-syntax",
+      description: `Add import "${module}"`,
+      preferred: modules.length === 1,
+      safe: isSyntax && conflictsIn(fixed) <= conflictsIn(text),
+      edits: [edit],
+    };
+  });
+}
+
+function syntaxModulesOf(offers: readonly LabelMacro[]): string[] {
+  return [...new Set(offers.flatMap((m) => m.syntaxModule ?? []))];
+}
+
+/**
+ * Is `statement` a use of one of `offers`, whatever else? A contract's trigger
+ * label, `const x = let`, or a block followed by its continuation (`yield:`).
+ * A lone `all: { ... }` or a labelled switch is valid JavaScript.
+ */
+function isLabelSyntax(statement: ts.Node, offers: readonly LabelMacro[]): boolean {
+  if (!ts.isLabeledStatement(statement)) return true;
+  return offers.some(
+    (m) => m.kind !== "labeled-block" || isFollowedByLabel(statement, m.continuationLabels ?? [])
+  );
+}
+
+function isFollowedByLabel(stmt: ts.LabeledStatement, labels: readonly string[]): boolean {
+  const parent = stmt.parent;
+  if (!parent || !(ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent))) {
+    return false;
+  }
+  const next = parent.statements[parent.statements.indexOf(stmt) + 1];
+  return !!next && ts.isLabeledStatement(next) && labels.includes(next.label.text);
 }
 
 /**

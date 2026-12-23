@@ -498,6 +498,7 @@ function createTransformerFactory(
                 replacement: diag.suggestion,
               }
             : undefined,
+          data: diag.data,
         });
       }
 

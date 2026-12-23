@@ -356,6 +356,13 @@ describe("IO", () => {
       expect(log).toEqual(["acquire", "use", "release"]);
     });
 
+    it("bracket should not release what it failed to acquire", async () => {
+      const release = vi.fn(() => IO.unit);
+      const io = IO.bracket(IO.raiseError(new Error("acquire")), () => IO.unit, release);
+      await expect(runIO(io)).rejects.toThrow("acquire");
+      expect(release).not.toHaveBeenCalled();
+    });
+
     it("bracket should release even on error", async () => {
       let released = false;
 
@@ -414,6 +421,25 @@ describe("IO", () => {
 
       const resultFalse = await runIO(IO.ifM(IO.pure(false), IO.pure("yes"), IO.pure("no")));
       expect(resultFalse).toBe("no");
+    });
+
+    it("whileM_ should stop when the condition is false, untilM_ when it is true", async () => {
+      let i = 0;
+      const count = IO.delay(() => void i++);
+      await runIO(
+        IO.whileM_(
+          IO.delay(() => i < 5),
+          count
+        )
+      );
+      expect(i).toBe(5);
+      await runIO(
+        IO.untilM_(
+          count,
+          IO.delay(() => i >= 5)
+        )
+      );
+      expect(i).toBe(6); // the body runs before the first check
     });
 
     it("whenA should execute when true", async () => {
@@ -483,6 +509,16 @@ describe("IO", () => {
 
       await expect(runIO(IO.retry(io, 2))).rejects.toThrow();
       expect(attempts).toBe(3); // Initial + 2 retries
+    });
+
+    it("retryWithBackoff retries as often and fails with the last error", async () => {
+      let attempts = 0;
+      const io = IO.delay<string>(() => {
+        attempts++;
+        throw new Error(`attempt ${attempts}`);
+      });
+
+      await expect(runIO(IO.retryWithBackoff(io, 2, 1))).rejects.toThrow("attempt 3");
     });
   });
 

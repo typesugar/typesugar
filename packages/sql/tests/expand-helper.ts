@@ -22,24 +22,42 @@ const VIRTUAL_FILE = path.resolve(
   "__virtual_input__.ts"
 );
 
-export function expand(code: string, opts: { strict?: boolean } = {}): Expanded {
-  const pipeline = new TransformationPipeline(
-    {
-      target: ts.ScriptTarget.Latest,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      esModuleInterop: true,
-      strict: opts.strict ?? false,
-      noImplicitAny: false,
-      skipLibCheck: true,
-      skipDefaultLibCheck: true,
-    },
-    [VIRTUAL_FILE],
-    {
-      readFile: (f) => (f === VIRTUAL_FILE ? code : ts.sys.readFile(f)),
-      fileExists: (f) => f === VIRTUAL_FILE || ts.sys.fileExists(f),
-    }
-  );
+/** One pipeline per strictness, reused: only the virtual file is re-parsed. */
+const pipelines = new Map<boolean, TransformationPipeline>();
+let currentCode = "";
+/** Extra virtual files, by absolute path. A pipeline made for a case with some is not shared. */
+type Files = Readonly<Record<string, string>>;
+
+function pipelineFor(strict: boolean, files?: Files): TransformationPipeline {
+  const extra = files ?? {};
+  let p = files ? undefined : pipelines.get(strict);
+  if (!p) {
+    p = new TransformationPipeline(
+      {
+        target: ts.ScriptTarget.Latest,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        esModuleInterop: true,
+        strict,
+        noImplicitAny: false,
+        skipLibCheck: true,
+        skipDefaultLibCheck: true,
+      },
+      [VIRTUAL_FILE],
+      {
+        readFile: (f) => (f === VIRTUAL_FILE ? currentCode : (extra[f] ?? ts.sys.readFile(f))),
+        fileExists: (f) => f === VIRTUAL_FILE || f in extra || ts.sys.fileExists(f),
+      }
+    );
+    if (!files) pipelines.set(strict, p);
+  }
+  return p;
+}
+
+export function expand(code: string, opts: { strict?: boolean; files?: Files } = {}): Expanded {
+  currentCode = code;
+  const pipeline = pipelineFor(opts.strict ?? false, opts.files);
+  pipeline.invalidate(VIRTUAL_FILE);
   const result = pipeline.transform(VIRTUAL_FILE);
   const diags = result.diagnostics ?? [];
   return {

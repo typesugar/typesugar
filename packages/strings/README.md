@@ -4,7 +4,7 @@
 
 > Status: experimental — API may change before 1.0.
 
-Compile-time validated string macros: regex validation, HTML XSS escaping, formatting, and raw strings.
+Tagged templates for regular expressions, HTML with escaped values, string formatting and raw strings.
 
 ## Installation
 
@@ -20,11 +20,14 @@ import { regex, html } from "@typesugar/strings";
 // Validated at compile time
 const email = regex`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`;
 
-// Interpolations are automatically XSS-escaped
+// Values are escaped for text and quoted attributes
 const userInput = "<script>alert('xss')</script>";
-const safe = html`<div>${userInput}</div>`;
+const markup = html`<div>${userInput}</div>`;
 // Result: "<div>&lt;script&gt;alert(&#039;xss&#039;)&lt;/script&gt;</div>"
 ```
+
+`html` does not protect a value in a URL, an event handler, a script, a style, an unquoted attribute or a tag. See
+[what it protects](https://typesugar.org/guides/strings#what-it-protects).
 
 ## Documentation
 
