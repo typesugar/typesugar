@@ -447,6 +447,50 @@ const result = [
     ]);
   });
 
+  it("TypeGuard checks that a function field holds a function", () => {
+    expect(
+      outcome(
+        "guard-function",
+        `/** @derive(TypeGuard) */
+interface Job { id: number; run: () => void; done?: (() => void) | string; Ctor?: new () => Date }
+const run = () => {};
+const result = [
+  { id: 1, run }, { id: 1, run, done: run, Ctor: Date }, { id: 1, run, done: "x" },
+  { id: 1 }, { id: 1, run: {} }, { id: 1, run, done: {} }, { id: 1, run, Ctor: {} },
+].map(Job.TypeGuard.is);`
+      )
+    ).toEqual([true, true, true, false, false, false, false]);
+  });
+
+  it("Default, Semigroup and Monoid refuse a function field that they would leave out", () => {
+    const imports = `import type { Default, Semigroup, Monoid } from "typesugar";\n`;
+    for (const tc of ["Default", "Semigroup", "Monoid"]) {
+      const [error, ...more] = errorsOf(
+        `${imports}/** @derive(${tc}) */ interface Job { n: number; run: () => void }`
+      );
+      expect(error).toMatch(/^TS9101 .*<Job>: field `run` has type/);
+      expect(more).toEqual([]);
+    }
+    expect(
+      outcome(
+        "function-monoid",
+        `${imports}type F = (n: number) => number;
+/** @impl Semigroup<F> */
+export const semigroupF: Semigroup<F> = { combine: (f, g) => (n) => g(f(n)) };
+/** @impl Monoid<F> */
+export const monoidF: Monoid<F> = { empty: () => (n) => n, combine: (f, g) => (n) => g(f(n)) };
+/** @derive(Semigroup, Monoid) */ interface Job { n: number; run: F }
+/** @derive(Default) */ interface Hooks { n: number; run?: F; all: F[] }
+const job: Job = { n: 1, run: (n) => n + 1 };
+const result = [
+  Job.Semigroup.combine(job, job).run(0),
+  Job.Monoid.combine(job, Job.Monoid.empty()).run(0),
+  Hooks.Default.default(),
+];`
+      )
+    ).toEqual([2, 1, { n: 0, all: [] }]);
+  });
+
   it("Ord puts undefined first, then null, then the values", () => {
     expect(
       outcome(

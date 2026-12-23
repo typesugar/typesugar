@@ -1130,6 +1130,19 @@ function functionProperties(
     .filter((p) => p.type.getCallSignatures().length > 0);
 }
 
+/**
+ * {@link functionProperties} of the product that `meta` describes. For a
+ * strategy that `rejectsFunctionFields`, each has an instance of its own by
+ * the time the code is generated.
+ */
+function unlistedFunctions(
+  ctx: MacroContext,
+  meta: GenericMeta
+): Array<Pick<DataProperty, "name" | "type">> {
+  const types = mirrorTypes.get(meta);
+  return types ? functionProperties(ctx, types.self) : [];
+}
+
 /** Everything a type declares, as text for a cache key. */
 function shapeText(ctx: MacroContext, type: ts.Type): string {
   const checker = ctx.typeChecker;
@@ -1859,8 +1872,7 @@ registerBuiltinDerivation("Eq", {
       if (c === null) return null;
       checks.push(c);
     }
-    // One that is left by now has an instance of its own.
-    for (const f of types ? functionProperties(ctx, types.self) : []) {
+    for (const f of unlistedFunctions(ctx, meta)) {
       const c = eqExpr(ctx, f.type, access("a", f.name), access("b", f.name));
       if (c === null) return null;
       checks.push(c);
@@ -2819,6 +2831,12 @@ registerBuiltinDerivation("Debug", {
 registerBuiltinDerivation("Default", {
   typeclassName: "Default",
   fieldTypeclass: null,
+  rejectsFunctionFields: true,
+  // `undefined` and `[]`, whatever the type says of the other values.
+  probeField: (ctx, t) => {
+    const { base, nullable } = splitNullable(ctx, t);
+    return nullable || arrayElementType(ctx, base) !== undefined;
+  },
   // The default value has none of the fields it allows.
   handles: { product: ["index"] },
   hasFieldInstance: () => true,
@@ -2901,13 +2919,18 @@ registerBuiltinDerivation("TypeGuard", {
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
-    if (meta.fieldNames.length === 0) {
-      return `({ is: (value: unknown): boolean => typeof value === "object" && value !== null })`;
-    }
-    const checks = meta.fieldNames
-      .map((name, i) => runtimeTypeCheck(meta.fieldTypes![i], access("(value as any)", name)))
-      .join(" && ");
-    return `({ is: (value: unknown): boolean => typeof value === "object" && value !== null && ${checks} })`;
+    const types = mirrorTypes.get(meta)?.fieldTypes;
+    const checks = [
+      `typeof value === "object"`,
+      `value !== null`,
+      ...meta.fieldNames.map((name, i) =>
+        guardExpr(ctx, types?.[i], meta.fieldTypes![i], access("(value as any)", name))
+      ),
+      ...unlistedFunctions(ctx, meta).map(
+        (f) => `typeof ${access("(value as any)", f.name)} === "function"`
+      ),
+    ];
+    return `({ is: (value: unknown): boolean => ${checks.join(" && ")} })`;
   },
 
   deriveSum(ctx, typeName, meta) {
@@ -2924,6 +2947,7 @@ registerBuiltinDerivation("TypeGuard", {
 registerBuiltinDerivation("Semigroup", {
   typeclassName: "Semigroup",
   fieldTypeclass: STD_SEMIGROUP,
+  rejectsFunctionFields: true,
   probeField: (ctx, t) => combineExpr(ctx, STD_SEMIGROUP, t, "a", "b", true) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
@@ -2941,6 +2965,11 @@ registerBuiltinDerivation("Semigroup", {
       if (c === null) return null;
       combines.push(`${objKey(name)}: ${c}`);
     }
+    for (const f of unlistedFunctions(ctx, meta)) {
+      const c = combineExpr(ctx, STD_SEMIGROUP, f.type, access("a", f.name), access("b", f.name));
+      if (c === null) return null;
+      combines.push(`${objKey(f.name)}: ${c}`);
+    }
     return `({ combine: (a: ${typeName}, b: ${typeName}): ${typeName} => ({ ${combines.join(", ")} }) })`;
   },
 });
@@ -2950,6 +2979,7 @@ registerBuiltinDerivation("Monoid", {
   typeclassName: "Monoid",
   fieldTypeclass: STD_MONOID,
   dependsOn: [STD_SEMIGROUP],
+  rejectsFunctionFields: true,
   probeField: (ctx, t) =>
     combineExpr(ctx, STD_MONOID, t, "a", "b", true) !== null && emptyExpr(ctx, t, true) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
@@ -2970,6 +3000,13 @@ registerBuiltinDerivation("Monoid", {
       if (e === null || c === null) return null;
       empties.push(`${objKey(name)}: ${e}`);
       combines.push(`${objKey(name)}: ${c}`);
+    }
+    for (const f of unlistedFunctions(ctx, meta)) {
+      const e = emptyExpr(ctx, f.type);
+      const c = combineExpr(ctx, STD_MONOID, f.type, access("a", f.name), access("b", f.name));
+      if (e === null || c === null) return null;
+      empties.push(`${objKey(f.name)}: ${e}`);
+      combines.push(`${objKey(f.name)}: ${c}`);
     }
     return `({ empty: (): ${typeName} => ({ ${empties.join(", ")} }), combine: (a: ${typeName}, b: ${typeName}): ${typeName} => ({ ${combines.join(", ")} }) })`;
   },
@@ -3079,6 +3116,18 @@ function runtimeTypeCheck(ft: string, v: string): string {
   });
   if (checks.includes("true")) return "true";
   return checks.length === 1 ? checks[0] : `(${checks.join(" || ")})`;
+}
+
+/** {@link runtimeTypeCheck}, by the type for a value that can be a function. */
+function guardExpr(ctx: MacroContext, t: ts.Type | undefined, ft: string, v: string): string {
+  const members = t?.isUnion() ? t.types : t ? [t] : [];
+  if (!members.some(isFunctionType)) return runtimeTypeCheck(ft, v);
+  const checks = members.map((m) =>
+    isFunctionType(m)
+      ? `typeof ${v} === "function"`
+      : runtimeTypeCheck(ctx.typeChecker.typeToString(m), v)
+  );
+  return `(${[...new Set(checks)].join(" || ")})`;
 }
 
 /** Split a union type string at top-level `|` (outside <>, (), {}, []). */
