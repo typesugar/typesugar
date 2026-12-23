@@ -468,12 +468,14 @@ describe("reflectAttribute on type alias (sum)", () => {
     expect(getStringProp(obj, "name")).toBe("Shape");
     expect(getStringProp(obj, "kind")).toBe("union");
 
-    // Sum/union path doesn't emit a `fields` property in the TypeInfo, so the
-    // generator falls back to an empty array. The variants must be reachable
-    // via the underlying TypeInfo, but the generator does not currently surface
-    // `variants` in the emitted const — verify the fields array is empty here.
+    expect(
+      getArrayProp(obj, "variants")!.elements.map((e) => (e as ts.StringLiteral).text)
+    ).toEqual(['{ kind: "circle"; radius: number; }', '{ kind: "square"; side: number; }']);
+    // The fields every variant has, as `typeInfo<Shape>()` lists them.
     const fields = getArrayProp(obj, "fields")!;
-    expect(fields.elements).toHaveLength(0);
+    expect(
+      fields.elements.map((e) => getStringProp(e as ts.ObjectLiteralExpression, "name"))
+    ).toEqual(["kind"]);
   });
 });
 
@@ -791,5 +793,317 @@ const f = fieldNames<Box<number>>();`).sort()
       names(`interface Repo { name: string; find(id: number): string; }
 const f = fieldNames<Repo>();`)
     ).toEqual(["name"]);
+    expect(names(`class P { #a = 1; private b = 2; c = 3; }\nconst f = fieldNames<P>();`)).toEqual([
+      "c",
+    ]);
+    expect(names(`const f = fieldNames<string[]>();`)).toEqual([]);
+  });
+});
+
+// ===========================================================================
+// typeInfo<T>() and @reflect give the same metadata
+// ===========================================================================
+
+/** The value an emitted literal has at run time. */
+function valueOf(node: ts.Expression): unknown {
+  if (ts.isStringLiteral(node)) return node.text;
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isArrayLiteralExpression(node)) return node.elements.map(valueOf);
+  if (ts.isObjectLiteralExpression(node)) {
+    return Object.fromEntries(
+      node.properties.map((p) => {
+        const { name, initializer } = p as ts.PropertyAssignment;
+        return [(name as ts.Identifier).text, valueOf(initializer)];
+      })
+    );
+  }
+  throw new Error(`unexpected ${ts.SyntaxKind[node.kind]}`);
+}
+
+/** `typeInfo<T>()` and `fieldNames<T>()` for a type `T` over `declarations`. */
+function infoOf(type: string, declarations = ""): TypeInfo {
+  const { expanded, diagnostics } = runTypeInfoMacro(
+    `declare function typeInfo<T>(): unknown;\n${declarations}\nconst t = typeInfo<${type}>();`,
+    (sf) => {
+      const last = sf.statements[sf.statements.length - 1] as ts.VariableStatement;
+      return last.declarationList.declarations[0].initializer as ts.CallExpression;
+    }
+  );
+  expect(diagnostics).toEqual([]);
+  return valueOf(expanded) as TypeInfo;
+}
+
+/** The metadata `@reflect` emits for the last declaration of `source`. */
+function reflected(source: string): TypeInfo {
+  const { nodes, diagnostics } = runReflectAttribute(
+    source,
+    (sf) => sf.statements[sf.statements.length - 1] as ts.DeclarationStatement
+  );
+  expect(diagnostics).toEqual([]);
+  return valueOf(getMetaObject(nodes)) as TypeInfo;
+}
+
+describe("one builder for typeInfo<T>() and @reflect", () => {
+  it("gives the same metadata for the same declaration", () => {
+    for (const [name, source] of [
+      [
+        "A",
+        `interface Base { b: number }\ninterface A extends Base { readonly a?: string; go(n: number): string; on: () => void }`,
+      ],
+      [
+        "C",
+        `class C { x = 1; constructor(readonly id: string) {} run(n = 1) { return [n]; } static make() { return new C("a"); } }`,
+      ],
+      ["R", `type R = { readonly a: number; b?: string }`],
+      ["U", `type U = { kind: "a"; x: number } | { kind: "b"; y: string }`],
+      ["S", `type S = string`],
+    ]) {
+      const { typeParameters, ...meta } = reflected(source);
+      expect(typeParameters, name).toEqual([]);
+      const { name: _shown, ...info } = infoOf(name, source);
+      expect({ ...info, name }, name).toEqual(meta);
+    }
+  });
+
+  it("types a method the way the checker does, without annotations", () => {
+    const meta = reflected(`class Svc {
+  find(id: number, opts = { deep: true }) { return [id]; }
+  async load() { return 1; }
+  static make() { return new Svc(); }
+}`);
+    expect(meta.methods).toEqual([
+      {
+        name: "find",
+        parameters: [
+          { name: "id", type: "number", optional: false },
+          { name: "opts", type: "{ deep: boolean; }", optional: true },
+        ],
+        returnType: "number[]",
+        isAsync: false,
+        isStatic: false,
+      },
+      {
+        name: "load",
+        parameters: [],
+        returnType: "Promise<number>",
+        isAsync: true,
+        isStatic: false,
+      },
+      { name: "make", parameters: [], returnType: "Svc", isAsync: false, isStatic: true },
+    ]);
+  });
+
+  it("lists an interface's methods in `methods` and its bases in `extends`", () => {
+    const meta = reflected(
+      `interface Base<T> { b: T }\ninterface Repo extends Base<number> { get(id: string): string; onDone: () => void }`
+    );
+    expect(meta.methods!.map((m) => m.name)).toEqual(["get"]);
+    expect(meta.fields!.map((f) => [f.name, f.type]).sort()).toEqual([
+      ["b", "number"],
+      ["onDone", "() => void"],
+    ]);
+    expect(meta.extends).toEqual(["Base"]);
+    expect(infoOf("Repo", "interface Repo { a: 1 }")).not.toHaveProperty("extends");
+  });
+});
+
+describe("kind", () => {
+  const declarations = `interface I { a: 1 }
+class C { a = 1 }
+class G<T> { a!: T }
+enum E { A, B }
+type Rec = { a: 1 };`;
+  for (const [type, kind] of [
+    ["string", "primitive"],
+    ["boolean", "primitive"],
+    ['"a"', "primitive"],
+    ["undefined", "primitive"],
+    ['"a" | "b"', "union"],
+    ["I | C", "union"],
+    ["I & Rec", "intersection"],
+    ["number[]", "array"],
+    ["readonly I[]", "array"],
+    ["[number, string]", "tuple"],
+    ["(n: number) => string", "function"],
+    ["E", "enum"],
+    ["I", "interface"],
+    ["C", "class"],
+    ["G<number>", "class"],
+    ["typeof C", "type"],
+    ["Rec", "type"],
+  ] as const) {
+    it(`of ${type} is ${kind}`, () => {
+      expect(infoOf(type, declarations).kind).toBe(kind);
+    });
+  }
+
+  it("a union lists its variants, `boolean` as one", () => {
+    expect(infoOf("string | boolean | I", declarations).variants!.sort()).toEqual([
+      "I",
+      "boolean",
+      "string",
+    ]);
+  });
+});
+
+describe("what a type's members are", () => {
+  const members = (info: TypeInfo) => [
+    info.fields!.map((f) => f.name).sort(),
+    info.methods!.map((m) => m.name).sort(),
+  ];
+
+  it("a branded union or boolean has its brand only", () => {
+    for (const base of ["(string | number)", "boolean"]) {
+      const type = `${base} & { readonly __brand: "Id" }`;
+      expect(members(infoOf(type)), type).toEqual([["__brand"], []]);
+      expect(members(reflected(`type Id = ${type}`)), type).toEqual([["__brand"], []]);
+    }
+  });
+
+  it("a type parameter has the members its constraint declares", () => {
+    for (const [constraint, fields] of [
+      ["string", []],
+      ["string[]", []],
+      ["{ a: 1 }", ["a"]],
+    ] as const) {
+      const info = reflected(`type G<T extends ${constraint}> = T`);
+      expect(members(info), constraint).toEqual([fields, []]);
+    }
+    expect(members(reflected(`type K<T> = keyof T`))).toEqual([[], []]);
+  });
+
+  const Repo = `interface Repo { name: string; find(id: number): string }`;
+
+  it("a method mapped to something that can't be called is a field", () => {
+    const flags = `${Repo}\ntype Flags = { [K in keyof Repo]: boolean };`;
+    expect(members(reflected(flags))).toEqual([["find", "name"], []]);
+    expect(members(infoOf("Flags", flags))).toEqual([["find", "name"], []]);
+    expect(members(infoOf("Partial<Repo>", Repo))).toEqual([["name"], ["find"]]);
+  });
+
+  it("a field is readonly when the type, not only the declaration, says so", () => {
+    const declarations = `interface Ro { readonly a: number; "b-c": string }
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type Copy<T> = { [K in keyof T]: T[K] };`;
+    const readonlyOf = (type: string) =>
+      infoOf(type, declarations)
+        .fields!.filter((f) => f.readonly)
+        .map((f) => f.name)
+        .sort();
+    expect(readonlyOf("Ro")).toEqual(["a"]);
+    expect(readonlyOf("Mutable<Ro>")).toEqual([]);
+    expect(readonlyOf("Readonly<Ro>")).toEqual(["a", "b-c"]);
+    expect(readonlyOf("Copy<Readonly<Ro>>")).toEqual(["a", "b-c"]);
+    expect(readonlyOf("{ a: number } & Ro")).toEqual([]);
+    expect(readonlyOf("{ x: 1 } & Ro")).toEqual(["a"]);
+    expect(readonlyOf("{ a: number } | Ro")).toEqual(["a"]);
+    expect(readonlyOf("Pick<Ro, 'a'>")).toEqual(["a"]);
+    for (const [source, fields] of [
+      [`interface I extends Readonly<{ a: number }> {}`, ["a"]],
+      [`interface I extends Mutable<Ro> {}`, []],
+      [`type I<T extends Readonly<{ a: 1 }>> = T`, ["a"]],
+      [`const c = { a: 1 } as const;\ntype I = typeof c`, ["a"]],
+      [`declare namespace N { const a: 1; let b: 1; }\ntype I = typeof N`, ["a"]],
+      [`declare const ro: Ro;\nconst c = { ...ro };\ntype I = typeof c`, []],
+      [`class I { get a() { return 1; } get b() { return 1; } set b(x) {} }`, ["a"]],
+    ] as const) {
+      const { fields: all } = reflected(`${declarations}\n${source}`);
+      expect(
+        all!.filter((f) => f.readonly).map((f) => f.name),
+        source
+      ).toEqual(fields);
+    }
+  });
+
+  it("an optional field of a mapped type has the mapped type's type", () => {
+    const declarations = `interface Opt { a?: string; b?: 1 | 2 }`;
+    const typesOf = (type: string) =>
+      infoOf(type, declarations).fields!.map((f) => [f.name, f.type, f.optional]);
+    expect(typesOf("{ [K in keyof Opt]: number }")).toEqual([
+      ["a", "number", true],
+      ["b", "number", true],
+    ]);
+    expect(typesOf("Partial<{ a: string }>")).toEqual([["a", "string", true]]);
+    expect(typesOf("Readonly<Opt>")).toEqual([
+      ["a", "string", true],
+      ["b", "1 | 2", true],
+    ]);
+    const a = `{ a?: string }`;
+    expect(typesOf(`${a} | { [K in keyof ${a}]: null }`)).toEqual([["a", "string | null", true]]);
+    expect(typesOf(`${a} & { [K in keyof ${a}]: "red" }`)).toEqual([["a", '"red"', true]]);
+    expect(typesOf(`{ [K in keyof { a?: string | undefined }]: number }`)).toEqual([
+      ["a", "number", true],
+    ]);
+    expect(typesOf(`{ a?: string | undefined }`)).toEqual([["a", "string | undefined", true]]);
+  });
+
+  it("a union has a field one member declares and the others index", () => {
+    const type = "{ a: number } | { [key: string]: number }";
+    expect(members(infoOf(type))).toEqual([["a"], []]);
+    expect(members(infoOf("{ 0: 1; b: 1 } | { [key: number]: 1 }"))).toEqual([["0"], []]);
+    expect(members(infoOf("{ a1: 1; b: 1 } | { [key: `a${string}`]: 1 }"))).toEqual([["a1"], []]);
+  });
+
+  it("types are shown whole, however long", () => {
+    const names = Array.from({ length: 40 }, (_, i) => `"event-name-${i}"`).join(" | ");
+    const source = `class Bus { last(): ${names} { throw 0; } on!: { f: ${names} }; is(x: unknown): x is ${names} { throw 0; } }`;
+    const text = JSON.stringify([reflected(source), infoOf("Bus", source)]);
+    expect(text).toContain("event-name-20");
+    expect(text).not.toContain(" more ");
+  });
+
+  it("a type guard's return type is its predicate", () => {
+    const meta = reflected(`interface G { isText(x: unknown): x is string }`);
+    expect(meta.methods![0].returnType).toBe("x is string");
+  });
+
+  it("a base two declarations name is listed once, a whole enum is one variant", () => {
+    const merged = `interface B { b: 1 }\ninterface A extends B { x: 1 }\ninterface A extends B { y: 1 }`;
+    expect(reflected(merged).extends).toEqual(["B"]);
+    const E = `enum E { A, B, C }`;
+    expect(infoOf("E | undefined", E).variants!.sort()).toEqual(["E", "undefined"]);
+    expect(infoOf("E.A | E.B", E).variants!.sort()).toEqual(["E.A", "E.B"]);
+    const N = `declare namespace N1 { interface X { a: 1 } }\ndeclare namespace N2 { interface X { b: 1 } }`;
+    expect(infoOf("N1.X | N2.X", N).variants).toHaveLength(2);
+  });
+});
+
+describe("members code outside the type can't name", () => {
+  const P = `const sym: unique symbol = Symbol("k");
+class P {
+  #secret = 1;
+  private hidden = 2;
+  protected inner = 3;
+  open = 4;
+  [sym] = 5;
+  "__@quoted" = 6;
+  constructor(private arg: number, public shown: number) {}
+  private helper() {}
+  use() { return this.#secret + this.hidden + this.arg; }
+  private static build() {}
+}`;
+
+  it("symbol, #private, private and protected members are left out", () => {
+    const info = infoOf("P", P);
+    expect(info.fields!.map((f) => f.name).sort()).toEqual(["__@quoted", "open", "shown"]);
+    expect(info.methods!.map((m) => m.name)).toEqual(["use"]);
+    expect(reflected(P).fields).toEqual(info.fields);
+  });
+
+  it("a primitive's or array's library members are not the type's", () => {
+    for (const type of [
+      "string",
+      "number[]",
+      "[number, string]",
+      '"a" | "b"',
+      "string | { a: 1 }",
+    ]) {
+      const info = infoOf(type);
+      expect([type, info.fields, info.methods]).toEqual([type, [], []]);
+    }
+    expect(infoOf(`string & { readonly __brand: "Id" }`).fields!.map((f) => f.name)).toEqual([
+      "__brand",
+    ]);
   });
 });
