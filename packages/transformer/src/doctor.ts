@@ -19,7 +19,7 @@ import {
   findConfig,
   loadsTypesugarPlugin,
 } from "./init.js";
-import { createProjectHost } from "./project-typescript.js";
+import { createProjectHost, inProject } from "./project-typescript.js";
 import { parseTsConfig } from "./tsconfig-utils.js";
 
 type TsConfigPlugin = { name?: string; transform?: string; type?: string };
@@ -849,7 +849,9 @@ export function tryMacroExpansion(cwd: string, verbose: boolean): DiagnosticChec
         ? ts.createSourceFile(fileName, testCode, languageVersion, true, ts.ScriptKind.TS)
         : originalGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
 
-    const program = ts.createProgram([probePath], compilerOptions, host);
+    const program = inProject(configPath, () =>
+      ts.createProgram([probePath], compilerOptions, host)
+    );
     const sourceFile = program.getSourceFile(probePath);
     if (!sourceFile) {
       return { name, status: "warn", message: "Could not create the probe program" };

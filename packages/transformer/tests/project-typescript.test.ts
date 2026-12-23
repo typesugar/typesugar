@@ -21,12 +21,47 @@ const cliPath = path.join(pkgRoot, "dist", "cli.js");
 const repoRequire = createRequire(path.join(pkgRoot, "../../package.json"));
 const installed = path.resolve(pkgRoot, "../../node_modules/@typesugar");
 
-/** What a stand-in for 7.1's library adds to 6.0's. */
-const ES2026 = {
-  "lib.es2026.d.ts": `/// <reference lib="es2025" />\n/// <reference lib="es2026.math" />\n`,
+const references = (...libs: string[]) =>
+  libs.map((lib) => `/// <reference lib="${lib}" />\n`).join("");
+
+/**
+ * What a stand-in for 7.1's library has besides 6.0's files, as in 7.1.2: a new
+ * year, which took over `esnext.collection`, and an `esnext.iterator` of its own,
+ * where 6.0 has another name for `es2025.iterator`.
+ */
+const NEW_LIBRARIES = {
+  "lib.es2026.d.ts": references("es2025", "es2026.collection", "es2026.math"),
+  "lib.es2026.collection.d.ts": `interface Map<K, V> {\n  getOrInsert(key: K, value: V): V;\n}\n`,
   "lib.es2026.math.d.ts": `interface Math {\n  sumPrecise(numbers: Iterable<number>): number;\n}\n`,
-  "lib.es2026.full.d.ts": `/// <reference lib="es2026" />\n/// <reference lib="dom" />\n`,
+  "lib.es2026.full.d.ts": references("es2026", "dom"),
+  "lib.esnext.d.ts": references("es2026", "esnext.iterator", "esnext.disposable"),
+  "lib.esnext.iterator.d.ts": `/// <reference lib="es2025.iterator" />\ninterface IteratorConstructor {\n  zip(): 1;\n}\n`,
 };
+const GONE_LIBRARIES = [
+  "lib.esnext.array.d.ts",
+  "lib.esnext.collection.d.ts",
+  "lib.esnext.error.d.ts",
+  "lib.esnext.typedarrays.d.ts",
+];
+
+/** A stand-in for 7.1's `tsc --showConfig`: it finds these errors, and no others. */
+const TSC = `#!/usr/bin/env node
+const file = process.argv.at(-1);
+const text = require("node:fs").readFileSync(file, "utf-8");
+const errors = {
+  '"duplicatePackages"': "TS5025: Unknown compiler option 'duplicatePackages'.",
+  '"DeduplicatePackages"': "TS5025: Unknown compiler option 'DeduplicatePackages'.",
+  '"yes"': "TS5024: Compiler option 'deduplicatePackages' requires a value of type boolean.",
+  '"ES2027"': "TS6046: Argument for '--target' option must be: 'es2026'.",
+  '"ES2026.Maths"': "TS6046: Argument for '--lib' option must be: 'es2026.math'.",
+};
+for (const [wrong, message] of Object.entries(errors)) {
+  const at = text.indexOf(wrong);
+  if (at < 0) continue;
+  console.log(file + "(1," + (at + 1) + "): error " + message);
+  process.exitCode = 1;
+}
+`;
 
 const SOURCE = `import { comptime } from "@typesugar/macros";
 export const three = comptime(() => 1 + 2);
@@ -54,14 +89,6 @@ beforeAll(() => {
   );
   write(path.join(seven, "version.cjs"), `exports.version = "7.1.2";\n`);
   write(
-    path.join(seven, "schemas/tsconfig.schema.json"),
-    JSON.stringify({
-      definitions: {
-        x: { properties: { compilerOptions: { properties: { deduplicatePackages: {} } } } },
-      },
-    })
-  );
-  write(
     path.join(modules, platform, "package.json"),
     JSON.stringify({ name: platform, exports: { "./package.json": "./package.json" } })
   );
@@ -71,7 +98,10 @@ beforeAll(() => {
   for (const file of fs.readdirSync(six)) {
     if (/^lib\..*\.d\.ts$/.test(file)) fs.copyFileSync(path.join(six, file), path.join(libs, file));
   }
-  for (const [name, text] of Object.entries(ES2026)) write(path.join(libs, name), text);
+  for (const name of GONE_LIBRARIES) fs.rmSync(path.join(libs, name));
+  for (const [name, text] of Object.entries(NEW_LIBRARIES)) write(path.join(libs, name), text);
+  write(path.join(libs, "tsc"), TSC);
+  fs.chmodSync(path.join(libs, "tsc"), 0o755);
   write(
     path.join(dir, "package.json"),
     JSON.stringify({ name: "app", type: "module", typesugar: { requiredGuard: "off" } })
@@ -108,7 +138,7 @@ describe("a project on TypeScript 7", () => {
     ["lib-es2026-math", { target: "ES2022", lib: ["ES2022", "ES2026.Math"] }, WRONG_TYPE],
     ["target-es2025", { target: "ES2025" }, NO_SUCH_METHOD],
     ["target-es2015", { target: "ES2015" }, NO_SUCH_METHOD],
-    ["target-esnext", { target: "ESNext" }, NO_SUCH_METHOD],
+    ["target-esnext", { target: "ESNext" }, WRONG_TYPE],
   ])("is checked with its own library: %s", (name, options, code) => {
     const pipeline = createPipeline(configure(name, options), { strict: true });
     expect(pipeline.strictTypecheck().map((d) => d.code)).toEqual([code]);
@@ -123,14 +153,49 @@ describe("a project on TypeScript 7", () => {
     }
   });
 
+  /** What a file of the project that has this code gets as errors. */
+  const errorsFor = (name: string, options: Record<string, unknown>, code: string) => {
+    const file = path.join(dir, "src/library.ts");
+    fs.writeFileSync(file, code);
+    try {
+      const program = createPipeline(configure(name, options)).getProgram();
+      return ts
+        .getPreEmitDiagnostics(program)
+        .filter((d) => !d.file?.fileName.endsWith("main.ts"))
+        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+    } finally {
+      fs.rmSync(file);
+    }
+  };
+
+  it("finds a name's library in the file where its version has it", () => {
+    const zip = "export const one: 1 = Iterator.zip();\n";
+    const insert = "export const n: number = new Map([[1, 1]]).getOrInsert(1, 2);\n";
+    expect(errorsFor("esnext", { target: "ESNext" }, zip + insert)).toEqual([]);
+    const lib = ["ES2024", "ESNext.Collection", "ESNext.Iterator"];
+    expect(errorsFor("esnext-parts", { target: "ES2024", lib }, zip + insert)).toEqual([]);
+    const named = references("esnext.collection", "esnext.iterator");
+    expect(errorsFor("esnext-named", { target: "ES2024" }, named + zip + insert)).toEqual([]);
+    // Without one of these it has neither.
+    expect(errorsFor("no-esnext", { target: "ES2025" }, zip + insert)).toHaveLength(2);
+  });
+
   it("can use its newer options, and hears about wrong ones", () => {
     const codes = (name: string, options: Record<string, unknown>) =>
       parseTsConfig(configure(name, options)).errors.map((d) => d.code);
     expect(codes("option", { target: "ES2026", deduplicatePackages: true })).toEqual([]);
-    expect(codes("typo-option", { duplicatePackages: true })).toEqual([5023]);
+    expect(codes("typo-option", { duplicatePackages: true })).toEqual([5025]);
+    expect(codes("case-option", { DeduplicatePackages: true })).toEqual([5025]);
+    expect(codes("type-option", { deduplicatePackages: "yes" })).toEqual([5024]);
+    expect(errorsFor("deprecations", { ignoreDeprecations: "7.0" }, "")).toEqual([]);
     expect(codes("typo-target", { target: "ES2027" })).toEqual([6046]);
     expect(codes("typo-lib", { lib: ["ES2026.Maths"] })).toEqual([6046]);
-    expect(codes("full-lib", { lib: ["ES2026.Full"] })).toEqual([6046]);
+    expect(codes("two", { target: "ES2027", duplicatePackages: true })).toEqual([6046, 5025]);
+    // TypeScript 6 can't write such a module, though the stand-in for 7.1 takes it.
+    expect(codes("newer-module", { module: "Node30", deduplicatePackages: true })).toEqual([6046]);
+    const [error] = parseTsConfig(configure("place", { deduplicatePackages: "yes" })).errors;
+    expect(error.file?.fileName).toBe(path.join(dir, "tsconfig.place.json"));
+    expect(error.file?.text.slice(error.start)).toMatch(/^"yes"/);
   });
 
   it("gets the JavaScript that TypeScript 7 writes for ES2026: `using` is lowered", () => {
@@ -154,7 +219,8 @@ describe("a project on TypeScript 7", () => {
   });
 
   it("is watched with the same library", async () => {
-    const config = configure("watch", { target: "ES2026", deduplicatePackages: true });
+    const options = { target: "ES2026", deduplicatePackages: true, duplicatePackages: true };
+    const config = configure("watch", options);
     const watch = spawn(process.execPath, [cliPath, "watch", "-p", config], { cwd: dir });
     let output = "";
     await new Promise<void>((resolve, reject) => {
@@ -166,16 +232,71 @@ describe("a project on TypeScript 7", () => {
       watch.stderr.on("data", read);
       watch.on("exit", () => reject(new Error(output)));
     }).finally(() => watch.kill());
-    expect(output.match(/TS\d+/g)).toEqual(["TS2322"]);
+    expect(output.match(/TS\d+/g)?.sort()).toEqual(["TS2322", "TS5025"]);
   });
 });
 
-it("a project on TypeScript 6 keeps typesugar's library", () => {
-  const project = path.join(pkgRoot, "tsconfig.json");
-  expect(parseTsConfig(project).options.lib).toEqual(
-    ts.getParsedCommandLineOfConfigFile(project, undefined, {
-      ...ts.sys,
-      onUnRecoverableConfigFileDiagnostic: () => {},
-    })?.options.lib
-  );
+it("a project whose `typescript` is another name for the preview of 7 has its library", () => {
+  const project = fs.mkdtempSync(path.join(dir, "preview-"));
+  const modules = path.join(project, "node_modules");
+  const platform = `${process.platform}-${process.arch}`;
+  const write = (file: string, content: unknown) => {
+    fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
+    fs.writeFileSync(path.join(project, file), JSON.stringify(content));
+  };
+  const name = "@typescript/native-preview";
+  write("node_modules/typescript/package.json", { name, version: "7.0.0-dev.20261201.1" });
+  write(`node_modules/${name}-${platform}/package.json`, { name: `${name}-${platform}` });
+  const libs = path.join(dir, `node_modules/@typescript/typescript-${platform}/lib`);
+  fs.symlinkSync(libs, path.join(modules, `${name}-${platform}/lib`), "dir");
+  write("tsconfig.json", { compilerOptions: { target: "ES2026" }, files: [] });
+  const { options, errors } = parseTsConfig(path.join(project, "tsconfig.json"));
+  expect(errors.map((d) => d.code)).toEqual([18002]); // No files.
+  expect(options.lib).toEqual(["lib.es2026.full.d.ts"]);
+});
+
+describe("a project on TypeScript 6, after one on TypeScript 7 in the same process", () => {
+  let project: string;
+  beforeAll(() => {
+    project = path.join(fs.mkdtempSync(path.join(dir, "six-")), "tsconfig.json");
+    const modules = path.join(path.dirname(project), "node_modules");
+    fs.mkdirSync(modules);
+    const six = path.dirname(repoRequire.resolve("typescript/package.json"));
+    fs.symlinkSync(six, path.join(modules, "typescript"), "dir");
+    fs.writeFileSync(path.join(path.dirname(project), "a.ts"), "export const a = 1;\n");
+  });
+  const configureSix = (compilerOptions: Record<string, unknown>) =>
+    fs.writeFileSync(
+      project,
+      JSON.stringify({ compilerOptions: { ...compilerOptions, types: [] }, files: ["a.ts"] })
+    );
+
+  it("has typesugar's library files, whichever was made first", () => {
+    const seven = () => createPipeline(configure("beside", { target: "ESNext" }));
+    configureSix({ target: "ESNext", lib: ["ESNext.Iterator", "ESNext"] });
+    const first = seven();
+    const six = createPipeline(project);
+    const errorsOf = (pipeline: typeof six) =>
+      ts.getPreEmitDiagnostics(pipeline.getProgram()).map((d) => d.code);
+    // The programs are made here, not above.
+    expect(errorsOf(six)).toEqual([]);
+    expect(errorsOf(first)).toEqual([WRONG_TYPE]);
+    expect(errorsOf(createPipeline(project))).toEqual([]);
+    expect(errorsOf(seven())).toEqual([WRONG_TYPE]);
+    // And so has a program that isn't typesugar's.
+    const options = { target: ts.ScriptTarget.ESNext, noEmit: true, types: [] };
+    const own = ts.createProgram([path.join(path.dirname(project), "a.ts")], options);
+    expect(ts.getPreEmitDiagnostics(own)).toEqual([]);
+  });
+
+  it("doesn't get the newer targets and names", () => {
+    configureSix({ target: "ES2026" });
+    expect(parseTsConfig(project).errors.map((d) => d.code)).toEqual([6046]);
+    configureSix({ lib: ["ES2026"] });
+    expect(parseTsConfig(project).errors.map((d) => d.code)).toEqual([6046]);
+    configureSix({ target: "ES2024" });
+    const { options, errors } = parseTsConfig(project);
+    expect(errors).toEqual([]);
+    expect(options.lib).toBeUndefined();
+  });
 });

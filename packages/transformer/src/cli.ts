@@ -56,7 +56,13 @@ import {
   rewriteProgramLabelExpressions,
   type ProgramLabelRewrite,
 } from "./label-expression-gate.js";
-import { createProjectHost, useProjectLibs, withProjectLibs } from "./project-typescript.js";
+import {
+  createProjectHost,
+  errorsInProject,
+  stayInProject,
+  useProjectLibs,
+  withProjectDefaults,
+} from "./project-typescript.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
@@ -1575,7 +1581,8 @@ function watch(options: CliOptions): void {
     (diagnostic) => {
       // --check=expanded: A's diagnostics are not reported; the expanded
       // check at the end of the cycle reports A's syntax errors and B's.
-      if (expandedMode) return;
+      const isConfigError = currentProgram?.getConfigFileParsingDiagnostics().includes(diagnostic);
+      if (expandedMode && !isConfigError) return;
       // Filter through diagnostic suppression rules before reporting. This
       // runs after emit; the transform leaves the program's own nodes intact
       // (audit/FABLE-AUDIT-2026-11.md F20 — it used to strip their positions,
@@ -1638,9 +1645,10 @@ function watch(options: CliOptions): void {
   );
 
   useProjectLibs(host, configPath);
+  stayInProject(configPath);
 
   const origCreateProgram = host.createProgram;
-  host.createProgram = (rootNames, opts, hostObj, oldProgram) => {
+  host.createProgram = (rootNames, opts, hostObj, oldProgram, configErrors = []) => {
     if (options.verbose) {
       console.log("🧊 Recompiling...");
     }
@@ -1651,10 +1659,13 @@ function watch(options: CliOptions): void {
       // The same object for the same options, by which the emitter knows them.
       programOptions =
         programOptionsOf.get(opts) ??
-        withProjectLibs(holdsOutput ? copyCompilerOptions(opts, { noEmitOnError: false }) : opts);
+        withProjectDefaults(
+          holdsOutput ? copyCompilerOptions(opts, { noEmitOnError: false }) : opts
+        );
       programOptionsOf.set(opts, programOptions);
     }
-    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram);
+    const errors = errorsInProject(configErrors, configPath);
+    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
   };
 
   const origAfterProgramCreate = host.afterProgramCreate;

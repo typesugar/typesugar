@@ -7,7 +7,12 @@
 import * as ts from "typescript";
 import * as path from "path";
 import { copyCompilerOptions } from "@typesugar/transformer-core";
-import { isOptionOfProject, learnFromProject, withProjectLibs } from "./project-typescript.js";
+import {
+  errorsInProject,
+  inProject,
+  stayInProject,
+  withProjectDefaults,
+} from "./project-typescript.js";
 
 /**
  * Read a tsconfig as `tsc` does, with every problem found in `errors`. The
@@ -19,20 +24,19 @@ import { isOptionOfProject, learnFromProject, withProjectLibs } from "./project-
  * names and options are known too.
  */
 export function parseTsConfig(configPath: string): ts.ParsedCommandLine {
-  learnFromProject(configPath);
   let unreadable: ts.Diagnostic | undefined;
-  const parsed = ts.getParsedCommandLineOfConfigFile(path.resolve(configPath), undefined, {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic: (d) => (unreadable = d),
-  });
+  const parsed = inProject(configPath, () =>
+    ts.getParsedCommandLineOfConfigFile(path.resolve(configPath), undefined, {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: (d) => (unreadable = d),
+    })
+  );
   if (!parsed) return { options: {}, fileNames: [], errors: [unreadable!] };
   return {
     ...parsed,
-    options: withProjectLibs(copyCompilerOptions(parsed.options)),
+    options: withProjectDefaults(copyCompilerOptions(parsed.options)),
     // The JSON's own errors too, which `parsed.errors` leaves out.
-    errors: ts
-      .getConfigFileParsingDiagnostics(parsed)
-      .filter((d) => !isOptionOfProject(d, configPath)),
+    errors: [...errorsInProject(ts.getConfigFileParsingDiagnostics(parsed), configPath)],
   };
 }
 
@@ -56,7 +60,7 @@ export function tsConfigErrorText(configPath: string, errors: readonly ts.Diagno
   return `Errors in ${configPath}:\n${formatDiagnosticsForConsole(errors)}`;
 }
 
-/** Read a tsconfig, or print its errors and exit; `onErrors` sees them first. */
+/** Read the tsconfig of a command, or print its errors and exit; `onErrors` sees them first. */
 export function readTsConfig(
   configPath: string,
   onErrors?: (errors: readonly ts.Diagnostic[]) => void
@@ -67,5 +71,6 @@ export function readTsConfig(
     console.error(tsConfigErrorText(configPath, parsed.errors));
     process.exit(1);
   }
+  stayInProject(configPath);
   return parsed;
 }

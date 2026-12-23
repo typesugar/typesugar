@@ -32,7 +32,7 @@ import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import { commonDirectory } from "./macro-loader.js";
-import { createProjectHost } from "./project-typescript.js";
+import { createProjectHost, inProject } from "./project-typescript.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import {
   ensureTypeRewriteProviders,
@@ -254,6 +254,14 @@ export interface EmitDeclarationsResult {
 export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclarationsResult {
   const cwd = opts.cwd ?? process.cwd();
   const project = path.resolve(cwd, opts.project ?? "tsconfig.json");
+  return inProject(project, () => emitProjectDeclarations(project, cwd, opts));
+}
+
+function emitProjectDeclarations(
+  project: string,
+  cwd: string,
+  opts: EmitDeclarationsOptions
+): EmitDeclarationsResult {
   const configDir = path.dirname(project);
 
   const parsed = parseTsConfig(project);
