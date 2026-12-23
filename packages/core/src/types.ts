@@ -461,6 +461,12 @@ export interface AttributeMacro extends MacroDefinitionBase {
   checkMember?(ctx: MacroContext, member: ts.Node): void;
 
   /**
+   * `"decorator"`: the macro has no JSDoc tag. A tag of its name is then
+   * documentation, such as `/** @invariant the balance is never negative *\/`.
+   */
+  form?: "decorator";
+
+  /**
    * Run `expand` for a JSDoc tag on a class member, a constructor too. Off by
    * default: a macro that takes a `const` or a function may not know what to
    * do with a member.

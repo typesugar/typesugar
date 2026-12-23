@@ -28,7 +28,6 @@ import {
   isSyntheticNode,
   preserveSourceMap,
   cloneWithoutComments,
-  appliedDeriveTagNames,
   TypeclassRefSet,
   sameTypeclassRef,
   type TypeclassRef,
@@ -733,67 +732,17 @@ function typeDerivesTypeclass(
     (sym) => sym?.getDeclarations() ?? []
   );
   for (const decl of decls) {
-    const names: string[] = [];
-    // Decorator form: `@derive(Eq) class P {}`
-    if (ts.canHaveDecorators(decl)) {
-      for (const dec of ts.getDecorators(decl) ?? []) {
-        names.push(...deriveDecoratorArgs(ctx, dec.expression));
-      }
-    }
-    // JSDoc form: `/** @derive(Eq) */`, read by the parser the derive macro
-    // uses: the tag's list, not prose after it, and not a tag in prose or a
-    // fenced example. Only a derive that applies (audit F23).
-    for (const tag of ts.getJSDocTags(decl)) {
-      const name = tag.tagName.text;
-      if (name !== "derive" && name !== "deriving") continue;
-      names.push(...appliedDeriveTagNames(tag));
-    }
-    if (names.length === 0) continue;
-    const match = derivedTypeclassesOf(
-      ctx.typeChecker,
-      decl,
-      ctx.program,
-      (name, error) =>
-        ctx.reportWarning(
-          decl,
-          `typesugar could not resolve the typeclass '${name}' of a @derive with the type ` +
-            `checker (${error instanceof Error ? error.message : String(error)}); its companion ` +
-            `is not used for method sugar.`
-        ),
-      names
+    const match = derivedTypeclassesOf(ctx.typeChecker, decl, ctx.program, (name, error) =>
+      ctx.reportWarning(
+        decl,
+        `typesugar could not resolve the typeclass '${name}' of a @derive with the type ` +
+          `checker (${error instanceof Error ? error.message : String(error)}); its companion ` +
+          `is not used for method sugar.`
+      )
     ).find((d) => sameTypeclassRef(d.typeclass, typeclass));
     if (match) return { decl, member: match.name };
   }
   return undefined;
-}
-
-/** The identifier arguments of a decorator expression `derive(Eq, ...)`; none for another decorator. */
-function deriveDecoratorArgs(ctx: MacroContextImpl, expr: ts.Expression): string[] {
-  if (!ts.isCallExpression(expr)) return [];
-  const callee = expr.expression;
-  if (!ts.isIdentifier(callee)) return [];
-  // Match the local text, but also resolve through an alias import
-  // (`import { derive as d }`) to the original `derive`/`deriving` export.
-  let calleeName: string | undefined = callee.text;
-  if (calleeName !== "derive" && calleeName !== "deriving") {
-    if (isSyntheticNode(callee)) return [];
-    let sym = ctx.typeChecker.getSymbolAtLocation(callee);
-    if (sym && sym.flags & ts.SymbolFlags.Alias) {
-      try {
-        sym = ctx.typeChecker.getAliasedSymbol(sym);
-      } catch (error) {
-        ctx.reportWarning(
-          expr,
-          `typesugar could not resolve the import alias '${callee.text}' (${error}); ` +
-            `not treating it as @derive.`
-        );
-        return [];
-      }
-    }
-    calleeName = sym?.getName();
-  }
-  if (calleeName !== "derive" && calleeName !== "deriving") return [];
-  return expr.arguments.filter(ts.isIdentifier).map((a) => a.text);
 }
 
 /**
