@@ -140,13 +140,12 @@ assertSnapshot(renderComponent(props), "dark mode");
 
 ### forAll() — Property-Based Testing
 
-Test properties with auto-generated values. Combine with `@derive(Arbitrary)` from `@typesugar/derive` to generate inputs for your own types.
+Test properties with auto-generated values. Derive `Arbitrary` to generate inputs for your own types.
 
 ```typescript
-import { forAll } from "@typesugar/testing";
-import { derive } from "@typesugar/derive";
+import { Arbitrary, forAll } from "@typesugar/testing";
 
-@derive(Arbitrary)
+/** @derive(Arbitrary) */
 interface User {
   name: string;
   age: number;

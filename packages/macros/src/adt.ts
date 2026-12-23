@@ -470,7 +470,11 @@ function generateConstructors(
     if (variant.name === "null") continue;
 
     if (nullMap.has(variant.name)) {
-      // export const Nil: Nil = null;
+      // export const Nil: Nil = null as unknown as Nil;
+      // The variant is declared as an interface and represented by null: the
+      // expanded program is checked against the declared types (PEP-060
+      // item 3 Q1 (b)), so the representation is converted explicitly. The
+      // JavaScript is `null`.
       statements.push(
         factory.createVariableStatement(
           [factory.createModifier(ts.SyntaxKind.ExportKeyword)],
@@ -480,7 +484,13 @@ function generateConstructors(
                 variant.name,
                 undefined,
                 factory.createTypeReferenceNode(variant.name),
-                factory.createNull()
+                factory.createAsExpression(
+                  factory.createAsExpression(
+                    factory.createNull(),
+                    factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)
+                  ),
+                  factory.createTypeReferenceNode(variant.name)
+                )
               ),
             ],
             ts.NodeFlags.Const

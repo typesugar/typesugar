@@ -2,7 +2,7 @@
  * End-to-end tests for the `grammar` tagged-template macro: run the real
  * transformer over a source file, then execute the emitted code.
  */
-import { describe, it, expect } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
 import { grammarMacro } from "../macros.js";
@@ -37,45 +37,10 @@ function run(code: string): Record<string, any> {
   return mod.exports;
 }
 
-const IDENT = `import { grammar } from "@typesugar/parser";
-export const g = grammar\`
-  ident  = letter (letter | digit)*
-  letter = 'a'..'z' | 'A'..'Z' | '_'
-  digit  = '0'..'9'
-\`;
-`;
-
-/** Type errors in `code` under strict (`@typesugar/parser` resolved to this package's src). */
-function typeErrors(code: string): string[] {
-  const fileName = path.resolve(__dirname, "../../__grammar_macro_typecheck.ts");
+/** Strict type errors and the .d.ts of `code` (`@typesugar/parser` resolved to this package's src). */
+function compile(code: string): { errors: string[]; dts: string } {
   const pkgDir = path.resolve(__dirname, "../..");
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-    skipLibCheck: true,
-    types: [],
-    baseUrl: pkgDir,
-    paths: { "@typesugar/parser": ["src/index.ts"] },
-  };
-  const host = ts.createCompilerHost(options);
-  const read = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, v, ...rest) =>
-    path.resolve(f) === fileName ? ts.createSourceFile(f, code, v, true) : read(f, v, ...rest);
-  const exists = host.fileExists.bind(host);
-  host.fileExists = (f) => path.resolve(f) === fileName || exists(f);
-  const program = ts.createProgram([fileName], options, host);
-  return ts
-    .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
-    .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
-}
-
-/** The .d.ts declaration emit gives for `code` (`@typesugar/parser` resolved to this package's src). */
-function declarationOf(code: string): string {
-  const fileName = path.resolve(__dirname, "../../__grammar_macro_dts.ts");
-  const pkgDir = path.resolve(__dirname, "../..");
+  const fileName = path.join(pkgDir, "__grammar_macro_output.ts");
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
@@ -94,69 +59,83 @@ function declarationOf(code: string): string {
     path.resolve(f) === fileName ? ts.createSourceFile(f, code, v, true) : read(f, v, ...rest);
   const exists = host.fileExists.bind(host);
   host.fileExists = (f) => path.resolve(f) === fileName || exists(f);
-  let out = "";
+  let dts = "";
   host.writeFile = (f, text) => {
-    if (f.endsWith("__grammar_macro_dts.d.ts")) out = text;
+    if (f.endsWith("__grammar_macro_output.d.ts")) dts = text;
   };
   const program = ts.createProgram([fileName], options, host);
-  program.emit(program.getSourceFile(fileName), undefined, undefined, true);
-  return out;
+  const sourceFile = program.getSourceFile(fileName)!;
+  const errors = ts
+    .getPreEmitDiagnostics(program, sourceFile)
+    .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
+  program.emit(sourceFile, undefined, undefined, true);
+  return { errors, dts };
 }
 
-describe("grammar macro: the expansion type-checks (check --strict)", () => {
-  // review 8: the generated parser's members were typed `any`, so the .d.ts
-  // for `export const g = grammar\`...\`` was a structural object with
-  // `parse: (input: any, pos?: any) => any`, and `g.parse(...)` was `any`
-  // (the runtime tag's type is `Grammar<unknown>`, its parse `ParseResult`).
-  it("keeps the runtime tag's type: Grammar<unknown>, and parse's ParseResult", () => {
-    const { code, diagnostics } = expand(`import { grammar } from "@typesugar/parser";
-export const g = grammar\`
-  start = 'a'..'z'+
-\`;
-export const r = g.parse("abc");
-export const all = g.parseAll("abc");
-`);
-    expect(diagnostics).toEqual([]);
-    expect(typeErrors(code)).toEqual([]);
-    const dts = declarationOf(code);
-    expect(dts).not.toMatch(/\bany\b/);
-    expect(dts).toMatch(/g: import\("@typesugar\/parser"\)\.Grammar<unknown>;/);
-    expect(dts).toMatch(/r: import\("@typesugar\/parser"\)\.ParseResult<unknown>;/);
-    expect(dts).toMatch(/all: unknown;/);
-    expect(run(code).r.ok).toBe(true);
-  });
+function thrownBy(f: () => unknown): any {
+  try {
+    f();
+  } catch (e) {
+    return e;
+  }
+  throw new Error("did not throw");
+}
 
-  // The generated parser's functions had untyped parameters (TS7006 for
-  // every `input`/`pos`/`value`), `var best = null` read as `never`
-  // (TS2339 on `best.pos`), and `parse(input, pos)` required `pos` (TS2554
-  // for `p.parse("x")`): 75 errors in parser's grammar.test.ts.
-  it("has no type errors, and parse's position is optional", () => {
-    const { code, diagnostics } = expand(`import { grammar } from "@typesugar/parser";
-export const g = grammar\`
-  start  = "(" item+ ")" | !"x" digit* | "y"?
+const IDENT = `grammar\`
+  ident  = letter (letter | digit)*
+  letter = 'a'..'z' | 'A'..'Z' | '_'
+  digit  = '0'..'9'
+\``;
+
+describe("grammar macro", () => {
+  let expansion: ReturnType<typeof expand>;
+  let compiled: ReturnType<typeof compile>;
+  let exports: Record<string, any>;
+
+  // One file for every case that only reads its output: a transform and a type check cost most of a second.
+  beforeAll(() => {
+    expansion = expand(`import { grammar } from "@typesugar/parser";
+export const ident = ${IDENT};
+export const all = ident.parseAll("abc");
+export const everyForm = grammar\`
+  start  = "(" item+ ")" | !"x" digit* | &"y" . | "y"?
   item   = letter (letter | digit)*
   letter = 'a'..'z'
   digit  = '0'..'9'
 \`;
-export const r = g.parse("(ab1)");
+export const result = everyForm.parse("(ab1)");
 `);
-    expect(diagnostics).toEqual([]);
-    expect(typeErrors(code)).toEqual([]);
-    expect(run(code).r.ok).toBe(true);
+    compiled = compile(expansion.code);
+    exports = run(expansion.code);
   });
-});
 
-describe("grammar macro: AST codegen (TSP-8)", () => {
   it("expands to an inline parser that works at runtime", () => {
-    const { code, diagnostics } = expand(IDENT);
-    expect(diagnostics).toEqual([]);
-    expect(code).not.toContain("grammar`");
-    const { g } = run(code);
-    expect(g.startRule).toBe("ident");
-    expect(g.parse("hello_42").ok).toBe(true);
-    expect(g.parse("hello_42").pos).toBe(8);
-    expect(() => g.parseAll("42nope")).toThrow(/line 1, col 1/);
-    expect(g.rules.get("digit")).toEqual({ type: "charRange", from: "0", to: "9" });
+    expect(expansion.diagnostics).toEqual([]);
+    expect(expansion.code).not.toContain("grammar`");
+    expect(exports.ident.startRule).toBe("ident");
+    expect(exports.ident.parse("hello_42")).toMatchObject({ ok: true, pos: 8 });
+    expect(exports.ident.rules.get("digit")).toEqual({ type: "charRange", from: "0", to: "9" });
+    expect(exports.result.ok).toBe(true);
+  });
+
+  it("type-checks under strict, with parse's position optional", () => {
+    expect(compiled.errors).toEqual([]);
+  });
+
+  it("declares the runtime tag's type: Grammar<unknown>, and parse's ParseResult", () => {
+    expect(compiled.dts).not.toMatch(/\bany\b/);
+    expect(compiled.dts).toMatch(/ident: import\("@typesugar\/parser"\)\.Grammar<unknown>;/);
+    expect(compiled.dts).toMatch(/result: import\("@typesugar\/parser"\)\.ParseResult<unknown>;/);
+    expect(compiled.dts).toMatch(/all: unknown;/);
+  });
+
+  it("throws ParseError from a file that doesn't import it", () => {
+    const start = thrownBy(() => exports.ident.parseAll("42nope"));
+    expect(start).toBeInstanceOf(parserRuntime.ParseError);
+    expect(start).toMatchObject({ pos: 0, expected: "'a'..'z'", line: 1, col: 1 });
+    const tail = thrownBy(() => exports.ident.parseAll("ab\n!"));
+    expect(tail).toBeInstanceOf(parserRuntime.ParseError);
+    expect(tail).toMatchObject({ pos: 2, expected: "end of input", line: 1, col: 3 });
   });
 
   it("builds the expansion without string->AST parsing", () => {
@@ -204,59 +183,35 @@ describe("grammar macro: AST codegen (TSP-8)", () => {
   });
 });
 
-describe("grammar macro: interpolation (TSP-9)", () => {
-  it("reports one clear 'not supported' error and no fallback", () => {
-    const { code, diagnostics } = expand(`import { grammar } from "@typesugar/parser";
+describe("grammar macro in a file with its own ParseError import, Map and a bad grammar", () => {
+  let expansion: ReturnType<typeof expand>;
+  let exports: Record<string, any>;
+
+  beforeAll(() => {
+    expansion = expand(`import { grammar, ParseError } from "@typesugar/parser";
+class Map {}
+export const userMap = new Map();
+export const g = ${IDENT};
+export const isParseError = (e: unknown) => e instanceof ParseError;
 const y = '"y"';
-export const g = grammar\`a = "x" \${y}\`;
+export const interpolated = () => grammar\`a = "x" \${y}\`;
 `);
-    expect(diagnostics.some((m) => /interpolation.*not supported/i.test(m))).toBe(true);
-    expect(diagnostics.some((m) => /Invalid grammar/.test(m))).toBe(false);
-    expect(diagnostics.some((m) => /falling back/i.test(m))).toBe(false);
-    expect(code).not.toContain("__typesugar_parser");
-  });
-});
-
-describe("docs B#21 / W#24: the inlined grammar throws ParseError", () => {
-  it("parseAll failures are ParseError instances with pos/expected/line/col", () => {
-    const { code, diagnostics } = expand(IDENT);
-    expect(diagnostics).toEqual([]);
-    const { g } = run(code);
-    let err: any;
-    try {
-      g.parseAll("42nope");
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeInstanceOf(parserRuntime.ParseError);
-    expect(err.pos).toBe(0);
-    expect(err.expected).toBe("'a'..'z'");
-    expect(err.line).toBe(1);
-    expect(err.col).toBe(1);
-
-    let tail: any;
-    try {
-      g.parseAll("ab\n!");
-    } catch (e) {
-      tail = e;
-    }
-    expect(tail).toBeInstanceOf(parserRuntime.ParseError);
-    expect(tail.expected).toBe("end of input");
-    expect([tail.pos, tail.line, tail.col]).toEqual([2, 1, 3]);
+    exports = run(expansion.code);
   });
 
-  it("an existing ParseError binding in the file is not shadowed", () => {
-    const { code, diagnostics } = expand(
-      IDENT.replace("import { grammar }", "import { grammar, ParseError }") +
-        `export const isPE = (e: unknown) => e instanceof ParseError;\n`
-    );
-    expect(diagnostics).toEqual([]);
-    const { g, isPE } = run(code);
-    expect(() => g.parseAll("42")).toThrow(parserRuntime.ParseError);
-    try {
-      g.parseAll("42");
-    } catch (e) {
-      expect(isPE(e)).toBe(true);
-    }
+  it("reports interpolation once, as not supported", () => {
+    expect(expansion.diagnostics).toHaveLength(1);
+    expect(expansion.diagnostics[0]).toMatch(/interpolation.*not supported/i);
+  });
+
+  it("throws the ParseError the file imports", () => {
+    const error = thrownBy(() => exports.g.parseAll("42"));
+    expect(error).toBeInstanceOf(parserRuntime.ParseError);
+    expect(exports.isParseError(error)).toBe(true);
+  });
+
+  it("keeps its rules in a real Map, not the file's own", () => {
+    expect(exports.g.rules).toBeInstanceOf(globalThis.Map);
+    expect(exports.g.rules.size).toBe(3);
   });
 });

@@ -54,11 +54,24 @@ import {
   defineExpressionMacro,
   globalRegistry,
   isSyntheticNode,
-  portableTypeNode,
-  PORTABLE_NODE_BUILDER_FLAGS,
-  typeToPortableTypeNode,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
+import {
+  callArrow,
+  contextualSignature,
+  declareVariable,
+  findSuspension,
+  functionLiteral,
+  functionOf,
+  isThisParameter,
+  namesResolveAt,
+  readsArguments,
+  skipParens,
+  withParameterTypes,
+  type SignatureNode,
+} from "./callbacks.js";
+
+const MACRO = "pipe()";
 
 /** The step kinds the emitter implements. */
 export type LazyStepKind = "map" | "filter" | "take" | "find" | "first";
@@ -133,13 +146,6 @@ interface Callback {
   readonly signature?: SignatureNode;
 }
 
-/**
- * A callback's contextual signature in the source, as a function type node
- * this file can name, with its first `n` parameters (a `this` parameter
- * kept); undefined when it can't be written.
- */
-type SignatureNode = (n: number) => ts.FunctionTypeNode | undefined;
-
 type Step =
   | {
       readonly kind: "map" | "filter" | "find";
@@ -155,94 +161,8 @@ const isStoppable = (s: Step): boolean =>
   s.kind === "take" || s.kind === "find" || s.kind === "first";
 const isReducing = (s: Step): boolean => s.kind === "find" || s.kind === "first";
 
-function skipParens(e: ts.Expression): ts.Expression {
-  while (ts.isParenthesizedExpression(e)) e = e.expression;
-  return e;
-}
-
-function isFunctionLiteral(e: ts.Expression): e is ts.ArrowFunction | ts.FunctionExpression {
-  const inner = skipParens(e);
-  return ts.isArrowFunction(inner) || ts.isFunctionExpression(inner);
-}
-
-/** Does `fn`'s own body (not nested functions) read `arguments`? */
-function readsArguments(fn: ts.SignatureDeclaration): boolean {
-  let found = false;
-  const visit = (n: ts.Node): void => {
-    if (found) return;
-    if (ts.isIdentifier(n) && n.text === "arguments") {
-      found = true;
-      return;
-    }
-    // An arrow shares its parent's `arguments`; other functions have their own.
-    if (n !== fn && ts.isFunctionLike(n) && !ts.isArrowFunction(n)) return;
-    ts.forEachChild(n, visit);
-  };
-  ts.forEachChild(fn, visit);
-  return found;
-}
-
-/**
- * The function declaration a callback expression is, when it can be read
- * statically: a function literal, or an identifier bound to a `const`
- * function literal or a function declaration.
- */
-function functionOf(
-  ctx: MacroContext,
-  e: ts.Expression
-): ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | undefined {
-  const inner = skipParens(e);
-  if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) return inner;
-  if (!ts.isIdentifier(inner) || isSyntheticNode(inner)) return undefined;
-  let symbol: ts.Symbol | undefined;
-  try {
-    symbol = ctx.typeChecker.getSymbolAtLocation(inner);
-  } catch {
-    return undefined;
-  }
-  const decls = symbol?.getDeclarations();
-  if (!decls || decls.length !== 1) return undefined;
-  const decl = decls[0];
-  // A function declaration is a binding: if the file assigns to it, the
-  // function called may not be this one.
-  if (ts.isFunctionDeclaration(decl) && decl.body && !isAssigned(ctx, symbol!)) return decl;
-  if (
-    ts.isVariableDeclaration(decl) &&
-    decl.initializer &&
-    ts.isVariableDeclarationList(decl.parent) &&
-    decl.parent.flags & ts.NodeFlags.Const &&
-    isFunctionLiteral(decl.initializer)
-  ) {
-    return skipParens(decl.initializer) as ts.ArrowFunction | ts.FunctionExpression;
-  }
-  return undefined;
-}
-
-/** Is `symbol` the target of an assignment anywhere in the file? */
-function isAssigned(ctx: MacroContext, symbol: ts.Symbol): boolean {
-  let found = false;
-  const visit = (n: ts.Node): void => {
-    if (found) return;
-    if (
-      ts.isBinaryExpression(n) &&
-      n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-      n.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
-      ts.isIdentifier(skipParens(n.left))
-    ) {
-      try {
-        if (ctx.typeChecker.getSymbolAtLocation(skipParens(n.left)) === symbol) found = true;
-      } catch {
-        found = true;
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(ctx.sourceFile);
-  return found;
-}
-
 function readCallback(ctx: MacroContext, e: ts.Expression): Callback | string {
-  const fn = functionOf(ctx, e);
+  const fn = functionOf(MACRO, ctx, e);
   if (!fn) {
     return "a callback that isn't a function literal or a const-bound one (its runtime `length` decides what remeda passes)";
   }
@@ -267,67 +187,8 @@ function readCallback(ctx: MacroContext, e: ts.Expression): Callback | string {
     callee: e,
     getsData,
     observes,
-    signature: contextualSignature(ctx, e),
+    signature: contextualSignature(MACRO, ctx, e),
   };
-}
-
-/**
- * Does every name `type` uses resolve where `at` is? Names the node binds
- * itself (its type parameters, `infer` names) and names inside `import()`
- * types (resolved from the module) are skipped.
- *
- * This asks whether the name is in scope there, which is what decides
- * whether the compiled code compiles. It doesn't check the name means the
- * same declaration (an outer `Box` shadowed by one inside a callback): the
- * checker's node builder doesn't say which symbol it printed. That case
- * gives an error in the compiled code, not a hidden one.
- */
-function namesResolveAt(ctx: MacroContext, type: ts.TypeNode, at: ts.Node): boolean {
-  if (isSyntheticNode(at)) return true;
-  const bound = new Set<string>();
-  const collect = (n: ts.Node): void => {
-    if (ts.isTypeParameterDeclaration(n)) bound.add(n.name.text);
-    ts.forEachChild(n, collect);
-  };
-  collect(type);
-  const leftmost = (n: ts.EntityName | ts.Expression): ts.Identifier | undefined =>
-    ts.isIdentifier(n)
-      ? n
-      : ts.isQualifiedName(n)
-        ? leftmost(n.left)
-        : ts.isPropertyAccessExpression(n)
-          ? leftmost(n.expression)
-          : undefined;
-  let ok = true;
-  const visit = (n: ts.Node): void => {
-    if (!ok) return;
-    let id: ts.Identifier | undefined;
-    let meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
-    if (ts.isImportTypeNode(n)) {
-      n.typeArguments?.forEach(visit);
-      return;
-    }
-    if (ts.isTypeReferenceNode(n)) id = leftmost(n.typeName);
-    else if (ts.isExpressionWithTypeArguments(n)) id = leftmost(n.expression);
-    else if (ts.isTypeQueryNode(n)) {
-      id = leftmost(n.exprName);
-      meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Namespace;
-    }
-    if (id && !bound.has(id.text)) {
-      try {
-        if (!ctx.typeChecker.resolveName(id.text, at, meaning, false)) ok = false;
-      } catch (err) {
-        ctx.reportWarning(
-          at,
-          `pipe(): could not resolve '${id.text}' here (${String(err)}); the call is left as written`
-        );
-        ok = false;
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(type);
-  return ok;
 }
 
 /** Does the checker report an error inside `node`'s span? */
@@ -353,75 +214,8 @@ function hasErrorWithin(ctx: MacroContext, node: ts.Node): boolean {
   }
 }
 
-function isThisParameter(p: ts.ParameterDeclaration): boolean {
-  return ts.isIdentifier(p.name) && p.name.text === "this";
-}
-
-/**
- * The type `e` has where it is written in the source: the call signature of
- * its contextual type (`map`'s parameter type, instantiated for this call:
- * remeda's `(value: User, index: number, data: readonly [User, ...User[]]) => number`).
- *
- * The compiled code binds the callback to a const outside that call, so the
- * const is declared with this type: the callback's parameters get the types
- * they had (no implicit `any`), and the callback is still checked against
- * the step, return type and any parameter the user annotated included, as
- * the source was. Written by the checker's node builder, as this file can
- * name it (core's `portableTypeNode`); undefined when the contextual type
- * isn't one signature or can't be written, and the caller falls back to
- * `withParameterTypes`.
- */
-function contextualSignature(ctx: MacroContext, e: ts.Expression): SignatureNode | undefined {
-  const inner = skipParens(e);
-  if (isSyntheticNode(inner)) return undefined;
-  const checker = ctx.typeChecker;
-  const warn = (err: unknown) =>
-    ctx.reportWarning(
-      inner,
-      `pipe(): could not read this callback's type in the call (${String(err)}); ` +
-        `the compiled code declares it without that type`
-    );
-  let signature: ts.Signature | undefined;
-  try {
-    const signatures = checker.getContextualType(inner)?.getCallSignatures() ?? [];
-    signature = signatures.length === 1 ? signatures[0] : undefined;
-  } catch (err) {
-    warn(err);
-    return undefined;
-  }
-  if (!signature) return undefined;
-  const sig = signature;
-  return (n) => {
-    let node: ts.SignatureDeclaration | undefined;
-    try {
-      node = checker.signatureToSignatureDeclaration(
-        sig,
-        ts.SyntaxKind.FunctionType,
-        inner,
-        PORTABLE_NODE_BUILDER_FLAGS
-      );
-    } catch (err) {
-      warn(err);
-      return undefined;
-    }
-    if (!node || !ts.isFunctionTypeNode(node)) return undefined;
-    const thisParams = node.parameters.filter(isThisParameter);
-    const params = node.parameters.filter((p) => !isThisParameter(p));
-    const cut =
-      n >= params.length
-        ? node
-        : ts.factory.createFunctionTypeNode(
-            node.typeParameters,
-            [...thisParams, ...params.slice(0, n)],
-            node.type
-          );
-    const portable = portableTypeNode(ctx.program, checker, ctx.sourceFile, cut);
-    return portable && ts.isFunctionTypeNode(portable) ? portable : undefined;
-  };
-}
-
 function readStep(ctx: MacroContext, arg: ts.Expression, decl: LazyPipeDeclaration): Step | string {
-  if (isFunctionLiteral(arg)) return { kind: "plain", fn: arg };
+  if (functionLiteral(arg)) return { kind: "plain", fn: arg };
   const call = skipParens(arg);
   if (!ts.isCallExpression(call)) return "a step that isn't a call of a declared step function";
   const id = declaredExportOf(ctx.typeChecker, call.expression);
@@ -494,15 +288,7 @@ function compilePipe(
   const name = (p: string) => ctx.generateUniqueName(`pipe_${p}${nameIdx++}`);
   const constant = (init: ts.Expression, prefix: string, type?: ts.TypeNode): ts.Identifier => {
     const id = name(prefix);
-    statements.push(
-      f.createVariableStatement(
-        undefined,
-        f.createVariableDeclarationList(
-          [f.createVariableDeclaration(id, undefined, type, init)],
-          ts.NodeFlags.Const
-        )
-      )
-    );
+    statements.push(declareVariable(id, init, ts.NodeFlags.Const, type));
     return id;
   };
 
@@ -526,14 +312,17 @@ function compilePipe(
     if (ts.isNumericLiteral(inner) || (ts.isIdentifier(inner) && inner.text === "Infinity"))
       return e;
     if (type) written.push(type);
-    return constant(type ? e : withParameterTypes(ctx, e, written), prefix, type);
+    return constant(type ? e : withParameterTypes(MACRO, ctx, e, written), prefix, type);
   };
   let value = constant(args[0], "input");
   const settled: Step[] = steps.map((s) => {
     switch (s.kind) {
       case "plain":
         // Called with the value whatever its parameters, as `pipe` calls it.
-        return { kind: "plain", fn: settle(s.fn, "fn", contextualSignature(ctx, s.fn)?.(1)) };
+        return {
+          kind: "plain",
+          fn: settle(s.fn, "fn", contextualSignature(MACRO, ctx, s.fn)?.(1)),
+        };
       case "take":
         return { ...s, count: settle(s.count, "n") };
       case "first":
@@ -541,7 +330,10 @@ function compilePipe(
       default:
         return {
           ...s,
-          fn: { ...s.fn, callee: settle(s.fn.callee, "fn", s.fn.signature?.(s.fn.observes)) },
+          fn: {
+            ...s.fn,
+            callee: settle(s.fn.callee, "fn", s.fn.signature?.(s.fn.observes)),
+          },
         };
     }
   });
@@ -622,31 +414,10 @@ function compilePipe(
         return;
       }
       const id = name("w");
-      inner.push(
-        f.createVariableStatement(
-          undefined,
-          f.createVariableDeclarationList(
-            [f.createVariableDeclaration(id, undefined, undefined, whole(step, current))],
-            ts.NodeFlags.Const
-          )
-        )
-      );
+      inner.push(declareVariable(id, whole(step, current), ts.NodeFlags.Const));
       current = id;
     });
-    return f.createCallExpression(
-      f.createParenthesizedExpression(
-        f.createArrowFunction(
-          undefined,
-          undefined,
-          [],
-          undefined,
-          f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-          f.createBlock(inner, true)
-        )
-      ),
-      undefined,
-      []
-    );
+    return callArrow(inner);
   };
 
   for (let i = 0; i < settled.length; i++) {
@@ -697,113 +468,12 @@ function compilePipe(
   // A callback's type can name a type declared inside another callback
   // (`map((x) => { class Box {} return new Box(); })`), which the const it
   // is hoisted to can't see. Such a call is left as written.
-  if (written.some((t) => !namesResolveAt(ctx, t, call))) {
+  if (written.some((t) => !namesResolveAt(MACRO, ctx, t, call))) {
     return "a callback's type names a type declared inside the call";
   }
 
   statements.push(f.createReturnStatement(value));
-  return f.createCallExpression(
-    f.createParenthesizedExpression(
-      f.createArrowFunction(
-        undefined,
-        undefined,
-        [],
-        undefined,
-        f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        f.createBlock(statements, true)
-      )
-    ),
-    undefined,
-    []
-  );
-}
-
-/**
- * `e` with every parameter that has no type annotation given the type the
- * checker gave it in the source (`(u) => u.age` → `(u: User) => u.age`), when
- * `e` is a function literal. The compiled code binds the callback to a const
- * outside the call that contextually typed it, where an unannotated
- * parameter would be an implicit `any` (TS7006). The type is the checker's,
- * written as this file can name it (`typeToPortableTypeNode`); a parameter
- * whose type can't be written, or has no contextual type at all (the source
- * already reports it), stays as it is. The literal itself isn't changed: the
- * result is a new function node around the source's own body.
- */
-function withParameterTypes(
-  ctx: MacroContext,
-  e: ts.Expression,
-  written: ts.TypeNode[]
-): ts.Expression {
-  const fn = skipParens(e);
-  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return e;
-  if (isSyntheticNode(fn) || fn.parameters.every((p) => p.type || isThisParameter(p))) return e;
-  const checker = ctx.typeChecker;
-  let contextual: ts.Type | undefined;
-  try {
-    contextual = checker.getContextualType(fn);
-  } catch (err) {
-    ctx.reportWarning(
-      fn,
-      `pipe(): could not read this callback's type in the call (${String(err)}); ` +
-        `its parameters are written without types`
-    );
-    return e;
-  }
-  if (!contextual) return e;
-  const f = ts.factory;
-  let changed = false;
-  const parameters = fn.parameters.map((p) => {
-    if (p.type || isSyntheticNode(p) || isThisParameter(p)) return p;
-    let type: ts.TypeNode | undefined;
-    try {
-      type = typeToPortableTypeNode(
-        ctx.program,
-        checker,
-        ctx.sourceFile,
-        checker.getTypeAtLocation(p),
-        fn
-      );
-    } catch (err) {
-      ctx.reportWarning(
-        p,
-        `pipe(): could not read this parameter's type (${String(err)}); it is written without one`
-      );
-      type = undefined;
-    }
-    if (!type) return p;
-    written.push(type);
-    changed = true;
-    return f.updateParameterDeclaration(
-      p,
-      p.modifiers,
-      p.dotDotDotToken,
-      p.name,
-      p.questionToken,
-      type,
-      p.initializer
-    );
-  });
-  if (!changed) return e;
-  return ts.isArrowFunction(fn)
-    ? f.updateArrowFunction(
-        fn,
-        fn.modifiers,
-        fn.typeParameters,
-        parameters,
-        fn.type,
-        fn.equalsGreaterThanToken,
-        fn.body
-      )
-    : f.updateFunctionExpression(
-        fn,
-        fn.modifiers,
-        fn.asteriskToken,
-        fn.name,
-        fn.typeParameters,
-        parameters,
-        fn.type,
-        fn.body
-      );
+  return callArrow(statements);
 }
 
 /** `typeof fn extends (value: infer A, index: infer B, ...rest: any[]) => infer R ? (value: A, index: B) => R : never` */
@@ -879,16 +549,8 @@ function emitRun(
 ): ts.Expression {
   const f = ts.factory;
   const pre: ts.Statement[] = [];
-  const declare = (id: ts.Identifier, init: ts.Expression, flags: ts.NodeFlags) =>
-    pre.push(
-      f.createVariableStatement(
-        undefined,
-        f.createVariableDeclarationList(
-          [f.createVariableDeclaration(id, undefined, undefined, init)],
-          flags
-        )
-      )
-    );
+  const declare = (...args: Parameters<typeof declareVariable>) =>
+    pre.push(declareVariable(...args));
   const el = name("el");
   // Labels only where a step breaks to them (an unused label is TS7028
   // under `allowUnusedLabels: false`): the loop for take, the body for
@@ -938,19 +600,10 @@ function emitRun(
         const v = name("v");
         const args = callArgs(s.fn, current);
         body.push(
-          f.createVariableStatement(
-            undefined,
-            f.createVariableDeclarationList(
-              [
-                f.createVariableDeclaration(
-                  v,
-                  undefined,
-                  undefined,
-                  f.createCallExpression(s.fn.callee, undefined, args)
-                ),
-              ],
-              ts.NodeFlags.Const
-            )
+          declareVariable(
+            v,
+            f.createCallExpression(s.fn.callee, undefined, args),
+            ts.NodeFlags.Const
           )
         );
         current = v;
@@ -1049,34 +702,5 @@ function emitRun(
   const tail = reducingResult
     ? f.createReturnStatement(f.createVoidZero())
     : f.createReturnStatement(out);
-  return f.createCallExpression(
-    f.createParenthesizedExpression(
-      f.createArrowFunction(
-        undefined,
-        undefined,
-        [],
-        undefined,
-        f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        f.createBlock([...pre, loop, tail], true)
-      )
-    ),
-    undefined,
-    []
-  );
-}
-
-/** An `await`/`yield` not nested in its own function. */
-function findSuspension(node: ts.Node): boolean {
-  let found = false;
-  const visit = (n: ts.Node): void => {
-    if (found) return;
-    if (ts.isAwaitExpression(n) || ts.isYieldExpression(n)) {
-      found = true;
-      return;
-    }
-    if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
-    ts.forEachChild(n, visit);
-  };
-  visit(node);
-  return found;
+  return callArrow([...pre, loop, tail]);
 }

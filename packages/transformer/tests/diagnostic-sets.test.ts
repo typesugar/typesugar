@@ -152,9 +152,9 @@ describe.skipIf(!hasBuild)("TYPESUGAR_DIAGNOSTIC_SETS", () => {
     }
   });
 
-  it("B in the runtime view has no error at the conversion; the declared view has one", () => {
-    expect(at(sets.bRaw, "src/opaque.ts", 2322, 5)).toHaveLength(0);
-    expect(at(sets.bDeclaredRaw, "src/opaque.ts", 2322, 5)).toHaveLength(1);
+  it("B, with the types as declared, has the error at the conversion (W2: there is no other view)", () => {
+    expect(at(sets.bRaw, "src/opaque.ts", 2322, 5)).toHaveLength(1);
+    expect(sets.bDeclaredRaw).toEqual(sets.bRaw);
   });
 
   it("an error only in generated code is marked, at the instance as written", () => {
@@ -187,8 +187,8 @@ describe.skipIf(!hasBuild)("TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK", () => {
     ).toEqual([]);
     expect(at(sets.reported, "src/plain.ts", 2322, 1)).toHaveLength(1);
     expect(at(sets.reported, "src/opaque.ts", 2322, 6)).toHaveLength(1);
-    // The runtime view hides the conversion in B, as the rule did in A.
-    expect(at(sets.reported, "src/opaque.ts", 2322, 5)).toHaveLength(0);
+    // B checks the types as declared: the implicit conversion is an error.
+    expect(at(sets.reported, "src/opaque.ts", 2322, 5)).toHaveLength(1);
   }, 120_000);
 });
 

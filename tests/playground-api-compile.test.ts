@@ -16,7 +16,7 @@ interface CompileResponse {
   diagnostics: Array<{ message: string; severity: string }>;
 }
 
-async function compile(code: string): Promise<CompileResponse> {
+async function compile(code: string, strict = false): Promise<CompileResponse> {
   let body: unknown;
   let status = 0;
   const res = {
@@ -26,7 +26,12 @@ async function compile(code: string): Promise<CompileResponse> {
       return { json: (j: unknown) => (body = j) };
     },
   };
-  const req = { method: "POST", headers: {}, socket: {}, body: { code, fileName: "input.ts" } };
+  const req = {
+    method: "POST",
+    headers: {},
+    socket: {},
+    body: { code, fileName: "input.ts", strict },
+  };
   await handler(req as never, res as never);
   expect(status, JSON.stringify(body)).toBe(200);
   return body as CompileResponse;
@@ -83,5 +88,56 @@ export const r = wrap(1).map((x) => x + 1).value;
     expect(r.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(r.code).not.toMatch(/a\.map\(/);
     expect(run(r.code)).toMatchObject({ b: 21, r: 2 });
+  });
+});
+
+describe("playground api/compile: fromNullable", () => {
+  it("is called: it makes null of undefined", async () => {
+    const r = await compile(`import { fromNullable } from "@typesugar/fp/data/option";
+const missing = undefined as number | undefined;
+export const o = fromNullable(missing);
+export const n = fromNullable(3);
+`);
+    expect(run(r.code)).toMatchObject({ o: null, n: 3 });
+  });
+});
+
+describe("playground api/compile: strict mode reports a member left on an erased value", () => {
+  const missed = (r: CompileResponse) =>
+    r.diagnostics.filter((d) => d.message.includes("TS9228")).map((d) => d.severity);
+
+  it("in code with something expanded", async () => {
+    const r = await compile(
+      `import { Some, type Option } from "@typesugar/fp";
+const o: Option<number> = Some(1);
+export const { map } = o;
+`,
+      true
+    );
+    expect(missed(r)).toEqual(["error"]);
+  });
+
+  it("in code with nothing expanded", async () => {
+    const r = await compile(
+      `import type { Option } from "@typesugar/fp";
+export const size = (o: Option<string>): unknown => {
+  const { map } = o;
+  return map;
+};
+`,
+      true
+    );
+    expect(missed(r)).toEqual(["error"]);
+  });
+
+  it("and nothing for calls that were rewritten", async () => {
+    const r = await compile(
+      `import { Some, type Option } from "@typesugar/fp";
+const o: Option<number> = Some(1);
+export const n = o.map((x) => x + 1).getOrElse(() => 0);
+`,
+      true
+    );
+    expect(r.diagnostics).toEqual([]);
   });
 });

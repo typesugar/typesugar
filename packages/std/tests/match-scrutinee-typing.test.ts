@@ -22,6 +22,7 @@ import * as ts from "typescript";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { transformAndRun } from "./match-exec-helpers.js";
+import { plainProgram } from "./shared-pipeline.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -37,15 +38,7 @@ function expandedTypeErrors(code: string): string[] {
     noEmit: true,
     lib: ["lib.es2023.d.ts"],
   };
-  const host = ts.createCompilerHost(options);
-  const getSourceFile = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lang, ...rest) =>
-    f === fileName
-      ? ts.createSourceFile(f, code, ts.ScriptTarget.ES2022, true)
-      : getSourceFile(f, lang, ...rest);
-  const fileExists = host.fileExists.bind(host);
-  host.fileExists = (f) => f === fileName || fileExists(f);
-  const program = ts.createProgram([fileName], options, host);
+  const program = plainProgram(new Map([[fileName, code]]), options);
   return ts
     .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
     .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`);

@@ -124,6 +124,20 @@ export function defaults<T extends object>(obj: T, ...sources: Partial<T>[]): T 
   return result;
 }
 
+/** An object literal or a prototype-less record: not an array, a class instance, a Date or a Map. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+/**
+ * Merge `sources` into a copy of `target`, later ones winning. A plain object
+ * is merged with the fields of the object already under its key; the result is
+ * a plain object, also when that was a class instance. Any other value (an
+ * array, a Date, a Map, a class instance) replaces what was there, and is not
+ * copied.
+ */
 export function deepMerge<T extends Record<string, unknown>>(
   target: T,
   ...sources: Partial<T>[]
@@ -131,18 +145,14 @@ export function deepMerge<T extends Record<string, unknown>>(
   const result = { ...target } as Record<string, unknown>;
   for (const source of sources) {
     for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+      const current = result[key];
       if (
-        value !== null &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        result[key] !== null &&
-        typeof result[key] === "object" &&
-        !Array.isArray(result[key])
+        isPlainObject(value) &&
+        typeof current === "object" &&
+        current !== null &&
+        !Array.isArray(current)
       ) {
-        result[key] = deepMerge(
-          result[key] as Record<string, unknown>,
-          value as Record<string, unknown>
-        );
+        result[key] = deepMerge(current as Record<string, unknown>, value);
       } else {
         result[key] = value;
       }
@@ -170,6 +180,7 @@ export function getPathOr<T>(obj: unknown, path: string | readonly string[], def
   return (result === undefined ? defaultValue : result) as T;
 }
 
+/** A copy of `obj` with `value` at `path`. Plain objects and arrays on the way are copied, not changed. */
 export function setPath<T extends Record<string, unknown>>(
   obj: T,
   path: string | readonly string[],
@@ -178,15 +189,15 @@ export function setPath<T extends Record<string, unknown>>(
   const keys = typeof path === "string" ? path.split(".") : [...path];
   if (keys.length === 0) return obj;
 
-  const result = { ...obj } as Record<string, unknown>;
+  const shallowCopy = (o: object): Record<string, unknown> =>
+    (Array.isArray(o) ? o.slice() : { ...o }) as Record<string, unknown>;
+  const result = shallowCopy(obj);
   let current = result;
 
   for (let i = 0; i < keys.length - 1; i++) {
     const key = keys[i];
     current[key] =
-      current[key] != null && typeof current[key] === "object"
-        ? { ...(current[key] as Record<string, unknown>) }
-        : {};
+      current[key] != null && typeof current[key] === "object" ? shallowCopy(current[key]) : {};
     current = current[key] as Record<string, unknown>;
   }
 
