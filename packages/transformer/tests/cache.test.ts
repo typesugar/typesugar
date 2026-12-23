@@ -60,7 +60,8 @@ describe("computeCacheConfigKey", () => {
       return computeCacheConfigKey({ compilerOptions: options });
     };
     const key = keyFor(`{ "compilerOptions": { "strict": true } }`);
-    expect(keyFor(`{\n  // on\n  "compilerOptions": { "strict": true }\n}`)).toBe(key);
+    // A JSDoc comment's node links back to its parent.
+    expect(keyFor(`{\n  /** on */\n  "compilerOptions": { "strict": true }\n}`)).toBe(key);
     expect(keyFor(`{ "compilerOptions": { "strict": false } }`)).not.toBe(key);
     fs.rmSync(dir, { recursive: true, force: true });
   });
