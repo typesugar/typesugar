@@ -24,7 +24,8 @@
  * 4. Directives: `@ts-expect-error`/`@ts-ignore` apply to the text as
  *    written, after mapping, in every expanded file (B's own copies are
  *    cleared: the printer can move them off the line they cover); TS2578
- *    is computed on the text as written.
+ *    is computed on the text as written. A directive that accepted a macro's
+ *    error (core's `acceptsError`) is used, in every file.
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
  *    source as written references (resolved through A's checker).
  * 6. Syntax errors come from A; a file with one gets no B diagnostics.
@@ -39,10 +40,14 @@
 
 import * as ts from "typescript";
 import {
+  UNUSED_EXPECT_ERROR,
+  commentDirectives,
   isImportUsedByJSDocTag,
   type ErasedReads,
   isOwnSourceFile,
   isSyntheticNode,
+  lineCoveredBy,
+  usedDirectivesIn,
   type RawSourceMap,
 } from "@typesugar/core";
 import { decodeSourceMap } from "./source-map-utils.js";
@@ -98,6 +103,13 @@ export interface CheckExpandedProgramParams {
   readonly written?: (key: string) => WrittenText | undefined;
   /** Macro diagnostics, positioned in A's text: reported (mapped) and read by policy 3. */
   readonly macroDiagnostics?: readonly ts.Diagnostic[];
+  /**
+   * Where, in the text as written, the directives of a file are that accepted
+   * a macro's error. Default: what the expansion recorded on A's SourceFile. A
+   * host that caches an expansion for longer than A's SourceFile keeps them
+   * with it.
+   */
+  readonly usedDirectives?: (key: string) => readonly number[] | undefined;
   /** Keys of the files whose diagnostics are collected (default: all, with global ones). */
   readonly files?: ReadonlySet<string>;
   /**
@@ -145,8 +157,6 @@ export interface CheckExpandedProgramResult {
 
 /** B's unused-binding codes that policy 5 reads. */
 const UNUSED_BINDING_CODES = new Set([6133, 6192, 6196, 6198]);
-/** TS2578: unused `@ts-expect-error`. */
-const UNUSED_EXPECT_ERROR = 2578;
 
 interface FileMap {
   /** Sorted generated offsets of mapped tokens. */
@@ -237,14 +247,6 @@ function tokenLength(text: string, start: number): number {
   return word ? word[0].length : 1;
 }
 
-/** The comment directives TypeScript parsed in `sf` (internal; none if this TypeScript lacks them). */
-function commentDirectives(
-  sf: ts.SourceFile
-): ReadonlyArray<{ range: ts.TextRange; type: number }> | undefined {
-  return (sf as unknown as { commentDirectives?: Array<{ range: ts.TextRange; type: number }> })
-    .commentDirectives;
-}
-
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
 
@@ -295,7 +297,7 @@ export function checkExpandedProgram(
       // the line above the code it was written over, so B would apply it to
       // the wrong line. B's own directives are cleared (a SourceFile made
       // here, never one A owns) and policy 4 applies them as written.
-      if (mapPositions && lookup(fileName) !== undefined && commentDirectives(sf)) {
+      if (mapPositions && lookup(fileName) !== undefined && commentDirectives(sf).length > 0) {
         (sf as unknown as { commentDirectives?: unknown }).commentDirectives = undefined;
       }
       return sf;
@@ -428,6 +430,36 @@ export function checkExpandedProgram(
     return { ...d, file: wf, start: ws, length: we > ws ? we - ws : tokenLength(wf.text, ws) };
   };
 
+  // The directives a macro's error used (policy 4), per file: in A's text and
+  // as written. A preprocessor adds and removes none, so the nth is the nth.
+  const usedByMacro = new Map<string, Record<"inA" | "written", ReadonlySet<number>>>();
+  const directivesUsedByMacro = (aFile: ts.SourceFile) => {
+    const k = key(aFile.fileName);
+    let used = usedByMacro.get(k);
+    if (!used) {
+      const given = params.usedDirectives && new Set(params.usedDirectives(k));
+      const known = given ?? usedDirectivesIn(aFile);
+      const positions = (file: ts.SourceFile) => commentDirectives(file).map((d) => d.range.pos);
+      const isUsed =
+        known.size > 0
+          ? positions(given ? writtenFile(aFile) : aFile).map((pos) => known.has(pos))
+          : [];
+      const usedIn = (file: ts.SourceFile): ReadonlySet<number> =>
+        known.size > 0 ? new Set(positions(file).filter((_, i) => isUsed[i])) : known;
+      used = { inA: usedIn(aFile), written: known.size > 0 ? usedIn(writtenFile(aFile)) : known };
+      usedByMacro.set(k, used);
+    }
+    return used;
+  };
+
+  // The same for a text of B's that kept its directives: only a preprocessor
+  // changed it, so again the nth is the nth.
+  const isUsedByMacroIn = (bFile: ts.SourceFile, aFile: ts.SourceFile, start: number): boolean => {
+    const { inA } = directivesUsedByMacro(aFile);
+    const nth = commentDirectives(bFile).findIndex((dir) => dir.range.pos === start);
+    return inA.has(commentDirectives(aFile)[nth]?.range.pos ?? -1);
+  };
+
   // Macro errors per file (A positions), for policy 3.
   const macroErrors = new Map<string, Array<[number, number]>>();
   for (const d of params.macroDiagnostics ?? []) {
@@ -464,9 +496,11 @@ export function checkExpandedProgram(
     const inSpan = (d: ts.Diagnostic, plain: boolean) =>
       d.start !== undefined &&
       spans.some(([s, e, p]) => p === plain && s <= d.start! && d.start! < e);
-    const all = A.getSemanticDiagnostics(sf);
+    const all = A.getSemanticDiagnostics(sf).filter(
+      (d) => d.code !== UNUSED_EXPECT_ERROR || !directivesUsedByMacro(sf).inA.has(d.start ?? -1)
+    );
     const aUnused = new Set(all.filter((d) => d.code === UNUSED_EXPECT_ERROR).map((d) => d.start));
-    for (const dir of commentDirectives(sf) ?? []) {
+    for (const dir of commentDirectives(sf)) {
       if (aUnused.has(dir.range.pos)) continue;
       const covered = lineCoveredBy(sf.text, dir.range.end);
       if (covered === undefined) continue;
@@ -503,7 +537,10 @@ export function checkExpandedProgram(
         continue;
       }
       if (hasDirectives(sf)) continue;
-      directiveStateOf(directiveFiles, writtenFile(aFile));
+      const st = directiveStateOf(directiveFiles, writtenFile(aFile));
+      for (const dir of st?.directives ?? []) {
+        if (directivesUsedByMacro(aFile).written.has(dir.range.pos)) dir.used = true;
+      }
     }
     for (const { aFile, pos } of usedInDiscarded) {
       const wf = writtenFile(aFile);
@@ -536,6 +573,10 @@ export function checkExpandedProgram(
       if (aFile && aFile.text.length === d.file.text.length) {
         const start = d.start;
         const placed = atWritten(d, aFile, start, d.length ?? 0);
+        if (d.code === UNUSED_EXPECT_ERROR && directivesUsedByMacro(aFile).inA.has(start)) {
+          dropped.push({ diagnostic: placed, reason: "directive" });
+          continue;
+        }
         if (
           params.keepAtProgramPosition &&
           !params.keepAtProgramPosition({ ...placed, file: aFile, start })
@@ -550,7 +591,10 @@ export function checkExpandedProgram(
 
     // Policy 4 (B's own TS2578 is replaced by the one computed as written,
     // once the printed text carries no directives).
-    if (d.code === UNUSED_EXPECT_ERROR && !hasDirectives(d.file)) {
+    if (
+      d.code === UNUSED_EXPECT_ERROR &&
+      (!hasDirectives(d.file) || isUsedByMacroIn(d.file, aFile, d.start))
+    ) {
       dropped.push({ diagnostic: d, reason: "directive" });
       continue;
     }
@@ -684,7 +728,7 @@ export function checkExpandedProgram(
 
   // --- helpers that read the per-call state ---------------------------------
   function hasDirectives(bFile: ts.SourceFile): boolean {
-    return (commentDirectives(bFile)?.length ?? 0) > 0;
+    return commentDirectives(bFile).length > 0;
   }
 }
 
@@ -1117,7 +1161,7 @@ function directiveStateOf(
   // The written SourceFile may have been made without parse-time directive
   // collection (setParentNodes false is fine; directives are always read).
   const dirs = commentDirectives(file);
-  if (!dirs || dirs.length === 0) return undefined;
+  if (dirs.length === 0) return undefined;
   const lines = lineStarts(file.text);
   const lineOf = (pos: number) => lowerBound(lines, pos + 1) - 1;
   st = {
@@ -1138,23 +1182,6 @@ function directiveStateOf(
  * As TypeScript applies a directive: to a diagnostic starting on the line
  * after it, past blank and `//`-comment lines.
  */
-/**
- * The start of the code a directive ending at `end` covers: the first line
- * after it that is not blank or a `//` comment (as TypeScript applies it).
- */
-function lineCoveredBy(text: string, end: number): number | undefined {
-  let p = text.indexOf("\n", end);
-  while (p >= 0) {
-    const next = text.indexOf("\n", p + 1);
-    const line = text.slice(p + 1, next < 0 ? text.length : next);
-    const trimmed = line.trim();
-    if (trimmed !== "" && !trimmed.startsWith("//"))
-      return p + 1 + (line.length - line.trimStart().length);
-    p = next;
-  }
-  return undefined;
-}
-
 function suppressedByDirective(st: DirectiveState, d: ts.Diagnostic): boolean {
   if (d.start === undefined || d.category !== ts.DiagnosticCategory.Error) return false;
   const text = st.file.text;

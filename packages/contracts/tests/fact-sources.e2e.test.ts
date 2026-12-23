@@ -13,68 +13,54 @@ import { ContractProject } from "./helpers/contract-project.js";
 
 const HEADER = `import "@typesugar/contracts/syntax";
 import { requires, ensures } from "@typesugar/contracts";
-import { refinement } from "@typesugar/type-system";
-import type { Refined, Positive } from "@typesugar/type-system";
+import { frozen, refinement } from "@typesugar/type-system";
+import type { Frozen, Refined, Positive } from "@typesugar/type-system";
 `;
 
 const project = new ContractProject({
   "frozen.ts": `${HEADER}
 type Dates = { readonly start: Date; readonly end: Date };
-/**
- * @refinement $.start < $.end
- * @frozen
- */
-export type Range = Refined<Dates, "Range">;
-const range = refinement<Dates, "Range">((r) => r.start < r.end, "Range");
+/** @refinement $.start < $.end */
+export type Range = Frozen<Refined<Dates, "Range">>;
+const range = frozen(refinement<Dates, "Range">((r) => r.start < r.end, "Range"));
 export function days(r: Range): boolean { requires: { r.start < r.end; } return r.start < r.end; }
 export function movedStart() {
-  const r = range.refine(Object.freeze({ start: new Date(1), end: new Date(2) }));
+  const r = range.refine({ start: new Date(1), end: new Date(2) });
   r.start.setTime(99);
   return days(r);
 }
-/**
- * @refinement $.size > 0
- * @frozen
- */
-export type NonEmptyMap = Refined<Map<string, number>, "NonEmptyMap">;
-const nonEmpty = refinement<Map<string, number>, "NonEmptyMap">((m) => m.size > 0, "NonEmptyMap");
-export function count(m: NonEmptyMap): number { requires: { m.size > 0; } return m.size; }
-export function cleared() {
-  const m = nonEmpty.refine(Object.freeze(new Map([["a", 1]])));
-  m.clear();
-  return count(m);
+/** @refinement $.search === "" */
+export type Bare = Frozen<Refined<URL, "Bare">>;
+const bare = frozen(refinement<URL, "Bare">((u) => u.search === "", "Bare"));
+export function path(u: Bare): string { requires: { u.search === ""; } return u.href; }
+export function searched() {
+  const url = new URL("https://a.example");
+  const u = bare.refine(url);
+  url.search = "?q";
+  return path(u);
 }
 class Box { #n = 1; get n(): number { return this.#n; } empty() { this.#n = 0; } }
-/**
- * @refinement $.n > 0
- * @frozen
- */
-export type Full = Refined<Box, "Full">;
-const full = refinement<Box, "Full">((b) => b.n > 0, "Full");
+/** @refinement $.n > 0 */
+export type Full = Frozen<Refined<Box, "Full">>;
+const full = frozen(refinement<Box, "Full">((b) => b.n > 0, "Full"));
 export function peek(b: Full): number { requires: { b.n > 0; } return b.n; }
-export function emptied() { const b = full.refine(Object.freeze(new Box())); b.empty(); return peek(b); }
+export function emptied() { const b = full.refine(new Box()); b.empty(); return peek(b); }
 class Cell { accessor n = 1; }
-/**
- * @refinement $.n > 0
- * @frozen
- */
-export type FullCell = Refined<Readonly<Cell>, "FullCell">;
-const fullCell = refinement<Readonly<Cell>, "FullCell">((c) => c.n > 0, "FullCell");
+/** @refinement $.n > 0 */
+export type FullCell = Frozen<Refined<Readonly<Cell>, "FullCell">>;
+const fullCell = frozen(refinement<Readonly<Cell>, "FullCell">((c) => c.n > 0, "FullCell"));
 export function look(c: FullCell): number { requires: { c.n > 0; } return c.n; }
 export function reset() {
   const cell = new Cell();
-  const c = fullCell.refine(Object.freeze(cell));
+  const c = fullCell.refine(cell);
   cell.n = -5;
   return look(c);
 }
 `,
   "frozen-order.ts": `${HEADER}
 type Texts = { readonly lo: string; readonly hi: string };
-/**
- * @refinement $.lo < 3 && $.hi > 5
- * @frozen
- */
-export type Apart = Refined<Texts, "Apart">;
+/** @refinement $.lo < 3 && $.hi > 5 */
+export type Apart = Frozen<Refined<Texts, "Apart">>;
 export function inOrder(t: Apart): boolean { requires: { t.lo < t.hi; } return true; }
 `,
   "receivers.ts": `${HEADER}
@@ -177,11 +163,8 @@ export function order(a: Big): bigint { requires: { a > 9007199254740000; } retu
   "keeps-proving.ts": `${HEADER}
 import { Positive as Checked } from "@typesugar/type-system";
 type Bounds = { readonly lo: number; readonly hi: number; readonly tag?: "a" | "b" };
-/**
- * @refinement $.lo <= $.hi && $.tag !== "b"
- * @frozen
- */
-export type Interval = Refined<Bounds, "Interval">;
+/** @refinement $.lo <= $.hi && $.tag !== "b" */
+export type Interval = Frozen<Refined<Bounds, "Interval">>;
 export function width(i: Interval): number { requires: { i.lo <= i.hi; } return i.hi - i.lo; }
 class Shape { scale(by: Positive): number { return by; } other(n: number): number { return n; } }
 interface Named { name(): string }
@@ -224,15 +207,15 @@ afterAll(() => {
 
 const { PreconditionError, PostconditionError } = contracts;
 
-describe("@frozen gives facts only about properties that hold primitives", () => {
-  it.each(["movedStart", "cleared", "emptied", "reset"])("%s: the check stays", (name) => {
+describe("a frozen type gives facts only about properties that hold primitives", () => {
+  it.each(["movedStart", "searched", "emptied", "reset"])("%s: the check stays", (name) => {
     expect(() => project.load("frozen.ts")[name]()).toThrow(PreconditionError);
   });
 
   it("says which property can still change", () => {
     const { warnings } = project.transform("frozen.ts");
-    expect(warnings.some((w) => /Range.*@frozen.*'start' can change/.test(w))).toBe(true);
-    expect(warnings.some((w) => /NonEmptyMap.*@frozen.*'size' can change/.test(w))).toBe(true);
+    expect(warnings.some((w) => /Range.*'start' can change/.test(w))).toBe(true);
+    expect(warnings.some((w) => /Bare.*'search' can change/.test(w))).toBe(true);
   });
 
   it("strings are not ordered as numbers", () => {

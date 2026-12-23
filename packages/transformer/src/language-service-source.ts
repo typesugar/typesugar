@@ -96,8 +96,16 @@ export interface SourceMethodsContext {
   expanded: ts.LanguageService;
   /** The project's host, its `getScriptSnapshot` and `getScriptVersion` reading the source. */
   sourceHost: ts.LanguageServiceHost;
-  /** The file's transform, or null for a file TypeScript sees as written. */
+  /**
+   * The file's transform, or null for a file TypeScript sees as written. For
+   * what a request asks about; it may be newer than the program.
+   */
   expandedResult(fileName: string): ExpandedFile | null;
+  /**
+   * The transform whose code the program holds: for what TypeScript answered.
+   * A file that a macro reads can be saved while TypeScript works.
+   */
+  programResult(fileName: string): ExpandedFile | null;
   /**
    * With these files' texts replaced, the code a file would expand to; null
    * when its transform throws.
@@ -116,7 +124,7 @@ export interface SourceMethodsContext {
 type Method = (...args: never[]) => unknown;
 
 export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMethodsContext): void {
-  const { tsModule, expanded, sourceHost, expandedResult, toSourceSpan } = ctx;
+  const { tsModule, expanded, sourceHost, expandedResult, programResult, toSourceSpan } = ctx;
   const { declarationSpan, toExpandedName, nameSpan } = sourceAnswers(ctx);
   const target = proxy as unknown as Record<string, Method>;
   const own = expanded as unknown as Record<string, Method>;
@@ -252,7 +260,7 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
       return { spans: [], endOfLineState: tsModule.EndOfLineState.None };
     }
     const result = expanded.getEncodedSemanticClassifications(fileName, expandedSpan, ...rest);
-    if (!expandedResult(fileName)) return result;
+    if (!programResult(fileName)) return result;
     const names = new Map<number, [number, number, number]>();
     for (let i = 0; i < result.spans.length; i += 3) {
       const [start, length, kind] = result.spans.slice(i, i + 3);
@@ -279,7 +287,7 @@ export function installSourceMethods(proxy: ts.LanguageService, ctx: SourceMetho
 
   /** Null for a declaration that a macro generated. */
   function sourceItem(item: ts.CallHierarchyItem): ts.CallHierarchyItem | null {
-    const result = expandedResult(item.file);
+    const result = programResult(item.file);
     if (!result) return item;
     // The file itself, for a call at the top level.
     if (item.selectionSpan.length === 0) {
@@ -442,7 +450,7 @@ interface Documented {
 
 /** For the methods `language-service.ts` overrides: parts of TypeScript's answers, on the source. */
 export function sourceAnswers(ctx: SourceMethodsContext) {
-  const { tsModule, expanded, expandedResult, toSourceSpan } = ctx;
+  const { tsModule, expanded, expandedResult, programResult, toSourceSpan } = ctx;
 
   /**
    * The source of a declaration or statement that TypeScript found in the
@@ -453,7 +461,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
    * of the same kind around the text that maps.
    */
   function declarationSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
-    const result = expandedResult(fileName);
+    const result = programResult(fileName);
     if (!result) return span;
     const { original, code, mapper } = result;
     const expandedFile = expanded.getProgram()?.getSourceFile(fileName);
@@ -554,7 +562,8 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const places = new Map<number, number>();
     const ranks = new Map<number, number>();
     const expandedFile = expanded.getProgram()?.getSourceFile(fileName);
-    if (!expandedFile) return places;
+    // Not kept for a transform that the program doesn't hold.
+    if (expandedFile?.text !== result.code) return places;
     byName.set(name, places);
     const sourceFile = sourceFileOf(tsModule, fileName, result);
     const { length } = name;
@@ -634,7 +643,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
 
   /** The source of a use of a name; null when generated code only maps onto one. */
   function nameSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
-    const result = expandedResult(fileName);
+    const result = programResult(fileName);
     const mapped = toSourceSpan(fileName, span);
     if (!result || !mapped) return mapped;
     const name = result.code.slice(span.start, span.start + span.length);
@@ -688,9 +697,9 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const inExpanded = at === null ? undefined : locate(expanded, fileName, at);
     const words = new Set([sourceText(fileName, position)]);
     for (const { fileName: file, textSpan } of inExpanded ?? []) {
-      if (!expandedResult(file)) words.add(sourceText(file, textSpan));
+      if (!programResult(file)) words.add(sourceText(file, textSpan));
     }
-    const touchesExpanded = inExpanded?.some((location) => expandedResult(location.fileName));
+    const touchesExpanded = inExpanded?.some((location) => programResult(location.fileName));
     if (!touchesExpanded && !isInExpandedFile(words)) return inExpanded;
     if (!inExpanded) return undefined;
 
@@ -769,7 +778,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     }
     if (files.some(({ fileName }) => hasUnknownUseIn(fileName, name, inSource))) return false;
 
-    const sources = files.map((file) => expandedResult(file.fileName)?.original ?? file.text);
+    const sources = files.map((file) => programResult(file.fileName)?.original ?? file.text);
     let newName = `${name}_`;
     while ([...sources, ...files.map((file) => file.text)].some((text) => text.includes(newName))) {
       newName += "_";
@@ -783,7 +792,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     // generated string, and wouldn't follow it: `shape._tag === "Circle"`,
     // `/^Circle/`, `{ Circle: 1 }[shape._tag]`.
     const hasOtherUse = files.some((file, i) => {
-      const result = expandedResult(file.fileName);
+      const result = programResult(file.fileName);
       const source = result ? sourceFileOf(tsModule, file.fileName, result) : file;
       const starts = new Set(placesIn(file.fileName, inSource).map((at) => at.textSpan.start));
       return textsIn(sources[i], name).some(
@@ -794,7 +803,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     const mentions = (text: string) => text.toLowerCase().includes(name.toLowerCase());
     return files
       .filter(
-        (file, i) => expandedResult(file.fileName) && (mentions(sources[i]) || mentions(file.text))
+        (file, i) => programResult(file.fileName) && (mentions(sources[i]) || mentions(file.text))
       )
       .every((file) => {
         const places = placesIn(file.fileName, inExpanded);
@@ -895,7 +904,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
   ): boolean {
     const names = new Map<string, Set<string>>();
     for (const { fileName, textSpan } of inExpanded) {
-      const code = expandedResult(fileName)?.code;
+      const code = programResult(fileName)?.code;
       if (code === undefined) continue;
       const ofFile = names.get(fileName) ?? new Set();
       names.set(fileName, ofFile.add(code.slice(textSpan.start, textSpan.start + textSpan.length)));
@@ -910,7 +919,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     name: string,
     inSource: readonly ts.RenameLocation[]
   ): boolean {
-    const result = expandedResult(fileName);
+    const result = programResult(fileName);
     const sourceFile = result
       ? sourceFileOf(tsModule, fileName, result)
       : expanded.getProgram()?.getSourceFile(fileName);
@@ -989,7 +998,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
 
   /** The source of a span, if it has the same text there. */
   function sameText(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
-    const code = expandedResult(fileName)?.code;
+    const code = programResult(fileName)?.code;
     const mapped = toSourceSpan(fileName, span);
     if (code === undefined || !mapped) return mapped;
     const text = code.slice(span.start, span.start + span.length);
@@ -1087,7 +1096,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       ...diagnostic,
       relatedInformation: diagnostic.relatedInformation.flatMap((related) => {
         const { file, start, length = 0 } = related;
-        const result = file && expandedResult(file.fileName);
+        const result = file && programResult(file.fileName);
         if (!result || start === undefined) return [related];
         const span = declarationSpan(file.fileName, { start, length });
         return span
@@ -1144,7 +1153,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     fileName: string,
     infos: readonly ts.ApplicableRefactorInfo[]
   ): ts.ApplicableRefactorInfo[] {
-    const result = expandedResult(fileName);
+    const result = programResult(fileName);
     const code = result && expanded.getProgram()?.getSourceFile(fileName);
     if (!code) return [...infos];
     const source = sourceFileOf(tsModule, fileName, result);

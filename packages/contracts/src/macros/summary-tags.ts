@@ -1,13 +1,14 @@
 /**
  * What `@contract` writes on an exported function for callers in other packages
- * (PEP-069 Wave 4, BUILD-TIME ONLY).
+ * (PEP-069 Waves 4 and 6, BUILD-TIME ONLY).
  *
- * An `ensures:` block is in the function's body, which a `.d.ts` drops, so the
+ * The contract blocks are in the function's body, which a `.d.ts` drops, so the
  * conditions a caller can use go into the declaration's JSDoc, with what this
- * build did about them:
+ * build did about the `ensures:` ones:
  *
  * ```ts
  * /**
+ *  * @contractRequires Number.isFinite(n)
  *  * @contractEnsures result >= 0
  *  * @contractStatus checked
  *  *\/
@@ -21,15 +22,20 @@ import * as ts from "typescript";
 import { isSyntheticNode, trustedCallee, type MacroContext } from "@typesugar/core";
 import {
   ENSURES_TAG,
+  REQUIRES_TAG,
   STATUS_TAG,
   isReplacedInItsFile,
+  requiresOf,
   summaryOf,
   tagTextOf,
   type SummarisedFunction,
 } from "../prover/callee-summary.js";
 import type { ConditionOutcome } from "./report.js";
 
-/** The tags for `fn`, given what became of each of its `ensures:` conditions. */
+/**
+ * The tags for `fn`: what it requires of its callers, and, given what became of
+ * each of its `ensures:` conditions, what it promises them.
+ */
 export function summaryTags(
   ctx: MacroContext,
   fn: SummarisedFunction,
@@ -37,15 +43,22 @@ export function summaryTags(
 ): string[] {
   // `fn` may be a copy with the same body; the checker knows the original.
   const written = fn.body?.parent as SummarisedFunction | undefined;
-  if (outcomes.size === 0 || !written || isSyntheticNode(written) || written.body !== fn.body) {
+  if (!written || isSyntheticNode(written) || written.body !== fn.body) {
     return [];
   }
   if (!isExported(ctx.typeChecker, written) || isReplacedInItsFile(ctx.program, written)) return [];
-  const conditions = summaryOf(ctx.program, written)?.conditions.flatMap((condition) => {
-    const text = tagTextOf(condition);
-    return text === undefined ? [] : [`@${ENSURES_TAG} ${text}`];
-  });
-  if (!conditions?.length) return [];
+  const tagged = (
+    tag: string,
+    conditions: ReadonlyArray<{ readonly expression: ts.Expression | undefined }> = []
+  ): string[] =>
+    conditions.flatMap(({ expression }) => {
+      const text = expression && tagTextOf(expression);
+      return text === undefined ? [] : [`@${tag} ${text}`];
+    });
+  const requires = tagged(REQUIRES_TAG, requiresOf(ctx.program, written)?.conditions);
+  const ensures =
+    outcomes.size === 0 ? [] : tagged(ENSURES_TAG, summaryOf(ctx.program, written)?.conditions);
+  if (ensures.length === 0) return requires;
 
   // The status covers every condition, those a caller can't use included.
   const all = [...outcomes.values()];
@@ -55,7 +68,7 @@ export function summaryTags(
       ? "checked"
       : "proven";
   const assumes = status === "stripped" ? [] : assumptionsOf(ctx, written, all);
-  return [...conditions, [`@${STATUS_TAG} ${status}`, ...assumes].join(" ")];
+  return [...requires, ...ensures, [`@${STATUS_TAG} ${status}`, ...assumes].join(" ")];
 }
 
 /** The sources of the facts the proofs used, but for `body`, which is the function itself. */

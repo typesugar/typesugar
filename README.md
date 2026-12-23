@@ -103,10 +103,12 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 
 ### Ecosystem Integrations
 
-| Package                              | Description                              |
-| ------------------------------------ | ---------------------------------------- |
-| [@typesugar/effect](packages/effect) | Effect-TS services, layers, optimization |
-| [@typesugar/sql](packages/sql)       | Doobie-like SQL DSL                      |
+| Package                                                | Description                                                         |
+| ------------------------------------------------------ | ------------------------------------------------------------------- |
+| [@typesugar/effect](packages/effect)                   | Effect-TS services, layers, optimization                            |
+| [@typesugar/sql](packages/sql)                         | Doobie-like SQL DSL                                                 |
+| [@typesugar/graphql](packages/graphql)                 | GraphQL queries typed from a schema file (experimental, not on npm) |
+| [@typesugar/schema-provider](packages/schema-provider) | Base for macros typed from a schema file (experimental, not on npm) |
 
 ### Developer Experience
 
@@ -129,7 +131,6 @@ actively maintained surface.
 | [@typesugar/parser](packages/parser)           | PEG parser generation                                               |
 | [@typesugar/codec](packages/codec)             | Versioned codecs, schema evolution                                  |
 | [@typesugar/collections](packages/collections) | HashSet/HashMap (still released — `@typesugar/graph` depends on it) |
-| [@typesugar/erased](packages/erased)           | Type erasure / dyn Trait                                            |
 | [@typesugar/strings](packages/strings)         | `regex`, `html`, `raw` tagged templates                             |
 
 ## Getting Started

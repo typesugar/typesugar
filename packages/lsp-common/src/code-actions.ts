@@ -8,6 +8,7 @@
  */
 
 import * as ts from "typescript";
+import { tagParts } from "@typesugar/core";
 import { findNodeAtOffset, findAncestor, getDecoratorName } from "./ast-helpers.js";
 
 /**
@@ -69,8 +70,9 @@ export function computeMacroCodeActions(
     if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
       return manifest.expressionMacroNames.has(n.expression.text);
     }
-    if (ts.isTaggedTemplateExpression(n) && ts.isIdentifier(n.tag)) {
-      return manifest.taggedTemplateMacroNames.has(n.tag.text);
+    if (ts.isTaggedTemplateExpression(n)) {
+      const tag = tagParts(n.tag);
+      return !!tag && manifest.taggedTemplateMacroNames.has(tag.base.text);
     }
     return false;
   });
@@ -79,8 +81,8 @@ export function computeMacroCodeActions(
     const macroName =
       ts.isCallExpression(macroCall) && ts.isIdentifier(macroCall.expression)
         ? macroCall.expression.text
-        : ts.isTaggedTemplateExpression(macroCall) && ts.isIdentifier(macroCall.tag)
-          ? macroCall.tag.text
+        : ts.isTaggedTemplateExpression(macroCall)
+          ? (tagParts(macroCall.tag)?.base.text ?? "macro")
           : "macro";
 
     actions.push({

@@ -54,12 +54,13 @@ PEP for migration):
   condition that a JSDoc tag carries, with `ts.createSourceFile` (not
   `ctx.parseExpression`: it runs per `ts.Program`, outside any `MacroContext`).
   Two users: the predicate of a refined type's `@refinement` tag
-  (`refinement-index.ts`) and a published function's `@contractEnsures` tags
-  (`callee-summary.ts`). The text lives in a comment, so the checker hands it
+  (`refinement-index.ts`) and a published function's `@contractRequires` and
+  `@contractEnsures` tags (`callee-summary.ts`). The text lives in a comment, so the checker hands it
   over only as text (`ts.getTextOfJSDocComment`); there is no AST to receive
   and keep, and a `.d.ts` has no function body to read a condition from
   instead. The first is user-written source; the second `@contract` prints
-  from an AST. Both only become facts: no code is generated from them. The one
+  from an AST. They only become facts, or errors about a call that breaks a condition: no code is
+  generated from them. The one
   rewrite before parsing, `${N}` → a placeholder identifier for a refinement's
   type parameter, works on the scanner's tokens, not a regex; after parsing,
   `$`, the placeholders and a summary's names are substituted on the syntax
@@ -181,13 +182,17 @@ the call), replacing the process-wide `standaloneExtensionRegistry`.
 shape: `resolveLayer` reads each `@layer` decorator from its declaration and
 matches services by the declaration their names resolve to. So are refinement
 facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
-refined type's `@refinement`/`@widens`/`@decidable`/`@frozen` tags from the alias a
+refined type's `@refinement`/`@widens`/`@decidable` tags from the alias a
 parameter's type resolves to, built-ins included. So are the facts of a function's
 body (`prover/body-facts.ts`): read from the statements the user wrote, and none at all when
 another macro has rebuilt the body. So is what a function's `ensures:` promises its callers
 (`prover/callee-summary.ts`): read from its declaration, or from the tags in its `.d.ts`, and
-none when another macro is on it. A file that used one from another file records it
-(`recordCrossFileFact`), so that `watch` and the pipeline expand it again when that changes. So is which typeclass a
+none when another macro is on it. So is what its `requires:` asks of them, and whether each call
+in a file meets it (`prover/call-sites.ts`, before any macro in the file expands). What a file's
+expansion read in other files is recorded (`recordCrossFileRead` in `@typesugar/core`: a log, not a
+lookup), so that `watch` and the pipeline expand it again when that changes; a new cross-file read
+that output or an error rests on must record itself too. A type the checker gives needs no record: a file that
+a macro changed counts as resting on every type it can reach (`recordExpanded`; under `watch`, every file does). So is which typeclass a
 `@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
 resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
 declaration emit dropped, read from the companion member's own `@impl
@@ -269,17 +274,18 @@ Macros matched by bare name, for a stated reason:
 
 JSDoc tags matched by bare name, for a stated reason:
 
-- `@refinement`, `@widens`, `@decidable` and `@frozen` on a type alias
+- `@refinement`, `@widens` and `@decidable` (and `@frozen`, only to report that it does nothing) on a type alias
   (`contracts/src/prover/refinement-index.ts`): a tag has no import to resolve, and must
   still be readable in a published `.d.ts`, where declaration emit drops unused imports.
   They are read only from the declaration of a type that carries `Refined`'s brand, and
   only at a real tag position (`isJSDocTagAtLineStart`).
-- `@contractEnsures` and `@contractStatus` on a function or static method in a `.d.ts`
-  (`contracts/src/prover/callee-summary.ts`): what `@contract` leaves behind of its
-  `ensures:` blocks, for the reason above. Read only from the declaration a call's callee
+- `@contractRequires`, `@contractEnsures` and `@contractStatus` on a function or static method
+  in a `.d.ts` (`contracts/src/prover/callee-summary.ts`): what `@contract` leaves behind of its
+  `requires:` and `ensures:` blocks, for the reason above. Read only from the declaration a call's callee
   resolves to, and only at a real tag position. The names are ours alone (`@ensures` is not).
 - Any tag that is the name of a registered attribute macro, on a function whose summary is
-  read (`isOnlyOurs` in the same file): it only ends summaries, never gives one.
+  read (`isOnlyOurs` in the same file), or on code whose calls are looked at
+  (`mayBeRewritten`): it only ends summaries and leaves calls unknown, never gives a fact.
 - `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
   the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
   decorator form is resolved to `@typesugar/type-system`'s export.

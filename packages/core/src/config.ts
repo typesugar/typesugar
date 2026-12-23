@@ -48,6 +48,12 @@ export interface ContractsConfig {
   mode?: "full" | "assertions" | "none";
   /** Attempt compile-time proofs to eliminate runtime checks */
   proveAtCompileTime?: boolean;
+  /**
+   * With `proveAtCompileTime`, warn of each call whose `requires` could not be
+   * proven (default `"off"`). A call that is proven to break one is an error
+   * whatever this says.
+   */
+  warnOnUnprovenCallSite?: "off" | "warn";
   /** Fine-grained stripping per contract type */
   strip?: {
     preconditions?: boolean;
@@ -420,6 +426,7 @@ function initializeConfig(): void {
     contracts: {
       mode: "full",
       proveAtCompileTime: false,
+      warnOnUnprovenCallSite: "off",
       strip: {},
     },
     features: {},

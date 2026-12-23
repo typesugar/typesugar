@@ -210,6 +210,12 @@ export {
 
 export { getOrCreateWeak } from "./weak-cache.js";
 
+// Files macros read during expansion (PEP-067 Wave 1)
+export { tagParts, type TagParts } from "./member-tag.js";
+export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
+export { hashFileOnDisk, settledFileStamp } from "./file-hash.js";
+export { isWithinDirectory, projectRoots } from "./project-roots.js";
+
 // AST Utilities
 export {
   hasExportModifier,
@@ -263,20 +269,35 @@ export { labeledStatementsIn } from "./labeled-statements.js";
 
 // Checks that read a whole file, registered by a package's ./macros entry
 export { registerFileCheck, runFileChecks, type FileCheck } from "./file-checks.js";
+export {
+  UNUSED_EXPECT_ERROR,
+  acceptsError,
+  commentDirectives,
+  directiveAbove,
+  lineCoveredBy,
+  usedDirectivesIn,
+  withoutUsedDirectives,
+  type CommentDirective,
+} from "./expected-errors.js";
 
 // Uses of a package's exports in a file, by identity
 export { ImportedUses } from "./imported-uses.js";
 
 // Is a type a `Refined` type (@typesugar/type-system)?
-export { refinedBrandOf } from "./refined-brand.js";
+export { excludesRefined, isFrozenType, refinedBrandOf } from "./refined-brand.js";
 
 // What the contracts prover did, for `typesugar check --contracts-report`
 export {
   recordContractCondition,
   recordUncheckedRoute,
+  recordContractCall,
+  countContractCalls,
   contractsReportFor,
   type ContractsReport,
   type ContractConditionRecord,
+  type ContractCallRecord,
+  type CallSiteCounts,
+  type PublishedRequires,
   type UncheckedRouteRecord,
   type TrustedFact,
   type ReportSite,
@@ -288,8 +309,11 @@ export {
 export {
   followCrossFileFacts,
   canUseCrossFileFacts,
-  recordCrossFileFact,
-  crossFileFactsUsedIn,
+  startCrossFileReads,
+  recordCrossFileRead,
+  recordExpanded,
+  crossFileReadsOf,
+  type CrossFileReads,
 } from "./cross-file-facts.js";
 
 // Receiver vs. an extension function's first parameter (transformer + suppression)

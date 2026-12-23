@@ -6,6 +6,8 @@
  * - `requires(condition, message?)` — Precondition (inline)
  * - `ensures(condition, message?)` — Postcondition (inline)
  * - `old(expr)` — Capture pre-call value (inside ensures)
+ * - `forall(xs, predicate)`, `exists(xs, predicate)` — Conditions about the elements of an
+ *   array, or the integers in a `range(from, to)`
  * - `@contract` — Decorator enabling requires:/ensures:/assert: labeled blocks
  * - `@invariant(predicate, message?)` — Class invariant
  * - `comptime(() => expr)` — Compile-time constant evaluation
@@ -112,6 +114,7 @@
 
 // --- Runtime API ---
 export { requires, ensures, old, captureOld, decidable, laws } from "./runtime/api.js";
+export { forall, exists, range, type Range } from "./runtime/quantifiers.js";
 // Runtime stubs for the @invariant / @contract attribute macros (the import
 // survives macro expansion, so the names must exist at runtime).
 export { invariant, contract } from "./runtime/decorators.js";

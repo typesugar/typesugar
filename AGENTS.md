@@ -109,14 +109,15 @@ packages/
 ├── parser/             # @typesugar/parser — PEG parser generation (Boost.Spirit) (frozen, PEP-048)
 ├── collections/        # @typesugar/collections — collection typeclasses, HashSet, HashMap (frozen, PEP-048)
 ├── graph/              # @typesugar/graph — GraphLike typeclass, graph algorithms, state machines (Boost.Graph)
-├── erased/             # @typesugar/erased — typeclass-based type erasure (dyn Trait) (frozen, PEP-048)
 ├── codec/              # @typesugar/codec — versioned codecs, schema evolution (serde) (frozen, PEP-048)
 ├── math/               # @typesugar/math — math types and typeclasses (frozen, PEP-048)
 ├── mapper/             # @typesugar/mapper — zero-cost object mapping
 │
 │   ## Ecosystem Integrations
 ├── effect/             # @typesugar/effect — Effect TS integration (@service, @layer, layerMake, resolveLayer, derives)
-└── sql/                # @typesugar/sql — typed SQL fragments
+├── sql/                # @typesugar/sql — typed SQL fragments
+├── schema-provider/    # @typesugar/schema-provider — base for macros typed from a schema file (experimental, unpublished, PEP-067)
+└── graphql/            # @typesugar/graphql — `gql` typed from a checked-in schema (experimental, unpublished, PEP-067)
 ```
 
 ---
@@ -134,7 +135,6 @@ packages/
 | `@typesugar/parser`           | PEG grammar DSL, parser combinators, tagged template macro                                                                                                | Compile-time code gen                     |
 | `@typesugar/fusion`           | Single-pass lazy iterator pipelines, element-wise vec operations                                                                                          | Matrix operations                         |
 | `@typesugar/graph`            | GraphLike<G,N,E> typeclass, graph algorithms (topo sort, SCC, Dijkstra), state machines                                                                   | Visual rendering                          |
-| `@typesugar/erased`           | Typeclass-based type erasure, vtable dispatch, capability widen/narrow                                                                                    | Typeclass definitions                     |
 | `@typesugar/codec`            | Versioned schema builder, JSON/binary codecs, migration chain generation                                                                                  | Transport/network layer                   |
 
 **Key clarifications:**

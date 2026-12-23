@@ -20,10 +20,7 @@
  *   string, regular expression or template literal, as a property name, or
  *   bound by a nested function (`$.every(($) => ...)`) is left alone. It may
  *   name nothing else but standard globals (see `./predicate-scope.ts`).
- * - `@frozen`: the type's constructor freezes its values (`Vec`), so facts
- *   about the value's own properties keep holding, if those hold primitives.
- *   Without it a refinement of an object or array gives no facts: the value
- *   may have changed since it was checked (see `./extract.ts`).
+ *   Which of an object's or array's facts a value keeps: see `./extract.ts`.
  * - `@widens A, B`: the type is a subtype of the refined types `A` and `B`,
  *   names resolved through the checker from the declaration's own scope (so
  *   through its file's imports). Their facts hold for its values too. A name
@@ -44,7 +41,13 @@
  */
 
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
+import {
+  isFrozenType,
+  isJSDocTagAtLineStart,
+  isSyntheticNode,
+  numberToExpression,
+  recordCrossFileRead,
+} from "@typesugar/core";
 import { predicateImpurity } from "../parser/purity.js";
 import { parsePredicate } from "./expr.js";
 import { parseExpressionText } from "./expression-text.js";
@@ -81,8 +84,6 @@ export interface RefinementDeclaration {
   readonly typeParameters: readonly string[];
   readonly decidability?: Decidability;
   readonly preferredStrategy?: ProofStrategy;
-  /** `@frozen`: values are frozen when they are made. */
-  readonly frozen: boolean;
   /** The refined types this one widens to (`@widens`), as declarations. */
   readonly widens: readonly ts.TypeAliasDeclaration[];
   /** Malformed tags and unresolved names, to surface as warnings. */
@@ -493,7 +494,7 @@ export function instantiatePredicate(
 
 /**
  * The JSDoc tags of `declaration`. TypeScript also returns words in prose and
- * fenced examples ("unlike a @frozen type"), which must not give facts.
+ * fenced examples ("unlike a @widens type"), which must not give facts.
  */
 function tagsOf(declaration: ts.TypeAliasDeclaration): ts.JSDocTag[] {
   return ts.getJSDocTags(declaration).filter(isJSDocTagAtLineStart);
@@ -531,6 +532,11 @@ function isRefinedTarget(
   }
 }
 
+function isFrozen(checker: ts.TypeChecker, declaration: ts.TypeAliasDeclaration): boolean {
+  const symbol = checker.getSymbolAtLocation(declaration.name);
+  return symbol !== undefined && isFrozenType(checker.getDeclaredTypeOfSymbol(symbol));
+}
+
 function deriveRefinement(
   program: ts.Program,
   declaration: ts.TypeAliasDeclaration
@@ -542,7 +548,6 @@ function deriveRefinement(
   const widenNames: string[] = [];
   const problems: string[] = [];
   let tagged = false;
-  let frozen = false;
 
   for (const tag of tagsOf(declaration)) {
     const text = (ts.getTextOfJSDocComment(tag.comment) ?? "").trim();
@@ -554,7 +559,11 @@ function deriveRefinement(
         else predicate = text;
         break;
       case "frozen":
-        frozen = true;
+        tagged = true;
+        problems.push(
+          "@frozen does nothing. Write the type as Frozen<Refined<...>>, and make its values with " +
+            `frozen(refinement(...)), which freezes them (both from "@typesugar/type-system")`
+        );
         break;
       case "widens":
         tagged = true;
@@ -633,10 +642,10 @@ function deriveRefinement(
     );
     if (parsed.problem) problems.push(parsed.problem);
     template = parsed.template;
-    if (frozen && template && !ownPropertiesRead(template.expression)) {
+    if (template && !ownPropertiesRead(template.expression) && isFrozen(checker, declaration)) {
       problems.push(
-        "@frozen: the predicate reads more than the value's own properties, which freezing it " +
-          `does not fix, so it gives no facts: ${predicate}`
+        "the predicate reads more than the value's own properties, which freezing it does not " +
+          `fix, so it gives no facts: ${predicate}`
       );
     }
   }
@@ -649,7 +658,6 @@ function deriveRefinement(
     typeParameters,
     decidability,
     preferredStrategy,
-    frozen,
     widens,
     problems,
   };
@@ -745,6 +753,17 @@ function literalValue(
 
 const MAX_ALIAS_DEPTH = 16;
 
+/** The file being expanded asked what `declaration` states: its tags are no part of the type. */
+function recordAliasRead(
+  program: ts.Program,
+  declaration: ts.TypeAliasDeclaration,
+  refinement: RefinementDeclaration | undefined
+): void {
+  const file = declaration.getSourceFile();
+  if (program.isSourceFileDefaultLibrary(file)) return;
+  recordCrossFileRead(program, file, refinement ? "used" : "seen");
+}
+
 /**
  * Follow the alias `symbol` applied to `args` to the first declaration that
  * states refinement facts: an untagged alias of another alias (`type P =
@@ -763,6 +782,7 @@ function resolveAlias(
   if (!declaration) return undefined;
 
   const refinement = getRefinementDeclaration(program, declaration);
+  recordAliasRead(program, declaration, refinement);
   if (refinement) {
     const map = new Map<string, LiteralArgument | undefined>();
     refinement.typeParameters.forEach((name, i) => map.set(name, literalValue(checker, args[i])));

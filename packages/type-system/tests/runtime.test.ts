@@ -77,6 +77,23 @@ describe("TSP-6: Vec length invariant", () => {
     expect(() => (v as any).pop()).toThrow(TypeError);
   });
 
+  it("isVec says of the elements only what the value's type says", () => {
+    const header = `import { isVec, Vec, type Positive } from "@typesugar/type-system";
+declare const value: unknown;
+declare const numbers: Vec<number, 2>;
+declare const positives: readonly Positive[];
+`;
+    expect(
+      typeErrors(`${header}
+if (isVec(value)) { const v: Vec<unknown, number> = value; }
+if (isVec(positives)) { const v: Vec<Positive, number> = positives; }
+if (isVec(numbers)) { const v: Vec<number, 2> = numbers; }
+`)
+    ).toEqual([]);
+    expect(typeErrors(`${header}isVec<Positive>(value);`)).not.toEqual([]);
+    expect(typeErrors(`${header}isVec<Positive>(numbers);`)).not.toEqual([]);
+  });
+
   it("a short array is not accepted as a longer Vec at the type level", () => {
     const errs = typeErrors(`import { Vec } from "@typesugar/type-system";
 export const v: Vec<number, 3> = Vec.from([1, 2]);

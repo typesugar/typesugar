@@ -65,7 +65,6 @@ Powerful abstractions with zero runtime cost:
 | Guide                                          | Description                                             |
 | ---------------------------------------------- | ------------------------------------------------------- |
 | [Functional Programming](./fp.md)              | Option, Either, IO with @opaque dot syntax              |
-| [Type Erasure](./erased.md)                    | dyn Trait for heterogeneous collections (frozen)        |
 | [Loop Fusion](./fusion.md)                     | Single-pass iterator pipelines                          |
 | [Parser Combinators](./parser.md)              | PEG grammar to parser (Boost.Spirit) (frozen)           |
 | [Collections](/reference/packages#collections) | Typeclasses for collections, HashSet, HashMap (frozen)  |
@@ -78,10 +77,11 @@ Powerful abstractions with zero runtime cost:
 
 Supercharge your existing tools:
 
-| Guide                    | Description                               |
-| ------------------------ | ----------------------------------------- |
-| [Effect-TS](./effect.md) | `@service`, `@layer`, `resolveLayer<R>()` |
-| [SQL](./sql.md)          | Doobie-like type-safe SQL                 |
+| Guide                    | Description                                     |
+| ------------------------ | ----------------------------------------------- |
+| [Effect-TS](./effect.md) | `@service`, `@layer`, `resolveLayer<R>()`       |
+| [SQL](./sql.md)          | Doobie-like type-safe SQL                       |
+| [GraphQL](./graphql.md)  | Queries typed from a schema file (experimental) |
 
 ## Developer Experience
 
@@ -146,6 +146,7 @@ import { assert, staticAssert, typeAssert, forAll } from "@typesugar/testing";
 | `summon<T>()`   | `@typesugar/typeclass` | Expression      |
 | `match()`       | `@typesugar/std`       | Expression      |
 | `sql`           | `@typesugar/sql`       | Tagged Template |
+| `gql`           | `@typesugar/graphql`   | Tagged Template |
 | `requires:`     | `@typesugar/contracts` | Labeled Block   |
 | `let:`/`yield:` | `@typesugar/std`       | Labeled Block   |
 | `par:`/`yield:` | `@typesugar/std`       | Labeled Block   |

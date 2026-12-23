@@ -36,7 +36,7 @@ import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext, type TrustedFact } from "@typesugar/core";
 import type { ContractCondition } from "../parser/predicate.js";
 import { constantCondition } from "./constant.js";
-import type { TypeFact } from "./type-facts.js";
+import { trustOf, type TypeFact } from "./type-facts.js";
 import {
   extractTypeFacts,
   extractParameterRefinements,
@@ -436,20 +436,6 @@ export function proveWithTrust(goal: string, facts: TypeFact[]): ProofResult {
       ...needed.flatMap(trustOf),
     ],
   };
-}
-
-/** What believing `fact` relies on. */
-export function trustOf(fact: TypeFact): readonly TrustedFact[] {
-  return (
-    fact.trusts ?? [
-      {
-        source: fact.source ?? "given",
-        variable: fact.variable,
-        type: fact.refinement,
-        predicate: fact.predicate,
-      },
-    ]
-  );
 }
 
 // ============================================================================

@@ -16,6 +16,7 @@ import * as ts from "typescript";
 import {
   ImportedUses,
   refinedBrandOf,
+  recordCrossFileRead,
   registerFileCheck,
   type MacroContext,
 } from "@typesugar/core";
@@ -31,7 +32,7 @@ const WIDENING: ReadonlySet<string> = new Set(["widen", "widenTo"]);
 
 const INSTEAD =
   "Check the value with the target's .refine(), .from() or .safe(), or say that it holds with " +
-  `unsafeRefine<T>(value) from "${TYPE_SYSTEM}".`;
+  `unsafeRefine<T>(value), or unsafeFrozenRefine<T>(value) for a frozen type, from "${TYPE_SYSTEM}".`;
 
 /** Report every `widen` and `widenTo` in the file that no `@widens` tag backs. */
 export function checkWidening(ctx: MacroContext): void {
@@ -113,6 +114,9 @@ function usesOf(
       checker.isTypeAssignableTo(candidate.type, type) &&
       checker.isTypeAssignableTo(type, candidate.type)
   );
+  for (const { use } of matches) {
+    recordCrossFileRead(program, use.refinement.declaration.getSourceFile(), "used");
+  }
   return matches.length > 0 ? matches.map((m) => m.use) : undefined;
 }
 

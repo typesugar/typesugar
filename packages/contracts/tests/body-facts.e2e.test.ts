@@ -15,7 +15,7 @@ const HEADER = `import "@typesugar/contracts/syntax";
 import { old, requires, ensures } from "@typesugar/contracts";
 import { comptime } from "@typesugar/macros";
 import { pure, unsafeRefine, Vec } from "@typesugar/type-system";
-import type { Positive, Finite, NonNegative, Refined } from "@typesugar/type-system";
+import type { Positive, Finite, Frozen, NonNegative, Refined } from "@typesugar/type-system";
 interface Box { n: number }
 declare function next(): number;
 declare function reset(b: Box): boolean;
@@ -345,9 +345,9 @@ const KEPT: Record<string, [fn: string, breaks?: readonly unknown[]]> = {
     MEDDLING((b) => () => (b.n = -1) > 0),
   ],
   // --- properties that freezing does not fix ----------------------------------------------
-  "the size of a frozen Map": [
-    `(m: FullMap): number { if (m.size > 0) { empty(m); assert: { m.size > 0; } } return 1; }`,
-    [Object.freeze(new Map([["a", 1]]))],
+  "the port of a frozen URL": [
+    `(u: Local): number { if (u.port === "80") { move(u); assert: { u.port === "80"; } } return 1; }`,
+    [Object.freeze(new URL("https://a.example:80"))],
   ],
   // --- scopes and operators ---------------------------------------------------------------
   "a precondition about an outer variable of the same name": [
@@ -419,12 +419,9 @@ function trapping(b: Box): Trap { const t = new Trap(); t.box = b; return t; }
 class Indexed { [k: string]: number; n = 1; get g(): number { return (this.n = -1); } }
 class Accessor { accessor g = 1; }
 function disposing(b: Box): Disposable { return { [Symbol.dispose]() { b.n = -1; } }; }
-/**
- * @refinement $.size > 0
- * @frozen
- */
-type FullMap = Refined<Map<string, number>, "FullMap">;
-function empty(m: Map<string, number>): void { m.clear(); }
+/** @refinement $.port === "80" */
+type Local = Frozen<Refined<URL, "Local">>;
+function move(u: URL): void { u.port = "81"; }
 `;
 
 /** `===` is `Eq<Level>`'s here, which finds all levels equal. */
