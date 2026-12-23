@@ -2,7 +2,7 @@
 "@typesugar/effect": minor
 ---
 
-`layer<UserRepo, [Database]>(impl)` makes the same layer as `@layer(UserRepo, { requires: [Database] })` on a `const`, in valid TypeScript. The compiler checks that the names exist, that `impl` has the service's members, and that no required service or error is left out. An implementation that can fail names its error third: `layer<UserRepo, [Database], DbError>(impl)`. A `Context.Tag` you wrote is `layer<typeof Clock>(…)`. `resolveLayer` and `layerMake` accept both spellings in one graph, and `@layer` still works. For an implementation that uses a tag `@service` generates, `typesugar check --strict` checks the lists.
+`layer<UserRepo, [Database]>(impl)` makes the same layer as `@layer(UserRepo, { requires: [Database] })` on a `const`, in valid TypeScript. The compiler checks that the names exist, that `impl` has the service's members, and that no required service or error is left out. An implementation that can fail names its error third: `layer<UserRepo, [Database], DbError>(impl)`. A `Context.Tag` you wrote is `layer<typeof Clock>(…)`. `resolveLayer` and `layerMake` accept both spellings in one graph, and `@layer` still works; a part of its `requires` that isn't a service's name, such as `Tags["Pool"]` or a spread, now gives a warning instead of being dropped silently. For an implementation that uses a tag `@service` generates, `typesugar check --strict` checks the lists.
 
 `resolveLayer<R>()` and `layerMake<R>()` read more in `R`: `typeof Clock`, an alias of a union (`type App = UserRepo | HttpClient`), and the type a `Context.GenericTag` identifies as. A part of `R` that names no service is now an error; it used to be dropped.
 

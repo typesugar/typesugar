@@ -153,7 +153,9 @@ export function hasSourceText(node: ts.Node): boolean {
  * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
  * file imports or declares, so that generated code can use the name there. False
  * for a global. It is told by its type: a signature takes a string first and a
- * function second. An import whose types are missing counts too.
+ * function second, or third after options, also through a rest parameter
+ * (`(...args: Parameters<typeof base>) => base(...args)`). An import whose types
+ * are missing counts too.
  */
 export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
   const parsed = ts.getParseTreeNode(at);
@@ -164,13 +166,49 @@ export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: str
   if (!symbol || symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
   const type = checker.getTypeOfSymbolAtLocation(symbol, location);
   if (type.flags & ts.TypeFlags.Any) return (symbol.flags & ts.SymbolFlags.Alias) !== 0;
-  return type.getCallSignatures().some((signature) => {
-    const [title, body] = signature
-      .getParameters()
-      .map((p) => checker.getTypeOfSymbolAtLocation(p, location));
-    if (!title || !body || !checker.isTypeAssignableTo(checker.getStringType(), title))
-      return false;
-    return (body.isUnion() ? body.types : [body]).some((t) => t.getCallSignatures().length > 0);
+  const global = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
+  const anyFunction = global && checker.getDeclaredTypeOfSymbol(global);
+  const isText = (t: ts.Type | undefined) =>
+    !!t &&
+    checker.isTypeAssignableTo(
+      checker.getStringType(),
+      t.isTypeParameter() ? (checker.getBaseConstraintOfType(t) ?? t) : t
+    );
+  const isBody = (t: ts.Type) =>
+    unionParts(t).some(
+      (part) =>
+        !!(part.flags & ts.TypeFlags.Any) ||
+        part === anyFunction ||
+        part.getCallSignatures().length > 0
+    );
+  return type
+    .getCallSignatures()
+    .flatMap((signature) => argumentLists(checker, signature, location))
+    .some(([title, ...rest]) => isText(title) && rest.slice(0, 2).some(isBody));
+}
+
+const unionParts = (type: ts.Type): readonly ts.Type[] => (type.isUnion() ? type.types : [type]);
+
+/**
+ * The types of the arguments that `signature` takes, a repeated one twice. Several
+ * lists for a rest parameter whose type is a union of tuples, as Deno's `it` has.
+ */
+function argumentLists(
+  checker: ts.TypeChecker,
+  signature: ts.Signature,
+  location: ts.Node
+): Array<readonly ts.Type[]> {
+  const parameters = signature.getParameters();
+  const last = parameters.at(-1)?.valueDeclaration;
+  const types = parameters.map((p) => checker.getTypeOfSymbolAtLocation(p, location));
+  const rest = last && ts.isParameter(last) && last.dotDotDotToken ? types.pop() : undefined;
+  if (!rest) return [types];
+  return unionParts(checker.getBaseConstraintOfType(rest) ?? rest).map((list) => {
+    if (checker.isTupleType(list)) {
+      return [...types, ...checker.getTypeArguments(list as ts.TypeReference)];
+    }
+    const element = checker.getIndexTypeOfType(list, ts.IndexKind.Number);
+    return element ? [...types, element, element] : types;
   });
 }
 
@@ -775,7 +813,7 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
   // below an example.
   if (inFence || prefix.includes("/**")) return "example";
   if (/^[ \t]*$/.test(prefix)) return "line start";
-  if (prefix.split("`").length % 2 === 0) return "example"; // an open backtick
+  if (hasOpenBackticks(prefix)) return "example";
   // The text of a tag runs to the next one that starts a line.
   for (const other of [...((jsDoc as ts.JSDoc).tags ?? [])].reverse()) {
     if (other.pos >= tagPos) continue;
@@ -783,6 +821,16 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
     if (/^[ \t]*$/.test(before(other.pos))) break;
   }
   return "mid-line";
+}
+
+/** Does `text` end inside code in backticks? Two backticks are closed by two. */
+function hasOpenBackticks(text: string): boolean {
+  let open = "";
+  for (const [run] of text.matchAll(/`+/g)) {
+    if (!open) open = run;
+    else if (run === open) open = "";
+  }
+  return open !== "";
 }
 
 /**

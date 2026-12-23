@@ -52,6 +52,7 @@ type Files = Record<string, string>;
 interface Expanded {
   code: Files;
   errors: string[];
+  warnings: string[];
 }
 
 /** Expand every file of the project, in the order given; `effect` is another copy of it to use. */
@@ -63,12 +64,13 @@ function expand(files: Files, order = Object.keys(files), effect?: string): Expa
   const pipeline = pipelines.get(key) ?? new TransformationPipeline(options, roots, host);
   pipelines.set(key, pipeline);
   for (const f of roots) pipeline.invalidate(f);
-  const out: Expanded = { code: {}, errors: [] };
+  const out: Expanded = { code: {}, errors: [], warnings: [] };
   for (const rel of order) {
     const result = pipeline.transform(path.join(DIR, rel));
     out.code[rel] = result.code;
     for (const d of result.diagnostics ?? []) {
-      if (d.severity === "error") out.errors.push(String(d.message ?? d.messageText));
+      const list = d.severity === "error" ? out.errors : out.warnings;
+      list.push(String(d.message ?? d.messageText));
     }
   }
   return out;
@@ -763,6 +765,19 @@ export const app = resolveLayer<UserRepo>();`,
     expect(e.errors[0]).toContain("Give the tag a const of its own (const Pool = …)");
   });
 
+  it.each([
+    [`[Replica["Pool"]]`, [`Replica["Pool"]`]],
+    ["[...others, First]", ["...others"]],
+    ["others", ["requires: others"]],
+  ])("a part of `requires` that names no service is a warning: %s", (requires, parts) => {
+    const e = expandOne(`${POOLS}const First = Primary.Pool, others = [First];
+@layer(UserRepo, { requires: ${requires} }) const live = repo;`);
+    expect(e.errors).toEqual([]);
+    expect(e.warnings.filter((w) => w.includes("@layer"))).toEqual(
+      parts.map((part) => expect.stringContaining(`@layer: '${part}' is ignored`))
+    );
+  });
+
   it("can be given a const, and two from one factory are two services", () => {
     const e = expandOne(`${POOLS}
 const First = Primary.Pool, Second = Replica.Pool;
@@ -1056,6 +1071,22 @@ export const live = layer<typeof Clock>({ now: () => 1 });
     });
     expect(namespace.errors).toHaveLength(1);
     expect(namespace.errors[0]).toMatch(/'A' is imported with 'import type'.*Import 'DatabaseTag'/);
+
+    // The module's `Clock` is another tag than the one it exports as `Watch`.
+    const renamed = expand({
+      "tags.ts": `import { Context } from "effect";
+const Real = Context.GenericTag<{ now(): number }>("Real");
+const Clock = Context.GenericTag<{ now(): number }>("Clock");
+export { Real as Clock, Clock as Watch };
+`,
+      "t.ts": `import { layer } from "@typesugar/effect";
+import type { Watch } from "./tags.js";
+export const live = layer<typeof Watch>({ now: () => 1 });
+`,
+    });
+    expect(renamed.errors).toEqual([
+      expect.stringMatching(/tag cannot be referenced\. Import 'Watch' without 'type'\.$/),
+    ]);
   });
 });
 
@@ -1341,6 +1372,21 @@ export const wrong: Cache = log;
       const errors = typeErrors(e.code);
       expect(errors).toHaveLength(1);
       expect(errors[0]).toMatch(/'Log' is not assignable to type 'Cache'/);
+    });
+
+    it("another declaration of one can be what extends another", () => {
+      const e = expandOne(`${READER}
+/** @service */
+export interface Cache { clear(): Effect.Effect<void> }
+export interface Cache extends Reader { size(): Effect.Effect<number> }
+declare const cache: Cache, reader: Reader;
+export const fits: Reader = cache;
+export const wrong: Cache = Object.assign({ clear: () => Effect.void, size: () => Effect.succeed(1) }, null! as Store);
+`);
+      expect(e.errors).toEqual([]);
+      const errors = typeErrors(e.code);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/is not assignable to type 'Cache'/);
     });
 
     it("one can extend a type made from another", () => {

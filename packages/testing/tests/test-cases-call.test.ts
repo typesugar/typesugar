@@ -170,6 +170,9 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
       `const it = (s: string) => s.length;`,
       `const it = (n: number, f: () => void) => f();`,
       `const it = (a: string, b: unknown) => a === b;`,
+      `const it = (a: string, b: object) => b;`,
+      `const it = (...all: string[]) => all;`,
+      `const it = (...all: [string, number?]) => all;`,
       `const it: any = (s: string) => s.length;`,
     ]) {
       const { code } = expand(`${other}\n${use}`);
@@ -189,6 +192,26 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
         [],
       ]);
     }
+  });
+
+  it.each([
+    [
+      "the runner's parameters",
+      `(...args: Parameters<(name: string, options?: { timeout: number }, fn?: () => void) => void>) => (base as Function)(...args)`,
+    ],
+    ["a rest after the title", `(name: string, ...rest: [() => void]) => base(name, ...rest)`],
+    ["an array of anything", `(...args: any[]) => (base as Function)(...args)`],
+    ["a Function", `(name: string, fn: Function) => base(name, () => fn())`],
+    ["any", `(name: string, fn: any) => base(name, fn)`],
+    ["a type parameter", `<N extends string>(name: N, fn: () => void) => base(name, fn)`],
+    [
+      "one of several lists, as Deno's",
+      `(...args: [options: { name: string }] | [name: string, fn: () => void]) => (base as Function)(...args)`,
+    ],
+  ])("uses an `it` that takes %s", (_name, wrapper) => {
+    const { imported, tests } = testsOf(`import { it as base } from "vitest";
+const it = ${wrapper};\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
+    expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
   });
 
   it("a test function that is named `it` is not the runner", () => {
@@ -239,9 +262,12 @@ testCases(((a: number) => {}) as (b: number) => void, [[1]]);`);
     ["&&", `true && testCases([{ a: 2 }]);`],
     ["a constant", `export const decorate = testCases([{ a: 2 }]);`],
     ["a spread", `const args: [Record<string, unknown>[]] = [[{ a: 2 }]];\ntestCases(...args);`],
-  ])("the test function left out is an error: %s", (_name, source) => {
+    ["only the function", `declare const t: any;\ntestCases(t);`],
+  ])("one of the two left out is an error: %s", (_name, source) => {
     expect(expand(source, RESOLVING).errors).toEqual([
-      expect.stringMatching(/^\[typesugar\] testCases needs the test function: testCases\(test, /),
+      expect.stringMatching(
+        /^\[typesugar\] testCases takes the test function and its cases: testCases\(test, /
+      ),
     ]);
   });
 
@@ -251,7 +277,7 @@ testCases(((a: number) => {}) as (b: number) => void, [[1]]);`);
 @(testCases([{ a: 1 }]))\nfunction u(a: number) {}`,
       RESOLVING
     );
-    expect(errors.filter((e) => e.includes("needs the test function"))).toEqual([]);
+    expect(errors.filter((e) => e.includes("takes the test function"))).toEqual([]);
     expect(runtime.testCases([{ a: 1 }])).toBeTypeOf("function");
   });
 });

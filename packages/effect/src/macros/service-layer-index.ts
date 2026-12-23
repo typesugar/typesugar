@@ -670,10 +670,13 @@ export function layerDecoratorOf(
   return decoratorsOf(statement).find((d) => isEffectAttribute(d, "layer", checker));
 }
 
-/** `@layer(Service, { requires: [A, B] })` → its argument expressions. */
+/**
+ * `@layer(Service, { requires: [A, B] })` → its argument expressions. `unreadable`
+ * are the parts of `requires` that name no service by a name or a dotted name.
+ */
 export function parseLayerDecoratorArgs(
   args: readonly ts.Expression[]
-): { service: ts.Expression; requires: ts.Expression[] } | undefined {
+): { service: ts.Expression; requires: ts.Expression[]; unreadable: ts.Node[] } | undefined {
   const service = args[0];
   if (
     !service ||
@@ -686,24 +689,23 @@ export function parseLayerDecoratorArgs(
     return undefined;
   }
   const requires: ts.Expression[] = [];
+  const unreadable: ts.Node[] = [];
   const options = args[1];
   if (options && ts.isObjectLiteralExpression(options)) {
     for (const prop of options.properties) {
-      if (
-        ts.isPropertyAssignment(prop) &&
-        ts.isIdentifier(prop.name) &&
-        prop.name.text === "requires" &&
-        ts.isArrayLiteralExpression(prop.initializer)
-      ) {
-        for (const el of prop.initializer.elements) {
-          if (ts.isIdentifier(el) || ts.isStringLiteral(el) || ts.isPropertyAccessExpression(el)) {
-            requires.push(el);
-          }
-        }
+      if (!prop.name || !ts.isIdentifier(prop.name) || prop.name.text !== "requires") continue;
+      if (!ts.isPropertyAssignment(prop) || !ts.isArrayLiteralExpression(prop.initializer)) {
+        unreadable.push(prop);
+        continue;
+      }
+      for (const el of prop.initializer.elements) {
+        const isName =
+          ts.isIdentifier(el) || ts.isStringLiteral(el) || ts.isPropertyAccessExpression(el);
+        (isName ? requires : unreadable).push(el);
       }
     }
   }
-  return { service, requires };
+  return { service, requires, unreadable };
 }
 
 /** The `layer<…>(…)` call that `initializer` is, under any cast; undefined for anything else. */

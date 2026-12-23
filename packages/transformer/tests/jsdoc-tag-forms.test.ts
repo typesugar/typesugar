@@ -261,6 +261,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["a sentence above a reference", `/**\n * Like @effect("io")\n * @see f\n */`, "effect"],
     ["the text of a parameter", `/** @param x like @effect("io") */`, "effect"],
     ["code in backticks", `/** Like \`g\`: @effect("io") */`, "effect"],
+    ["code in double backticks", `/** Like \`\`a \`b\`\`: @effect("io") */`, "effect"],
     [
       "a sentence below an example",
       `/**\n * @example f()\n * @returns @effect("io")\n */`,
@@ -285,6 +286,8 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["the string of another tag", `/** @cfgAttr("'see @effect(1)' !== 'a'") */`],
     ["a fenced example", '/**\n * ```ts\n * f(); // @cfgAttr("x")\n * ```\n */'],
     ["an open backtick", `/** Written as \`foo @effect("io")\` here */`],
+    ["open double backticks", `/** Written as \`\`@effect("io")\`\` here */`],
+    ["a backtick in double ones", `/** Written as \`\`a \`b @effect("io")\`\` here */`],
     ["the text of an example", `/** @example @effect("io") f() */`],
     ["an example's code", `/**\n * @example\n * const a = 1; // @effect("io")\n */`],
     ["a reference", `/** @see @effect("io") */`],

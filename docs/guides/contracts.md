@@ -1168,8 +1168,8 @@ The tests use the `describe` and `it` that the file imports, or else global ones
 Without the transformer they need the global ones, and the title has the law generator's name instead of the instance's.
 The call throws when there is nothing to test with: no `describe` or `it`, no laws, or no `arbitrary()`.
 
-`laws(semigroupLaws)` without the instance tests nothing. The transformer reports it as an error; without the transformer,
-nothing does. Call `laws` at the top level or in a `describe`, not in a test or a hook: vitest ignores a
+`laws(semigroupLaws)` without the instance tests nothing. The transformer reports it as an error, unless the file calls
+`laws` through another name (`const check = laws`); without the transformer, nothing does. Call `laws` at the top level or in a `describe`, not in a test or a hook: vitest ignores a
 `describe` there.
 
 `@laws(semigroupLaws, { mode: "property-test", … })` on the declaration of the instance generates the same tests, but
