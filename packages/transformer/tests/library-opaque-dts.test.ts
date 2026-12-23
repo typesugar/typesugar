@@ -62,6 +62,7 @@ const TSCONFIG = (extra: Record<string, unknown>) =>
       strict: true,
       skipLibCheck: true,
       types: [],
+      rootDir: "src",
       ...extra,
     },
     include: ["src"],
