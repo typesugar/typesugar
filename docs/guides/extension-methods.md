@@ -108,7 +108,7 @@ import is the opt-in), and neither does a typeclass instance declared with an `/
 (it supplies its methods for its own type). An instance made by an
 `derived<TC<T>>()` call does need the tag: a published `.d.ts` shows it as a plain
 `TC<T>` value, so it would otherwise work from source and stop working from `dist/`.
-`"use extension"`, an `@extension` namespace and `registerExtensions()` in the providing module
+`"use extension"`, an `@extension` object or namespace and `registerExtensions()` in the providing module
 do not stand in for the tag either, for the same reason, and the tag keeps the decision next to
 the calls. A type-only import (`import type`, `{ type log }`) never supplies extensions: it is
 erased from the output.
@@ -143,7 +143,7 @@ p1.midpoint(p2); // → midpoint(p1, p2)
 
 ### @extension (Per-Function Control)
 
-`@extension` makes a function (or a namespace's exported functions) an extension method in the
+`@extension` makes a function (or the functions of a `const` object or a namespace) an extension method in the
 file that declares it, with no import. Other files use it by importing it, like any other
 function. Write it as a JSDoc tag: decorators aren't allowed on functions, so plain `tsc`
 reports TS1206 for `@extension` (see [JSDoc vs Decorators](./jsdoc-vs-decorators.md)):
@@ -167,6 +167,29 @@ box.volume(); // → volume(box), in this file
 A same-named local (a parameter called `volume`) hides the declaration, and a function without
 the marker is never an extension in its own file. Whether a receiver can use it is decided by
 the first parameter's type, as for imports.
+
+On a `const` object, every function in it is an extension method:
+
+```typescript
+/** @extension */
+const NumberOps = {
+  double: (n: number) => n * 2,
+  clamp(n: number, lo: number, hi: number) {
+    return Math.min(hi, Math.max(lo, n));
+  },
+};
+
+(5).double(); // → NumberOps.double(5)
+```
+
+- Only the object's own functions count, not those of an object nested in it.
+- When two objects in the file have a matching member, the first one is used.
+- The object must be a `const`. A `let`, a `var` or a destructuring pattern is an error.
+- `as const`, `satisfies T` and a type that names the members (`const NumberOps: NumOps = …`) all
+  work. A type that doesn't name them (`Record<string, …>`) is an error: use `satisfies` instead.
+- A call above the object that would run before it is initialized is an error.
+- To use an exported object in another file, put the tag on the import
+  ([Extension Objects](#extension-objects)).
 
 ## Built-in Extensions
 
@@ -255,7 +278,7 @@ When the transformer encounters `value.method()`:
 1. **Native method**: If `value` has a callable property `method`, use it. No import replaces it: with `import { match } from "ts-pattern"` (or typesugar's `match` macro) in scope, neverthrow's `result.match(onOk, onErr)` is still neverthrow's method. A property that can't be called (a `step: number` field) doesn't block an imported function `step(value, n)`.
 2. **Type rewrite** (PEP-012): If the receiver's type resolves to an `@opaque` declaration, rewrite to that declaration's companion function
 3. **Global augmentation**: If the method is declared via `declare global { interface T { ... } }`, the type checker sees it, and the transformer rewrites via `forceRewrite`
-4. **Extension functions in scope**: The file's own `@extension` functions and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), and members of imported `@impl` instances, whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
+4. **Extension functions in scope**: The file's own `@extension` functions, objects and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), and members of imported `@impl` instances, whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
 5. **Typeclass methods**: Rewritten to a call on the instance in scope (an `@impl` or `derived<TC<T>>()` value, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
 
 The type rewrite (step 2) has highest priority for `@opaque` types because the declaration is authoritative. Global augmentation (step 3) handles built-in type extensions from `@typesugar/std`.
@@ -286,7 +309,7 @@ TypeScript doesn't count `n.clamp(0, 100)` as a use of `clamp`, so under `noUnus
 import used only through extension calls would be reported unused. `typesugar check` and the
 editor hide that report when every name it is about serves an extension call in the file
 (the ExtensionImport suppression rule), or a JSDoc `@derive` tag; a name nothing uses is still
-reported.
+reported. The same goes for a file's own `@extension` function, object or namespace.
 
 An `@extension` tag that enables nothing gets a warning: no call in the file goes through a
 member of that import (the import only binds functions, which need no tag; it is an

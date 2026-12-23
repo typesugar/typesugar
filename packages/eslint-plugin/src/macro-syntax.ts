@@ -54,7 +54,7 @@ export interface MacroSyntax {
    * TypeScript doesn't know (`@tailrec`), from a token after them to its end.
    */
   decorated: ReadonlyArray<readonly [start: number, end: number]>;
-  /** Names used in a commented-out decorator or in a JSDoc tag, or imported with `@extension`. */
+  /** Names used in a commented-out decorator or in a JSDoc tag, or imported or declared with `@extension`. */
   usedNames: ReadonlySet<string>;
   /**
    * Names called as a member, `n.clamp(0, 10)`. An imported extension function
@@ -168,8 +168,14 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
     if (ts.isStatement(node)) {
       for (const tag of ts.getJSDocTags(node)) {
         if (ts.isJSDocUnknownTag(tag)) decorated.push([node.getStart(sf), node.end]);
-        if (tag.tagName.text === "extension" && ts.isImportDeclaration(node)) {
-          if (node.importClause) addIdentifiers(node.importClause);
+        if (tag.tagName.text === "extension") {
+          if (ts.isImportDeclaration(node)) {
+            if (node.importClause) addIdentifiers(node.importClause);
+          } else if (ts.isVariableStatement(node)) {
+            for (const { name } of node.declarationList.declarations) addIdentifiers(name);
+          } else if (ts.isFunctionDeclaration(node) || ts.isModuleDeclaration(node)) {
+            if (node.name) addIdentifiers(node.name);
+          }
         }
         if (!NAMING_TAGS.has(tag.tagName.text)) continue;
         const names = ts

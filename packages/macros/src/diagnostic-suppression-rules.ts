@@ -58,6 +58,8 @@ import {
   findImportedExtensionMatches,
   importClauseBindings,
   findLocalExtensionMatches,
+  isLocalExtensionUsed,
+  localExtensionDeclarations,
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
@@ -1489,6 +1491,9 @@ export function createLabelImportRule(): DiagnosticSuppressionRule {
  * (`extensionImportUses` → `findImportedExtensionMatches`), or is a name a
  * JSDoc macro tag uses (the JSDocDeriveImport case, so a declaration whose
  * bindings are split between the two is covered).
+ *
+ * A file's own `@extension` function, object or namespace is the same case
+ * (6133 on its name), decided by {@link isLocalExtensionUsed}.
  */
 export function createExtensionImportRule(): DiagnosticSuppressionRule {
   // Per checker, then per file: a watch rebuild can reuse a SourceFile in a
@@ -1507,23 +1512,32 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       if (diagnostic.start === undefined) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       const reported = node ? reportedImportBindings(node) : [];
-      if (reported.length === 0) return false;
+      const program = context?.program;
+      const env: ExtensionImportEnv = {
+        checker,
+        program,
+        sourceFile,
+        warn: (_node, message) => reportCheckerFailure("ExtensionImport", message),
+      };
+      // The rewrite skips calls in a scope opted out of extensions.
+      const isOptedOut = (call: ts.CallExpression) =>
+        isInOptedOutScope(
+          sourceFile,
+          call,
+          extensionScopeTracker(sourceFile, program),
+          "extensions"
+        );
+      if (reported.length === 0) {
+        const own = localExtensionDeclarations(sourceFile).find(
+          (d) => d.declaration && d.name.getStart(sourceFile) === diagnostic.start
+        );
+        return own !== undefined && isLocalExtensionUsed(env, own, isOptedOut);
+      }
       let perFile = usesByChecker.get(checker);
       if (!perFile) usesByChecker.set(checker, (perFile = new WeakMap()));
       let uses = perFile.get(sourceFile);
       if (!uses) {
-        const program = context?.program;
-        const tracker = extensionScopeTracker(sourceFile, program);
-        uses = extensionImportUses(
-          {
-            checker,
-            program,
-            sourceFile,
-            warn: (_node, message) => reportCheckerFailure("ExtensionImport", message),
-          },
-          // The rewrite skips calls in a scope opted out of extensions.
-          (call) => isInOptedOutScope(sourceFile, call, tracker, "extensions")
-        );
+        uses = extensionImportUses(env, isOptedOut);
         perFile.set(sourceFile, uses);
       }
       const used = uses;

@@ -302,6 +302,7 @@ export {
   hasExtensionImportTag,
   findLocalExtensionMatches,
   localExtensionDeclarations,
+  isLocalExtensionUsed,
   mayHaveLocalExtension,
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,

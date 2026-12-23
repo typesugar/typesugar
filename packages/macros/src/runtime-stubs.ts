@@ -223,7 +223,7 @@ export function extend<T>(_value: T): T & Record<string, (...args: any[]) => any
  *
  * The namespace must be imported at the call site for the extension to resolve.
  *
- * @deprecated Put `/** @extension *\/` on the namespace instead. Works only in
+ * @deprecated Put `/** @extension *\/` on the object instead. Works only in
  * the file that calls it, for an object declared there; the type name is not
  * used (each function's first parameter decides which receivers it serves).
  *

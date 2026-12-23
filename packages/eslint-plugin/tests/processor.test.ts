@@ -74,6 +74,14 @@ import { log } from "./logger";
 
 export const x = user.info();
 `,
+  "extensions declared in the file": `
+/** @extension */
+const NumberOps = { double: (n: number) => n * 2 };
+/** @extension */
+function triple(n: number) { return n * 3; }
+
+export const x = (5).double() + (5).triple();
+`,
   "a postcondition block": `
 import "@typesugar/contracts/syntax";
 

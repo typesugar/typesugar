@@ -36,6 +36,7 @@ import {
 
 import {
   cloneNodeDeep,
+  enclosingFunction,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -309,7 +310,7 @@ export function tryRewriteExtensionMethod(
   }
 
   if (!ctx.isTypeReliable(receiverType)) {
-    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName);
+    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName, ctx.typeChecker);
     if (couldBeExtension) {
       ctx.reportWarning(
         node,
@@ -647,7 +648,7 @@ function resolveLocalExtension(
   /** Where the declaration must be in scope; by default the call. */
   scopeAt?: ts.Node
 ): StandaloneExtensionInfo | undefined {
-  if (!mayHaveLocalExtension(ctx.sourceFile, methodName)) return undefined;
+  if (!mayHaveLocalExtension(ctx.sourceFile, methodName, ctx.typeChecker)) return undefined;
   // The scope is the call's own: a call rebuilt by `factory.update*`
   // (`extend(x).m()`'s fallback) is asked at the parse-tree call it came
   // from, so a parameter or local of the extension's name there shadows it,
@@ -670,7 +671,39 @@ function resolveLocalExtension(
     receiverType,
     rewrittenArgumentCount(node)
   );
-  return matches[0]?.ext;
+  const match = matches[0];
+  const declaration = match?.declaration.declaration;
+  if (
+    match?.ext.qualifier !== undefined &&
+    declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    parsed &&
+    isProgramNode(parsed) &&
+    runsBeforeInitialized(parsed, declaration)
+  ) {
+    const { qualifier } = match.ext;
+    ctx.reportError(
+      node,
+      `.${methodName}() is \`${qualifier}.${methodName}(...)\`, and it runs before '${qualifier}' ` +
+        `is initialized. Move the @extension object '${qualifier}' above this call.`
+    );
+  }
+  return match?.ext;
+}
+
+/**
+ * Does `call` run before the module-level `const` `declaration` has its value?
+ * TypeScript reports that (TS2448) only where the name is written, and in
+ * `(5).double()` it isn't. By position: a call inside a function, or in an
+ * instance field's initializer, runs later and is not counted.
+ */
+function runsBeforeInitialized(call: ts.Node, declaration: ts.VariableDeclaration): boolean {
+  if (call.pos >= declaration.end || enclosingFunction(call)) return false;
+  return !ts.findAncestor(
+    call,
+    (n) =>
+      ts.isPropertyDeclaration(n) && !(ts.getCombinedModifierFlags(n) & ts.ModifierFlags.Static)
+  );
 }
 
 // ---------------------------------------------------------------------------

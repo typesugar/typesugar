@@ -649,9 +649,10 @@ function nonImportDeclaredNames(sf: ts.SourceFile): ReadonlySet<string> {
 
 /**
  * A declaration of a file that supplies extension methods in that same file:
- * a module-level function (or function-valued `const`) or namespace marked
- * `@extension` (decorator or line-start JSDoc tag). Found from the file as
- * written, see {@link localExtensionDeclarations}.
+ * a module-level function (or function-valued `const`), or a namespace or
+ * `const` object of functions, marked `@extension` (decorator or line-start
+ * JSDoc tag). Found from the file as written, see
+ * {@link localExtensionDeclarations}.
  */
 export interface LocalExtensionDeclaration {
   /**
@@ -662,11 +663,16 @@ export interface LocalExtensionDeclaration {
   declaration?: ts.Declaration;
   /** The declaration's name, or the identifier a `registerExtension(s)` call passes. */
   name: ts.Identifier;
-  /** An object or namespace whose members are the extensions (`NumOps.clamp(n)` for `n.clamp()`). */
-  isObject: boolean;
   /**
-   * For an `@extension` namespace: the names of its exported functions.
-   * Unset when not known from the syntax (a `registerExtensions` argument).
+   * An object or namespace whose members are the extensions (`NumOps.clamp(n)`
+   * for `n.clamp()`). Unset when the syntax doesn't say what a `const` holds
+   * (`Object.freeze({ … })`, a `declare const`): the checker decides at the call.
+   */
+  isObject?: boolean;
+  /**
+   * The names of an `@extension` namespace's exported functions, or of the
+   * properties of a `const`'s object literal. Unset when not known from the
+   * syntax (a `registerExtensions` argument, a spread or computed property).
    */
   members?: ReadonlySet<string>;
   /** The callee of the `registerExtension(s)` call that named it, if that is how. */
@@ -687,8 +693,8 @@ function hasExtensionMarker(node: ts.Node): boolean {
 
 /**
  * The `@extension` declarations of `sf` (PEP-060 D2): its module-level
- * functions, function-valued `const`s and namespaces marked `@extension`,
- * at the top level or inside a namespace.
+ * functions, function-valued `const`s, `const` objects and namespaces marked
+ * `@extension`, at the top level or inside a namespace.
  *
  * These are the only extensions a file gets without importing them, and only
  * in that file: another file gets an extension by importing the function
@@ -716,7 +722,8 @@ export function localExtensionDeclarations(
         const marked = hasExtensionMarker(stmt);
         for (const decl of stmt.declarationList.declarations) {
           if (ts.isIdentifier(decl.name) && (marked || hasExtensionMarker(decl))) {
-            found.push({ declaration: decl, name: decl.name, isObject: false });
+            const shape = variableShape(decl);
+            if (shape) found.push({ declaration: decl, name: decl.name, ...shape });
           }
         }
       } else if (ts.isModuleDeclaration(stmt) && ts.isIdentifier(stmt.name)) {
@@ -741,6 +748,39 @@ export function localExtensionDeclarations(
   scan(sf.statements);
   localExtensionCache.set(sf, found);
   return found;
+}
+
+/**
+ * What an `@extension` variable supplies, as far as the syntax says: itself (a
+ * function), or the members of its object literal, seen through `as const`,
+ * `satisfies` and parentheses. Nothing for a `let` or `var` object, which may
+ * hold another object by the time of the call (the attribute macro reports it).
+ */
+function variableShape(
+  decl: ts.VariableDeclaration
+): Pick<LocalExtensionDeclaration, "isObject" | "members"> | undefined {
+  const isConst = (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) !== 0;
+  let init = decl.initializer;
+  while (
+    init &&
+    (ts.isParenthesizedExpression(init) ||
+      ts.isAsExpression(init) ||
+      ts.isSatisfiesExpression(init) ||
+      ts.isTypeAssertionExpression(init))
+  ) {
+    init = init.expression;
+  }
+  if (init && ts.isObjectLiteralExpression(init)) {
+    if (!isConst) return undefined;
+    const members = new Set<string>();
+    for (const p of init.properties) {
+      if (!p.name || ts.isComputedPropertyName(p.name)) return { isObject: true };
+      members.add(p.name.text);
+    }
+    return { isObject: true, members };
+  }
+  const isFunction = init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init));
+  return { isObject: isFunction || !isConst ? false : undefined };
 }
 
 type RegistrationExport = "registerExtension" | "registerExtensions";
@@ -873,13 +913,31 @@ function hasExportModifierFlag(node: ts.Node): boolean {
   return (ts.getCombinedModifierFlags(node as ts.Declaration) & ts.ModifierFlags.Export) !== 0;
 }
 
-/** Could a same-file `@extension` declaration of `sf` supply `.methodName()`? A cheap, name-only pre-filter. */
-export function mayHaveLocalExtension(sf: ts.SourceFile, methodName: string): boolean {
-  return localExtensionDeclarations(sf).some((d) => localCandidateFor(d, methodName));
+/**
+ * Could a same-file `@extension` declaration of `sf` supply `.methodName()`?
+ * A pre-filter by name; the checker is asked only for the members of a value
+ * whose syntax doesn't list them.
+ */
+export function mayHaveLocalExtension(
+  sf: ts.SourceFile,
+  methodName: string,
+  checker: ts.TypeChecker
+): boolean {
+  return localExtensionDeclarations(sf).some((d) => {
+    if (!localCandidateFor(d, methodName)) return false;
+    if (d.isObject === false || d.members || d.name.text === methodName) return true;
+    try {
+      const member = checker.getTypeAtLocation(d.name).getProperty(methodName);
+      return member !== undefined && !isDefaultLibMember(member);
+    } catch {
+      // "Maybe": findLocalExtensionMatches asks again, and warns if it fails.
+      return true;
+    }
+  });
 }
 
 function localCandidateFor(d: LocalExtensionDeclaration, methodName: string): boolean {
-  if (!d.isObject) return d.name.text === methodName;
+  if (d.isObject === false) return d.name.text === methodName;
   return d.members === undefined || d.members.has(methodName);
 }
 
@@ -899,7 +957,7 @@ export interface LocalExtensionMatch {
  * that is known (the same check an imported function gets), and the name the
  * rewrite will emit must resolve at `location` to that very declaration (a
  * parameter or local of the same name shadows it). A receiver's own callable
- * member always wins; a namespace never replaces any own member (the import
+ * member always wins; a namespace or object never replaces any own member (the import
  * rules, {@link findImportedExtensionMatches}).
  *
  * `location` must be a node of the program (the call, or the file for a
@@ -954,6 +1012,7 @@ export function findLocalExtensionMatches(
         argumentCount
       );
       if (!ext) continue;
+      if (ext.qualifier !== undefined && hasNativeMember) continue;
       inScope ??= checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
       const bound = inScope.find((s) => s.getName() === d.name.text);
       if (!bound?.declarations?.includes(declaration)) continue;
@@ -967,6 +1026,41 @@ export function findLocalExtensionMatches(
     }
   }
   return matches;
+}
+
+/**
+ * Does a call in the file use the same-file `@extension` declaration named
+ * `name`? TypeScript doesn't count `(5).double()` as a use of `NumberOps`, so
+ * the ExtensionImport suppression rule asks this. Each call is decided as the
+ * rewrite decides it: the first of {@link findLocalExtensionMatches}. A call
+ * inside the declaration itself is not a use, as TypeScript has it.
+ */
+export function isLocalExtensionUsed(
+  env: ExtensionImportEnv,
+  { declaration }: LocalExtensionDeclaration,
+  isOptedOut: (call: ts.CallExpression) => boolean = () => false
+): boolean {
+  const { checker, sourceFile } = env;
+  const visit = (node: ts.Node): boolean => {
+    if (node === declaration) return false;
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      mayHaveLocalExtension(sourceFile, node.expression.name.text, checker) &&
+      !isOptedOut(node)
+    ) {
+      const { expression: receiver, name } = node.expression;
+      const type = checker.getTypeAtLocation(receiver);
+      // The rewrite skips a receiver without a type.
+      const typed = !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never));
+      const [match] = typed
+        ? findLocalExtensionMatches(env, node, name.text, type, rewrittenArgumentCount(node))
+        : [];
+      if (match && match.declaration.declaration === declaration) return true;
+    }
+    return ts.forEachChild(node, visit) ?? false;
+  };
+  return visit(sourceFile);
 }
 
 /**

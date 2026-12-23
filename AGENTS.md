@@ -255,7 +255,7 @@ If you add a new `@typesugar/*` package with runtime exports:
 | Safe reference (hygiene)       | `ctx.safeRef(symbol, from)`                                              | `packages/core/src/context.ts`                            |
 | Resolve typeclass instances    | `resolveInstance()`, `findInstanceInScopeByName()`, `instanceScanner`    | `packages/macros/src/instance-resolver.ts`                |
 | Mark file as extension source  | `"use extension";` directive at file top                                 | `packages/core/src/resolution-scope.ts`                   |
-| Mark function as extension     | `@extension` decorator                                                   | `packages/macros/src/extension.ts`                        |
+| Mark function as extension     | `/** @extension */` on a function, `const` object or namespace           | `packages/macros/src/extension.ts`                        |
 | Extract type metadata (derive) | `extractTypeInfo(ctx, node)`                                             | `packages/transformer-core/src/macro-helpers.ts`          |
 | Detect discriminated unions    | `tryExtractSumType(ctx, target)`                                         | `packages/macros/src/typeclass.ts`                        |
 | Define pattern-based macro     | `defineSyntaxMacro(name, options)`                                       | `packages/macros/src/syntax-macro.ts`                     |

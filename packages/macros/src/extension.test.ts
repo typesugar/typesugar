@@ -25,6 +25,7 @@ import {
 import {
   findLocalExtensionMatches,
   localExtensionDeclarations,
+  mayHaveLocalExtension,
   type ExtensionImportEnv,
 } from "./extension-imports.js";
 
@@ -394,7 +395,7 @@ describe("extensionAttribute on invalid targets", () => {
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].severity).toBe("error");
     expect(diagnostics[0].message).toMatch(
-      /can only be applied to functions, arrow function variables, or namespaces/
+      /can only be applied to functions, arrow function variables, const objects of functions, or namespaces/
     );
     expect(nodes.length).toBe(1);
     expect(ts.isClassDeclaration(nodes[0])).toBe(true);
@@ -473,6 +474,32 @@ describe("localExtensionDeclarations", () => {
       expect([...decls[2].members!]).toEqual(["c"]);
       expect(decls[3].registeredBy?.text).toBe("reg");
       expect(decls[3].registeredAs).toBe("registerExtension");
+    });
+  });
+});
+
+describe("localExtensionDeclarations: a marked const that is not a function", () => {
+  it("lists an object literal's members, and leaves other values to the checker", () => {
+    const src = [
+      `/** @extension */ const a = { x: (n: number) => n, y(n: number) { return n; }, "z": 1 } as const;`,
+      `/** @extension */ const b = { ...a };`,
+      `/** @extension */ const c = Object.freeze({ x: (n: number) => n });`,
+      `/** @extension */ let d = { x: (n: number) => n };`,
+      `/** @extension */ let e = Object.assign((n: number) => n);`,
+    ].join("\n");
+    withChecker(src, ({ checker }, sf) => {
+      const decls = localExtensionDeclarations(sf);
+      expect(decls.map((d) => [d.name.text, d.isObject, d.members && [...d.members]])).toEqual([
+        ["a", true, ["x", "y", "z"]],
+        ["b", true, undefined],
+        ["c", undefined, undefined],
+        // Not `d`: a `let` object may be another one by the time of the call.
+        ["e", false, undefined],
+      ]);
+      expect(mayHaveLocalExtension(sf, "x", checker)).toBe(true);
+      // Only a value whose members aren't written out has its type asked.
+      expect(mayHaveLocalExtension(sf, "nope", checker)).toBe(false);
+      expect(mayHaveLocalExtension(sf, "toString", checker)).toBe(false);
     });
   });
 });
