@@ -33,8 +33,7 @@ describe("one form per feature", () => {
     ["match(x, { … })", `const n = match(s, { circle: ({ r }) => r, _: () => 0 });`],
     ["@derive as a decorator", `@derive(Eq)\ninterface P { x: number }`],
     ["@derive as a decorator", `@derive(Eq) class P { x = 1 }`],
-    ["/** @compiled */ on a member", `class P {\n  /** @compiled */\n  f() {}\n}`],
-    ["@fused as a decorator", `@fused class P {}`],
+    ["@compiled as a decorator", `class P { @compiled f() {} }`],
     ["@pure as a decorator", `class P { @pure f() {} }`],
     ["@cfgAttr as a decorator", `@cfgAttr("debug") class P {}`],
     ["@service as a decorator", `@service interface S { f(): void }`],
@@ -71,7 +70,7 @@ describe("one form per feature", () => {
     `const live = layer<Repo, [Db]>(impl);`,
     `laws(sum, semigroupLaws, { arbitrary });\ntestCases(t, [[1]]);`,
     `seq: { a << f(); } yield: a;\npar: { a << f(); } yield: a;`,
-    `@invariant((p) => p.x > 0) class P { x = 1; @defaultValue(now()) at = 0; @logged m() {} @compiled f() {} }`,
+    `@invariant((p) => p.x > 0) class P { x = 1; @defaultValue(now()) at = 0; @logged m() {} }`,
     `let all = { let: { a: 1 }, all: { b: 2 } };`,
     `const s = "let: { }"; // let: { a << f(); }`,
   ])("finds nothing in %s", (code) => {

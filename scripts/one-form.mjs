@@ -13,12 +13,10 @@ import ts from "typescript";
 /** Macros whose JSDoc tag is the kept form everywhere. */
 const TAGS = new Set(
   (
-    "adt opaque extension tailrec service hkt reflect Generic typeclass schema existential phantom pure derive impl " +
+    "adt opaque extension tailrec service hkt reflect Generic typeclass schema existential phantom pure compiled fused derive impl " +
     "cfgAttr effect decidable codec since removed renamed"
   ).split(" ")
 );
-/** Macros whose tag does nothing on a class member: a decorator there, a tag on anything else. */
-const MEMBER_DECORATORS = new Set(["compiled", "fused"]);
 /** Macros that take an expression: a call where the declaration isn't a class or its member. */
 const CALLS = new Map([
   ["layer", "layer<Service, [Requires]>(impl)"],
@@ -109,8 +107,7 @@ export function retiredForms(code, tsx = false) {
     const onClass = ts.isClassLike(target) || ts.isClassElement(target);
     if (RETIRED.has(name)) add(d, `@${name}`, RETIRED.get(name));
     else if (name === "config.when") add(d, "@config.when", '/** @cfgAttr("…") */');
-    else if (TAGS.has(name) || (MEMBER_DECORATORS.has(name) && !ts.isClassElement(target)))
-      add(d, `@${name} as a decorator`, `/** @${name} */`);
+    else if (TAGS.has(name)) add(d, `@${name} as a decorator`, `/** @${name} */`);
     else if (!onClass)
       add(d, `@${name} on ${kindOf(target)}`, CALLS.get(name) ?? "a JSDoc tag or a call");
     else if (name === "defaultValue" && isLiteral(d.expression.arguments?.[0])) {
@@ -142,9 +139,6 @@ export function retiredForms(code, tsx = false) {
       for (const tag of doc.tags ?? []) {
         if (RETIRED.has(tag.tagName.text))
           add(tag, `/** @${tag.tagName.text} */`, RETIRED.get(tag.tagName.text));
-        else if (MEMBER_DECORATORS.has(tag.tagName.text) && ts.isClassElement(node)) {
-          add(tag, `/** @${tag.tagName.text} */ on a member`, `@${tag.tagName.text}`);
-        }
       }
     }
     ts.forEachChild(node, visit);

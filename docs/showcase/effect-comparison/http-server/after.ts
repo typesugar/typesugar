@@ -298,7 +298,7 @@ const httpClientLive = layer<HttpClient>({
 // @compiled transforms Effect.gen into direct flatMap chains
 // This eliminates generator protocol overhead — important for hot paths
 class UserService {
-  @compiled
+  /** @compiled */
   static createUserWithPost(
     name: string,
     email: string,
@@ -353,7 +353,7 @@ class UserService {
   //     )
   //   }
 
-  @compiled
+  /** @compiled */
   static getUserProfile(userId: string) {
     return Effect.gen(function* () {
       const userRepo = yield* UserRepo;

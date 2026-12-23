@@ -56,10 +56,9 @@ macro tag on a function (`/** @typeclass */`, …) is ignored with the warning
 ignored." `@derive` on a function, a `const` or an `enum` is an error,
 [TS9102](/errors/TS9102): it only goes on an interface, class or type alias.
 
-On a class member, the tags that run a macro are `@cfgAttr`, `@effect`, `@pure`
+On a class member, the tags that run a macro are `@cfgAttr`, `@effect`, `@pure`, `@compiled`, `@fused`
 and those of macros that [say so](/writing-macros/attribute-macros#arguments-in-a-jsdoc-tag).
-Any other tag on a method or property runs none: write `@compiled` and `@fused` there as
-decorators (`@op`, which `@typeclass` reads, is not one).
+Any other tag on a method or property runs none (`@op`, which `@typeclass` reads, is not a macro).
 
 `/** @extension */` on an `import` declaration is not this macro: it lets the
 imported objects supply extension methods

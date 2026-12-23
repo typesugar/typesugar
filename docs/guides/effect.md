@@ -75,7 +75,7 @@ const appLayer = layerMake<UserRepo | Database>(userRepoLive, databaseLive);
 
 // @compiled — Effect.gen without generator overhead
 class UserService {
-  @compiled
+  /** @compiled */
   getName(id: string) {
     return Effect.gen(function* () {
       const user = yield* UserRepo.findById(id);
@@ -307,8 +307,7 @@ You can also format a resolved graph yourself with `formatDebugTree()` from `@ty
 > **Experimental.** `@compiled`, `compileGen()`, `@fused`, `fusePipeline()` and `specializeSchema()`
 > rewrite your code's structure; read the limits below before relying on them.
 
-The `@compiled` decorator transforms `Effect.gen` calls into direct `flatMap` chains. On a method, write it as a
-decorator: a `/** @compiled */` or `/** @fused */` tag there does nothing. Only
+The `@compiled` tag, on a function, a method or a `const`, transforms `Effect.gen` calls into direct `flatMap` chains. Only
 straight-line generator bodies are supported: top-level `const x = yield* e`, `yield* e`,
 `return ...`, and ordinary statements (kept, in order). A `yield*` inside `if`/loops/`try` or an
 expression, `this`/`arguments`, or a generator with parameters is a compile error and the
@@ -319,7 +318,7 @@ nothing runs until the Effect is executed.
 import { compiled } from "@typesugar/effect";
 
 class UserService {
-  @compiled
+  /** @compiled */
   getWithPosts(id: string) {
     return Effect.gen(function* () {
       const user = yield* getUser(id);
@@ -357,14 +356,14 @@ const program = compileGen(
 
 ### `@fused` — Pipeline Fusion
 
-The `@fused` decorator detects and fuses nested, data-first Effect operations (the data-last
+The `@fused` tag detects and fuses nested, data-first Effect operations (the data-last
 `pipe(x, Effect.map(f), ...)` form is not fused):
 
 ```typescript
 import { fused } from "@typesugar/effect";
 
 class DataPipeline {
-  @fused
+  /** @fused */
   process(data: Data) {
     return Effect.map(Effect.map(Effect.map(getData(data), parse), validate), transform);
   }
