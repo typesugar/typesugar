@@ -81,7 +81,12 @@ const FILES: Record<string, string> = {
   }),
   "node_modules/typescript/version.cjs": `exports.version = "7.1.2";\n`,
   "node_modules/library/package.json": JSON.stringify({ name: "library", main: "index.js" }),
-  "node_modules/library/index.js": `module.exports = require("typescript").version;\n`,
+  "node_modules/library/index.js": `module.exports =
+  require("typescript").version + " " + require("reached-macros/macros").version;
+`,
+  ...macroPackage("reached-macros", "dist", {
+    "macros.js": `exports.version = require("typescript").version;\n`,
+  }),
   ...macroPackage("required-macros", "dist/cjs", {
     // It has no name, so it isn't the package's.
     "package.json": JSON.stringify({ type: "commonjs" }),
@@ -132,6 +137,13 @@ beforeAll(() => {
     fs.writeFileSync(path.join(dir, name), text);
   }
   fs.symlinkSync(installed, path.join(dir, "node_modules/@typesugar"), "dir");
+  // This one has the engine's TypeScript already, as pnpm shares it. What it loads doesn't.
+  fs.mkdirSync(path.join(dir, "node_modules/imported-macros/node_modules"));
+  fs.symlinkSync(
+    fs.realpathSync(path.join(pkgRoot, "../core/node_modules/typescript")),
+    path.join(dir, "node_modules/imported-macros/node_modules/typescript"),
+    "dir"
+  );
 });
 
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -151,8 +163,8 @@ describe.runIf("registerHooks" in nodeModule)("in a project on TypeScript 7", ()
       expect(fs.existsSync(path.join(dir, "out", file)), output).toBe(true);
       return /v = "(.*)"/.exec(fs.readFileSync(path.join(dir, "out", file), "utf-8"))?.[1];
     };
-    expect(versionsIn("required.js")).toBe(`${ts.version} 7.1.2`);
-    expect(versionsIn("a-imported.js")).toBe(`${ts.version} 7.1.2 ${ts.version}`);
+    expect(versionsIn("required.js")).toBe(`${ts.version} 7.1.2 ${ts.version}`);
+    expect(versionsIn("a-imported.js")).toBe(`${ts.version} 7.1.2 ${ts.version} ${ts.version}`);
     expect(versionsIn("b-inner.js")).toBe(ts.version);
   });
 

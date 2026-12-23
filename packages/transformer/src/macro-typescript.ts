@@ -2,15 +2,17 @@
  * Which TypeScript a macro package from outside typesugar loads.
  *
  * Its `import ts from "typescript"` finds the project's, and TypeScript 7 has
- * no compiler API there. So the files that its macros entry loads get the
- * engine's own TypeScript, if they are in that package or in another macro
- * package. Nothing else in the process does: a bundler or another loader keeps
- * the project's, and so do the files of a package that nothing loads for its
- * macros. The other entries (`typescript/sync`) stay the project's too.
+ * no compiler API there. So of the files that its macros entry loads, those in
+ * a macro package get the engine's own TypeScript. Nothing else in the process
+ * does: a bundler or another loader keeps the project's, and so do the files of
+ * a macro package that nothing loads for its macros. The other entries
+ * (`typescript/sync`) stay the project's too.
  *
  * A library that a macro package loads isn't a macro package, so it keeps the
- * project's: a macro package has to bundle one that loads `typescript`. A file
- * that the process had loaded before the macros entry keeps it as well.
+ * project's: a macro package has to bundle one that loads `typescript`. So does
+ * a file that the process had loaded before the macros entry. In CommonJS that
+ * goes for the other files of its folder too: Node.js remembers what a name in
+ * `require()` led to by folder, and then asks no hook.
  *
  * This needs `module.registerHooks`. Without it, before Node 22.15 (and in
  * 23.0 to 23.4), a macro package needs TypeScript 6 in the project: there
@@ -38,42 +40,39 @@ const { registerHooks } = nodeModule as unknown as { registerHooks?: RegisterHoo
 /** The names that load TypeScript 6's compiler API. */
 const COMPILER_API = /^typescript(?:\/lib\/(?:typescript|tsserverlibrary)(?:\.js)?)?$/;
 
-/** The files that get the engine's TypeScript, by URL. */
-const macroFiles = new Set<string>();
+/** The macros entries and the files that they load, by URL. */
+const loadedForMacros = new Set<string>();
 
 /**
- * From now on `entry`, the file of a macros entry, and what it loads get the
- * engine's TypeScript. Does nothing when `entry` finds that one already.
+ * From now on `entry`, the file of a macros entry, gets the engine's
+ * TypeScript, and so do the files in macro packages that it loads.
  */
 export function useEngineTypeScript(entry: string): void {
   if (!registerHooks) return;
   const engine = typescriptOf(fileURLToPath(import.meta.url));
   // Bundled into the VS Code extension, the engine has no file of its own to give.
-  if (!engine || typescriptOf(entry) === engine || !isRunning(engine)) return;
+  if (!engine || !isRunning(engine)) return;
 
-  if (macroFiles.size === 0) {
+  if (loadedForMacros.size === 0) {
     const url = pathToFileURL(engine).href;
     registerHooks({
       resolve(specifier, context, next) {
         const from = context.parentURL;
-        if (from === undefined || !macroFiles.has(from)) return next(specifier, context);
-        if (COMPILER_API.test(specifier)) return { url, format: "commonjs", shortCircuit: true };
+        if (from === undefined || !loadedForMacros.has(from)) return next(specifier, context);
+        if (COMPILER_API.test(specifier) && isInMacroPackage(from)) {
+          return { url, format: "commonjs", shortCircuit: true };
+        }
         const found = next(specifier, context);
-        if (isMacroFile(found.url, from)) macroFiles.add(found.url);
+        if (found.url.startsWith("file:")) loadedForMacros.add(found.url);
         return found;
       },
     });
   }
-  macroFiles.add(pathToFileURL(entry).href);
+  loadedForMacros.add(pathToFileURL(entry).href);
 }
 
-/** Is `url`, which the macro file `from` loads, in the same package or in another macro package? */
-function isMacroFile(url: string, from: string): boolean {
-  if (!url.startsWith("file:")) return false;
-  const { folder, manifest } = packageOf(fileURLToPath(url));
-  return (
-    manifest?.typesugar?.macros !== undefined || folder === packageOf(fileURLToPath(from)).folder
-  );
+function isInMacroPackage(url: string): boolean {
+  return packageOf(fileURLToPath(url))?.typesugar?.macros !== undefined;
 }
 
 /** Is `file` the TypeScript that this module runs on, and not another that it happens to find? */
@@ -85,7 +84,7 @@ function isRunning(file: string): boolean {
 function typescriptOf(file: string): string | undefined {
   try {
     const found = fs.realpathSync(nodeModule.createRequire(file).resolve("typescript"));
-    if (packageOf(found).manifest?.name !== "@typesugar/typescript") return found;
+    if (packageOf(found)?.name !== "@typesugar/typescript") return found;
     // The one that typesugar's packages have forwards to core's.
     return typescriptOf(nodeModule.createRequire(found).resolve("@typesugar/core/typescript.cjs"));
   } catch {
@@ -99,15 +98,15 @@ interface Manifest {
 }
 
 /** The package that `file` is in. A `dist/cjs/package.json` has no name, so it isn't one. */
-function packageOf(file: string): { folder: string; manifest?: Manifest } {
+function packageOf(file: string): Manifest | undefined {
   for (let folder = path.dirname(file); ; folder = path.dirname(folder)) {
     try {
       const text = fs.readFileSync(path.join(folder, "package.json"), "utf-8");
       const manifest: Manifest = JSON.parse(text);
-      if (typeof manifest.name === "string") return { folder, manifest };
+      if (typeof manifest.name === "string") return manifest;
     } catch {
       // None here, or not JSON.
     }
-    if (folder === path.dirname(folder)) return { folder: path.dirname(file) };
+    if (folder === path.dirname(folder)) return undefined;
   }
 }

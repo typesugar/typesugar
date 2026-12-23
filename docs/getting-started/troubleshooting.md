@@ -52,15 +52,16 @@ So use TypeScript 6 as the project's `typescript`. To run TypeScript 7 as well, 
 another name, such as `"typescript-7": "npm:typescript@^7"`. It reports errors on typesugar's
 operators and extension methods: `npx typesugar check` is the check that knows them.
 
-**"Macro expansion failed: TypeError: Cannot read properties of undefined", in a project on
-TypeScript 7:** the macro package found the project's TypeScript, which has no compiler API.
+**"Macro expansion failed: TypeError: Cannot read properties of undefined", or "The requested module
+'typescript' does not provide an export named …", in a project on TypeScript 7:** the macro package found the project's TypeScript, which has no compiler API.
 typesugar gives macro packages its own TypeScript 6, except:
 
 - before Node.js 22.15, and in 23.0 to 23.4: update Node.js;
 - in the VS Code extension: use TypeScript 6 as the project's `typescript`;
 - for a library that the macro package loads: its author has to bundle one that uses `typescript`;
 - for a file of the macro package that something else loaded first, such as your bundler's
-  configuration: import the macro package's helpers from another file there.
+  configuration, and for the CommonJS files in the same folder: there, import only files that don't
+  load `typescript`.
 
 ### "Cannot find module '@typesugar/transformer'"
 
